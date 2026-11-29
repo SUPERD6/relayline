@@ -1,6 +1,6 @@
 # 路线图
 
-[English](ROADMAP.md) · 中文 · 更新于 2026-11-25 · 追踪 issue [#528](https://github.com/SUPERD6/relayline/issues/528)
+[English](ROADMAP.md) · 中文 · 更新于 2026-11-28 · 追踪 issue [#528](https://github.com/SUPERD6/relayline/issues/528)
 
 **这是一份活文档。** 它记录 relayline 往哪走、哪些已经证明、哪些还没有。结果改变了计划，就用 PR 更新本文件（和
 [ROADMAP.md](ROADMAP.md)），并在文末「[调整记录](#调整记录)」加一行写明原因。每个任务和每个阶段的交接都走 GitHub
@@ -46,14 +46,14 @@ issue 或 PR；统筹会话在每个阶段结束时检查一次路线图。追�
 |---|---|---|---|---|---|---|---|---|
 | 底线 | 装了 ccx、走默认路径 | 不比自己做差 | **没测。** 最近一次相关结果是 Fail（0/30 次派活，花费 1.27 倍，门槛 1.2） | 做对率差的下界 > −0.10；总花费比上界 ≤ 1.1 | 先数装了不用的 token → 离线回放 → 混合题付费对照 | $0，然后 $15–25（推算） | 1 | [#531](https://github.com/SUPERD6/relayline/issues/531) [#544](https://github.com/SUPERD6/relayline/issues/544) [#556](https://github.com/SUPERD6/relayline/issues/556) [#557](https://github.com/SUPERD6/relayline/issues/557) |
 | 1 | 小活（自己做 ≤ 3–4 次请求）派出去 | — | **已证伪**：25/30 对 12/30；交接花费约等于自己做 | 正确做法是自己做；要证明的是「判成自己做不多花钱」 | 并入底线 | $0 | 1 | [#545](https://github.com/SUPERD6/relayline/issues/545) |
-| 2 | 中等活、短上下文、同家便宜档先试（第二轮 B 组） | 总花费 | **4 道开发题上已证伪**（推算）：花费比约 2.1，墙钟约 3.1 倍。正式第二轮待跑 | 按预登记，四项全过 | 第二轮 B | 约 $26.5，已批 $34.5 | 已排定 | [#536](https://github.com/SUPERD6/relayline/issues/536) |
+| 2 | 中等活、短上下文、同家便宜档先试（第二轮 B 组） | 总花费 | **Unknown**：首次正式运行被停下，派活那一臂一个子 agent 都没启动（WinError 206）；重跑已获批，还没跑。见[地图](map.zh.md) | 按预登记，四项全过 | 第二轮 B 重跑 | 约 $26.5，重跑预算 $30 | 已排定 | [#536](https://github.com/SUPERD6/relayline/issues/536) |
 | 3 | 中到大活、短上下文、跨家便宜子 agent | 总花费 | **线索互相矛盾**：0.70 倍（旧代码）、0.55–0.62 倍（开发集）；也有更贵或做对率掉的 | 总花费比上界 ≤ 0.8；做对率下界 > −0.15 | 在已有数据上算神谕上界，不单开评测 | $0 | 6 | [#544](https://github.com/SUPERD6/relayline/issues/544) |
 | 4 | 长活 + 肥上下文 + 跨家 | 主导那家的额度 | **有线索，按真实条件没测**：主导自身花费 0.24 倍，主导 token −54%。见下面「225k 重读改变了什么」 | 主导那家花费的几何平均上界 ≤ 0.6；护栏：总花费 ≤ 1.2 倍、做对率下界 > −0.15、墙钟 ≤ 3 倍；并且不比自带子 agent 差 | 肥上下文三臂诊断，过了再新题确认 | $15–25，然后 $30–55 | 2 | [#546](https://github.com/SUPERD6/relayline/issues/546) [#547](https://github.com/SUPERD6/relayline/issues/547) [#560](https://github.com/SUPERD6/relayline/issues/560) |
 | 5 | 一批说明清楚的机械小活，打包成一次便宜运行 | 省，也可能更快 | **有线索**：十块一次做完全对，$0.004–0.005，68–83 秒。对「自己做」没测 | 总花费比上界 ≤ 0.8；做对率下界 > −0.15；墙钟照报 | 10–15 批，两臂 | $5–8 | 4 | [#548](https://github.com/SUPERD6/relayline/issues/548) |
 | 6 | ≥ 4 块互不相关的大块并行派 | 更快 | **有线索**：10 路 29–31 秒对 1 路 68–83 秒，token 7.4 倍；对照不是自己做，块也都很小 | 墙钟中位比 ≤ 0.7，做对率不降；token 倍数照报，不设 1.2 倍护栏 | 等真实使用显示确有可拆的大活 | $15–25 | 发布后 | [#564](https://github.com/SUPERD6/relayline/issues/564) |
 | 7 | 高风险改动 + 别家阅读式审查 | 更准 | **已证伪倾向**：29 张自检回执 15 张错，审查全放过 | 从地图上划掉 | 不测 | — | — | — |
 | 8 | 高风险改动 + 执行式敏感检查 | 更准（回执可信） | **没测**（B 组是第一次真跑） | 回执假阳性点估计 ≤ 2% 且上界 ≤ 5% | 用 B 组的行 | $0 | 3 | [#538](https://github.com/SUPERD6/relayline/issues/538) |
-| 9 | 派活时带共享上下文和记忆 | 派出去不掉准确率 | **实测一轮 Pass**：上下文 4/21 → 20/21，记忆 2/18 → 16/18（用过的最有利题，Codex 子 agent）。比的是带不带上下文，不是比自己做更准 | 精确 McNemar，Holm 校正后显著 | 第二轮 A 组 | 约 $2 | 已排定 | [#536](https://github.com/SUPERD6/relayline/issues/536) |
+| 9 | 派活时带共享上下文和记忆 | 派出去不掉准确率 | **实测 Pass**：第二轮新题（Codex 与 Claude 子 agent）和第一轮都过：上下文 4/21 → 20/21，记忆 2/18 → 16/18（第一轮，Codex）；第二轮每组 b/c 41–44 / 0。Codex 有两轮，Claude 一侧一轮。比的是带不带上下文，不是比自己做更准。见[地图](map.zh.md) | 精确 McNemar，Holm 校正后显著 | Claude 子 agent 再做第二轮 | 约 $2 | 还差一轮 | [#536](https://github.com/SUPERD6/relayline/issues/536) |
 | 10 | 额度用完，换一家接着干 | 更快（少等） | **没测。** 原始做法是等重置后自动续 | ≥ 5 次真实事件，≥ 80% 接上并做完；另报少等了多久 | 记自然事件（不可能有对照臂） | $0 | 一直在攒 | R1–R8（[#520](https://github.com/SUPERD6/relayline/issues/520)–[#527](https://github.com/SUPERD6/relayline/issues/527)）、[#541](https://github.com/SUPERD6/relayline/issues/541) |
 | 11 | 主导上下文太肥时接力到新会话 | 省主导额度 | **没测。** 线索：主导花费的 99% 是重读 | 只能做前后对比，最多到「有线索」 | 每周重算「每次请求重读多少」 | $0 | 5 | [#532](https://github.com/SUPERD6/relayline/issues/532) |
 
@@ -186,3 +186,4 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 | 2026-11-25 | 已花改为 $101.92（原约 $182），剩余预算 $348.08（到发布累计 $196–264） | 账本核对：$182 没有出处 | [#529](https://github.com/SUPERD6/relayline/issues/529) |
 | 2026-11-25 | 肥上下文诊断改为约 225k 主档（重档约 360k），原为 352k；装了不用的判断线约 2,250 token | 实测真实主导重读中位 225,389（2026-10-23 至 11-25） | [#532](https://github.com/SUPERD6/relayline/issues/532) [#531](https://github.com/SUPERD6/relayline/issues/531) |
 | 2026-11-25 | 更正「换一家接着干没有高星项目」；差异化收窄为接力包 + 执行式检查 + 回执 + 账本 | 查到 Orca 和 `/codex:transfer`；官方更新日志里没有自动跨厂商接力 | [#534](https://github.com/SUPERD6/relayline/issues/534) |
+| 2026-11-28 | 第 2 格改为 Unknown（B 组首次运行被停，派活臂坏了），第 9 格改为实测 Pass；去掉没有报告可链的「4 道开发题」比值；新增对外页 [map.zh.md](map.zh.md) | 第二轮报告：A1/A2/A1x/A2x Pass；没有报告链接的数不用 | [#549](https://github.com/SUPERD6/relayline/issues/549) |
