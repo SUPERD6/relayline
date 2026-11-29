@@ -2203,6 +2203,53 @@ def arm_tokens(tokens: list[str], lead_model: str = "") -> list[str]:
     return out
 
 
+class UnitWatch(PF.Watch):
+    """PF.Watch for units that run side by side (--jobs > 1). PF.Watch keeps one shared list that `take()` empties, so
+    with two units running at once, work started outside the run is written onto whichever unit ends next and the
+    other unit, which it overlapped just as much, stays "clean" (#519). Here every unit that is running when the work
+    is seen gets it: `begin()` when a unit starts, `end(token)` when it is over (what was seen while it ran).
+    `share(token, entries)` hands what a unit's own end-of-unit check found (busy right now) to the others still
+    running. A sample taken before a unit began is not written to it. PF.Watch itself is unchanged (P4, P13 use it)."""
+
+    def __init__(self, ours: list[str], every: float = 60.0):
+        super().__init__(ours, every)
+        self.active: dict[int, list[str]] = {}
+        self._next = 0
+
+    def begin(self) -> int:
+        with self.lock:
+            self._next += 1
+            self.active[self._next] = []
+            return self._next
+
+    def _add(self, items, skip: int | None = None) -> None:       # call with self.lock held
+        for tok, seen in self.active.items():
+            if tok != skip:
+                seen += [x for x in items if x not in seen]
+
+    def _sample(self) -> None:
+        found = PF.busy(PF.snapshot(), ours=self.ours, exclude=PF.job_pids_all())
+        with self.lock:
+            self._add(found)
+
+    def _loop(self):
+        while not self.stop.wait(self.every):
+            self._sample()
+
+    def share(self, token: int, entries: list[str]) -> None:
+        with self.lock:
+            self._add(entries, skip=token)
+
+    def end(self, token: int) -> list[str]:
+        with self.lock:
+            return self.active.pop(token, [])
+
+
+def busy_now_of(between: list[str]) -> list[str]:
+    """The `busy: <x>` entries of a between_units result, as the bare `<x>` (what is busy at the moment of the check)."""
+    return [b[len("busy: "):] for b in between if b.startswith("busy: ")]
+
+
 def cmd_run(a) -> int:
     out = Path(a.out) if a.out else results_file(a.taskset)
     ids = TASKSETS[a.taskset].IDS
@@ -2333,7 +2380,7 @@ def cmd_run(a) -> int:
               f"({', '.join(snap['copied']) or 'nothing'})", flush=True)
     need_codex = any(x in PF.CODEX_ARMS for x in arms)
     ours = [PF._norm(work), PF._norm(f"eval-r5:{a.tag}:")]
-    watch = PF.Watch(ours).start()
+    watch = UnitWatch(ours).start()
     lock, stop = threading.Lock(), threading.Event()
     run_usd = [0.0]                       # this invocation's own spend
     unit_runs: set = set()                # every ccx run id of this invocation's units (postflight attribution)
@@ -2346,6 +2393,7 @@ def cmd_run(a) -> int:
                     print(f"budget ${a.budget} reached (tag {a.tag}: ${total:.3f}): stopping", flush=True)
                 stop.set()
                 return
+        token = watch.begin()                  # what the watcher sees from now on is written to this unit too
         try:
             row = run_unit(u, a, work)
         except Exception as e:  # noqa: BLE001 — one broken unit is recorded, the batch goes on
@@ -2353,7 +2401,8 @@ def cmd_run(a) -> int:
         row["ts"] = time.time()
         if "fingerprint" not in row:
             row["fingerprint"] = PF.fingerprint(rep, None, None)
-        between = PF.between_units(rep, need_codex, ours, watch.take())
+        between = PF.between_units(rep, need_codex, ours, watch.end(token))
+        watch.share(token, busy_now_of(between))   # units still running overlapped it too
         if between:
             row["between_units"] = between
         after = PF.codex_home_after(rep, need_codex)     # the eval Codex home after this unit

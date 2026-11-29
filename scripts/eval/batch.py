@@ -892,7 +892,7 @@ def cmd_run(a) -> int:
     a.preflight = rep
     need_codex = any(x in PF.CODEX_ARMS for x in pf_arms)
     ours = [PF._norm(work), PF._norm(f"eval-batch:{a.tag}:")]
-    watch = PF.Watch(ours).start()
+    watch = r5.UnitWatch(ours).start()
     lock, stop = threading.Lock(), threading.Event()
     run_usd = [0.0]
 
@@ -904,6 +904,7 @@ def cmd_run(a) -> int:
                     print(f"budget ${a.budget} reached (tag {a.tag}: ${total:.3f}): stopping", flush=True)
                 stop.set()
                 return
+        token = watch.begin()                  # what the watcher sees from now on is written to this unit too
         try:
             row = run_unit(u, a, mats, work)
         except Exception as e:  # noqa: BLE001
@@ -911,7 +912,8 @@ def cmd_run(a) -> int:
         row["ts"] = time.time()
         if "fingerprint" not in row:
             row["fingerprint"] = PF.fingerprint(rep, None, None)
-        between = PF.between_units(rep, need_codex, ours, watch.take())
+        between = PF.between_units(rep, need_codex, ours, watch.end(token))
+        watch.share(token, r5.busy_now_of(between))   # units still running overlapped it too
         if between:
             row["between_units"] = between
         after = PF.codex_home_after(rep, need_codex)     # the eval Codex home after this unit
