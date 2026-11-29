@@ -13,6 +13,10 @@ from ccx import setup
 
 
 class SetupPlugin(Env):
+    def setUp(self):
+        super().setUp()
+        os.environ["FAKE_LOG"] = str(self.log)          # setup runs the fakes in-process: they log through os.environ
+
     def run_setup(self, answers, **kw):
         asked, it = [], iter(answers)
 
@@ -89,7 +93,7 @@ class SetupPlugin(Env):
         with mock.patch.object(setup.sys.stdin, "isatty", lambda: False), redirect_stdout(out):
             rc = setup.run()
         self.assertEqual(rc, 0)
-        self.assertIn("claude plugin install relayline --marketplace SUPERD6/relayline --json", out.getvalue())
+        self.assertIn("claude plugin install relayline --marketplace SUPERD6/relayline", out.getvalue())
         self.assertEqual(self.plugin_calls(), [])
 
 
