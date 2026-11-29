@@ -11,7 +11,7 @@
 # relayline
 
 **让 Claude Code 和 Codex 互相接力，并在你信它之前先由 ccx 检查：** 目标和项目便签随任务带过去，ccx 自己重跑你的验收，
-另一家的模型读改动，一本账记两家的用量。命令是 `ccx`，只用 Python 标准库。
+另一家的模型读改动，一本账记两家的用量（金额是 API 等价估算，订阅实际消耗额度）。命令是 `ccx`，只用 Python 标准库。
 
 <!-- 演示占位：真实事件的 60 秒录屏是 #553，还没做。在那之前保留下面的动画，并标明是替身 CLI、编的花费。 -->
 <p align="center"><img alt="15 秒演示动画：ccx route 选出 Codex gpt-6-luna low；ccx run 把活从 Claude Code 交给 Codex，一次做完；收据写着 ccx 自己重跑的验收（通过）、另一家的审查（通过）和花费；ccx ui 在页面上显示同一张收据（替身 CLI，花费是编的，不是真实录屏）" src="docs/assets/demo.svg" width="100%"></p>
@@ -24,12 +24,11 @@ pipx install relayline && ccx setup     # setup 只问一个问题；完整步�
 
 | 承诺 | 证据 | 限制 |
 |---|---|---|
-| **便宜子智能体需要知道的事跟着任务走。** 主导对话里的约定或项目便签，会进到子智能体的派活说明。 | **实测**，[第二轮](docs/research/2026-11-27-round2.zh.md)（2026-11-26/27，Claude 主导）：带上时 48 题对 45–48 道，不带时对 2–4 道，子智能体分别是 Claude `haiku` 和 Codex `gpt-6-luna`；四个组都 Pass。 | 题是专门设计成必须有这份信息才能做对的合成题，每题一次，只在一台 Windows 机器上；不说明真实工作里这种情况多常见，也不声称省钱。 |
+| **便宜子智能体需要知道的事跟着任务走。** 主导对话里的约定或项目便签，会进到子智能体的派活说明。 | **实测**，[第二轮](docs/research/2026-11-27-round2.zh.md)（2026-11-26/27，Claude 主导）：带上时 48 题对 45–48 道，不带时对 2–4 道，子智能体分别是 Claude `haiku` 和 Codex `gpt-6-luna`；四个组都 Pass（Claude `haiku` 目前只有一轮；Codex 有两轮，另见[第一轮](docs/research/2026-11-14-unified.zh.md)）。 | 题是专门设计成必须有这份信息才能做对的合成题，每题一次，只在一台 Windows 机器上；不说明真实工作里这种情况多常见，也不声称省钱。 |
 | **「做完」是验收通过，收据写明验过多少。** ccx 自己跑你的 `--check`，另一家审查改动，收据写明验收覆盖了什么。 | **代码和测试**（替身 CLI，[`tests/`](tests)）；限制有实测：[pg3b 审计](docs/research/2026-11-03-pg3b-receipts.zh.md)里 29 张自检回执有 15 张没过隐藏测试。 | 验收只有你写的那么好；通过不等于做对。 |
 | **你能随时停，也能撤回。** `ccx stop`、`ccx resume`、`ccx undo`、`--worktree`、自主度 L0–L2。 | **代码和测试**（[`tests/test_stop.py`](tests/test_stop.py)、[`tests/test_adapters.py`](tests/test_adapters.py)）；没有真实使用的实测。 | `undo` 按 ccx 自己的快照还原，只在 git 仓库里（[细节](#你随时能停)）。 |
 
-**不承诺：** 省钱或省时间（先用便宜模型是否省钱仍是 Unknown；[留出集和 polyglot 实验](docs/measured.zh.md)里派活的墙钟约是自己做的 2.5–5 倍，
-小任务比自己做更贵）；额度用完后无缝接管（有交接记录，但接管是**实验性**的，没在真实额度耗尽时验证过，见 [docs/relay.zh.md](docs/relay.zh.md)）；
+**不承诺：** 省钱或省时间（先用便宜模型是否省钱仍是 Unknown；[各轮实测](docs/measured.zh.md)里派活的墙钟约是自己做的 2.5–5 倍，小而严格接口的任务不值得派）；额度用完后无缝接管（有交接记录，但接管是**实验性**的，没在真实额度耗尽时验证过，见 [docs/relay.zh.md](docs/relay.zh.md)）；
 Claude 子智能体的沙箱（它只是工具白名单，见[安全边界](#安全边界)）；也不承诺验收通过就一定做对。
 所有命令和开关按「实测 / 实验性 / 不推荐」标注，集中在一页：[docs/advanced.zh.md](docs/advanced.zh.md)。
 

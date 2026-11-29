@@ -12,7 +12,7 @@
 
 **Let Claude Code and Codex hand work to each other, and have ccx check it before you trust it:** the goal and project
 notes travel with the task, ccx re-runs your check itself, another vendor reads the diff, and one ledger counts the
-usage of both. The command is `ccx`; Python standard library only.
+usage of both (costs are API-equivalent estimates; a subscription spends quota). The command is `ccx`; Python standard library only.
 
 <!-- Demo placeholder: the real 60-second recording of a real event is #553 and is not made yet. Until then the
      animation below stays, labelled as stand-in CLIs and made-up costs. -->
@@ -26,13 +26,12 @@ pipx install relayline && ccx setup     # setup asks one question; the full step
 
 | Promise | Evidence | Limit |
 |---|---|---|
-| **What a cheap sub-agent needs to know goes with the task.** A convention from the lead's conversation, or a project note, reaches the sub-agent's brief. | **Measured**, [round 2](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-27-round2.md) (2026-11-26/27, Claude lead): right on 45–48 of 48 questions with it and 2–4 of 48 without, for a Claude `haiku` and a Codex `gpt-6-luna` sub-agent; all four groups Pass. | Synthetic questions built to need that information, one run each, one Windows machine; says nothing about how often it matters in real work, and no saving is claimed. |
+| **What a cheap sub-agent needs to know goes with the task.** A convention from the lead's conversation, or a project note, reaches the sub-agent's brief. | **Measured**, [round 2](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-27-round2.md) (2026-11-26/27, Claude lead): right on 45–48 of 48 questions with it and 2–4 of 48 without, for a Claude `haiku` and a Codex `gpt-6-luna` sub-agent; all four groups Pass (Claude `haiku`: one round so far; Codex: two rounds, with [round 1](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-14-unified.md)). | Synthetic questions built to need that information, one run each, one Windows machine; says nothing about how often it matters in real work, and no saving is claimed. |
 | **"Done" means a check passed, and the receipt says how much that proves.** ccx runs your `--check` itself, another vendor reviews the diff, and the receipt says what the check covered. | **Code and tests** (fake CLIs, [`tests/`](https://github.com/SUPERD6/relayline/blob/main/tests)); the limit is measured: in the [pg3b audit](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-03-pg3b-receipts.md) 15 of 29 self-checked receipts failed hidden tests. | A passing check is only as good as your check; a pass does not mean correct. |
 | **You can stop and take it back.** `ccx stop`, `ccx resume`, `ccx undo`, `--worktree`, autonomy levels L0–L2. | **Code and tests** ([`tests/test_stop.py`](https://github.com/SUPERD6/relayline/blob/main/tests/test_stop.py), [`tests/test_adapters.py`](https://github.com/SUPERD6/relayline/blob/main/tests/test_adapters.py)); not measured in real use. | `undo` restores from ccx's own snapshot, in a git repository ([details](#you-can-stop-at-any-point)). |
 
 **Not promised:** saving money or time (whether starting on a cheap model saves money is still Unknown; in the
-[hold-out and polyglot experiments](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md) delegating took about 2.5–5× the wall time, and small tasks cost
-more than doing them yourself); a seamless takeover when a quota runs out (handoff records exist, but the takeover is
+[measured rounds](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md) delegating took about 2.5–5× the wall time of doing it yourself, and small strict-interface tasks were not worth delegating); a seamless takeover when a quota runs out (handoff records exist, but the takeover is
 **experimental** and not verified on a real quota stop, see [docs/relay.md](https://github.com/SUPERD6/relayline/blob/main/docs/relay.md)); a sandbox for Claude
 sub-agents (an allow-list, see [Safety boundary](#safety-boundary)); or that a passing check means the work is right.
 Every command and switch, labelled measured / experimental / not recommended, is on one page:
