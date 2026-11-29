@@ -85,6 +85,26 @@ def test_threads_two_units_overlapping_in_time(monkeypatch):
     assert got == {"early": [PYTEST], "late": [PYTEST]}
 
 
+def test_end_unit_marks_both_rows_the_way_one_does(monkeypatch):
+    """The call the two scripts' one() makes: a unit's own 'busy now' check reaches the unit still running."""
+    w, m = watch(monkeypatch)
+    monkeypatch.setattr(PF, "between_units",
+                        lambda rep, need, ours, seen=(): ([f"busy: {PYTEST}"] if m.outside else []) + [f"busy (seen while running): {x}" for x in seen])
+    a, b = w.begin(), w.begin()
+    m.outside = [PYTEST]
+    ra = r5.end_unit(w, a, {}, False, ["x"])       # a ends while pytest is running; b has not been sampled yet
+    m.outside = []                                  # pytest is gone before b ends and before any sample saw it
+    rb = r5.end_unit(w, b, {}, False, ["x"])
+    assert ra == [f"busy: {PYTEST}"]
+    assert rb == [f"busy (seen while running): {PYTEST}"]    # before: b was clean
+
+
+def test_take_is_not_used_on_a_unit_watch():
+    import pytest
+    with pytest.raises(NotImplementedError):
+        r5.UnitWatch(["x"]).take()
+
+
 def test_batch_uses_the_same_watch():
     assert BT.r5.UnitWatch is r5.UnitWatch and issubclass(r5.UnitWatch, PF.Watch)
     assert "take" in vars(PF.Watch)        # PF.Watch (P4, P13) is untouched: its take() still exists

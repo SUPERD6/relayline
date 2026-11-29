@@ -2240,6 +2240,9 @@ class UnitWatch(PF.Watch):
         with self.lock:
             self._add(entries, skip=token)
 
+    def take(self) -> list[str]:
+        raise NotImplementedError("UnitWatch is read per unit: end(token)")
+
     def end(self, token: int) -> list[str]:
         with self.lock:
             return self.active.pop(token, [])
@@ -2248,6 +2251,14 @@ class UnitWatch(PF.Watch):
 def busy_now_of(between: list[str]) -> list[str]:
     """The `busy: <x>` entries of a between_units result, as the bare `<x>` (what is busy at the moment of the check)."""
     return [b[len("busy: "):] for b in between if b.startswith("busy: ")]
+
+
+def end_unit(watch: "UnitWatch", token: int, rep: dict, need_codex: bool, ours: list[str]) -> list[str]:
+    """A unit is over: its between-units problems (what the watcher saw while it ran, and the check now), and what the
+    check found busy right now is handed to the units still running (they overlapped it too). Used by r5 and batch."""
+    between = PF.between_units(rep, need_codex, ours, watch.end(token))
+    watch.share(token, busy_now_of(between))
+    return between
 
 
 def cmd_run(a) -> int:
@@ -2401,8 +2412,7 @@ def cmd_run(a) -> int:
         row["ts"] = time.time()
         if "fingerprint" not in row:
             row["fingerprint"] = PF.fingerprint(rep, None, None)
-        between = PF.between_units(rep, need_codex, ours, watch.end(token))
-        watch.share(token, busy_now_of(between))   # units still running overlapped it too
+        between = end_unit(watch, token, rep, need_codex, ours)
         if between:
             row["between_units"] = between
         after = PF.codex_home_after(rep, need_codex)     # the eval Codex home after this unit

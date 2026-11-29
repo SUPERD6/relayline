@@ -912,8 +912,7 @@ def cmd_run(a) -> int:
         row["ts"] = time.time()
         if "fingerprint" not in row:
             row["fingerprint"] = PF.fingerprint(rep, None, None)
-        between = PF.between_units(rep, need_codex, ours, watch.end(token))
-        watch.share(token, r5.busy_now_of(between))   # units still running overlapped it too
+        between = r5.end_unit(watch, token, rep, need_codex, ours)
         if between:
             row["between_units"] = between
         after = PF.codex_home_after(rep, need_codex)     # the eval Codex home after this unit
