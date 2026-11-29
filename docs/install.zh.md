@@ -68,9 +68,12 @@ Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
 | `codex plugin add relayline@relayline` | 能用：`installed, enabled`，版本 0.8.0，五个技能已在 Codex 的插件缓存里。 |
 | 之后在 Codex / Claude Code 会话里真正*用*这些技能 | 需要登录，未运行。 |
 
-- **`ccx setup` 能替你装 Claude 插件吗？** 目前不能（安装命令本身不需要交互，所以以后可以做）：`ccx setup` 只用 `ccx sync` 接线
-  （技能、hook、MCP）。想用插件，请自己运行上面的命令；插件启用后 `ccx sync` 会让开（见下面“不重复接线”）。
-  如果这两条命令在你机器上失败，就用 `ccx setup` 的接线，它不依赖插件市场。
+- **`ccx setup` 能替你装插件吗？** 能，作为 `ccx setup --advanced` 里的一个可选步骤（[#592](https://github.com/SUPERD6/relayline/issues/592)）：
+  `claude` / `codex` 在 PATH 上且插件还没启用时，先把上面的命令列出来，回答 yes 才运行（默认 no；会从 GitHub 下载，不需要登录）。
+  只问一个问题的默认路径和 `--yes` 都不会做这一步；不在终端里时 `ccx setup` 只列出命令。命令失败时 setup 打印
+  让你手动运行的命令，然后继续 `ccx sync` 接线，接线不依赖插件市场。参数已对照 `claude plugin install --help`
+  （Claude Code 2.1.316）和 `codex plugin add --help` / `codex plugin marketplace add --help`（codex-cli 0.164.0）
+  核对；测试用假 CLI，这次改动没有真跑安装。插件启用后 `ccx sync` 会让开（见下面“不重复接线”）。
 - **Windows 上 `CODEX_HOME` 路径很深：** Codex 在 `<CODEX_HOME>/.tmp/marketplaces/.staging/...` 下克隆仓库，
   新克隆没有长路径支持。`CODEX_HOME` 很长时（我们在前缀约 200 个字符时遇到）`marketplace add` 克隆后报 `Filename too long`
   失败（仓库里最深的文件路径 96 个字符）。默认的 `%USERPROFILE%\.codex` 没问题（前缀约 85 个字符）。遇到这个错误就缩短

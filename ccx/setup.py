@@ -92,6 +92,62 @@ def _login_ok(agent: str) -> bool | None:
         return r.returncode == 0 and "not logged in" not in out.lower()
 
 
+PLUGIN_SOURCE = "SUPERD6/relayline"     # the repository is its own marketplace (.claude-plugin/marketplace.json)
+# The install commands, checked against `claude plugin install --help` (Claude Code 2.1.316) and
+# `codex plugin add|marketplace add --help` (codex-cli 0.164.0). Needs the network; no login, no credentials.
+PLUGIN_COMMANDS = {
+    "claude": [["plugin", "install", "relayline", "--marketplace", PLUGIN_SOURCE, "--json"]],
+    "codex": [["plugin", "marketplace", "add", PLUGIN_SOURCE], ["plugin", "add", "relayline@relayline"]],
+}
+
+
+def plugin_manual(agent: str) -> str:
+    return " && ".join(f"{agent} " + " ".join(c) for c in PLUGIN_COMMANDS[agent])
+
+
+def _install_plugin(agent: str) -> str:
+    """Run the install commands of one tool; -> "" on success, else the reason. Only the last command decides: an
+    already added marketplace may refuse the first one and the plugin still installs."""
+    import subprocess
+    cmds = PLUGIN_COMMANDS[agent]
+    for i, cmd in enumerate(cmds):
+        try:
+            r = subprocess.run([*bin_argv(agent), *cmd], capture_output=True, text=True, timeout=300,
+                               stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+        except (OSError, subprocess.SubprocessError) as e:
+            return str(e)
+        if r.returncode != 0 and i == len(cmds) - 1:
+            return ((r.stderr or r.stdout or "").strip().splitlines() or [f"exit {r.returncode}"])[-1]
+    return ""
+
+
+def install_plugins(w: "Wizard", agents: list[str]) -> None:
+    """Optional, `--advanced` only: install the relayline plugin where `claude` / `codex` is on PATH. It goes over the
+    network (git clone from GitHub), so it is never part of the one-question path or --yes. Any failure only prints
+    the command to run by hand; setup goes on (wiring with `ccx sync` needs nothing from the marketplace)."""
+    from .sync import plugin_tools
+    have = plugin_tools()
+    todo = [a for a in ("claude", "codex") if a in agents and a not in have]
+    for a in ("claude", "codex"):
+        if a in have:
+            w.say(f"  {a}: the relayline plugin is already enabled")
+    if not todo:
+        return
+    w.say("  The relayline plugin (skills, and in Claude Code the hooks) can also come from the plugin marketplace:")
+    for a in todo:
+        w.say(f"    {plugin_manual(a)}")
+    if not w.ask("Install the plugin with these commands? (downloads from GitHub; no login needed)"):
+        w.say("  skipped — run the commands above yourself any time")
+        return
+    for a in todo:
+        err = _install_plugin(a)
+        if err:
+            w.say(f"  {a}: plugin install failed ({err}). Setup goes on with `ccx sync` wiring; to try by hand: "
+                  f"{plugin_manual(a)}")
+        else:
+            w.say(f"  {a}: plugin installed")
+
+
 def recent_sessions(days: float = COLD_DAYS, limit: int = COLD_FILES, now: float | None = None) -> list[tuple[str, Path]]:
     """The person's own recent Claude Code and Codex sessions (not ccx sub-runs, not sub-agents), newest first."""
     import time
@@ -223,6 +279,8 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     w.say(f"  done: hub {info['hub']}")
 
     w.step(4, "Wire both tools (session-start hook, skills, MCP)")
+    if advanced and not w.yes:          # --yes never downloads; the one-question path never asks
+        install_plugins(w, agents)
     p = paths()
     plan = sync_all(p, apply=False, parts=["skills", "memory", "hooks", "mcp"])
     if not plan.actions:
@@ -311,7 +369,9 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str])
              f'create the hub skeleton (only adds files): ccx init --hub "{where}"' + _force(where),
              "preview the wiring (session-start hook, skills, MCP): ccx sync",
              "make those changes (each changed file is backed up; `ccx uninstall` removes them): ccx sync --apply",
-             "health check: ccx doctor"]
+             "health check: ccx doctor",
+             *[f"optional, downloads from GitHub, instead of or besides the wiring: {plugin_manual(a)}"
+               for a in ("claude", "codex") if a in agents]]
     for i, t in enumerate(steps, 1):
         w.say(f"    {i}. {t}")
     w.say("  Then your first delegation:")
