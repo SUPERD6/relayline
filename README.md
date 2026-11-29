@@ -46,7 +46,7 @@ ccx setup                    # guided: one question (recommended settings); --ad
 ccx run --to codex --mode read --check "git diff --quiet -- README.md" "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try"
 ```
 
-The last line is a read-only first try: Codex reads this README and answers in three lines, on the cheapest model.
+The last line is a read-only first try: Codex reads this README and answers in three lines, on the cheapest model. The `--check` passes only if the run left `README.md` untouched; ccx runs it itself.
 From your own terminal, `--to` delegates even a very small task (stderr notes that doing it yourself is cheaper);
 when a lead session calls ccx, a task that small is still turned back to it.
 The hub `ccx setup` asks about is one folder of your own for shared memory, skills and the record of every run.
