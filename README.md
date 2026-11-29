@@ -10,12 +10,33 @@
 
 # relayline
 
-**Continue work between Claude Code and Codex, share memory and context, and keep usage in one ledger.**
-The command is `ccx`; Python standard library only.
+**Let Claude Code and Codex hand work to each other, and have ccx check it before you trust it:** the goal and project
+notes travel with the task, ccx re-runs your check itself, another vendor reads the diff, and one ledger counts the
+usage of both. The command is `ccx`; Python standard library only.
 
-- **Keep working when quota runs out (experimental):** handoff records help the other tool continue; automatic takeover after a real quota stop is not verified or guaranteed seamless.
-- **Shared memory and context:** project notes travel with the task, and a handoff carries current progress when switching leads.
-- **One ledger across tools:** see Claude Code and Codex usage together; costs are API-equivalent estimates, while subscriptions consume quota.
+<!-- Demo placeholder: the real 60-second recording of a real event is #553 and is not made yet. Until then the
+     animation below stays, labelled as stand-in CLIs and made-up costs. -->
+<p align="center"><img alt="Animated demo, 15 seconds: ccx route picks Codex gpt-6-luna low; ccx run hands the task from Claude Code to Codex and it is done in one attempt; the receipt shows the check ccx ran again (passed), another vendor's review (pass) and the cost; ccx ui shows the same receipt on its page (stand-in CLIs, made-up costs, not a real recording)" src="https://raw.githubusercontent.com/SUPERD6/relayline/main/docs/assets/demo.svg" width="100%"></p>
+
+```bash
+pipx install relayline && ccx setup     # setup asks one question; the full steps are under "Quick start"
+```
+
+### Three promises, each with its evidence
+
+| Promise | Evidence | Limit |
+|---|---|---|
+| **What a cheap sub-agent needs to know goes with the task.** A convention from the lead's conversation, or a project note, reaches the sub-agent's brief. | **Measured**, [round 2](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-27-round2.md) (2026-11-26/27, Claude lead): right on 45–48 of 48 questions with it and 2–4 of 48 without, for a Claude `haiku` and a Codex `gpt-6-luna` sub-agent; all four groups Pass. | Synthetic questions built to need that information, one run each, one Windows machine; says nothing about how often it matters in real work, and no saving is claimed. |
+| **"Done" means a check passed, and the receipt says how much that proves.** ccx runs your `--check` itself, another vendor reviews the diff, and the receipt says what the check covered. | **Code and tests** (fake CLIs, [`tests/`](https://github.com/SUPERD6/relayline/blob/main/tests)); the limit is measured: in the [pg3b audit](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-03-pg3b-receipts.md) 15 of 29 self-checked receipts failed hidden tests. | A passing check is only as good as your check; a pass does not mean correct. |
+| **You can stop and take it back.** `ccx stop`, `ccx resume`, `ccx undo`, `--worktree`, autonomy levels L0–L2. | **Code and tests** ([`tests/test_stop.py`](https://github.com/SUPERD6/relayline/blob/main/tests/test_stop.py), [`tests/test_adapters.py`](https://github.com/SUPERD6/relayline/blob/main/tests/test_adapters.py)); not measured in real use. | `undo` restores from ccx's own snapshot, in a git repository ([details](#you-can-stop-at-any-point)). |
+
+**Not promised:** saving money or time (whether starting on a cheap model saves money is still Unknown; in the
+[hold-out and polyglot experiments](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md) delegating took about 2.5–5× the wall time, and small tasks cost
+more than doing them yourself); a seamless takeover when a quota runs out (handoff records exist, but the takeover is
+**experimental** and not verified on a real quota stop, see [docs/relay.md](https://github.com/SUPERD6/relayline/blob/main/docs/relay.md)); a sandbox for Claude
+sub-agents (an allow-list, see [Safety boundary](#safety-boundary)); or that a passing check means the work is right.
+Every command and switch, labelled measured / experimental / not recommended, is on one page:
+[docs/advanced.md](https://github.com/SUPERD6/relayline/blob/main/docs/advanced.md).
 
 ## Quick start
 
@@ -45,7 +66,6 @@ has no `--check` gets a one-line reminder on stderr.
 You need Python 3.11+ and the `claude` and `codex` CLIs, logged in; DeepSeek (`dsh`, or a key in
 `DEEPSEEK_API_KEY`) is optional. `ccx -h` lists the everyday commands (run, resume, show, verify, q, undo, ui, mem, ...); `ccx advanced` (same as `ccx -h --all`) lists every group: the ones agents call to each other (board, say, reply, peek), the advanced ones (hub, several projects, install), maintenance, and the developer ones (trial, ab, bench) last, which also run as `ccx dev <command>`. Nothing was removed: old command lines work as before ([commands](https://github.com/SUPERD6/relayline/blob/main/docs/features.md#commands-everyday-first-nothing-removed)).
 
-<p align="center"><img alt="Animated demo, 15 seconds: ccx route picks Codex gpt-6-luna low; ccx run hands the task from Claude Code to Codex and it is done in one attempt; the receipt shows the check ccx ran again (passed), another vendor's review (pass) and the cost; ccx ui shows the same receipt on its page (stand-in CLIs, made-up costs)" src="https://raw.githubusercontent.com/SUPERD6/relayline/main/docs/assets/demo.svg" width="100%"></p>
 
 ## You can stop at any point
 
