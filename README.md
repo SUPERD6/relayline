@@ -43,7 +43,7 @@ Every command and switch, labelled measured / experimental / not recommended, is
 claude plugin install relayline --marketplace SUPERD6/relayline   # the skills and hooks in Claude Code (2.1.275+)
 pipx install relayline                                            # ccx itself, for your terminal and Codex
 ccx setup                    # guided: one question (recommended settings); --advanced asks every step
-ccx run --to codex --mode read --check "git diff --quiet -- README.md" "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try"
+ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try" --check "git diff --quiet -- README.md"
 ```
 
 The last line is a read-only first try: Codex reads this README and answers in three lines, on the cheapest model. The `--check` passes only if the run left `README.md` untouched; ccx runs it itself.

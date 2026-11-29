@@ -38,7 +38,7 @@ Claude 子智能体的沙箱（它只是工具白名单，见[安全边界](#安
 claude plugin install relayline --marketplace SUPERD6/relayline   # Claude Code 里的技能和 hook（2.1.275+）
 pipx install relayline                                            # ccx 本体，给终端和 Codex 用
 ccx setup                    # 向导：只问一个问题（推荐设置）；--advanced 逐步询问
-ccx run --to codex --mode read --check "git diff --quiet -- README.md" "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try"
+ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try" --check "git diff --quiet -- README.md"
 ```
 
 最后一行是只读的第一次试用：Codex 读这份 README，用最便宜的模型三行作答；`--check` 只在这次运行没改动 `README.md` 时才通过，由 ccx 自己再跑一遍（命令和英文版一致。你在自己的终端里用 `--to`
