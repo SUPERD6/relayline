@@ -92,6 +92,78 @@ def _login_ok(agent: str) -> bool | None:
         return r.returncode == 0 and "not logged in" not in out.lower()
 
 
+PLUGIN_SOURCE = "SUPERD6/relayline"     # the repository is its own marketplace (.claude-plugin/marketplace.json)
+# The install commands, checked against `claude plugin install --help` (Claude Code 2.1.316) and
+# `codex plugin add|marketplace add --help` (codex-cli 0.164.0). Needs the network; no login, no credentials.
+PLUGIN_COMMANDS = {
+    "claude": [["plugin", "install", "relayline", "--marketplace", PLUGIN_SOURCE, "--json"]],
+    "codex": [["plugin", "marketplace", "add", PLUGIN_SOURCE], ["plugin", "add", "relayline@relayline"]],
+}
+
+
+def plugin_manual(agent: str) -> list[str]:
+    """The commands to run by hand, one per line (no `&&`: Windows PowerShell 5.1 has none); --json is for ccx's own use."""
+    return [f"{agent} " + " ".join(c for c in cmd if c != "--json") for cmd in PLUGIN_COMMANDS[agent]]
+
+
+def _install_plugin(agent: str) -> str:
+    """Run the install commands of one tool; -> "" on success, else the reason. Only the last command decides: an
+    already added marketplace may refuse the first one and the plugin still installs (then its error is added)."""
+    import subprocess
+    from .runners import group_flags, kill_tree
+    cmds, first = PLUGIN_COMMANDS[agent], ""
+    for i, cmd in enumerate(cmds):
+        try:
+            proc = subprocess.Popen([*bin_argv(agent), *cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                                    **group_flags())
+            try:
+                out, err = proc.communicate(timeout=300)
+            except subprocess.TimeoutExpired:
+                kill_tree(proc.pid)             # a .cmd shim's children keep the pipes open otherwise
+                proc.kill()
+                proc.communicate()
+                return "timed out after 300 s"
+        except (OSError, subprocess.SubprocessError) as e:
+            return str(e)
+        if proc.returncode != 0:
+            msg = ((err or out or "").strip().splitlines() or [f"exit {proc.returncode}"])[-1]
+            if i == len(cmds) - 1:
+                return f"{first}; then: {msg}" if first else msg
+            first = msg
+    return ""
+
+
+def install_plugins(w: "Wizard", agents: list[str]) -> None:
+    """Optional, `--advanced` only: install the relayline plugin where `claude` / `codex` is on PATH. It goes over the
+    network (git clone from GitHub), so it is never part of the one-question path or --yes. Any failure only prints
+    the command to run by hand; setup goes on (wiring with `ccx sync` needs nothing from the marketplace)."""
+    from .sync import plugin_tools
+    have = plugin_tools()
+    todo = [a for a in ("claude", "codex") if a in agents and a not in have]
+    for a in ("claude", "codex"):
+        if a in have:
+            w.say(f"  {a}: the relayline plugin is already enabled")
+    if not todo:
+        return
+    w.say("  The relayline plugin (skills, and in Claude Code the hooks) can also come from the plugin marketplace:")
+    for a in todo:
+        for line in plugin_manual(a):
+            w.say(f"    {line}")
+    if not w.ask("Install the plugin with these commands? (downloads from GitHub; no login needed)"):
+        w.say("  skipped — run the commands above yourself any time")
+        return
+    for a in todo:
+        w.say(f"  {a}: installing the plugin (downloads from GitHub, may take a minute)...")
+        err = _install_plugin(a)
+        if err:
+            w.say(f"  {a}: plugin install failed ({err}). Setup goes on with `ccx sync` wiring; to try by hand, in order:")
+            for line in plugin_manual(a):
+                w.say(f"    {line}")
+        else:
+            w.say(f"  {a}: plugin installed")
+
+
 def recent_sessions(days: float = COLD_DAYS, limit: int = COLD_FILES, now: float | None = None) -> list[tuple[str, Path]]:
     """The person's own recent Claude Code and Codex sessions (not ccx sub-runs, not sub-agents), newest first."""
     import time
@@ -223,6 +295,8 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     w.say(f"  done: hub {info['hub']}")
 
     w.step(4, "Wire both tools (session-start hook, skills, MCP)")
+    if advanced and not w.yes:          # --yes never downloads; the one-question path never asks
+        install_plugins(w, agents)
     p = paths()
     plan = sync_all(p, apply=False, parts=["skills", "memory", "hooks", "mcp"])
     if not plan.actions:
@@ -270,6 +344,11 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     return 0
 
 
+def _plugged() -> set[str]:
+    from .sync import plugin_tools
+    return plugin_tools()
+
+
 def _login_todo(logged_out: list[str]) -> list[str]:
     return [f"log in to {a}: {LOGIN[a]}" for a in logged_out]
 
@@ -311,7 +390,9 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str])
              f'create the hub skeleton (only adds files): ccx init --hub "{where}"' + _force(where),
              "preview the wiring (session-start hook, skills, MCP): ccx sync",
              "make those changes (each changed file is backed up; `ccx uninstall` removes them): ccx sync --apply",
-             "health check: ccx doctor"]
+             "health check: ccx doctor",
+             *[f"optional, downloads from GitHub (the plugin brings skills, and in Claude Code the hooks; MCP stays with ccx sync): {line}"
+               for a in ("claude", "codex") if a in agents and a not in _plugged() for line in plugin_manual(a)]]
     for i, t in enumerate(steps, 1):
         w.say(f"    {i}. {t}")
     w.say("  Then your first delegation:")

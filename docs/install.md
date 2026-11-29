@@ -75,9 +75,14 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
 | `codex plugin add relayline@relayline` | Works: `installed, enabled`, version 0.8.0, the five skills are in Codex's plugin cache. |
 | Codex or Claude Code then *using* the skills in a session | Needs login, not run. |
 
-- **Can `ccx setup` install the Claude plugin for you?** No, not today (the install command itself needs no prompt, so it could): `ccx setup` only wires with `ccx sync` (skills, hooks, MCP). To use the plugin, run the commands
-  above yourself; where the plugin is enabled, `ccx sync` steps aside (see "No double wiring" below). If either
-  command fails on your machine, use `ccx setup`'s wiring instead; it needs nothing from the marketplace.
+- **Can `ccx setup` install the plugin for you?** Yes, as an optional step of `ccx setup --advanced` ([#592](https://github.com/SUPERD6/relayline/issues/592)):
+  where `claude` / `codex` is on PATH and the plugin is not enabled yet, it shows the commands above and runs them
+  only after a yes (default no; it downloads from GitHub, needs no login). The one-question default path and `--yes`
+  never do it, and without a terminal `ccx setup` only lists the commands. If a command fails, setup prints the
+  command to run by hand and goes on with the `ccx sync` wiring; it needs nothing from the marketplace. The
+  arguments were checked against `claude plugin install --help` (Claude Code 2.1.316) and `codex plugin add --help` /
+  `codex plugin marketplace add --help` (codex-cli 0.164.0); the tests use fake CLIs, the real install was not run
+  by this change. Where the plugin is enabled, `ccx sync` steps aside (see "No double wiring" below).
 - **Windows and a deep `CODEX_HOME`:** Codex clones the repository under `<CODEX_HOME>/.tmp/marketplaces/.staging/...`
   and a fresh clone has no long-path support. With a long `CODEX_HOME` (we hit it at about 200 characters of
   prefix) `marketplace add` fails with `Filename too long` after the clone (the repository's deepest file is 96

@@ -42,6 +42,16 @@ if argv[:2] == ["login", "status"]:
     # FAKE_CODEX_LOGIN: what `codex login status` prints instead (exit 1 when it says "Not logged in")
     out = os.environ.get("FAKE_CODEX_LOGIN") or "Logged in using ChatGPT"
     print(out); sys.exit(1 if "not logged in" in out.lower() else 0)
+if argv[:2] == ["plugin", "marketplace"]:
+    sys.exit(0)
+if argv[:2] == ["plugin", "add"]:
+    # FAKE_PLUGIN=fail: the install fails (exit 1); otherwise the plugin is enabled in config.toml
+    if os.environ.get("FAKE_PLUGIN") == "fail":
+        print("Error: could not reach github.com", file=sys.stderr); sys.exit(1)
+    from pathlib import Path
+    (Path(os.environ["CODEX_HOME"]) / "config.toml").write_text(
+        '[plugins."relayline@relayline"]\nenabled = true\n', encoding="utf-8")
+    print("installed, enabled"); sys.exit(0)
 if argv[:1] == ["agents"]:
     print("thread-123  running  my desktop session"); sys.exit(0)
 if argv[:1] in (["archive"], ["unarchive"]):

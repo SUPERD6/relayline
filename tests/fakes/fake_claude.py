@@ -35,6 +35,13 @@ if argv[:1] == ["--version"]:
 if argv[:2] == ["auth", "status"]:
     out = os.environ.get("FAKE_CLAUDE_AUTH")
     print(out if out else json.dumps({"loggedIn": True, "authMethod": "claude.ai"})); sys.exit(0)
+if argv[:2] == ["plugin", "install"]:
+    # FAKE_PLUGIN=fail: the install fails (exit 1); otherwise it "installs": the plugin is enabled in settings.json
+    if os.environ.get("FAKE_PLUGIN") == "fail":
+        print("Error: could not reach github.com", file=sys.stderr); sys.exit(1)
+    sj = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
+    sj.write_text(json.dumps({"enabledPlugins": {"relayline@relayline": True}}), encoding="utf-8")
+    print(json.dumps({"success": True, "plugin": "relayline@relayline"})); sys.exit(0)
 if argv[:2] == ["mcp", "get"]:
     sys.exit(1)
 if argv[:2] == ["mcp", "add-json"]:
