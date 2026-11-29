@@ -43,7 +43,9 @@ class SetupPlugin(Env):
         self.assertIn("claude: plugin installed", out)
         self.assertIn("codex: plugin installed", out)
         # `ccx sync` then sees the plugin enabled and steps aside, as it always did (no double wiring)
-        self.assertIn("relayline plugin", out)
+        self.assertIn("(skip) Claude hooks: the relayline plugin runs them", out)
+        self.assertIn("Make these changes?", "|".join(asked))      # the answers above line up with the questions
+        self.assertNotIn("Run one tiny real task", out)
 
     def test_no_installs_nothing_and_prints_the_commands(self):
         rc, asked, out = self.run_setup(["", "y", "n", "y", "n", "n"], advanced=True)
@@ -59,7 +61,9 @@ class SetupPlugin(Env):
         self.assertEqual(rc, 0, out)
         self.assertIn("claude: plugin install failed (Error: could not reach github.com)", out)
         self.assertIn("codex: plugin install failed", out)
-        self.assertIn("to try by hand: claude plugin install", out)
+        self.assertIn("to try by hand, in order:", out)
+        self.assertIn("    claude plugin install relayline --marketplace SUPERD6/relayline", out)
+        self.assertNotIn("&&", out.split("plugin install failed")[1])
         self.assertIn("[5/7] Health check", out)               # setup ran to the end
         self.assertNotIn("plugin installed", out)
 

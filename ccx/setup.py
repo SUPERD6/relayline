@@ -101,23 +101,36 @@ PLUGIN_COMMANDS = {
 }
 
 
-def plugin_manual(agent: str) -> str:
-    return " && ".join(f"{agent} " + " ".join(c) for c in PLUGIN_COMMANDS[agent])
+def plugin_manual(agent: str) -> list[str]:
+    """The commands to run by hand, one per line (no `&&`: Windows PowerShell 5.1 has none); --json is for ccx's own use."""
+    return [f"{agent} " + " ".join(c for c in cmd if c != "--json") for cmd in PLUGIN_COMMANDS[agent]]
 
 
 def _install_plugin(agent: str) -> str:
     """Run the install commands of one tool; -> "" on success, else the reason. Only the last command decides: an
-    already added marketplace may refuse the first one and the plugin still installs."""
+    already added marketplace may refuse the first one and the plugin still installs (then its error is added)."""
     import subprocess
-    cmds = PLUGIN_COMMANDS[agent]
+    from .runners import group_flags, kill_tree
+    cmds, first = PLUGIN_COMMANDS[agent], ""
     for i, cmd in enumerate(cmds):
         try:
-            r = subprocess.run([*bin_argv(agent), *cmd], capture_output=True, text=True, timeout=300,
-                               stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+            proc = subprocess.Popen([*bin_argv(agent), *cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                                    **group_flags())
+            try:
+                out, err = proc.communicate(timeout=300)
+            except subprocess.TimeoutExpired:
+                kill_tree(proc.pid)             # a .cmd shim's children keep the pipes open otherwise
+                proc.kill()
+                proc.communicate()
+                return "timed out after 300 s"
         except (OSError, subprocess.SubprocessError) as e:
             return str(e)
-        if r.returncode != 0 and i == len(cmds) - 1:
-            return ((r.stderr or r.stdout or "").strip().splitlines() or [f"exit {r.returncode}"])[-1]
+        if proc.returncode != 0:
+            msg = ((err or out or "").strip().splitlines() or [f"exit {proc.returncode}"])[-1]
+            if i == len(cmds) - 1:
+                return f"{first}; then: {msg}" if first else msg
+            first = msg
     return ""
 
 
@@ -135,15 +148,18 @@ def install_plugins(w: "Wizard", agents: list[str]) -> None:
         return
     w.say("  The relayline plugin (skills, and in Claude Code the hooks) can also come from the plugin marketplace:")
     for a in todo:
-        w.say(f"    {plugin_manual(a)}")
+        for line in plugin_manual(a):
+            w.say(f"    {line}")
     if not w.ask("Install the plugin with these commands? (downloads from GitHub; no login needed)"):
         w.say("  skipped — run the commands above yourself any time")
         return
     for a in todo:
+        w.say(f"  {a}: installing the plugin (downloads from GitHub, may take a minute)...")
         err = _install_plugin(a)
         if err:
-            w.say(f"  {a}: plugin install failed ({err}). Setup goes on with `ccx sync` wiring; to try by hand: "
-                  f"{plugin_manual(a)}")
+            w.say(f"  {a}: plugin install failed ({err}). Setup goes on with `ccx sync` wiring; to try by hand, in order:")
+            for line in plugin_manual(a):
+                w.say(f"    {line}")
         else:
             w.say(f"  {a}: plugin installed")
 
@@ -328,6 +344,11 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     return 0
 
 
+def _plugged() -> set[str]:
+    from .sync import plugin_tools
+    return plugin_tools()
+
+
 def _login_todo(logged_out: list[str]) -> list[str]:
     return [f"log in to {a}: {LOGIN[a]}" for a in logged_out]
 
@@ -370,8 +391,8 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str])
              "preview the wiring (session-start hook, skills, MCP): ccx sync",
              "make those changes (each changed file is backed up; `ccx uninstall` removes them): ccx sync --apply",
              "health check: ccx doctor",
-             *[f"optional, downloads from GitHub, instead of or besides the wiring: {plugin_manual(a)}"
-               for a in ("claude", "codex") if a in agents]]
+             *[f"optional, downloads from GitHub (the plugin brings skills, and in Claude Code the hooks; MCP stays with ccx sync): {line}"
+               for a in ("claude", "codex") if a in agents and a not in _plugged() for line in plugin_manual(a)]]
     for i, t in enumerate(steps, 1):
         w.say(f"    {i}. {t}")
     w.say("  Then your first delegation:")
