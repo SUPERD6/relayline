@@ -94,3 +94,4 @@ English translations (the Chinese text is authoritative); `prereg/` lists them i
 | 2026-11-05 | [Round 2 (A to D)](prereg/2026-11-05-round2.md) |
 | 2026-11-07 | [Unified evaluation](prereg/2026-11-07-unified.md) |
 | 2026-11-16 | [Round 2 of the unified evaluation](prereg/2026-11-16-round2.md) |
+| 2026-11-28 | [Baseline comparison (draft, not frozen)](prereg/2026-11-28-baseline.md) |
