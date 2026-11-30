@@ -48,7 +48,7 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py:36-46`）
 
 - **自主度档位**：L0 只给建议，L1（默认）让主导在写入前停下等你批准，L2 自己派并可能合并小的、检查过的分支。这些约束的是
   照 ccx 输出办事的主导，挡不住被带偏的主导。`ccx autonomy set L0 --project 名字`；项目也可以在 `.ccx/autonomy.toml` 里把自己压低。
-- **`--mode read`**：只读沙箱 / 只读工具，用于审查和分析。
+- **`--mode read`**：只读沙箱 / 只读工具，用于审查和分析。Claude 的 read 是一份允许清单（Read/Grep/Glob、`git status|diff|log`、`ls`），外加拒绝任何含 `--out*`、或 `--`/`--o`/`--ou` 后面紧跟引号或反斜杠的 `git` 命令，因为 `git diff --output=<文件>` 能写到任意路径（#650）。这条 deny 只是部分防护：它拿命令原文做文字匹配，不是系统级隔离。2026-11-30 用 Claude Code 2.1.316（Windows）在 `git diff`、`git log`、`git show` 上实测，它拦住了常见写法：普通写法（`--output=x`）、空格分开（`--output x`）、缩写（`--out=x`、`--outpu=x`）、整个参数加引号（`"--output=x"`、`'--output=x'`）、选项名里夹引号或反斜杠（`--"output"=x`、`--o"utput"=x`、`--\output=x`）；`git diff`、`git log --oneline`、`git status` 照常能用。已知可以绕过：同一次实测里，把开头的 `--` 本身拆开的写法没被拒、写出了文件：`-""-output=x`、`-\-output=x`、`-''-output=x`、`-"-"output=x`（#650 保持打开；改成检查解析后参数、替代文字匹配的修法在 #706 跟踪）。没测：shell 重定向（`git diff > 路径`）、仓库配置里的执行路径（`diff.external`、textconv、`core.fsmonitor`）（#682）、其它系统和版本。所以 Claude 的 read 模式不是写入屏障，这和 Claude 的允许清单不是沙箱是同一个道理。Codex 的 read 是它自己的 `read-only` 沙箱。
 - **`--worktree`**：改动落在仓库旁边的分支 `ccx/<run>`，不碰你的工作区。即使 brief 要求提交，也会告诉子智能体不要提交；ccx 不把 Codex 的沙箱扩到 git 目录（worktree 的 git 目录在主仓库 `.git` 下，提交需要那里共享的 objects 和 `refs/heads/ccx/` 可写）。单独 `ccx run --worktree` 的改动留着不提交：回执里的 `commit_state` 列出这些文件由你提交，子智能体若仍然提交了也会标出来。`ccx q` 和 batch lanes 会自己在 worktree 里按块提交（#334）。
 - **`ccx undo <run_id> --apply`**：把原地写入的文件放回去；新文件挪到一边，不删除。（worktree 运行没有快照：删分支即可。）
 - **intake**：`intake.github` 只指向你自己的私有仓库；ccx 拒绝公开仓库。

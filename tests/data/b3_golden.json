@@ -122,6 +122,8 @@
    "dontAsk",
    "--allowed-tools",
    "Read Grep Glob Bash(git status:*) Bash(git diff:*) Bash(git log:*) Bash(ls:*)",
+   "--disallowed-tools",
+   "Bash(git * --out*) Bash(git *--out*) Bash(git *--\"*) Bash(git *--o\"*) Bash(git *--ou\"*) Bash(git *--'*) Bash(git *--o'*) Bash(git *--ou'*) Bash(git *--//*) Bash(git *--o//*) Bash(git *--ou//*)",
    "--tools",
    "Read,Grep,Glob,Bash",
    "--exclude-dynamic-system-prompt-sections",
