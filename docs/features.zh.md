@@ -44,7 +44,7 @@ UI 服务开着时，观察器把新的开始 / 完成状态写成 `kind: run` �
 | **4. 分工合作** | 5 个问题打出难度 → 选智能体、模型、强度并给出成功率；算下来自己做更划算或该先拆，就直接说不派。`ccx batch` / `ccx q` 并行（热车道是实验性、已测不推荐，见下方结果），长任务断了 `ccx task resume` 接着做。 | 选模型真机可用，但先验没校准；队列只有模拟测试 |
 | **5. 省和高效** | 子智能体精简启动；另列的 B3 精简开关是实验性、已测不推荐（见下方结果）；`ccx lead` 看主导每轮重读多少（`--breakdown` 拆开看、`--cache` 找缓存断在哪、`--suggest` 给主导自己的档位建议）；`ccx sum` 只把大段输出里要紧的给主导。 | 工具都在，省多少取决于用法；另列的 B3 未证明可靠节省 |
 | **6. 信任之前先检查** | ccx 自己重跑验收命令（`--check`）；另一家的模型独立审查改动（`--review`）；每次记对错（`ccx verify --ok 0 --reason wrong`），没人判的 12 小时后按证据记“大概对/错”；`ccx trial` 做一周正式对比。 | 检查机制真机可用；自动结论还没被抽查过。**不承诺质量不掉：**委派时质量可能下降（pg1：主导自己做 25/30，委派 12/30，子智能体是便宜的 luna-low，所以下降一部分来自模型选择，不只是 ccx；第 5 轮首次 ccx 17/20 对自己 19/20，那是该轮修复之前的结果，之后的 ccx 运行是 18-20/20；另外，B3 的精简开关 `clean = true` 对比日常配置输了 3 对，27/30 对 30/30，没过登记规则），检查通过也不等于做对了。数字见 [pg1](measured.zh.md#外部基准polyglot-pg12026-10-31)、[第 5 轮](measured.zh.md#第-5-轮开发集)、[B3 报告](research/2026-10-31-b3-lean-switches.zh.md) |
-| **7. 不丢可控** | 改配置先预演、真改前备份；`ccx undo` 撤回某次运行的改动；`--mode read` / `--worktree` 不动工作区；子智能体不能再派子智能体；`ccx ui` 在本机显示谁在干什么、什么等你拍板，按钮（停下、记对错、再改一轮、改预算）先给你看要运行的 `ccx` 命令，再点一次才运行。 | 真机可用；`ccx ui` 在 Edge 和桌面端内置浏览器里开过 |
+| **7. 不丢可控** | 改配置先预演、真改前备份；`ccx undo` 撤回某次运行的改动；`--worktree` 让 Codex 的改动（和 Claude 的 Edit/Write）不落在你的工作区，Claude 的命令行命令仍可能碰到别的文件夹（`--mode read` 在 Codex 上是沙箱，Claude 的不是写入屏障）；子智能体不能再派子智能体；`ccx ui` 在本机显示谁在干什么、什么等你拍板，按钮（停下、记对错、再改一轮、改预算）先给你看要运行的 `ccx` 命令，再点一次才运行。 | 真机可用；`ccx ui` 在 Edge 和桌面端内置浏览器里开过 |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
@@ -593,7 +593,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 
 ## 安全边界
 
-- 子智能体默认**可以改文件**（Codex `workspace-write` 沙箱；Claude `acceptEdits` 加工具白名单，只放行 git/python/pytest/npm/node 命令）。只想让它分析时加 `--mode read`。多个并行写任务自动放进不同 git worktree。
+- 子智能体默认**可以改文件**（Codex `workspace-write` 沙箱；Claude `acceptEdits` 加工具白名单，只放行 git/python/pytest/npm/node 命令）。只想让它分析时加 `--mode read`（Codex 的是沙箱；Claude 的是允许清单（顶多有部分禁止规则，#672），不是写入屏障，见 #650）。多个并行写任务自动放进不同 git worktree。
 - Worktree 位置：`[worktree] location = "sibling"` 保留原默认目录
   `<repo 父目录>/.ccx-worktrees/<repo 名>/<run_id>`。用 `ccx config set worktree.location inside` 把新 worktree 放到
   `<repo>/.ccx/worktrees/<run_id>`，位于项目文件夹内；设回 `sibling` 即恢复默认。复用 hub 的覆盖顺序
