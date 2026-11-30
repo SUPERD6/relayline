@@ -8,6 +8,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import b3_capture as B  # noqa: E402
 
@@ -66,5 +68,38 @@ def test_a_fork_read_run_leaves_them_out_too():
 
 def test_state_when_the_permissions_choose_their_own_sources():
     assert repo_settings_state({}, []) == "ignored"
-    assert repo_settings_state({}, ["--setting-sources", "project"]).startswith("loaded: the permissions")
+    assert "(loads the repo's settings)" in repo_settings_state({}, ["--setting-sources", "project"])
+    assert "(leaves the repo's settings out)" in repo_settings_state({}, ["--setting-sources=user"])
+    assert repo_settings_state({}, ["--setting-sources=user,local"]).startswith("not managed")
     assert repo_settings_state({"claude_subagent": {"read_ignore_repo_settings": False}}, []).startswith("loaded")
+
+
+def _inv(tmp_path, monkeypatch, perm, **kw):
+    from ccx.agents.claude import claude_invocation
+    for k in ("CCX_CLAUDE_NO_SKILLS", "CCX_CLAUDE_SETTING_SOURCES", "CCX_CLAUDE_SETTINGS"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("CCX_CLAUDE_BIN", str(Path(__file__).parent / "fakes" / "fake_claude.py"))
+    return claude_invocation(model="haiku", effort="low", perm=perm, cwd=tmp_path, prompt="x", run_dir=tmp_path,
+                             repo_settings=False, **kw).argv
+
+
+def test_provider_and_resume_starts_carry_it(tmp_path, monkeypatch):
+    bare = _inv(tmp_path, monkeypatch, ["--bare"])                        # a provider run (--bare)
+    assert "--bare" in bare and sources(bare) == ["user"]
+    resumed = _inv(tmp_path, monkeypatch, [], resume_id="sess-1")
+    assert resumed[resumed.index("--resume") + 1] == "sess-1" and sources(resumed) == ["user"]
+
+
+@pytest.mark.parametrize("own", [["--setting-sources", "user,project"], ["--setting-sources=user,project"]])
+def test_own_setting_sources_are_never_doubled(tmp_path, monkeypatch, own):
+    argv = _inv(tmp_path, monkeypatch, list(own))
+    assert sum(a == "--setting-sources" or a.startswith("--setting-sources=") for a in argv) == 1
+
+
+def test_own_sources_without_repo_layers_do_not_warn(capsys):
+    perm = ('[permissions.claude]\nread = ["--permission-mode", "dontAsk", "--allowed-tools", "Read",'
+            ' "--setting-sources=user"]\n')
+    got = B.capture("claude", "read", tiers_extra=perm)
+    assert got["record"]["read_repo_settings"].startswith("not managed")
+    assert sum(a.startswith("--setting-sources") for a in got["argv"]) == 1
+    assert "read mode" not in capsys.readouterr().err.replace("read-mode guard", "")

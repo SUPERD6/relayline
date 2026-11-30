@@ -53,6 +53,16 @@ def without_repo_sources(sources: str) -> str:
                     if s.strip() and s.strip() not in REPO_SETTING_SOURCES)
 
 
+def passed_setting_sources(argv: list[str]) -> str | None:
+    """The --setting-sources value argv already passes (`--setting-sources X` or `--setting-sources=X`), else None."""
+    for i, a in enumerate(argv):
+        if a == "--setting-sources":
+            return argv[i + 1] if i + 1 < len(argv) else ""
+        if a.startswith("--setting-sources="):
+            return a.split("=", 1)[1]
+    return None
+
+
 # A command line ends at 32767 characters on Windows (CreateProcess; Python raises `[WinError 206]`). A unit that
 # denies hundreds of folders makes the --settings JSON longer than that (#585, round-2 eval B: 39 of 39 starts failed).
 # Past this size the JSON goes to a file in the run's folder and `--settings` gets its path (claude 2.1.316 --help:
@@ -109,12 +119,15 @@ def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pr
     if no_skills and "--strict-mcp-config" not in argv:
         argv += ["--strict-mcp-config"]
     sources = CLEAN_SETTING_SOURCES if clean else os.environ.get("CCX_CLAUDE_SETTING_SOURCES", "").strip()
-    if not repo_settings and "--setting-sources" not in argv:
+    own_sources = passed_setting_sources(argv) is not None
+    if not repo_settings and not own_sources:
         # read mode (#719): no .claude/settings.json / settings.local.json from the task repo (hooks, env, allow
         # rules); the user layer stays unless clean / CCX_CLAUDE_SETTING_SOURCES left it out. The repo's CLAUDE.md
-        # is not loaded either (measured): the sub-agent can still Read it
+        # is not loaded either (measured): the sub-agent can still Read it. The value may be "" (clean + read): it
+        # goes as its own argv item, never through a shell, on every start path (subprocess list argv); claude
+        # 2.1.316 accepted it in the live check (no repo hook ran)
         argv += ["--setting-sources", without_repo_sources(sources)]
-    elif sources and "--setting-sources" not in argv:
+    elif sources and not own_sources:
         # opt-in (an evaluation's clean room): which settings layers load, e.g. "project,local" leaves out the
         # user's ~/.claude/settings.json and its hooks (claude 2.1.309 --help: --setting-sources user,project,local)
         argv += ["--setting-sources", sources]
