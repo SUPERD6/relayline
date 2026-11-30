@@ -141,6 +141,17 @@ class TestRead(unittest.TestCase):
             self.assertEqual(transcript.redact(f"a {s} b").count("[redacted]"), 1, s)
         self.assertEqual(transcript.redact("plain words"), "plain words")
 
+    def test_redact_more_formats(self):
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.fakesig1234"
+        for s in ("github_pat_" + "A1b2" * 8, "sk_live_" + "x" * 24, "rk_test_" + "y" * 24,
+                  "AIzaSy" + "z" * 33, jwt):
+            self.assertEqual(transcript.redact(f"a {s} b"), "a [redacted] b", s)
+        pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZWZha2U=\n-----END OPENSSH PRIVATE KEY-----"
+        self.assertEqual(transcript.redact(f"k {pem} after"), "k [redacted] after")
+        cut = transcript.redact("k -----BEGIN RSA PRIVATE KEY-----\nZmFrZQ==\nmore")   # no END: cut off
+        self.assertEqual(cut, "k [redacted]")
+        self.assertEqual(transcript.redact("-----BEGIN CERTIFICATE----- x"), "-----BEGIN CERTIFICATE----- x")
+
 
 class TestCommand(Env):
     def test_codex_from_transcript(self):
