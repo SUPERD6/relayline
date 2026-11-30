@@ -194,3 +194,31 @@ def test_empty_or_missing_ledger(tmp_path):
 def test_bad_cutoff():
     with pytest.raises(SystemExit):
         BM.main(["--cutoff", "tomorrow-ish"])
+
+
+def test_files_changed_larger_than_git_count_is_unclassified(hub):
+    hub.run(stat="1 file changed, 10 insertions(+)", files=["a.py", "b.py", "c.py"])
+    hub.run(stat="1 file changed, 10 insertions(+); 2 new untracked files", files=["a.py"])
+    d = hub.build()
+    assert d["counts"]["unclassified"] == 2 and d["unclassified_untracked"] == 1
+
+
+def test_latest_ts_wins_even_if_appended_out_of_order(hub):
+    hub.run("x", day="2026-12-05", status="running")
+    hub.lines.insert(0, hub.lines.pop())                # file order: the later row first ...
+    hub.run("x", day="2026-12-02")                      # ... then an earlier done row
+    assert hub.build()["runs_deduped"] == 0             # the latest row (running) decides
+
+
+def test_same_comparable_count_as_daily(hub):
+    from ccx import daily, ledger
+    hub.run(); hub.run(label="eval-x"); hub.run(label="review:q"); hub.run(ephemeral=True); hub.run(status="running")
+    hub.run()
+    d = hub.build()
+    rows = ledger.rows(hub.p)
+    assert d["runs_deduped"] == daily._real_use(rows, [], {}, "2026-12-01", timezone.utc)["comparable"]
+
+
+def test_dotdot_run_id_is_not_read(hub):
+    hub.lines.append(json.dumps({"run_id": "..", "ts": at("2026-12-01"), "label": "w", "status": "done"}))
+    assert hub.build()["counts"]["unclassified"] == 1

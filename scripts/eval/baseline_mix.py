@@ -12,7 +12,8 @@ Which runs count: the same "comparable real delegation" as `ccx report --daily -
 one per `run_id` (the last row of a run up to the cutoff: an escalation, resume or fix is the same run).
 
 How a run gets its layer (T = lines added + deleted in `diffstat`, tests and docs included, so an upper bound of the
-code lines; F = files in `files_changed` that are not tests, docs or `.pyi`):
+code lines; F = files in `files_changed` that are not tests, docs or `.pyi`; Python-project convention, so `*.test.ts` or
+`__tests__/` count as code; `files_changed` is the sub-agent's own list, so F larger than git's file count -> unclassified):
 
     missing / unreadable diffstat or files_changed, or untracked new files (their lines are not in T)  -> unclassified
     F >= 5                                      -> out_of_scope
@@ -47,7 +48,7 @@ TEST_DIRS = {"tests", "test", "testing"}
 DOC_DIRS = {"docs", "doc"}
 DOC_SUFFIXES = {".md", ".rst", ".txt", ".adoc"}
 
-_SHORTSTAT = re.compile(r"\d+ files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?$")
+_SHORTSTAT = re.compile(r"(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?$")
 _UNTRACKED = re.compile(r"\d+ new untracked files?$")
 
 
@@ -72,11 +73,11 @@ def is_code_file(name: str) -> bool:
     return PurePosixPath(low).suffix not in DOC_SUFFIXES
 
 
-def parse_diffstat(text) -> tuple[int | None, bool]:
-    """(T, has untracked files) from a `diffstat` string; T is None when it cannot be read."""
+def parse_diffstat(text) -> tuple[int | None, bool, int | None]:
+    """(T, has untracked files, files in the tracked part) from a `diffstat` string; T is None when unreadable."""
     if not isinstance(text, str):
-        return None, False
-    total, untracked, seen = 0, False, False
+        return None, False, None
+    total, untracked, seen, nfiles = 0, False, False, 0
     for part in (x.strip() for x in text.split(";")):
         if part == "no changes":
             seen = True
@@ -85,10 +86,11 @@ def parse_diffstat(text) -> tuple[int | None, bool]:
         else:
             m = _SHORTSTAT.fullmatch(part)
             if not m:
-                return None, untracked
-            total += int(m.group(1) or 0) + int(m.group(2) or 0)
+                return None, untracked, None
+            nfiles += int(m.group(1))
+            total += int(m.group(2) or 0) + int(m.group(3) or 0)
             seen = True
-    return (total if seen else None), untracked
+    return (total if seen else None), untracked, nfiles
 
 
 def code_files(value) -> int | None:
@@ -97,9 +99,11 @@ def code_files(value) -> int | None:
     return len({x.replace("\\", "/") for x in value if is_code_file(x)})
 
 
-def stratum(t: int | None, untracked: bool, f: int | None) -> str:
+def stratum(t: int | None, untracked: bool, f: int | None, nfiles: int | None = None) -> str:
     """S1 / S2 / S3 never returned here (S3 needs a batch field); else out_of_scope or unclassified."""
     if t is None or f is None or untracked:
+        return "unclassified"
+    if nfiles is not None and f > nfiles:         # the sub-agent's own list names more code files than git saw
         return "unclassified"
     if f >= 5:
         return "out_of_scope"
@@ -122,7 +126,7 @@ def comparable(r: dict) -> bool:
 
 
 def load_record(p: Paths, run_id) -> dict | None:
-    if not isinstance(run_id, str) or not re.fullmatch(r"[\w.-]+", run_id):
+    if not isinstance(run_id, str) or not re.fullmatch(r"[\w.-]+", run_id) or not run_id.strip("."):
         return None
     try:
         rec = json.loads((p.runs / run_id / "run.json").read_text(encoding="utf-8"))
@@ -149,10 +153,12 @@ def build(p: Paths, cutoff: float, cutoff_text: str = DEFAULT_CUTOFF) -> dict:
         elif r["ts"] > cutoff:
             after += 1
         elif isinstance(r.get("run_id"), str) and r["run_id"]:
-            last[r["run_id"]] = r                             # time order: the last row of a run wins
+            if r["run_id"] not in last or r["ts"] >= last[r["run_id"]]["ts"]:
+                last[r["run_id"]] = r                         # the latest row of a run wins (file order breaks ties)
         elif comparable(r):
             anon += 1                                         # a run row with no id cannot be de-duplicated or looked up
     counts = {k: 0 for k in (*LAYERS, "out_of_scope", "unclassified")}
+    untracked_n = 0
     for r in last.values():
         if not comparable(r):
             continue
@@ -160,9 +166,13 @@ def build(p: Paths, cutoff: float, cutoff_text: str = DEFAULT_CUTOFF) -> dict:
         if rec is None:
             counts["unclassified"] += 1
             continue
-        t, untracked = parse_diffstat(rec.get("diffstat"))
+        t, untracked, nfiles = parse_diffstat(rec.get("diffstat"))
         res = rec.get("result")
-        counts[stratum(t, untracked, code_files(res.get("files_changed") if isinstance(res, dict) else None))] += 1
+        f = code_files(res.get("files_changed") if isinstance(res, dict) else None)
+        layer = stratum(t, untracked, f, nfiles)
+        counts[layer] += 1
+        if layer == "unclassified" and untracked and t is not None:
+            untracked_n += 1
     counts["unclassified"] += anon
     total = sum(counts.values())
     classified = sum(counts[k] for k in LAYERS)
@@ -178,7 +188,7 @@ def build(p: Paths, cutoff: float, cutoff_text: str = DEFAULT_CUTOFF) -> dict:
     else:
         shares = {k: counts[k] / classified for k in LAYERS}
     return {"cutoff": cutoff_text, "ledger_sha256": sha, "run_rows": lines, "rows_after_cutoff": after,
-            "rows_bad_ts": bad_ts, "runs_deduped": total, "classified": classified, "counts": counts,
+            "rows_bad_ts": bad_ts, "runs_deduped": total, "unclassified_untracked": untracked_n, "classified": classified, "counts": counts,
             "w_real": None if not classified else {k: counts[k] / classified for k in LAYERS},
             "w_s": shares, "equal_share_fallback": fallback, "fallback_reasons": reasons}
 
@@ -189,6 +199,7 @@ def render(d: dict) -> str:
            f"run rows {d['run_rows']}; after cutoff {d['rows_after_cutoff']}; bad timestamp {d['rows_bad_ts']}",
            f"comparable runs after de-duplication by run_id: {d['runs_deduped']}",
            f"S1 {c['S1']}  S2 {c['S2']}  S3 {c['S3']}  out_of_scope {c['out_of_scope']}  unclassified {c['unclassified']}",
+           f"  of which unclassified only because of untracked new files: {d['unclassified_untracked']}",
            f"classified {d['classified']}",
            "w_s " + "  ".join(f"{k} {v:.3f}" for k, v in d["w_s"].items()),
            f"equal-share fallback: {'YES' if d['equal_share_fallback'] else 'no'}"]
