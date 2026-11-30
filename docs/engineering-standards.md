@@ -54,6 +54,31 @@ Do not silently turn missing results or zero denominators into zero error. Prese
 - Allow at most two improvement rounds per item. If both miss the threshold, keep it off by default, or enable
   it only in scenarios with demonstrated benefit. Publish the negative results.
 
+### Outside work on a shared machine: `--interference-policy record`
+
+The default stays: evaluations run on an idle machine and stop when outside work (another project's pytest, another
+`codex.exe`) is seen. A new preregistration may instead choose `--interference-policy record` (`p4_long_session.py`;
+the pinned round-2 runs do not use it). The run then marks and goes on. Rules for choosing it:
+
+- Write the threshold in the preregistration before the first unit: `--min-clean-share` (required, no default; the
+  run stops once the share of rows without outside work can no longer reach it over the planned rows) and, if wanted,
+  `--max-consecutive-interfered`. Do not change them after starting.
+- The primary analysis uses `env_clean` rows only. The sensitivity analysis uses all rows. Report both; if their
+  verdicts differ, say so and the verdict is Unknown.
+- The report states how many rows were flagged (per arm), the clean share and the processes seen
+  (`unified_summary.py p4` prints an `interference` block for such a run).
+- The threshold counts rows. A paired analysis loses the whole pair when one row is flagged, so it can keep as few as
+  2 × share − 1 of the pairs (share .75 → .5): choose the share with that in mind. The share compared with the
+  threshold is `outside_free_share`; `clean_share` (rows with `env_clean`) is lower when rows are unclean for other
+  reasons (errors, leftovers). `summary()`'s own `env_clean` verdict is Unknown as soon as one row is flagged; read the
+  primary analysis from `unified_summary.py p4 --paired`.
+- Work still running when a unit ended is also written to the next row, and a flagged row marks the later turns of
+  its lead session (`--episode-size` > 1). `--wait-quiet` cannot be combined with this mode.
+- Only outside work ("busy: ...") is recorded. A moved checkout, a changed CLI version, a changed task file or an
+  unlistable machine still stops the run. The start-of-run check still needs a quiet machine.
+- A flagged row is not re-run to make up the count; a run that stops on the threshold is Unknown for what it did not
+  reach. Flagged rows are kept, not dropped from the files.
+
 ## 4. Feature rules
 
 - New behavior starts off by default. Enable it by default only after its thresholds pass. A default change needs
