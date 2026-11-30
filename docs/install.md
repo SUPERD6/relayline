@@ -112,6 +112,10 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
   standard npm layout (a `.exe` next to the shim, or `node_modules/@anthropic-ai/claude-code/cli.js` /
   `@openai/codex/bin/codex.js` next to it) is found by itself. With a non-standard layout the command stops with an
   error naming the variable: set `CCX_CLAUDE_BIN` / `CCX_CODEX_BIN` to the native executable.
+  `ccx run` is the main path, so it is more lenient: with only a `.cmd` shim it still runs, and refuses only when an
+  argument (a project path for `-C`, say) contains `&`, `|`, `%`, `^`, `<`, `>` or a line break (the shim's own path included), again naming the variable. The way out is the
+  same: set `CCX_CLAUDE_BIN` / `CCX_CODEX_BIN` to the native executable (`.exe`), not to the `.cmd` shim. A refused run
+  ends as an environment problem (`kind: env`): it does not move up to another model or agent.
 - Codex prints a harmless warning about PATH aliases when `CODEX_HOME` is under the system temporary folder.
 
 - **Claude Code** gets the five skills (as `relayline:agent-delegate`, `relayline:task-routing`, `relayline:task-split`,

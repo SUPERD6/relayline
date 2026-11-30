@@ -281,9 +281,14 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     import threading
     import time
     try:
+        from .semantic_cli import launch_argv
+        argv = launch_argv(inv.argv)     # #713: a .cmd shim never gets an argument cmd.exe would re-interpret
+    except ValueError as e:
+        return Outcome(ok=False, error=f"could not start {agent} (ccx launch refused): {e}", kind="error"), "", ""
+    try:
         # bytes, decoded line by line with decode_output (#335): a text-mode pipe with errors="replace" turned any
         # non-UTF-8 byte into U+FFFD for good
-        proc = subprocess.Popen(inv.argv, cwd=str(inv.cwd), env=env, stdin=subprocess.PIPE,
+        proc = subprocess.Popen(argv, cwd=str(inv.cwd), env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, **group_flags())
     except OSError as e:
         oc = Outcome(ok=False, error=f"could not start {agent} (ccx launch failed): {e}", kind="error")
