@@ -215,10 +215,11 @@ def plugin_copy_versions(homes=None) -> dict[str, str]:
                               if isinstance(e, dict) and e.get("installPath")]
         except (OSError, ValueError, AttributeError):
             pass
-        try:
-            roots += list((home / "plugins" / "cache").glob("*/relayline/*"))
-        except OSError:
-            pass
+        if not roots:       # no installPath on record: use the cache layout (old version folders can linger there)
+            try:
+                roots += list((home / "plugins" / "cache").glob("*/relayline/*"))
+            except OSError:
+                pass
         for r in roots:
             try:
                 m = re.search(r'__version__\s*=\s*"([^"]+)"', (r / "ccx" / "__init__.py").read_text(encoding="utf-8"))
@@ -233,8 +234,13 @@ def plugin_version_drift(running: str, copies: dict[str, str], running_from: str
     """A warning when the plugin's bundled ccx differs from the ccx running now (both write the same hub), else
     None. Skipped when this process is itself the plugin copy: there is nothing separate to compare against."""
     here = os.path.normcase(os.path.realpath(running_from)) if running_from else ""
-    other = {p: v for p, v in copies.items()
-             if v != running and not (here and here.startswith(os.path.normcase(os.path.realpath(p))))}
+    def inside(p: str) -> bool:     # path-boundary test: .../0.7.0 does not contain .../0.7.0-rc1/...
+        root = os.path.normcase(os.path.realpath(p))
+        try:
+            return bool(here) and os.path.commonpath([here, root]) == root
+        except ValueError:          # different drives
+            return False
+    other = {p: v for p, v in copies.items() if v != running and not inside(p)}
     if not other:
         return None
     return (f"ccx {running} (this one) and the plugin's bundled copy "
@@ -480,6 +486,10 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         add("Claude SessionStart hook", "ok" if has else "missing", str(sj))
     if plugged:
         add("relayline plugin", *plugin_ccx(sorted(plugged)))
+        from . import __version__ as running
+        drift = plugin_version_drift(running, plugin_copy_versions(), __file__)
+        add("plugin version", "WARN" if drift else "ok",
+            drift or "the plugin's bundled ccx and this one are the same version (or none was found)")
     if (cp := codex_plugin(claude_home())):
         add("codex-plugin-cc", *cp)
     ct = codex_home() / "config.toml"

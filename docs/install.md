@@ -122,7 +122,9 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
 - **Two copies, two versions:** the plugin tracks the repository's default branch (no tag is pinned), while
   `pipx install relayline` gives the PyPI release, so the two can differ. The hooks and Claude Code's Bash tool run the
   plugin's copy; your terminal and Codex run the pipx one; both write the same hub. `ccx doctor` shows a `plugin version`
-  warning when they differ: update both together (`pipx upgrade relayline` and `claude plugin update relayline`). Whether
+  warning when they differ: update both together (`pipx upgrade relayline` and `claude plugin update relayline`; the
+  `update` subcommand is listed by `claude plugin --help` in Claude Code 2.1.316). The check compares version numbers
+  only: it cannot see unreleased commits on the default branch that keep the same number. Whether
   the plugin commands can pin a tag is not checked yet ([#661](https://github.com/SUPERD6/relayline/issues/661)).
 - **No double wiring:** where the plugin is enabled, `ccx sync` leaves the Claude hooks and the five skills to it and
   takes out the copies it wrote earlier (`ccx:` hooks in `settings.json`, links in the tools' `skills/` folders);

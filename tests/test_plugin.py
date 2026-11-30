@@ -108,7 +108,7 @@ class TestDoctorPluginRow(Env):
         self.assertEqual(state, "ok")
         self.assertIn("pipx install", plugin_ccx(["claude"], which=lambda _: None)[1])
 
-
+
 class TestPluginVersionDrift(Env):
     def make_copy(self, home, version):
         root = home / "plugins" / "cache" / "relayline" / "relayline" / version
@@ -137,6 +137,44 @@ class TestPluginVersionDrift(Env):
         self.assertIsNone(plugin_version_drift("0.8.0", {}, "/elsewhere/ccx/doctor.py"))
         # running from the plugin copy itself: nothing separate to compare with
         self.assertIsNone(plugin_version_drift("0.8.0", copies, str(root / "ccx" / "doctor.py")))
+
+    def test_sibling_prefix_is_not_the_running_copy(self):
+        a = self.make_copy(self.home_claude, "0.7.0")
+        b = self.make_copy(self.home_claude, "0.7.0-rc1")
+        copies = {str(a.resolve()): "0.7.0", str(b.resolve()): "0.7.0-rc1"}
+        msg = plugin_version_drift("0.8.0", copies, str(b / "ccx" / "doctor.py"))
+        self.assertIn("0.7.0", msg)
+
+    def test_cache_is_only_a_fallback(self):
+        self.make_copy(self.home_claude, "0.6.0")
+        new = self.make_copy(self.home_claude, "0.7.0")
+        (self.home_claude / "plugins" / "installed_plugins.json").write_text(
+            json.dumps({"plugins": {"relayline@relayline": [{"installPath": str(new)}]}}), encoding="utf-8")
+        self.assertEqual(set(plugin_copy_versions([self.home_claude]).values()), {"0.7.0"})
+
+    def run_doctor(self):
+        import contextlib
+        import io
+        from unittest import mock
+        from ccx import doctor as dmod
+        buf = io.StringIO()
+        with mock.patch.object(dmod, "_run", return_value=(-1, "skipped")), contextlib.redirect_stdout(buf):
+            dmod.doctor(Paths(self.hub))
+        return [ln for ln in buf.getvalue().splitlines() if "plugin version" in ln]
+
+    def test_doctor_row_warns_on_drift(self):
+        sj = self.home_claude / "settings.json"
+        sj.write_text(json.dumps({"enabledPlugins": {"relayline@relayline": True}}), encoding="utf-8")
+        self.make_copy(self.home_claude, "0.0.1")
+        [row] = self.run_doctor()
+        self.assertIn("WARN", row)
+        self.assertIn("0.0.1", row)
+
+    def test_doctor_row_ok_without_a_copy(self):
+        sj = self.home_claude / "settings.json"
+        sj.write_text(json.dumps({"enabledPlugins": {"relayline@relayline": True}}), encoding="utf-8")
+        [row] = self.run_doctor()
+        self.assertNotIn("WARN", row)
 
 
 if __name__ == "__main__":
