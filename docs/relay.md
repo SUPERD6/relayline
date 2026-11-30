@@ -21,7 +21,7 @@ You need a Git workspace and Claude Code or Codex. Relay is **off by default** a
    ccx relay continue PACKET_ID --to codex --budget-seconds 300 --old-stopped --launch
    ```
 
-   Leave out `--launch` first to only preview the prompt, with no model started. `--old-stopped` says you did step 2; it is only your statement, ccx cannot verify it. Codex → Claude uses `--to claude`, but only for a Codex session that ccx itself started (`ccx run` / `ccx delegate --to codex`); a Codex session you opened yourself is not covered.
+   Leave out `--launch` first to only preview the prompt, with no model started. `--old-stopped` says you did step 2; it is only your statement, ccx cannot verify it. Codex → Claude uses `--to claude`, but only for a Codex session that ccx itself started (`ccx run` / `ccx run --to codex`); a Codex session you opened yourself is not covered.
 
 A fresh session of the other tool also prints one start-up line about an unfinished packet and this command (#523); it never continues on its own.
 
@@ -49,7 +49,8 @@ ccx relay capture --session-id SESSION_ID --goal "Finish the parser" --progress 
 With `relay.enabled=true`, the `agent-delegate` skill tells the lead to run `capture` itself at the start of work and at each milestone (#521), using its own session id (`CLAUDE_CODE_SESSION_ID`; the hook finds context by the event's `session_id`), so the hook's packet has a goal without the person typing it; the skill does nothing while relay is off, and still reads no private transcript.
 The Claude `StopFailure` hook has matcher `rate_limit` and invokes `ccx relay capture --hook`.
 It saves an atomic packet and a `.notification.json` file under the workspace's `.ccx/relay/`.
-Packets include `captured_at` (UTC ISO 8601, fixed form `YYYY-MM-DDTHH:MM:SSZ`, the time capture started, before the Git snapshot is taken; packets saved before this field exists simply lack it and still load). Its meaning depends on who captured: for a `StopFailure` hook it approximates the quota event time (off by a few seconds); for a manual `ccx relay capture` it is when the person ran the command; when a continuing lead hits a limit and saves another handoff it is after that lead ended. To judge a time limit such as "continued within N hours of the event", separate packets by `source` / `quota_signal.source` first, the explicit goal, progress, next step, source session, Git HEAD, bounded staged/unstaged diffstats, uncommitted file list and the continuation command. Full diff hunks are never stored.
+Packets include `captured_at` (UTC ISO 8601, fixed form `YYYY-MM-DDTHH:MM:SSZ`, the time capture started, before the Git snapshot is taken; packets saved before this field exists simply lack it and still load). Its meaning depends on who captured: for a `StopFailure` hook it approximates the quota event time (off by a few seconds); for a manual `ccx relay capture` it is when the person ran the command; when a continuing lead hits a limit and saves another handoff it is after that lead ended. To judge a time limit such as "continued within N hours of the event", separate packets by `source` / `quota_signal.source` first.
+A packet also holds the explicit goal, progress, next step, source session, Git HEAD, bounded staged/unstaged diffstats, the uncommitted file list and the continuation command. Full diff hunks are never stored.
 Missing context is `Unknown`; a missing goal blocks continuation. Untracked files are listed, not copied. No private transcript is read.
 Capture installs a local `.ccx/relay/.gitignore` to keep packets out of Git. File lists are capped at 200 entries (512 characters each), diffstats and context summaries at 4,096 characters each. Dirty-file fingerprints read the bytes of at most 200 paths / 8 MiB within the snapshot deadline and store only SHA256. Private paths (`.ccx`, `.codex`, `.claude`), outside symlinks and files past the 200th are skipped: none of them is opened. Private paths hash the name only, so adding or removing one is seen but editing its contents is not (tool state such as journals changes during a run); outside symlinks and files past the 200th also hash `lstat` size and mtime, so editing them is seen too. The fingerprint stays usable instead of becoming Unknown (#647). Hook capture keeps two seconds per Git command and six seconds for its snapshot. Manual capture/continue default to 30 seconds per Git command and 120 seconds per snapshot; `--git-timeout-seconds 60` raises these to 60/240 seconds. This setting also applies when a continuing lead saves another handoff. It does not change the model's wall-time budget or any configuration key. A timeout saves a minimal packet with an Unknown snapshot, reason and retry hint before notification. Unknown Git snapshots block continuation: inspect `git status`, recapture manually with a longer timeout, then continue with that timeout. Sub-agent hooks (`CCX_DEPTH > 0` or `CCX_ROLE=subagent`) are silent no-ops.
 
@@ -74,6 +75,8 @@ If relay's own post-processing after the child exits (quota-signal parsing, hand
 A zero child exit with Unknown change detection instead reports `changes_unknown`,
 asks the person to inspect `git status`, and makes the ccx command exit 2. The saved
 `exit_code` still describes the child, so it can remain zero in that record.
+
+Exit codes of `ccx relay continue`: `0` only when the packet was prepared (no `--launch`), or the launched child ended in state `exited` with child exit code zero and no check failed. `2` for every other outcome, even when your `--check` passed or the child's exit code was zero: a failing or broken check, `no_changes`, `changes_unknown`, `quota_stopped`, `rate_limit_unconfirmed`, `interrupted` (supervisor stopped, wall-time budget), `check_interrupted`, `postprocess_error`, or a non-zero child exit. A usage error (bad argument, missing consent such as `--old-stopped`, no `relay.enabled`) is an error exit from the CLI before anything starts.
 Claude Code **2.1.316 --help** was rechecked on 2026-11-05: `--permission-prompts none`
 denies anything that would prompt, even with `acceptEdits`. Without an explicit `--check` packets have no
 trusted check command, and with one relay still adds no `--allowedTools` grants. Its Claude
@@ -128,7 +131,7 @@ Checked on 2026-11-26 with codex-cli **0.164.0** (`codex --version`, `codex exec
 or matcher). So a Codex session the person started in the app or the terminal gives ccx no signal: it is **not covered**,
 and ccx installs no Codex quota hook.
 
-What is covered: a Codex session **ccx itself launches** (`ccx run` / `ccx delegate --to codex`, not DeepSeek on the Codex CLI, not one-shot `ask`/review runs). ccx reads its
+What is covered: a Codex session **ccx itself launches** (`ccx run` / `ccx run --to codex`, not DeepSeek on the Codex CLI, not one-shot `ask`/review runs). ccx reads its
 `codex exec --json` events; when the run ends on a confirmed usage-limit refusal and no fallback took the task over (`ccx run` falls back to Claude by itself when it can, so in practice: `--no-fallback`, or no other agent available), it saves
 a relay packet (`source: codex`, goal = the original task, else the brief, state `quota_stopped`) and a notification, and the result carries a
 `relay` field with the `ccx relay continue PACKET --to claude ...` command. Off unless `relay.enabled`; only a confirmed
