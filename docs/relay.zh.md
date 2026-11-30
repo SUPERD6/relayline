@@ -21,7 +21,7 @@
    ccx relay continue PACKET_ID --to codex --budget-seconds 300 --old-stopped --launch
    ```
 
-   可以先不带 `--launch`，只预览 prompt，不启动模型。`--old-stopped` 表示你已经做完第 2 步；这只是你的声明，ccx 无法验证。Codex → Claude 用 `--to claude`，但只覆盖 ccx 自己启动的 Codex 会话（`ccx run` / `ccx run --to codex`）；你自己打开的 Codex 会话不在覆盖范围内。
+   可以先不带 `--launch`，只预览 prompt，不启动模型。`--old-stopped` 表示你已经做完第 2 步；这只是你的声明，ccx 无法验证。Codex → Claude 用 `--to claude`，但只覆盖 ccx 自己启动的 Codex 会话（`ccx run --to codex`）；你自己打开的 Codex 会话不在覆盖范围内。
 
 另一家的新会话开场还会多打印一行，提示有未处理的包和这条命令（#523）；它不会自己接续。
 
@@ -73,7 +73,15 @@ force 不绕过工作区锁、已知写进程检查、Git 核对或预算。旧 
 子进程退出码零但改动检测为 Unknown 时，单独返回 `changes_unknown`，提示人工查看 `git status`，
 ccx 命令退出码为 2。记录中的 `exit_code` 仍指子进程，所以可以保持零。
 
-`ccx relay continue` 的退出码：`0` 只在包已准备好（没带 `--launch`），或启动的子进程以状态 `exited`、子进程退出码为零结束、且没有检查失败时出现。其余结果一律是 `2`，哪怕你的 `--check` 通过、子进程退出码为零也一样：检查失败或 broken、`no_changes`、`changes_unknown`、`quota_stopped`、`rate_limit_unconfirmed`、`interrupted`（监督进程被中断、超过时间预算）、`check_interrupted`、`postprocess_error`，或子进程退出码非零。用法错误（参数不对、缺少 `--old-stopped` 这类确认、`relay.enabled` 没开）是 CLI 在任何东西启动前就报错退出。
+`ccx relay continue` 的退出码：
+
+| 结果 | 退出码 |
+|---|---|
+| 包已准备好（没带 `--launch`） | `0` |
+| 启动的子进程以状态 `exited` 结束、子进程退出码为零、没有检查失败 | `0` |
+| 检查失败或 broken、`no_changes`、`changes_unknown`、`quota_stopped`、`rate_limit_unconfirmed`、`interrupted`（监督进程被中断、超过时间预算）、`check_interrupted`、`postprocess_error`，或子进程退出码非零 | `2` |
+
+检查通过也不会把上面任何一个 `2` 的结果变成 `0`。用法错误（参数不对、缺少 `--old-stopped` 这类确认、`relay.enabled` 没开）是 CLI 在任何东西启动前就报错退出。
 2026-11-05 重新核对 **Claude Code 2.1.316 --help**：即使使用 `acceptEdits`，
 `--permission-prompts none` 也会自动拒绝需要询问的工具。没有显式 `--check` 时交接包没有可信的检查命令，有也
 不增加 `--allowedTools` 授权。Claude 提示词说明原生编辑权限及 Bash/PowerShell/测试可能被拒绝，
@@ -111,7 +119,7 @@ ccx relay continue PACKET_ID --to codex --budget-seconds 300 --old-stopped --lau
 
 2026-11-26 用 codex-cli **0.164.0**（`codex --version`、`codex exec --help`，没有运行模型）对照 [Codex hooks 文档](https://learn.chatgpt.com/docs/hooks) 核对：文档列出的事件有 `SessionStart`、`SessionEnd`、`SubagentStart/Stop`、`PreToolUse`、`PermissionRequest`、`PostToolUse`、`PreModelRequest`、`PostModelRequest`、`PreCompact`、`PostCompact`、`UserPromptSubmit`、`Stop`、`Interrupt`，**没有额度类事件**（没有 `StopFailure`，也没有 quota / rate limit 的事件或 matcher）。所以用户自己在应用或终端里开的 Codex 会话，ccx 收不到任何信号：**不覆盖**，ccx 也不装 Codex 额度钩子。
 
-覆盖的是 **ccx 自己启动**的 Codex 会话（`ccx run` / `ccx run --to codex`；不含 Codex CLI 上的 DeepSeek，也不含一次性的 `ask`/审查运行）：ccx 读它的 `codex exec --json` 事件；运行以确认的额度拒绝收尾、且没有改派给别家时（`ccx run` 能改派 Claude 时会自己改派，所以实际是 `--no-fallback` 或没有别的可用 agent），存一个接力包（`source: codex`，目标取原任务、没有就取简报，状态 `quota_stopped`）和通知，结果里带 `relay` 字段与 `ccx relay continue PACKET --to claude ...` 命令。只有 `relay.enabled` 打开才做；只认确认的额度（不算容量、认证、未确认的限速）；不会自己启动 Claude；这一步出错也不会让委派失败。用 `--worktree` 时包存在那个 worktree 的 `.ccx/relay` 里，要在那里执行接续命令。`ccx relay continue --launch` 启动的子进程撞额度，本来就会存下一个包（见上）。
+覆盖的是 **ccx 自己启动**的 Codex 会话（`ccx run --to codex`；不含 Codex CLI 上的 DeepSeek，也不含一次性的 `ask`/审查运行）：ccx 读它的 `codex exec --json` 事件；运行以确认的额度拒绝收尾、且没有改派给别家时（`ccx run` 能改派 Claude 时会自己改派，所以实际是 `--no-fallback` 或没有别的可用 agent），存一个接力包（`source: codex`，目标取原任务、没有就取简报，状态 `quota_stopped`）和通知，结果里带 `relay` 字段与 `ccx relay continue PACKET --to claude ...` 命令。只有 `relay.enabled` 打开才做；只认确认的额度（不算容量、认证、未确认的限速）；不会自己启动 Claude；这一步出错也不会让委派失败。用 `--worktree` 时包存在那个 worktree 的 `.ccx/relay` 里，要在那里执行接续命令。`ccx relay continue --launch` 启动的子进程撞额度，本来就会存下一个包（见上）。
 
 真实形状：拒绝**文案**是实录（codex-cli 0.164.0 自己的日志，2026-11-25：`You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at <时间>.`），出现在 `error` 或 `turn.failed` 外层里就能识别（测试里的两种外层都是我们自己构造的）。`exec --json` 包在外面的 JSON **没有抓到**（文档只写了 `error`、`turn.failed` 事件名，没写字段）：真实拒绝录到之前记 **Unknown**，录到后替换合成样本。
 

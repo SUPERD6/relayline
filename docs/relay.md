@@ -21,7 +21,7 @@ You need a Git workspace and Claude Code or Codex. Relay is **off by default** a
    ccx relay continue PACKET_ID --to codex --budget-seconds 300 --old-stopped --launch
    ```
 
-   Leave out `--launch` first to only preview the prompt, with no model started. `--old-stopped` says you did step 2; it is only your statement, ccx cannot verify it. Codex → Claude uses `--to claude`, but only for a Codex session that ccx itself started (`ccx run` / `ccx run --to codex`); a Codex session you opened yourself is not covered.
+   Leave out `--launch` first to only preview the prompt, with no model started. `--old-stopped` says you did step 2; it is only your statement, ccx cannot verify it. Codex → Claude uses `--to claude`, but only for a Codex session that ccx itself started (`ccx run --to codex`); a Codex session you opened yourself is not covered.
 
 A fresh session of the other tool also prints one start-up line about an unfinished packet and this command (#523); it never continues on its own.
 
@@ -76,7 +76,15 @@ A zero child exit with Unknown change detection instead reports `changes_unknown
 asks the person to inspect `git status`, and makes the ccx command exit 2. The saved
 `exit_code` still describes the child, so it can remain zero in that record.
 
-Exit codes of `ccx relay continue`: `0` only when the packet was prepared (no `--launch`), or the launched child ended in state `exited` with child exit code zero and no check failed. `2` for every other outcome, even when your `--check` passed or the child's exit code was zero: a failing or broken check, `no_changes`, `changes_unknown`, `quota_stopped`, `rate_limit_unconfirmed`, `interrupted` (supervisor stopped, wall-time budget), `check_interrupted`, `postprocess_error`, or a non-zero child exit. A usage error (bad argument, missing consent such as `--old-stopped`, no `relay.enabled`) is an error exit from the CLI before anything starts.
+Exit codes of `ccx relay continue`:
+
+| Outcome | Exit code |
+|---|---|
+| Packet prepared (no `--launch`) | `0` |
+| Launched child ended in state `exited`, child exit code zero, no check failed | `0` |
+| Failing or broken `--check`, `no_changes`, `changes_unknown`, `quota_stopped`, `rate_limit_unconfirmed`, `interrupted` (supervisor stopped, wall-time budget), `check_interrupted`, `postprocess_error`, or a non-zero child exit | `2` |
+
+A passing check does not turn any of the `2` outcomes into `0`. A usage error (bad argument, missing consent such as `--old-stopped`, no `relay.enabled`) is an error exit from the CLI before anything starts.
 Claude Code **2.1.316 --help** was rechecked on 2026-11-05: `--permission-prompts none`
 denies anything that would prompt, even with `acceptEdits`. Without an explicit `--check` packets have no
 trusted check command, and with one relay still adds no `--allowedTools` grants. Its Claude
@@ -131,7 +139,7 @@ Checked on 2026-11-26 with codex-cli **0.164.0** (`codex --version`, `codex exec
 or matcher). So a Codex session the person started in the app or the terminal gives ccx no signal: it is **not covered**,
 and ccx installs no Codex quota hook.
 
-What is covered: a Codex session **ccx itself launches** (`ccx run` / `ccx run --to codex`, not DeepSeek on the Codex CLI, not one-shot `ask`/review runs). ccx reads its
+What is covered: a Codex session **ccx itself launches** (`ccx run --to codex`, not DeepSeek on the Codex CLI, not one-shot `ask`/review runs). ccx reads its
 `codex exec --json` events; when the run ends on a confirmed usage-limit refusal and no fallback took the task over (`ccx run` falls back to Claude by itself when it can, so in practice: `--no-fallback`, or no other agent available), it saves
 a relay packet (`source: codex`, goal = the original task, else the brief, state `quota_stopped`) and a notification, and the result carries a
 `relay` field with the `ccx relay continue PACKET --to claude ...` command. Off unless `relay.enabled`; only a confirmed
