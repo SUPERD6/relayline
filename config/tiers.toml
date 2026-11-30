@@ -265,6 +265,7 @@ write = ["-c", "sandbox_mode=\"workspace-write\""]
 # Claude Code 拿规则和命令原文比：*--out* 不要求前面有空格（拦 "--output / '--output）；--" --o" --ou" 及单引号、反斜杠版
 # 拦把 output 拆开的写法（--"output"、--o\utput）。反斜杠规则要给 Claude 4 个 \（TOML 里写 8 个），2 个实测不生效。
 # 实测 Claude Code 2.1.316（Windows，2026-11-30），见 #650。
+# 部分防护：-""-output、-\-output、-''-output、-"-"output 实测可绕过；不再加文字规则，真正修法见 #706。
 read  = ["--permission-mode", "dontAsk", "--allowed-tools", "Read Grep Glob Bash(git status:*) Bash(git diff:*) Bash(git log:*) Bash(ls:*)", "--disallowed-tools", "Bash(git * --out*) Bash(git *--out*) Bash(git *--\"*) Bash(git *--o\"*) Bash(git *--ou\"*) Bash(git *--'*) Bash(git *--o'*) Bash(git *--ou'*) Bash(git *--\\\\\\\\*) Bash(git *--o\\\\\\\\*) Bash(git *--ou\\\\\\\\*)"]
 write = ["--permission-mode", "acceptEdits", "--allowed-tools", "Read Grep Glob Edit Write Bash(git:*) Bash(python:*) Bash(pytest:*) Bash(npm:*) Bash(node:*)"]
 
