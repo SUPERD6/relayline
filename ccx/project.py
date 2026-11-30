@@ -139,7 +139,7 @@ def inbox_add(root: Path, src: Path | None, note: str, by: str, text: str | None
         dst = pp.inbox / f"{stamp}-{_slug(name or 'note')}.md"
         dst.write_text(text or "", encoding="utf-8")
     rel = dst.relative_to(root).as_posix()
-    entry = memory.add(pp, f"{note} (original: {rel})", by=by, topic="inbox")
+    entry = memory.add(pp, memory.defang(f"{note} (original: {rel})"), by=by, topic="inbox")
     return {"saved": rel, "journal": entry}
 
 
@@ -204,7 +204,7 @@ def handoff(root: Path, by: str, to: str, text: str) -> dict:
         f.write_text(doc, encoding="utf-8")
     rel = own.relative_to(root).as_posix()
     first = next((l.strip("-# ").strip() for l in body.splitlines() if l.strip("-# ").strip()), "")
-    memory.add(pp, f"Handoff {by} -> {to}: {first[:160]} (full text: {rel})", by, "handoff")
+    memory.add(pp, memory.defang(f"Handoff {by} -> {to}: {first[:160]} (full text: {rel})"), by, "handoff")
     result = {"handoff": str(own), "latest": str(f if latest_skipped is None else own), "chars": len(doc), "to": to}
     if latest_skipped is not None:
         result["latest_skipped"] = latest_skipped

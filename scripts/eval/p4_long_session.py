@@ -33,7 +33,10 @@ import p5_arms as P5A
 import fat_arms as FA
 import dispatch_eval as DE
 import baseline_arms as BL
+<<<<<<< HEAD
 import baseline_tasks as BT
+=======
+>>>>>>> origin/main
 import long_environment as LE
 from common import ROOT, append_jsonl, read_jsonl
 from ccx import runners as R
@@ -1326,7 +1329,11 @@ def main(argv=None) -> int:
         plan["fat"] = FA.plan(a, arms)
     if a.baseline:
         plan["baseline"] = baseline_plan(a, arms, tasks, units)
+<<<<<<< HEAD
     if a.split in FROZEN or a.hide:
+=======
+    if a.split in ROUND2 or a.hide:
+>>>>>>> origin/main
         plan["isolation"] = isolation_plan(a, units)
     if a.split == "p5" and len(tasks) != 8:
         plan["selection_status"] = "Unknown: incomplete eligible episodes; selected estimate is not a full experiment price"

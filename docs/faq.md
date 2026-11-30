@@ -21,8 +21,9 @@ is what `ccx lead`, `ccx sum` and `ccx fresh` are for. `ccx report` shows the di
 **I'm on a subscription, not the API.** Costs are shown at API prices so runs can be compared; the dashboard also
 shows how much of each tool's quota went where. When one tool runs out, the work moves to the other (experimental: tested with stand-ins only, no real quota stop yet).
 
-**Is it safe to let a sub-agent edit files?** Edits stay in the task's folder, every write run is snapshotted for
-`ccx undo`, and `--mode read` or `--worktree` keep your tree untouched. Details in [SECURITY.md](../SECURITY.md).
+**Is it safe to let a sub-agent edit files?** With Codex, edits stay inside the workspace sandbox. Claude's allow-list is not a sandbox: its `git`, `python`,
+`npm` and `node` commands can write outside the folder. For a repo you do not trust, use `--worktree` or
+`--mode read`. Every write run is snapshotted for `ccx undo` (the snapshot covers only the task folder). `--mode read` keeps your tree untouched; `--worktree` keeps Codex's edits (and Claude's Edit/Write) off your branch, but Claude's shell commands can still reach other folders, so read the diff. Details in [SECURITY.md](../SECURITY.md).
 
 **Read-only or allowed to edit?** Without `--mode`, ccx decides from the task text: analysis words (review,
 explain, compare, 分析, 解释 …) mean read-only, edit words (fix, add, refactor, 修复, 改成 …) mean it may edit, and
@@ -58,12 +59,12 @@ turns; the lead asks you before starting one.
 
 ## Similar projects
 
-Checked 2026-10-24 (stars and dates from the GitHub API; they change). Details, sources and what is unconfirmed:
+Checked 2026-10-24 (stars and dates from the GitHub API; they change; the built-in row's hold-out numbers are from 2026-10-29). Details, sources and what is unconfirmed:
 [docs/research/landscape.md](research/landscape.md).
 
 | Project | What it does | Stars · last push · license | How ccx differs |
 |---|---|---|---|
-| Claude Code's built-in sub-agent (Task tool) | Claude Code hands a sub-task to a sub-agent of its own, on its own quota; nothing to install | built in | The closest alternative, measured in rounds 3–5 (dev set; hold-out pending): about as often right; cost per success round 3 built-in $0.069 vs ccx $0.071, round 5 built-in $0.114–0.202 vs ccx $0.116–0.135 (the lean builtin2 arm, $0.114, beat ccx's r5h, $0.135); wall time round 3 41 s vs 63 s, round 5 276–316 s vs 236–267 s ([measured](measured.md)). What ccx adds: another vendor's model and quota, ccx re-running your `--check`, a cross-vendor review, a ledger, `ccx undo`. |
+| Claude Code's built-in sub-agent (Task tool) | Claude Code hands a sub-task to a sub-agent of its own, on its own quota; nothing to install | built in | The closest alternative, measured in rounds 3–5 (dev set) and once on the hold-out set (hc1, old code, 2026-10-29): about as often right; cost per success round 3 built-in $0.069 vs ccx $0.071, round 5 built-in $0.114–0.202 vs ccx $0.116–0.135 (the lean builtin2 arm, $0.114, beat ccx's r5h, $0.135); wall time round 3 41 s vs 63 s, round 5 276–316 s vs 236–267 s. On the hold-out set (historical hc1, old code; built-in default usage, the lean builtin2 recipe was not in this run; 5 of the 10 tasks come from this repository and may favour ccx, see measured.md for the external-only row): right 27/28 vs 29/30, $0.103 vs $0.063 per success, 123 s vs 61 s median wall time; the 0.6.0 recheck (hc2) did not rerun the built-in arm ([measured](measured.md)). What ccx adds: another vendor's model and quota, ccx re-running your `--check`, a cross-vendor review, a ledger, `ccx undo`. |
 | [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) | OpenAI's official Claude Code plugin (2026-03-30): Codex reviews, delegated tasks, moving a session to Codex, background jobs | 34.5k · 2026-07 · Apache-2.0 | It is Claude → Codex only and doesn't pick models or record cost. ccx works both ways and adds model choice by cost, a ledger and the lead's own cost. Meant to work side by side (different commands and hooks), but not tested together yet; `ccx doctor` says when it is installed. |
 | [PAL MCP](https://github.com/BeehiveInnovations/pal-mcp-server) (`clink`) | An MCP server bringing many model providers into one CLI; `clink` starts another CLI as a sub-agent | 11.8k · 2025-12 · Apache-2.0 | PAL offers more models and tools via API keys; ccx uses the two CLIs' subscriptions, picks by success odds and cost, and calibrates on real outcomes. |
 | [CCB](https://github.com/SeemSeam/claude_codex_bridge) (`SeemSeam/claude_codex_bridge`) | A visible multi-agent terminal workspace for 16 CLI families, with message queues and take-over | 3.6k · 2026-10 · AGPL-3.0 | CCB is about watching and steering agents together; ccx is headless delegation focused on cost. A different project despite the similar name. |

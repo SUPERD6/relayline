@@ -135,7 +135,7 @@
     <h2>常见问题</h2>
     <details><summary>多一个智能体，不是更费 token 吗？</summary><p>有可能。实测里，小任务上主导看到 ccx 验收通过就直接答复，少发一次请求，但总花费基本持平；主导再自己跑一遍测试，就是多花子任务的钱、多等十几秒。钱主要花在主导每轮重读自己的对话上，<code>ccx lead</code>、<code>ccx sum</code>、<code>ccx fresh</code> 管的是这一块。</p></details>
     <details><summary>我用的是订阅，不是 API，也适用吗？</summary><p>适用。花费按 API 价格折算，方便比较；看板也会显示每个工具的额度用在了哪里。一边额度用完了，任务会换到另一边（目前只有模拟测试）。</p></details>
-    <details><summary>让子智能体改文件安全吗？</summary><p>只能改任务所在的文件夹；每次可写运行都会拍快照，可以 <code>ccx undo</code>；<code>--mode read</code> 或 <code>--worktree</code> 不会动你的工作区。详见 <a href="https://github.com/SUPERD6/relayline/blob/main/SECURITY.zh.md">SECURITY.zh.md</a>。</p></details>
+    <details><summary>让子智能体改文件安全吗？</summary><p>Codex 的改动留在工作区沙箱内；Claude 的允许清单不是沙箱，它能跑的 <code>git</code>、<code>python</code>、<code>npm</code>、<code>node</code> 可以写到文件夹之外。不信任的仓库请用 <code>--worktree</code> 或 <code>--mode read</code>。每次可写运行都会拍快照，可以 <code>ccx undo</code>（快照只覆盖任务所在的文件夹）。<code>--mode read</code> 不会动你的工作区；<code>--worktree</code> 能让 Codex 的改动（和 Claude 的 Edit/Write）不落到你的分支上，但 Claude 的命令行命令仍可能碰到别的文件夹，所以请看一遍 diff。详见 <a href="https://github.com/SUPERD6/relayline/blob/main/SECURITY.zh.md">SECURITY.zh.md</a>。</p></details>
     <details><summary>支持哪些工具？</summary><p>Claude Code、Codex、DeepSeek（<code>dsh</code>，或经 Claude Code）都可以当主也可以当子，真机测过。Gemini CLI 按文档写了适配器但没真跑过，只能当子智能体；经 Claude Code 的 Kimi、GLM、Qwen、OpenRouter 配好了，没测过。</p></details>
     <details><summary>名字为什么改了？</summary><p>原名 claude-codex-bridge 和另一个项目（SeemSeam/claude_codex_bridge）几乎同名，而且现在不只两家。命令仍是 <code>ccx</code>，旧地址会自动跳转。</p></details>
   </section>
