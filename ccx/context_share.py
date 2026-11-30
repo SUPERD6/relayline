@@ -332,7 +332,7 @@ def _when(ts: float) -> str:
 
 
 def _short(t: str, n: int) -> str:
-    t = " ".join(t.split())
+    t = " ".join(redact(t).split())   # redact before cutting: a cut must not leave a too-short token prefix
     return t if len(t) <= n else t[: n - 3] + "..."
 
 

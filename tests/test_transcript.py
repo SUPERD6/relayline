@@ -141,6 +141,18 @@ class TestRead(unittest.TestCase):
             self.assertEqual(transcript.redact(f"a {s} b").count("[redacted]"), 1, s)
         self.assertEqual(transcript.redact("plain words"), "plain words")
 
+    def test_redact_after_cjk_text(self):
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.fakesig1234"
+        for s in ("密钥sk_live_" + "x" * 24, "令牌" + jwt, "用这个rk_test_" + "y" * 24):
+            self.assertNotRegex(transcript.redact(s), r"_live_x|eyJ|_test_y", s)
+        self.assertNotIn("sk_live_", transcript.redact("x_sk_live_" + "x" * 24))   # after "_" still redacted
+
+    def test_short_redacts_before_cutting(self):
+        from ccx.context_share import _short
+        out = _short("please use github_pat_" + "A" * 30 + " now", 24)   # the cut would fall inside the token
+        self.assertNotIn("github_pat_", out)
+        self.assertNotIn("AAAA", out)
+
     def test_redact_more_formats(self):
         jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.fakesig1234"
         for s in ("github_pat_" + "A1b2" * 8, "sk_live_" + "x" * 24, "rk_test_" + "y" * 24,
