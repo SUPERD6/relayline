@@ -75,7 +75,7 @@ do it yourself; thresholds first, no learned model. Draft rules: quota event →
 threshold → hint to relay (hint only); long task with fat context and a check that can see the new requirement →
 cell 4; ≥ 5 clearly specified mechanical tasks → cell 5; ≥ 4 independent large blocks → cell 6; high risk → do it
 alone with a sensitivity check; anything else, or any missing input → do it yourself. The thresholds (≈ 10 requests,
-context size, 5 tasks, 4 blocks) are provisional and are set by the offline replay and the diagnostic. Floor
+context size, 5 tasks, 4 blocks) are provisional and are set by the offline replay and the diagnostic (formal part after launch; only the smoke before). Floor
 reasoning: with every cell off the router *is* "do it yourself", so the floor reduces to the install overhead.
 
 ## Phase-0 measurements (2026-11-25)
@@ -208,7 +208,7 @@ elsewhere, look again after two weeks, once; no signal and "buy another subscrip
 fall back to a personal tool plus an honest evaluation report; no signal but questions concentrate elsewhere → use that
 question as the next two-week test, at most one change of angle.
 
-Other exit conditions: no real quota event by 12-20 → the validation post waits (replay is never passed off as real);
+Other exit conditions: no real quota event by 12-20 → the validation post waits (replay is never passed off as real; the hand-triggered demo #620 is labelled so and does not stand in for a real event);
 the hook never fires in a real event → at most two fix rounds, then a half-automatic "say relay" trigger and drop the
 word "automatic"; an official cross-vendor relay appears → re-assess at once; floor Fail → see phase 5; any real event
 with two agents writing the same branch → remove relay from the setup recommendations until fixed and tested;
