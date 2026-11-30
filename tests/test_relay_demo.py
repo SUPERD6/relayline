@@ -65,7 +65,8 @@ class TestRelayDemo(Env):
         self.assertFalse((repo / "relay-fake-call.json").exists())
         self.assertIn("OLD_LEAD_NOTES.md", prev.stdout)                        # real workspace evidence in the packet
         launch = self.ccx_cmd(plan, plan["launch"], packet)
-        self.assertEqual(launch.returncode, 0, launch.stderr + launch.stdout)
+        # ccx exits 2 when the user's own check fails (the fake lead leaves the bug in place)
+        self.assertEqual(launch.returncode, 2, launch.stderr + launch.stdout)
         rec = json.loads(launch.stdout)
         self.assertEqual(rec["state"], "exited")
         # needs `python` on PATH (the demo check is the literal `python check_calc.py`)
