@@ -172,13 +172,31 @@ class TestPluginVersionDrift(Env):
     def test_pinned_plugin_hint_is_remove_and_add_with_the_new_tag(self):
         copies = {"/p/0.8.2": "0.8.2"}
         pins = {"claude": {"ref": "v0.8.2", "version": "0.8.2"}, "codex": {"ref": "v0.8.2", "version": None}}
-        st, msg = plugin_version_row("0.8.3", copies, "/elsewhere/ccx/doctor.py", pins=pins)
+        st, msg = plugin_version_row("0.8.3", copies, "/elsewhere/ccx/doctor.py", pins=pins, checkout=False)
         self.assertEqual(st, "WARN")
         self.assertIn("claude plugin marketplace remove relayline", msg)
         self.assertIn("claude plugin install relayline --marketplace SUPERD6/relayline#v0.8.3", msg)
         self.assertIn("codex plugin marketplace add SUPERD6/relayline@v0.8.3", msg)
         self.assertIn("`claude plugin update` stays there", msg)
         self.assertNotIn("claude plugin update relayline", msg)
+
+    def test_no_tag_to_move_to_when_this_ccx_has_no_release_tag(self):
+        copies = {"/p/0.8.2": "0.8.2"}
+        pins = {"claude": {"ref": "v0.8.2", "version": "0.8.2"}}
+        for running, checkout in (("0.9.0.dev1", False), ("0.8.2+local", False), ("0.8.3", True)):
+            msg = plugin_version_row(running, copies, "/elsewhere/ccx/doctor.py", pins=pins, checkout=checkout)[1]
+            self.assertNotIn("#v", msg, running)
+            self.assertNotIn("marketplace remove", msg, running)
+            self.assertIn("pinned to v0.8.2", msg)
+            self.assertIn("does not match a release tag", msg)
+        msg = plugin_version_row("0.8.3", copies, "/e/ccx/doctor.py", pins=pins, checkout=True)[1]
+        self.assertIn("source checkout", msg)
+
+    def test_a_branch_ref_keeps_the_update_hint(self):
+        msg = plugin_version_row("0.8.3", {"/p/0.8.2": "0.8.2"}, "/e/ccx/doctor.py", checkout=False,
+                                 pins={"claude": {"ref": "main", "version": None}})[1]
+        self.assertIn("`claude plugin update relayline`", msg)
+        self.assertNotIn("marketplace remove", msg)
 
     def test_unpinned_or_unknown_plugin_keeps_the_update_hint(self):
         copies = {"/p/0.8.2": "0.8.2"}

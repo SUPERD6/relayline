@@ -121,6 +121,12 @@ Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
     - Codex，3 条命令：`codex plugin marketplace remove relayline`（插件在 `config.toml` 里仍是启用状态，但市场没了，
       所以在装回之前 `plugin add` 会失败），`codex plugin marketplace add SUPERD6/relayline@v0.8.2`，
       `codex plugin add relayline@relayline`。之后插件缓存里是 0.8.2，`config.toml` 写着 `ref = "v0.8.2"`。
+    - Codex 的第一、二条命令之间，插件仍启用但市场记录没了；`ccx setup` 和 `ccx doctor` 里的 `plugin marketplace` 一行会指出，
+      并打印补完的两条命令（Claude Code 没有这个中间状态：它的 remove 会连插件一起卸载，已实测）。只对来自 `SUPERD6/relayline`
+      的市场给建议：名字恰好叫 `relayline`、实际来自 fork 或本地路径的市场不管；ref 不是发布 tag（比如分支）时不声称“update 不前进”。
+      `ccx doctor` 只在本机 ccx 对应发布 tag 时才建议换到哪个 tag（dev、预发布、`.post`、本地版本、源码检出都不建议）。
+    - 源码检出指 `ccx` 包上一级有 `.git`（目录，或 worktree 里的那个文件）；两个工具插件缓存里的副本不算，虽然 Codex 的缓存副本带着
+      `.git`（已实测：Claude Code 的缓存副本没有，Codex 的有）。
     - 插件已启用时 `ccx setup --advanced` 什么都不改，但市场固定在别的 tag 上时会打印这些命令，跟默认分支时打印一条可选的
       “要不要固定”说明；`ccx doctor` 的 `plugin version` 警告对已固定的插件给同样的 remove + add 命令（没固定的仍建议
       `plugin update`）。ccx 不会替你移除任何东西。

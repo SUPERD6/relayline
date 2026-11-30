@@ -105,21 +105,36 @@ PLUGIN_COMMANDS = {
 _PIN_SEP = {"claude": "#", "codex": "@"}
 
 
-def _in_source_checkout() -> bool:
+def _in_plugin_cache(path: Path) -> bool:
+    """True for a copy the tools put in their plugin cache (`.../plugins/cache/...`): Codex's copy even carries a `.git`
+    (checked 2026-11-30, #686), but it is a tagged release, not a working checkout."""
+    parts = [x.lower() for x in path.parts]
+    return any(a == "plugins" and b == "cache" for a, b in zip(parts, parts[1:]))
+
+
+def _in_source_checkout(pkg_dir: Path | None = None) -> bool:
     """True when this ccx runs from a git checkout (editable install): its __version__ is then the last release number
-    while the code is newer, so pinning the plugin to that tag would install an older plugin than the code."""
-    return (Path(__file__).resolve().parent.parent / ".git").exists()
+    while the code is newer, so pinning the plugin to that tag would install an older plugin than the code. A `.git`
+    (directory, or file in a worktree) right above the package counts, unless the package sits in a tool's plugin
+    cache. `pkg_dir` is for tests."""
+    pkg = (pkg_dir or Path(__file__).resolve().parent).resolve()
+    return (pkg.parent / ".git").exists() and not _in_plugin_cache(pkg)
+
+
+def tag_problem(version: str, checkout: bool = False) -> str | None:
+    """Why ccx `version` has no release tag to pin the plugin to, or None when `v<version>` is one. Shared with doctor."""
+    import re
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        return f"ccx {version} is not a plain release number (dev, pre-release, .post or local build): it has no tag"
+    if checkout:
+        return f"this ccx runs from a source checkout, whose code can be newer than its version number {version}"
+    return None
 
 
 def unpinned_reason() -> str | None:
     """Why the plugin cannot be pinned to this ccx's tag, or None when it can."""
-    import re
     from . import __version__
-    if not re.fullmatch(r"\d+\.\d+\.\d+", __version__):
-        return f"ccx {__version__} is not a plain release number (dev, pre-release, .post or local build): it has no tag"
-    if _in_source_checkout():
-        return f"this ccx runs from a source checkout, whose code can be newer than its version number {__version__}"
-    return None
+    return tag_problem(__version__, _in_source_checkout())
 
 
 def release_tag() -> str | None:
@@ -152,22 +167,38 @@ def plugin_switch_manual(agent: str, tag: str) -> list[str]:
     return [f"{agent} plugin marketplace remove relayline", *plugin_manual(agent, tag=tag)]
 
 
+_RELEASE_REF = r"v\d+\.\d+\.\d+"
+
+
 def plugin_pin_note(agent: str, pins: dict | None = None) -> str | None:
     """For a plugin that is already enabled: where it stands against this ccx (None = nothing to say, or unreadable).
-    Pinned to another tag: how to move it. Not pinned: it follows the default branch, how to pin it (optional)."""
+    Marketplace record gone (Codex, half a switch): the commands that finish it. Pinned to another tag: how to move it.
+    Not pinned: it follows the default branch, how to pin it (optional)."""
+    import re
     from . import __version__
     from .sync import plugin_pins
-    tag = release_tag()
     pin = (plugin_pins() if pins is None else pins).get(agent)
-    if not tag or not pin or pin.get("ref") == tag:
+    if not pin:
+        return None
+    if pin.get("missing"):
+        return "\n".join([f"{agent}: the relayline plugin is enabled but its marketplace record is gone (a `{agent} "
+                           "plugin marketplace remove relayline` not followed by the add?), so it cannot be updated "
+                           "until the marketplace is added again. To finish, in order:",
+                           *[f"    {c}" for c in plugin_manual(agent)]])
+    tag = release_tag()
+    if not tag or pin.get("ref") == tag:
         return None
     ver = f" (version {pin['version']})" if pin.get("version") else ""
     steps = {"claude": "removing the marketplace also uninstalls the plugin and its saved data, the install brings it "
                        "back: 2 commands", "codex": "removing the marketplace keeps the plugin enabled, then add and "
                                                     "plugin add bring it back: 3 commands"}[agent]
-    if pin.get("ref"):
-        head = (f"{agent}: the plugin is pinned to {pin['ref']}{ver}, this ccx is {__version__}; `plugin update` stays "
-                f"on {pin['ref']}. To move it to {tag} ({steps}), in order:")
+    ref = pin.get("ref")
+    if ref and re.fullmatch(_RELEASE_REF, ref):
+        head = (f"{agent}: the plugin is pinned to {ref}{ver}, this ccx is {__version__}; `plugin update` stays "
+                f"on {ref}. To move it to {tag} ({steps}), in order:")
+    elif ref:
+        head = (f"{agent}: the plugin is pinned to {ref}{ver}, which is not a release tag, this ccx is {__version__}. "
+                f"To move it to {tag} ({steps}), in order:")
     else:
         head = (f"{agent}: the plugin follows the repository's default branch{ver}, not a tag. Optional: to pin it to "
                 f"{tag} ({steps}), in order:")

@@ -140,6 +140,15 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
       marketplace is gone, so `plugin add` fails until it is back), `codex plugin marketplace add
       SUPERD6/relayline@v0.8.2`, `codex plugin add relayline@relayline`. Afterwards the plugin cache holds 0.8.2 and
       `config.toml` says `ref = "v0.8.2"`.
+    - Between the first and the second Codex command the plugin is enabled but its marketplace record is gone;
+      `ccx setup` and a `plugin marketplace` row in `ccx doctor` say so and print the two commands that finish it
+      (Claude Code has no such state: its remove uninstalls the plugin too, checked). Only a marketplace that comes
+      from `SUPERD6/relayline` is advised on: one merely named `relayline` from a fork or a local path is left alone, and
+      a ref that is not a release tag (a branch) gets no "update stays" claim. `ccx doctor` suggests a tag to move to
+      only when this ccx matches a release tag (not a dev, pre-release, `.post` or local version, not a source checkout).
+    - A source checkout is a `.git` (directory, or the file of a worktree) right above the `ccx` package; the copies the
+      tools keep in their plugin cache are not one although Codex's carries a `.git` (checked: Claude Code's cache copy has
+      none, Codex's has).
     - `ccx setup --advanced` on an already enabled plugin changes nothing, but prints these commands when the
       marketplace is pinned to another tag, and an optional "pin it" note when it follows the default branch;
       `ccx doctor`'s `plugin version` warning gives the same remove + add commands for a pinned plugin (and keeps

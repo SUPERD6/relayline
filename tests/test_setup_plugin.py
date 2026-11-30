@@ -12,6 +12,7 @@ from test_ccx import Env
 from ccx import __version__, setup
 
 TAG = f"v{__version__}"
+REAL_IN_CHECKOUT = setup._in_source_checkout        # setUp patches the module attribute
 
 
 class SetupPlugin(Env):
@@ -235,6 +236,69 @@ class SetupPlugin(Env):
             self.assertEqual(setup.plugin_commands("claude"), setup.PLUGIN_COMMANDS["claude"])
             rc, asked, out = self.run_setup(["", "y", "n", "y", "n", "n"], advanced=True)
             self.assertIn("the plugin will not be pinned to a tag: this ccx runs from a source checkout", out)
+
+
+    # Codex half-way: `marketplace remove` done, the add not yet (the plugin stays enabled, the marketplace is gone)
+    def test_codex_enabled_but_marketplace_record_gone_gets_the_finishing_commands(self):
+        (self.home_codex / "config.toml").write_text('[plugins."relayline@relayline"]\nenabled = true\n', encoding="utf-8")
+        from ccx.sync import plugin_pins
+        self.assertEqual(plugin_pins()["codex"], {"ref": None, "version": None, "missing": True})
+        rc, asked, out = self.run_setup(["", "y", "y", "y", "n", "n"], advanced=True)
+        self.assertIn("codex: the relayline plugin is enabled but its marketplace record is gone", out)
+        self.assertIn(f"    codex plugin marketplace add SUPERD6/relayline@{TAG}", out)
+        self.assertIn("    codex plugin add relayline@relayline", out)
+        self.assertNotIn(["plugin", "add", "relayline@relayline"], self.plugin_calls())      # setup only prints
+        with mock.patch.object(setup, "_in_source_checkout", lambda: True):                   # no tag: the plain form
+            note = setup.plugin_pin_note("codex", {"codex": {"ref": None, "version": None, "missing": True}})
+        self.assertIn("    codex plugin marketplace add SUPERD6/relayline\n", note + "\n")
+
+    # a marketplace that is only *named* relayline, from a fork or a local path, is not ours to advise about
+    def test_foreign_marketplace_named_relayline_is_ignored(self):
+        from ccx.sync import plugin_pins
+        d = self.home_claude / "plugins"
+        d.mkdir(parents=True, exist_ok=True)
+        for src in ({"source": "github", "repo": "someone/relayline", "ref": "v0.0.1"},
+                    {"source": "directory", "path": "C:\\work\\relayline"}):
+            (d / "known_marketplaces.json").write_text(json.dumps({"relayline": {"source": src}}), encoding="utf-8")
+            self.assertNotIn("claude", plugin_pins(), src)
+        (d / "known_marketplaces.json").write_text(json.dumps(
+            {"relayline": {"source": {"source": "git", "url": "https://github.com/SUPERD6/relayline.git"}}}), encoding="utf-8")
+        self.assertIsNone(plugin_pins()["claude"]["ref"])
+        (self.home_codex / "config.toml").write_text(
+            '[marketplaces.relayline]\nsource_type = "git"\nsource = "https://github.com/someone/relayline.git"\n'
+            'ref = "v0.0.1"\n[plugins."relayline@relayline"]\nenabled = true\n', encoding="utf-8")
+        self.assertNotIn("codex", plugin_pins())
+        (self.home_codex / "config.toml").write_text(
+            '[marketplaces.relayline]\nsource_type = "git"\nsource = "https://github.com/SUPERD6/relayline.git"\n'
+            'ref = "v0.0.1"\n', encoding="utf-8")
+        self.assertEqual(plugin_pins()["codex"]["ref"], "v0.0.1")
+
+    def test_a_branch_ref_does_not_claim_that_update_stays(self):
+        note = setup.plugin_pin_note("claude", {"claude": {"ref": "main", "version": "0.8.1"}})
+        self.assertIn("pinned to main (version 0.8.1), which is not a release tag", note)
+        self.assertNotIn("stays", note)
+        self.assertIn(f"#{TAG}", note)
+        self.assertIn("stays on v0.0.1", setup.plugin_pin_note("claude", {"claude": {"ref": "v0.0.1", "version": None}}))
+
+    # the real source-checkout test, with temporary directories (everywhere else it is mocked)
+    def test_source_checkout_detection(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t).resolve()
+            for name in ("dir", "file", "grand", "none"):
+                (t / name / "x" / "ccx").mkdir(parents=True)
+            (t / "dir" / "x" / ".git").mkdir()                       # a clone
+            (t / "file" / "x" / ".git").write_text("gitdir: ../elsewhere", encoding="utf-8")   # a worktree
+            (t / "grand" / ".git").mkdir()                            # only two levels above the package
+            cache = t / "plugins" / "cache" / "relayline" / "relayline" / "0.8.2"
+            (cache / "ccx").mkdir(parents=True)
+            (cache / ".git").mkdir()                                  # Codex's plugin cache copy carries a .git
+            self.assertTrue(REAL_IN_CHECKOUT(t / "dir" / "x" / "ccx"))
+            self.assertTrue(REAL_IN_CHECKOUT(t / "file" / "x" / "ccx"))
+            self.assertFalse(REAL_IN_CHECKOUT(t / "grand" / "x" / "ccx"))
+            self.assertFalse(REAL_IN_CHECKOUT(cache / "ccx"))
+            self.assertFalse(REAL_IN_CHECKOUT(t / "none" / "x" / "ccx"))
 
 
 if __name__ == "__main__":
