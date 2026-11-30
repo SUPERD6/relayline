@@ -153,7 +153,8 @@ def run_job(job: dict) -> dict:
 def budget_n(p: dict) -> int:
     """Section 3.2: floor(budget / (sum_s w_s (c_self_s + c_ccx_s) x margin)), c_ccx = c_self (1 + e)."""
     total_w = sum(p["weights"])
-    per_task = sum(w / total_w * c * (2 + p["e"]) for w, c in zip(p["weights"], p["prices"])) * p["margin"]
+    ccx = p.get("ccx_prices") or [c * (1 + p["e"]) for c in p["prices"]]      # measured c_ccx if given (3.2)
+    per_task = sum(w / total_w * (c + x) for w, c, x in zip(p["weights"], p["prices"], ccx)) * p["margin"]
     return int(math.floor(p["budget_usd"] / per_task + 1e-9))
 
 
@@ -192,10 +193,11 @@ def run(p: dict, workers: int = 1, progress=None) -> dict:
     first = next((r["n"] for r in rows if r["n"] in on_grid and r["overall_power"] >= GATE_BOUND), None)
     at_budget = next((r for r in rows if r["n"] == nb), None)
     return {"params": p, "elapsed_seconds": round(time.time() - started, 1), "workers": workers, "rows": rows,
-            "n_power": first if first is not None else f"> {p['n_stop']}",
+            "n_power": first if first is not None else f"> {grid(p)[-1]}",
+            "n_power_found": first is not None,
             "n_budget": nb, "power_at_budget": at_budget["overall_power"] if at_budget else None,
             "cost_power_at_budget": at_budget["cost_power"] if at_budget else None,
-            "note": "overall/cost power are the lower of the sigma values; analyses (1) and (2) coincide in the "
+            "note": "overall/cost power are each the lower of the sigma values (they may come from different sigma); correctness is simulated independent of clusters and without invalid rows or interference, so these are powers for complete data;  analyses (1) and (2) coincide in the "
                     "simulated data (no invalid rows, no interference), as do the primary and sensitivity passes"}
 
 
@@ -236,6 +238,9 @@ def parser() -> argparse.ArgumentParser:
                     help="layer shares of the tasks")
     ap.add_argument("--prices", type=float, nargs=3, default=[0.1204] * 3, metavar=("S1", "S2", "S3"),
                     help="mean self cost per task and layer in USD, for n_budget")
+    ap.add_argument("--ccx-prices", type=float, nargs=3, default=None, metavar=("S1", "S2", "S3"),
+                    help="measured ccxroute cost per task and layer, for n_budget only (default: prices x (1 + e)); "
+                         "never changes the simulation")
     ap.add_argument("--budget-usd", type=float, default=20.0, help="money for the formal run (3.2: $22.5 minus reserve)")
     ap.add_argument("--margin", type=float, default=1.2, help="safety factor of n_budget")
     ap.add_argument("--n-start", type=int, default=24)
@@ -254,6 +259,7 @@ def parser() -> argparse.ArgumentParser:
 def params_from(args: argparse.Namespace) -> dict:
     return {"d": args.d, "true_diff": args.true_diff, "e": args.e, "sigma": list(args.sigma), "icc": args.icc,
             "log_sd": args.log_sd, "mu": list(args.mu), "weights": list(args.weights), "prices": list(args.prices),
+            "ccx_prices": list(args.ccx_prices) if args.ccx_prices else None,
             "budget_usd": args.budget_usd, "margin": args.margin, "n_start": args.n_start, "n_stop": args.n_stop,
             "n_step": args.n_step, "n_extra": list(args.n_extra), "cluster_sharing": args.cluster_sharing,
             "sims": args.sims, "resamples": args.resamples, "seed": args.seed}
@@ -267,6 +273,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if min(p["sims"], p["resamples"], args.workers) < 1:
         print("--sims, --resamples and --workers must be >= 1", file=sys.stderr)
+        return 2
+    if not 0 <= p["icc"] <= 1 or not 0 <= p["d"] <= 1 or p["log_sd"] < 0 or min(p["sigma"]) < 0:
+        print("--icc and --d must be in [0, 1]; --log-sd and --sigma >= 0", file=sys.stderr)
+        return 2
+    if min(grid(p) + p["n_extra"], default=12) < 12 or p["n_step"] < 1 or min(p["weights"]) < 0:
+        print("every n must be >= 12 (4 tasks per layer), --n-step >= 1, weights >= 0", file=sys.stderr)
         return 2
 
     def progress(result: dict, done: int, total: int, elapsed: float) -> None:

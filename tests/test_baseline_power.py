@@ -80,13 +80,14 @@ def test_intracluster_correlation_of_log_cost():
     import math
     import statistics
     layout = [("S2", f"c{i}") for i in range(300) for _ in range(5)]
-    pairs = P.simulate_pairs(random.Random(3), layout, params(icc=0.5, log_sd=1.0), 0.1)
+    pairs = P.simulate_pairs(random.Random(3), layout, params(icc=0.2, log_sd=1.0), 0.1)
     logs = [math.log(x.a_cost) for x in pairs]
     groups = [logs[i:i + 5] for i in range(0, len(logs), 5)]
     between = statistics.variance([sum(g) / 5 for g in groups])
     within = statistics.mean(statistics.variance(g) for g in groups)
     icc = (between - within / 5) / (between + within * 4 / 5)
-    assert icc == pytest.approx(0.5, abs=0.12)
+    assert icc == pytest.approx(0.2, abs=0.08)
+    assert statistics.variance(logs) == pytest.approx(1.0, abs=0.15)       # total sd is log_sd, not just the ICC
 
 
 # ---- budget (3.2) ----
@@ -94,6 +95,8 @@ def test_intracluster_correlation_of_log_cost():
 def test_budget_n_matches_preregistration_example():
     assert P.budget_n(params(e=0.061, budget_usd=20.0)) == 67          # floor(20 / ((0.1204 + 0.1277) * 1.2))
     assert P.budget_n(params(e=0.0, budget_usd=20.0, prices=[0.184] * 3)) == 45      # 0.368 per pair: the "45" there
+    # measured ccx prices change only n_budget, never the simulated data
+    assert P.budget_n(params(e=0.061, ccx_prices=[0.184] * 3)) == 54            # floor(20 / ((0.1204 + 0.184) * 1.2))
 
 
 # ---- reproducibility ----
@@ -134,6 +137,26 @@ def test_true_effect_far_worse_than_the_gates_gives_power_zero():
     assert all(row["cost_power"] == 1.0 for row in corr["rows"])        # cost alone is still fine
 
 
+def test_correctness_power_matches_exact_enumeration():
+    """Correctness-only power is exactly computable: sum over (b, c) of the multinomial probability x [Tango lower
+    bound > -0.10]; checked at n = 60, d = 0.1 (layers 20/20/20). The cluster gate uses the same pairs, so the
+    cluster-bootstrap part makes the simulated number a little LOWER; compare against the Tango-only exact value."""
+    import math
+    import baseline_stats as B
+    n, d = 60, 0.1
+    q = d / 2
+    exact = 0.0
+    for b in range(n + 1):
+        for c in range(n + 1 - b):
+            if B.tango_lower(b, c, n) > -0.10:
+                exact += math.comb(n, b) * math.comb(n - b, c) * q ** (b + c) * (1 - 2 * q) ** (n - b - c)
+    r = P.run(params(d=d, e=-0.4, n_start=60, n_stop=60, n_extra=[], sims=300, resamples=100, sigma=[0.05]))
+    sim = next(row for row in r["rows"] if row["n"] == 60)["per_sigma"]["0.05"]["correctness_power"]
+    assert 0.2 < exact < 0.95                                  # a mid-range value, so a wrong level would show
+    assert sim <= exact + 3 * math.sqrt(exact * (1 - exact) / 300)
+    assert sim >= exact - 0.12                                 # the cluster percentile gate can only remove a few
+
+
 # ---- command line ----
 
 def run_cli(*args):
@@ -157,5 +180,8 @@ def test_cli_table_and_json(tmp_path):
 
 
 def test_cli_rejects_impossible_options():
-    assert run_cli("--true-diff", "0.5", "--d", "0.1").returncode == 2
+    quick = ["--sims", "1", "--resamples", "10", "--n-stop", "24"]
+    assert run_cli("--true-diff", "0.5", "--d", "0.1", *quick).returncode == 2
     assert run_cli("--sims", "0").returncode == 2
+    assert run_cli("--icc", "1.5", *quick).returncode == 2
+    assert run_cli("--n-extra", "8", *quick).returncode == 2
