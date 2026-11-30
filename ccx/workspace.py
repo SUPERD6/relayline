@@ -519,7 +519,10 @@ def _git(cwd: Path, *args: str) -> tuple[int, str]:
 
 
 def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
-    """Like _git for a command that lists paths: real (unquoted) names, split on NUL."""
+    """Like _git for a command that lists paths: real (unquoted) names, split on NUL.
+
+    Decoded as UTF-8 (git on Windows and macOS always emits UTF-8). A POSIX name that is not valid UTF-8 still
+    cannot be restored; it failed before too (it was quoted), so this is a known limit, not a regression."""
     r = subprocess.run(["git", "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd, capture_output=True,
                        text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     return r.returncode, [x for x in r.stdout.split("\0") if x]
@@ -782,7 +785,8 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     rc_d, changed = _git_z(repo, "diff", "--name-only", base)
     rc_u, untracked = _git_z(repo, "ls-files", "--others", "--exclude-standard")
     git_failed = rc_d != 0 or rc_u != 0
-    # snapshots written before this fix hold C-quoted names; _unquote leaves real names alone
+    # snapshot names come from undo_snapshot, which still lists them C-quoted; _unquote turns them into real names
+    # (and leaves real names alone)
     before_untracked = {_unquote(n) for n in snap["untracked"]}
     new_files = sorted(set(untracked) - before_untracked)
     restore = [x for x in changed if x]

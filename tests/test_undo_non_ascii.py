@@ -57,3 +57,14 @@ def test_undo_accepts_a_snapshot_written_with_quoted_names(tmp_path):
     f.write_text(json.dumps(snap), encoding="utf-8")
     out = undo(p, "r1", apply=False)
     assert out["move_aside"] == []
+
+
+def test_undo_accepts_a_snapshot_holding_real_names(tmp_path):
+    """Compatibility guard: a snapshot that stores real (unquoted) names is read the same way."""
+    repo, p = _setup(tmp_path)
+    f = p.runs / "r1" / "undo.json"
+    snap = json.loads(f.read_text(encoding="utf-8"))
+    snap["untracked"] = ["旧未跟踪.txt"]
+    f.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+    out = undo(p, "r1", apply=False)
+    assert out["move_aside"] == []
