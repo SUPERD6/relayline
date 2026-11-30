@@ -97,8 +97,16 @@ def codex_hook_needs_call_operator(config_text: str) -> bool:
 
 
 # ------------------------------------------------------------ managed blocks
+def _defang_block_markers(text: str, block_id: str) -> str:
+    """A snapshot written before #648 may hold the block's own begin/end marker inside a note; inline it harmless."""
+    return re.sub(r"<!--(\s*ccx:(?:begin|end) " + re.escape(block_id) + r"\s*-->)", r"&lt;!--\1", text)
+
+
 def upsert_block(text: str, block_id: str, body: str) -> str:
     b, e = BEGIN.format(id=block_id), END.format(id=block_id)
+    if re.search(r"<!--\s*ccx:(begin|end) " + re.escape(block_id) + r"\s*-->", body):
+        raise ValueError(f"refusing to write block {block_id!r}: its body contains its own begin/end marker "
+                         "(a memory note in the snapshot or journal? edit that note and remove the `<!-- ccx:` text)")
     block = f"{b}\n{body.rstrip()}\n{e}"
     pat = re.compile(re.escape(b) + r".*?" + re.escape(e), re.S)
     if pat.search(text):
@@ -137,7 +145,7 @@ def lead_memory_block(p: Paths, agent: str) -> str:
             f"- ccx 命令：`{ccx_command()}`（下文简写 ccx）\n"
             f"- 学到长期有效、{other} 也该知道的事实/偏好：`ccx mem add \"一句话\" --by {agent}`\n"
             f"- 把子任务派给 {worker}：按 agent-delegate 技能做。\n" + SHARED_LINE
-            + ("\n" + slim if slim else "") + "\n\n" + snap.strip())
+            + ("\n" + slim if slim else "") + "\n\n" + _defang_block_markers(snap.strip(), "memory"))
 
 
 def codex_memory_block(p: Paths) -> str:
