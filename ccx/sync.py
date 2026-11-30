@@ -99,6 +99,8 @@ def codex_hook_needs_call_operator(config_text: str) -> bool:
 # ------------------------------------------------------------ managed blocks
 def upsert_block(text: str, block_id: str, body: str) -> str:
     b, e = BEGIN.format(id=block_id), END.format(id=block_id)
+    if re.search(r"<!--\s*ccx:(begin|end) " + re.escape(block_id) + r"\s*-->", body):
+        raise ValueError(f"refusing to write block {block_id!r}: its body contains its own begin/end marker")
     block = f"{b}\n{body.rstrip()}\n{e}"
     pat = re.compile(re.escape(b) + r".*?" + re.escape(e), re.S)
     if pat.search(text):
