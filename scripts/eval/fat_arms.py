@@ -13,7 +13,8 @@ arm definitions, the filler, the argv changes, the stream facts and the descript
 
 No model is called by importing or testing this file. What is NOT verified here (Unknown until the #547 smoke test):
 that `sonnet[1m]` is accepted by the installed Claude Code and plan, that the filler's real token count matches
-`--fill-chars-per-token` for the heavy tier (the main tier was calibrated once, #617), and that `result.usage` of a native-sub-agent turn includes the sub-agent's tokens (the
+`--fill-chars-per-token` for the heavy tier (the main tier was calibrated once, #617),
+and that `result.usage` of a native-sub-agent turn includes the sub-agent's tokens (the
 cost check fails closed if it does not: the row is cost-unknown, never wrong).
 """
 from __future__ import annotations
