@@ -228,9 +228,10 @@ def sync_memory(p: Paths, plan: Plan) -> None:
         if not p.memory_index.exists():
             plan.warnings.append(f"external snapshot {p.memory_index} does not exist")
         plan.actions.append(f"(skip) snapshot {p.memory_index} is external: both tools already load it")
+        from .runners import find_bin as find_now      # looked up now (a test patches ccx.runners); not a local `find_bin`
         # include_located: this only warns and writes nothing, so a dsh found only inside its app is still told
         for agent, cf in memory_targets(include_located=True):
-            if agent in ("claude", "codex") or not find_bin(agent):
+            if agent in ("claude", "codex") or not find_now(agent):
                 continue
             text = cf.read_text(encoding="utf-8") if cf.exists() else ""
             if p.memory_index.name not in text:     # a lead the person's own setup may not reach yet (dsh)
