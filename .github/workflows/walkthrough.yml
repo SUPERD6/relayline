@@ -53,7 +53,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: build dependencies (the walkthrough itself runs offline)
-        run: python -m pip download --only-binary=:all: --no-deps --dest "$RUNNER_TEMP/wheels" "setuptools>=77" wheel
+        run: |
+          python -m pip download --only-binary=:all: --no-deps --dest "$RUNNER_TEMP/wheels" "setuptools>=77" wheel
       - name: walkthrough (per-step minutes go to the job summary)
         run: python scripts/ci/walkthrough.py --wheelhouse "$RUNNER_TEMP/wheels" --out "$RUNNER_TEMP/walkthrough"
       - name: keep the logs of a failed walkthrough
