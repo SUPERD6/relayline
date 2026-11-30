@@ -111,6 +111,45 @@ def entries(p: Paths) -> list[dict]:
     return out
 
 
+def archived_entries(p: Paths) -> list[dict]:
+    """Notes `compact` folded into the snapshot (journal.archive.jsonl): they keep their seq, so a later
+    `--supersedes N` / `verify N` can still point at them."""
+    f = p.memory / "journal.archive.jsonl"
+    out: list[dict] = []
+    try:
+        lines = f.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(e, dict) and isinstance(e.get("seq"), int) and e.get("text"):
+            out.append(e)
+    return out
+
+
+def _drop_from_snapshot(p: Paths, texts: set[str]) -> None:
+    """Remove these note lines from the snapshot's notes section (in place, keeps hard links)."""
+    if not texts or not p.memory_index.exists():
+        return
+    text = p.memory_index.read_text(encoding="utf-8")
+    m = NOTES_BEGIN.search(text)
+    end = text.find(NOTES_END, m.end()) if m else -1
+    if end == -1:
+        return
+    body = text[m.end():end]
+    kept = [ln for ln in body.splitlines(keepends=True)
+            if not (ln.startswith("- ") and ln[2:].strip() in texts)]
+    new = text[:m.end()] + "".join(kept) + text[end:]
+    if new != text:
+        with open(p.memory_index, "r+", encoding="utf-8", newline="") as fh:
+            fh.seek(0)
+            fh.write(new)
+            fh.truncate()
+
+
 def _last_seq(p: Paths) -> int:
     es = entries(p)
     return max([snapshot_seq(p)] + [e["seq"] for e in es])
@@ -141,8 +180,8 @@ def _meta(p: Paths) -> Path:
 
 def verify(p: Paths, seq: int, by: str = "user") -> dict:
     """Mark a note as checked again today (append-only, next to the journal)."""
-    if not any(e["seq"] == seq for e in entries(p)):
-        raise ValueError(f"no memory note #{seq} in the journal")
+    if not any(e["seq"] == seq for e in entries(p) + archived_entries(p)):
+        raise ValueError(f"no memory note #{seq} in the journal or archive")
     ev = {"ev": "verify", "seq": seq, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "by": by}
     with _lock(p):
         with open(_meta(p), "a", encoding="utf-8") as f:
@@ -275,12 +314,17 @@ def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None
             e["kind"] = parse_kind(kind)
         if source:
             e["source"] = source           # where the fact came from (a file, a command, a page)
+        fold_text = None
         if supersedes:
-            if not any(x["seq"] == supersedes for x in es):
+            old = [x for x in es + archived_entries(p) if x["seq"] == supersedes]
+            if not old:
                 raise ValueError(f"no memory note #{supersedes} to replace")
             e["supersedes"] = int(supersedes)
+            fold_text = None if any(x["seq"] == supersedes for x in es) else old[0]["text"]   # already in the snapshot
         with open(_journal(p), "a", encoding="utf-8") as f:
             f.write(json.dumps(e, ensure_ascii=False) + "\n")
+        if fold_text:
+            _drop_from_snapshot(p, {fold_text})    # after the journal write: a failed write must not lose the old line
         # the writer has obviously "seen" its own entry
         c = load_cursors(p)
         if c.get(by, 0) == seq - 1:
@@ -587,7 +631,8 @@ def compact(p: Paths) -> dict:
         text = p.memory_index.read_text(encoding="utf-8")
         head, blocks, tail = _split_notes(text)
         existing = {t for items in blocks.values() for t in items}
-        replaced = {defang(x["text"]) for x in es if any(y.get("supersedes") == x["seq"] for y in es)}
+        gone = {y.get("supersedes") for y in es if y.get("supersedes")}
+        replaced = {defang(x["text"]) for x in es + archived_entries(p) if x["seq"] in gone}
         for items in blocks.values():                # a replaced note leaves the snapshot too
             items[:] = [t for t in items if t not in replaced]
         for e in es:
