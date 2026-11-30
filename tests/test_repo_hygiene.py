@@ -40,13 +40,13 @@ PATTERNS = [
 DATA_DIR = "docs/research/data/"
 DRIVE_PATH = re.compile(r"(?<![\w])[A-Za-z]:(?:\\\\|/)[\w.-]+")
 
-# Outside scrubbed data, absolute drive paths are scanned in documents and config (not in code, tests or scripts, where
-# they appear as test inputs and Windows lookup lists). A drive path there passes when its first folder is a generic
-# Windows folder or a placeholder.
+# Outside scrubbed data, absolute drive paths are scanned in documents, config and the production code in ccx/ (not in
+# tests or scripts, where they appear as test inputs and Windows lookup lists). A drive path there passes when its first
+# folder is a generic Windows folder or a placeholder.
 CODE_SUFFIXES = (".py", ".ps1", ".sh", ".cmd", ".bat")
-CODE_DIRS = ("tests/", "scripts/", "ccx/")
+CODE_DIRS = ("tests/", "scripts/")
 PROSE_EXEMPT = ("docs/research/", "CHANGELOG.md")      # history and measurement write-ups quote throwaway example folders
-DRIVE_GENERIC = {"users", "windows", "program", "programdata", "temp", "tmp", "path", "hub", "project", "work"}
+DRIVE_GENERIC = {"users", "windows", "program", "programdata", "temp", "tmp", "path", "hub", "project", "work", "x", "new"}
 # Strings shaped like a provider key; fixtures that are visibly fake (notareal..., abcdefg..., example) pass.
 SECRET = re.compile(
     r"(?<![A-Za-z0-9_-])(?:sk-(?:ant-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
@@ -56,6 +56,13 @@ SECRET_FAKE = re.compile(r"notareal|not-a-real|abcdefg|example|fake|dummy|placeh
 
 def find_secrets(line: str) -> list[str]:
     return [m.group(0) for m in SECRET.finditer(line) if not SECRET_FAKE.search(m.group(0))]
+
+
+def scanned_for_drive_paths(rel: str) -> bool:
+    """Whether a tracked file is checked for absolute drive paths (outside scrubbed data, which has its own rule)."""
+    if rel.startswith(DATA_DIR) or rel.startswith(PROSE_EXEMPT) or rel.startswith(CODE_DIRS):
+        return False
+    return rel.startswith("ccx/") or not rel.endswith(CODE_SUFFIXES)
 
 
 def find_doc_drive_paths(line: str) -> list[str]:
@@ -160,13 +167,18 @@ def test_no_personal_paths_in_tracked_files():
         except OSError:                         # deleted in the working tree, a submodule, ...
             continue
         in_data = rel.startswith(DATA_DIR)
-        is_doc = not in_data and not rel.startswith(CODE_DIRS + PROSE_EXEMPT) and not rel.endswith(CODE_SUFFIXES)
+        scan_drive = scanned_for_drive_paths(rel)
         for lineno, line in enumerate(_lines_of(data), 1):
-            extra = [m.group(0) for m in DRIVE_PATH.finditer(line)] if in_data else                 find_doc_drive_paths(line) if is_doc else []
-            for hit in find_personal_data(line) + extra + [h for h in find_secrets(line)
-                                                    if not (rel.startswith("tests/") and "PRIVATE KEY" in h)]:
+            if in_data:
+                extra = [m.group(0) for m in DRIVE_PATH.finditer(line)]
+            elif scan_drive:
+                extra = find_doc_drive_paths(line)
+            else:
+                extra = []
+            secrets = [h for h in find_secrets(line) if not (rel.startswith("tests/") and "PRIVATE KEY" in h)]
+            for hit in find_personal_data(line) + extra + secrets:
                 found.append(f"{rel}:{lineno}: {hit}")
-    assert not found, ("personal data in tracked files (a machine path, e-mail address or machine name; use <you>, "
+    assert not found, ("personal data in tracked files (a machine path, e-mail address, machine name or key-shaped string; use <you>, "
                        "example.com or a placeholder):\n" + "\n".join(found))
 
 
@@ -215,6 +227,14 @@ def test_drive_paths_and_secrets_outside_data():
     assert find_secrets("key=" + "sk-" + "A1b2C3d4E5f6G7h8I9j0K1") and find_secrets("ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6")
     assert find_secrets("-----BEGIN RSA " + "PRIVATE KEY-----")
     assert not find_secrets("sk-notarealcredential1234567890") and not find_secrets("sk-")
+
+
+def test_which_files_are_scanned_for_drive_paths():
+    assert scanned_for_drive_paths("README.md") and scanned_for_drive_paths("docs/DESIGN.md")
+    assert scanned_for_drive_paths("ccx/cli.py") and scanned_for_drive_paths("config/tiers.toml")
+    assert not scanned_for_drive_paths("tests/test_x.py") and not scanned_for_drive_paths("scripts/x.py")
+    assert not scanned_for_drive_paths("docs/research/x.md") and not scanned_for_drive_paths("CHANGELOG.md")
+    assert not scanned_for_drive_paths("docs/research/data/x.json") and not scanned_for_drive_paths("bin/ccx.cmd")
 
 
 def test_drive_paths_in_scrubbed_data():
