@@ -5,7 +5,7 @@ English · [中文](advanced.zh.md) · back to the [README](../README.md)
 The README and `ccx -h` show the short path: install, `ccx setup`, `ccx run`, `ccx show`, `ccx verify`. Everything else
 is here. **Nothing was removed**: each command, option and config key below still works as before; they are only
 kept off the default path. The contents of this page come from `python ccx.py -h`, each command's `-h` and
-`config/tiers.toml` (ccx 0.7.0); when they disagree with this page, they win.
+`config/tiers.toml` (ccx 0.8.0); when they disagree with this page, they win.
 
 ## How to read the labels
 
@@ -14,7 +14,7 @@ kept off the default path. The contents of this page come from `python ccx.py -h
 | **Measured** | the option or its default has a published measurement; the source is linked or named |
 | **Experimental** | shipped, off by default or on without a real-run test (the effect is Unknown or only partly measured) |
 | **Measured, not recommended** | measured, and the candidate did not clear its gate (or the evidence is Unknown); kept for reproduction |
-| **Shipped** | ordinary plumbing or a convenience; no claim about its effect is made |
+| **Shipped** | ordinary plumbing or a convenience; no claim about its effect is made. A path that has never run against a real service or CLI (only engineering checks or fake CLIs) is **Experimental** instead, as in the "fake only" and "not verified" lists of [STATUS](STATUS.md) |
 
 Pass/Fail words follow [Features, "Experimental, measured, not recommended"](features.md#experimental-measured-not-recommended)
 and [Measured](measured.md). They are historical results on older code, not a test of today's main.
@@ -87,7 +87,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `init` | create the shared hub: `--hub`, `--snapshot`, `--external-sync`, `--force` | Shipped |
 | `projects` | the catalog of your projects: `scan` (`--root`), `show` | Shipped |
 | `where` | which project a sentence is about: `--limit` | Shipped |
-| `intake` | tasks you file as issues in a PRIVATE GitHub repository: `status`, `list`, `pull`, `ask`, `done` (`--pr`, `--branch`, `--cost`, `--unverified`, `--close`) | Shipped (needs `intake.github`) |
+| `intake` | tasks you file as issues in a PRIVATE GitHub repository: `status`, `list`, `pull`, `ask`, `done` (`--pr`, `--branch`, `--cost`, `--unverified`, `--close`) | Experimental (needs `intake.github`; not verified against a real repository) |
 | `sync` | link skills, memory, hooks and MCP into both tools; dry run unless `--apply`; `--only skills,memory,hooks,mcp` | Shipped |
 | `config` | `set`, `get`, `list` | Shipped |
 | `uninstall` | remove ccx hooks, blocks and links; dry run unless `--apply` | Shipped |
@@ -112,7 +112,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `turn` | the per-turn hook line: `--as`, `--threshold` | Shipped |
 | `sum` | run a command and keep only a short summary: `--kind`, `--max-chars`, `--shell`, `--ask` | Shipped |
 | `archive` | archive finished sessions: `--older-than`, `--apply`, `--restore` | Shipped |
-| `autonomy` | project manager level: `set [L0\|L1\|L2] --project --auto-merge`, `merge RUN --apply` | Shipped (default L1) |
+| `autonomy` | project manager level: `set [L0\|L1\|L2] --project --auto-merge`, `merge RUN --apply` | Shipped (default L1); `--auto-merge` and L2 Experimental (L2 auto-merge end to end is not verified) |
 | `selftest` | test each installed agent: `--agents`, `--provider` | Shipped |
 
 ### Developer (measuring ccx itself; also `ccx dev <command>`)
@@ -138,7 +138,7 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 | Who | `--to`, `--from`, `--provider`, `--role`, `--model`, `--effort` (only with `--model` or `--provider`), `--tier T0..T4`, `--tradeoff save\|balanced\|fast\|cheapest`, `--no-escalate`, `--no-fallback` | `--tradeoff save` is the shipped default (no measurement compares it with the other tiers); the rest Shipped |
 | Routing rubric | `--files`, `--independent-parts`, `--coupling`, `--clarity`, `--risk`, `--novelty`, `--b`, `--minutes`, `--kind` | Shipped |
 | Limits | `--budget USD` (its own sub-agents), `--max-usd USD` (the whole delegation), `--allow-subagents`, `--no-subagents`, `--subagents auto\|off\|N`, `--parallel` | Shipped |
-| Context | `--context auto\|on\|off`, `--user-words-file PATH` | `--context` Shipped; `--user-words-file` Experimental |
+| Context | `--context auto\|on\|off`, `--user-words-file PATH` | `--context` Measured ([shared-context A/B](research/2026-10-25-shared-context-ab.md), [Measured](measured.md)); `--user-words-file` Experimental |
 | Autonomy and queue | `--autonomy L0\|L1\|L2`, `--approved`, `--proposal`, `--task`, `--step`, `--quota AGENT=USED`, `--force`, `--no-ab` | Shipped |
 | Look first | `--dry-run`: the rungs it would try; runs nothing | Shipped |
 
@@ -169,7 +169,7 @@ Defaults are the shipped values in `config/tiers.toml`.
 | `routing.cold_start` (`false`) | with no learned outcome for the candidates, the first tier comes from `[cold_start]` | Experimental (bounds provisional) |
 | `defaults.ab_self_rate` (0.1), env `CCX_AB_RATE` | share of routable tasks the lead does itself to measure savings; 0 = off | Shipped |
 | `defaults.max_escalations` (1) | stronger rungs to try after a verified failure | Shipped |
-| `defaults.capacity_fallback` (`true`) | skip models at capacity, at most two switches | Shipped |
+| `defaults.capacity_fallback` (`true`) | skip models at capacity, at most two switches | Experimental (model-busy switching: fake CLIs only) |
 | `defaults.focused_retry` (`false`) | a retry after a failed `--check` resumes the session with the failing output | Experimental (the r6a retries were slow; waits for a measured round) |
 | `defaults.max_parallel` (3) | parallel sub-agents in `ccx batch` | Shipped |
 | `dispatch.cheap_first` (`false`) | cheap first attempt, needs an independent `--check` ([dispatch](dispatch.md)) | Experimental |
@@ -229,7 +229,7 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 
 | Key (default) | What it does | Label |
 |---|---|---|
-| `quota.routing` (`on`), `quota.avoid_above` (0.8), `quota.auto_refresh_min` (60), `quota.probe_timeout` (15) | prefer subscriptions with room; env `CCX_NO_QUOTA_PROBE=1` | Shipped |
+| `quota.routing` (`on`), `quota.avoid_above` (0.8), `quota.auto_refresh_min` (60), `quota.probe_timeout` (15) | prefer subscriptions with room; env `CCX_NO_QUOTA_PROBE=1` | Experimental (quota ordering and reassignment: fake CLIs and replayed samples only; no live reassignment proved) |
 | `billing.mode` (`api`) | `subscription` shows quota units first; routing and USD caps unchanged | Shipped |
 | `report.publish_dir` (empty) | local clone of your private repository for `ccx report --publish` | Shipped |
 | `ui.lang` (unset) | `zh` or `en` for `ccx ui` and the lines ccx writes into conversations | Shipped |
@@ -240,7 +240,7 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 | Key (default) | What it does | Label |
 |---|---|---|
 | `board.github` (empty), `board.max_machine_turns` (6) | private-repository fallback between computers; machine messages in a row | Shipped |
-| `intake.github`, `intake.label` | private repository and label for `ccx intake` | Shipped |
+| `intake.github`, `intake.label` | private repository and label for `ccx intake` | Experimental (not verified against a real repository) |
 | `projects.roots` (empty) | where `ccx projects scan` looks | Shipped |
 | `autonomy.level` (`L1`) | L0 advise only, L1 read-only alone, L2 may merge small branches (file: `max_lines` 80, `max_files` 5, `protected`) | Shipped |
 | `relay.enabled` (`false`) | quota capture and explicit continuation | Experimental |

@@ -4,7 +4,7 @@
 
 README 和 `ccx -h` 只给最短的路：安装、`ccx setup`、`ccx run`、`ccx show`、`ccx verify`。其余都在这一页。**一个都没删**：
 下面每个命令、选项和配置项都照常能用，只是不放在默认路径里。本页内容以 `python ccx.py -h`、各命令的 `-h` 和
-`config/tiers.toml`（ccx 0.7.0）为准；和本页不一致时，以它们为准。
+`config/tiers.toml`（ccx 0.8.0）为准；和本页不一致时，以它们为准。
 
 ## 标签怎么读
 
@@ -13,7 +13,7 @@ README 和 `ccx -h` 只给最短的路：安装、`ccx setup`、`ccx run`、`ccx
 | **实测** | 这个选项或它的默认值有公开的测量结果，来源已链接或写明 |
 | **实验性** | 已发布、默认关，或默认开但没在真实运行里测过；效果是 Unknown，或只测了一部分 |
 | **已测不推荐** | 测过，候选没过门槛（或证据是 Unknown）；留着供复现 |
-| **普通功能** | 日常辅助或管线，不对效果做任何声明 |
+| **普通功能** | 日常辅助或管线，不对效果做任何声明。没在真实服务或 CLI 上跑过的路径（只有工程检查或假 CLI）改标**实验性**，和 [STATUS](STATUS.zh.md) 的“仅假 CLI”“未验证”清单一致 |
 
 Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](features.zh.md)和[实测](measured.zh.md)。它们是旧代码上的历史结果，
 不是对今天 main 的测试。
@@ -85,7 +85,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `init` | 创建共享 hub：`--hub`、`--snapshot`、`--external-sync`、`--force` | 普通功能 |
 | `projects` | 你的项目目录：`scan`（`--root`）、`show` | 普通功能 |
 | `where` | 一句话说的是哪个项目：`--limit` | 普通功能 |
-| `intake` | 你在自己的私有 GitHub 仓库里提 issue 当任务：`status`、`list`、`pull`、`ask`、`done`（`--pr`、`--branch`、`--cost`、`--unverified`、`--close`） | 普通功能（需要 `intake.github`） |
+| `intake` | 你在自己的私有 GitHub 仓库里提 issue 当任务：`status`、`list`、`pull`、`ask`、`done`（`--pr`、`--branch`、`--cost`、`--unverified`、`--close`） | 实验性（需要 `intake.github`；没在真实仓库上验证过） |
 | `sync` | 把技能、记忆、钩子、MCP 接进两个工具；不带 `--apply` 只演练；`--only skills,memory,hooks,mcp` | 普通功能 |
 | `config` | `set`、`get`、`list` | 普通功能 |
 | `uninstall` | 移除 ccx 的钩子、标记块和链接；不带 `--apply` 只演练 | 普通功能 |
@@ -110,7 +110,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `turn` | 每轮钩子的那一行：`--as`、`--threshold` | 普通功能 |
 | `sum` | 跑一个命令，只留一个简短摘要：`--kind`、`--max-chars`、`--shell`、`--ask` | 普通功能 |
 | `archive` | 归档已结束的会话：`--older-than`、`--apply`、`--restore` | 普通功能 |
-| `autonomy` | 总管档位：`set [L0\|L1\|L2] --project --auto-merge`、`merge 运行ID --apply` | 普通功能（默认 L1） |
+| `autonomy` | 总管档位：`set [L0\|L1\|L2] --project --auto-merge`、`merge 运行ID --apply` | 普通功能（默认 L1）；`--auto-merge` 和 L2 为实验性（L2 自动合并的端到端没验证） |
 | `selftest` | 测每个已安装的智能体：`--agents`、`--provider` | 普通功能 |
 
 ### 开发者（量 ccx 自己；也可以写成 `ccx dev <命令>`）
@@ -136,7 +136,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | 谁来做 | `--to`、`--from`、`--provider`、`--role`、`--model`、`--effort`（只和 `--model` 或 `--provider` 一起才生效）、`--tier T0..T4`、`--tradeoff save\|balanced\|fast\|cheapest`、`--no-escalate`、`--no-fallback` | `--tradeoff save` 是发布的默认值（没有测量把它和其他档位比过）；其余普通功能 |
 | 路由评分表 | `--files`、`--independent-parts`、`--coupling`、`--clarity`、`--risk`、`--novelty`、`--b`、`--minutes`、`--kind` | 普通功能 |
 | 上限 | `--budget 美元`（它自己的子智能体）、`--max-usd 美元`（整次委派）、`--allow-subagents`、`--no-subagents`、`--subagents auto\|off\|N`、`--parallel` | 普通功能 |
-| 上下文 | `--context auto\|on\|off`、`--user-words-file 路径` | `--context` 普通功能；`--user-words-file` 实验性 |
+| 上下文 | `--context auto\|on\|off`、`--user-words-file 路径` | `--context` 实测（[共享上下文 A/B](research/2026-10-25-shared-context-ab.md)，见[实测](measured.zh.md)）；`--user-words-file` 实验性 |
 | 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--no-ab` | 普通功能 |
 | 先看看 | `--dry-run`：显示会试哪几档；什么也不跑 | 普通功能 |
 
@@ -167,7 +167,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `routing.cold_start`（`false`） | 候选都没有学到的结果时，首档从 `[cold_start]` 查 | 实验性（阈值是暂定值） |
 | `defaults.ab_self_rate`（0.1），环境变量 `CCX_AB_RATE` | 可派任务里让主导自己做、用来量节省的比例；0 = 关 | 普通功能 |
 | `defaults.max_escalations`（1） | 验证失败后最多再升几档 | 普通功能 |
-| `defaults.capacity_fallback`（`true`） | 跳过容量不足的模型，最多换两次 | 普通功能 |
+| `defaults.capacity_fallback`（`true`） | 跳过容量不足的模型，最多换两次 | 实验性（模型忙时切换：只用假 CLI 测过） |
 | `defaults.focused_retry`（`false`） | `--check` 没过后的重试续同一会话，带上失败输出 | 实验性（r6a 里这类重试很慢；等实测一轮） |
 | `defaults.max_parallel`（3） | `ccx batch` 的并行子智能体数 | 普通功能 |
 | `dispatch.cheap_first`（`false`） | 先用便宜档试，需要独立的 `--check`（[dispatch](dispatch.zh.md)） | 实验性 |
@@ -226,7 +226,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 
 | 键（默认） | 作用 | 标签 |
 |---|---|---|
-| `quota.routing`（`on`）、`quota.avoid_above`（0.8）、`quota.auto_refresh_min`（60）、`quota.probe_timeout`（15） | 优先还有余量的订阅；环境变量 `CCX_NO_QUOTA_PROBE=1` | 普通功能 |
+| `quota.routing`（`on`）、`quota.avoid_above`（0.8）、`quota.auto_refresh_min`（60）、`quota.probe_timeout`（15） | 优先还有余量的订阅；环境变量 `CCX_NO_QUOTA_PROBE=1` | 实验性（额度排序与重分配：只有假 CLI 和重放样本，没证明过真实重分配） |
 | `billing.mode`（`api`） | `subscription` 先显示额度单位；路由和美元上限不变 | 普通功能 |
 | `report.publish_dir`（空） | 你私有仓库的本地克隆，给 `ccx report --publish` | 普通功能 |
 | `ui.lang`（未设） | `ccx ui` 和 ccx 写进对话的那些行用 `zh` 还是 `en` | 普通功能 |
@@ -237,7 +237,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | 键（默认） | 作用 | 标签 |
 |---|---|---|
 | `board.github`（空）、`board.max_machine_turns`（6） | 跨电脑的私有仓库后备；机器之间连续几条 | 普通功能 |
-| `intake.github`、`intake.label` | `ccx intake` 用的私有仓库和标签 | 普通功能 |
+| `intake.github`、`intake.label` | `ccx intake` 用的私有仓库和标签 | 实验性（没在真实仓库上验证过） |
 | `projects.roots`（空） | `ccx projects scan` 去哪找 | 普通功能 |
 | `autonomy.level`（`L1`） | L0 只给建议，L1 只读的自己派，L2 可合并小分支（文件里：`max_lines` 80、`max_files` 5、`protected`） | 普通功能 |
 | `relay.enabled`（`false`） | 额度捕获和显式续接 | 实验性 |
