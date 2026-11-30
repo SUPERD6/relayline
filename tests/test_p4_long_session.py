@@ -509,6 +509,73 @@ def test_record_mode_threshold_edge_and_outside_free_share():
     assert block["clean_share"] == .5 and block["outside_free_share"] == .75
 
 
+START_BUSY = "busy: pid 515 python.exe -m pytest"        # what the start-of-run check sees (#616)
+
+
+def _start_check(monkeypatch, busy=(START_BUSY,), problems=()):
+    """A start-of-run check that sees `busy` on the machine; it honours Options.allow_busy as preflight does."""
+    seen = []
+
+    def checks(o):
+        seen.append(o.allow_busy)
+        probs = list(problems) + ([] if o.allow_busy else list(busy))
+        rep = {"ok": not probs, "problems": probs, "result": "pass" if not probs else "fail", "commit": "a" * 40}
+        if o.allow_busy:
+            rep["busy_seen"] = list(busy)
+        return rep
+    monkeypatch.setattr(P.PF, "run_checks", checks)
+    return seen
+
+
+def test_record_mode_starts_on_a_busy_machine_and_marks_the_first_unit(fake_engine, monkeypatch):
+    # #616: outside work running at the start does not refuse the run; it overlaps the first unit like work seen
+    # between units, and is kept in the run's metadata
+    a, ts, log = fake_engine
+    seen = _start_check(monkeypatch)
+    assert P.run_experiment(_record(a, .4), ts, P.schedule(ts)) == 0
+    assert seen == [True]
+    rows = P.read_jsonl(a.out)
+    assert len(rows) == 8
+    start = "busy (running when the run started): pid 515 python.exe -m pytest"
+    assert rows[0]["interference"] == [start] and rows[0]["between_units"] == [start]
+    assert rows[0]["env_clean"] is False and rows[0]["interference_policy"] == "record"
+    # only the first unit and the later turns of its lead session (self: rows 1, 4, 5, 8) are marked
+    assert [bool(r["interference"]) for r in rows] == [True, False, False, True, True, False, False, True]
+    event = _stop_event(a)
+    assert event["event"] == "complete" and event["interference"]["busy_at_start"] == [START_BUSY]
+
+
+def test_record_mode_without_outside_work_at_the_start_records_nothing_extra(fake_engine, monkeypatch):
+    a, ts, log = fake_engine
+    _start_check(monkeypatch, busy=())
+    assert P.run_experiment(_record(a, .5), ts, P.schedule(ts)) == 0
+    rows = P.read_jsonl(a.out)
+    assert not any(r["interference"] for r in rows) and all(r["env_clean"] for r in rows)
+    assert _stop_event(a)["interference"]["busy_at_start"] == []
+
+
+@pytest.mark.parametrize("policy", [None, "stop"])
+def test_stop_mode_still_refuses_to_start_on_a_busy_machine(fake_engine, monkeypatch, capsys, policy):
+    # #616: the default is unchanged: busy at the start refuses, no unit runs, nothing is written
+    a, ts, log = fake_engine
+    if policy:
+        a.interference_policy = policy
+    seen = _start_check(monkeypatch)
+    assert P.run_experiment(a, ts, P.schedule(ts)) == 2
+    assert seen == [False]
+    assert f"P4 preflight refused: {START_BUSY}" in capsys.readouterr().err
+    assert not log.exists() and not a.out.exists() and not a.out.with_suffix(".events.jsonl").exists()
+
+
+def test_record_mode_still_refuses_to_start_on_any_other_problem(fake_engine, monkeypatch, capsys):
+    a, ts, log = fake_engine
+    _start_check(monkeypatch, problems=("task file changed",))
+    assert P.run_experiment(_record(a, .5), ts, P.schedule(ts)) == 2
+    err = capsys.readouterr().err
+    assert "P4 preflight refused: task file changed" in err and "refused: busy" not in err
+    assert not log.exists() and not a.out.exists()
+
+
 def test_record_mode_does_not_go_with_wait_quiet():
     a = P.parser().parse_args(["--run", "--budget", "1", "--interference-policy", "record",
                                "--min-clean-share", ".5", "--wait-quiet", "5"])

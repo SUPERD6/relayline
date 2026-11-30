@@ -907,6 +907,30 @@ def test_preflight_needs_an_eval_codex_home_for_codex_arms(machine, tmp_path, mo
     assert not (tmp_path / "w2").exists()                # checking alone makes nothing
 
 
+def test_run_checks_allow_busy_reports_outside_work_and_keeps_every_other_problem(machine, tmp_path, monkeypatch):
+    # #616: allow_busy (--interference-policy record) moves "busy" from problems to rep["busy_seen"]; the default
+    # (False) is what it always was, and nothing else is let through.
+    _stub_machine(monkeypatch, busy_cmd="python scripts/eval/r5.py run --tag someone-else")
+    strict = PF.run_checks(PF.Options(work=tmp_path / "a", arms=["self"]))
+    assert not strict["ok"] and strict["problems"] and all(p.startswith("busy: ") for p in strict["problems"])
+    assert "busy_seen" not in strict and strict["busy"] == 1
+    allowed = PF.run_checks(PF.Options(work=tmp_path / "b", arms=["self"], allow_busy=True))
+    assert allowed["ok"] and allowed["problems"] == [] and allowed["busy"] == 1
+    assert allowed["busy_seen"] == strict["problems"]
+    # a run that starts with busy allowed still gets its work dir (busy is not a reason to skip the setup)
+    started = PF.run_checks(PF.Options(work=tmp_path / "c", arms=["self"], allow_busy=True, start=True))
+    assert started["ok"] and (tmp_path / "c" / ".ccx-eval-work").exists()
+    # busy allowed, another problem: still refused, busy still reported
+    monkeypatch.setattr(PF, "commit_state", lambda: {"commit": "c" * 40, "dirty": ["x.py"]})
+    other = PF.run_checks(PF.Options(work=tmp_path / "d", arms=["self"], allow_busy=True))
+    assert not other["ok"] and any("uncommitted changes" in p for p in other["problems"]) and other["busy_seen"]
+    # a machine that cannot be listed is not an observation of outside work: refused even with busy allowed
+    monkeypatch.setattr(PF, "snapshot", lambda: None)
+    blind = PF.run_checks(PF.Options(work=tmp_path / "e", arms=["self"], allow_busy=True))
+    assert not blind["ok"] and any("cannot list processes" in p for p in blind["problems"])
+    assert blind["busy_seen"] == []
+
+
 def test_between_units_sees_moved_code_versions_and_the_watcher(monkeypatch, tmp_path):
     monkeypatch.setattr(PF, "snapshot", lambda: [])
     monkeypatch.setattr(PF, "commit_state", lambda: {"commit": "a" * 40, "dirty": []})

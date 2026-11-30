@@ -1947,6 +1947,9 @@ class Options:
     start: bool = False                   # the run starts after this check (it may clean and write); else check only
     tasks_file: Path = TASKS_FILE
     codex_workspace_tmp: bool = False
+    # #616 (--interference-policy record): outside work seen now is reported in rep["busy_seen"] instead of being
+    # a problem; every other check is unchanged. False: busy is a problem, as it always was.
+    allow_busy: bool = False
 
 
 def _pkg_version(name: str) -> str | None:
@@ -1964,7 +1967,14 @@ def run_checks(o: Options) -> dict:
     probs: list[str] = []
     procs = snapshot()
     other = busy(procs)
-    probs += [f"busy: {x}" for x in other]
+    busy_seen: list[str] = []
+    for x in other:
+        # "cannot list processes" is not an observation of outside work (the machine could not be checked): it
+        # stays a problem even when busy is allowed.
+        if o.allow_busy and "cannot list processes" not in x:
+            busy_seen.append(f"busy: {x}")
+        else:
+            probs.append(f"busy: {x}")
     cs = commit_state()
     if cs["dirty"]:
         probs.append(f"eval checkout has uncommitted changes in tracked files or new files in code folders: "
@@ -1981,7 +1991,10 @@ def run_checks(o: Options) -> dict:
                      "export the token yourself, then start again")
     if o.dsh == "real" and versions.get("dsh") and (real["dsh_home"] / "AGENTS.md").exists():
         probs.append("--dsh-home real: dsh would load the real DSH_HOME/AGENTS.md")
-    # only a run that is about to start, on a quiet machine, may clean the work dir or write the Codex config
+    # only a run that is about to start, with no problem found, may clean the work dir or write the Codex config.
+    # With allow_busy (#616) outside work is not a problem, so this setup runs on a busy machine too; it stays safe
+    # because check_workdir still refuses a dir another process names, and the Codex home is only repaired when it
+    # is already out of line.
     may_write = o.start and not probs
     p2, codex = check_codex_home(o.codex_home, need_codex, real, write=may_write)
     probs += p2
@@ -2051,6 +2064,8 @@ def run_checks(o: Options) -> dict:
            "canary_init": (can or {}).get("init"), "cleaned": cleaned, "real_state": real_state(real, o.work),
            "force_unclean": o.force_unclean, "codex_home": str(o.codex_home) if o.codex_home else None,
            "python": platform.python_version(), "pytest": _pkg_version("pytest"), "os": platform.platform()}
+    if o.allow_busy:
+        rep["busy_seen"] = busy_seen
     if scan is not None:
         rep["skill_canary"] = "pass" if scan["ok"] else "fail"
         rep["skill_canary_init"] = scan.get("init")
