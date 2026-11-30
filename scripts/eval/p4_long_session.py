@@ -236,6 +236,33 @@ class Budget:
             self.spent += amount
 
 
+def arm_limit_hit(limit: float | None, spent_by_arm: dict, arm: str, reservation: float) -> str | None:
+    """#630 --max-arm-usd: the arm that has reached the per-arm cumulative limit, or None (also None without a limit).
+
+    The arm about to run is checked with its reservation (spent + reservation > limit, same 1e-9 slack as
+    Budget.reserve). Any other arm is checked on what it has already spent (spent > limit): once an arm is over
+    the limit the group is done, whichever arm's unit comes next. The unit's own arm is reported first."""
+    if limit is None:
+        return None
+    if spent_by_arm.get(arm, 0.0) + reservation > limit + 1e-9:
+        return arm
+    return next((other for other, spent in spent_by_arm.items() if spent > limit + 1e-9), None)
+
+
+def previous_arm_usd(rows: list[dict]) -> dict:
+    """#630: per-arm spend already in the results file when a run starts (a resumed run). Known cost; for a
+    cost-unknown row the larger of its known part and its reservation (what a live run charges it); plus fills."""
+    out: dict = {}
+    for row in rows:
+        usd = finite_cost(row.get("usd"))
+        if usd is None:
+            usd = max(finite_cost(row.get("known_usd")) or 0.0, finite_cost(row.get("reservation_usd")) or 0.0)
+        arm = row.get("arm")
+        if arm:
+            out[arm] = out.get(arm, 0.0) + usd + fill_extra(row)
+    return out
+
+
 def prompt_v2(task: dict, child_cap: float, receipt: Path | None, agent: str) -> str:
     """ccxcheapfirst2 (#346): the shipped #326/#338 delegation guidance, which the evaluation lead does not load as
     a skill: write a test for the new requirement, see it fail, commit it (check.sensitivity needs a clean tree),
@@ -1108,6 +1135,10 @@ def parser():
                    help="'disabled' adds -c web_search=\"disabled\" to every Codex exec (default: disabled for r2b/r2c, else Codex's default)")
     p.add_argument("--max-operational-usd", type=float, default=None,
                    help="optional: refuse a --run whose operational envelope (budget + one reservation) exceeds this")
+    p.add_argument("--max-arm-usd", type=float, default=None,
+                   help="#630, default off: stop the whole group before a unit whose arm's cumulative cost plus that unit's "
+                        "reservation would exceed this (an arm already over it stops the group too); the stop event and the "
+                        "last row record stopped_by_arm and every arm's cumulative cost. Same accounting as --budget")
     p.add_argument("--focused-context", action="store_true", help="experimental, default off: concise delegated brief and implementation file pointers; use a separate tag")
     p.add_argument("--fat-tier", choices=tuple(FA.TIERS), default="main",
                    help="fatself/fatnative/fatccx (#546): context the lead is filled to before its first task: main "
@@ -1277,6 +1308,13 @@ def main(argv=None) -> int:
         units = schedule(tasks, a.rounds, arms, a.episode_size)
     except ValueError as exc:
         raise SystemExit(f"{exc}; no model called") from None
+    if a.max_arm_usd is not None:
+        if not math.isfinite(a.max_arm_usd) or a.max_arm_usd <= 0:
+            raise SystemExit("--max-arm-usd must be positive and finite; no model called")
+        for arm in arms:
+            if sum(task_caps(a, arm)) + (fill_budget(a) if FA.is_fat(arm) else 0.0) > a.max_arm_usd:
+                raise SystemExit(f"--max-arm-usd {a.max_arm_usd:g} is below one {arm} task reservation; "
+                                 "the group would stop before its first unit; no model called")
     previous = [r for r in read_jsonl(a.out) if r.get("tag") == a.tag]
     if a.summary:
         ids = {t["id"] for t in tasks}
@@ -1299,6 +1337,10 @@ def main(argv=None) -> int:
             "cli_checked": "Claude Code 2.1.316 --help (2026-11-04): --session-id, --resume, -p; cumulative result cost observed in retained development streams; --max-budget-usd resume scope Unknown",
             "limitation": LIMITATION, "run": a.run,
             "budget_semantics": "before a task: spent + lead allowance + child allowance <= budget; unknown accounting stops; operational overrun envelope is not an absolute provider hard cap; Claude Code 2.1.316 --help: --max-budget-usd resume scope (invocation vs session) Unknown"}
+    if a.max_arm_usd is not None:
+        plan["max_arm_usd"] = {"limit": a.max_arm_usd, "stop_reason": "arm_usd_limit",
+                               "rule": "before a unit: its arm's cumulative cost + the unit's reservation <= limit, "
+                                       "and no arm already over the limit"}
     if a.interference_policy == "record":
         plan["interference"] = {"policy": "record", "min_clean_share": a.min_clean_share,
                                 "max_consecutive_interfered": a.max_consecutive_interfered}
@@ -1531,10 +1573,14 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
     a.session_keys = {f"{u['round']}-{u['episode']}-{u['arm']}" for u in units}
     _, a.artifacts = r5.run_artifacts_dir(a.out)
     budget = Budget(a.budget)
-    for previous in read_jsonl(a.out):
+    previous_rows = read_jsonl(a.out)
+    for previous in previous_rows:
         budget.charge(previous.get("usd"))
         if previous.get("usd") is None:
             budget.spent += previous.get("known_usd", 0)
+    arm_limit = getattr(a, "max_arm_usd", None)                    # #630: None = off, nothing below changes
+    arm_spent = previous_arm_usd(previous_rows) if arm_limit is not None else {}
+    stopped_by_arm = None
     # Read only the explicit bare clones before any model starts, keep solutions
     # in evaluator memory, and deny that cache to the agents.
     materials = {t["id"]: LC.material(a.ext_cache, t) for t in tasks}
@@ -1586,12 +1632,19 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
             key = f"{u['round']}-{u['episode']}-{u['arm']}"
             # #546: a fat episode's fill (once, before its first task) is reserved on top of that task.
             fill_cap = fill_budget(a) if FA.is_fat(u["arm"]) and key not in sessions else 0.0
-            if not budget.reserve(lead_cap + child_cap + fill_cap):
-                stopped = "budget_unknown" if budget.unknown else "budget"
+            budget_fits = budget.reserve(lead_cap + child_cap + fill_cap)
+            arm_hit = arm_limit_hit(arm_limit, arm_spent, u["arm"], lead_cap + child_cap + fill_cap)
+            if not budget_fits or arm_hit:
+                # Both at once: the total budget stays the reason (as before); the arm that also hit its limit is
+                # still recorded in not_started. stopped_by_arm is set only when the arm limit is the reason.
+                stopped = ("budget_unknown" if budget.unknown else "budget") if not budget_fits else "arm_usd_limit"
+                stopped_by_arm = arm_hit if stopped == "arm_usd_limit" else None
                 not_started = {**u, "spent_known_usd": budget.spent, "lead_allowance_usd": lead_cap,
                                "child_allowance_usd": child_cap, "reservation_usd": lead_cap + child_cap}
                 if fill_cap:
                     not_started["fill_allowance_usd"] = fill_cap
+                if arm_hit and not stopped_by_arm:
+                    not_started["also_over_arm_limit"] = arm_hit
                 break
             if a.wait_quiet and not r5.wait_quiet(a.wait_quiet, busy=lambda: r5._busy_now([str(a.work)])):
                 print(f"P4 wait-quiet failed before task {u['task']} (limit={a.wait_quiet:g} minutes)", file=sys.stderr)
@@ -1627,6 +1680,7 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
                         session.lead_cost.failed = True
             row.update(P5.costs(row))
             rows.append(row)
+            spent_before_row = budget.spent
             if fill_cap:
                 row["fill_reserved_usd"] = fill_cap     # kept on the episode's first row; fill_extra() charges it
             if row.get("fill_ok") is False:
@@ -1669,6 +1723,9 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
                     baseline_invalid_rows += 1                      # #629: an arm that is not what it says
                     if baseline_invalid_rows > max_invalid:
                         stopped = stopped or "baseline_invalid_over_limit"
+            if arm_limit is not None:
+                # #630: this row's arm is charged exactly what the total budget was charged for it.
+                arm_spent[u["arm"]] = arm_spent.get(u["arm"], 0.0) + (budget.spent - spent_before_row)
             # Journal outside every agent's allowed roots; never inject a grade
             # into the session, ccx verify, shared memory, or the live repo.
             append_jsonl(a.out.with_suffix(".pending.jsonl"), row)
@@ -1708,6 +1765,9 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
             except Exception as exc:
                 for row in session.rows:
                     row.update({"env_clean": False, "cleanup_error": type(exc).__name__})
+        arm_costs = {k: round(v, 6) for k, v in sorted(arm_spent.items())}
+        if stopped_by_arm and rows:                      # #630: the last row carries it too, before rows are written
+            rows[-1].update(stopped_by_arm=stopped_by_arm, arm_spent_usd=arm_costs)
         for row in rows:
             append_jsonl(a.out, row)
         limits = {**budget_envelope(a), "spent_known_usd": budget.spent, "cost_unknown": budget.unknown,
@@ -1715,6 +1775,10 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
         event = {"event": "stop" if stopped else "complete", "reason": stopped,
                  "spent_known_usd": budget.spent, "cost_unknown": budget.unknown, "budget_usd": budget.cap,
                  "budget_envelope": limits, "not_started": not_started}
+        if arm_limit is not None:
+            event["max_arm_usd"] = {"limit": arm_limit, "spent_by_arm": arm_costs, "stopped_by_arm": stopped_by_arm}
+            if stopped_by_arm:
+                event["stopped_by_arm"] = stopped_by_arm
         if record:
             event["interference"] = {"policy": "record", "interfered_rows": interfered, "planned_rows": len(units),
                                      "min_clean_share": a.min_clean_share,
@@ -1729,6 +1793,9 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
                              max_rate), indent=2))
     if stopped:
         print(f"P4 stopped: {stopped}; known_spend=${budget.spent:g} budget=${budget.cap:g}", file=sys.stderr)
+        if stopped_by_arm:
+            print(f"P4 arm limit: {stopped_by_arm} reached --max-arm-usd {arm_limit:g}; cumulative by arm "
+                  f"{json.dumps({k: round(v, 6) for k, v in sorted(arm_spent.items())})}", file=sys.stderr)
         for problem in between_stop:
             print(f"P4 environment: {problem}", file=sys.stderr)
         if stopped.startswith("interference"):
