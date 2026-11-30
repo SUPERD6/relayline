@@ -172,7 +172,7 @@ class Walk:
                     return f"a real {tool} is on the walkthrough PATH: {found}"
             for tool in ("claude", "codex"):
                 r = subprocess.run([shutil.which(tool, path=self.env["PATH"]), "--version"], env=self.env,
-                                   capture_output=True, text=True, timeout=60, input="")
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, input="")
                 if r.returncode != 0 or "fake" not in r.stdout:
                     return f"{tool} --version: exit {r.returncode}, {r.stdout.strip()!r} {r.stderr.strip()[-200:]!r}"
             return ""
@@ -210,7 +210,7 @@ class Walk:
             for argv in (["git", "init", "-q"], ["git", "add", "README.md"],
                          ["git", "-c", "user.name=walkthrough", "-c", "user.email=walkthrough@example.invalid",
                           "commit", "-q", "-m", "walkthrough"]):
-                r = subprocess.run(argv, cwd=self.work, env=self.env, capture_output=True, text=True, timeout=60)
+                r = subprocess.run(argv, cwd=self.work, env=self.env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
                 if r.returncode != 0:
                     return f"{' '.join(argv[:2])}: {r.stderr.strip()[-300:]}"
             return ""
