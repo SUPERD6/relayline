@@ -107,6 +107,11 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
   prefix) `marketplace add` fails with `Filename too long` after the clone (the repository's deepest file is 96
   characters, measured with `git ls-files`). The default `%USERPROFILE%\.codex` is fine (about 85 characters of prefix). If you see that
   error, shorten `CODEX_HOME` or run `git config --global core.longpaths true`, then add again.
+- **Windows and `.cmd` shims:** where ccx passes JSON or free text as an argument (`ccx sync` registering MCP servers,
+  `ccx send`), it will not give it to a `.cmd` shim, because cmd.exe would re-interpret `&`, `|`, `%` and quotes. The
+  standard npm layout (a `.exe` next to the shim, or `node_modules/@anthropic-ai/claude-code/cli.js` /
+  `@openai/codex/bin/codex.js` next to it) is found by itself. With a non-standard layout the command stops with an
+  error naming the variable: set `CCX_CLAUDE_BIN` / `CCX_CODEX_BIN` to the native executable.
 - Codex prints a harmless warning about PATH aliases when `CODEX_HOME` is under the system temporary folder.
 
 - **Claude Code** gets the five skills (as `relayline:agent-delegate`, `relayline:task-routing`, `relayline:task-split`,

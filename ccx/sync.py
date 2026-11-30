@@ -32,6 +32,7 @@ if sys.version_info >= (3, 11):
 from . import memory
 from .config import Paths, ccx_argv, claude_home, codex_home, data_dir
 from .runners import bin_argv, find_bin
+from .semantic_cli import direct_argv
 
 BEGIN = "<!-- ccx:begin {id} -->"
 END = "<!-- ccx:end {id} -->"
@@ -552,8 +553,11 @@ def _run_mcp(argv: list[str], label: str) -> None:
     """Run one `mcp add` command; a failure is a one-line error naming the command (cli.py prints a RuntimeError as
     `error`), not a CalledProcessError traceback in the middle of setup."""
     try:
+        argv = direct_argv(argv)    # JSON/env text as arguments: never through a .cmd shim (#685)
         r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                            errors="replace")
+    except ValueError as e:
+        raise RuntimeError(f"`{label}` not run: {e}") from e
     except OSError as e:
         raise RuntimeError(f"`{label}` could not run: {e}") from e
     if r.returncode != 0:
@@ -562,7 +566,11 @@ def _run_mcp(argv: list[str], label: str) -> None:
 
 
 def _claude_has(name: str) -> bool:
-    r = subprocess.run([*bin_argv("claude"), "mcp", "get", name], capture_output=True, text=True,
+    try:
+        argv = direct_argv([*bin_argv("claude"), "mcp", "get", name])
+    except ValueError:
+        return False        # no direct entry: the add step then fails with a clear message (#685)
+    r = subprocess.run(argv, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     return r.returncode == 0
 
