@@ -115,8 +115,12 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
   - **`ccx setup` falls back:** it installs pinned to `v<ccx version>` when that is a plain release number. If the tag
     is not on GitHub (a version not released yet), or an unpinned marketplace is already there, it says so ("not
     pinned to vX (reason)") and installs from the default branch (or keeps the existing marketplace). A dev or
-    pre-release version (`0.9.0.dev1`, `0.9.0rc1`) is never pinned. A release therefore needs the tag `v<version>`
-    pushed to GitHub, or the plugin installs unpinned.
+    pre-release, `.post` or local (`+local`) version (`0.9.0.dev1`, `0.9.0rc1`, `0.8.2.post1`, `0.8.2+local`) is never
+    pinned, and neither is a ccx running from a source checkout (a `.git` next to the package: its version number is
+    the last release while the code is newer); setup says why. A release therefore needs the tag `v<version>` pushed to
+    GitHub (before PyPI), or the plugin installs unpinned. The note on a refused pinned add states only the fact
+    ("the pinned marketplace add was refused: <message>"): adding the same tag again is not refused (Claude Code and
+    Codex both answer "already added", exit 0, checked), so a refusal means another source is there.
   - **What `./` does:** the marketplace entry `"source": "./"` means the plugin is the marketplace repository itself.
     When the marketplace comes from git (as here), Claude Code copies the plugin into
     `~/.claude/plugins/cache/relayline/relayline/<version>/` (seen: `.../0.8.2`) and `${CLAUDE_PLUGIN_ROOT}` points
@@ -125,9 +129,21 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
     "Plugin loading reference", read 2026-11-30; the cleanup was not waited for). Only a marketplace added from a
     local path loads the plugin in place, without a copy. Codex copies it to
     `$CODEX_HOME/plugins/cache/relayline/relayline/<version>/` (seen: `.../0.8.2`).
-  - Not checked: `claude plugin update` / `codex plugin marketplace upgrade` on a pinned marketplace. Claude Code's
-    docs say a marketplace added with a `ref` updates to the latest commit of that ref, not the default branch, so
-    after a new release, move to the new tag by removing and adding the marketplace again.
+  - **Moving a pinned plugin to a newer tag (checked 2026-11-30 with `v0.8.1` to `v0.8.2`, Claude Code 2.1.316,
+    codex-cli 0.172.0):** `claude plugin update relayline` answers "already at the latest version (0.8.1)" and
+    `codex plugin marketplace upgrade relayline` keeps `ref = "v0.8.1"`: an update stays on the pinned tag. Adding the
+    newer tag without removing first is refused (see above). What works:
+    - Claude Code, 2 commands: `claude plugin marketplace remove relayline` (this also uninstalls the plugin, and
+      deletes its saved options and data), then `claude plugin install relayline --marketplace SUPERD6/relayline#v0.8.2`.
+      Afterwards `claude plugin list` shows 0.8.2, enabled, and `ccx doctor` shows no `plugin version` warning.
+    - Codex, 3 commands: `codex plugin marketplace remove relayline` (the plugin stays enabled in `config.toml`, its
+      marketplace is gone, so `plugin add` fails until it is back), `codex plugin marketplace add
+      SUPERD6/relayline@v0.8.2`, `codex plugin add relayline@relayline`. Afterwards the plugin cache holds 0.8.2 and
+      `config.toml` says `ref = "v0.8.2"`.
+    - `ccx setup --advanced` on an already enabled plugin changes nothing, but prints these commands when the
+      marketplace is pinned to another tag, and an optional "pin it" note when it follows the default branch;
+      `ccx doctor`'s `plugin version` warning gives the same remove + add commands for a pinned plugin (and keeps
+      `plugin update` for an unpinned one). ccx removes nothing for you.
 - **Can `ccx setup` install the plugin for you?** Yes, as an optional step of `ccx setup --advanced` ([#592](https://github.com/SUPERD6/relayline/issues/592)):
   where `claude` / `codex` is on PATH and the plugin is not enabled yet, it shows the commands above and runs them
   only after a yes (default no; it downloads from GitHub, needs no login). The one-question default path and `--yes`

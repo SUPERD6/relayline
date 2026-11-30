@@ -168,6 +168,25 @@ class TestPluginVersionDrift(Env):
         self.assertIn("running from the plugin copy", msg)
         self.assertNotIn("same version", msg)
 
+    # #686: a plugin pinned to a tag does not move with `plugin update`; the hint says remove + add with the new tag
+    def test_pinned_plugin_hint_is_remove_and_add_with_the_new_tag(self):
+        copies = {"/p/0.8.2": "0.8.2"}
+        pins = {"claude": {"ref": "v0.8.2", "version": "0.8.2"}, "codex": {"ref": "v0.8.2", "version": None}}
+        st, msg = plugin_version_row("0.8.3", copies, "/elsewhere/ccx/doctor.py", pins=pins)
+        self.assertEqual(st, "WARN")
+        self.assertIn("claude plugin marketplace remove relayline", msg)
+        self.assertIn("claude plugin install relayline --marketplace SUPERD6/relayline#v0.8.3", msg)
+        self.assertIn("codex plugin marketplace add SUPERD6/relayline@v0.8.3", msg)
+        self.assertIn("`claude plugin update` stays there", msg)
+        self.assertNotIn("claude plugin update relayline", msg)
+
+    def test_unpinned_or_unknown_plugin_keeps_the_update_hint(self):
+        copies = {"/p/0.8.2": "0.8.2"}
+        for pins in (None, {}, {"claude": {"ref": None, "version": "0.8.2"}}):
+            msg = plugin_version_row("0.8.3", copies, "/elsewhere/ccx/doctor.py", pins=pins)[1]
+            self.assertIn("`claude plugin update relayline`", msg)
+            self.assertNotIn("marketplace remove", msg)
+
     def test_standalone_version_skips_plugin_copy_and_reads_version(self):
         root = self.make_copy(self.home_claude, "0.7.0")
         copies = plugin_copy_versions([self.home_claude])

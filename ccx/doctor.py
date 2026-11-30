@@ -269,14 +269,30 @@ def standalone_ccx_version(copies: dict[str, str], which=None, run=None) -> str 
     return m.group(1) if m else None
 
 
+def plugin_update_hint(target: str, pins: dict | None = None) -> str:
+    """How to bring the plugin's copy to ccx `target`. A plugin pinned to a tag (`pins[tool]["ref"]`, #686) does not move
+    with `plugin update` (it stays on its tag; checked 2026-11-30), so for it the hint is: remove the marketplace, add it
+    again with the new tag. Not pinned (or unreadable): `plugin update`, as before."""
+    pinned = {a: p for a, p in sorted((pins or {}).items()) if p.get("ref")}
+    if not pinned:
+        return "Update both together (`pipx upgrade relayline` and `claude plugin update relayline`)"
+    from .setup import plugin_switch_manual
+    tag = f"v{target}"
+    parts = [f"the {a} plugin is pinned to {p['ref']}, so `{a} plugin update` stays there; to move it to {tag} run, in "
+             "order: " + ", then ".join(f"`{c}`" for c in plugin_switch_manual(a, tag)) for a, p in pinned.items()]
+    if "claude" in pins and "claude" not in pinned:
+        parts.append("for Claude Code: `claude plugin update relayline`")
+    return "Update both together: `pipx upgrade relayline`, then " + "; ".join(parts)
+
+
 def plugin_version_row(running: str, copies: dict[str, str], running_from: str = "",
-                       standalone: str | None = None) -> tuple[str, str]:
+                       standalone: str | None = None, pins: dict | None = None) -> tuple[str, str]:
     """(status, detail) for doctor's `plugin version` row. Two directions: run from the terminal copy it compares
     with the plugin's bundled copy; run from the plugin copy it compares with the standalone ccx (`standalone`, its
     version, or None when not found) and says so when it could not, instead of claiming the versions match."""
     here = os.path.normcase(os.path.realpath(running_from)) if running_from else ""
-    hint = "Update both together (`pipx upgrade relayline` and `claude plugin update relayline`)"
     if any(_inside(here, p) for p in copies):
+        hint = plugin_update_hint(standalone or running, pins)
         if standalone is None:
             return "ok", ("running from the plugin copy; no standalone ccx was found on PATH to compare with "
                           "(run `ccx doctor` from your terminal to check)")
@@ -286,6 +302,7 @@ def plugin_version_row(running: str, copies: dict[str, str], running_from: str =
                             "and Codex the other, so they can behave differently. " + hint)
         return "ok", f"the plugin's bundled ccx and the standalone one are both {running}"
     other = {p: v for p, v in copies.items() if v != running}
+    hint = plugin_update_hint(running, pins)
     if other:
         return "WARN", (f"ccx {running} (this one) and the plugin's bundled copy "
                         + ", ".join(sorted(set(other.values()))) + " write the same hub: hooks and Claude Code's Bash "
@@ -540,7 +557,9 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         add("relayline plugin", *plugin_ccx(sorted(plugged)))
         from . import __version__ as running
         copies = plugin_copy_versions()
-        add("plugin version", *plugin_version_row(running, copies, __file__, standalone_ccx_version(copies)))
+        from .sync import plugin_pins
+        add("plugin version", *plugin_version_row(running, copies, __file__, standalone_ccx_version(copies),
+                                                  pins=plugin_pins()))
     if (cp := codex_plugin(claude_home())):
         add("codex-plugin-cc", *cp)
     ct = codex_home() / "config.toml"

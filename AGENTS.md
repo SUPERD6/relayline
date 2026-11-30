@@ -53,4 +53,5 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
 - Verify external CLI facts against `--help` / official docs before relying on them; note the version checked.
 - Never touch credentials; never hand-edit the tools' config files outside ccx's marked blocks.
 - Small commits with clear messages; bump `ccx/__init__.py`, `pyproject.toml` and both `plugin.json`
-  (`.claude-plugin/`, `.codex-plugin/`) for releases.
+  (`.claude-plugin/`, `.codex-plugin/`) for releases. Push the `v<version>` tag before publishing to PyPI: `ccx setup`
+  pins the plugin to that tag and falls back to unpinned (with a note) when it is missing.

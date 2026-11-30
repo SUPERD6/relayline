@@ -18,6 +18,9 @@ class SetupPlugin(Env):
     def setUp(self):
         super().setUp()
         os.environ["FAKE_LOG"] = str(self.log)          # setup runs the fakes in-process: they log through os.environ
+        p = mock.patch.object(setup, "_in_source_checkout", lambda: False)   # the tests run from a git checkout
+        p.start()
+        self.addCleanup(p.stop)
 
     def run_setup(self, answers, **kw):
         asked, it = [], iter(answers)
@@ -136,10 +139,102 @@ class SetupPlugin(Env):
         rc, asked, out = self.run_setup(["", "y", "y", "y", "n", "n"], advanced=True)
         self.assertEqual(rc, 0, out)
         self.assertIn("codex: plugin installed", out)
-        self.assertIn(f"note: not pinned to {TAG} (Error: marketplace 'relayline' is already added", out)
+        self.assertIn(f"note: not pinned to {TAG} (the pinned marketplace add was refused: Error: marketplace "
+                      "'relayline' is already added", out)
         self.assertIn("codex plugin marketplace remove relayline", out)
         self.assertEqual([c for c in self.plugin_calls() if c[:3] == ["plugin", "marketplace", "add"]],
                          [["plugin", "marketplace", "add", f"SUPERD6/relayline@{TAG}"]])    # not re-run unpinned
+
+
+    def test_claude_with_an_earlier_unpinned_marketplace_falls_back_and_says_so(self):
+        os.environ["FAKE_PLUGIN"] = "exists"
+        self.addCleanup(os.environ.pop, "FAKE_PLUGIN", None)
+        rc, asked, out = self.run_setup(["", "y", "y", "y", "n", "n"], advanced=True)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([c for c in self.plugin_calls() if c[:2] == ["plugin", "install"]], [
+            ["plugin", "install", "relayline", "--marketplace", f"SUPERD6/relayline#{TAG}", "--json"],
+            ["plugin", "install", "relayline", "--marketplace", "SUPERD6/relayline", "--json"]])
+        self.assertIn(f"note: not pinned to {TAG}", out)
+        self.assertIn("claude plugin marketplace remove relayline", out)
+
+    def test_a_timeout_does_not_fall_back(self):
+        with mock.patch.object(setup, "_run_plugin_cmds", return_value=("timed out after 300 s", "")) as run:
+            self.assertEqual(setup._install_plugin("claude"), ("timed out after 300 s", ""))
+        run.assert_called_once()                               # no second 300 s wait
+
+    # #686 follow-up: an enabled plugin is not touched, but the user is told where it stands
+    def write_claude_marketplace(self, ref, version="0.8.1"):
+        d = self.home_claude / "plugins"
+        d.mkdir(parents=True, exist_ok=True)
+        src = {"source": "github", "repo": "SUPERD6/relayline", **({"ref": ref} if ref else {})}
+        (d / "known_marketplaces.json").write_text(json.dumps({"relayline": {"source": src}}), encoding="utf-8")
+        (d / "installed_plugins.json").write_text(json.dumps(
+            {"version": 2, "plugins": {"relayline@relayline": [{"scope": "user", "version": version}]}}), encoding="utf-8")
+        (self.home_claude / "settings.json").write_text(
+            json.dumps({"enabledPlugins": {"relayline@relayline": True}}), encoding="utf-8")
+
+    def test_enabled_plugin_pinned_to_an_old_tag_gets_the_switch_commands_and_no_install(self):
+        self.write_claude_marketplace("v0.0.1")
+        rc, asked, out = self.run_setup(["", "y", "y", "y", "n", "n"], advanced=True)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("claude: the plugin is pinned to v0.0.1 (version 0.8.1)", out)
+        self.assertIn("`plugin update` stays on v0.0.1", out)
+        self.assertIn("claude plugin marketplace remove relayline", out)
+        self.assertIn(f"claude plugin install relayline --marketplace SUPERD6/relayline#{TAG}", out)
+        self.assertIn("2 commands", out)
+        self.assertNotIn(["plugin", "install", "relayline", "--marketplace", f"SUPERD6/relayline#{TAG}", "--json"],
+                         self.plugin_calls())                  # nothing is removed or installed for the user
+
+    def test_enabled_plugin_pinned_to_the_current_tag_says_nothing_more(self):
+        self.write_claude_marketplace(TAG, __version__)
+        rc, asked, out = self.run_setup(["", "y", "y", "y", "n", "n"], advanced=True)
+        self.assertIn("claude: the relayline plugin is already enabled", out)
+        self.assertNotIn("is pinned to", out)
+        self.assertNotIn("follows the repository's default branch", out)
+
+    def test_enabled_unpinned_plugin_gets_an_optional_pin_note(self):
+        self.write_claude_marketplace(None)
+        rc, asked, out = self.run_setup(["", "y", "y", "y", "n", "n"], advanced=True)
+        self.assertIn("claude: the plugin follows the repository's default branch", out)
+        self.assertIn("Optional: to pin it", out)
+        self.assertIn(f"SUPERD6/relayline#{TAG}", out)
+
+    def test_codex_pinned_to_an_old_tag_names_the_three_commands(self):
+        (self.home_codex / "config.toml").write_text(
+            '[marketplaces.relayline]\nsource_type = "git"\nref = "v0.0.1"\n'
+            '[plugins."relayline@relayline"]\nenabled = true\n', encoding="utf-8")
+        rc, asked, out = self.run_setup(["", "y", "y", "y", "n", "n"], advanced=True)
+        self.assertIn("codex: the plugin is pinned to v0.0.1", out)
+        self.assertIn("3 commands", out)
+        self.assertIn("codex plugin marketplace remove relayline", out)
+        self.assertIn(f"codex plugin marketplace add SUPERD6/relayline@{TAG}", out)
+
+    def test_unreadable_records_are_skipped_without_an_error(self):
+        d = self.home_claude / "plugins"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "known_marketplaces.json").write_text("{not json", encoding="utf-8")
+        (self.home_claude / "settings.json").write_text(
+            json.dumps({"enabledPlugins": {"relayline@relayline": True}}), encoding="utf-8")
+        (self.home_codex / "config.toml").write_text("[[[", encoding="utf-8")
+        from ccx.sync import plugin_pins
+        self.assertEqual(plugin_pins(), {})
+        rc, asked, out = self.run_setup(["", "y", "y", "y", "n", "n"], advanced=True)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("claude: the relayline plugin is already enabled", out)
+        self.assertNotIn("is pinned to", out)
+
+    # source checkouts, dev / pre-release / .post / local versions are never pinned, and setup says why
+    def test_not_pinned_for_source_checkouts_and_odd_versions(self):
+        for v in ("0.9.0.dev1", "0.9.0rc1", "0.8.2.post1", "0.8.2+local"):
+            with mock.patch("ccx.__version__", v):
+                self.assertIsNone(setup.release_tag(), v)
+                self.assertIn("not a plain release number", setup.unpinned_reason())
+        with mock.patch.object(setup, "_in_source_checkout", lambda: True):
+            self.assertIsNone(setup.release_tag())
+            self.assertIn("source checkout", setup.unpinned_reason())
+            self.assertEqual(setup.plugin_commands("claude"), setup.PLUGIN_COMMANDS["claude"])
+            rc, asked, out = self.run_setup(["", "y", "n", "y", "n", "n"], advanced=True)
+            self.assertIn("the plugin will not be pinned to a tag: this ccx runs from a source checkout", out)
 
 
 if __name__ == "__main__":

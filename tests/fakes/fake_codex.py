@@ -43,6 +43,7 @@ if argv[:2] == ["login", "status"]:
     out = os.environ.get("FAKE_CODEX_LOGIN") or "Logged in using ChatGPT"
     print(out); sys.exit(1 if "not logged in" in out.lower() else 0)
 if argv[:2] == ["plugin", "marketplace"]:
+    # The error texts below are illustrative (not recorded from a real run); the code only looks at the exit code.
     # FAKE_PLUGIN=nopin: the tag is not on the remote, so a source pinned with `@vX.Y.Z` fails (the unpinned one works)
     if os.environ.get("FAKE_PLUGIN") == "nopin" and any("@v" in a for a in argv):
         print("error: pathspec 'v0.0.0' did not match any file(s) known to git", file=sys.stderr); sys.exit(1)

@@ -294,6 +294,34 @@ def plugin_tools() -> set[str]:
     return out
 
 
+def plugin_pins() -> dict[str, dict]:
+    """What the relayline plugin is pinned to, per tool: {"claude": {"ref": "v0.8.2" | None, "version": "0.8.2" | None},
+    "codex": {"ref": ..., "version": None}}. `ref` is the git ref recorded on the relayline marketplace (None: it follows
+    the default branch). A tool is left out when its marketplace record is missing or unreadable; nothing here raises.
+    Read from Claude Code's known_marketplaces.json / installed_plugins.json and Codex's config.toml (#686)."""
+    out: dict[str, dict] = {}
+    try:
+        base = claude_home() / "plugins"
+        mk = json.loads((base / "known_marketplaces.json").read_text(encoding="utf-8"))[PLUGIN]
+        ref = (mk.get("source") or {}).get("ref")
+        version = None
+        try:
+            inst = json.loads((base / "installed_plugins.json").read_text(encoding="utf-8"))["plugins"][f"{PLUGIN}@{PLUGIN}"]
+            version = str((inst[0] if isinstance(inst, list) else inst).get("version") or "") or None
+        except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError):
+            pass
+        out["claude"] = {"ref": str(ref) if ref else None, "version": version}
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        pass
+    try:
+        conf = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
+        ref = conf["marketplaces"][PLUGIN].get("ref")
+        out["codex"] = {"ref": str(ref) if ref else None, "version": None}
+    except (OSError, tomllib.TOMLDecodeError, KeyError, AttributeError, TypeError):
+        pass
+    return out
+
+
 CLAUDE_HOOKS = {"SessionStart": lambda c: "ccx" in c and "mem delta" in c, "UserPromptSubmit": _is_turn_hook}
 
 
