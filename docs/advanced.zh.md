@@ -4,7 +4,7 @@
 
 README 和 `ccx -h` 只给最短的路：安装、`ccx setup`、`ccx run`、`ccx show`、`ccx verify`。其余都在这一页。**一个都没删**：
 下面每个命令、选项和配置项都照常能用，只是不放在默认路径里。本页内容以 `python ccx.py -h`、各命令的 `-h` 和
-`config/tiers.toml`（ccx 0.7.0）为准；和本页不一致时，以它们为准。
+`config/tiers.toml`（ccx 0.8.0）为准；和本页不一致时，以它们为准。
 
 ## 标签怎么读
 
@@ -13,7 +13,7 @@ README 和 `ccx -h` 只给最短的路：安装、`ccx setup`、`ccx run`、`ccx
 | **实测** | 这个选项或它的默认值有公开的测量结果，来源已链接或写明 |
 | **实验性** | 已发布、默认关，或默认开但没在真实运行里测过；效果是 Unknown，或只测了一部分 |
 | **已测不推荐** | 测过，候选没过门槛（或证据是 Unknown）；留着供复现 |
-| **普通功能** | 日常辅助或管线，不对效果做任何声明 |
+| **普通功能** | 日常辅助或管线，不对效果做任何声明。调用真实服务或 CLI、但从没在真机上跑过的路径（只有假 CLI、回放样本，或没实际跑过）改标**实验性**，和 [STATUS](STATUS.zh.md) 的“仅假 CLI”“未验证”清单一致；一行里只有一部分没验证的，写明是哪一部分。不调用任何外部服务的本地管线（报告、摘要、`--dry-run`、worktree 起点、输出格式、就绪检查）即使 STATUS 把它列为仅工程检查，也仍标普通功能 |
 
 Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](features.zh.md)和[实测](measured.zh.md)。它们是旧代码上的历史结果，
 不是对今天 main 的测试。
@@ -44,9 +44,9 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `undo` | 把可写运行改过的文件放回去；不带 `--apply` 只演练；`--wrong` 同时记一个判定；`--piece` 用于合并批次的运行 | 普通功能 |
 | `verify` | 记录你的判定（`--ok 1/0`、`--note`、`--reason`、`--dismiss`）；抽查和扫描选项见下 | 普通功能 |
 | `show` | 查看一次运行：`--full`、`--wait [秒]`、`--any`（多个 id） | 普通功能 |
-| `q` | 项目的工作队列：`add`、`ls`、`tree`、`budget`、`done`、`accept`、`run`、`resume` | 普通功能 |
+| `q` | 项目的工作队列：`add`、`ls`、`tree`、`budget`、`done`、`accept`、`run`、`resume` | 普通功能；跑队列（`run`、`resume`、`accept`）实验性（只有假 CLI，没用真实智能体 CLI 跑过） |
 | `ui` | 实时页面：`--project`、`--no-open`、`--port`、`--days`、`--export FILE`、`--demo`、`--keep` | 普通功能 |
-| `mem` | 共享记忆：`add`、`verify`、`search`、`stale`、`delta`、`show`、`status`、`compact`、`kinds`、`report`、`suggest`、`suggestions`、`accept`、`reject` | 普通功能 |
+| `mem` | 共享记忆：`add`、`verify`、`search`、`stale`、`delta`、`show`、`status`、`compact`、`kinds`、`report`、`suggest`、`suggestions`、`accept`、`reject` | 普通功能；“照项目笔记做”的效果有实测（[seven-cores A/B](research/2026-10-24-seven-cores-ab.md) §2.1：9/9 对 0/9，3 个任务；经启动钩子的 hub 记忆未测） |
 | `handoff` | 把接力棒交给另一个主导：`--to`（必填）、`--by`、`--file`、`--next`、`--title`、`--from-transcript`（从旧会话文件拼出来；配 `--session`、`--no-model`、`--max-chars`）、`--cwd`；`--minutes`、`--difficulty`、`--risk` 只在开了 `lead.model_by_task` 时有用 | 普通功能 |
 | `lead` | 主导每一轮重读多少：`--breakdown`、`--cache`、`--suggest`、`--hours`、`--limit`、`--session`；`--hint`、`--threshold`、`--as` 给钩子用 | 普通功能 |
 | `demo` | 用虚构数据看 `ccx ui`，不需要账号：`--no-open`、`--port`、`--export`、`--dir`、`--keep` | 普通功能 |
@@ -67,7 +67,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 |---|---|---|
 | `stats` | 按智能体和档位看 token 与用时：`--summary`、`--days` | 普通功能 |
 | `report` | 静态 HTML 看板；`--days`、`--out`、`--no-lead`、`--publish`、`--include-evals`；`--daily [日期]`（加 `--tz`、`--quota-events`、`--quota-workspace`、`--quota-split`、`--real-use`）写某一天的一页 Markdown | 普通功能；只有 `ccx trial` 量出来了才显示节省 |
-| `quota` | 按节奏看订阅额度：`--probe`、`--refresh`、`--backfill` | 普通功能 |
+| `quota` | 按节奏看订阅额度：`--probe`、`--refresh`、`--backfill` | 普通功能（探测显示）；按读数路由为实验性（只有假 CLI 和回放样本） |
 
 ### 智能体之间（开着的会话互相调用）
 
@@ -75,7 +75,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 |---|---|---|
 | `peek` | 只读查看本项目里另一个工具的开着的会话（`--session`、`--turns`、`--max-chars`、`--json`、`--cwd`） | 普通功能 |
 | `board` | 看未读的对话板消息：`--as`、`--thread`、`--all`、`--limit`、`--peek`、`--init`、`--sync`、`--force`、`--cwd` | 普通功能 |
-| `say` | 给其他开着的会话留言：`--to`、`--thread`、`--from`、`--now`、`--codex-thread`、`--wait`、`--resume`、`--cwd` | 普通功能 |
+| `say` | 给其他开着的会话留言：`--to`、`--thread`、`--from`、`--now`、`--codex-thread`、`--wait`、`--resume`、`--cwd` | 普通功能；Codex 桌面应用里的 `--now` 实验性（没实际跑过） |
 | `reply` | 回复一条对话板消息：`--from`、`--cwd` | 普通功能 |
 
 ### 进阶（hub、多个项目、接线）
@@ -85,14 +85,14 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `init` | 创建共享 hub：`--hub`、`--snapshot`、`--external-sync`、`--force` | 普通功能 |
 | `projects` | 你的项目目录：`scan`（`--root`）、`show` | 普通功能 |
 | `where` | 一句话说的是哪个项目：`--limit` | 普通功能 |
-| `intake` | 你在自己的私有 GitHub 仓库里提 issue 当任务：`status`、`list`、`pull`、`ask`、`done`（`--pr`、`--branch`、`--cost`、`--unverified`、`--close`） | 普通功能（需要 `intake.github`） |
+| `intake` | 你在自己的私有 GitHub 仓库里提 issue 当任务：`status`、`list`、`pull`、`ask`、`done`（`--pr`、`--branch`、`--cost`、`--unverified`、`--close`） | 实验性（需要 `intake.github`；没在真实仓库上验证过） |
 | `sync` | 把技能、记忆、钩子、MCP 接进两个工具；不带 `--apply` 只演练；`--only skills,memory,hooks,mcp` | 普通功能 |
 | `config` | `set`、`get`、`list` | 普通功能 |
 | `uninstall` | 移除 ccx 的钩子、标记块和链接；不带 `--apply` 只演练 | 普通功能 |
 | `repair` | 重算修正计数方式之前写下的账本行；不带 `--apply` 只演练 | 普通功能 |
 | `agents` | 每个智能体 CLI：厂商、能做什么、测过的版本 | 普通功能 |
 | `ability` | 按任务看模型证据和你的偏好：`show`、`rebuild`、`set 厂商.模型 任务 prefer\|avoid\|clear`、`--json`；只作参考 | 普通功能（偏好暂时不影响路由） |
-| `roles` | 可选的角色分配：`show`、`set`、`unset`、`--cwd`、`--project`、`--ability` | 普通功能；默认为空 |
+| `roles` | 可选的角色分配：`show`、`set`、`unset`、`--cwd`、`--project`、`--ability` | 实验性（只有假 CLI）；默认为空 |
 | `relay` | 额度接力：`capture` 和 `continue`（`capture`：`--hook`、`--source`、`--session-id`、`--goal`、`--progress`、`--next-step`、`--check`；`continue`：`--to`、`--budget-seconds`、`--old-stopped`、`--launch`、`--force-unconfirmed`、`--check`、`--use-packet-check`、`--check-timeout-seconds`；两者都有：`--cwd`、`--git-timeout-seconds`） | 实验性（需主动开启，不做透明接管；见 [relay](relay.zh.md)） |
 
 ### 维护（`ccx -h --all` 只列名字）
@@ -110,8 +110,8 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `turn` | 每轮钩子的那一行：`--as`、`--threshold` | 普通功能 |
 | `sum` | 跑一个命令，只留一个简短摘要：`--kind`、`--max-chars`、`--shell`、`--ask` | 普通功能 |
 | `archive` | 归档已结束的会话：`--older-than`、`--apply`、`--restore` | 普通功能 |
-| `autonomy` | 总管档位：`set [L0\|L1\|L2] --project --auto-merge`、`merge 运行ID --apply` | 普通功能（默认 L1） |
-| `selftest` | 测每个已安装的智能体：`--agents`、`--provider` | 普通功能 |
+| `autonomy` | 总管档位：`set [L0\|L1\|L2] --project --auto-merge`、`merge 运行ID --apply` | 普通功能（默认 L1）；`--auto-merge` 和 L2 为实验性（L2 自动合并的端到端没验证） |
+| `selftest` | 测每个已安装的智能体：`--agents`、`--provider` | 普通功能；`--provider` 用于 Kimi、GLM、Qwen、OpenRouter 时实验性（没真跑过；只有 DeepSeek 真跑过） |
 
 ### 开发者（量 ccx 自己；也可以写成 `ccx dev <命令>`）
 
@@ -130,21 +130,21 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | 分组 | 选项 | 标签 |
 |---|---|---|
 | 任务 | `brief ...`（或 `--brief-file`、标准输入）、`--user-task-file`、`--label`、`--cwd`、`--project`、`--rules-ok` | 普通功能 |
-| 做什么、在哪做 | `--mode read\|write`、`--worktree`、`--no-worktree`、`--base head\|upstream`、`--new`、`--fork`、`--seat 名字`、`--mcp` | 普通功能 |
+| 做什么、在哪做 | `--mode read\|write`、`--worktree`、`--no-worktree`、`--base head\|upstream`、`--new`、`--fork`、`--seat 名字`、`--mcp` | 普通功能；`--seat` 实验性（seat：只有假 CLI） |
 | 验收 | `--check CMD`、`--review auto\|on\|off`、`--namecheck warn\|fail\|off`、`--strict-brief` | `--strict-brief` 实验性；其余普通功能 |
 | 后台 | `--bg`、`--wait 秒` | 普通功能 |
-| 谁来做 | `--to`、`--from`、`--provider`、`--role`、`--model`、`--effort`（只和 `--model` 或 `--provider` 一起才生效）、`--tier T0..T4`、`--tradeoff save\|balanced\|fast\|cheapest`、`--no-escalate`、`--no-fallback` | `--tradeoff save` 是发布的默认值（没有测量把它和其他档位比过）；其余普通功能 |
+| 谁来做 | `--to`、`--from`、`--provider`、`--role`、`--model`、`--effort`（只和 `--model` 或 `--provider` 一起才生效）、`--tier T0..T4`、`--tradeoff save\|balanced\|fast\|cheapest`、`--no-escalate`、`--no-fallback` | `--tradeoff save` 是发布的默认值（没有测量把它和其他档位比过）；`--role` 实验性（角色：只有假 CLI）；`--provider` 用于 Kimi、GLM、Qwen、OpenRouter 时实验性（已适配，没真跑过；只有 DeepSeek 真跑过）；额度用完时默认切换到另一个智能体（`--no-fallback` 可关，该选项本身仍是普通功能）实验性（只有假 CLI，没见过真实额度用完）；其余普通功能 |
 | 路由评分表 | `--files`、`--independent-parts`、`--coupling`、`--clarity`、`--risk`、`--novelty`、`--b`、`--minutes`、`--kind` | 普通功能 |
-| 上限 | `--budget 美元`（它自己的子智能体）、`--max-usd 美元`（整次委派）、`--allow-subagents`、`--no-subagents`、`--subagents auto\|off\|N`、`--parallel` | 普通功能 |
-| 上下文 | `--context auto\|on\|off`、`--user-words-file 路径` | `--context` 普通功能；`--user-words-file` 实验性 |
-| 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--no-ab` | 普通功能 |
+| 上限 | `--budget 美元`（它自己的子智能体）、`--max-usd 美元`（整次委派）、`--allow-subagents`、`--no-subagents`、`--subagents auto\|off\|N`、`--parallel` | 普通功能；`--budget`、`--allow-subagents`、`--subagents`（它自己的子智能体上限）实验性（没实际跑过，F11 没触发） |
+| 上下文 | `--context auto\|on\|off`、`--user-words-file 路径` | `--context` 实测，按设计是最好情形（任务专门要用到主会话上下文；一次 A/B，42 对；[共享上下文 A/B](research/2026-10-25-shared-context-ab.md)，见[实测](measured.zh.md)）；`--user-words-file` 实验性 |
+| 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--no-ab` | 普通功能（L0/L1）；`--autonomy L2` 实验性（自动合并的端到端尚未验证）；`--quota` 实验性（额度排序和改派：只有假 CLI 和回放样本） |
 | 先看看 | `--dry-run`：显示会试哪几档；什么也不跑 | 普通功能 |
 
 上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --plan`）、
 `q ls`（`--gate --long`）、`q run` 和 `q resume`（`--max --once --lanes --gate --from --force --bg`）、`q accept`（`--all-ready --check --dry-run --into-protected`）、
 `q done`（`--ok --note`）、`verify` 的抽查（`--sweep --after-h --sample --list --days --project --state --include-evals
 --builtin --b --agent-id`）、`route` 和 `propose`（`--lead --ctx-files --ctx-tokens --lead-ctx --turns-left --requests
---needs --quota`）。都是**普通功能**，详见 `ccx <命令> -h`。
+--needs --quota`）。除 `route` 和 `propose` 的 `--quota` 是**实验性**（额度排序：只有假 CLI 和回放样本）外，都是**普通功能**，详见 `ccx <命令> -h`。
 
 ## 配置项（`ccx config set <键> <值>`）
 
@@ -167,7 +167,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `routing.cold_start`（`false`） | 候选都没有学到的结果时，首档从 `[cold_start]` 查 | 实验性（阈值是暂定值） |
 | `defaults.ab_self_rate`（0.1），环境变量 `CCX_AB_RATE` | 可派任务里让主导自己做、用来量节省的比例；0 = 关 | 普通功能 |
 | `defaults.max_escalations`（1） | 验证失败后最多再升几档 | 普通功能 |
-| `defaults.capacity_fallback`（`true`） | 跳过容量不足的模型，最多换两次 | 普通功能 |
+| `defaults.capacity_fallback`（`true`） | 跳过容量不足的模型，最多换两次 | 实验性（模型忙时切换：只用假 CLI 测过） |
 | `defaults.focused_retry`（`false`） | `--check` 没过后的重试续同一会话，带上失败输出 | 实验性（r6a 里这类重试很慢；等实测一轮） |
 | `defaults.max_parallel`（3） | `ccx batch` 的并行子智能体数 | 普通功能 |
 | `dispatch.cheap_first`（`false`） | 先用便宜档试，需要独立的 `--check`（[dispatch](dispatch.zh.md)） | 实验性 |
@@ -203,11 +203,11 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `run.stall_minutes`（0） | 这么久没有任何事件就结束这次尝试，标 `stalled` | 实验性 |
 | `run.max_usd`（0） | 默认的 `--max-usd`；0 = 不限 | 普通功能 |
 | `sessions.archive`（`after_run`）、`sessions.auto_archive_hours`（2） | 结束的子会话何时归档（`after_run`、`hours`、`off`）；环境变量 `CCX_NO_AUTO_ARCHIVE=1`、`CCX_NO_START_ARCHIVE=1` | 普通功能 |
-| `worktree.location`（`sibling`）、`worktree.fetch`（`true`）、`worktree.fetch_timeout`（15）、`worktree.base`（`head`） | worktree 放哪、从哪开始 | 普通功能 |
+| `worktree.location`（`sibling`）、`worktree.fetch`（`true`）、`worktree.fetch_timeout`（15）、`worktree.base`（`head`） | worktree 放哪、从哪开始 | 普通功能；`worktree.location = inside` 实验性（只用假智能体 CLI 和 Git 验证，没用真实智能体 CLI，也没验证 Codex 项目信任继承） |
 | `lanes.default`（0）、`lanes.max_tokens`（200000）、`lanes.max_blocks`（5） | `batch` 和 `q run` 的热车道 | 已测不推荐当默认（比十次新运行便宜约 40%，是一次合并运行的 4–5 倍；[报告](research/2026-10-25-warm-lanes.zh.md)） |
-| `wake.enabled`（`true`）、`wake.trust_socket`（`true`） | `--bg` 运行结束时给主导一行 | 普通功能 |
+| `wake.enabled`（`true`）、`wake.trust_socket`（`true`） | `--bg` 运行结束时给主导一行 | 普通功能；Codex 桌面唤醒钩子实验性（没实际跑过） |
 | `output.lead`（`line`） | 主导拿到什么：一行 JSON，或完整结果 | 普通功能 |
-| `hooks.timeout_s`（2.0） | 会话钩子最多跑几秒 | 普通功能 |
+| `hooks.timeout_s`（2.0） | 会话钩子最多跑几秒 | 实验性（真实钩子超时未验证） |
 
 ### 提示、上下文和记忆
 
@@ -226,7 +226,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 
 | 键（默认） | 作用 | 标签 |
 |---|---|---|
-| `quota.routing`（`on`）、`quota.avoid_above`（0.8）、`quota.auto_refresh_min`（60）、`quota.probe_timeout`（15） | 优先还有余量的订阅；环境变量 `CCX_NO_QUOTA_PROBE=1` | 普通功能 |
+| `quota.routing`（`on`）、`quota.avoid_above`（0.8）、`quota.auto_refresh_min`（60）、`quota.probe_timeout`（15） | 优先还有余量的订阅；环境变量 `CCX_NO_QUOTA_PROBE=1` | 实验性（额度排序与重分配：只有假 CLI 和重放样本，没证明过真实重分配） |
 | `billing.mode`（`api`） | `subscription` 先显示额度单位；路由和美元上限不变 | 普通功能 |
 | `report.publish_dir`（空） | 你私有仓库的本地克隆，给 `ccx report --publish` | 普通功能 |
 | `ui.lang`（未设） | `ccx ui` 和 ccx 写进对话的那些行用 `zh` 还是 `en` | 普通功能 |
@@ -237,9 +237,9 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | 键（默认） | 作用 | 标签 |
 |---|---|---|
 | `board.github`（空）、`board.max_machine_turns`（6） | 跨电脑的私有仓库后备；机器之间连续几条 | 普通功能 |
-| `intake.github`、`intake.label` | `ccx intake` 用的私有仓库和标签 | 普通功能 |
+| `intake.github`、`intake.label` | `ccx intake` 用的私有仓库和标签 | 实验性（没在真实仓库上验证过） |
 | `projects.roots`（空） | `ccx projects scan` 去哪找 | 普通功能 |
-| `autonomy.level`（`L1`） | L0 只给建议，L1 只读的自己派，L2 可合并小分支（文件里：`max_lines` 80、`max_files` 5、`protected`） | 普通功能 |
+| `autonomy.level`（`L1`） | L0 只给建议，L1 只读的自己派，L2 可合并小分支（文件里：`max_lines` 80、`max_files` 5、`protected`） | 普通功能（L0/L1）；L2 实验性（自动合并的端到端尚未验证） |
 | `relay.enabled`（`false`） | 额度捕获和显式续接 | 实验性 |
 | 环境变量 `CCX_HUB`、`CCX_CONFIG` | 用另一个 hub，或另一个个人配置文件 | 普通功能 |
 
@@ -253,7 +253,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `[subagents] fork_turns`（`all`） | `none`：Codex 子会话不带父会话历史 | 实验性（等 M3） |
 | `[claude_subagent]` 的 `tools_write`、`tools_read`、`exclude_dynamic`、`mcp`、`skills` | Claude 子智能体启动时加载什么 | 普通功能（启动开销 2026-10-23 实测） |
 | `[cold_start]`、`[lead_by_task]`、`[policy.*]` | 上面各键用到的表 | 同对应的键 |
-| `[tiers.T0..T4]`、`[permissions.*]`、`[providers.*]`、`[pay_per_token.dsh]`、`[roles]` | 每档的模型和强度、工具权限、其他模型 API（按 token 付费的都有 `daily_usd` 上限）、角色表 | 普通功能；Gemini CLI 适配器是实验性（没真跑过） |
+| `[tiers.T0..T4]`、`[permissions.*]`、`[providers.*]`、`[pay_per_token.dsh]`、`[roles]` | 每档的模型和强度、工具权限、其他模型 API（按 token 付费的都有 `daily_usd` 上限）、角色表 | 普通功能；Gemini CLI 适配器，以及经 Claude Code 的 Kimi、GLM、Qwen、OpenRouter 提供方是实验性（已适配，没真跑过；只有 DeepSeek 真跑过） |
 
 三个已实测开关的来源：[报告](research/2026-10-31-b3-lean-switches.zh.md)。
 
