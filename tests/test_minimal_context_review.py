@@ -91,6 +91,8 @@ def test_minimal_turn_keeps_board_maintenance_and_completion_delivery(tmp_path, 
 def test_startup_sync_and_external_hook_as_processes(tmp_path, monkeypatch, agent):
     p = Paths(Path(os.environ["CCX_HUB"]))
     monkeypatch.setenv("CCX_NO_BENCH_REFRESH", "1")
+    for tool in ("CLAUDE", "CODEX"):               # sync writes only for installed tools (#691)
+        monkeypatch.setenv(f"CCX_{tool}_BIN", sys.executable)
     def cli(*args):
         r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), *args], cwd=tmp_path,
                            capture_output=True, text=True, encoding="utf-8", timeout=30, input="")

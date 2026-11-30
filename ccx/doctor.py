@@ -22,6 +22,12 @@ def _run(argv, timeout=20):
         return -1, str(e)
 
 
+def _absent(agent: str) -> str:
+    """State of a wiring row that is not there: `missing` (sync adds it), or `skipped` when the tool is not installed:
+    sync writes nothing for it (#691), so the summary must not send the person to `ccx sync` for it."""
+    return "missing" if find_bin(agent) else "skipped"
+
+
 HUB_FORMAT = 2   # bump when the hub's on-disk layout changes; `ccx init` migrates
 
 # how to log in, per CLI (setup.py says the same); a doctor FAIL row and the summary name it
@@ -515,8 +521,8 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         cm = claude_home() / "CLAUDE.md"
         am = codex_home() / "AGENTS.md"
         tag = BEGIN.format(id="memory")
-        add("Claude memory block", "ok" if cm.exists() and tag in cm.read_text(encoding="utf-8") else "missing", str(cm))
-        add("Codex memory block", "ok" if am.exists() and tag in am.read_text(encoding="utf-8") else "missing", str(am))
+        add("Claude memory block", "ok" if cm.exists() and tag in cm.read_text(encoding="utf-8") else _absent("claude"), str(cm))
+        add("Codex memory block", "ok" if am.exists() and tag in am.read_text(encoding="utf-8") else _absent("codex"), str(am))
 
     sj = claude_home() / "settings.json"
     try:
@@ -529,7 +535,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             "in settings.json AND in the relayline plugin, so it runs twice: `ccx sync --apply` takes ccx's copy out"
             if has else "from the relayline plugin")
     else:
-        add("Claude SessionStart hook", "ok" if has else "missing", str(sj))
+        add("Claude SessionStart hook", "ok" if has else _absent("claude"), str(sj))
     if plugged:
         add("relayline plugin", *plugin_ccx(sorted(plugged)))
         from . import __version__ as running
@@ -544,7 +550,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             "this command starts with a quoted path, so it runs nothing. Run `ccx sync --apply`, then trust the hooks "
             f"again in Codex with /hooks ({ct})")
     else:
-        add("Codex SessionStart hook", "ok (trust once via /hooks)" if has else "missing", str(ct))
+        add("Codex SessionStart hook", "ok (trust once via /hooks)" if has else _absent("codex"), str(ct))
     from . import hooktimeout
     add("hook timeouts", *hooktimeout.doctor_row(p))
     if find_bin("codex"):

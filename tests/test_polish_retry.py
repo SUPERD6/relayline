@@ -1,6 +1,7 @@
 """PR-F part 2: the retry after a failed check ([defaults] focused_retry), the reviewer's permission line, the run
 card for an environment failure, sync's dry run and doctor's default table (fake CLIs only, no paid runs)."""
 import json
+import sys
 
 from test_adapters import AdapterEnv
 
@@ -253,8 +254,9 @@ def test_sync_dry_run_says_once_it_will_create_codex_config(tmp_path, monkeypatc
     from ccx import sync
     from ccx.config import Paths
     _located_dsh(monkeypatch)
+    monkeypatch.setenv("CCX_CODEX_BIN", sys.executable)      # sync writes only for installed tools (#691)
     plan = sync.sync_all(Paths(tmp_path / "hub"), apply=False, parts=["memory", "hooks", "mcp"])
-    ct = sync.codex_home() / "config.toml"
+    ct =sync.codex_home() / "config.toml"
     assert not ct.exists()
     lines = plan.actions + plan.warnings
     assert sum(str(ct) in x for x in lines) == 1, lines

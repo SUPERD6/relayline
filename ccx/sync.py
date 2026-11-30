@@ -202,8 +202,8 @@ def memory_targets(include_located: bool = False) -> list[tuple[str, Path]]:
         if not (ad.can_lead and ad.home):
             continue
         f = ad.home() / ad.context_file
-        if ad.support == "official" or on_path(ad.name):
-            out.append((ad.name, f))
+        if on_path(ad.name) or (ad.support == "official" and (include_located or find_bin(ad.name))):
+            out.append((ad.name, f))        # an official tool that is not installed is skipped too (#691)
         elif find_bin(ad.name) and (include_located or _has_memory_block(f)):
             out.append((ad.name, f))
     return out
@@ -229,10 +229,10 @@ def sync_memory(p: Paths, plan: Plan) -> None:
         if not p.memory_index.exists():
             plan.warnings.append(f"external snapshot {p.memory_index} does not exist")
         plan.actions.append(f"(skip) snapshot {p.memory_index} is external: both tools already load it")
-        from .runners import find_bin
+        from .runners import find_bin as find_now      # looked up now (a test patches ccx.runners); not a local `find_bin`
         # include_located: this only warns and writes nothing, so a dsh found only inside its app is still told
         for agent, cf in memory_targets(include_located=True):
-            if agent in ("claude", "codex") or not find_bin(agent):
+            if agent in ("claude", "codex") or not find_now(agent):
                 continue
             text = cf.read_text(encoding="utf-8") if cf.exists() else ""
             if p.memory_index.name not in text:     # a lead the person's own setup may not reach yet (dsh)
@@ -243,6 +243,9 @@ def sync_memory(p: Paths, plan: Plan) -> None:
         return
     if not p.memory_index.exists():
         plan.do(f"create shared memory snapshot {p.memory_index}", lambda: memory.ensure(p))
+    for agent in ("claude", "codex"):
+        if not find_bin(agent):
+            plan.actions.append(f"(skip) memory: {agent} not installed")
     for agent, cf in memory_targets():
         if agent in IMPORTS:
             body = claude_memory_block(p)
@@ -315,7 +318,10 @@ def sync_hooks(p: Paths, plan: Plan) -> None:
     # Claude Code: settings.json -> hooks.SessionStart
     sj = claude_home() / "settings.json"
     data = {}
-    if sj.exists():
+    if not find_bin("claude"):                # not installed: leave ~/.claude alone (#691)
+        plan.actions.append("(skip) Claude hooks: the claude CLI is not installed")
+        data = None
+    elif sj.exists():
         try:
             data = json.loads(sj.read_text(encoding="utf-8") or "{}")
         except json.JSONDecodeError:
@@ -367,6 +373,9 @@ def sync_hooks(p: Paths, plan: Plan) -> None:
 
     # Codex: config.toml inline [[hooks.SessionStart]] in a marked block
     ct = codex_home() / "config.toml"
+    if not find_bin("codex"):                 # not installed: leave ~/.codex alone (#691)
+        plan.actions.append("(skip) Codex hooks: the codex CLI is not installed")
+        return
     old = ct.read_text(encoding="utf-8") if ct.exists() else ""
     cmd = codex_hook_command("mem", "delta", "--as", "codex")
     block = "\n".join([
