@@ -56,7 +56,8 @@
 - Docs: the FAQ, both site pages and SECURITY (English and Chinese) no longer say a sub-agent's edits "stay in the
   task folder". They now say Codex stays inside its workspace sandbox, Claude's allow-list is not a sandbox (its
   `git`, `python`, `npm`, `node` commands can write outside the folder), and recommend `--worktree` or `--mode read`
-  for untrusted repos. A test keeps the old wording from coming back (#644).
+  for untrusted repos. A test keeps the old wording from coming back (#644). (Superseded for Claude: its read mode is
+  not a write barrier either, see the #709 entry below.)
 - docs: the FAQ comparison with Claude Code's built-in sub-agent no longer says the hold-out set is pending; it now gives the
   published hc1 numbers (historical, old code) and notes that hc2 did not rerun the built-in arm (#657).
 - security: a memory note can no longer carry a `<!-- ccx:` marker out of its managed block. `ccx mem add` refuses such a
