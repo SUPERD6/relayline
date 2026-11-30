@@ -168,7 +168,7 @@ def test_shares(hub):
 
 
 def test_read_only_and_no_private_content(hub, tmp_path, capsys):
-    hub.run(task="SECRET-TASK-TEXT", label="secret-label", cwd="/home/secret/proj", files=["/home/secret/proj/a.py"])
+    hub.run(task="SECRET-TASK-TEXT", label="secret-label", cwd="/home/example/proj", files=["/home/example/proj/a.py"])
     hub.build()
     ledger_bytes = hub.p.ledger.read_bytes()
     before = {f: f.read_bytes() for f in (tmp_path / "hub").rglob("*") if f.is_file()}
@@ -177,7 +177,7 @@ def test_read_only_and_no_private_content(hub, tmp_path, capsys):
     assert BM.main(["--hub", str(tmp_path / "hub")]) == 0
     assert BM.main(["--hub", str(tmp_path / "hub"), "--json", "--out", str(out)]) == 0
     text = capsys.readouterr().out + out.read_text(encoding="utf-8")
-    for private in ("SECRET", "secret", "r1", "a.py", str(tmp_path)):
+    for private in ("SECRET", "secret", "example/proj", "r1", "a.py", str(tmp_path)):
         assert private not in text
     assert hashlib.sha256(ledger_bytes).hexdigest() in text
     after = {f: f.read_bytes() for f in (tmp_path / "hub").rglob("*") if f.is_file()}
