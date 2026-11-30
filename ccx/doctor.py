@@ -197,6 +197,52 @@ def codex_plugin(home) -> tuple[str, str] | None:
                    "Codex at every stop on top of ccx's review")
 
 
+def plugin_copy_versions(homes=None) -> dict[str, str]:
+    """{path: version} of the ccx copies the relayline plugin put under the tools' plugin folders (#661): read from
+    each copy's ccx/__init__.py, found through installed_plugins.json (installPath) or the plugin cache layout.
+    Unreadable copies are left out; nothing here raises."""
+    import re
+    from pathlib import Path
+    out: dict[str, str] = {}
+    for home in (homes if homes is not None else (claude_home(), codex_home())):
+        home = Path(home)
+        roots: list[Path] = []
+        try:
+            data = json.loads((home / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))
+            for k, v in ((data.get("plugins") or {}) if isinstance(data, dict) else {}).items():
+                if str(k).startswith("relayline"):
+                    roots += [Path(e["installPath"]) for e in (v if isinstance(v, list) else [v])
+                              if isinstance(e, dict) and e.get("installPath")]
+        except (OSError, ValueError, AttributeError):
+            pass
+        try:
+            roots += list((home / "plugins" / "cache").glob("*/relayline/*"))
+        except OSError:
+            pass
+        for r in roots:
+            try:
+                m = re.search(r'__version__\s*=\s*"([^"]+)"', (r / "ccx" / "__init__.py").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if m:
+                out[str(r.resolve())] = m.group(1)
+    return out
+
+
+def plugin_version_drift(running: str, copies: dict[str, str], running_from: str = "") -> str | None:
+    """A warning when the plugin's bundled ccx differs from the ccx running now (both write the same hub), else
+    None. Skipped when this process is itself the plugin copy: there is nothing separate to compare against."""
+    here = os.path.normcase(os.path.realpath(running_from)) if running_from else ""
+    other = {p: v for p, v in copies.items()
+             if v != running and not (here and here.startswith(os.path.normcase(os.path.realpath(p))))}
+    if not other:
+        return None
+    return (f"ccx {running} (this one) and the plugin's bundled copy "
+            + ", ".join(sorted({v for v in other.values()})) + " write the same hub: hooks and Claude Code's Bash "
+            "tool run the plugin copy, your terminal and Codex run this one, so they can behave differently. "
+            "Update both together (`pipx upgrade relayline` and `claude plugin update relayline`)")
+
+
 def plugin_ccx(tools: list[str], which=None) -> tuple[str, str]:
     """The relayline plugin carries its own copy of ccx: its hooks and Claude Code's Bash tool run that one. A
     terminal, Codex as the lead and `ccx setup` need ccx installed too; say so when it isn't (the copy the plugin

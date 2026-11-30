@@ -102,6 +102,10 @@ Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
   `ccx sync` 写。只在已安装的桌面应用里找到的 `dsh` 默认不接入；sync 只提一次，说明是可选的（把它加到 PATH 后再跑 `ccx sync`）。
 - **ccx 本体仍要装**（`pipx install relayline`，再 `ccx init` 或 `ccx setup`），才能在
   终端或 Codex 里派活。插件已启用、但 ccx 没单独装时，`ccx doctor` 会提示。
+- **两份副本、两个版本：** 插件跟的是仓库默认分支（没有固定 tag），`pipx install relayline` 装的是 PyPI 发布版，两者版本可能不同。
+  hook 和 Claude Code 的 Bash 工具跑插件那份，终端和 Codex 跑 pipx 那份，两份写的是同一个 hub。两者版本不同时 `ccx doctor`
+  会给出 `plugin version` 警告：请一起更新（`pipx upgrade relayline` 和 `claude plugin update relayline`）。插件命令能否固定 tag
+  还没查清（[#661](https://github.com/SUPERD6/relayline/issues/661)）。
 - **不会接两遍：** 插件启用的工具里，`ccx sync` 把 Claude 的 hook 和这五个技能交给插件，并删掉它以前写的那份
   （`settings.json` 里 ccx 的 hook、各工具 `skills/` 里的链接）；Codex 的 hook 块不动。hook 仍有两份时 `ccx doctor` 会警告。
 
