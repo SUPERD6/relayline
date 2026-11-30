@@ -32,6 +32,7 @@ import p5_costs as P5
 import p5_arms as P5A
 import fat_arms as FA
 import dispatch_eval as DE
+import baseline_arms as BL
 import long_environment as LE
 from common import ROOT, append_jsonl, read_jsonl
 from ccx import runners as R
@@ -299,18 +300,18 @@ def plugin_env(task: dict) -> dict:
 
 
 def prompt(task: dict, arm: str, child_cap: float, receipt: Path | None = None,
-           check_command=None, focused=False, child_agent: str = "codex") -> str:
+           check_command=None, focused=False, child_agent: str = "codex", neutral: bool = False) -> str:
     if not task.get("src_layout"):
-        return _prompt(task, arm, child_cap, receipt, check_command, focused, child_agent)
+        return _prompt(task, arm, child_cap, receipt, check_command, focused, child_agent, neutral)
     # Only src-layout tasks change, and only the instructions: the brief (pasted verbatim) is kept out of the
     # replacement. Quoted, since os.pathsep is ";" on Windows and the lead runs a POSIX shell.
     hole = "\x00BRIEF\x00"
-    text = _prompt({**task, "brief": hole}, arm, child_cap, receipt, check_command, focused, child_agent)
+    text = _prompt({**task, "brief": hole}, arm, child_cap, receipt, check_command, focused, child_agent, neutral)
     return text.replace("PYTHONPATH=.", f"PYTHONPATH='{pythonpath(task)}'").replace(hole, task["brief"])
 
 
 def _prompt(task: dict, arm: str, child_cap: float, receipt: Path | None,
-            check_command, focused, child_agent: str) -> str:
+            check_command, focused, child_agent: str, neutral: bool = False) -> str:
     if arm == FA.NATIVE:
         return FA.native_prompt(task)
     arm = FA.base_arm(arm)      # fatself / fatccx: the legacy self / ccxlong wording, unchanged
@@ -326,6 +327,10 @@ def _prompt(task: dict, arm: str, child_cap: float, receipt: Path | None,
         common = ("This task starts from a reset historical parent; conversation context persists. "
                   "No downloads, history, commits, other sessions or grading artifacts. Run relevant existing tests "
                   "with PYTHONPATH=.; do not change existing tests.\n\n" + P5A.focused_brief(task) + "\n\n")
+    if neutral:
+        # #629 (baseline arms): the common text and the brief, no sentence about how to work: not "do it yourself",
+        # not "delegate". The same text for both arms, so the comparison is only about what is installed.
+        return common.rstrip("\n")
     if arm == "self":
         how = "Do all implementation and checking yourself. Do not use Agent, ccx, or another model/CLI."
     else:
@@ -352,8 +357,11 @@ def _prompt(task: dict, arm: str, child_cap: float, receipt: Path | None,
 
 
 def lead_argv(unit: PF.Unit, sid: str, turn: int, cap: float, arm: str | None = None,
-              model: str = FA.LEAD_MODEL) -> list[str]:
+              model: str = FA.LEAD_MODEL, baseline: bool = False) -> list[str]:
     argv = r5.r3.lead_argv("ccx", cap, "sonnet", "medium")
+    if baseline:
+        # #629: both baseline arms, whatever their home holds: skills allowed, Skill tool, session file kept
+        argv = BL.lead_argv(argv)
     if FA.is_fat(arm):
         argv = FA.lead_argv(argv, arm, model)
     argv = argv + PF.lead_flags(unit)
@@ -592,8 +600,10 @@ class Episode:
         self.sid = str(uuid.uuid4())
         grades = grade_files(a)
         arm = key.rsplit("-", 1)[-1]
+        # #629: a baseline arm's home kind (and whether it gets ccx's install) is decided by the arm, not the run
+        home_kw = BL.unit_kwargs(arm) if BL.in_baseline(a) else {"claude": getattr(a, "claude_isolation", "flags")}
         self.iso = PF.Unit(key, a.work, a.work / ("repo-" + key), a.work / ("hub-" + key),
-                           claude=getattr(a, "claude_isolation", "flags"), codex_home=Path(a.codex_home), codex_workspace_tmp=True,
+                           **home_kw, codex_home=Path(a.codex_home), codex_workspace_tmp=True,
                            hidden=unit_hidden(a, key),
                            agents=("worker",) if arm == FA.NATIVE else (),     # fatnative's own --agents definition
                            # The same settings file reaches ccx's Claude sub-agents (CCX_CLAUDE_SETTINGS).
@@ -617,6 +627,8 @@ class Episode:
         reset_repo(self.iso.repo, material["tar"], self.native, key.endswith("-" + DE.ARM2), task.get("stubs"),
                    task.get("stub_version"))
         (self.iso.hub / "ccx").mkdir(parents=True)
+        if BL.in_baseline(a):
+            BL.configure_hub(self.iso.hub, arm)      # lead.route_map for ccxroute, before PF.prepare renders its home
         self.arm = key.rsplit("-", 1)[-1]
         if self.arm in DE.ARMS:
             DE.configure(self.iso.hub, True, self.arm)
@@ -631,6 +643,8 @@ class Episode:
                     "CCX_LEAD_VIEW": "line", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "CCX_P4_ROOT": str(ROOT),
                     **CLAUDE_WEB_ENV}
         self.base_utf8 = self.env.get("PYTHONUTF8")  # restored for a task without pythonutf8 (#415)
+        # #629: the home exactly as the lead will find it (Claude Code adds its own session files afterwards)
+        self.baseline_home = BL.snapshot_home(self.iso.claude_dir, self.iso.hub) if BL.in_baseline(a) else None
         if getattr(a, "focused_retry", False):
             # Only this disposable episode's hub; never modify shipped/user defaults.
             from ccx.config import Paths
@@ -744,12 +758,14 @@ class Episode:
         stream = a.work / f"{self.iso.key}-{u['turn']}.jsonl"
         t0 = time.monotonic()
         # A fat episode's session already exists after its fill turn, so even its first task resumes it.
-        out, err, rc, _ = PF.run(lead_argv(self.iso, self.sid, max(u["turn"], 2) if fat else u["turn"], lead_cap,
-                                           u["arm"] if fat else None, row.get("lead_model") or FA.LEAD_MODEL),
+        argv = lead_argv(self.iso, self.sid, max(u["turn"], 2) if fat else u["turn"], lead_cap,
+                         u["arm"] if fat else None, row.get("lead_model") or FA.LEAD_MODEL,
+                         baseline=BL.in_baseline(a))
+        out, err, rc, _ = PF.run(argv,
                                   input=prompt(task, u["arm"], child_cap, self.receipt,
                                                self.env.get("CCX_P4_CHECK_COMMAND"), getattr(a, "focused_context", False),
-                                               self.child_agent), cwd=self.iso.repo, env=self.env,
-                                  timeout=a.timeout, job=self.job)
+                                               self.child_agent, getattr(a, "neutral_prompt", False)),
+                                  cwd=self.iso.repo, env=self.env, timeout=a.timeout, job=self.job)
         row["wall_s"] = round(time.monotonic() - t0, 3)
         self.wall += row["wall_s"]
         row["episode_wall_s"] = round(self.wall, 3)
@@ -778,6 +794,9 @@ class Episode:
                               if k in entry}
                              for entry in ledger[self.side_ledger_count:] if not entry.get("type")]
         self.side_ledger_count = len(ledger)
+        if self.baseline_home is not None:
+            # #629: per request tokens, ccx calls, dispatches, the home listing, the argv hash; its own invalid reason
+            row["baseline"] = BL.row_facts(u["arm"], out, self.baseline_home, argv, row, child_cap)
         if fat:
             facts = FA.stream_facts(out)
             row.update(facts)
@@ -1070,7 +1089,10 @@ def parser():
     p.add_argument("--tasks-sha256", help="r2b/r2c only: required SHA-256 of --tasks-file")
     p.add_argument("--max-tasks", type=int, help="optional: refuse a task file with more tasks than this")
     p.add_argument("--gates", choices=("p4", "p5"), default="p4", help="opt-in Stage 5 gates; Stage 4 verdicts unchanged")
-    p.add_argument("--arms", default=",".join(ARMS), help="opt-in ccxlongcheap / ccxcheapfirst / ccxcheapfirst2, or the fat-context diagnostic arms fatself,fatnative,fatccx (#546, round-2 splits only, see scripts/eval/fat_arms.py); defaults remain self,ccxlong")
+    p.add_argument("--arms", default=",".join(ARMS), help="opt-in ccxlongcheap / ccxcheapfirst / ccxcheapfirst2, or the fat-context diagnostic arms fatself,fatnative,fatccx (#546, round-2 splits only, see scripts/eval/fat_arms.py), or the baseline pair self,ccxroute (#629, see scripts/eval/baseline_arms.py; needs --claude-isolation ccx-home --neutral-prompt); defaults remain self,ccxlong")
+    p.add_argument("--neutral-prompt", action="store_true",
+                   help="opt-in, baseline arms only (#629): the lead prompt is the common text plus the brief, with no sentence "
+                        "about how to work; the same text for both arms")
     p.add_argument("--child-agent", choices=("claude", "codex"),
                    help="ccxcheapfirst2 only: sub-agent it delegates to (default claude); other ccx arms keep codex")
     p.add_argument("--episode-size", type=int, default=N,
@@ -1221,8 +1243,10 @@ def main(argv=None) -> int:
     if a.max_tasks is not None and len(tasks) > a.max_tasks:
         raise SystemExit(f"{len(tasks)} tasks exceed --max-tasks {a.max_tasks}; no model called")
     arms = tuple(a.arms.split(","))
-    if len(set(arms)) != len(arms) or not arms or set(arms)-set((*P5A.ARMS, *DE.ARMS, *FA.ARMS)):
+    if len(set(arms)) != len(arms) or not arms or set(arms)-set((*P5A.ARMS, *DE.ARMS, *FA.ARMS, BL.ROUTE)):
         raise SystemExit("unknown or duplicate arm")
+    BL.validate(a, arms)                # #629: self,ccxroute only together with ccx-home, the neutral prompt, equal caps
+    a.baseline = BL.requested(arms)
     if FA.any_fat(arms):
         # #546: the fat-context arms are their own family on frozen round-2 task files; they never mix with the others.
         if not set(arms) <= set(FA.ARMS) or a.split not in ROUND2:
@@ -1290,6 +1314,8 @@ def main(argv=None) -> int:
         plan.update(plan_settings(a, arms))
     if FA.any_fat(arms):
         plan["fat"] = FA.plan(a, arms)
+    if a.baseline:
+        plan["baseline"] = baseline_plan(a, arms, tasks, units)
     if a.split in ROUND2 or a.hide:
         plan["isolation"] = isolation_plan(a, units)
     if a.split == "p5" and len(tasks) != 8:
@@ -1306,6 +1332,23 @@ def main(argv=None) -> int:
         raise SystemExit(f"{problem}; no model called")
     a.evidence = "measured"
     return run_experiment(a, tasks, units)
+
+
+def baseline_plan(a, arms, tasks, units) -> dict:
+    """#629: the dry run's report on the two baseline arms (home manifests, rule text, argv, prompt hashes, caps)."""
+    work = Path(a.workdir).resolve() if a.workdir else Path("<work>")
+
+    def argv_for(arm):
+        unit = PF.Unit(f"<round>-<episode>-{arm}", work, work / "repo", work / "hub", **BL.unit_kwargs(arm))
+        try:
+            return lead_argv(unit, BL.SESSION_PLACEHOLDER, 1, BL.LEAD_USD, baseline=True)
+        except FileNotFoundError as exc:
+            raise SystemExit(f"{exc} The baseline dry run prints the lead's complete argv; no model called") from None
+
+    def prompt_for(task, arm):
+        return prompt(task, arm, 0.0, neutral=getattr(a, "neutral_prompt", False))
+
+    return BL.plan(a, arms, tasks, units, prompt_for, argv_for)
 
 
 def selected_tasks(split):
@@ -1360,6 +1403,8 @@ def arm_config(arm: str) -> dict:
         (hub / "ccx").mkdir()
         if arm in DE.ARMS:
             DE.configure(hub, True, arm)
+        if arm == BL.ROUTE:
+            BL.configure_hub(hub, arm)
         return load_config(Paths(hub))
 
 
@@ -1455,6 +1500,8 @@ def invalid_reason(row: dict) -> str | None:
         return "fill_unmeasured"        # #546: the fill's real size could not be read
     if row.get("arm_conformance") is False:
         return "arm_not_followed"       # #546: e.g. fatself that used Agent, fatnative that used ccx
+    if (row.get("baseline") or {}).get("invalid"):
+        return row["baseline"]["invalid"]       # #629: self with ccx in its home, ccxroute without ccx's skills
     if row.get("arm") in DE.ARMS:
         if row.get("dispatch_observed") is not True:
             return "dispatch_evidence_unknown"
