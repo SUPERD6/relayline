@@ -96,7 +96,7 @@ def write(p: Paths, root: Path, by: str, note: str, to: str | None = None) -> di
     f.write_text("\n".join(lines), encoding="utf-8")
     rel = f.relative_to(root).as_posix()
     first = " ".join(note.split())[:200]
-    entry = memory.add(project.ProjectPaths(root), f"Handoff from {by}: {first} (full: {rel})", by=by,
+    entry = memory.add(project.ProjectPaths(root), memory.defang(f"Handoff from {by}: {first} (full: {rel})"), by=by,
                        topic="handoff")
     return {"handoff": str(f), "journal_seq": entry.get("seq"), "runs": len(runs), "unfinished_tasks": bool(tasks),
             "next": "the other agent's next session in this project shows this note once; "

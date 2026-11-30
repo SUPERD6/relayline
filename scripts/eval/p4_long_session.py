@@ -1150,7 +1150,9 @@ def parser():
                         f"{FA.TIERS['main']:,} or heavy {FA.TIERS['heavy']:,} tokens (docs/ROADMAP.md, #532)")
     p.add_argument("--fat-tokens", type=int, default=None, help="fat arms: an explicit fill size in tokens, instead of the tier's")
     p.add_argument("--fill-chars-per-token", type=float, default=FA.DEFAULT_CHARS_PER_TOKEN,
-                   help="fat arms: assumed characters per token of the filler; a smoke run's measured fill context calibrates it")
+                   help=f"fat arms: characters per token of the filler (default {FA.DEFAULT_CHARS_PER_TOKEN:g}, measured once: 2026-11-29 smoke, Claude Code "
+                        "2.1.316, claude-sonnet-5-5, main tier 225k, n=1, +0.2%%; the heavy tier 360k uses the same "
+                        "ratio by extrapolation, not measured, #617). An explicit value is used as given")
     p.add_argument("--fill-tolerance", type=float, default=FA.DEFAULT_TOLERANCE,
                    help="fat arms: allowed |measured - target| / target of the fill; outside it the row is invalid and the run stops")
     p.add_argument("--fill-budget", type=float, default=None,

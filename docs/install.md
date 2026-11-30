@@ -20,6 +20,22 @@ These are **engineering checks**, not measured quota recovery, savings or speed 
 `ccx setup` opens with the same three points as the README: experimental quota continuity, shared memory/context,
 and a cross-tool ledger; its wiring and opt-in selftest remain unchanged.
 
+### Newcomer walkthrough on Linux and macOS (CI)
+
+`python scripts/ci/walkthrough.py --allow-download` (or `--wheelhouse <folder>`) does what a new user does, from a
+clone and with stand-in CLIs, and times every step: build the wheel, install it (not editable) into a clean venv,
+check that `claude`/`codex` on PATH are the executable stand-ins from `tests/fakes`, `ccx setup` (preview, then the
+default path with no terminal) under a fresh HOME, `ccx doctor`, then the **README's own first `ccx run ... --check`**
+(read from README.md) in a small git repository, and finally that the receipt (`run.json`, check passed) and a ledger
+row exist. The workflow `.github/workflows/walkthrough.yml` runs it on ubuntu and macOS, Python 3.11 and 3.13, by hand,
+on a push to main, weekly, and on a pull request that touches setup, sync, doctor, `pyproject.toml`, README, the walkthrough,
+the fake CLIs or the workflow itself; minutes per step land in the job summary. A step known to fail for a product
+reason is shown as "Known issue" with its issue number, not skipped.
+
+It does **not** prove real `claude`/`codex` logins, quota or model behaviour, plugin installation from GitHub, or
+anything on Windows (the tests job covers Windows); the human walkthrough stays [#555](https://github.com/SUPERD6/relayline/issues/555).
+It adds to, and does not replace, `scripts/walkthrough.py` above.
+
 ## Install
 
 **Requirements:**
@@ -37,7 +53,7 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 
 To use the latest code that has not been released yet: `pipx install git+https://github.com/SUPERD6/relayline`.
 
-The last line is your first delegation (the same one README and `ccx setup` suggest). Step by step instead of
+The last line is your first delegation (the same one README and `ccx setup` suggest). Run it from a project folder containing `README.md` (a git repository for the README's `--check` version); in an empty folder it has nothing to read. Step by step instead of
 `ccx setup`: `ccx init --hub <your hub path>`, `ccx sync`, `ccx sync --apply`, `ccx doctor`. The hub is one folder
 of your own for shared memory, skills and the record of every run. Once this machine has a hub, `ccx init --hub`
 with another folder stops and shows the one in use; add `--force` to switch (the old hub's files stay where they
@@ -46,7 +62,8 @@ are). The same goes for a `--snapshot` / `--external-sync` that would replace a 
 No pipx? A virtual environment of its own does the same:
 
 ```bash
-python3 -m venv ~/.relayline && ~/.relayline/bin/python -m pip install relayline
+python3 -m venv ~/.relayline
+~/.relayline/bin/python -m pip install relayline
 ```
 
 ```powershell
@@ -60,8 +77,10 @@ PATH (putting the whole folder on PATH also puts its `python` and `pip` first).
 
 ```bash
 claude plugin install relayline --marketplace SUPERD6/relayline     # Claude Code 2.1.275+, one step
-# older Claude Code: claude plugin marketplace add SUPERD6/relayline && claude plugin install relayline@relayline
-codex plugin marketplace add SUPERD6/relayline && codex plugin add relayline@relayline   # Codex 0.164
+# older Claude Code: claude plugin marketplace add SUPERD6/relayline
+# then: claude plugin install relayline@relayline
+codex plugin marketplace add SUPERD6/relayline   # Codex 0.164
+codex plugin add relayline@relayline
 ```
 
 **Checked 2026-11-28 (T2-3, [#543](https://github.com/SUPERD6/relayline/issues/543))**, both installs run for real from
