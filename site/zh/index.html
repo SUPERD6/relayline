@@ -29,6 +29,7 @@
   <section class="hero solo">
     <div>
       <h1>Claude Code、Codex、DeepSeek 互相派活，每次派活都有收据。</h1>
+      <p class="sub"><b>一家的额度用完时，在另一家继续同一个任务。</b><code>ccx relay</code> 存一份交接包（目标、进度、Git 状态），你用一条命令从它启动另一家。实验性、默认关闭：旧会话要你自己停、接续要你自己启动，不会自动接管。Claude → Codex 和 Codex → Claude 各手动真跑过一次，不是真实额度耗尽时触发的；Codex → Claude 只覆盖 ccx 自己启动的会话（<a href="https://github.com/SUPERD6/relayline/blob/main/docs/relay.zh.md">接力</a> · <a href="https://github.com/SUPERD6/relayline/blob/main/docs/relay-demo.zh.md">演示</a>）。</p>
       <p class="sub">花了多少、验收跑没跑、谁审的，撤回只要一条命令。三家谁都能当主导、谁都能接活，共享记忆和工作上下文。跨厂商一本账：每次子智能体运行和它自己开的子会话，Claude 和 Codex 记在同一本账上。测量公开：负结果也公开，每个数字带限制，基准可以重跑（<a href="https://github.com/SUPERD6/relayline/blob/main/docs/measured.zh.md">实测</a> · <a href="https://github.com/SUPERD6/relayline/blob/main/bench/README.zh.md">bench/</a>）。命令是 <code>ccx</code>，只用 Python 标准库。</p>
       <div class="install">
         <code>pipx install relayline</code>
