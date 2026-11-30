@@ -46,8 +46,13 @@ class TestRelay(Env):
         self.assertFalse((self.work / ".ccx" / "relay").exists())
         self.assertEqual(self.ccx("relay", "capture", "--goal", "x").returncode, 3)
 
+    def isolated_git_env(self):
+        empty = self.work.parent / "empty-gitconfig-681"
+        empty.write_text("", encoding="utf-8")
+        return {"GIT_CONFIG_GLOBAL": str(empty), "GIT_CONFIG_NOSYSTEM": "1"}
+
     def manual_capture(self):
-        r = self.ccx("relay", "capture", "--goal", "g", "--session-id", "s681")
+        r = self.ccx("relay", "capture", "--goal", "g", "--session-id", "s681", env=self.isolated_git_env())
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         return r
 
@@ -63,12 +68,25 @@ class TestRelay(Env):
         first = self.manual_capture()
         self.assertIn(".ccx/", json.loads(first.stdout)["warning"])
         self.assertIn("not ignored", first.stderr)
-        self.assertIn(".git/info/exclude", first.stderr)
+        self.assertIn("--git-path info/exclude", first.stderr)
         second = self.manual_capture()
         self.assertNotIn("warning", json.loads(second.stdout))
         self.assertEqual(second.stderr, "")
         # nothing was edited behind the user's back
         self.assertEqual((self.work / ".gitignore").read_text(encoding="utf-8"), "")
+
+    def test_hook_warns_in_json_without_using_marker_681(self):
+        self.enable()
+        (self.work / ".gitignore").write_text("", encoding="utf-8")
+        event = {"hook_event_name": "StopFailure", "error": "rate_limit", "session_id": "h681",
+                 "cwd": str(self.work)}
+        r = self.ccx("relay", "capture", "--hook", stdin=json.dumps(event), env=self.isolated_git_env())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        if True:
+            self.assertIn(".ccx/", out["relay"]["warning"])
+            self.assertEqual(r.stderr, "")
+            self.assertFalse((self.work / ".ccx" / "relay" / ".ignore-warned").exists())
 
     def test_ccx_ignore_warning_outside_git_is_silent_681(self):
         import tempfile
