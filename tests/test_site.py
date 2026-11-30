@@ -33,9 +33,9 @@ class TestPagesWorkflow(unittest.TestCase):
     def test_push_to_main_triggers(self):
         on = self.text.split("permissions:")[0]
         self.assertIn("push:", on)
-        self.assertRegex(on, r"branches:\s*\[main\]")
-        for path in ("site/**", "docs/assets/**", "scripts/build_site.py"):
-            self.assertIn(f'"{path}"', on)
+        self.assertRegex(on, r"(?m)^  push:\n    branches: \[main\]\n    paths:\n")  # keys sit under push
+        for path in ("site/**", "docs/assets/**", "scripts/build_site.py", "ccx/**", "tests/fakes/**"):
+            self.assertRegex(on, rf'(?m)^      - "{re.escape(path)}"$')
 
     def test_manual_run_kept(self):
         self.assertIn("workflow_dispatch:", self.text)

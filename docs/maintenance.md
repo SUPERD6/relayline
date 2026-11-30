@@ -151,7 +151,7 @@ Until then, treat a round started next to other sessions as supplementary, as th
    `.codex-plugin/plugin.json`; update [STATUS](STATUS.md) (one page, both languages).
 3. Tag `vX.Y.Z`; the full CI matrix runs on tags. Publishing (GitHub release, PyPI) is the maintainer's decision.
    Check the website too: `.github/workflows/pages.yml` redeploys on every push to main that touches `site/`,
-   `docs/assets/` or `scripts/build_site.py`. Before announcing, confirm the latest `website` run succeeded
+   `docs/assets/`, `scripts/build_site.py`, `ccx/` or `tests/fakes/` (the last two feed the sample dashboard at `/demo/`). Before announcing, confirm the latest `website` run succeeded
    (`gh run list --workflow pages.yml -L 1`) and that the live install command matches the README; if not, run the
    workflow once from the Actions tab.
 4. PyPI, once the maintainer says yes (TestPyPI first; the package is `relayline`, the command `ccx`):

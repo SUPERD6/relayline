@@ -1,6 +1,6 @@
 name: website
 # Runs by hand from the Actions tab and on every push to main that changes what the site is built from, so the
-# live page cannot fall behind main (it stayed on 2026-10-31 while it was manual only, #658).
+# live page (and the /demo/ dashboard built by the real ccx) cannot fall behind main (it stayed on 2026-10-31 while it was manual only, #658).
 # Needs GitHub Pages enabled (Settings → Pages → Source: GitHub Actions).
 # It builds _site/ with scripts/build_site.py (site/, docs/assets/, a sample dashboard from stand-in CLIs).
 on:
@@ -11,6 +11,9 @@ on:
       - "site/**"
       - "docs/assets/**"
       - "scripts/build_site.py"
+      - "ccx.py"
+      - "ccx/**"
+      - "tests/fakes/**"
       - ".github/workflows/pages.yml"
 permissions:
   contents: read
