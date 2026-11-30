@@ -299,23 +299,13 @@ def test_fingerprint_outside_symlink_is_not_followed_but_edits_show(tmp_path):
 
 
 def _fingerprint_with_fake_link(tmp_path, target):
-    """Skipped outside entry whose lstat is pinned and whose link target is faked: needs no symlink rights (#704)."""
+    """Skipped outside entry (a plain file, so its real lstat never changes) whose link target is faked: only
+    `link_target` is replaced, nothing global, so it needs no symlink rights and behaves the same on every OS (#704)."""
     repo = tmp_path / "repo"
     repo.mkdir(exist_ok=True)
-    real_lstat = os.lstat
-    pinned = type("St", (), {"st_size": 0, "st_mtime_ns": 1})()
-
-    def lstat(path, *args, **kwargs):
-        return pinned if Path(path).name == "fake704" else real_lstat(path, *args, **kwargs)
-
-    def readlink(path, *args, **kwargs):
-        if Path(path).name != "fake704":
-            raise OSError("not a link")
-        if target is None:
-            raise OSError("not a link")
-        return target
-
-    with patch("ccx.relay_state.os.lstat", lstat), patch("ccx.relay_state.os.readlink", readlink), \
+    (tmp_path / "fake704").write_text("x", encoding="utf-8")
+    os.utime(tmp_path / "fake704", ns=(10**18, 10**18))
+    with patch("ccx.relay_state.link_target", return_value=target), \
             patch("pathlib.Path.open", side_effect=AssertionError("must not read")):
         return relay_state.fingerprint(repo, ["../fake704"], float("inf"))
 
