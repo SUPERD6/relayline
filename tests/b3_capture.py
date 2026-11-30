@@ -104,7 +104,7 @@ def capture(to: str, mode: str, parallel: bool = False, subagent: dict | None = 
                 "env": {k: (_norm(v, subs) if isinstance(v, str) else v) for k, v in first["env"].items()},
                 "attempts_argv": [[_norm(x, subs) for x in a["argv"][bin_len:]] for a in seen],
                 "attempts_prompt": [_norm(a["prompt"], subs) for a in seen],
-                "record": {"subagent_switches": rec.get("subagent_switches"),
+                "record": {"subagent_switches": rec.get("subagent_switches"), "read_repo_settings": rec.get("read_repo_settings"),
                            "ledger": [json.loads(x).get("subagent_switches") for x in
                                       p.ledger.read_text(encoding="utf-8").splitlines() if x.strip()]
                            if p.ledger.exists() else None}}
