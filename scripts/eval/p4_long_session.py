@@ -915,6 +915,45 @@ def arm_summary(rs: list[dict]) -> dict:
     return result
 
 
+def split_interference(between: list[str]) -> tuple[list[str], list[str]]:
+    """(problems that always stop the run, outside work seen). Outside work is a "busy: ..." line; "cannot list
+    processes" is not an observation of it (the machine could not be checked), so it stays a stopping problem."""
+    seen = [x for x in between if x.startswith("busy") and "cannot list processes" not in x]
+    return [x for x in between if x not in seen], seen
+
+
+def interference_stop(interfered: int, streak: int, planned: int, min_clean_share: float,
+                      max_consecutive: int | None) -> str | None:
+    """--interference-policy record: why to stop, or None. `interfered`: rows so far that overlapped outside work;
+    `planned`: every row this run was asked to make. The run stops as soon as the clean share cannot reach
+    `min_clean_share` any more even if every remaining row is clean (interfered > (1 - share) * planned), or when
+    `max_consecutive` rows in a row were interfered with (the interference looks like it is not going away)."""
+    if interfered > (1 - min_clean_share) * planned + 1e-9:
+        return "interference_share"
+    if max_consecutive is not None and streak >= max_consecutive:
+        return "interference_streak"
+    return None
+
+
+def interference_block(rows: list[dict]) -> dict | None:
+    """What a --interference-policy record run owes its report (engineering-standards section 3): how many rows
+    were flagged, the clean share, which analysis is the primary one. None for a run that did not use the mode."""
+    rs = [r for r in rows if r.get("interference_policy") == "record"]
+    if not rs:
+        return None
+    flagged = [r for r in rs if r.get("interference")]
+    clean = [r for r in rs if r.get("env_clean") is True]
+    return {"policy": "record", "rows": len(rs), "interfered_rows": len(flagged),
+            "env_clean_rows": len(clean), "clean_share": len(clean) / len(rs),
+            "outside_free_share": 1 - len(flagged) / len(rs),      # the share --min-clean-share is compared with
+            "interfered_by_arm": {arm: sum(r.get("arm") == arm for r in flagged)
+                                  for arm in dict.fromkeys(r.get("arm") for r in rs)},
+            "min_clean_share": rs[-1].get("min_clean_share"),
+            "max_consecutive_interfered": rs[-1].get("max_consecutive_interfered"),
+            "primary_analysis": "env_clean (rows without outside work)", "sensitivity_analysis": "all (every row)",
+            "processes_seen": sorted({x for r in flagged for x in r["interference"]})}
+
+
 def summary(rows: list[dict], expected: int, limits: dict | None = None, gates: str = "p4",
             max_escalation_rate=.3) -> dict:
     evidence = {r.get("evidence", "not run") for r in rows}
@@ -957,6 +996,9 @@ def summary(rows: list[dict], expected: int, limits: dict | None = None, gates: 
         # Escalation rate always recorded (metrics); the verdict is the round-1 point rule, the preregistered
         # round-2 analysis is unified_summary's.
         result["dispatch2"] = DE.comparison(rows, expected, DE.ARM2, max_escalation_rate)
+    block = interference_block(rows)
+    if block:
+        result["interference"] = block
     if any("invalid_reason" in r for r in rows):
         reasons = [r.get("invalid_reason") for r in rows]
         result["invalid_rows"] = {"total": sum(x is not None for x in reasons),
@@ -1068,6 +1110,16 @@ def parser():
                    help="with --run: refuse to start unless `claude auth status` says the lead's login (flags mode: the "
                         "default Claude home) is valid; reads no credential file (#509)")
     p.add_argument("--wait-quiet", type=float, default=0)
+    p.add_argument("--interference-policy", choices=("stop", "record"), default="stop",
+                   help="stop (default): outside work seen between units stops the run. record: it marks the rows it "
+                        "overlapped (env_clean=false, the process named in `interference`) and the run goes on; "
+                        "needs --min-clean-share. The start-of-run check still wants a quiet machine (#603)")
+    p.add_argument("--min-clean-share", type=float, default=None, metavar="SHARE",
+                   help="with --interference-policy record (required): stop once the share of rows without outside "
+                        "work cannot reach this, in (0, 1], over the rows planned for this run")
+    p.add_argument("--max-consecutive-interfered", type=int, default=None, metavar="N",
+                   help="with --interference-policy record (optional): also stop after N rows in a row overlapped "
+                        "outside work")
     p.add_argument("--tag", default="p4")
     p.add_argument("--out", type=Path, default=ROOT / ".ccx" / "eval" / "p4" / "results.jsonl")
     p.add_argument("--workdir", type=Path)
@@ -1102,6 +1154,18 @@ def resolve_options(a) -> None:
         a.max_invalid_rows = 3
     if a.max_invalid_rows is not None and a.max_invalid_rows < 0:
         raise SystemExit("--max-invalid-rows must be >= 0")
+    if a.interference_policy == "record":
+        share = a.min_clean_share
+        if share is None or not math.isfinite(share) or not 0 < share <= 1:
+            raise SystemExit("--interference-policy record requires --min-clean-share in (0, 1] (written in the "
+                             "preregistration, never a default); no model called")
+        if a.max_consecutive_interfered is not None and a.max_consecutive_interfered < 1:
+            raise SystemExit("--max-consecutive-interfered must be >= 1")
+        if a.wait_quiet:
+            raise SystemExit("--interference-policy record does not go with --wait-quiet (it would still stop on "
+                             "outside work before a unit); no model called")
+    elif a.min_clean_share is not None or a.max_consecutive_interfered is not None:
+        raise SystemExit("--min-clean-share / --max-consecutive-interfered need --interference-policy record")
     if a.codex_web_search is None:
         a.codex_web_search = "disabled" if round2 else "default"
     if a.episode_size < 1 or (a.max_tasks is not None and a.max_tasks < 1):
@@ -1210,6 +1274,9 @@ def main(argv=None) -> int:
             "cli_checked": "Claude Code 2.1.316 --help (2026-11-04): --session-id, --resume, -p; cumulative result cost observed in retained development streams; --max-budget-usd resume scope Unknown",
             "limitation": LIMITATION, "run": a.run,
             "budget_semantics": "before a task: spent + lead allowance + child allowance <= budget; unknown accounting stops; operational overrun envelope is not an absolute provider hard cap; Claude Code 2.1.316 --help: --max-budget-usd resume scope (invocation vs session) Unknown"}
+    if a.interference_policy == "record":
+        plan["interference"] = {"policy": "record", "min_clean_share": a.min_clean_share,
+                                "max_consecutive_interfered": a.max_consecutive_interfered}
     if DE.ARM in arms:
         plan["dispatch"] = {"cheap_first": True, "tasks": 6, "selection": "first six validated P4 tasks in frozen order; reused dev/final, not unseen",
                             "stop_escalation_rate_above": a.max_escalation_rate, "maximum_operational_envelope_usd": 8,
@@ -1448,6 +1515,13 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
     between = []
     stopped = None
     not_started = None
+    # --interference-policy record (default "stop": the code below behaves as it always did): outside work marks the
+    # rows it overlapped and the run goes on, until too few rows would be clean (interference_stop).
+    record = getattr(a, "interference_policy", "stop") == "record"
+    between_stop: list[str] = []
+    interfered = streak = 0
+    carry: list[str] = []          # record: work still running when the last unit ended is still running in the next
+    tainted: set[str] = set()      # record: sessions with an interfered turn; their later turns share the lead session
     # Round-2 rules (#346): invalid rows are kept and the group goes on; it stops only past this many cost-unknown
     # rows (each charged at its reservation) or rows without dispatch evidence. None: round-1 rules (first stops).
     max_invalid = getattr(a, "max_invalid_rows", None)
@@ -1543,11 +1617,29 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
             # into the session, ccx verify, shared memory, or the live repo.
             append_jsonl(a.out.with_suffix(".pending.jsonl"), row)
             between = PF.between_units(rep, True, ours=[str(a.work)], seen=watcher.take())
+            between_stop = between
+            if record:
+                now_running = [x for x in between if x.startswith("busy: ") and "cannot list processes" not in x]
+                between = between + [f"busy (still running when the previous unit ended): {x[6:]}" for x in carry]
+                if key in tainted:
+                    between.append("busy (an earlier turn of this session overlapped outside work)")
+                between_stop, outside = split_interference(between)
+                carry = now_running
+                if outside:
+                    tainted.add(key)
+                row.update({"interference_policy": "record", "interference": outside,
+                            "min_clean_share": a.min_clean_share,
+                            "max_consecutive_interfered": a.max_consecutive_interfered})
+                interfered += bool(outside)
+                streak = streak + 1 if outside else 0
+                if not between_stop:
+                    stopped = stopped or interference_stop(interfered, streak, len(units), a.min_clean_share,
+                                                           a.max_consecutive_interfered)
             # #515: the check after this unit belongs to this row only (as in r5, batch and p13); close() no
             # longer stamps the last check onto every earlier, already finished row.
             row["between_units"] = between
-            if stopped or between or budget.unknown or budget.spent >= a.budget:
-                stopped = stopped or ("environment" if between else "budget_unknown" if budget.unknown else "budget")
+            if stopped or between_stop or budget.unknown or budget.spent >= a.budget:
+                stopped = stopped or ("environment" if between_stop else "budget_unknown" if budget.unknown else "budget")
                 break
     finally:
         watcher.close()
@@ -1564,6 +1656,10 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
         event = {"event": "stop" if stopped else "complete", "reason": stopped,
                  "spent_known_usd": budget.spent, "cost_unknown": budget.unknown, "budget_usd": budget.cap,
                  "budget_envelope": limits, "not_started": not_started}
+        if record:
+            event["interference"] = {"policy": "record", "interfered_rows": interfered, "planned_rows": len(units),
+                                     "min_clean_share": a.min_clean_share,
+                                     "max_consecutive_interfered": a.max_consecutive_interfered}
         if max_invalid is not None:
             event.update(cost_unknown_rows=unknown_cost_rows, missing_dispatch_evidence_rows=missing_evidence_rows,
                          start_failed_rows=start_failed_rows,
@@ -1573,8 +1669,13 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
                              max_rate), indent=2))
     if stopped:
         print(f"P4 stopped: {stopped}; known_spend=${budget.spent:g} budget=${budget.cap:g}", file=sys.stderr)
-        for problem in between:
+        for problem in between_stop:
             print(f"P4 environment: {problem}", file=sys.stderr)
+        if stopped.startswith("interference"):
+            print(f"P4 interference: {interfered} of {len(rows)} rows overlapped outside work "
+                  f"(min clean share {a.min_clean_share:g}, planned {len(units)} rows)", file=sys.stderr)
+            for problem in rows[-1].get("interference") or []:
+                print(f"P4 interference: {problem}", file=sys.stderr)
         return 2
     return 0
 

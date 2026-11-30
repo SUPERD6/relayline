@@ -469,6 +469,9 @@ def p4(rows: list[dict], tag: str, pair: tuple[str, str], paired: bool = False,
             "wall_median": P4._ratio(b["wall_median_s"], a["wall_median_s"])}}
         if paired:
             result[name]["paired"] = paired_block(subset, pair, reserve_usd, expected_first_rung)
+    block = P4.interference_block(selected)      # only a run made with --interference-policy record has one (#603)
+    if block:
+        result["interference"] = block
     return result
 
 
@@ -495,8 +498,14 @@ def text_report(result: dict) -> str:
         return table(["p", "holm_adjusted"], [[p, q] for p, q in zip(result["p"], result["adjusted"])])
     lines = ["tag = " + result["tag"], "ratios = B/A", "valid = " + result["valid_definition"],
              result["cost_definition"]]
+    if "interference" in result:
+        block = result["interference"]
+        lines.append("interference (record mode): " + ", ".join(f"{k} = {block[k]}" for k in (
+            "rows", "interfered_rows", "interfered_by_arm", "env_clean_rows", "clean_share", "outside_free_share",
+            "min_clean_share", "processes_seen", "primary_analysis", "sensitivity_analysis")))
     for subset in ("all", "env_clean"):
-        lines.append(subset)
+        lines.append(subset + ("" if "interference" not in result else
+                               " (sensitivity)" if subset == "all" else " (primary)"))
         fields = ["attempted", "valid", "env_clean", "right", "cost_known_usd", "cost_unknown", "wall_median_s"]
         lines.append(table(["arm", *fields], [[arm, *[stats[key] for key in fields]]
                                            for arm, stats in result[subset]["arms"].items()]))

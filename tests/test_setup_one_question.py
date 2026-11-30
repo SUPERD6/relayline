@@ -45,11 +45,11 @@ class SetupQuestions(Env):
         self.assertFalse((self.home_claude / "settings.json").exists())
 
     def test_advanced_keeps_every_question(self):
-        # hub location, create hub, wire, notes scan, selftest
-        rc, asked, out = self.run_setup(["", "y", "y", "n", "n"], advanced=True)
+        # hub location, create hub, plugin install (#592), wire, notes scan, selftest
+        rc, asked, out = self.run_setup(["", "y", "n", "y", "n", "n"], advanced=True)
         self.assertEqual(rc, 0, out)
         joined = "\n".join(asked)
-        for want in ("Where should it live?", "Create/update ccx files", "Make these changes?",
+        for want in ("Where should it live?", "Create/update ccx files", "Install the plugin", "Make these changes?",
                      "sessions of the last", "Run one tiny real task"):
             self.assertIn(want, joined)
         self.assertNotIn("recommended settings", joined)
