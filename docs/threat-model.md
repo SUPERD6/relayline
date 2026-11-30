@@ -5,7 +5,7 @@ English · [中文](threat-model.zh.md) · back to [SECURITY](../SECURITY.md)
 ccx starts AI coding agents on your machine and passes text between them. Any text that reaches an agent's prompt can
 steer it. This page lists where that text comes from, what ccx does about it (with the code, named as
 `file::function` or `file::CONSTANT` instead of line numbers, which go stale with every edit; last checked at
-ccx 0.8.2, main `08ea79e`, 2026-11-30), and what is left to you. **Who this is about:** ccx's limits bind the *sub-agents* it starts.
+main after 0.8.2, at `08ea79e`, 2026-11-30), and what is left to you. **Who this is about:** ccx's limits bind the *sub-agents* it starts.
 The lead (the Claude Code / Codex / DeepSeek session you talk to) runs with whatever rights its own tool gives it;
 ccx does not sandbox it. **How strong the checks are:** several of them (who wrote a board message, nesting depth,
 autonomy level) read environment variables or command options. They stop mistakes and a lead that follows the rules;
