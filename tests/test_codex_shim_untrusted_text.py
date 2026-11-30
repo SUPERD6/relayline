@@ -69,7 +69,7 @@ def test_push_codex_refuses_when_only_a_cmd_shim_exists(tmp_path, monkeypatch):
             patch("subprocess.run", _run_recorder(calls)):
         r = board.push_codex(tmp_path, e, "thr-1", 0)
     assert calls == []
-    assert r["ok"] is False and "batch shim" in r["output"]
+    assert r["ok"] is False and "batch shim" in r["why"] and r["next"]
 
 
 def test_send_refuses_when_only_a_cmd_shim_exists(tmp_path, monkeypatch, capsys):
@@ -80,3 +80,38 @@ def test_send_refuses_when_only_a_cmd_shim_exists(tmp_path, monkeypatch, capsys)
         rc = delegation.cmd_send(a)
     assert rc == 2 and calls == []
     assert "batch shim" in capsys.readouterr().out
+
+
+def _both_entries(tmp_path: Path) -> None:
+    for parts in (("@anthropic-ai", "claude-code", "cli.js"), ("@openai", "codex", "bin", "codex.js")):
+        entry = tmp_path.joinpath("node_modules", *parts)
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.touch()
+    (tmp_path / "node.exe").touch()
+
+
+def test_mixed_install_picks_the_entry_that_belongs_to_the_shim(tmp_path):
+    _both_entries(tmp_path)
+    assert direct_argv([str(tmp_path / "codex.cmd"), "x"])[1].endswith("codex.js")
+    assert direct_argv([str(tmp_path / "claude.cmd"), "x"])[1].endswith("cli.js")
+
+
+def test_claude_shim_without_its_own_entry_fails_closed(tmp_path):
+    entry = tmp_path / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+    entry.parent.mkdir(parents=True)
+    entry.touch()
+    (tmp_path / "node.exe").touch()
+    with pytest.raises(ValueError, match="batch shim"):
+        direct_argv([str(tmp_path / "claude.cmd"), "x"])
+
+
+def test_push_codex_runs_node_entry_with_exact_text(tmp_path, monkeypatch):
+    shim = _shim(tmp_path, npm_entry=True)
+    monkeypatch.setenv("CCX_CODEX_BIN", str(shim))
+    calls: list = []
+    e = {"id": 1, "from": "claude:c1", "thread": "t", "text": NASTY}
+    with patch("ccx.usage.thread_activity", return_value=IDLE),             patch("subprocess.run", _run_recorder(calls)):
+        r = board.push_codex(tmp_path, e, "thr-1", 0)
+    assert r["ok"] is True
+    assert Path(calls[0][0]).name == "node.exe" and calls[0][1].endswith("codex.js")
+    assert calls[0][calls[0].index("--message") + 1] == board.pushed_text(e)

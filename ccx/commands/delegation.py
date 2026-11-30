@@ -646,7 +646,8 @@ def cmd_send(a) -> int:
     try:        # free text as an argument: never through a .cmd shim (cmd.exe would interpret it)
         argv = direct_argv([*bin_argv("codex"), "queue", "--thread", a.thread, "--message", text])
     except ValueError as x:
-        _out({"ok": False, "thread": a.thread, "output": str(x)})
+        _out({"ok": False, "thread": a.thread, "why": str(x),
+              "next": "set CCX_CODEX_BIN to the native codex executable, or send from a shell where it is not a .cmd shim"})
         return 2
     r = subprocess.run(argv,
                        capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)

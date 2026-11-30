@@ -106,7 +106,8 @@ def push_codex(root: Path, e: dict, thread: str | None, wait: int) -> dict:
     try:        # free text as an argument: never through a .cmd shim (cmd.exe would interpret it)
         argv = direct_argv([*bin_argv("codex"), "queue", "--thread", tid, "--message", pushed_text(e)])
     except ValueError as x:
-        return {"ok": False, "thread": tid, "output": str(x)}
+        return {"ok": False, "thread": tid, "why": str(x),
+                "next": "it is on the board; Codex sees it on its next turn"}
     r = subprocess.run(argv,
                        capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     return {"ok": r.returncode == 0, "thread": tid, "output": (r.stdout or r.stderr).strip()[-400:]}
