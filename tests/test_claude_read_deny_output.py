@@ -1,7 +1,8 @@
 """#650: Claude's read mode allows `git diff` / `git log` by prefix, and git's `--output=<file>` writes to any path.
-The shipped read-mode argv must deny it (anywhere in the command, abbreviations, quoted and split spellings included);
-write mode is unchanged. The exact rule set was run against a live Claude Code 2.1.316 on 2026-11-30 (#650): change a
-rule only after measuring again."""
+The shipped read-mode argv carries a deny for it (anywhere in the command, abbreviations, quoted and split spellings);
+write mode is unchanged. The exact rule set was run against a live Claude Code 2.1.316 on 2026-11-30 (#650). It is
+partial protection: spellings that split the leading `--` itself still get through, and the real fix is #706, not more
+rules. Change a rule only after measuring again."""
 from __future__ import annotations
 
 import os
@@ -38,6 +39,9 @@ def test_shipped_read_permissions_deny_git_output():
 
 def test_read_argv_reaches_claude_byte_for_byte(monkeypatch):
     # the backslash count matters (see RULES), and b3_capture normalizes backslashes, so build the argv uncaptured
+    # ccx.agents.claude and ccx.runners import each other: enter through ccx.runners first, as the product code does,
+    # so this test also passes when its file runs alone
+    import ccx.runners  # noqa: F401
     from ccx.agents.claude import claude_invocation
     from ccx.config import Paths, load_config
     from ccx.delegate import claude_slim_flags
