@@ -1006,7 +1006,9 @@ def interference_block(rows: list[dict]) -> dict | None:
                                   for arm in dict.fromkeys(r.get("arm") for r in rs)},
             "min_clean_share": rs[-1].get("min_clean_share"),
             "max_consecutive_interfered": rs[-1].get("max_consecutive_interfered"),
-            "primary_analysis": "env_clean (rows without outside work)", "sensitivity_analysis": "all (every row)",
+            "primary_analysis": "outside_free (rows without an outside-work mark; pairs: neither row marked)",
+            "sensitivity_analysis": "all (every row)",
+            "secondary_metric": "env_clean (also false for errors and leftovers; report with its denominator)",
             "processes_seen": sorted({x for r in flagged for x in r["interference"]})}
 
 

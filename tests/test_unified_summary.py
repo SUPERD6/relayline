@@ -377,3 +377,26 @@ def test_review_invalid_outcome_reports_arm_and_record(tmp_path, command):
     result = run_cli(tmp_path, *args)
     assert result.returncode == 2
     assert all(value in result.stderr for value in ("bool or null", "row 2", "arm='off'", "task='bad-case'", "rep=2"))
+
+
+def test_p4_record_mode_primary_is_outside_free_and_env_clean_is_secondary():
+    """#641: under --interference-policy record the primary analysis is the rows with no outside-work mark; a row that
+    is only not env_clean (error, leftovers) stays in it. Without record mode the keys and labels are unchanged."""
+    rec = {"interference_policy": "record", "min_clean_share": .5}
+    rows = [p4_row("a", 2, 10, **rec), p4_row("b", 1, 10, **rec),
+            p4_row("a", 4, 10, False, **rec), p4_row("b", 2, 10, True, interference=["busy: x.exe"], **rec),
+            p4_row("a", 8, 10, True, interference=["busy: x.exe"], **rec), p4_row("b", 4, 10, False, **rec)]
+    result = U.p4(rows, "synthetic", ("a", "b"))
+    free = result["outside_free"]["arms"]
+    assert (free["a"]["attempted"], free["b"]["attempted"]) == (2, 2)      # the not-env_clean rows stay, the 2 marked leave
+    assert (result["env_clean"]["arms"]["a"]["attempted"], result["env_clean"]["arms"]["b"]["attempted"]) == (2, 2)
+    assert result["all"]["arms"]["a"]["attempted"] == 3
+    block = result["interference"]
+    assert block["primary_analysis"].startswith("outside_free")
+    assert block["sensitivity_analysis"].startswith("all")
+    assert block["secondary_metric"].startswith("env_clean")
+    text = U.text_report(result)
+    assert "outside_free (primary)" in text and "all (sensitivity)" in text and "env_clean (secondary)" in text
+    plain = U.p4([p4_row("a", 2, 10), p4_row("b", 1, 10)], "synthetic", ("a", "b"))
+    assert "outside_free" not in plain and "interference" not in plain
+    assert "(primary)" not in U.text_report(plain)

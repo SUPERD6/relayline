@@ -554,7 +554,11 @@ def p4(rows: list[dict], tag: str, pair: tuple[str, str], paired: bool = False,
     result = {"command": "p4", "tag": tag, "pair": list(pair), "ratio_direction": "B/A",
               "valid_definition": VALID_DEFINITION,
               "cost_definition": "known cost only; see cost_unknown before interpreting ratios"}
-    for name, subset in (("all", selected), ("env_clean", [r for r in selected if r.get("env_clean") is True])):
+    block = P4.interference_block(selected)      # only a run made with --interference-policy record has one (#603)
+    subsets = [("all", selected), ("env_clean", [r for r in selected if r.get("env_clean") is True])]
+    if block:                                     # engineering-standards section 3: the primary analysis is outside_free (#641)
+        subsets.insert(1, ("outside_free", [r for r in selected if not r.get("interference")]))
+    for name, subset in subsets:
         arms = {}
         for arm in pair:
             group = [row for row in subset if row["arm"] == arm]
@@ -576,7 +580,6 @@ def p4(rows: list[dict], tag: str, pair: tuple[str, str], paired: bool = False,
             "wall_median": P4._ratio(b["wall_median_s"], a["wall_median_s"])}}
         if paired:
             result[name]["paired"] = paired_block(subset, pair, reserve_usd, expected_first_rung)
-    block = P4.interference_block(selected)      # only a run made with --interference-policy record has one (#603)
     if block:
         result["interference"] = block
     if baseline is not None:                      # opt-in (--baseline): nothing above changes without it
@@ -612,9 +615,10 @@ def text_report(result: dict) -> str:
         lines.append("interference (record mode): " + ", ".join(f"{k} = {block[k]}" for k in (
             "rows", "interfered_rows", "interfered_by_arm", "env_clean_rows", "clean_share", "outside_free_share",
             "min_clean_share", "processes_seen", "primary_analysis", "sensitivity_analysis")))
-    for subset in ("all", "env_clean"):
+    for subset in (("all", "outside_free", "env_clean") if "interference" in result else ("all", "env_clean")):
         lines.append(subset + ("" if "interference" not in result else
-                               " (sensitivity)" if subset == "all" else " (primary)"))
+                               {"all": " (sensitivity)", "outside_free": " (primary)",
+                                "env_clean": " (secondary)"}[subset]))
         fields = ["attempted", "valid", "env_clean", "right", "cost_known_usd", "cost_unknown", "wall_median_s"]
         lines.append(table(["arm", *fields], [[arm, *[stats[key] for key in fields]]
                                            for arm, stats in result[subset]["arms"].items()]))
