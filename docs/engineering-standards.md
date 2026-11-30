@@ -66,11 +66,11 @@ the pinned round-2 runs do not use it). The run then marks and goes on. Rules fo
 - The primary analysis uses only the rows (for a paired comparison: the pairs) with no outside-work mark, i.e. the
   `outside_free` rows (`interference` empty). The sensitivity analysis uses all rows. Report both; if their
   verdicts differ, say so and the verdict is Unknown. Do not filter the primary analysis on `env_clean`: it is also
-  false for environment errors and leftover processes, and an analysis that scores such rows as wrong at their reserved
-  cost would see them dropped, which lets removing invalid rows favour the arm that fails. The `env_clean` subset is
+  false for environment errors and leftover processes, and the all-rows analysis counts such rows as wrong at their
+  reserved cost, so filtering them out of the primary analysis would let dropping invalid rows favour the failing arm. The `env_clean` subset is
   reported as a secondary metric, with its denominator. This applies to `--interference-policy record` only (under the
   default policy a run stops instead of marking) and to preregistrations frozen after this rule is merged; reports
-  already made with the old `env_clean` wording (none for a primary analysis so far) are not redone. The script label
+  already made with the old `env_clean` wording are not redone. The script label
   `primary_analysis` in `interference_block` still reads `env_clean`; it is changed separately.
 - The report states how many rows were flagged (per arm), the clean share and the processes seen
   (`unified_summary.py p4` prints an `interference` block for such a run).
