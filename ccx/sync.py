@@ -502,19 +502,27 @@ def import_codex_mcp(p: Paths, plan: Plan, quiet_missing: bool = False) -> None:
     conf = tomllib.loads(ct.read_text(encoding="utf-8"))
     reg = load_registry(p)
     added = []
+    skipped_env: dict[str, list[str]] = {}
     for name, s in (conf.get("mcp_servers") or {}).items():
         if name in HOST_SPECIFIC_MCP or name in reg["servers"] or s.get("enabled") is False:
             continue
         if "command" not in s:
             continue  # URL servers: add manually with their auth settings
+        # env values often hold tokens: never copy them into the hub or another tool (#645); keep key names only
+        env_keys = sorted((s.get("env") or {}).keys())
         reg["servers"][name] = {"command": s["command"], "args": s.get("args", []),
-                                "env": s.get("env", {}), "targets": ["claude", "codex"]}
+                                "env": {}, "targets": ["claude", "codex"]}
+        if env_keys:
+            skipped_env[name] = env_keys
         added.append(name)
     if added:
         reg.pop("_format", None)
         text = json.dumps(reg, ensure_ascii=False, indent=2) + "\n"
         plan.do(f"import MCP servers from Codex into {p.mcp_registry}: {', '.join(added)}",
                 lambda: _write(p.mcp_registry, text))
+        for name, keys in skipped_env.items():
+            plan.warnings.append(f"MCP '{name}': its env values ({', '.join(keys)}) were NOT copied; "
+                                 "add them yourself in the other tool if it needs them")
 
 
 def _claude_has(name: str) -> bool:

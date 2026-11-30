@@ -409,6 +409,21 @@ class TestMemory(Env):
 
 
 class TestSync(Env):
+    def test_import_codex_mcp_never_copies_env_values(self):
+        secret = "FAKE-TOKEN-VALUE-123"
+        (self.home_codex / "config.toml").write_text(
+            '[mcp_servers.gh]\ncommand = "node"\nargs = ["gh.mjs"]\n'
+            f'[mcp_servers.gh.env]\nGH_TOKEN = "{secret}"\n', encoding="utf-8")
+        p = Paths(self.hub)
+        plan = sync_all(p, apply=False, parts=["mcp"])
+        self.assertTrue(any("GH_TOKEN" in w and "NOT copied" in w for w in plan.warnings))
+        self.assertNotIn(secret, "\n".join(plan.actions + plan.warnings))
+        sync_all(p, apply=True, parts=["mcp"])
+        reg = json.loads(p.mcp_registry.read_text(encoding="utf-8"))
+        self.assertIn("gh", reg["servers"])
+        self.assertEqual(reg["servers"]["gh"]["env"], {})
+        self.assertNotIn(secret, p.mcp_registry.read_text(encoding="utf-8"))
+
     def test_dry_run_changes_nothing_then_apply(self):
         (self.home_codex / "config.toml").write_text(
             'model = "gpt-6-astra"\n[hooks.state]\n\n[mcp_servers.docs-search]\ncommand = "node"\nargs = ["docs.mjs", "mcp"]\n'
