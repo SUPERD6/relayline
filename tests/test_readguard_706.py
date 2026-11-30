@@ -144,7 +144,13 @@ def test_a_bug_in_the_checker_refuses(monkeypatch):
     def boom(_cmd):
         raise RuntimeError("bug")
     monkeypatch.setattr(readguard, "_lex", boom)
-    assert check("git status") == "cannot parse: RuntimeError"
+    assert check("git status") == f"cannot parse: RuntimeError. {readguard.HINT}"
+
+
+@pytest.mark.parametrize("cmd", ["git diff --output=x", "cd sub && git status", "grep -rn x .", "git diff > x", ""])
+def test_every_refusal_ends_with_the_way_out(cmd):
+    reason = check(cmd)
+    assert reason.endswith(readguard.HINT) and "Grep, Glob and Read" in reason and "without cd" in reason
 
 
 def _hook(payload: str) -> subprocess.CompletedProcess:
@@ -155,6 +161,7 @@ def _hook(payload: str) -> subprocess.CompletedProcess:
 def test_hook_entry_exit_codes():
     deny = _hook(json.dumps({"tool_name": "Bash", "tool_input": {"command": BYPASSES[0]}}))
     assert deny.returncode == 2 and b"--output" in deny.stderr and not deny.stdout
+    assert readguard.HINT.encode("utf-8") in deny.stderr
     ok = _hook(json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"}}))
     assert ok.returncode == 0 and not ok.stdout and not ok.stderr
     assert _hook(json.dumps({"tool_name": "Read", "tool_input": {"file_path": "x"}})).returncode == 0

@@ -198,7 +198,9 @@ def _lex(cmd: str) -> list[tuple[str, object]]:
             if c in "<>" and i + 1 < n and cmd[i + 1] == "(":
                 raise Refuse("process substitution is not allowed in read mode")
             if c == "(" and w is not None:
-                raise Refuse("a `(` stuck to a word (a function definition or zsh syntax) is not allowed in read mode")
+                # `f()` with no space, zsh `=(...)` / `*(e:...)`. A spaced `f () ( ... )` is not refused here: it
+                # splits into ordinary commands, and the body is checked like any other command
+                raise Refuse("a `(` stuck to a word (`f()`, zsh `=(...)`) is not allowed in read mode")
             op = next(o for o in OPERATORS if cmd.startswith(o, i))
             if op in OUTPUT_OPS | DUP_OPS | INPUT_OPS | {"<<", "<<-"} and w is not None \
                     and not w.quoted and w.text.isdigit():
@@ -326,6 +328,11 @@ def _check_simple(words: list[Word]) -> None:
         raise Refuse(f"`{head.text}` is not a read-only command ccx allows in read mode")
 
 
+# appended to every refusal, so the sub-agent knows what still works
+HINT = ("To search or read files use the Grep, Glob and Read tools; write one git call per command, "
+        "without cd.")
+
+
 def check(cmd: str, allow: tuple[str, ...] = ()) -> str | None:
     """None when the command may run in read mode, else the reason it may not. Never raises. `allow`: whole commands
     the run allowed exactly (the acceptance check), accepted as they are."""
@@ -340,9 +347,9 @@ def check(cmd: str, allow: tuple[str, ...] = ()) -> str | None:
             _check_simple(words)
         return None
     except Refuse as e:
-        return str(e)
+        return f"{e}. {HINT}"
     except Exception as e:                           # noqa: BLE001 - a bug here must refuse, not allow
-        return f"cannot parse: {type(e).__name__}"
+        return f"cannot parse: {type(e).__name__}. {HINT}"
 
 
 def parse_version(text: str) -> tuple[int, ...] | None:
@@ -375,6 +382,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as e:                           # noqa: BLE001
         reason = f"cannot read the tool call: {type(e).__name__}"
     if reason:
+        if not reason.endswith(HINT):
+            reason = f"{reason}. {HINT}"
         sys.stderr.write(f"ccx read mode refused this command: {reason}\n")
         return 2
     return 0
