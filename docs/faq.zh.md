@@ -10,7 +10,7 @@
 
 **我用的是订阅，不是 API。** 花费按 API 价格折算，方便互相比较；看板也会显示每个工具的额度用在了哪里。一边额度用完了，任务会换到另一边（实验性：只有替身测试，还没遇到过真实的额度用完）。
 
-**让子智能体改文件安全吗？** Codex 的改动留在工作区沙箱内；Claude 的允许清单不是沙箱，它能跑的 `git`、`python`、`npm`、`node` 可以写到文件夹之外。不信任的仓库请用 `--worktree` 或 `--mode read`。每次可写运行都会拍快照，可以 `ccx undo`；这两个选项不会动你的工作区。详见 [SECURITY.zh.md](../SECURITY.zh.md)。
+**让子智能体改文件安全吗？** Codex 的改动留在工作区沙箱内；Claude 的允许清单不是沙箱，它能跑的 `git`、`python`、`npm`、`node` 可以写到文件夹之外。不信任的仓库请用 `--worktree` 或 `--mode read`。每次可写运行都会拍快照，可以 `ccx undo`（快照只覆盖任务所在的文件夹）。`--mode read` 不会动你的工作区；`--worktree` 能让 Codex 的改动（和 Claude 的 Edit/Write）不落到你的分支上，但 Claude 的命令行命令仍可能碰到别的文件夹，所以请看一遍 diff。详见 [SECURITY.zh.md](../SECURITY.zh.md)。
 
 **只读还是可以改文件？** 不加 `--mode` 时，ccx 按任务描述判断：说的是分析、解释、对比（analyze、review、explain……）就只读；要修复、添加、重构、改成（fix、add、refactor……）就可以改；判断不了时沿用原来的默认（可以改），并在结果里说明。`--mode` 永远优先。只读的子智能体发现必须改文件才能完成时，会停下并标成 `needs_write`，交回给你决定。
 

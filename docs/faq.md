@@ -23,7 +23,7 @@ shows how much of each tool's quota went where. When one tool runs out, the work
 
 **Is it safe to let a sub-agent edit files?** With Codex, edits stay inside the workspace sandbox. Claude's allow-list is not a sandbox: its `git`, `python`,
 `npm` and `node` commands can write outside the folder. For a repo you do not trust, use `--worktree` or
-`--mode read`. Every write run is snapshotted for `ccx undo`, and those two options keep your tree untouched. Details in [SECURITY.md](../SECURITY.md).
+`--mode read`. Every write run is snapshotted for `ccx undo` (the snapshot covers only the task folder). `--mode read` keeps your tree untouched; `--worktree` keeps Codex's edits (and Claude's Edit/Write) off your branch, but Claude's shell commands can still reach other folders, so read the diff. Details in [SECURITY.md](../SECURITY.md).
 
 **Read-only or allowed to edit?** Without `--mode`, ccx decides from the task text: analysis words (review,
 explain, compare, 分析, 解释 …) mean read-only, edit words (fix, add, refactor, 修复, 改成 …) mean it may edit, and
