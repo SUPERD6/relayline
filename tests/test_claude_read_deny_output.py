@@ -32,3 +32,12 @@ def test_claude_read_start_carries_the_deny():
 
 def test_claude_write_start_has_no_such_deny():
     assert "Bash(git * --out*)" not in _denied(B.capture("claude", "write", False)["argv"])
+
+
+def test_read_fork_without_subagents_keeps_the_deny_in_one_flag():
+    # the fork path adds `Agent` to the deny; one flag with one value, so no repeated flag can drop the git deny
+    got = B.capture("claude", "read", False, req_kw={"fork_lead": "lead-1", "allow_subagents": False})
+    argv = got["argv"]
+    assert "--fork-session" in argv and argv.count("--disallowed-tools") == 1
+    denied = _denied(argv).split()
+    assert "Agent" in denied and "Bash(git" in denied and "--out*)" in denied
