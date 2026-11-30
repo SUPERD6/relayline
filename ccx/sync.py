@@ -294,6 +294,53 @@ def plugin_tools() -> set[str]:
     return out
 
 
+REPO_ID = "superd6/relayline"      # what identifies this repository in a marketplace source (case-insensitive)
+
+
+def _source_is_ours(texts: list) -> bool:
+    """True when a marketplace source points at this repository, or when it cannot be told (no text to look at). A
+    marketplace that is merely *named* relayline but comes from a fork or a local path is someone else's (#686)."""
+    texts = [str(t).lower().replace("\\", "/") for t in texts if t]
+    return not texts or any(REPO_ID in t for t in texts)
+
+
+def plugin_pins() -> dict[str, dict]:
+    """What the relayline plugin is pinned to, per tool: {"claude": {"ref": "v0.8.2" | None, "version": "0.8.2" | None},
+    "codex": {"ref": ..., "version": None}}. `ref` is the git ref recorded on the relayline marketplace (None: it follows
+    the default branch). A tool is left out when its marketplace record is missing, unreadable, or does not come from
+    this repository. Codex only: `"missing": True` when the plugin is enabled in config.toml but the marketplace record
+    is gone (the middle of a `marketplace remove` that was not followed by the add; Claude Code's remove uninstalls the
+    plugin with it, so it has no such state; checked 2026-11-30). Read from Claude Code's known_marketplaces.json /
+    installed_plugins.json and Codex's config.toml; nothing here raises (#686)."""
+    out: dict[str, dict] = {}
+    try:
+        base = claude_home() / "plugins"
+        src = json.loads((base / "known_marketplaces.json").read_text(encoding="utf-8"))[PLUGIN].get("source") or {}
+        if _source_is_ours([src.get("repo"), src.get("url"), src.get("path")]):
+            ref = src.get("ref")
+            version = None
+            try:
+                inst = json.loads((base / "installed_plugins.json").read_text(encoding="utf-8"))["plugins"][f"{PLUGIN}@{PLUGIN}"]
+                version = str((inst[0] if isinstance(inst, list) else inst).get("version") or "") or None
+            except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError):
+                pass
+            out["claude"] = {"ref": str(ref) if ref else None, "version": version}
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        pass
+    try:
+        conf = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
+        mk = (conf.get("marketplaces") or {}).get(PLUGIN)
+        if mk is not None:
+            if _source_is_ours([mk.get("source")]):
+                ref = mk.get("ref")
+                out["codex"] = {"ref": str(ref) if ref else None, "version": None}
+        elif (conf.get("plugins") or {}).get(f"{PLUGIN}@{PLUGIN}", {}).get("enabled", False):
+            out["codex"] = {"ref": None, "version": None, "missing": True}
+    except (OSError, tomllib.TOMLDecodeError, AttributeError, TypeError):
+        pass
+    return out
+
+
 CLAUDE_HOOKS = {"SessionStart": lambda c: "ccx" in c and "mem delta" in c, "UserPromptSubmit": _is_turn_hook}
 
 

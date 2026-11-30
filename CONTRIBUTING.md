@@ -58,6 +58,8 @@ A branch without a pull request runs nothing; start the full matrix by hand with
 - **One change note per PR**: add `changes/<PR number>.md` with the lines for the CHANGELOG instead of editing
   `CHANGELOG.md` (see [changes/README.md](changes/README.md)); they are folded in when releasing, so parallel PRs
   don't conflict. `docs/STATUS.md` is kept by the maintainers.
+- **Releasing**: push the `v<version>` tag first, then publish to PyPI. `ccx setup` pins the relayline plugin to that
+  tag; when the tag is missing it falls back to an unpinned install and says so.
 - **Check external facts**: a flag, event field or price you rely on must be confirmed with `--help` or official docs;
   note the version you checked (`TESTED_VERSIONS` in `ccx/runners.py`, the "External facts" section of [docs/measured.md](docs/measured.md)).
 - **Never touch credentials**, and never edit a tool's config outside ccx's marked blocks.

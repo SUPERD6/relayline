@@ -43,12 +43,24 @@ if argv[:2] == ["login", "status"]:
     out = os.environ.get("FAKE_CODEX_LOGIN") or "Logged in using ChatGPT"
     print(out); sys.exit(1 if "not logged in" in out.lower() else 0)
 if argv[:2] == ["plugin", "marketplace"]:
+    # The error texts below are illustrative (not recorded from a real run); the code only looks at the exit code.
+    # FAKE_PLUGIN=nopin: the tag is not on the remote, so a source pinned with `@vX.Y.Z` fails (the unpinned one works)
+    if os.environ.get("FAKE_PLUGIN") == "nopin" and any("@v" in a for a in argv):
+        print("error: pathspec 'v0.0.0' did not match any file(s) known to git", file=sys.stderr); sys.exit(1)
+    # FAKE_PLUGIN=exists: a relayline marketplace was added earlier without a tag; a pinned add is refused
+    if os.environ.get("FAKE_PLUGIN") == "exists" and any("@v" in a for a in argv):
+        print("Error: marketplace 'relayline' is already added from a different source", file=sys.stderr); sys.exit(1)
+    if os.environ.get("FAKE_PLUGIN") == "nopin":     # the marketplace exists only once an add worked
+        from pathlib import Path
+        (Path(os.environ["CODEX_HOME"]) / "marketplace-added").write_text("1", encoding="utf-8")
     sys.exit(0)
 if argv[:2] == ["plugin", "add"]:
     # FAKE_PLUGIN=fail: the install fails (exit 1); otherwise the plugin is enabled in config.toml
     if os.environ.get("FAKE_PLUGIN") == "fail":
         print("Error: could not reach github.com", file=sys.stderr); sys.exit(1)
     from pathlib import Path
+    if os.environ.get("FAKE_PLUGIN") == "nopin" and not (Path(os.environ["CODEX_HOME"]) / "marketplace-added").exists():
+        print("Error: marketplace 'relayline' not found", file=sys.stderr); sys.exit(1)
     (Path(os.environ["CODEX_HOME"]) / "config.toml").write_text(
         '[plugins."relayline@relayline"]\nenabled = true\n', encoding="utf-8")
     print("installed, enabled"); sys.exit(0)
