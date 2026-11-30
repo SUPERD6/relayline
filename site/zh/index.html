@@ -29,7 +29,7 @@
   <section class="hero solo">
     <div>
       <h1>Claude Code、Codex、DeepSeek 互相派活，每次派活都有收据。</h1>
-      <p class="sub"><b>一家的额度用完时，在另一家继续同一个任务。</b><code>ccx relay</code> 存一份交接包（目标、进度、Git 状态），你用一条命令从它启动另一家。实验性、默认关闭：旧会话要你自己停、接续要你自己启动，不会自动接管。Claude → Codex 和 Codex → Claude 各手动真跑过一次，不是真实额度耗尽时触发的；Codex → Claude 只覆盖 ccx 自己启动的会话（<a href="https://github.com/SUPERD6/relayline/blob/main/docs/relay.zh.md">接力</a> · <a href="https://github.com/SUPERD6/relayline/blob/main/docs/relay-demo.zh.md">演示</a>）。</p>
+      <p class="sub"><b>一家的额度用完后，可以手动在另一家继续同一个任务（实验性）。</b><code>ccx relay</code> 存一份交接包，你用一条 <code>ccx relay continue</code> 命令启动另一家。两个方向都在一个很小的测试任务上真跑过（Codex → Claude 只覆盖 ccx 自己启动的会话）。不是自动接管，也还没在真实的额度耗尽时触发过（<a href="https://github.com/SUPERD6/relayline/blob/main/docs/relay.zh.md">接力</a> · <a href="https://github.com/SUPERD6/relayline/blob/main/docs/relay-demo.zh.md">演示</a>）。</p>
       <p class="sub">花了多少、验收跑没跑、谁审的，撤回只要一条命令。三家谁都能当主导、谁都能接活，共享记忆和工作上下文。跨厂商一本账：每次子智能体运行和它自己开的子会话，Claude 和 Codex 记在同一本账上。测量公开：负结果也公开，每个数字带限制，基准可以重跑（<a href="https://github.com/SUPERD6/relayline/blob/main/docs/measured.zh.md">实测</a> · <a href="https://github.com/SUPERD6/relayline/blob/main/bench/README.zh.md">bench/</a>）。命令是 <code>ccx</code>，只用 Python 标准库。</p>
       <div class="install">
         <code>pipx install relayline</code>
@@ -135,7 +135,7 @@
   <section id="faq">
     <h2>常见问题</h2>
     <details><summary>多一个智能体，不是更费 token 吗？</summary><p>有可能。实测里，小任务上主导看到 ccx 验收通过就直接答复，少发一次请求，但总花费基本持平；主导再自己跑一遍测试，就是多花子任务的钱、多等十几秒。钱主要花在主导每轮重读自己的对话上，<code>ccx lead</code>、<code>ccx sum</code>、<code>ccx fresh</code> 管的是这一块。</p></details>
-    <details><summary>我用的是订阅，不是 API，也适用吗？</summary><p>适用。花费按 API 价格折算，方便比较；看板也会显示每个工具的额度用在了哪里。一边额度用完了，任务会换到另一边（目前只有模拟测试）。</p></details>
+    <details><summary>我用的是订阅，不是 API，也适用吗？</summary><p>适用。花费按 API 价格折算，方便比较；看板也会显示每个工具的额度用在了哪里。一边额度用完了，可以手动在另一边继续任务（实验性：手动真跑过两次，还没在真实额度耗尽时触发过）。</p></details>
     <details><summary>让子智能体改文件安全吗？</summary><p>Codex 的改动留在工作区沙箱内；Claude 的允许清单不是沙箱，它能跑的 <code>git</code>、<code>python</code>、<code>npm</code>、<code>node</code> 可以写到文件夹之外。不信任的仓库请用 <code>--worktree</code>（改动落在单独的检出里）或 Codex 子智能体。每次可写运行都会拍快照，可以 <code>ccx undo</code>（快照只覆盖任务所在的文件夹）。<code>--mode read</code> 在 Codex 上是沙箱；Claude 的只读是允许清单（顶多有部分禁止规则，#672），不是写入屏障（2026-11-30 在 Claude Code 2.1.316 上实测：<code>git diff --output=&lt;文件&gt;</code> 的各种写法都写出了文件，见 #650）。<code>--worktree</code> 能让 Codex 的改动（和 Claude 的 Edit/Write）不落到你的分支上，但 Claude 的命令行命令仍可能碰到别的文件夹，所以请看一遍 diff。详见 <a href="https://github.com/SUPERD6/relayline/blob/main/SECURITY.zh.md">SECURITY.zh.md</a>。</p></details>
     <details><summary>支持哪些工具？</summary><p>Claude Code、Codex、DeepSeek（<code>dsh</code>，或经 Claude Code）都可以当主也可以当子，真机测过。Gemini CLI 按文档写了适配器但没真跑过，只能当子智能体；经 Claude Code 的 Kimi、GLM、Qwen、OpenRouter 配好了，没测过。</p></details>
     <details><summary>名字为什么改了？</summary><p>原名 claude-codex-bridge 和另一个项目（SeemSeam/claude_codex_bridge）几乎同名，而且现在不只两家。命令仍是 <code>ccx</code>，旧地址会自动跳转。</p></details>
