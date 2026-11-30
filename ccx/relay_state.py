@@ -147,6 +147,35 @@ def storage(cwd: Path) -> Path:
     return folder
 
 
+def ignore_warning(cwd: Path, *, mark: bool = True) -> str | None:
+    """A one-time warning when the Git repository at `cwd` does not ignore `.ccx` (#681).
+
+    Read-only: it never edits .gitignore or .git/info/exclude. Packets are already kept out of Git by
+    `.ccx/relay/.gitignore`, but the rest of `.ccx` (memory, runs, handoff) is not. Returns None when `.ccx`
+    is ignored, outside a Git repository, on any Git error, or when the warning was already shown here.
+    `mark=False` (hooks, whose stderr nobody reads) does not use up the "once" marker."""
+    try:
+        folder = cwd / ".ccx" / "relay"
+        marker = folder / ".ignore-warned"
+        if marker.exists():
+            return None
+        r = subprocess.run(["git", "check-ignore", "-q", ".ccx"], cwd=cwd, capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=2)
+        if r.returncode != 1:        # 0 = ignored; 128/other = not a repo or Git trouble: stay quiet
+            return None
+        if mark:
+            marker.write_text("shown once" + chr(10), encoding="utf-8", newline="")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return ("`.ccx/` is not ignored by Git, so its files could be committed by accident and also take up slots in the "
+            "packet's uncommitted-file list (relay packets themselves are already protected by "
+            "`.ccx/relay/.gitignore`). Add a line `.ccx/` to the project's .gitignore, or add it to the file that "
+            "`git rev-parse --git-path info/exclude` points to. "
+            "`.ccx/` 没被 Git 忽略，里面的文件可能被误提交，也会占用交接包里未提交文件列表的名额"
+            "（交接包本身已由 `.ccx/relay/.gitignore` 保护）；请在项目的 .gitignore 里加一行 `.ccx/`，"
+            "或把它加到 `git rev-parse --git-path info/exclude` 指向的文件里。手动 capture 时此提示只出现一次。")
+
+
 def context_path(cwd: Path, session: str) -> Path:
     return storage(cwd) / ("context-" + hashlib.sha256(session.encode()).hexdigest() + ".json")
 
