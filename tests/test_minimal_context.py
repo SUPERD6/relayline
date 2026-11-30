@@ -61,7 +61,9 @@ def test_minimal_block_overrides_snapshot_and_small_guidance(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_sync_and_hooks_as_processes_outside_repository(tmp_path, agent):
+def test_sync_and_hooks_as_processes_outside_repository(tmp_path, agent, monkeypatch):
+    for tool in ("CLAUDE", "CODEX"):               # sync writes only for installed tools (#691)
+        monkeypatch.setenv(f"CCX_{tool}_BIN", sys.executable)
     p = Paths(Path(os.environ["CCX_HUB"]))
     memory.add(p, "on-demand-context-marker", by="user")
     default_blocks = {"CLAUDE_CONFIG_DIR": sync.upsert_block("", "memory", sync.claude_memory_block(p)).encode(),

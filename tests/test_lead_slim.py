@@ -61,7 +61,9 @@ def cli(args, cwd, env, data=None):
                           capture_output=True, text=True, encoding="utf-8", timeout=30)
 
 
-def test_config_sync_and_turn_from_outside_repo(tmp_path):
+def test_config_sync_and_turn_from_outside_repo(tmp_path, monkeypatch):
+    for tool in ("CLAUDE", "CODEX"):     # sync writes only for installed tools (#691); the test process sees them too
+        monkeypatch.setenv(f"CCX_{tool}_BIN", sys.executable)
     env = {**os.environ, "CCX_NO_LOCATE": "1", "CCX_NO_QUOTA_PROBE": "1"}
     r = cli(["config", "set", "lead.slim_small", "true"], tmp_path, env)
     assert r.returncode == 0, r.stdout + r.stderr
