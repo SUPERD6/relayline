@@ -3,8 +3,8 @@
 ## Unreleased
 
 ## 0.8.1 — 2026-11-29 (one-question setup, Windows long-settings fix, plugin install in setup, evaluation tooling and round-2 report)
-- 0.8.0 was never published to PyPI (no tag, no release); its notes below ship together with 0.8.1, the first version after 0.6.0
-  on PyPI that carries them. PyPI currently has 0.6.0.
+- 0.8.0 was never published to PyPI (no tag, no release); its notes below ship together with 0.8.1. 0.7.0 was not published to PyPI
+  either (GitHub Release only), so 0.8.1 is the first PyPI version after 0.6.0. PyPI currently has 0.6.0.
 - Added `docs/advanced.md` and `docs/advanced.zh.md`: every command, `ccx run` option and `config set` key on one
   page, each labelled Measured / Experimental / Measured, not recommended / Shipped, with sources; README links to it
   (#551). Docs only: no command or option removed.
