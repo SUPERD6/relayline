@@ -13,7 +13,8 @@ from test_ccx import ROOT, Env  # noqa: E402
 
 import ccx  # noqa: E402
 from ccx.config import Paths  # noqa: E402
-from ccx.doctor import plugin_ccx  # noqa: E402
+from ccx.doctor import (plugin_ccx, plugin_copy_versions, plugin_version_drift,  # noqa: E402
+                        plugin_version_row, standalone_ccx_version)
 from ccx.sync import plugin_tools, sync_all  # noqa: E402
 
 
@@ -107,6 +108,106 @@ class TestDoctorPluginRow(Env):
         state, detail = plugin_ccx(["claude"], which=lambda _: "/usr/local/bin/ccx")
         self.assertEqual(state, "ok")
         self.assertIn("pipx install", plugin_ccx(["claude"], which=lambda _: None)[1])
+
+
+class TestPluginVersionDrift(Env):
+    def make_copy(self, home, version):
+        root = home / "plugins" / "cache" / "relayline" / "relayline" / version
+        (root / "ccx").mkdir(parents=True)
+        (root / "ccx" / "__init__.py").write_text(f'__version__ = "{version}"' + chr(10), encoding="utf-8")
+        return root
+
+    def test_copy_versions_are_read_from_the_cache(self):
+        root = self.make_copy(self.home_claude, "0.7.0")
+        self.assertEqual(plugin_copy_versions([self.home_claude]), {str(root.resolve()): "0.7.0"})
+        self.assertEqual(plugin_copy_versions([self.home_codex]), {})
+
+    def test_installed_plugins_json_install_path(self):
+        root = self.make_copy(self.home_claude, "0.6.0")
+        (self.home_claude / "plugins" / "installed_plugins.json").write_text(
+            json.dumps({"plugins": {"relayline@relayline": [{"installPath": str(root)}]}}), encoding="utf-8")
+        self.assertEqual(set(plugin_copy_versions([self.home_claude]).values()), {"0.6.0"})
+
+    def test_different_versions_warn_same_do_not(self):
+        root = self.make_copy(self.home_claude, "0.7.0")
+        copies = plugin_copy_versions([self.home_claude])
+        msg = plugin_version_drift("0.8.0", copies, "/elsewhere/ccx/doctor.py")
+        self.assertIn("0.7.0", msg)
+        self.assertIn("same hub", msg)
+        self.assertIsNone(plugin_version_drift("0.7.0", copies, "/elsewhere/ccx/doctor.py"))
+        self.assertIsNone(plugin_version_drift("0.8.0", {}, "/elsewhere/ccx/doctor.py"))
+        # running from the plugin copy itself: nothing separate to compare with
+        self.assertIsNone(plugin_version_drift("0.8.0", copies, str(root / "ccx" / "doctor.py")))
+
+    def test_sibling_prefix_is_not_the_running_copy(self):
+        a = self.make_copy(self.home_claude, "0.7.0")
+        b = self.make_copy(self.home_claude, "0.7.0-rc1")
+        copies = {str(a.resolve()): "0.7.0"}
+        # running from .../0.7.0-rc1 is not running from .../0.7.0: the terminal direction applies and warns
+        msg = plugin_version_drift("0.8.0", copies, str(b / "ccx" / "doctor.py"))
+        self.assertIn("0.7.0", msg)
+
+    def test_cache_is_only_a_fallback(self):
+        self.make_copy(self.home_claude, "0.6.0")
+        new = self.make_copy(self.home_claude, "0.7.0")
+        (self.home_claude / "plugins" / "installed_plugins.json").write_text(
+            json.dumps({"plugins": {"relayline@relayline": [{"installPath": str(new)}]}}), encoding="utf-8")
+        self.assertEqual(set(plugin_copy_versions([self.home_claude]).values()), {"0.7.0"})
+
+    def test_plugin_copy_direction_compares_with_standalone(self):
+        root = self.make_copy(self.home_claude, "0.7.0")
+        copies = plugin_copy_versions([self.home_claude])
+        me = str(root / "ccx" / "doctor.py")
+        st, msg = plugin_version_row("0.7.0", copies, me, standalone="0.8.0")
+        self.assertEqual(st, "WARN")
+        self.assertIn("0.8.0", msg)
+        self.assertEqual(plugin_version_row("0.7.0", copies, me, standalone="0.7.0")[0], "ok")
+        # standalone not found: must not claim the versions match
+        st, msg = plugin_version_row("0.7.0", copies, me, standalone=None)
+        self.assertEqual(st, "ok")
+        self.assertIn("running from the plugin copy", msg)
+        self.assertNotIn("same version", msg)
+
+    def test_standalone_version_skips_plugin_copy_and_reads_version(self):
+        root = self.make_copy(self.home_claude, "0.7.0")
+        copies = plugin_copy_versions([self.home_claude])
+        ok = lambda argv, timeout=10: (0, "ccx 0.8.0")  # noqa: E731
+        self.assertEqual(standalone_ccx_version(copies, which=lambda _: "/usr/bin/ccx", run=ok), "0.8.0")
+        self.assertIsNone(standalone_ccx_version(copies, which=lambda _: None, run=ok))
+        self.assertIsNone(standalone_ccx_version(copies, which=lambda _: str(root / "bin" / "ccx"), run=ok))
+        self.assertIsNone(standalone_ccx_version(copies, which=lambda _: "/usr/bin/ccx",
+                                                 run=lambda a, timeout=10: (1, "boom")))
+
+    def test_cache_fallback_keeps_only_newest_folder(self):
+        import os
+        old = self.make_copy(self.home_claude, "0.6.0")
+        new = self.make_copy(self.home_claude, "0.7.0")
+        os.utime(old, (1, 1))
+        self.assertEqual(set(plugin_copy_versions([self.home_claude]).values()), {"0.7.0"})
+
+    def run_doctor(self):
+        import contextlib
+        import io
+        from unittest import mock
+        from ccx import doctor as dmod
+        buf = io.StringIO()
+        with mock.patch.object(dmod, "_run", return_value=(-1, "skipped")), contextlib.redirect_stdout(buf):
+            dmod.doctor(Paths(self.hub))
+        return [ln for ln in buf.getvalue().splitlines() if "plugin version" in ln]
+
+    def test_doctor_row_warns_on_drift(self):
+        sj = self.home_claude / "settings.json"
+        sj.write_text(json.dumps({"enabledPlugins": {"relayline@relayline": True}}), encoding="utf-8")
+        self.make_copy(self.home_claude, "0.0.1")
+        [row] = self.run_doctor()
+        self.assertIn("WARN", row)
+        self.assertIn("0.0.1", row)
+
+    def test_doctor_row_ok_without_a_copy(self):
+        sj = self.home_claude / "settings.json"
+        sj.write_text(json.dumps({"enabledPlugins": {"relayline@relayline": True}}), encoding="utf-8")
+        [row] = self.run_doctor()
+        self.assertNotIn("WARN", row)
 
 
 if __name__ == "__main__":
