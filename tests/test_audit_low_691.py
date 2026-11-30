@@ -77,3 +77,64 @@ def test_write_keeps_file_mode(tmp_path):
     sync._write(f, '{"a": 1}\n')
     assert (f.stat().st_mode & 0o777) == 0o600
     assert f.read_bytes() == b'{"a": 1}\n'
+
+
+def _only(monkeypatch, tmp_path, *agents):
+    """A PATH with nothing on it, plus a fake binary only for the named agents."""
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+    for a in ("claude", "codex", "gemini", "dsh", "deepseek"):
+        monkeypatch.delenv(f"CCX_{a.upper()}_BIN", raising=False)
+    for a in agents:
+        monkeypatch.setenv(f"CCX_{a.upper()}_BIN", sys.executable)
+
+
+def _tool_files(tmp_path):
+    return sorted(str(p.relative_to(tmp_path)) for d in ("claude-home", "codex-home") for p in (tmp_path / d).rglob("*")
+                  if p.is_file())
+
+
+def test_sync_writes_nothing_for_tools_that_are_not_installed(tmp_path, monkeypatch):
+    from ccx.config import Paths
+    _only(monkeypatch, tmp_path)
+    plan = sync.sync_all(Paths(tmp_path / "hub"), apply=True, parts=["memory", "hooks"])
+    assert _tool_files(tmp_path) == []
+    assert any("Claude hooks" in a and "not installed" in a for a in plan.actions)
+    assert any("Codex hooks" in a and "not installed" in a for a in plan.actions)
+
+
+def test_sync_with_only_codex_installed_leaves_claude_alone(tmp_path, monkeypatch):
+    from ccx.config import Paths
+    _only(monkeypatch, tmp_path, "codex")
+    sync.sync_all(Paths(tmp_path / "hub"), apply=True, parts=["memory", "hooks"])
+    files = _tool_files(tmp_path)
+    assert any(f.startswith("codex-home") for f in files)
+    assert not any(f.startswith("claude-home") for f in files)
+
+
+def test_sync_with_only_claude_installed_leaves_codex_alone(tmp_path, monkeypatch):
+    from ccx.config import Paths
+    _only(monkeypatch, tmp_path, "claude")
+    sync.sync_all(Paths(tmp_path / "hub"), apply=True, parts=["memory", "hooks"])
+    files = _tool_files(tmp_path)
+    assert any(f.startswith("claude-home") for f in files)
+    assert not any(f.startswith("codex-home") for f in files)
+
+
+def test_both_installed_still_writes_both(tmp_path, monkeypatch):
+    from ccx.config import Paths
+    _only(monkeypatch, tmp_path, "claude", "codex")
+    sync.sync_all(Paths(tmp_path / "hub"), apply=True, parts=["memory", "hooks"])
+    names = _tool_files(tmp_path)
+    assert any(n.endswith("settings.json") for n in names) and any(n.endswith("config.toml") for n in names)
+    assert any(n.endswith("CLAUDE.md") for n in names) and any(n.endswith("AGENTS.md") for n in names)
+
+
+def test_uninstall_still_reaches_a_tool_that_is_no_longer_installed(tmp_path, monkeypatch):
+    from ccx.config import Paths
+    _only(monkeypatch, tmp_path, "claude", "codex")
+    p = Paths(tmp_path / "hub")
+    sync.sync_all(p, apply=True, parts=["memory", "hooks"])
+    _only(monkeypatch, tmp_path)                     # both removed from the machine afterwards
+    sync.uninstall(p, apply=True)
+    for f in (tmp_path / "claude-home" / "CLAUDE.md", tmp_path / "codex-home" / "AGENTS.md"):
+        assert sync.BEGIN.format(id="memory") not in f.read_text(encoding="utf-8")
