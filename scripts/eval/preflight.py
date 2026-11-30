@@ -1991,7 +1991,10 @@ def run_checks(o: Options) -> dict:
                      "export the token yourself, then start again")
     if o.dsh == "real" and versions.get("dsh") and (real["dsh_home"] / "AGENTS.md").exists():
         probs.append("--dsh-home real: dsh would load the real DSH_HOME/AGENTS.md")
-    # only a run that is about to start, on a quiet machine, may clean the work dir or write the Codex config
+    # only a run that is about to start, with no problem found, may clean the work dir or write the Codex config.
+    # With allow_busy (#616) outside work is not a problem, so this setup runs on a busy machine too; it stays safe
+    # because check_workdir still refuses a dir another process names, and the Codex home is only repaired when it
+    # is already out of line.
     may_write = o.start and not probs
     p2, codex = check_codex_home(o.codex_home, need_codex, real, write=may_write)
     probs += p2

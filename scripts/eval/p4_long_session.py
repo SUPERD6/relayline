@@ -1113,7 +1113,8 @@ def parser():
     p.add_argument("--interference-policy", choices=("stop", "record"), default="stop",
                    help="stop (default): outside work seen between units stops the run. record: it marks the rows it "
                         "overlapped (env_clean=false, the process named in `interference`) and the run goes on; "
-                        "needs --min-clean-share. The start-of-run check still wants a quiet machine (#603)")
+                        "needs --min-clean-share. Outside work already running at the start does not refuse "
+                        "the run; it marks the first unit (#616)")
     p.add_argument("--min-clean-share", type=float, default=None, metavar="SHARE",
                    help="with --interference-policy record (required): stop once the share of rows without outside "
                         "work cannot reach this, in (0, 1], over the rows planned for this run")
