@@ -17,7 +17,8 @@
 <p align="center"><img alt="15 秒演示动画：ccx route 选出 Codex gpt-6-luna low；ccx run 把活从 Claude Code 交给 Codex，一次做完；收据写着 ccx 自己重跑的验收（通过）、另一家的审查（通过）和花费；ccx ui 在页面上显示同一张收据（替身 CLI，花费是编的，不是真实录屏）" src="docs/assets/demo.svg" width="100%"></p>
 
 ```bash
-pipx install relayline && ccx setup     # setup 只问一个问题；完整步骤见下面「快速开始」
+pipx install relayline
+ccx setup     # setup 只问一个问题；完整步骤见下面「快速开始」
 ```
 
 ### 三条承诺，各带证据
