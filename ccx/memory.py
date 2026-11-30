@@ -174,7 +174,7 @@ def _meta(p: Paths) -> Path:
 def verify(p: Paths, seq: int, by: str = "user") -> dict:
     """Mark a note as checked again today (append-only, next to the journal)."""
     if not any(e["seq"] == seq for e in entries(p) + archived_entries(p)):
-        raise ValueError(f"no memory note #{seq} in the journal")
+        raise ValueError(f"no memory note #{seq} in the journal or archive")
     ev = {"ev": "verify", "seq": seq, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "by": by}
     with _lock(p):
         with open(_meta(p), "a", encoding="utf-8") as f:
@@ -305,15 +305,17 @@ def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None
             e["kind"] = parse_kind(kind)
         if source:
             e["source"] = source           # where the fact came from (a file, a command, a page)
+        fold_text = None
         if supersedes:
             old = [x for x in es + archived_entries(p) if x["seq"] == supersedes]
             if not old:
                 raise ValueError(f"no memory note #{supersedes} to replace")
             e["supersedes"] = int(supersedes)
-            if not any(x["seq"] == supersedes for x in es):      # already folded into the snapshot: drop its line now
-                _drop_from_snapshot(p, {old[0]["text"]})
+            fold_text = None if any(x["seq"] == supersedes for x in es) else old[0]["text"]   # already in the snapshot
         with open(_journal(p), "a", encoding="utf-8") as f:
             f.write(json.dumps(e, ensure_ascii=False) + "\n")
+        if fold_text:
+            _drop_from_snapshot(p, {fold_text})    # after the journal write: a failed write must not lose the old line
         # the writer has obviously "seen" its own entry
         c = load_cursors(p)
         if c.get(by, 0) == seq - 1:
