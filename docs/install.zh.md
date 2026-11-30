@@ -52,7 +52,8 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 没有 pipx？给它单独建一个虚拟环境一样能装：
 
 ```bash
-python3 -m venv ~/.relayline && ~/.relayline/bin/python -m pip install relayline
+python3 -m venv ~/.relayline
+~/.relayline/bin/python -m pip install relayline
 ```
 
 ```powershell
@@ -66,8 +67,10 @@ python -m venv "$env:USERPROFILE\.relayline"; & "$env:USERPROFILE\.relayline\Scr
 
 ```bash
 claude plugin install relayline --marketplace SUPERD6/relayline     # Claude Code 2.1.275+，一步装好
-# 旧版 Claude Code：claude plugin marketplace add SUPERD6/relayline && claude plugin install relayline@relayline
-codex plugin marketplace add SUPERD6/relayline && codex plugin add relayline@relayline   # Codex 0.164
+# 旧版 Claude Code：claude plugin marketplace add SUPERD6/relayline
+# 再：claude plugin install relayline@relayline
+codex plugin marketplace add SUPERD6/relayline   # Codex 0.164
+codex plugin add relayline@relayline
 ```
 
 **2026-11-28 实测（T2-3，[#543](https://github.com/SUPERD6/relayline/issues/543)）**：两条都从 GitHub 真装过，
@@ -102,6 +105,12 @@ Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
   `ccx sync` 写。只在已安装的桌面应用里找到的 `dsh` 默认不接入；sync 只提一次，说明是可选的（把它加到 PATH 后再跑 `ccx sync`）。
 - **ccx 本体仍要装**（`pipx install relayline`，再 `ccx init` 或 `ccx setup`），才能在
   终端或 Codex 里派活。插件已启用、但 ccx 没单独装时，`ccx doctor` 会提示。
+- **两份副本、两个版本：** 插件跟的是仓库默认分支（没有固定 tag），`pipx install relayline` 装的是 PyPI 发布版，两者版本可能不同。
+  hook 和 Claude Code 的 Bash 工具跑插件那份，终端和 Codex 跑 pipx 那份，两份写的是同一个 hub。两者版本不同时 `ccx doctor`
+  会给出 `plugin version` 警告，两个方向都查（在终端里跑，读插件那份的版本；在 Claude Code 的 Bash 工具里跑，那就是插件那份，
+  会对 PATH 上单独装的 ccx 执行 `ccx --version` 来比，找不到就如实说明）：请一起更新（`pipx upgrade relayline` 和 `claude plugin update relayline`；`claude plugin --help` 在 Claude Code 2.1.316 里列有 `update` 子命令）。
+  这个检查只比版本号，看不到默认分支上版本号没变的未发布提交。插件命令能否固定 tag
+  还没查清（[#686](https://github.com/SUPERD6/relayline/issues/686)，是 [#661](https://github.com/SUPERD6/relayline/issues/661) 的剩余部分）。
 - **不会接两遍：** 插件启用的工具里，`ccx sync` 把 Claude 的 hook 和这五个技能交给插件，并删掉它以前写的那份
   （`settings.json` 里 ccx 的 hook、各工具 `skills/` 里的链接）；Codex 的 hook 块不动。hook 仍有两份时 `ccx doctor` 会警告。
 

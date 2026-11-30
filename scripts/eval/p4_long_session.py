@@ -32,6 +32,7 @@ import p5_costs as P5
 import p5_arms as P5A
 import fat_arms as FA
 import dispatch_eval as DE
+import baseline_arms as BL
 import long_environment as LE
 from common import ROOT, append_jsonl, read_jsonl
 from ccx import runners as R
@@ -235,6 +236,38 @@ class Budget:
             self.spent += amount
 
 
+def arm_reservation(a, arms) -> float:
+    """#630: R, the largest single-task reservation among this run's arms (lead + child, plus a fat arm's fill)."""
+    return max(sum(task_caps(a, arm)) + (fill_budget(a) if FA.is_fat(arm) else 0.0) for arm in arms)
+
+
+def arm_limit_hit(limit: float | None, spent_by_arm: dict, arm: str, reservation: float) -> str | None:
+    """#630 --max-arm-usd: the arm that has reached the per-arm cumulative limit, or None (also None without a limit).
+
+    One line for every arm: before a unit runs, an arm whose cumulative cost + R > limit stops the group, where R
+    is the largest task reservation among the run's arms (arm_reservation), not the arm's own, so the arms stop
+    at the same cumulative cost. An arm already over the limit is covered by the same test. The arm of the unit
+    about to run is reported first; same 1e-9 slack as Budget.reserve."""
+    if limit is None:
+        return None
+    others = sorted(k for k in spent_by_arm if k != arm)
+    return next((name for name in (arm, *others) if spent_by_arm.get(name, 0.0) + reservation > limit + 1e-9), None)
+
+
+def previous_arm_usd(rows: list[dict]) -> dict:
+    """#630: per-arm spend already in the results file when a run starts (a resumed run). Known cost; for a
+    cost-unknown row the larger of its known part and its reservation (what a live run charges it); plus fills."""
+    out: dict = {}
+    for row in rows:
+        usd = finite_cost(row.get("usd"))
+        if usd is None:
+            usd = max(finite_cost(row.get("known_usd")) or 0.0, finite_cost(row.get("reservation_usd")) or 0.0)
+        arm = row.get("arm")
+        if arm:
+            out[arm] = out.get(arm, 0.0) + usd + fill_extra(row)
+    return out
+
+
 def prompt_v2(task: dict, child_cap: float, receipt: Path | None, agent: str) -> str:
     """ccxcheapfirst2 (#346): the shipped #326/#338 delegation guidance, which the evaluation lead does not load as
     a skill: write a test for the new requirement, see it fail, commit it (check.sensitivity needs a clean tree),
@@ -299,18 +332,18 @@ def plugin_env(task: dict) -> dict:
 
 
 def prompt(task: dict, arm: str, child_cap: float, receipt: Path | None = None,
-           check_command=None, focused=False, child_agent: str = "codex") -> str:
+           check_command=None, focused=False, child_agent: str = "codex", neutral: bool = False) -> str:
     if not task.get("src_layout"):
-        return _prompt(task, arm, child_cap, receipt, check_command, focused, child_agent)
+        return _prompt(task, arm, child_cap, receipt, check_command, focused, child_agent, neutral)
     # Only src-layout tasks change, and only the instructions: the brief (pasted verbatim) is kept out of the
     # replacement. Quoted, since os.pathsep is ";" on Windows and the lead runs a POSIX shell.
     hole = "\x00BRIEF\x00"
-    text = _prompt({**task, "brief": hole}, arm, child_cap, receipt, check_command, focused, child_agent)
+    text = _prompt({**task, "brief": hole}, arm, child_cap, receipt, check_command, focused, child_agent, neutral)
     return text.replace("PYTHONPATH=.", f"PYTHONPATH='{pythonpath(task)}'").replace(hole, task["brief"])
 
 
 def _prompt(task: dict, arm: str, child_cap: float, receipt: Path | None,
-            check_command, focused, child_agent: str) -> str:
+            check_command, focused, child_agent: str, neutral: bool = False) -> str:
     if arm == FA.NATIVE:
         return FA.native_prompt(task)
     arm = FA.base_arm(arm)      # fatself / fatccx: the legacy self / ccxlong wording, unchanged
@@ -326,6 +359,10 @@ def _prompt(task: dict, arm: str, child_cap: float, receipt: Path | None,
         common = ("This task starts from a reset historical parent; conversation context persists. "
                   "No downloads, history, commits, other sessions or grading artifacts. Run relevant existing tests "
                   "with PYTHONPATH=.; do not change existing tests.\n\n" + P5A.focused_brief(task) + "\n\n")
+    if neutral:
+        # #629 (baseline arms): the common text and the brief, no sentence about how to work: not "do it yourself",
+        # not "delegate". The same text for both arms, so the comparison is only about what is installed.
+        return common.rstrip("\n")
     if arm == "self":
         how = "Do all implementation and checking yourself. Do not use Agent, ccx, or another model/CLI."
     else:
@@ -352,8 +389,11 @@ def _prompt(task: dict, arm: str, child_cap: float, receipt: Path | None,
 
 
 def lead_argv(unit: PF.Unit, sid: str, turn: int, cap: float, arm: str | None = None,
-              model: str = FA.LEAD_MODEL) -> list[str]:
+              model: str = FA.LEAD_MODEL, baseline: bool = False) -> list[str]:
     argv = r5.r3.lead_argv("ccx", cap, "sonnet", "medium")
+    if baseline:
+        # #629: both baseline arms, whatever their home holds: skills allowed, Skill tool, session file kept
+        argv = BL.lead_argv(argv)
     if FA.is_fat(arm):
         argv = FA.lead_argv(argv, arm, model)
     argv = argv + PF.lead_flags(unit)
@@ -592,8 +632,10 @@ class Episode:
         self.sid = str(uuid.uuid4())
         grades = grade_files(a)
         arm = key.rsplit("-", 1)[-1]
+        # #629: a baseline arm's home kind (and whether it gets ccx's install) is decided by the arm, not the run
+        home_kw = BL.unit_kwargs(arm) if BL.in_baseline(a) else {"claude": getattr(a, "claude_isolation", "flags")}
         self.iso = PF.Unit(key, a.work, a.work / ("repo-" + key), a.work / ("hub-" + key),
-                           claude=getattr(a, "claude_isolation", "flags"), codex_home=Path(a.codex_home), codex_workspace_tmp=True,
+                           **home_kw, codex_home=Path(a.codex_home), codex_workspace_tmp=True,
                            hidden=unit_hidden(a, key),
                            agents=("worker",) if arm == FA.NATIVE else (),     # fatnative's own --agents definition
                            # The same settings file reaches ccx's Claude sub-agents (CCX_CLAUDE_SETTINGS).
@@ -617,6 +659,8 @@ class Episode:
         reset_repo(self.iso.repo, material["tar"], self.native, key.endswith("-" + DE.ARM2), task.get("stubs"),
                    task.get("stub_version"))
         (self.iso.hub / "ccx").mkdir(parents=True)
+        if BL.in_baseline(a):
+            BL.configure_hub(self.iso.hub, arm)      # lead.route_map for ccxroute, before PF.prepare renders its home
         self.arm = key.rsplit("-", 1)[-1]
         if self.arm in DE.ARMS:
             DE.configure(self.iso.hub, True, self.arm)
@@ -631,6 +675,8 @@ class Episode:
                     "CCX_LEAD_VIEW": "line", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "CCX_P4_ROOT": str(ROOT),
                     **CLAUDE_WEB_ENV}
         self.base_utf8 = self.env.get("PYTHONUTF8")  # restored for a task without pythonutf8 (#415)
+        # #629: the home exactly as the lead will find it (Claude Code adds its own session files afterwards)
+        self.baseline_home = BL.snapshot_home(self.iso.claude_dir, self.iso.hub) if BL.in_baseline(a) else None
         if getattr(a, "focused_retry", False):
             # Only this disposable episode's hub; never modify shipped/user defaults.
             from ccx.config import Paths
@@ -744,12 +790,14 @@ class Episode:
         stream = a.work / f"{self.iso.key}-{u['turn']}.jsonl"
         t0 = time.monotonic()
         # A fat episode's session already exists after its fill turn, so even its first task resumes it.
-        out, err, rc, _ = PF.run(lead_argv(self.iso, self.sid, max(u["turn"], 2) if fat else u["turn"], lead_cap,
-                                           u["arm"] if fat else None, row.get("lead_model") or FA.LEAD_MODEL),
+        argv = lead_argv(self.iso, self.sid, max(u["turn"], 2) if fat else u["turn"], lead_cap,
+                         u["arm"] if fat else None, row.get("lead_model") or FA.LEAD_MODEL,
+                         baseline=BL.in_baseline(a))
+        out, err, rc, _ = PF.run(argv,
                                   input=prompt(task, u["arm"], child_cap, self.receipt,
                                                self.env.get("CCX_P4_CHECK_COMMAND"), getattr(a, "focused_context", False),
-                                               self.child_agent), cwd=self.iso.repo, env=self.env,
-                                  timeout=a.timeout, job=self.job)
+                                               self.child_agent, getattr(a, "neutral_prompt", False)),
+                                  cwd=self.iso.repo, env=self.env, timeout=a.timeout, job=self.job)
         row["wall_s"] = round(time.monotonic() - t0, 3)
         self.wall += row["wall_s"]
         row["episode_wall_s"] = round(self.wall, 3)
@@ -778,6 +826,9 @@ class Episode:
                               if k in entry}
                              for entry in ledger[self.side_ledger_count:] if not entry.get("type")]
         self.side_ledger_count = len(ledger)
+        if self.baseline_home is not None:
+            # #629: per request tokens, ccx calls, dispatches, the home listing, the argv hash; its own invalid reason
+            row["baseline"] = BL.row_facts(u["arm"], out, self.baseline_home, argv, row, child_cap)
         if fat:
             facts = FA.stream_facts(out)
             row.update(facts)
@@ -1070,7 +1121,10 @@ def parser():
     p.add_argument("--tasks-sha256", help="r2b/r2c only: required SHA-256 of --tasks-file")
     p.add_argument("--max-tasks", type=int, help="optional: refuse a task file with more tasks than this")
     p.add_argument("--gates", choices=("p4", "p5"), default="p4", help="opt-in Stage 5 gates; Stage 4 verdicts unchanged")
-    p.add_argument("--arms", default=",".join(ARMS), help="opt-in ccxlongcheap / ccxcheapfirst / ccxcheapfirst2, or the fat-context diagnostic arms fatself,fatnative,fatccx (#546, round-2 splits only, see scripts/eval/fat_arms.py); defaults remain self,ccxlong")
+    p.add_argument("--arms", default=",".join(ARMS), help="opt-in ccxlongcheap / ccxcheapfirst / ccxcheapfirst2, or the fat-context diagnostic arms fatself,fatnative,fatccx (#546, round-2 splits only, see scripts/eval/fat_arms.py), or the baseline pair self,ccxroute (#629, see scripts/eval/baseline_arms.py; needs --claude-isolation ccx-home --neutral-prompt); defaults remain self,ccxlong")
+    p.add_argument("--neutral-prompt", action="store_true",
+                   help="opt-in, baseline arms only (#629): the lead prompt is the common text plus the brief, with no sentence "
+                        "about how to work; the same text for both arms")
     p.add_argument("--child-agent", choices=("claude", "codex"),
                    help="ccxcheapfirst2 only: sub-agent it delegates to (default claude); other ccx arms keep codex")
     p.add_argument("--episode-size", type=int, default=N,
@@ -1086,6 +1140,10 @@ def parser():
                    help="'disabled' adds -c web_search=\"disabled\" to every Codex exec (default: disabled for r2b/r2c, else Codex's default)")
     p.add_argument("--max-operational-usd", type=float, default=None,
                    help="optional: refuse a --run whose operational envelope (budget + one reservation) exceeds this")
+    p.add_argument("--max-arm-usd", type=float, default=None,
+                   help="#630, default off: stop the whole group before a unit whose arm's cumulative cost plus that unit's "
+                        "reservation would exceed this (an arm already over it stops the group too); the stop event and the "
+                        "last row record stopped_by_arm and every arm's cumulative cost. Same accounting as --budget")
     p.add_argument("--focused-context", action="store_true", help="experimental, default off: concise delegated brief and implementation file pointers; use a separate tag")
     p.add_argument("--fat-tier", choices=tuple(FA.TIERS), default="main",
                    help="fatself/fatnative/fatccx (#546): context the lead is filled to before its first task: main "
@@ -1223,8 +1281,10 @@ def main(argv=None) -> int:
     if a.max_tasks is not None and len(tasks) > a.max_tasks:
         raise SystemExit(f"{len(tasks)} tasks exceed --max-tasks {a.max_tasks}; no model called")
     arms = tuple(a.arms.split(","))
-    if len(set(arms)) != len(arms) or not arms or set(arms)-set((*P5A.ARMS, *DE.ARMS, *FA.ARMS)):
+    if len(set(arms)) != len(arms) or not arms or set(arms)-set((*P5A.ARMS, *DE.ARMS, *FA.ARMS, BL.ROUTE)):
         raise SystemExit("unknown or duplicate arm")
+    BL.validate(a, arms)                # #629: self,ccxroute only together with ccx-home, the neutral prompt, equal caps
+    a.baseline = BL.requested(arms)
     if FA.any_fat(arms):
         # #546: the fat-context arms are their own family on frozen round-2 task files; they never mix with the others.
         if not set(arms) <= set(FA.ARMS) or a.split not in ROUND2:
@@ -1255,6 +1315,12 @@ def main(argv=None) -> int:
         units = schedule(tasks, a.rounds, arms, a.episode_size)
     except ValueError as exc:
         raise SystemExit(f"{exc}; no model called") from None
+    if a.max_arm_usd is not None and not a.summary:
+        if not math.isfinite(a.max_arm_usd) or a.max_arm_usd <= 0:
+            raise SystemExit("--max-arm-usd must be positive and finite; no model called")
+        if arm_reservation(a, arms) > a.max_arm_usd + 1e-9:
+            raise SystemExit(f"--max-arm-usd {a.max_arm_usd:g} is below the largest task reservation "
+                             f"({arm_reservation(a, arms):g}); the group would stop before its first unit; no model called")
     previous = [r for r in read_jsonl(a.out) if r.get("tag") == a.tag]
     if a.summary:
         ids = {t["id"] for t in tasks}
@@ -1277,6 +1343,11 @@ def main(argv=None) -> int:
             "cli_checked": "Claude Code 2.1.316 --help (2026-11-04): --session-id, --resume, -p; cumulative result cost observed in retained development streams; --max-budget-usd resume scope Unknown",
             "limitation": LIMITATION, "run": a.run,
             "budget_semantics": "before a task: spent + lead allowance + child allowance <= budget; unknown accounting stops; operational overrun envelope is not an absolute provider hard cap; Claude Code 2.1.316 --help: --max-budget-usd resume scope (invocation vs session) Unknown"}
+    if a.max_arm_usd is not None:
+        plan["max_arm_usd"] = {"limit": a.max_arm_usd, "stop_reason": "arm_usd_limit",
+                               "reservation_r_usd": arm_reservation(a, arms),
+                               "rule": "before a unit: every arm's cumulative cost + R <= limit, R = the largest task "
+                                       "reservation among the run's arms (the same line for both arms)"}
     if a.interference_policy == "record":
         plan["interference"] = {"policy": "record", "min_clean_share": a.min_clean_share,
                                 "max_consecutive_interfered": a.max_consecutive_interfered}
@@ -1292,6 +1363,8 @@ def main(argv=None) -> int:
         plan.update(plan_settings(a, arms))
     if FA.any_fat(arms):
         plan["fat"] = FA.plan(a, arms)
+    if a.baseline:
+        plan["baseline"] = baseline_plan(a, arms, tasks, units)
     if a.split in ROUND2 or a.hide:
         plan["isolation"] = isolation_plan(a, units)
     if a.split == "p5" and len(tasks) != 8:
@@ -1308,6 +1381,23 @@ def main(argv=None) -> int:
         raise SystemExit(f"{problem}; no model called")
     a.evidence = "measured"
     return run_experiment(a, tasks, units)
+
+
+def baseline_plan(a, arms, tasks, units) -> dict:
+    """#629: the dry run's report on the two baseline arms (home manifests, rule text, argv, prompt hashes, caps)."""
+    work = Path(a.workdir).resolve() if a.workdir else Path("<work>")
+
+    def argv_for(arm):
+        unit = PF.Unit(f"<round>-<episode>-{arm}", work, work / "repo", work / "hub", **BL.unit_kwargs(arm))
+        try:
+            return lead_argv(unit, BL.SESSION_PLACEHOLDER, 1, BL.LEAD_USD, baseline=True)
+        except FileNotFoundError as exc:
+            raise SystemExit(f"{exc} The baseline dry run prints the lead's complete argv; no model called") from None
+
+    def prompt_for(task, arm):
+        return prompt(task, arm, 0.0, neutral=getattr(a, "neutral_prompt", False))
+
+    return BL.plan(a, arms, tasks, units, prompt_for, argv_for)
 
 
 def selected_tasks(split):
@@ -1362,6 +1452,8 @@ def arm_config(arm: str) -> dict:
         (hub / "ccx").mkdir()
         if arm in DE.ARMS:
             DE.configure(hub, True, arm)
+        if arm == BL.ROUTE:
+            BL.configure_hub(hub, arm)
         return load_config(Paths(hub))
 
 
@@ -1457,6 +1549,8 @@ def invalid_reason(row: dict) -> str | None:
         return "fill_unmeasured"        # #546: the fill's real size could not be read
     if row.get("arm_conformance") is False:
         return "arm_not_followed"       # #546: e.g. fatself that used Agent, fatnative that used ccx
+    if (row.get("baseline") or {}).get("invalid"):
+        return row["baseline"]["invalid"]       # #629: self with ccx in its home, ccxroute without ccx's skills
     if row.get("arm") in DE.ARMS:
         if row.get("dispatch_observed") is not True:
             return "dispatch_evidence_unknown"
@@ -1486,10 +1580,19 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
     a.session_keys = {f"{u['round']}-{u['episode']}-{u['arm']}" for u in units}
     _, a.artifacts = r5.run_artifacts_dir(a.out)
     budget = Budget(a.budget)
-    for previous in read_jsonl(a.out):
+    previous_rows = read_jsonl(a.out)
+    for previous in previous_rows:
         budget.charge(previous.get("usd"))
         if previous.get("usd") is None:
             budget.spent += previous.get("known_usd", 0)
+    arm_limit = getattr(a, "max_arm_usd", None)                    # #630: None = off, nothing below changes
+    run_arms = {u["arm"] for u in units}
+    arm_r = arm_reservation(a, sorted(run_arms)) if arm_limit is not None else 0.0
+    # Only this run's arms: rows of other arms left in the same results file are not this comparison's spend.
+    previous_by_arm = ({k: v for k, v in previous_arm_usd(previous_rows).items() if k in run_arms}
+                       if arm_limit is not None else {})
+    arm_spent = dict(previous_by_arm)
+    stopped_by_arm = None
     # Read only the explicit bare clones before any model starts, keep solutions
     # in evaluator memory, and deny that cache to the agents.
     materials = {t["id"]: LC.material(a.ext_cache, t) for t in tasks}
@@ -1534,19 +1637,26 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
     max_invalid = getattr(a, "max_invalid_rows", None)
     max_rate = getattr(a, "max_escalation_rate", .3)
     cheap_arms = [arm for arm in DE.ARMS if any(u["arm"] == arm for u in units)]
-    unknown_cost_rows = missing_evidence_rows = start_failed_rows = 0
+    unknown_cost_rows = missing_evidence_rows = start_failed_rows = baseline_invalid_rows = 0
     try:
         for u in units:
             lead_cap, child_cap = task_caps(a, u["arm"])
             key = f"{u['round']}-{u['episode']}-{u['arm']}"
             # #546: a fat episode's fill (once, before its first task) is reserved on top of that task.
             fill_cap = fill_budget(a) if FA.is_fat(u["arm"]) and key not in sessions else 0.0
-            if not budget.reserve(lead_cap + child_cap + fill_cap):
-                stopped = "budget_unknown" if budget.unknown else "budget"
+            budget_fits = budget.reserve(lead_cap + child_cap + fill_cap)
+            arm_hit = arm_limit_hit(arm_limit, arm_spent, u["arm"], arm_r)
+            if not budget_fits or arm_hit:
+                # Both at once: the total budget stays the reason (as before); the arm that also hit its limit is
+                # still recorded in not_started. stopped_by_arm is set only when the arm limit is the reason.
+                stopped = ("budget_unknown" if budget.unknown else "budget") if not budget_fits else "arm_usd_limit"
+                stopped_by_arm = arm_hit if stopped == "arm_usd_limit" else None
                 not_started = {**u, "spent_known_usd": budget.spent, "lead_allowance_usd": lead_cap,
                                "child_allowance_usd": child_cap, "reservation_usd": lead_cap + child_cap}
                 if fill_cap:
                     not_started["fill_allowance_usd"] = fill_cap
+                if arm_hit and not stopped_by_arm:
+                    not_started["also_over_arm_limit"] = arm_hit
                 break
             if a.wait_quiet and not r5.wait_quiet(a.wait_quiet, busy=lambda: r5._busy_now([str(a.work)])):
                 print(f"P4 wait-quiet failed before task {u['task']} (limit={a.wait_quiet:g} minutes)", file=sys.stderr)
@@ -1582,6 +1692,7 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
                         session.lead_cost.failed = True
             row.update(P5.costs(row))
             rows.append(row)
+            spent_before_row = budget.spent
             if fill_cap:
                 row["fill_reserved_usd"] = fill_cap     # kept on the episode's first row; fill_extra() charges it
             if row.get("fill_ok") is False:
@@ -1620,6 +1731,13 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
                     stopped = stopped or "dispatch_evidence_unknown"
                 if start_failed_rows > max_invalid:
                     stopped = stopped or "subagent_start_failed"   # #586: a broken arm must not run on
+                if (row.get("baseline") or {}).get("invalid"):
+                    baseline_invalid_rows += 1                      # #629: an arm that is not what it says
+                    if baseline_invalid_rows > max_invalid:
+                        stopped = stopped or "baseline_invalid_over_limit"
+            if arm_limit is not None:
+                # #630: this row's arm is charged exactly what the total budget was charged for it.
+                arm_spent[u["arm"]] = arm_spent.get(u["arm"], 0.0) + (budget.spent - spent_before_row)
             # Journal outside every agent's allowed roots; never inject a grade
             # into the session, ccx verify, shared memory, or the live repo.
             append_jsonl(a.out.with_suffix(".pending.jsonl"), row)
@@ -1659,6 +1777,9 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
             except Exception as exc:
                 for row in session.rows:
                     row.update({"env_clean": False, "cleanup_error": type(exc).__name__})
+        arm_costs = {k: round(v, 6) for k, v in sorted(arm_spent.items())}
+        if stopped_by_arm and rows:                      # #630: the last row carries it too, before rows are written
+            rows[-1].update(stopped_by_arm=stopped_by_arm, arm_spent_usd=arm_costs)
         for row in rows:
             append_jsonl(a.out, row)
         limits = {**budget_envelope(a), "spent_known_usd": budget.spent, "cost_unknown": budget.unknown,
@@ -1666,6 +1787,12 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
         event = {"event": "stop" if stopped else "complete", "reason": stopped,
                  "spent_known_usd": budget.spent, "cost_unknown": budget.unknown, "budget_usd": budget.cap,
                  "budget_envelope": limits, "not_started": not_started}
+        if arm_limit is not None:
+            event["max_arm_usd"] = {"limit": arm_limit, "spent_by_arm": arm_costs, "stopped_by_arm": stopped_by_arm,
+                                    "previous_by_arm": {k: round(v, 6) for k, v in sorted(previous_by_arm.items())},
+                                    "over_limit": sorted(k for k, v in arm_spent.items() if v > arm_limit + 1e-9)}
+            if stopped_by_arm:
+                event["stopped_by_arm"] = stopped_by_arm
         if record:
             event["interference"] = {"policy": "record", "interfered_rows": interfered, "planned_rows": len(units),
                                      "min_clean_share": a.min_clean_share,
@@ -1673,13 +1800,16 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
                                      "busy_at_start": start_recorded}
         if max_invalid is not None:
             event.update(cost_unknown_rows=unknown_cost_rows, missing_dispatch_evidence_rows=missing_evidence_rows,
-                         start_failed_rows=start_failed_rows,
+                         start_failed_rows=start_failed_rows, baseline_invalid_rows=baseline_invalid_rows,
                          max_invalid_rows=max_invalid, unknown_cost_charged_at="reservation")
         append_jsonl(a.out.with_suffix(".events.jsonl"), event)
     print(json.dumps(summary(rows, expected_count(a, len(units) // 2), limits, getattr(a, "gates", "p4"),
                              max_rate), indent=2))
     if stopped:
         print(f"P4 stopped: {stopped}; known_spend=${budget.spent:g} budget=${budget.cap:g}", file=sys.stderr)
+        if stopped_by_arm:
+            print(f"P4 arm limit: {stopped_by_arm} reached --max-arm-usd {arm_limit:g}; cumulative by arm "
+                  f"{json.dumps({k: round(v, 6) for k, v in sorted(arm_spent.items())})}", file=sys.stderr)
         for problem in between_stop:
             print(f"P4 environment: {problem}", file=sys.stderr)
         if stopped.startswith("interference"):
