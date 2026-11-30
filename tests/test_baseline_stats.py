@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -475,18 +476,39 @@ def golden_rows(interference=False):
     return rows
 
 
+def canon(obj):
+    """Floats rounded to 9 decimals: exp/log/pow in the C library differ in the last digit between platforms
+    (Windows vs Linux), which would change a byte-exact hash although nothing changed."""
+    if isinstance(obj, float):
+        return round(obj, 9)
+    if isinstance(obj, dict):
+        return {k: canon(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [canon(v) for v in obj]
+    return obj
+
+
+def canon_text(text):
+    return re.sub(r"-?\d+\.\d{10,}(?:e-?\d+)?", lambda m: repr(round(float(m.group()), 9)), text)
+
+
 def sha(obj):
-    return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(canon(obj), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-# Captured from `ef08fcd9` (before #632) with the same fixture: p4 without --baseline must not change at all.
+def sha_text(text):
+    return hashlib.sha256(canon_text(text).encode()).hexdigest()
+
+
+# Captured from `ef08fcd9` (before #632) with the same fixture, floats rounded to 9 decimals (canon): p4 without
+# --baseline must not change.
 GOLDEN = {
-    "plain": ("22d28003959b1311dec707cc358d5a3c49f16d08c694906ebedb55a1676baf02",
-              "cc48745cfaa7fb28cdc275f0911feb45b371a3914e913e94ffc2d43050ac4c0e"),
-    "paired": ("f95bc0502e93fce31e6b08c540394ed964758ece99fc2c9368d66efc82c00db9",
-               "6fa9c20dd0f99c782b656a30ef23ab9a1ae464af0f21a736e6aadb7f295f5b25"),
-    "interference": ("944e506451caf1ecf8118cc99906ca7478338c8da38cc77f3e312a4446484c66",
-                     "4ac779ac5639a419dc20335c3202329dceb4159b7e225d03bf877ab333b75c8d"),
+    "plain": ("da0aeb7b30a64ecc9e659091123bf25d16fc63413670de10943686a5dc362a42",
+             "aaf7aba2c093830875c46c77688e5364eb53e85deb70592e231a2caa94e34a3e"),
+    "paired": ("8a6270158c8394c261f0770bcc89eeb6c75107a97723762fd00d186e059eed75",
+              "d99a4016fe43fe3b592321814e646f4b8a1aba6690623a63abc9c449e3f0e919"),
+    "interference": ("9fbf94bd9bdc0325bdc871d65dcc75383ae8674bd3bfdaf88c4ec600008d674a",
+                    "c422506fcce42b32b88b0af3531e6dca4537006f89f67e6e64517c38ad8c0a9d"),
 }
 
 
@@ -495,7 +517,7 @@ GOLDEN = {
 def test_p4_output_without_baseline_is_byte_for_byte_unchanged(name, interference, paired):
     result = U.p4(golden_rows(interference), "t", PAIR, paired=paired, reserve_usd=1.5)
     assert "baseline" not in result
-    assert (sha(result), hashlib.sha256(U.text_report(result).encode()).hexdigest()) == GOLDEN[name]
+    assert (sha(result), sha_text(U.text_report(result))) == GOLDEN[name]
 
 
 def run_cli(tmp_path, *args):
