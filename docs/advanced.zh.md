@@ -13,7 +13,7 @@ README 和 `ccx -h` 只给最短的路：安装、`ccx setup`、`ccx run`、`ccx
 | **实测** | 这个选项或它的默认值有公开的测量结果，来源已链接或写明 |
 | **实验性** | 已发布、默认关，或默认开但没在真实运行里测过；效果是 Unknown，或只测了一部分 |
 | **已测不推荐** | 测过，候选没过门槛（或证据是 Unknown）；留着供复现 |
-| **普通功能** | 日常辅助或管线，不对效果做任何声明。没在真实服务或 CLI 上跑过的路径（只有工程检查或假 CLI）改标**实验性**，和 [STATUS](STATUS.zh.md) 的“仅假 CLI”“未验证”清单一致 |
+| **普通功能** | 日常辅助或管线，不对效果做任何声明。调用真实服务或 CLI、但从没在真机上跑过的路径（只有假 CLI、回放样本，或没实际跑过）改标**实验性**，和 [STATUS](STATUS.zh.md) 的“仅假 CLI”“未验证”清单一致；一行里只有一部分没验证的，写明是哪一部分。不调用任何外部服务的本地管线（报告、摘要、`--dry-run`、worktree 起点、输出格式、就绪检查）即使 STATUS 把它列为仅工程检查，也仍标普通功能 |
 
 Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](features.zh.md)和[实测](measured.zh.md)。它们是旧代码上的历史结果，
 不是对今天 main 的测试。
@@ -67,7 +67,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 |---|---|---|
 | `stats` | 按智能体和档位看 token 与用时：`--summary`、`--days` | 普通功能 |
 | `report` | 静态 HTML 看板；`--days`、`--out`、`--no-lead`、`--publish`、`--include-evals`；`--daily [日期]`（加 `--tz`、`--quota-events`、`--quota-workspace`、`--quota-split`、`--real-use`）写某一天的一页 Markdown | 普通功能；只有 `ccx trial` 量出来了才显示节省 |
-| `quota` | 按节奏看订阅额度：`--probe`、`--refresh`、`--backfill` | 普通功能 |
+| `quota` | 按节奏看订阅额度：`--probe`、`--refresh`、`--backfill` | 普通功能（探测显示）；按读数路由为实验性（只有假 CLI 和回放样本） |
 
 ### 智能体之间（开着的会话互相调用）
 
@@ -75,7 +75,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 |---|---|---|
 | `peek` | 只读查看本项目里另一个工具的开着的会话（`--session`、`--turns`、`--max-chars`、`--json`、`--cwd`） | 普通功能 |
 | `board` | 看未读的对话板消息：`--as`、`--thread`、`--all`、`--limit`、`--peek`、`--init`、`--sync`、`--force`、`--cwd` | 普通功能 |
-| `say` | 给其他开着的会话留言：`--to`、`--thread`、`--from`、`--now`、`--codex-thread`、`--wait`、`--resume`、`--cwd` | 普通功能 |
+| `say` | 给其他开着的会话留言：`--to`、`--thread`、`--from`、`--now`、`--codex-thread`、`--wait`、`--resume`、`--cwd` | 普通功能；Codex 桌面应用里的 `--now` 实验性（没实际跑过） |
 | `reply` | 回复一条对话板消息：`--from`、`--cwd` | 普通功能 |
 
 ### 进阶（hub、多个项目、接线）
@@ -92,7 +92,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `repair` | 重算修正计数方式之前写下的账本行；不带 `--apply` 只演练 | 普通功能 |
 | `agents` | 每个智能体 CLI：厂商、能做什么、测过的版本 | 普通功能 |
 | `ability` | 按任务看模型证据和你的偏好：`show`、`rebuild`、`set 厂商.模型 任务 prefer\|avoid\|clear`、`--json`；只作参考 | 普通功能（偏好暂时不影响路由） |
-| `roles` | 可选的角色分配：`show`、`set`、`unset`、`--cwd`、`--project`、`--ability` | 普通功能；默认为空 |
+| `roles` | 可选的角色分配：`show`、`set`、`unset`、`--cwd`、`--project`、`--ability` | 实验性（只有假 CLI）；默认为空 |
 | `relay` | 额度接力：`capture` 和 `continue`（`capture`：`--hook`、`--source`、`--session-id`、`--goal`、`--progress`、`--next-step`、`--check`；`continue`：`--to`、`--budget-seconds`、`--old-stopped`、`--launch`、`--force-unconfirmed`、`--check`、`--use-packet-check`、`--check-timeout-seconds`；两者都有：`--cwd`、`--git-timeout-seconds`） | 实验性（需主动开启，不做透明接管；见 [relay](relay.zh.md)） |
 
 ### 维护（`ccx -h --all` 只列名字）
@@ -130,21 +130,21 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | 分组 | 选项 | 标签 |
 |---|---|---|
 | 任务 | `brief ...`（或 `--brief-file`、标准输入）、`--user-task-file`、`--label`、`--cwd`、`--project`、`--rules-ok` | 普通功能 |
-| 做什么、在哪做 | `--mode read\|write`、`--worktree`、`--no-worktree`、`--base head\|upstream`、`--new`、`--fork`、`--seat 名字`、`--mcp` | 普通功能 |
+| 做什么、在哪做 | `--mode read\|write`、`--worktree`、`--no-worktree`、`--base head\|upstream`、`--new`、`--fork`、`--seat 名字`、`--mcp` | 普通功能；`--seat` 实验性（seat：只有假 CLI） |
 | 验收 | `--check CMD`、`--review auto\|on\|off`、`--namecheck warn\|fail\|off`、`--strict-brief` | `--strict-brief` 实验性；其余普通功能 |
 | 后台 | `--bg`、`--wait 秒` | 普通功能 |
-| 谁来做 | `--to`、`--from`、`--provider`、`--role`、`--model`、`--effort`（只和 `--model` 或 `--provider` 一起才生效）、`--tier T0..T4`、`--tradeoff save\|balanced\|fast\|cheapest`、`--no-escalate`、`--no-fallback` | `--tradeoff save` 是发布的默认值（没有测量把它和其他档位比过）；其余普通功能 |
+| 谁来做 | `--to`、`--from`、`--provider`、`--role`、`--model`、`--effort`（只和 `--model` 或 `--provider` 一起才生效）、`--tier T0..T4`、`--tradeoff save\|balanced\|fast\|cheapest`、`--no-escalate`、`--no-fallback` | `--tradeoff save` 是发布的默认值（没有测量把它和其他档位比过）；`--role` 实验性（角色：只有假 CLI）；其余普通功能 |
 | 路由评分表 | `--files`、`--independent-parts`、`--coupling`、`--clarity`、`--risk`、`--novelty`、`--b`、`--minutes`、`--kind` | 普通功能 |
-| 上限 | `--budget 美元`（它自己的子智能体）、`--max-usd 美元`（整次委派）、`--allow-subagents`、`--no-subagents`、`--subagents auto\|off\|N`、`--parallel` | 普通功能 |
+| 上限 | `--budget 美元`（它自己的子智能体）、`--max-usd 美元`（整次委派）、`--allow-subagents`、`--no-subagents`、`--subagents auto\|off\|N`、`--parallel` | 普通功能；`--budget`、`--allow-subagents`、`--subagents`（它自己的子智能体上限）实验性（没实际跑过，F11 没触发） |
 | 上下文 | `--context auto\|on\|off`、`--user-words-file 路径` | `--context` 实测，按设计是最好情形（任务专门要用到主会话上下文；一次 A/B，42 对；[共享上下文 A/B](research/2026-10-25-shared-context-ab.md)，见[实测](measured.zh.md)）；`--user-words-file` 实验性 |
-| 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--no-ab` | 普通功能（L0/L1）；`--autonomy L2` 实验性（自动合并的端到端尚未验证） |
+| 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--no-ab` | 普通功能（L0/L1）；`--autonomy L2` 实验性（自动合并的端到端尚未验证）；`--quota` 实验性（额度排序和改派：只有假 CLI 和回放样本） |
 | 先看看 | `--dry-run`：显示会试哪几档；什么也不跑 | 普通功能 |
 
 上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --plan`）、
 `q ls`（`--gate --long`）、`q run` 和 `q resume`（`--max --once --lanes --gate --from --force --bg`）、`q accept`（`--all-ready --check --dry-run --into-protected`）、
 `q done`（`--ok --note`）、`verify` 的抽查（`--sweep --after-h --sample --list --days --project --state --include-evals
 --builtin --b --agent-id`）、`route` 和 `propose`（`--lead --ctx-files --ctx-tokens --lead-ctx --turns-left --requests
---needs --quota`）。都是**普通功能**，详见 `ccx <命令> -h`。
+--needs --quota`）。除 `route` 和 `propose` 的 `--quota` 是**实验性**（额度排序：只有假 CLI 和回放样本）外，都是**普通功能**，详见 `ccx <命令> -h`。
 
 ## 配置项（`ccx config set <键> <值>`）
 
@@ -205,9 +205,9 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `sessions.archive`（`after_run`）、`sessions.auto_archive_hours`（2） | 结束的子会话何时归档（`after_run`、`hours`、`off`）；环境变量 `CCX_NO_AUTO_ARCHIVE=1`、`CCX_NO_START_ARCHIVE=1` | 普通功能 |
 | `worktree.location`（`sibling`）、`worktree.fetch`（`true`）、`worktree.fetch_timeout`（15）、`worktree.base`（`head`） | worktree 放哪、从哪开始 | 普通功能 |
 | `lanes.default`（0）、`lanes.max_tokens`（200000）、`lanes.max_blocks`（5） | `batch` 和 `q run` 的热车道 | 已测不推荐当默认（比十次新运行便宜约 40%，是一次合并运行的 4–5 倍；[报告](research/2026-10-25-warm-lanes.zh.md)） |
-| `wake.enabled`（`true`）、`wake.trust_socket`（`true`） | `--bg` 运行结束时给主导一行 | 普通功能 |
+| `wake.enabled`（`true`）、`wake.trust_socket`（`true`） | `--bg` 运行结束时给主导一行 | 普通功能；Codex 桌面唤醒钩子实验性（没实际跑过） |
 | `output.lead`（`line`） | 主导拿到什么：一行 JSON，或完整结果 | 普通功能 |
-| `hooks.timeout_s`（2.0） | 会话钩子最多跑几秒 | 普通功能 |
+| `hooks.timeout_s`（2.0） | 会话钩子最多跑几秒 | 实验性（真实钩子超时未验证） |
 
 ### 提示、上下文和记忆
 
