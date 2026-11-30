@@ -252,7 +252,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `[subagent] codex_lean_tools`（`false`） | `true`：写入运行不带网页搜索、图像生成、goals | 已测不推荐（按登记规则 **Fail**：29/30 对 30/30） |
 | `[subagents] fork_turns`（`all`） | `none`：Codex 子会话不带父会话历史 | 实验性（等 M3） |
 | `[claude_subagent]` 的 `tools_write`、`tools_read`、`exclude_dynamic`、`mcp`、`skills` | Claude 子智能体启动时加载什么 | 普通功能（启动开销 2026-10-23 实测） |
-| `[claude_subagent]` 的 `read_guard = true` | read 模式加一个 PreToolUse hook，按 shell 规则拆词后检查每条 Bash 命令（`ccx/readguard.py`，#706）；`false` 只去掉 hook，deny 清单还在。run.json 的 `read_guard` 记它开没开 | 普通功能（Claude Code 2.1.316、Windows、2026-11-30 实测） |
+| `[claude_subagent]` 的 `read_guard = true` | read 模式加一个 PreToolUse hook，按 bash 规则拆词后检查每条 Bash 命令（`ccx/readguard.py`，#706）；`false` 只去掉 hook，deny 清单还在。run.json 的 `read_guard` 记它开没开 | 作为安全修复默认开（Claude Code 2.1.316、只在 Windows、2026-11-30 实测；低于 2.1.295 自动关） |
 | `[cold_start]`、`[lead_by_task]`、`[policy.*]` | 上面各键用到的表 | 同对应的键 |
 | `[tiers.T0..T4]`、`[permissions.*]`、`[providers.*]`、`[pay_per_token.dsh]`、`[roles]` | 每档的模型和强度、工具权限、其他模型 API（按 token 付费的都有 `daily_usd` 上限）、角色表 | 普通功能；Gemini CLI 适配器，以及经 Claude Code 的 Kimi、GLM、Qwen、OpenRouter 提供方是实验性（已适配，没真跑过；只有 DeepSeek 真跑过） |
 

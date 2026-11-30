@@ -1,5 +1,5 @@
-"""Read-mode guard for Claude sub-agents (#706): a PreToolUse hook that sees each Bash command after shell-style
-splitting, so quote and backslash tricks that dodge text-matching deny rules (`-""-output=x`, `-\\-output=x`, ...)
+"""Read-mode guard for Claude sub-agents (#706): a PreToolUse hook that sees each Bash command after splitting it by
+bash's rules, so quote and backslash tricks that dodge text-matching deny rules (`-""-output=x`, `-\\-output=x`, ...)
 are judged on the arguments git would really get.
 
 ccx adds it only to the Claude sub-agents it starts in read mode (see `hook_settings`). Claude Code runs it in exec
@@ -7,19 +7,23 @@ form (`command` + `args`, no shell) with `onFailure: "block"`, so a crash, a mis
 the call instead of letting it through (Claude Code docs, hooks page, "Exec form and shell form" and "Block the
 action when a hook fails"; `onFailure` needs v2.1.295+; checked 2026-11-30 against Claude Code 2.1.316).
 
-What it refuses, in read mode only:
-- git: `--output` and every abbreviation of it (`--o`, `--out`, `--outp`, ...), wherever it sits; `--ext-diff` and
-  `--textconv` (and their abbreviations), which run a configured program; `git format-patch` (writes files); git
-  global `-c` / `--config-env` / `--exec-path=` / `-p` / `--paginate`; `GIT_*` and `PAGER` assignments (except a
-  pager of `cat` or nothing).
-- shell: output redirection to anything but /dev/null (`>`, `>>`, `&>`, `>|`, `<>`, `>&file`), here-documents,
-  any `$` outside single quotes (variables, `$(...)`, `$'...'`), backticks, process substitution, brace lists
-  (`{a,b}`), glob characters in a command name or in a git option, `xargs`, `env -S`.
-- `sh|bash|... -c '<script>'` and `eval` are checked recursively; a shell with no visible script is refused.
-- anything it cannot split (an unclosed quote, a trailing backslash) is refused.
+The splitting follows bash (Claude Code's Bash tool runs Git Bash on Windows); zsh-only syntax is not modelled, only
+refused where it shows (an unquoted `(` stuck to a word). It is an allow-list, not a list of known tricks:
+- every command word must be `git` or one of a few plain readers (`PLAIN_COMMANDS`), or a command the run allowed
+  exactly (the acceptance check, passed as `--allow <command>`); shells, `eval`, `exec`, `env`, `nice`, `alias`,
+  `xargs`, function definitions and `{ ...; }` groups are refused;
+- git: only read-only subcommands (`GIT_READ_SUBCOMMANDS`); `--output` in any abbreviation, `--ext-diff`,
+  `--textconv`, `git grep -O` / `--open-files-in-pager` refused anywhere; global `-c` / `--config-env` /
+  `--exec-path=` / `-p` / `--paginate` refused; unquoted `*`, `?`, `[` in a git argument before `--` refused (a file
+  named `--output=x` would expand into one);
+- any environment assignment is refused, except `GIT_PAGER=cat` / `PAGER=cat` (or empty) (`HOME=.` would make git
+  read a committed `.gitconfig`);
+- output redirection to anything but /dev/null, here-documents, any `$` outside single quotes, backticks, process
+  substitution, brace expansion (nested too), C0 control characters other than tab and newline, and anything it
+  cannot split (an unclosed quote, a trailing backslash) are refused.
 
 Not covered (#682): repository config that runs programs on its own (`diff.external` without `--ext-diff`,
-textconv drivers, `core.fsmonitor`). Other commands are left to the allow-list.
+textconv drivers, `core.fsmonitor`).
 
 Standard library only and no package imports: Claude Code starts this file directly with ccx's own interpreter."""
 from __future__ import annotations
@@ -30,16 +34,23 @@ import sys
 from pathlib import Path
 
 GUARD_TIMEOUT_S = 30
-SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "busybox"}
-# commands that never run their arguments: a word like `sh` after them is data, not a shell
-PLAIN_COMMANDS = {"ls", "cat", "echo", "printf", "head", "tail", "wc", "grep", "rg", "pwd", "true", "false", "test"}
+MIN_CLAUDE_VERSION = (2, 1, 295)          # `onFailure` on command hooks (Claude Code hooks docs)
+# readers that never run, or write through, their arguments
+PLAIN_COMMANDS = {"ls", "cat", "head", "tail", "wc", "grep", "pwd", "echo", "printf", "true", "false", "cd", "cut",
+                  "tr", "test"}
+GIT_NAMES = {"git", "git.exe"}
+GIT_READ_SUBCOMMANDS = {"status", "diff", "log", "show", "blame", "rev-parse", "ls-files", "ls-tree", "cat-file",
+                        "shortlog", "describe", "rev-list", "diff-tree", "diff-files", "diff-index", "merge-base",
+                        "name-rev", "grep", "version", "help", "range-diff", "whatchanged"}
 OUTPUT_OPS = {">", ">>", ">|", "&>", "&>>", "<>"}
 DUP_OPS = {">&", "<&"}
 INPUT_OPS = {"<", "<<<"}
 SEPARATORS = {";", "&", "&&", "||", "|", "|&", "(", ")", ";;", ";&", ";;&", "\n"}
 # longest first, so `&>>` wins over `&>` and `&`
 OPERATORS = sorted({*OUTPUT_OPS, *DUP_OPS, *INPUT_OPS, *SEPARATORS, "<<", "<<-"} - {"\n"}, key=len, reverse=True)
-ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
+ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$", re.S)
+SAFE_ASSIGNMENTS = {"GIT_PAGER=cat", "GIT_PAGER=", "PAGER=cat", "PAGER="}
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 # git's global options that take the next word as their value when written without `=`
 GIT_GLOBAL_WITH_VALUE = {"-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--list-cmds"}
 
@@ -49,25 +60,26 @@ class Refuse(Exception):
 
 
 class Word:
-    __slots__ = ("text", "glob", "brace", "quoted")
+    __slots__ = ("text", "glob", "brace", "quoted", "raw_assign")
 
     def __init__(self) -> None:
         self.text, self.glob, self.brace, self.quoted = "", False, False, False
+        self.raw_assign = None             # True when the word starts `NAME=` with NAME unquoted (a real assignment)
 
 
 def _lex(cmd: str) -> list[tuple[str, object]]:
-    """Split a command line like a POSIX shell would before running it: ("word", Word) and ("op", str) tokens.
+    """Split a command line like bash would before running it: ("word", Word) and ("op", str) tokens.
     Refuses what it cannot split statically."""
     out: list[tuple[str, object]] = []
     w: Word | None = None
-    brace_open = brace_list = False    # an unquoted `{` in the current word; a `,` or `..` after it
+    depth = 0                              # unquoted `{` not yet closed in the current word
     i, n = 0, len(cmd)
 
     def end() -> None:
-        nonlocal w, brace_open, brace_list
+        nonlocal w, depth
         if w is not None:
             out.append(("word", w))
-        w, brace_open, brace_list = None, False, False
+        w, depth = None, 0
 
     def cur() -> Word:
         nonlocal w
@@ -77,7 +89,7 @@ def _lex(cmd: str) -> list[tuple[str, object]]:
 
     while i < n:
         c = cmd[i]
-        if c in " \t\r":
+        if c in " \t":
             end()
             i += 1
         elif c == "\n":
@@ -91,7 +103,7 @@ def _lex(cmd: str) -> list[tuple[str, object]]:
             if i + 1 >= n:
                 raise Refuse("cannot parse: trailing backslash")
             if cmd[i + 1] == "\n":
-                i += 2                 # line continuation
+                i += 2                     # line continuation
                 continue
             cur().text += cmd[i + 1]
             cur().quoted = True
@@ -115,7 +127,8 @@ def _lex(cmd: str) -> list[tuple[str, object]]:
                     i += 1
                     break
                 if d in "$`":
-                    raise Refuse("shell expansion inside double quotes ($ or `) is not allowed in read mode")
+                    raise Refuse("shell expansion inside double quotes ($ or `) is not allowed in read mode; "
+                                 "use single quotes")
                 if d == "\\" and i + 1 < n and cmd[i + 1] in '$`"\\\n':
                     if cmd[i + 1] != "\n":
                         word.text += cmd[i + 1]
@@ -130,10 +143,12 @@ def _lex(cmd: str) -> list[tuple[str, object]]:
         elif c in ";&|()<>":
             if c in "<>" and i + 1 < n and cmd[i + 1] == "(":
                 raise Refuse("process substitution is not allowed in read mode")
+            if c == "(" and w is not None:
+                raise Refuse("a `(` stuck to a word (a function definition or zsh syntax) is not allowed in read mode")
             op = next(o for o in OPERATORS if cmd.startswith(o, i))
             if op in OUTPUT_OPS | DUP_OPS | INPUT_OPS | {"<<", "<<-"} and w is not None \
                     and not w.quoted and w.text.isdigit():
-                w = None               # `2>`: a file descriptor number, not a word
+                w = None                   # `2>`: a file descriptor number, not a word
             end()
             if op in ("<<", "<<-"):
                 raise Refuse("here-documents are not allowed in read mode")
@@ -141,15 +156,16 @@ def _lex(cmd: str) -> list[tuple[str, object]]:
             i += len(op)
         else:
             word = cur()
+            if word.raw_assign is None:
+                word.raw_assign = bool(re.match(r"[A-Za-z_][A-Za-z0-9_]*\+?=", cmd[i:])) and not word.text
             if c in "*?[":
                 word.glob = True
             elif c == "{":
-                brace_open, brace_list = True, False
-            elif brace_open and (c == "," or cmd.startswith("..", i)):
-                brace_list = True
-            elif brace_open and c == "}":
-                word.brace = word.brace or brace_list     # `{a,b}` / `{1..3}`; `@{u}..HEAD` is not a list
-                brace_open = False
+                depth += 1
+            elif c == "}" and depth:
+                depth -= 1
+            elif depth and (c == "," or cmd.startswith("..", i)):
+                word.brace = True          # `{a,b}`, `{1..3}`, `{a,{b}}`; `@{u}..HEAD` closes first, so not a list
             word.text += c
             i += 1
     end()
@@ -179,25 +195,12 @@ def _commands(tokens: list[tuple[str, object]]) -> list[list[Word]]:
     return [c for c in cmds if c]
 
 
-def _base(name: str) -> str:
-    return re.split(r"[\\/]", name)[-1].lower()
-
-
-def _check_assignment(w: Word) -> None:
-    m = ASSIGN.match(w.text)
-    if not m:
-        return
-    name, value = m.group(1), m.group(2)
-    if name in ("GIT_PAGER", "PAGER") and value in ("", "cat"):
-        return
-    if name.startswith("GIT_") or name == "PAGER":
-        raise Refuse(f"setting {name} is not allowed in read mode (it can make git run a program or write)")
-
-
 def _check_git(args: list[Word]) -> None:
     k = 0
     while k < len(args):                             # git's own options, before the subcommand
         a = args[k].text
+        if args[k].glob:
+            raise Refuse(f"glob characters in a git argument ({a}) are not allowed in read mode")
         if not a.startswith("-"):
             break
         if a.startswith("-c") or a.startswith("--config-env"):
@@ -207,12 +210,18 @@ def _check_git(args: list[Word]) -> None:
         if a in ("-p", "--paginate"):
             raise Refuse("git -p / --paginate is not allowed in read mode (the pager is a program)")
         k += 2 if a in GIT_GLOBAL_WITH_VALUE else 1
-    if k < len(args) and args[k].text == "format-patch":
-        raise Refuse("git format-patch writes files; not allowed in read mode")
-    for w in args[k:]:
+    sub = args[k].text if k < len(args) else ""
+    if sub and sub not in GIT_READ_SUBCOMMANDS:
+        raise Refuse(f"git {sub} is not a read-only git command; not allowed in read mode")
+    past_dashdash = False
+    for w in args[k + 1:]:
         a = w.text
-        if a.startswith("-") and w.glob:
-            raise Refuse(f"glob characters in a git option ({a}) are not allowed in read mode")
+        if a == "--" and not w.quoted:
+            past_dashdash = True                     # what follows is a pathspec; still checked below (conservative)
+        elif w.glob and not past_dashdash:
+            raise Refuse(f"glob characters in a git argument ({a}) are not allowed in read mode before `--`")
+        if sub == "grep" and a.startswith("-") and not a.startswith("--") and "O" in a[1:]:
+            raise Refuse("git grep -O runs a program; not allowed in read mode")
         if not a.startswith("--"):
             continue
         name = a[2:].split("=", 1)[0].lower()
@@ -222,85 +231,83 @@ def _check_git(args: list[Word]) -> None:
             raise Refuse("git --ext-diff runs a configured program; not allowed in read mode")
         if len(name) >= 5 and "textconv".startswith(name):
             raise Refuse("git --textconv runs a configured program; not allowed in read mode")
+        if len(name) >= 4 and "open-files-in-pager".startswith(name):
+            raise Refuse("git grep --open-files-in-pager runs a program; not allowed in read mode")
 
 
-def _check_simple(words: list[Word], depth: int) -> None:
+def _check_simple(words: list[Word]) -> None:
     for w in words:
         if w.brace:
             raise Refuse(f"brace expansion ({w.text}) is not allowed in read mode")
-        _check_assignment(w)
     rest = list(words)
-    while rest and ASSIGN.match(rest[0].text):
+    while rest and rest[0].raw_assign:
+        if rest[0].text not in SAFE_ASSIGNMENTS:
+            m = ASSIGN.match(rest[0].text)
+            raise Refuse(f"setting {m.group(1) if m else rest[0].text} is not allowed in read mode "
+                         "(only GIT_PAGER=cat / PAGER=cat)")
         rest.pop(0)
     if not rest:
         return
-    if rest[0].glob:
-        raise Refuse(f"glob characters in a command name ({rest[0].text}) are not allowed in read mode")
-    names = [_base(w.text) for w in rest]
-    # A plain reader (`ls sh`) only gets the git scan below; any other command is scanned for wrapped shells,
-    # eval, xargs and env -S anywhere, since `sudo -u x bash -c ...` hides the real command name.
-    plain = names[0] in PLAIN_COMMANDS
-    if not plain and "xargs" in names:
-        raise Refuse("xargs is not allowed in read mode (its arguments cannot be checked)")
-    if not plain and "env" in names:
-        after = rest[names.index("env") + 1:]
-        if any(w.text in ("-S", "--split-string") or w.text.startswith(("-S", "--split-string=")) for w in after):
-            raise Refuse("env -S is not allowed in read mode")
-    for j, name in enumerate(names):
-        if plain and name not in ("git", "git.exe"):
-            continue
-        if name == "eval":
-            check(" ".join(w.text for w in rest[j + 1:]), depth + 1)
-            return
-        if name in SHELLS or (name.endswith(".exe") and name[:-4] in SHELLS):
-            opts = rest[j + 1:]
-            for m, w in enumerate(opts):
-                if w.text.startswith("-") and not w.text.startswith("--") and "c" in w.text[1:]:
-                    if m + 1 >= len(opts):
-                        raise Refuse("cannot parse: shell -c without a script")
-                    check(opts[m + 1].text, depth + 1)
-                    return
-            raise Refuse(f"running {name} without a visible -c script is not allowed in read mode")
-        if name in ("git", "git.exe"):
-            _check_git(rest[j + 1:])
-            return
+    head = rest[0]
+    if head.glob:
+        raise Refuse(f"glob characters in a command name ({head.text}) are not allowed in read mode")
+    if "/" in head.text or "\\" in head.text:     # `./cat` could be a script the repo ships
+        raise Refuse(f"a command given by path ({head.text}) is not allowed in read mode; use the bare name")
+    name = head.text.lower()
+    if name in GIT_NAMES:
+        _check_git(rest[1:])
+        return
+    if name not in PLAIN_COMMANDS:            # a plain reader never runs its arguments, so they need no check
+        raise Refuse(f"`{head.text}` is not a read-only command ccx allows in read mode")
 
 
-def check(cmd: str, depth: int = 0) -> str | None:
-    """None when the command may run in read mode, else the reason it may not. Never raises."""
+def check(cmd: str, allow: tuple[str, ...] = ()) -> str | None:
+    """None when the command may run in read mode, else the reason it may not. Never raises. `allow`: whole commands
+    the run allowed exactly (the acceptance check), accepted as they are."""
     try:
-        if depth > 8:
-            raise Refuse("cannot parse: shell nesting too deep")
+        if not isinstance(cmd, str) or not cmd.strip():
+            raise Refuse("empty command")
+        if cmd in allow:
+            return None
+        if CONTROL.search(cmd):
+            raise Refuse("control characters other than tab and newline are not allowed in read mode")
         for words in _commands(_lex(cmd)):
-            _check_simple(words, depth)
+            _check_simple(words)
         return None
     except Refuse as e:
-        if depth:
-            raise
         return str(e)
-    except Exception as e:                             # noqa: BLE001 - a bug here must refuse, not allow
-        if depth:
-            raise Refuse(f"cannot parse: {type(e).__name__}") from e
+    except Exception as e:                           # noqa: BLE001 - a bug here must refuse, not allow
         return f"cannot parse: {type(e).__name__}"
 
 
-def hook_settings() -> dict:
+def parse_version(text: str) -> tuple[int, ...] | None:
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", text or "")
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def hook_settings(allow: tuple[str, ...] = ()) -> dict:
     """The `hooks` block ccx merges into a read-mode Claude sub-agent's --settings."""
+    args = ["-I", str(Path(__file__).resolve())]
+    for a in allow:
+        args += ["--allow", a]
     return {"PreToolUse": [{"matcher": "Bash", "hooks": [{
-        "type": "command", "command": sys.executable, "args": ["-I", str(Path(__file__).resolve())],
+        "type": "command", "command": sys.executable, "args": args,
         "timeout": GUARD_TIMEOUT_S, "onFailure": "block"}]}]}
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """Hook entry: the tool call as JSON on stdin; exit 2 with the reason on stderr refuses it, exit 0 lets the
-    normal permission rules decide."""
+    normal permission rules decide. Anything missing or unreadable is refused."""
+    argv = sys.argv[1:] if argv is None else argv
+    allow = tuple(argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--allow")
     try:
-        data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}")
-        if data.get("tool_name") != "Bash":
-            return 0
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
+        tool = data.get("tool_name")
+        if isinstance(tool, str) and tool and tool != "Bash":
+            return 0                                 # the matcher is Bash; another tool is not ours to judge
         command = (data.get("tool_input") or {}).get("command")
-        reason = check(command) if isinstance(command, str) else "cannot parse: no command"
-    except Exception as e:                             # noqa: BLE001
+        reason = check(command, allow) if tool == "Bash" else "no tool_name in the hook input"
+    except Exception as e:                           # noqa: BLE001
         reason = f"cannot read the tool call: {type(e).__name__}"
     if reason:
         sys.stderr.write(f"ccx read mode refused this command: {reason}\n")

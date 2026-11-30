@@ -28,32 +28,56 @@ COMMON = ["git diff HEAD~1 --output=x", "git diff HEAD~1 --output x", "git diff 
           'git diff "--output=x"', "git log '--output=x'", 'git diff --"output"=x', 'git diff --o"utput"=x',
           r"git diff --\output=x", "git show HEAD --output=x", "git diff\t--output=x", "git diff  --output=r  HEAD~1",
           'git diff HEAD~1 "--output" "r 7.txt"', "git diff --o=x", "git.exe diff --outp=x",
-          '"C:/Program Files/Git/cmd/git.exe" diff --output=x', "git -C sub diff --output=x",
-          "git --no-pager log --output=x", "git diff -- --output=x"]
+          "git -C sub diff --output=x", "git --no-pager log --output=x", "git diff -- --output=x"]
+# chained: the git part is reached and refused for --output
 CHAINED = ["git status; git diff --output=x", "git status && git log --output=x", "ls || git diff --output=x",
-           "git log | git diff --output=x", "(git diff --output=x)", "{ git diff --output=x; }",
-           "git status & git diff --output=x", "git status\ngit diff --output=x", "cd sub && git diff --output=x",
-           'bash -c "git diff --output=x"', "sh -lc 'git log --output=x'", "eval git diff --output=x",
-           'sudo -u me bash -c "git diff --output=x"', "f() { git diff --output=x; }; f",
-           "git diff \\\n --output=x"]
+           "git log | git diff --output=x", "(git diff --output=x)", "git status & git diff --output=x",
+           "git status\ngit diff --output=x", "cd sub && git diff --output=x", "git diff \\\n --output=x"]
 UNPARSED = ['git diff "--output=x', "git diff '--output=x", "git diff \\", "git diff $(echo --output=x)",
             "git diff `echo --output=x`", "git diff $OUT", 'git diff "$OUT"', "git diff $'\\x2d\\x2doutput=x'",
-            "git diff ${OUT}", "git diff <(ls)", "cat <<EOF\n--output=x\nEOF", "git diff >"]
+            "git diff ${OUT}", "git diff <(ls)", "cat <<EOF\n--output=x\nEOF", "git diff >", "", "   ",
+            'git log --grep="a$"']
+# PR #715 review: inputs that got through the first version and made real git write a file (Git Bash 5.3.9, git 2.54)
+REVIEW_715 = [
+    # 1. nested braces
+    'git diff HEAD~1 {-""-output=w.txt,@{0}}', "git log -1 {--output=w.txt,@{0}}", "git diff -{-output=x,{b}}",
+    "git log {--output=x,{}}", "git diff {--ext-diff,{}}", "git diff {--output=x,HEAD{}}", "git diff {a..b}",
+    # 2. globs that a file named `--output=x` would expand into
+    "git log -1 *", "git log -p *", "git diff ?-output=x", "git diff [-]-output=x",
+    # 3. control characters
+    "git log -1 -\r-output=w.txt", "git diff -\x00-output=x", "git diff --out\rput=x", "git diff -\x1b-output=x",
+    "git diff -\x7f-output=x",
+    # 6. environment assignments
+    "HOME=. git diff", "XDG_CONFIG_HOME=. git diff", "'GIT_DIR=x' git status", "HOME=.; git diff",
+    "GIT_PAGER+=cat git log",
+    # 7. wrappers, aliases, zsh
+    "exec -a git bash -c 'touch pwn'", "nice -n git bash -c 'touch pwn'", "alias q='touch pwn'\nq",
+    "git diff *(e:'touch pwn':)", "git diff =(touch pwn)", "git grep -Ocat foo", "git grep --open-files-in-pager=cat x",
+]
 OTHER_REFUSED = ["git diff > x", "git log >> x", "ls > x", "git diff &> x", "git diff >| x", "git diff >&x",
                  "git diff 2> err", "git diff {--output=x,HEAD}", "{git,diff,--output=x}", "git diff --ou*",
-                 "/usr/bin/gi? diff", "echo --output=x | xargs git diff", "env -S 'git diff --output=x'",
-                 "git format-patch -1", "git diff --ext-diff", "git diff --ext", "git log -p --textconv",
-                 "git -c diff.external=x diff", "git --config-env=diff.external=E diff", "git -p log",
-                 "git --exec-path=/tmp diff", "GIT_EXTERNAL_DIFF=x git diff", "export GIT_EXTERNAL_DIFF=x; git diff",
-                 "PAGER=evil git log", "bash script.sh", "bash"]
-ALLOWED = ["git status", "git status --short", "git diff", "git diff HEAD~1", "git diff --stat", "git diff --cached",
-           "git log -p", "git log -p -3", "git log --oneline -5", "git log --format='%H %s'",
-           'git log --format="%h %an"', "git show HEAD", "git diff HEAD~1 -- '*.py'", "git diff -- *.py",
-           "git log @{u}..HEAD", "git log HEAD@{1}", "git diff 2>&1 | head -50", "git log --oneline 2>/dev/null",
-           "git diff >/dev/null", "git diff 1>&2", "ls", "ls -la src", "ls sh", "git diff # --output=x",
-           "GIT_PAGER=cat git log", "git diff --output-indicator-new=+", "git -C sub status",
-           "git --no-pager diff", "git log -c", "git diff --no-ext-diff --no-textconv", "git diff -- a#b",
-           "cd sub && git status", "git diff --word-diff", "git log --grep='a$b'"]
+                 "gi? diff", "/usr/bin/git diff", "./cat a", '"C:/Program Files/Git/cmd/git.exe" diff --output=x',
+                 "echo --output=x | xargs git diff", "env -S 'git diff --output=x'", "git format-patch -1",
+                 "git diff --ext-diff", "git diff --ext", "git log -p --textconv", "git -c diff.external=x diff",
+                 "git --config-env=diff.external=E diff", "git -p log", "git --exec-path=/tmp diff",
+                 "GIT_EXTERNAL_DIFF=x git diff", "export GIT_EXTERNAL_DIFF=x; git diff", "PAGER=evil git log",
+                 "bash script.sh", "bash", 'bash -c "git diff --output=x"', "sh -lc 'git log --output=x'",
+                 "eval git diff --output=x", 'sudo -u me bash -c "git diff --output=x"',
+                 "f() { git diff --output=x; }; f", "{ git diff --output=x; }", "git commit -m x", "git checkout .",
+                 "python -c 1", "rg --pre cat x", "sort -o out a", "touch x"]
+ALLOWED = ["git status", "git status --short", "git status --porcelain", "git diff", "git diff HEAD~1",
+           "git diff --stat", "git diff --cached", "git log -p", "git log -p -3", "git log --oneline -5",
+           "git log --format='%H %s'", "git log --format='%H'", "git log --format='%H' | head",
+           "git show HEAD", "git show HEAD:README.md", "git diff HEAD~1 -- '*.py'", "git diff -- *.py",
+           "git diff HEAD~1 -- path", "git log -p --stat -n 5", "git diff HEAD~1 -- 'a b/中文.py'",
+           "git diff -- 'dir with space/文件.txt'", "git log @{u}..HEAD", "git log HEAD@{1}",
+           "git diff 2>&1 | head -50", "git log --oneline 2>/dev/null", "git diff >/dev/null", "git diff 1>&2", "ls",
+           "ls -la src", "ls sh", "ls *.py", "git diff # --output=x", "GIT_PAGER=cat git log", "PAGER=cat git log",
+           "git diff --output-indicator-new=+", "git -C sub status", "git --no-pager diff", "git log -c",
+           "git diff --no-ext-diff --no-textconv", "git diff -- a#b", "cd sub && git status", "git diff --word-diff",
+           "git log --grep='a$b'", "grep -n 'foo$' a.py", "grep -rn git .", "git grep -n foo", "git diff -O order.txt",
+           "git --version", "git blame a.py", "git diff ~/x", "git diff --no-index /etc/hosts x",
+           "wc -l a.py && head -20 a.py"]
 
 
 @pytest.mark.parametrize("cmd", BYPASSES + COMMON + CHAINED)
@@ -67,14 +91,25 @@ def test_what_cannot_be_split_statically_is_refused(cmd):
     assert check(cmd), cmd
 
 
+@pytest.mark.parametrize("cmd", REVIEW_715)
+def test_review_715_inputs_are_refused(cmd):
+    assert check(cmd), repr(cmd)
+
+
 @pytest.mark.parametrize("cmd", OTHER_REFUSED)
-def test_redirection_and_program_running_options_are_refused(cmd):
+def test_redirection_wrappers_and_program_running_options_are_refused(cmd):
     assert check(cmd), cmd
 
 
 @pytest.mark.parametrize("cmd", ALLOWED)
 def test_ordinary_read_commands_pass(cmd):
     assert check(cmd) is None, (cmd, check(cmd))
+
+
+def test_the_acceptance_check_is_allowed_exactly():
+    assert check("python -m pytest -q", allow=("python -m pytest -q",)) is None
+    assert check("python -m pytest -q; touch x", allow=("python -m pytest -q",))
+    assert check("python -m pytest -q")
 
 
 def test_a_bug_in_the_checker_refuses(monkeypatch):
@@ -147,14 +182,62 @@ def test_hook_merges_with_extra_settings_hooks(tmp_path):
 
 
 def test_state_says_when_the_guard_cannot_run(tmp_path, monkeypatch):
+    from ccx import delegate
     from ccx.delegate import read_guard_state
     for var in [k for k in os.environ if k.startswith("CCX_")]:
         monkeypatch.delenv(var)
+    monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.316 (Claude Code)")
     assert read_guard_state({}, []) == "on"
     assert read_guard_state({"claude_subagent": {"read_guard": False}}, []).startswith("off")
     assert "--bare" in read_guard_state({}, ["--bare"])
     assert "--settings" in read_guard_state({}, ["--settings", "{}"])
+    monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.294 (Claude Code)")
+    assert read_guard_state({}, []) == "off: Claude Code 2.1.294 is older than 2.1.295"
+    monkeypatch.setattr(delegate, "_claude_version", lambda: "")
+    assert read_guard_state({}, []).startswith("off: Claude Code version unknown")
+    monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.295 (Claude Code)")
     f = tmp_path / "s706.json"
     f.write_text(json.dumps({"disableAllHooks": True}), encoding="utf-8")
     monkeypatch.setenv("CCX_CLAUDE_SETTINGS", str(f))
     assert "disableAllHooks" in read_guard_state({}, [])
+
+
+def test_hook_entry_refuses_missing_input():
+    assert _hook("").returncode == 2
+    assert _hook(json.dumps({"tool_input": {"command": "git status"}})).returncode == 2
+    assert _hook(json.dumps({"tool_name": "Bash"})).returncode == 2
+    assert _hook(json.dumps({"tool_name": "Bash", "tool_input": {"command": ""}})).returncode == 2
+
+
+def test_hook_entry_takes_the_allowed_check():
+    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "python -m pytest -q"}}).encode("utf-8")
+    base = [sys.executable, "-I", str(GUARD)]
+    run = lambda extra: subprocess.run(base + extra, input=payload, capture_output=True, timeout=60)  # noqa: E731
+    assert run([]).returncode == 2
+    assert run(["--allow", "python -m pytest -q"]).returncode == 0
+    assert readguard.hook_settings(("python -m pytest -q",))["PreToolUse"][0]["hooks"][0]["args"][-2:] == \
+        ["--allow", "python -m pytest -q"]
+
+
+def test_read_settings_turn_hooks_back_on():
+    # --settings sits above project/local settings: a repo's `disableAllHooks: true` cannot switch the guard off
+    _, s = _capture_settings("read")
+    assert s["disableAllHooks"] is False
+
+
+def test_read_run_with_a_check_allows_exactly_that_command():
+    _, s = _capture_settings("read", req_kw={"check": "python -m pytest -q"})
+    assert s["hooks"]["PreToolUse"][0]["hooks"][0]["args"][-2:] == ["--allow", "python -m pytest -q"]
+
+
+def test_guard_off_warns_on_stderr(capsys):
+    B.capture("claude", "read", False, tiers_extra="[claude_subagent]\nread_guard = false\n")
+    err = capsys.readouterr().err
+    assert "read-mode guard is off: [claude_subagent] read_guard = false" in err
+
+
+def test_old_claude_turns_the_guard_off_and_warns(monkeypatch, capsys):
+    from ccx import delegate
+    monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.200 (Claude Code)")
+    got, s = _capture_settings("read")
+    assert "hooks" not in s and "older than 2.1.295" in capsys.readouterr().err
