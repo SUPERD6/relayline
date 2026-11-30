@@ -21,8 +21,9 @@ is what `ccx lead`, `ccx sum` and `ccx fresh` are for. `ccx report` shows the di
 **I'm on a subscription, not the API.** Costs are shown at API prices so runs can be compared; the dashboard also
 shows how much of each tool's quota went where. When one tool runs out, the work moves to the other (experimental: tested with stand-ins only, no real quota stop yet).
 
-**Is it safe to let a sub-agent edit files?** Edits stay in the task's folder, every write run is snapshotted for
-`ccx undo`, and `--mode read` or `--worktree` keep your tree untouched. Details in [SECURITY.md](../SECURITY.md).
+**Is it safe to let a sub-agent edit files?** With Codex, edits stay inside the workspace sandbox. Claude's allow-list is not a sandbox: its `git`, `python`,
+`npm` and `node` commands can write outside the folder. For a repo you do not trust, use `--worktree` or
+`--mode read`. Every write run is snapshotted for `ccx undo`, and those two options keep your tree untouched. Details in [SECURITY.md](../SECURITY.md).
 
 **Read-only or allowed to edit?** Without `--mode`, ccx decides from the task text: analysis words (review,
 explain, compare, 分析, 解释 …) mean read-only, edit words (fix, add, refactor, 修复, 改成 …) mean it may edit, and
