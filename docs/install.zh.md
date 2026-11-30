@@ -17,6 +17,19 @@ Linux 和 macOS 检查都用假 CLI，不是真实智能体；macOS 证据只有
 这些是 **engineering check**，不能证明真实额度接力、省钱或提速。
 `ccx setup` 开头与 README 一样只介绍三点：实验性额度接力、共享记忆/上下文、跨工具一本账；接线和可选 selftest 不变。
 
+### Linux 和 macOS 上的新手走查（CI）
+
+`python scripts/ci/walkthrough.py --allow-download`（或 `--wheelhouse <目录>`）从源码检出出发，用假 CLI 做新用户会做的事，
+并给每一步计时：构建 wheel、装进干净 venv（不是 editable）、确认 PATH 上的 `claude`/`codex` 是 `tests/fakes` 里
+可执行的假 CLI、在全新 HOME 下跑 `ccx setup`（先预览，再无终端的默认路径）、`ccx doctor`，然后在一个小 git 仓库里跑
+**README 自己写的第一条 `ccx run ... --check`**（从 README.md 读出来），最后检查回执（`run.json`，check 通过）和账本行都在。
+workflow `.github/workflows/walkthrough.yml` 在 ubuntu 和 macOS、Python 3.11 和 3.13 上跑它：手动触发、推送到 main、每周一次、
+以及改到 setup、sync、doctor、`pyproject.toml`、README、走查脚本、假 CLI 或该 workflow 本身的 PR；每步分钟数写进 job summary。
+已知因产品问题失败的步骤会标成「Known issue」并带 issue 号，不会悄悄跳过。
+
+它**不证明**真实 `claude`/`codex` 的登录、额度或模型行为，也不证明从 GitHub 安装插件，也不管 Windows（tests job 覆盖 Windows）；
+人工走查仍是 [#555](https://github.com/SUPERD6/relayline/issues/555)。它是对上面 `scripts/walkthrough.py` 的补充，不是替代。
+
 ## 安装
 
 需要 Python 3.11+（只用标准库），并且 `codex` 和 `claude` 两个 CLI 都已登录；`dsh`（DeepSeek Harness）可选；`gemini` 可选，且只能当子智能体（适配器按它的文档写的，没真跑过）。

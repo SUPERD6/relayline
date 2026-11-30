@@ -1,0 +1,76 @@
+name: walkthrough
+# A newcomer's path on Linux and macOS (issue #621): build the wheel, install it (not editable) into a clean venv, put
+# stand-in claude/codex CLIs on PATH, run `ccx setup` and `ccx doctor` under a fresh HOME, then the README's first
+# `ccx run ... --check` in a tiny git repo, and check the receipt and the ledger row. The logic is in
+# scripts/ci/walkthrough.py (run it locally the same way); this file only calls it and keeps the logs.
+# Stand-in CLIs only: no real claude/codex login, quota or model behaviour is exercised (the human walkthrough is #555).
+# It runs only when something a newcomer's first minutes depend on changes, so an ordinary PR's CI is not slower.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ccx/setup.py"
+      - "ccx/sync.py"
+      - "ccx/doctor.py"
+      - "pyproject.toml"
+      - "config/**"
+      - "skills/**"
+      - "hub-seed/**"
+      - "README.md"
+      - "scripts/ci/walkthrough.py"
+      - "scripts/walkthrough.py"
+      - "tests/fakes/fake_claude.py"
+      - "tests/fakes/fake_codex.py"
+      - "tests/fakes/fake_log.py"
+      - ".github/workflows/walkthrough.yml"
+  pull_request:
+    paths:
+      - "ccx/setup.py"
+      - "ccx/sync.py"
+      - "ccx/doctor.py"
+      - "pyproject.toml"
+      - "config/**"
+      - "skills/**"
+      - "hub-seed/**"
+      - "README.md"
+      - "scripts/ci/walkthrough.py"
+      - "scripts/walkthrough.py"
+      - "tests/fakes/fake_claude.py"
+      - "tests/fakes/fake_codex.py"
+      - "tests/fakes/fake_log.py"
+      - ".github/workflows/walkthrough.yml"
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"      # weekly: main changes outside the paths above (cli, delegate, ledger, ...) still get checked
+permissions:
+  contents: read
+concurrency:
+  group: walkthrough-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  walkthrough:
+    name: walkthrough (${{ matrix.os }}, ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: build dependencies (the walkthrough itself runs offline)
+        run: |
+          python -m pip download --only-binary=:all: --no-deps --dest "$RUNNER_TEMP/wheels" "setuptools>=77" wheel
+      - name: walkthrough (per-step minutes go to the job summary)
+        run: python scripts/ci/walkthrough.py --wheelhouse "$RUNNER_TEMP/wheels" --out "$RUNNER_TEMP/walkthrough"
+      - name: keep the logs of a failed walkthrough
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: walkthrough-logs-${{ matrix.os }}-${{ matrix.python }}
+          path: ${{ runner.temp }}/walkthrough/logs
+          retention-days: 7
