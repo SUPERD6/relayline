@@ -13,7 +13,7 @@ arm definitions, the filler, the argv changes, the stream facts and the descript
 
 No model is called by importing or testing this file. What is NOT verified here (Unknown until the #547 smoke test):
 that `sonnet[1m]` is accepted by the installed Claude Code and plan, that the filler's real token count matches
-`--fill-chars-per-token`, and that `result.usage` of a native-sub-agent turn includes the sub-agent's tokens (the
+`--fill-chars-per-token` for the heavy tier (the main tier was calibrated once, #617), and that `result.usage` of a native-sub-agent turn includes the sub-agent's tokens (the
 cost check fails closed if it does not: the row is cost-unknown, never wrong).
 """
 from __future__ import annotations
@@ -31,7 +31,13 @@ TIERS = {"main": 225_000, "heavy": 360_000}
 TIER_SOURCE = ("docs/ROADMAP.md (2026-11-25): real lead re-read median 225,389 (cache read); total input p75 358,902; "
                "#532")
 LEAD_MODEL = "sonnet[1m]"                       # a 225k+ context does not fit the default 200k window
-DEFAULT_CHARS_PER_TOKEN = 4.0
+# Measured, not assumed (#617): the 2026-11-29 smoke (Claude Code 2.1.316, claude-sonnet-5-5, main tier 225k, n=1)
+# read this filler at about 3.19 characters per token (900,000 characters -> 281,740 cache_creation tokens); a 4.0
+# assumption filled 287,027 (+27.6%, outside the 15% tolerance). 3.12 filled 225,547 (+0.2%). The heavy tier (360k)
+# uses the same ratio by extrapolation: not measured. Pass --fill-chars-per-token to override.
+DEFAULT_CHARS_PER_TOKEN = 3.12
+CHARS_PER_TOKEN_BASIS = ("measured once, 2026-11-29 smoke (Claude Code 2.1.316, claude-sonnet-5-5, main tier 225k, n=1): "
+                         "3.12 filled +0.2%; heavy tier 360k uses the same ratio, extrapolated and not measured (#617)")
 DEFAULT_TOLERANCE = 0.15                        # |measured - target| / target allowed for the fill
 DEFAULT_FILL_BUDGET = 2.5                       # --max-budget-usd of the fill invocation (main tier), reserved per episode
 HEAVY_FILL_BUDGET = 4.0                         # heavy tier default: more cache to write
@@ -211,7 +217,7 @@ def plan(a, arms) -> dict:
                  for arm in arms if arm in settings},
         "fill": {"tier": getattr(a, "fat_tier", "main"), "target_tokens": tokens, "tiers": dict(TIERS),
                  "tier_source": TIER_SOURCE, "chars_per_token": getattr(a, "fill_chars_per_token", DEFAULT_CHARS_PER_TOKEN),
-                 "chars_per_token_basis": "assumption, Unknown until a smoke run reads the measured fill context",
+                 "chars_per_token_basis": CHARS_PER_TOKEN_BASIS,
                  "tolerance": getattr(a, "fill_tolerance", DEFAULT_TOLERANCE),
                  "fill_budget_usd": getattr(a, "fill_budget", None) or fill_budget_default(getattr(a, "fat_tier", "main")),
                  "per": "episode (once, before its first task); the group stops if a fill is out of range",
