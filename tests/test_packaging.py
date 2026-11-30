@@ -49,6 +49,17 @@ class TestPyPIPage(unittest.TestCase):
         self.assertEqual(sorted(relative_targets(md)), ["docs/a.svg", "docs/b.md", "docs/c.svg", "docs/d.svg",
                                                          "docs/e.md"])
 
+    def test_install_commands_have_no_and_and(self):
+        # Windows PowerShell 5.1 has no `&&` (#659): an install command is one command per line.
+        bad = []
+        for name in ("README.md", "README.zh.md", "docs/install.md", "docs/install.zh.md"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            for block in re.findall(r"^ {0,3}(?:```|~~~).*?\n(.*?)^ {0,3}(?:```|~~~)", text, flags=re.S | re.M):
+                for line in block.splitlines():
+                    if "&&" in line and re.search(r"pipx|pip install|ccx setup|plugin", line):
+                        bad.append(f"{name}: {line.strip()}")
+        self.assertEqual(bad, [])
+
     def test_metadata_for_the_project_page(self):
         with open(ROOT / "pyproject.toml", "rb") as f:
             project = tomllib.load(f)["project"]
