@@ -27,7 +27,7 @@ ccx setup     # setup 只问一个问题；完整步骤见下面「快速开始�
 |---|---|---|
 | **便宜子智能体需要知道的事跟着任务走。** 主导对话里的约定或项目便签，会进到子智能体的派活说明。 | **实测**，[第二轮](docs/research/2026-11-27-round2.zh.md)（2026-11-26/27，Claude 主导）：子智能体是 Codex `gpt-6-luna`，带上时 48 题分别对 46 道（共享上下文）和 45 道（记忆），不带时分别对 2 道和 4 道（两轮，另见[第一轮](docs/research/2026-11-14-unified.zh.md)）；Claude `haiku` 子智能体也 Pass，但目前只有一轮，只算信号，预登记规定第二轮之后才引用数字。 | 题是专门设计成必须有这份信息才能做对的合成题，每题一次，只在一台 Windows 机器上；不说明真实工作里这种情况多常见，也不声称省钱。 |
 | **「做完」是验收通过，收据写明验过多少。** ccx 自己跑你的 `--check`，另一家审查改动，收据写明验收覆盖了什么。 | **代码和测试**（替身 CLI，[`tests/`](tests)）；限制有实测：[pg3b 审计](docs/research/2026-11-03-pg3b-receipts.zh.md)里 29 张自检回执有 15 张没过隐藏测试。 | 验收只有你写的那么好；通过不等于做对。 |
-| **你能随时停，也能撤回。** `ccx stop`、`ccx resume`、`ccx undo`、`--worktree`、自主度 L0–L2。 | **代码和测试**（[`tests/test_stop.py`](tests/test_stop.py)、[`tests/test_adapters.py`](tests/test_adapters.py)）；没有真实使用的实测。 | `undo` 按 ccx 自己的快照还原，只在 git 仓库里（[细节](#你随时能停)）。 |
+| **你能随时停，也能撤回。** `ccx stop`、`ccx resume`、`ccx undo`、`--worktree`、自主度 L0–L2。 | **代码和测试**（[`tests/test_stop.py`](tests/test_stop.py)、[`tests/test_adapters.py`](tests/test_adapters.py)）；`stop`、`resume`、`undo` 也在一台 Windows 机器上真机跑过（见 [STATUS](https://github.com/SUPERD6/relayline/blob/main/docs/STATUS.md)），除此之外没有实测。 | `undo` 按 ccx 自己的快照还原，只在 git 仓库里（[细节](#你随时能停)）。 |
 
 **不承诺：** 省钱或省时间（先用便宜模型是否省钱仍是 Unknown；[各轮实测](docs/measured.zh.md)里派活的墙钟约是自己做的 2.5–5 倍，小而严格接口的任务不值得派）；额度用完后无缝接管（有交接记录，但接管是**实验性**的，没在真实额度耗尽时验证过，见 [docs/relay.zh.md](docs/relay.zh.md)）；
 Claude 子智能体的沙箱（它只是工具白名单，见[安全边界](#安全边界)）；也不承诺验收通过就一定做对。
@@ -218,6 +218,7 @@ package job 也跑同一流程。这些是无凭据的工程检查，不是真�
 | [高级](docs/advanced.zh.md) | 所有命令和配置开关集中一页，每个标上实测 / 实验性 / 已测不推荐 |
 | [实测](docs/measured.zh.md) | 全部测量和局限（留出集运行、第 5 轮对比、单个功能的最好情况 A/B）、省了多少怎么估、核对过的外部事实 |
 | [公开基准](bench/README.zh.md) | 留出集和开发集的题、隐藏测试和我们的结果行：自己重跑这组对比 |
+| [额度接力（实验性）](docs/relay.zh.md) · [取舍地图](docs/map.zh.md) | 额度用完时怎么办（实验性）；把活交给另一个智能体什么时候划算、什么时候不划算 |
 | [共享工作上下文](docs/shared-context.zh.md) · [留言板](docs/board.zh.md) | 开着的会话之间共享什么、怎么共享 |
 | [常见问题和同类项目](docs/faq.zh.md) | 花费、订阅、安全、哪些工具能用；和同类项目有什么不同 |
 | [设计](docs/DESIGN.zh.md) · [决策](docs/DECISIONS.md) · [变更](CHANGELOG.md) | 内部 |
