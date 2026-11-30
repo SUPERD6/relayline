@@ -1315,7 +1315,7 @@ def main(argv=None) -> int:
                             "stop_escalation_rate_above": a.max_escalation_rate, "maximum_operational_envelope_usd": 8,
                             "evidence": "not run", "policy": "independent check only; check.baseline on_fail; new failures only"}
     if a.split in FROZEN:
-        digest = PF.sha256_file(Path(a.tasks_file))
+        digest = a.tasks_sha256.lower() if a.split == BT.SPLIT else PF.sha256_file(Path(a.tasks_file))
         plan.update(tasks_file=str(a.tasks_file), tasks_file_sha256=digest, selection_sha256=digest,
                     src_layout_tasks=sum(t.get("src_layout") is True for t in tasks))
     if a.split == BT.SPLIT:
@@ -1628,6 +1628,9 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
                     if session:
                         session.rows.append(row)
                 row.update({"ok": None, "env_clean": False, "error": type(exc).__name__, "environment_error": True})
+                if getattr(a, "split", None) == BT.SPLIT:       # #631: a failed row still says which layer and cluster it is
+                    for key, value in {"repo": task["repo"], **BT.row_fields(task)}.items():
+                        row.setdefault(key, value)
                 row["known_usd"] = row.get("known_usd", 0) + max(0, child["usd"] - (session.child_total if session else 0))
                 if max_invalid is None or isinstance(exc, KeyboardInterrupt):
                     stopped = "interrupted_or_error"

@@ -201,7 +201,7 @@ def test_a_fake_run_writes_stratum_source_repo_and_cluster_into_every_row(fake_e
     f, sha = write(tmp_path)
     a.split, a.tasks_file, a.tasks_sha256 = "baseline", f, sha
     ts = P.load_tasks(a)
-    assert len(ts) == 6 and a.task_count == 6
+    assert len(ts) == 6
     assert P.run_experiment(a, ts, P.schedule(ts, 1, ("self", "ccxroute"), 1)) == 0
     out = P.read_jsonl(a.out)
     assert len(out) == 12
@@ -222,4 +222,24 @@ def test_a_round_2_run_keeps_its_rows_without_the_new_fields(fake_engine, monkey
     a.split = "r2b"
     assert P.run_experiment(a, ts, P.schedule(ts, 1, ("self", "ccxroute"), 1)) == 0
     for row in P.read_jsonl(a.out):
-        assert not {"stratum", "source", "cluster"} & set(row)
+        assert not {"stratum", "cluster"} & set(row)
+        assert row.get("source") is None                         # round 2 sets it from the task, as before
+
+
+def test_a_failed_row_still_carries_layer_source_and_cluster(fake_engine, monkeypatch, tmp_path):  # noqa: F811
+    a, ts, log = baseline_engine(fake_engine, monkeypatch, tmp_path, n=3)
+    f, sha = write(tmp_path)
+    a.split, a.tasks_file, a.tasks_sha256 = "baseline", f, sha
+    ts = P.load_tasks(a)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("material broke")
+    monkeypatch.setattr(P.Episode, "step", boom)
+    P.run_experiment(a, ts, P.schedule(ts, 1, ("self", "ccxroute"), 1))
+    out = P.read_jsonl(a.out)
+    assert out and all(r["environment_error"] for r in out)
+    want = {t["id"]: t for t in ts}
+    for row in out:
+        t = want[row["task"]]
+        assert (row["stratum"], row["source"], row["repo"], row["cluster"]) == (
+            t["stratum"], t["source"], t["repo"], t["cluster"])

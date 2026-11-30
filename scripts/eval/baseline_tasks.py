@@ -12,8 +12,9 @@ section 2).
            repository in S1 and S2 is one cluster), "authored" for every newly written task. A file that carries a
            `cluster` key must agree with the derived one.
 
-Task order is the file's order and nothing sorts it, so both arms see the same order and the schedule (which alternates
-who runs first) is reproducible from the file alone. The file's SHA-256 must equal --tasks-sha256 before anything is
+Task order is the file's order and nothing sorts it, so both arms see the same order. Who runs first comes from the
+schedule (it alternates by task, starting from the order of --arms), so the dry run's plan, which records both, is what
+reproduces it. The file's SHA-256 must equal --tasks-sha256 before anything is
 parsed, and the bytes that were hashed are the bytes that are parsed.
 
 Only opt-in: nothing here is used unless `--split baseline` is given. This module generates no tasks and ships none.
@@ -72,7 +73,7 @@ def load(path: Path, sha256: str, split: str = SPLIT) -> list[dict]:
         missing = [k for k in TASK_FIELDS if not row.get(k)]
         if missing:
             _fail(f"task {i} ({row['id']}): missing {missing}")
-        if not re.fullmatch(r"[0-9a-f]{40}", str(row["commit"])):
+        if not (isinstance(row["commit"], str) and re.fullmatch(r"[0-9a-f]{40}", row["commit"])):
             _fail(f"task {i} ({row['id']}): commit must be the full 40-hex SHA")
         for key in ("tests", "code"):
             if not isinstance(row[key], list) or not all(isinstance(x, str) and x for x in row[key]):
