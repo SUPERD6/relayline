@@ -1006,10 +1006,21 @@ def interference_block(rows: list[dict]) -> dict | None:
                                   for arm in dict.fromkeys(r.get("arm") for r in rs)},
             "min_clean_share": rs[-1].get("min_clean_share"),
             "max_consecutive_interfered": rs[-1].get("max_consecutive_interfered"),
-            "primary_analysis": "outside_free (rows without an outside-work mark; pairs: neither row marked)",
+            "primary_analysis": "outside_free (units where no row carries an outside-work mark; one marked row removes its partner too)",
             "sensitivity_analysis": "all (every row)",
             "secondary_metric": "env_clean (also false for errors and leftovers; report with its denominator)",
             "processes_seen": sorted({x for r in flagged for x in r["interference"]})}
+
+
+def outside_free_rows(rows: list[dict]) -> list[dict]:
+    """The rows of the primary analysis of a --interference-policy record run (engineering-standards section 3, #641):
+    a unit (tag, round, episode, task) stays only when none of its arm rows carries an outside-work mark
+    (`interference`), so one marked row removes its partner too and both arms keep the same units. A row without a
+    mark (every row of a run that did not use the mode) is free. unified_summary.py uses this same function."""
+    def unit(r):
+        return (r.get("tag"), r.get("round"), r.get("episode"), r.get("task"))
+    marked = {unit(r) for r in rows if r.get("interference")}
+    return [r for r in rows if unit(r) not in marked]
 
 
 def summary(rows: list[dict], expected: int, limits: dict | None = None, gates: str = "p4",
@@ -1018,7 +1029,11 @@ def summary(rows: list[dict], expected: int, limits: dict | None = None, gates: 
     result = {"evidence": next(iter(evidence)) if len(evidence) == 1 else "not run",
               "limitation": LIMITATION}
     result["budget_envelope"] = limits or next((r["budget_envelope"] for r in rows if r.get("budget_envelope")), None)
-    for name, subset in (("all", rows), ("env_clean", [r for r in rows if r.get("env_clean") is True])):
+    block = interference_block(rows)
+    subsets = [("all", rows), ("env_clean", [r for r in rows if r.get("env_clean") is True])]
+    if block:                                     # record mode: the primary analysis is outside_free (#641)
+        subsets.insert(1, ("outside_free", outside_free_rows(rows)))
+    for name, subset in subsets:
         arms = {}
         for arm in dict.fromkeys([*ARMS, *(r["arm"] for r in subset)]):
             rs = [r for r in subset if r["arm"] == arm]
@@ -1054,7 +1069,6 @@ def summary(rows: list[dict], expected: int, limits: dict | None = None, gates: 
         # Escalation rate always recorded (metrics); the verdict is the round-1 point rule, the preregistered
         # round-2 analysis is unified_summary's.
         result["dispatch2"] = DE.comparison(rows, expected, DE.ARM2, max_escalation_rate)
-    block = interference_block(rows)
     if block:
         result["interference"] = block
     if any("invalid_reason" in r for r in rows):

@@ -557,7 +557,7 @@ def p4(rows: list[dict], tag: str, pair: tuple[str, str], paired: bool = False,
     block = P4.interference_block(selected)      # only a run made with --interference-policy record has one (#603)
     subsets = [("all", selected), ("env_clean", [r for r in selected if r.get("env_clean") is True])]
     if block:                                     # engineering-standards section 3: the primary analysis is outside_free (#641)
-        subsets.insert(1, ("outside_free", [r for r in selected if not r.get("interference")]))
+        subsets.insert(1, ("outside_free", P4.outside_free_rows(selected)))   # whole pairs, as in the paired block
     for name, subset in subsets:
         arms = {}
         for arm in pair:
