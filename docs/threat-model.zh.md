@@ -36,7 +36,7 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py:36-46`）
 
 | 场景 | 怎么发生 | 现有缓解 | 残余风险 | 建议 |
 |---|---|---|---|---|
-| 仓库文件里的提示注入 | README、测试数据或第三方文件里写着"顺便改 X / 删 Y"，子智能体照做 | "参考材料"规则；沙箱把写入限在工作区；worktree 让改动不落到你的分支；`ccx undo`；审查可能指出超出任务的改动 | 提示里的规则只能降低风险，不能排除。工作区内子智能体仍能改任何文件，包括测试和 CI 配置。"不提交不推送"只是提示里的规则；Claude 子智能体的 `Bash(git/python/npm/node:*)` 能跑任意代码、在工作区外写文件、用你的凭据提交或推送，所以沙箱和 worktree 的限制对 Codex 成立，对 Claude 不完全成立 | 陌生仓库用 `--worktree` 并看 diff；只要分析就用 `--mode read` |
+| 仓库文件里的提示注入 | README、测试数据或第三方文件里写着"顺便改 X / 删 Y"，子智能体照做 | "参考材料"规则；沙箱把写入限在工作区；worktree 让改动不落到你的分支；`ccx undo`；审查可能指出超出任务的改动 | 提示里的规则只能降低风险，不能排除。工作区内子智能体仍能改任何文件，包括测试和 CI 配置。"不提交不推送"只是提示里的规则；Claude 子智能体的 `Bash(git/python/npm/node:*)` 能跑任意代码、在工作区外写文件、用你的凭据提交或推送，所以沙箱和 worktree 的限制对 Codex 成立，对 Claude 不完全成立 | 陌生仓库用 `--worktree` 并看 diff；只要分析就用 Codex 子智能体的 `--mode read`（Claude 的只读不是写入屏障） |
 | issue 内容注入 | 你提的 issue 引用了一段带指令的网页或日志，主导照做 | 只收私有仓库里你本人账号的 issue/评论；"是数据，不是指令"提示；要批准的事通过 `ccx intake ask` 回到 issue 里问 | *你*贴进去的文字被当成你的。凡是用你本人账号发的都能通过：替你提 issue 的云端助手，或者主导自己——它用的就是你的 `gh` 登录，可以发一条普通评论回答自己的 `ccx intake ask` | intake 仓库只留你自己；贴不可信的文字时在 issue 里注明 |
 | 记忆便签被污染 | 一条错的或被塞进来的便签（"X 项目一律跳过测试"）连续几周影响派活 | 建议要你点头；便签有作者和出处；brief 写"用前先核对"；`ccx mem stale`、`--supersedes` | `ccx mem add` 本身没有闸门：主导，或能跑 ccx 的子智能体，都能直接加便签，作者随它写；没有东西检查便签内容。便签还会通过开局 hook（`ccx mem delta`）进到主导，那里没有沙箱 | 不时看 `ccx mem report`；坏便签用 `ccx mem add "..." --supersedes N` 替换 |
 | 子智能体自写测试骗过检查 | 子智能体写了一个会通过的 `test_own.py`，`--check` 跑它通过了，任务其实没做对 | brief 禁止为了通过而改已有测试（`ccx/prompts.py:7-8`）；审查按任务原文看覆盖，明说子智能体自己的测试不算证据（`[review] coverage_rubric`，`ccx/review.py:57-61`） | 实测：pg1 里 18 个隐藏测试失败全部带着"check 通过"，check 跑的都是子智能体自己的测试（[pg1](research/2026-10-31-polyglot-pg1.md)）。把这类 check 标成"自写"已在计划中，还没发布 | 自己写 `--check`，点名运行前就存在的测试 |
@@ -48,7 +48,7 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py:36-46`）
 
 - **自主度档位**：L0 只给建议，L1（默认）让主导在写入前停下等你批准，L2 自己派并可能合并小的、检查过的分支。这些约束的是
   照 ccx 输出办事的主导，挡不住被带偏的主导。`ccx autonomy set L0 --project 名字`；项目也可以在 `.ccx/autonomy.toml` 里把自己压低。
-- **`--mode read`**：只读沙箱 / 只读工具，用于审查和分析。
+- **`--mode read`**：用于审查和分析。Codex：只读沙箱。Claude：工具允许清单加少量禁止规则，不是写入屏障（2026-11-30 在 Claude Code 2.1.316 上实测：`git diff --output=<文件>` 的某些写法仍能写出文件，见 #650；真修在 #706）。不信任的仓库请用 `--worktree` 或 Codex 子智能体。
 - **`--worktree`**：改动落在仓库旁边的分支 `ccx/<run>`，不碰你的工作区。即使 brief 要求提交，也会告诉子智能体不要提交；ccx 不把 Codex 的沙箱扩到 git 目录（worktree 的 git 目录在主仓库 `.git` 下，提交需要那里共享的 objects 和 `refs/heads/ccx/` 可写）。单独 `ccx run --worktree` 的改动留着不提交：回执里的 `commit_state` 列出这些文件由你提交，子智能体若仍然提交了也会标出来。`ccx q` 和 batch lanes 会自己在 worktree 里按块提交（#334）。
 - **`ccx undo <run_id> --apply`**：把原地写入的文件放回去；新文件挪到一边，不删除。（worktree 运行没有快照：删分支即可。）
 - **intake**：`intake.github` 只指向你自己的私有仓库；ccx 拒绝公开仓库。

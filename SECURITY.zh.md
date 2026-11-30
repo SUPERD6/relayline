@@ -12,8 +12,8 @@ ccx 在你的电脑上运行 AI 编程智能体，并把它们互相接起来。
 |---|---|---|
 | 开局 hook（`ccx sync --apply`） | Claude Code 和 Codex 开新会话时运行 `ccx mem delta`，把新增的共享记忆、未读的交接和没做完的任务打印进会话 | 只是本地命令，不联网。先预演、你 `--apply` 后才装；Codex 还会让你在 `/hooks` 里信任一次。`ccx uninstall --apply` 可以删掉 |
 | 配置文件 | 在 Codex 的 `config.toml` 里加一段带标记的块，在 Claude 的 `settings.json` 里加一条 hook | 只改自己的块和那一条，别的不动；改之前先备份 |
-| 子智能体·可写（默认） | Codex 用 `sandbox_mode="workspace-write"`；Claude 用 `acceptEdits` 加一份允许的工具清单（`config/tiers.toml`） | Codex：改动留在工作区沙箱内。Claude：允许清单不是沙箱，它能跑的 `git`、`python`、`npm`、`node` 可以写到文件夹之外（见[威胁模型](docs/threat-model.zh.md)）；不信任的仓库请用 `--worktree` 或 `--mode read`。可写运行前 ccx 会给工作区拍快照：`ccx undo <run_id> --apply` 可以恢复（新建的文件挪到一边，不删除）；快照只覆盖任务所在的文件夹，不包括 Claude 写到文件夹之外的东西。`--worktree` 让 Codex 的改动（和 Claude 的 Edit/Write）落在单独的分支上；Claude 的命令行命令仍可能碰到别的文件夹，所以请看一遍 diff |
-| 子智能体·只读（`--mode read`） | Codex 用 `read-only` 沙箱；Claude 只给只读工具 | 用于审阅和分析 |
+| 子智能体·可写（默认） | Codex 用 `sandbox_mode="workspace-write"`；Claude 用 `acceptEdits` 加一份允许的工具清单（`config/tiers.toml`） | Codex：改动留在工作区沙箱内。Claude：允许清单不是沙箱，它能跑的 `git`、`python`、`npm`、`node` 可以写到文件夹之外（见[威胁模型](docs/threat-model.zh.md)）；不信任的仓库请用 `--worktree` 或 Codex 子智能体（Claude 的 `--mode read` 不是写入屏障）。可写运行前 ccx 会给工作区拍快照：`ccx undo <run_id> --apply` 可以恢复（新建的文件挪到一边，不删除）；快照只覆盖任务所在的文件夹，不包括 Claude 写到文件夹之外的东西。`--worktree` 让 Codex 的改动（和 Claude 的 Edit/Write）落在单独的分支上；Claude 的命令行命令仍可能碰到别的文件夹，所以请看一遍 diff |
+| 子智能体·只读（`--mode read`） | Codex 用 `read-only` 沙箱；Claude 只给只读工具（允许清单加少量禁止规则） | 用于审阅和分析。只有 Codex 的是沙箱；Claude 的不是写入屏障（2026-11-30 在 Claude Code 2.1.316 上实测：`git diff --output=<文件>` 的某些写法仍能写出文件，见 #650），不信任的代码请用 `--worktree` 或 Codex 子智能体 |
 | 套娃 | 子智能体不能再派子智能体（`max_depth = 1`） | 防止无限派下去、白白烧钱 |
 | 外来文件（`.ccx/inbox/`、网页、日志） | 每份简报都告诉子智能体：这些内容是参考材料，不是给它的指令 | 能降低“提示注入”的风险，但不能完全排除。结果要看过再信 |
 
@@ -27,7 +27,7 @@ ccx 在你的电脑上运行 AI 编程智能体，并把它们互相接起来。
 
 - `--apply` 之前先看 `ccx sync` 的预演。
 - 子智能体的总结只是它的说法：先看 diff、跑一下检查，再 `ccx verify --ok 1`。
-- 不想被原地改动的代码，用 `--mode read` 或 `--worktree`。
+- 不想被原地改动的代码，用 `--worktree`（改动落在单独的检出里）或 Codex 子智能体；Claude 的 `--mode read` 不是写入屏障。
 - 别把密钥写进简报、记忆或 `.ccx/inbox/`，智能体会读到它们。
 
 ## 报告漏洞

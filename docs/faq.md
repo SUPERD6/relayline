@@ -22,8 +22,7 @@ is what `ccx lead`, `ccx sum` and `ccx fresh` are for. `ccx report` shows the di
 shows how much of each tool's quota went where. When one tool runs out, the work moves to the other (experimental: tested with stand-ins only, no real quota stop yet).
 
 **Is it safe to let a sub-agent edit files?** With Codex, edits stay inside the workspace sandbox. Claude's allow-list is not a sandbox: its `git`, `python`,
-`npm` and `node` commands can write outside the folder. For a repo you do not trust, use `--worktree` or
-`--mode read`. Every write run is snapshotted for `ccx undo` (the snapshot covers only the task folder). `--mode read` keeps your tree untouched; `--worktree` keeps Codex's edits (and Claude's Edit/Write) off your branch, but Claude's shell commands can still reach other folders, so read the diff. Details in [SECURITY.md](../SECURITY.md).
+`npm` and `node` commands can write outside the folder. For a repo you do not trust, use `--worktree` (edits land in a separate checkout) or a Codex sub-agent. Every write run is snapshotted for `ccx undo` (the snapshot covers only the task folder). Codex's `--mode read` is a sandbox; for Claude it is an allow-list plus a few deny rules and is not a write barrier (measured 2026-11-30 on Claude Code 2.1.316: some spellings of `git diff --output=<file>` still write a file, #650). `--worktree` keeps Codex's edits (and Claude's Edit/Write) off your branch, but Claude's shell commands can still reach other folders, so read the diff. Details in [SECURITY.md](../SECURITY.md).
 
 **Read-only or allowed to edit?** Without `--mode`, ccx decides from the task text: analysis words (review,
 explain, compare, 分析, 解释 …) mean read-only, edit words (fix, add, refactor, 修复, 改成 …) mean it may edit, and
