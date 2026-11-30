@@ -40,13 +40,24 @@ def entries(log):
 
 def test_filler_is_deterministic_task_independent_and_the_requested_size():
     one, two = FA.filler(3000), FA.filler(3000)
-    assert one == two and len(one) == 3000 * 4
+    assert one == two and len(one) == int(3000 * FA.DEFAULT_CHARS_PER_TOKEN)
+    assert len(FA.filler(3000, 4.0)) == 12000                 # an explicit ratio is used as given
     assert FA.filler(3000, 3.0) != one and len(FA.filler(3000, 3.0)) == 9000
     assert FA.fill_prompt(500).startswith(FA.FILL_MARKER) and "READY" in FA.fill_prompt(500)
     for word in ("test", "hidden", "ccx", "repository", "def ", "import"):
         assert word not in one.lower()
     with pytest.raises(ValueError):
         FA.filler(0)
+
+
+def test_default_chars_per_token_is_the_measured_ratio_not_the_old_assumption():
+    # #617: 4.0 filled 287k for a 225k target in the 2026-11-29 smoke; 3.12 filled 225,547 (+0.2%).
+    assert FA.DEFAULT_CHARS_PER_TOKEN == 3.12
+    chars = len(FA.filler(FA.TIERS["main"]))
+    assert chars == int(225_000 * 3.12) == 702_000
+    assert FA.fill_in_range(round(chars / 3.19), FA.TIERS["main"]) is True     # the measured 3.19 stays inside 15%
+    assert FA.fill_in_range(round(225_000 * 4.0 / 3.19), FA.TIERS["main"]) is False   # the old default did not
+    assert "2026-11-29" in FA.CHARS_PER_TOKEN_BASIS and "not measured" in FA.CHARS_PER_TOKEN_BASIS
 
 
 def test_fill_range_is_unknown_without_a_measurement():
@@ -111,6 +122,8 @@ def test_dry_run_prints_the_three_arms_settings(tmp_path):
     assert "Agent" not in fat["arms"][FA.SELF]["tools"] and fat["arms"][FA.CCX]["delegates_to"].startswith("codex")
     assert fat["fill"]["tier"] == "heavy" and fat["fill"]["target_tokens"] == 360_000
     assert fat["fill"]["tiers"] == {"main": 225_000, "heavy": 360_000}
+    assert fat["fill"]["chars_per_token"] == FA.DEFAULT_CHARS_PER_TOKEN == 3.12
+    assert fat["fill"]["chars_per_token_basis"] == FA.CHARS_PER_TOKEN_BASIS
     assert all(v["lead_model"] == "sonnet[1m]" for v in fat["arms"].values())
     assert len(plan["units"]) == 9 and {u["arm"] for u in plan["units"]} == set(FA.ARMS)
     assert plan["budget_envelope"]["fill_allowance_usd"] == FA.HEAVY_FILL_BUDGET
@@ -121,6 +134,10 @@ def test_dry_run_prints_the_three_arms_settings(tmp_path):
                     "--budget", "30", "--episode-size", "1", "--fat-tokens", "1234"], tmp_path)
     assert explicit.returncode == 0, explicit.stderr
     assert json.loads(explicit.stdout)["fat"]["fill"]["target_tokens"] == 1234
+    given = dry(["--split", "r2b", "--tasks-file", str(f), "--tasks-sha256", sha, "--arms", FA.SELF,
+                 "--budget", "30", "--episode-size", "1", "--fill-chars-per-token", "4.0"], tmp_path)
+    assert given.returncode == 0, given.stderr
+    assert json.loads(given.stdout)["fat"]["fill"]["chars_per_token"] == 4.0     # explicit value unchanged
 
 
 @pytest.mark.parametrize("extra,message", [

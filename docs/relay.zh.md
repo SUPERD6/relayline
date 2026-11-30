@@ -25,6 +25,8 @@
 
 另一家的新会话开场还会多打印一行，提示有未处理的包和这条命令（#523）；它不会自己接续。
 
+可复现的**手动触发**演示（真跑 Claude↔Codex，不是自然额度事件）：[relay-demo.zh.md](relay-demo.zh.md)。
+
 ## 细节
 
 下面是完整说明。三步改写没有删任何一条，只是挪了位置。
@@ -49,7 +51,7 @@ Claude 的 `StopFailure` 钩子使用 matcher `rate_limit`，执行 `ccx relay c
 交接包和 `.notification.json` 通知原子写入工作区 `.ccx/relay/`。
 包内有 `captured_at`（UTC ISO 8601，固定格式 `YYYY-MM-DDTHH:MM:SSZ`，即 capture 开始的时间，早于 Git 快照；旧包没有该字段，照常读取）。语义随保存者而异：`StopFailure` 钩子触发时近似额度事件时间（误差几秒）；手动 `ccx relay capture` 是人执行命令的时间；接续者撞限后再保存的交接包是接续者结束之后的时间。按“事件后 N 小时内接续”这类时限评判时，先按 `source` / `quota_signal.source` 区分再用、显式目标、进度、下一步、源会话、Git HEAD、有上限的暂存与未暂存 diffstat、未提交文件清单和接手命令，不存全文 diff。
 缺失上下文写 `Unknown`；目标未知时禁止接续。未跟踪文件只列清单、不复制；不读取私有 transcript。
-capture 写入本地 `.ccx/relay/.gitignore`，避免交接包进入 Git。文件清单最多 200 条、每条 512 字符；diffstat 与上下文摘要分别最多 4,096 字符。脏文件指纹在快照时限内读取最多 200 个路径、8 MiB，只存 SHA256，跳过私有路径和仓库外链接。钩子保持每条 Git 命令两秒、快照总计六秒；手动 capture/continue 默认每条 30 秒、每次快照 120 秒，`--git-timeout-seconds 60` 可改为 60/240 秒。接续者再次保存交接包时也沿用该设置；不改变模型墙钟预算，也不新增配置键。超时先保存含 Unknown 快照、原因和重试方法的最小包再通知；Git 快照 Unknown 时禁止接续，需先看 `git status`，用更长超时手动重新 capture，再用该超时 continue。子智能体钩子（`CCX_DEPTH > 0` 或 `CCX_ROLE=subagent`）静默返回。
+capture 写入本地 `.ccx/relay/.gitignore`，避免交接包进入 Git。文件清单最多 200 条、每条 512 字符；diffstat 与上下文摘要分别最多 4,096 字符。脏文件指纹在快照时限内读取最多 200 个路径、8 MiB 的内容，只存 SHA256。私有路径（`.ccx`、`.codex`、`.claude`）、仓库外链接和第 200 个之后的文件被跳过，一律不打开：私有路径只哈希名字，所以增删能看到、内容修改看不到（工具状态如日志在运行中本来就会变）；仓库外链接和第 200 个之后的文件还会哈希 `lstat` 的大小和修改时间，所以修改也能看到。指纹不再因此整体变成 Unknown（#647）。钩子保持每条 Git 命令两秒、快照总计六秒；手动 capture/continue 默认每条 30 秒、每次快照 120 秒，`--git-timeout-seconds 60` 可改为 60/240 秒。接续者再次保存交接包时也沿用该设置；不改变模型墙钟预算，也不新增配置键。超时先保存含 Unknown 快照、原因和重试方法的最小包再通知；Git 快照 Unknown 时禁止接续，需先看 `git status`，用更长超时手动重新 capture，再用该超时 continue。子智能体钩子（`CCX_DEPTH > 0` 或 `CCX_ROLE=subagent`）静默返回。
 
 先停止旧会话、其子任务及额度自动恢复等待，再用 capture 输出的包 id：
 

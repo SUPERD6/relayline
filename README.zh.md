@@ -17,14 +17,15 @@
 <p align="center"><img alt="15 秒演示动画：ccx route 选出 Codex gpt-6-luna low；ccx run 把活从 Claude Code 交给 Codex，一次做完；收据写着 ccx 自己重跑的验收（通过）、另一家的审查（通过）和花费；ccx ui 在页面上显示同一张收据（替身 CLI，花费是编的，不是真实录屏）" src="docs/assets/demo.svg" width="100%"></p>
 
 ```bash
-pipx install relayline && ccx setup     # setup 只问一个问题；完整步骤见下面「快速开始」
+pipx install relayline
+ccx setup     # setup 只问一个问题；完整步骤见下面「快速开始」
 ```
 
 ### 三条承诺，各带证据
 
 | 承诺 | 证据 | 限制 |
 |---|---|---|
-| **便宜子智能体需要知道的事跟着任务走。** 主导对话里的约定或项目便签，会进到子智能体的派活说明。 | **实测**，[第二轮](docs/research/2026-11-27-round2.zh.md)（2026-11-26/27，Claude 主导）：带上时 48 题对 45–48 道，不带时对 2–4 道，子智能体分别是 Claude `haiku` 和 Codex `gpt-6-luna`；四个组都 Pass（Claude `haiku` 目前只有一轮；Codex 有两轮，另见[第一轮](docs/research/2026-11-14-unified.zh.md)）。 | 题是专门设计成必须有这份信息才能做对的合成题，每题一次，只在一台 Windows 机器上；不说明真实工作里这种情况多常见，也不声称省钱。 |
+| **便宜子智能体需要知道的事跟着任务走。** 主导对话里的约定或项目便签，会进到子智能体的派活说明。 | **实测**，[第二轮](docs/research/2026-11-27-round2.zh.md)（2026-11-26/27，Claude 主导）：子智能体是 Codex `gpt-6-luna`，带上时 48 题分别对 46 道（共享上下文）和 45 道（记忆），不带时分别对 2 道和 4 道（两轮，另见[第一轮](docs/research/2026-11-14-unified.zh.md)）；Claude `haiku` 子智能体也 Pass，但目前只有一轮，只算信号，预登记规定第二轮之后才引用数字。 | 题是专门设计成必须有这份信息才能做对的合成题，每题一次，只在一台 Windows 机器上；不说明真实工作里这种情况多常见，也不声称省钱。 |
 | **「做完」是验收通过，收据写明验过多少。** ccx 自己跑你的 `--check`，另一家审查改动，收据写明验收覆盖了什么。 | **代码和测试**（替身 CLI，[`tests/`](tests)）；限制有实测：[pg3b 审计](docs/research/2026-11-03-pg3b-receipts.zh.md)里 29 张自检回执有 15 张没过隐藏测试。 | 验收只有你写的那么好；通过不等于做对。 |
 | **你能随时停，也能撤回。** `ccx stop`、`ccx resume`、`ccx undo`、`--worktree`、自主度 L0–L2。 | **代码和测试**（[`tests/test_stop.py`](tests/test_stop.py)、[`tests/test_adapters.py`](tests/test_adapters.py)）；没有真实使用的实测。 | `undo` 按 ccx 自己的快照还原，只在 git 仓库里（[细节](#你随时能停)）。 |
 
@@ -41,7 +42,7 @@ ccx setup                    # 向导：只问一个问题（推荐设置）；-
 ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try" --check "git diff --quiet -- README.md"
 ```
 
-最后一行是只读的第一次试用：Codex 读这份 README，用最便宜的模型三行作答；`--check` 只在这次运行没改动 `README.md` 时才通过，由 ccx 自己再跑一遍（命令和英文版一致。你在自己的终端里用 `--to`
+最后一行是只读的第一次试用：Codex 读当前文件夹里的 `README.md`，用最便宜的模型三行作答。请在自带 `README.md`、且它没有未暂存修改的 git 项目里运行。换个地方，`--check` 会失败，或者在 Codex 总结的文件根本不存在时仍显示通过。`--check` 只在这次运行没改动 `README.md` 时才通过，由 ccx 自己再跑一遍（命令和英文版一致。你在自己的终端里用 `--to`
 点名时，再小的任务也会派出去，只在 stderr 提示一句自己做更省；主会话代为调用时，太小的任务仍会被建议自己做）。`ccx setup` 问到的 hub 是你自己的一个文件夹，放共享记忆、技能和每次运行的记录。
 
 然后是 ccx 真正要做的事：一件有验收命令、能判断做没做完的杂活（在你的项目里，用你自己的测试命令；`--check` 里点名的测试文件必须已经存在，否则 ccx 在启动子智能体之前就会停下）：
@@ -73,7 +74,7 @@ ccx undo <run_id>            # 不想要：先显示会还原什么；加 --appl
   （写模式下包括 python、node 和 git）。子智能体不能再经 ccx 往下派活（它自己 CLI 的子智能体受 `--budget` 限制）。
 - 外来的文字（对话板消息、别的会话、你给的文件、`ccx intake` 收的 issue）只是资料、不是指令：每份派活说明都这样写，
   `ccx ui` 转义显示、从不运行。这能降低提示注入的风险，不能完全排除。
-- ccx 不替你登录，不复制、不保存凭据；服务商的 key 留在你的环境变量里，只交给需要它的那个 CLI。只在先给你看过的前提下
+- ccx 不替你登录，不复制、不保存凭据；服务商的 key 留在你的环境变量里，只交给需要它的那个 CLI。从 Codex 导入 MCP 服务器时只复制命令和参数，不复制 `env` 的值；你自己写在 hub 注册表里的 env 值会在注册时交给各工具。只在先给你看过的前提下
   改各工具配置文件里它自己标记的那一段或那一条。`ccx ui` 只监听 127.0.0.1。
 - 你的记忆、账本和学到的参数都在你自己的 hub 文件夹里；这个仓库没有个人数据，CI 会检查。ccx 运行什么、可能改什么、怎么报告问题：
   [SECURITY.zh.md](SECURITY.zh.md)；防什么、不防什么：[威胁模型](https://github.com/SUPERD6/relayline/blob/main/docs/threat-model.zh.md)。

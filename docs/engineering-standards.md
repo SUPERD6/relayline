@@ -63,8 +63,15 @@ the pinned round-2 runs do not use it). The run then marks and goes on. Rules fo
 - Write the threshold in the preregistration before the first unit: `--min-clean-share` (required, no default; the
   run stops once the share of rows without outside work can no longer reach it over the planned rows) and, if wanted,
   `--max-consecutive-interfered`. Do not change them after starting.
-- The primary analysis uses `env_clean` rows only. The sensitivity analysis uses all rows. Report both; if their
-  verdicts differ, say so and the verdict is Unknown.
+- The primary analysis uses only the rows (for a paired comparison: the pairs) with no outside-work mark, i.e. the
+  `outside_free` rows (`interference` empty). The sensitivity analysis uses all rows. Report both; if their
+  verdicts differ, say so and the verdict is Unknown. Do not filter the primary analysis on `env_clean`: it is also
+  false for environment errors and leftover processes, and the all-rows analysis counts such rows as wrong at their
+  reserved cost, so filtering them out of the primary analysis would let dropping invalid rows favour the failing arm. The `env_clean` subset is
+  reported as a secondary metric, with its denominator. This applies to `--interference-policy record` only (under the
+  default policy a run stops instead of marking) and to preregistrations frozen after this rule is merged; reports
+  already made with the old `env_clean` wording are not redone. The script label
+  `primary_analysis` in `interference_block` still reads `env_clean`; it is changed separately.
 - The report states how many rows were flagged (per arm), the clean share and the processes seen
   (`unified_summary.py p4` prints an `interference` block for such a run).
 - The threshold counts rows. A paired analysis loses the whole pair when one row is flagged, so it can keep as few as
@@ -75,7 +82,9 @@ the pinned round-2 runs do not use it). The run then marks and goes on. Rules fo
 - Work still running when a unit ended is also written to the next row, and a flagged row marks the later turns of
   its lead session (`--episode-size` > 1). `--wait-quiet` cannot be combined with this mode.
 - Only outside work ("busy: ...") is recorded. A moved checkout, a changed CLI version, a changed task file or an
-  unlistable machine still stops the run. The start-of-run check still needs a quiet machine.
+  unlistable machine still stops the run. The start-of-run check no longer refuses on outside work either (#616): what
+  it sees is written to the run's `stop`/`complete` event (`interference.busy_at_start`) and marks the first unit (and
+  its lead session) like work seen between units; every other start-of-run problem still refuses.
 - A flagged row is not re-run to make up the count; a run that stops on the threshold is Unknown for what it did not
   reach. Flagged rows are kept, not dropped from the files.
 
