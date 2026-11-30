@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -368,6 +369,54 @@ def claude_slim_flags(cfg: dict, mode: str, mcp: bool | None = None, agent_tool:
     if not c.get("skills", True):
         out.append("--disable-slash-commands")
     return out
+
+
+_CLAUDE_VERSIONS: dict[tuple[str, ...], str] = {}
+
+
+def _claude_version() -> str:
+    """`claude --version` for the binary this run would start, cached per binary (runners.cli_version caches per
+    agent name, which goes stale when CCX_CLAUDE_BIN changes within one process)."""
+    from .runners import bin_argv
+    try:
+        argv = tuple(bin_argv("claude"))
+    except FileNotFoundError:
+        return ""
+    if argv not in _CLAUDE_VERSIONS:
+        try:
+            r = subprocess.run([*argv, "--version"], capture_output=True, text=True, timeout=20,
+                               stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+            _CLAUDE_VERSIONS[argv] = (r.stdout.strip().splitlines() or [""])[0] if r.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            _CLAUDE_VERSIONS[argv] = ""
+    return _CLAUDE_VERSIONS[argv]
+
+
+def read_guard_state(cfg: dict, perm: list[str]) -> str:
+    """Whether a read-mode Claude run gets ccx's PreToolUse guard (ccx/readguard.py, #706), and if not, why. Recorded
+    in run.json as `read_guard`. The `--disallowed-tools` deny list stays either way."""
+    if not (cfg.get("claude_subagent") or {}).get("read_guard", True):
+        return "off: [claude_subagent] read_guard = false"
+    if "--settings" in perm:
+        return "off: the permissions pass their own --settings"
+    if "--bare" in perm:
+        return "off: --bare skips hooks (provider run)"
+    try:
+        from .agents.claude import _extra_settings
+        if _extra_settings().get("disableAllHooks"):
+            return "off: CCX_CLAUDE_SETTINGS sets disableAllHooks"
+    except (OSError, ValueError):
+        pass                                   # claude_invocation reports a bad CCX_CLAUDE_SETTINGS itself
+    # an older Claude Code may not know `onFailure` / exec-form `args`, and a -p run drops settings it cannot
+    # validate without a word: below the version the docs name, or when it cannot be read, the guard counts as off
+    from .readguard import MIN_CLAUDE_VERSION, parse_version
+    got = parse_version(_claude_version())
+    want = ".".join(map(str, MIN_CLAUDE_VERSION))
+    if got is None:
+        return f"off: Claude Code version unknown (needs {want}+)"
+    if got < MIN_CLAUDE_VERSION:
+        return f"off: Claude Code {'.'.join(map(str, got))} is older than {want}"
+    return "on"
 
 
 class _Heartbeat:
@@ -944,6 +993,17 @@ def run(req: Request, p: Paths) -> dict:
             kw["memories"] = False             # [subagent] codex_memories = false: every Codex rung
         if cli == "claude" and clean_claude:
             kw["clean"] = True                 # not in a fork run (see clean_claude)
+        if cli == "claude" and req.mode == "read":
+            guard_state = read_guard_state(cfg, perm)
+            record["read_guard"] = guard_state
+            if guard_state == "on":
+                kw["read_guard"] = True        # #706: the parsed-argument check, on top of the deny list
+                if req.check:
+                    kw["read_guard_allow"] = (req.check,)   # the acceptance command, allowed exactly as above
+            elif record.get("read_guard_warned") != guard_state:
+                record["read_guard_warned"] = guard_state
+                print(f"ccx: warning: read-mode guard is {guard_state}; only the deny list stops git --output "
+                      "(see docs/threat-model.md)", file=sys.stderr, flush=True)
         from .timeouts import deadline_prompt
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
                            prompt=deadline_prompt(user_words.attach(prompt, words), cfg, timeout),
