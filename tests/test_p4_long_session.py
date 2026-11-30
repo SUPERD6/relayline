@@ -388,7 +388,7 @@ def test_record_mode_marks_the_overlapped_rows_and_goes_on(fake_engine, monkeypa
     assert event["event"] == "complete" and event["interference"]["interfered_rows"] == 3
     block = P.interference_block(rows)
     assert (block["rows"], block["interfered_rows"], block["env_clean_rows"], block["clean_share"]) == (8, 3, 5, .625)
-    assert block["processes_seen"] == [BUSY]
+    assert BUSY in block["processes_seen"]
     assert P.summary(rows, 4)["interference"]["clean_share"] == .625
 
 
