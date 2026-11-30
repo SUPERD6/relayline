@@ -27,4 +27,4 @@ def direct_argv(argv: list[str]) -> list[str]:
         if entry.is_file() and runtime:
             return [runtime, str(entry), *argv[1:]]
     raise ValueError("this CLI is only reachable through a batch shim (.cmd/.bat), and cmd.exe would interpret "
-                     "quotes, &, | and %VAR% in the text; need a native executable or a known npm entry (e.g. point CCX_<NAME>_BIN at the native executable)")
+                     "quotes, &, | and %VAR% in the text; need a native executable or a known npm entry (e.g. set " + f"CCX_{shim.stem.upper()}_BIN to the native executable)")

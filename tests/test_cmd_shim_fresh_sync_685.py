@@ -1,19 +1,16 @@
-"""#685: `ccx fresh --launch` and `ccx sync` (MCP registration) must not hand their text arguments to a .cmd shim
-(cmd.exe re-interprets & | % ^ and quotes). The logic is suffix-based, so these run on every platform with fake
-shim files; no real CLI is started."""
+"""#685: `ccx sync` (MCP registration) must not hand its JSON/env text arguments to a .cmd shim (cmd.exe
+re-interprets & | % ^ and quotes). `fresh --launch` is unchanged: its prompt is a fixed sentence plus a ccx-made
+relative path. The logic is suffix-based, so these run on every platform with fake shim files; no real CLI is started."""
 from __future__ import annotations
 
-import argparse
 import json
 import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from ccx import sync
-from ccx.commands import memory
 
 NASTY = 'proj & calc | echo %PATH% ^ "q" 中文 a b'
 
@@ -23,41 +20,6 @@ def _native_shim(tmp: Path, name: str = "claude") -> Path:
     shim.write_text("@echo off\r\n", encoding="utf-8")
     (tmp / f"{name}.exe").touch()
     return shim
-
-
-def _fresh_args() -> argparse.Namespace:
-    return argparse.Namespace(as_="claude", session=None, max_chars=None, no_model=True, note=None, launch=True)
-
-
-def _run_fresh(tmp: Path, calls: list, monkeypatch) -> int:
-    root = tmp / NASTY.replace('"', "").replace("^", "")[:20]
-    handoff = root / ".ccx" / "handoffs" / "h & %PATH%.md"
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    with patch("ccx.project.find_root", return_value=root), \
-            patch.object(memory, "transcript_handoff", return_value=(tmp / "s.jsonl", "text")), \
-            patch("ccx.project.handoff", return_value={"handoff": str(handoff)}), \
-            patch.object(memory, "_suggest_quietly", return_value=[]), \
-            patch.object(memory.leadmodel, "for_new_lead", return_value=None), \
-            patch.object(memory, "_out"), \
-            patch("subprocess.call", lambda argv, **kw: calls.append(argv) or 0):
-        return memory.cmd_fresh(_fresh_args())
-
-
-def test_fresh_launch_goes_to_native_exe_with_prompt_intact(tmp_path, monkeypatch):
-    monkeypatch.setenv("CCX_CLAUDE_BIN", str(_native_shim(tmp_path)))
-    calls: list = []
-    assert _run_fresh(tmp_path, calls, monkeypatch) == 0
-    assert Path(calls[0][0]).suffix.lower() == ".exe"
-    assert "h & %PATH%.md" in calls[0][-1]
-
-
-def test_fresh_launch_refuses_when_only_a_cmd_shim_exists(tmp_path, monkeypatch):
-    shim = tmp_path / "claude.cmd"
-    shim.write_text("@echo off\r\n", encoding="utf-8")
-    monkeypatch.setenv("CCX_CLAUDE_BIN", str(shim))
-    calls: list = []
-    assert _run_fresh(tmp_path, calls, monkeypatch) == 2
-    assert calls == []
 
 
 def test_mcp_add_json_text_reaches_native_exe_unchanged(tmp_path, monkeypatch):
@@ -70,6 +32,15 @@ def test_mcp_add_json_text_reaches_native_exe_unchanged(tmp_path, monkeypatch):
         assert sync._claude_has("demo") is True
     assert Path(seen[0][0]).suffix.lower() == ".exe" and seen[0][-1] == cfg
     assert Path(seen[1][0]).suffix.lower() == ".exe"
+
+
+def test_refusal_names_the_exact_env_variable(tmp_path, monkeypatch):
+    for name in ("claude", "codex"):
+        (tmp_path / f"{name}.cmd").write_text("@echo off", encoding="utf-8")
+        monkeypatch.setenv(f"CCX_{name.upper()}_BIN", str(tmp_path / f"{name}.cmd"))
+        with pytest.raises(RuntimeError) as e:
+            sync._run_mcp([*sync.bin_argv(name), "mcp", "get", "x"], "lbl")
+        assert f"CCX_{name.upper()}_BIN" in str(e.value) and "<NAME>" not in str(e.value)
 
 
 def test_mcp_add_with_only_a_cmd_shim_is_a_clear_error_and_runs_nothing(tmp_path, monkeypatch):

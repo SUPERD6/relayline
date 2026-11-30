@@ -94,6 +94,10 @@ Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
   新克隆没有长路径支持。`CODEX_HOME` 很长时（我们在前缀约 200 个字符时遇到）`marketplace add` 克隆后报 `Filename too long`
   失败（仓库里最深的文件路径 96 个字符）。默认的 `%USERPROFILE%\.codex` 没问题（前缀约 85 个字符）。遇到这个错误就缩短
   `CODEX_HOME`，或运行 `git config --global core.longpaths true` 后重新 add。
+- **Windows 上的 `.cmd` 垫片：** ccx 把 JSON 或自由文本当参数传给 CLI 时（`ccx sync` 注册 MCP、`ccx send`），不会交给 `.cmd` 垫片，
+  因为 cmd.exe 会重新解释 `&`、`|`、`%` 和引号。标准 npm 布局（垫片旁有 `.exe`，或旁边有
+  `node_modules/@anthropic-ai/claude-code/cli.js` / `@openai/codex/bin/codex.js`）会自动找到。非标准布局下命令会停下并报错、
+  点名环境变量：把 `CCX_CLAUDE_BIN` / `CCX_CODEX_BIN` 设成原生可执行文件。
 - `CODEX_HOME` 在系统临时目录下时，Codex 会打印一条关于 PATH 别名的无害警告。
 
 - **Claude Code** 得到五个技能（名字是 `relayline:agent-delegate`、`relayline:task-routing`、`relayline:task-split`、
