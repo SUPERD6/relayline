@@ -23,6 +23,16 @@ def pending(root: Path, me: str | None) -> dict | None:
     files = sorted((f for f in folder.iterdir() if _ID.fullmatch(f.name)),
                    key=lambda f: f.stat().st_mtime, reverse=True)[:MAX_PACKETS]
     best = None
+    handled: dict[str, str] = {}        # source_session -> captured_at of its newest packet already continued
+    for f in files:
+        if any(folder.glob(f.stem + ".continue-*.json")):
+            try:
+                done = json.loads(f.read_text(encoding="utf-8"))
+                if isinstance(done, dict) and done.get("source_session"):
+                    key = str(done["source_session"])
+                    handled[key] = max(handled.get(key, ""), str(done.get("captured_at")))
+            except (OSError, ValueError):
+                pass
     for f in files:
         try:
             packet = json.loads(f.read_text(encoding="utf-8"))
@@ -32,6 +42,11 @@ def pending(root: Path, me: str | None) -> dict | None:
             continue
         if packet.get("source") == me or packet.get("source") not in ("claude", "codex"):
             continue                                  # only the other tool continues
+        quota = packet.get("quota_signal")
+        if isinstance(quota, dict) and quota.get("source") == "manual":
+            continue                                  # a milestone `ccx relay capture` is not a stop (#646)
+        if str(packet.get("captured_at")) < handled.get(str(packet.get("source_session")), ""):
+            continue                                  # the same session was already continued from a newer packet
         if any(folder.glob(f.stem + ".continue-*.json")):
             continue                                  # already handled once
         try:

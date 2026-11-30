@@ -28,11 +28,39 @@ class TestRelayHint(Env):
         r = self.ccx("config", "set", "relay.enabled", "true")
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
 
-    def capture(self, source="claude"):
+    def capture(self, source="claude", manual=False):
+        """A packet as a quota stop would leave it; `manual=True` keeps the milestone capture as `ccx relay capture` writes it."""
+        packet = self._capture(source)
+        if not manual:
+            path = self.work / ".ccx" / "relay" / (packet["id"] + ".json")
+            data = json.loads(path.read_text(encoding="utf-8"))
+            data["state"] = "quota_stopped"
+            data["quota_signal"] = {"kind": "quota", "source": "explicit_usage_text"}
+            path.write_text(json.dumps(data), encoding="utf-8", newline="")
+        return packet["id"]
+
+    def _capture(self, source):
         r = self.ccx("relay", "capture", "--goal", "finish parser", "--progress", "partial parser", "--next-step",
                      "run targeted tests", "--session-id", "session-1", "--source", source)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         return json.loads(r.stdout)["packet"]
+
+    def test_manual_milestone_capture_is_not_offered(self):
+        self.enable()
+        self.capture("claude", manual=True)
+        self.assertEqual(self.delta("codex"), "")
+
+    def test_older_packet_of_continued_session_is_not_offered(self):
+        self.enable()
+        old = self.capture("claude")
+        new = self.capture("claude")
+        folder = self.work / ".ccx" / "relay"
+        for pid, stamp in ((old, "2026-01-01T00:00:00Z"), (new, "2026-01-02T00:00:00Z")):
+            data = json.loads((folder / (pid + ".json")).read_text(encoding="utf-8"))
+            data["captured_at"] = stamp
+            (folder / (pid + ".json")).write_text(json.dumps(data), encoding="utf-8", newline="")
+        (folder / (new + ".continue-codex.json")).write_text("{}", encoding="utf-8", newline="")
+        self.assertEqual(self.delta("codex"), "")
 
     def delta(self, as_="codex", **kw):
         r = self.ccx("mem", "delta", "--as", as_, **kw)
