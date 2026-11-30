@@ -152,7 +152,7 @@ the lead's local files.
 
 ### Phase 1: round 2 as preregistered (done 2026-11-29)
 [#536](https://github.com/SUPERD6/relayline/issues/536) run A1 → A2 → A1x → A2x → B one group at a time with the formal pin recorded · [#537](https://github.com/SUPERD6/relayline/issues/537) report ·
-[#538](https://github.com/SUPERD6/relayline/issues/538) receipt false positive from group B · [#539](https://github.com/SUPERD6/relayline/issues/539) replay two rules on group B rows · [#540](https://github.com/SUPERD6/relayline/issues/540) STATUS.
+[#538](https://github.com/SUPERD6/relayline/issues/538) receipt false positive from group B (now the new evaluation's rows) · [#539](https://github.com/SUPERD6/relayline/issues/539) replay two rules on group B rows (now the new evaluation's rows) · [#540](https://github.com/SUPERD6/relayline/issues/540) STATUS.
 **Result (2026-11-29, [report](research/2026-11-27-round2.md)):** A1, A2, A1x, A2x Pass; B is **Unknown** (run 1 stopped at 77 of 120 rows, run 2 at 9 of 120, both by other work on the machine; the user chose not to use the last rerun). #538 and #539 need group B's rows, which do not exist: they wait for the new evaluation after #600 (floor comparison, record-don't-stop mode #603).
 How results are handled (decided before any result): A1x/A2x Pass → shared context and memory have two passing rounds
 on Codex and may be quoted with limits; A group Fail → the evidence goes back to one round, no re-run with more money;

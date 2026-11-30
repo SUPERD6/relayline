@@ -125,8 +125,8 @@ $450 是硬上限，只有维护者能提。累计到 $380 时统筹停下来汇
 T0-1 到 T0-6 建成已关闭的 issue 留痕，结论写在正文里，这样数字不依赖统筹的本地文件。
 
 ### 阶段 1：第二轮照登记跑完（2026-11-29 完成）
-[#536](https://github.com/SUPERD6/relayline/issues/536) 登记正式 PIN 后按 A1 → A2 → A1x → A2x → B 一次一组跑 · [#537](https://github.com/SUPERD6/relayline/issues/537) 报告 · [#538](https://github.com/SUPERD6/relayline/issues/538) 用 B 组算回执假阳性 ·
-[#539](https://github.com/SUPERD6/relayline/issues/539) 用 B 组的行回放两条规则 · [#540](https://github.com/SUPERD6/relayline/issues/540) STATUS。
+[#536](https://github.com/SUPERD6/relayline/issues/536) 登记正式 PIN 后按 A1 → A2 → A1x → A2x → B 一次一组跑 · [#537](https://github.com/SUPERD6/relayline/issues/537) 报告 · [#538](https://github.com/SUPERD6/relayline/issues/538) 用 B 组算回执假阳性（现改用新评测的行）·
+[#539](https://github.com/SUPERD6/relayline/issues/539) 用 B 组的行回放两条规则（现改用新评测的行）· [#540](https://github.com/SUPERD6/relayline/issues/540) STATUS。
 **结果（2026-11-29，[报告](research/2026-11-27-round2.zh.md)）：** A1、A2、A1x、A2x 四组 Pass；B 组 **Unknown**（第一次跑到 120 行里的 77 行、第二次 9 行，都被本机别的工作停下；用户决定不用最后一次重跑）。#538、#539 需要 B 组的行，现在没有：推迟到 #600（底线对照、记录不停机模式 #603）之后的新评测。
 结果怎么接（在看到任何结果之前就定下）：A1x/A2x Pass → 共享上下文和记忆在 Codex 上两轮 Pass，可带限制对外引用；A 组 Fail → 证据退回一轮，不加钱重跑；
 B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–5.5 倍）→「同家便宜首轮」标「已测，不推荐」，功能保留，B 组的行拿去做回放和假阳性，
@@ -187,4 +187,4 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 | 2026-11-25 | 已花改为 $101.92（原约 $182），剩余预算 $348.08（到发布累计 $196–264） | 账本核对：$182 没有出处 | [#529](https://github.com/SUPERD6/relayline/issues/529) |
 | 2026-11-25 | 肥上下文诊断改为约 225k 主档（重档约 360k），原为 352k；装了不用的判断线约 2,250 token | 实测真实主导重读中位 225,389（2026-10-23 至 11-25） | [#532](https://github.com/SUPERD6/relayline/issues/532) [#531](https://github.com/SUPERD6/relayline/issues/531) |
 | 2026-11-25 | 更正「换一家接着干没有高星项目」；差异化收窄为接力包 + 执行式检查 + 回执 + 账本 | 查到 Orca 和 `/codex:transfer`；官方更新日志里没有自动跨厂商接力 | [#534](https://github.com/SUPERD6/relayline/issues/534) |
-| 2026-11-29 | 阶段 1 完成，B = Unknown。B 组的问题移到阶段 5 底线对照（[#556](https://github.com/SUPERD6/relayline/issues/556) / [#600](https://github.com/SUPERD6/relayline/pull/600)）；新评测用记录不停机，外部干扰只记录不停机（[#603](https://github.com/SUPERD6/relayline/issues/603)）。依赖 B 组行的 #538、#539 改用新评测的行，推迟到新评测之后 | B 组两次运行都被维护者机器上别的工作停下（120 行里的 77 和 9 行）；用户 2026-11-29 决定不再重跑 | [第二轮报告](research/2026-11-27-round2.zh.md) · [#538](https://github.com/SUPERD6/relayline/issues/538) · [#539](https://github.com/SUPERD6/relayline/issues/539) |
+| 2026-11-29 | 阶段 1 完成，B = Unknown。B 组的问题移到阶段 5 底线对照（[#556](https://github.com/SUPERD6/relayline/issues/556) / [#600](https://github.com/SUPERD6/relayline/pull/600)）；新评测用记录不停机，外部干扰只记录、不停机（[#603](https://github.com/SUPERD6/relayline/issues/603)）。依赖 B 组行的 #538、#539 改用新评测的行，推迟到新评测之后 | B 组两次运行都被维护者机器上别的工作停下（120 行里的 77 和 9 行）；用户 2026-11-29 决定不再重跑 | [第二轮报告](research/2026-11-27-round2.zh.md) · [#538](https://github.com/SUPERD6/relayline/issues/538) · [#539](https://github.com/SUPERD6/relayline/issues/539) |
