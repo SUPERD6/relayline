@@ -257,29 +257,50 @@ class TestBriefCLI(Env):
         self.assertNotIn("brief_warnings", json.loads(r.stdout))
 
 
+def _codes(text, tmp_path, command=None, named=True):
+    return [(w["code"], w.get("source")) for w in briefcheck.check(text, "read", tmp_path, command, named_files=named)
+            if w["code"].startswith("missing_")]
+
+
 @pytest.mark.parametrize("text", ["Summarise README.md", "Summarize `docs/a.md` briefly", "Review src/a.py", "总结 README.md"])
-def test_more_reading_verbs_name_inputs(tmp_path, text):
-    w = briefcheck.check(text, "read", tmp_path)
-    assert [x["code"] for x in w] == ["missing_input"] and w[0]["source"] == "brief"
+def test_more_reading_verbs_name_inputs_only_when_asked(tmp_path, text):
+    assert _codes(text, tmp_path) == [("missing_named_file", "brief")]
+    assert _codes(text, tmp_path, named=False) == []          # default warnings are exactly main's
 
 
-@pytest.mark.parametrize("text", ["Review how to write tests", "Explain results", "Create docs/new.md with notes",
-                                  "Summarise README.md if it exists"])
-def test_new_files_and_prose_are_not_inputs(tmp_path, text):
-    assert briefcheck.check(text, "write", tmp_path) == []
+@pytest.mark.parametrize("text", [
+    "Review how to write tests", "Explain results", "Create docs/new.md with notes",
+    "Summarise README.md if it exists",
+    "Explain Node.js", "Review Node.js docs", "Explain Next.js routing", "Explain foo.py, which you create",
+    "Review src/a.py (not yet written)", "Review report.md (output of previous step)",
+    "Review the new file src/a.py", "审查 a.py，这是新建的文件", "Explain out.md that will be generated"])
+def test_new_files_and_non_files_are_not_named(tmp_path, text):
+    assert _codes(text, tmp_path) == []
 
 
-def test_check_git_pathspec_names_files(tmp_path):
-    w = briefcheck.check("Explain it", "read", tmp_path, "git diff --quiet -- README.md")
-    assert w[0]["path"] == "README.md" and w[0]["source"] == "--check"
+def test_check_git_diff_pathspec_names_files(tmp_path):
+    assert _codes("Explain it", tmp_path, "git diff --quiet -- README.md") == [("missing_named_file", "--check")]
     (tmp_path / "README.md").write_text("x", encoding="utf-8")
-    assert briefcheck.check("Explain it", "read", tmp_path, "git diff --quiet -- README.md") == []
+    assert _codes("Explain it", tmp_path, "git diff --quiet -- README.md") == []
 
 
-@pytest.mark.parametrize("command", ["test -f report.md", "python make.py > out.txt", "pytest -q tests/x.py",
-                                     "git diff --quiet -- 'a b.md'", "git diff --quiet", "git diff -- *.md"])
-def test_check_files_to_be_created_are_not_named(tmp_path, command):
-    assert briefcheck.check("Explain it", "read", tmp_path, command) == []
+@pytest.mark.parametrize("command", [
+    "test -f report.md", "python make.py > out.txt", "pytest -q tests/x.py", "git diff --quiet -- 'a b.md'",
+    "git diff --quiet", "git diff -- *.md", "git status --porcelain -- docs/new.md",
+    "git diff HEAD -- src/old.py", "git diff main..feat -- src/old.py", "git log -- deleted.py",
+    "git log --follow -p -- renamed.py", "git show HEAD -- a.md", "cd sub && git diff -- a.md"])
+def test_check_paths_that_may_be_new_deleted_or_elsewhere_are_not_named(tmp_path, command):
+    assert _codes("Explain it", tmp_path, command) == []
+
+
+def test_check_path_the_brief_mentions_is_not_named(tmp_path):
+    assert _codes("Create docs/new.md", tmp_path, "git diff --quiet -- docs/new.md") == []
+
+
+def test_switch_off_keeps_warnings_and_strict_exit_as_before(tmp_path):
+    for text, command in (("Explain a.md", None), ("Summarise README.md", "git diff --quiet -- README.md")):
+        assert briefcheck.check(text, "read", tmp_path, command) == briefcheck.check(
+            text, "read", tmp_path, command, named_files=False) == []
 
 
 class TestPreflightFiles(Env):
@@ -287,20 +308,28 @@ class TestPreflightFiles(Env):
         return self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T1",
                         "--review", "off", "--mode", "read", *args, **kwargs)
 
+    def no_runs(self):
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(list((self.hub / "ccx" / "runs").glob("*/run.json")))
+
     def test_missing_brief_file_stops_before_any_cli(self):
         r = self.run_args("--preflight-files", "Summarise README.md")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         out = json.loads(r.stdout)
         self.assertFalse(out["delegated"])
         self.assertIn("README.md (named in the brief)", out["error"])
-        self.assertEqual(self.calls(), [])
-        self.assertFalse(list((self.hub / "ccx" / "runs").glob("*/run.json")))
+        self.no_runs()
 
     def test_missing_check_file_stops_and_says_where(self):
         r = self.run_args("--preflight-files", "--check", "git diff --quiet -- README.md", "Explain the project")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("README.md (named in --check)", json.loads(r.stdout)["error"])
-        self.assertEqual(self.calls(), [])
+        self.no_runs()
+
+    def test_main_rule_file_stops_too(self):
+        r = self.run_args("--preflight-files", "Read `missing.md`")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.no_runs()
 
     def test_existing_file_runs_as_usual(self):
         (self.work / "README.md").write_text("hello", encoding="utf-8")
@@ -314,10 +343,24 @@ class TestPreflightFiles(Env):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(len(self.calls()), 1)
 
-    def test_default_off_only_warns(self):
-        r = self.run_args("Summarise README.md")
+    def test_default_off_runs_exactly_as_before(self):
+        # the rules this PR adds are not computed: no warning, no stop, and --strict-brief does not refuse
+        for args in (("Summarise README.md",), ("--strict-brief", "Explain a.md"),
+                     ("--strict-brief", "--check", "git diff --quiet -- README.md", "Explain the project")):
+            before = len(self.calls())
+            r = self.run_args(*args)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("brief_warnings", json.loads(r.stdout))
+            self.assertNotIn("brief warning", r.stderr)
+            self.assertGreater(len(self.calls()), before)
+
+    def test_main_rule_warning_and_strict_exit_unchanged(self):
+        r = self.run_args("Read `missing.md`")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(json.loads(r.stdout)["brief_warnings"][0]["code"], "missing_input")
+        r = self.run_args("--strict-brief", "Read `missing.md`")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["error"], "strict brief check failed")
 
     def test_config_turns_it_on_and_flag_skips_it(self):
         self.assertEqual(self.ccx("config", "set", "run.preflight_files", "true").returncode, 0)
@@ -328,7 +371,19 @@ class TestPreflightFiles(Env):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(len(self.calls()), 1)
 
-    def test_background_stops_before_detaching(self):
+    def test_background_stops_before_detaching_and_writes_no_run(self):
         r = self.run_args("--bg", "--preflight-files", "Summarise README.md")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertEqual(self.calls(), [])
+        self.no_runs()
+
+    def test_strict_brief_speaks_first_when_both_are_on(self):
+        r = self.run_args("--strict-brief", "--preflight-files", "Summarise README.md")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["error"], "strict brief check failed")
+        self.no_runs()
+
+    def test_dry_run_stops_too(self):
+        r = self.run_args("--dry-run", "--preflight-files", "Summarise README.md")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertFalse(json.loads(r.stdout)["delegated"])
+        self.no_runs()

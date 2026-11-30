@@ -204,7 +204,7 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 | `defaults.timeout_sec` (1800) | per-attempt timeout ([timeouts](timeouts.md)) | Shipped |
 | `defaults.timeout_reminder` (`false`) | tell the worker the limit and ask for a partial result near it | Experimental |
 | `run.stall_minutes` (0) | stop an attempt that printed no event for this long, marked `stalled` | Experimental |
-| `run.preflight_files` (`false`) | stop before any agent starts when a file the brief or `--check` names is missing; `--no-preflight-files` skips ([brief checks](brief-check.md)) | Experimental |
+| `run.preflight_files` (`false`) | stop before any agent starts when a file the brief or a `git diff -- PATH` check names is missing (extra, narrow rules; off = exactly as before); `--no-preflight-files` skips ([brief checks](brief-check.md)) | Experimental |
 | `run.max_usd` (0) | default `--max-usd`; 0 = no limit | Shipped |
 | `sessions.archive` (`after_run`), `sessions.auto_archive_hours` (2) | when finished sub-sessions are archived (`after_run`, `hours`, `off`); env `CCX_NO_AUTO_ARCHIVE=1`, `CCX_NO_START_ARCHIVE=1` | Shipped |
 | `worktree.location` (`sibling`), `worktree.fetch` (`true`), `worktree.fetch_timeout` (15), `worktree.base` (`head`) | where a worktree goes and what it starts from | Shipped; `worktree.location = inside` Experimental (fake agent CLIs and Git only, not real agent CLIs or Codex project trust inheritance) |

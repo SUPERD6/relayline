@@ -416,15 +416,15 @@ def _cmd_run(a) -> int:
     a.brief = [text]
     if getattr(a, "base", None) and not os.environ.get("CCX_RUN_ID") and not (a.worktree and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write"):
         print("ccx: note: --base only applies to a write run with --worktree; ignored", file=sys.stderr, flush=True)
-    brief_warnings = briefcheck.check(text, apply_mode(_run_spec(a, text))["mode"],
-                                     Path(a.cwd or os.getcwd()), a.check)
-    # The foreground dispatcher already printed these; keep them in the detached child's record only.
-    if not os.environ.get("CCX_RUN_ID"):
-        briefcheck.emit(brief_warnings)
-    missing = [w for w in brief_warnings if w["code"] == "missing_input"]
     pre = getattr(a, "preflight_files", None)
     if pre is None:
         pre = str((cfg.get("run") or {}).get("preflight_files", False)).strip().lower() in ("true", "on", "yes", "1")
+    brief_warnings = briefcheck.check(text, apply_mode(_run_spec(a, text))["mode"],
+                                     Path(a.cwd or os.getcwd()), a.check, named_files=bool(pre))
+    # The foreground dispatcher already printed these; keep them in the detached child's record only.
+    if not os.environ.get("CCX_RUN_ID"):
+        briefcheck.emit(brief_warnings)
+    missing = [w for w in brief_warnings if w["code"] in ("missing_input", "missing_named_file")]
     if missing and pre and not getattr(a, "strict_brief", False):
         _out({"delegated": False, "error": "named input file missing: " + "; ".join(
             f"{w['path']} (named in {'--check' if w.get('source') == '--check' else 'the brief'})" for w in missing),
