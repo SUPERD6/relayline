@@ -228,7 +228,6 @@ def sync_memory(p: Paths, plan: Plan) -> None:
         if not p.memory_index.exists():
             plan.warnings.append(f"external snapshot {p.memory_index} does not exist")
         plan.actions.append(f"(skip) snapshot {p.memory_index} is external: both tools already load it")
-        from .runners import find_bin
         # include_located: this only warns and writes nothing, so a dsh found only inside its app is still told
         for agent, cf in memory_targets(include_located=True):
             if agent in ("claude", "codex") or not find_bin(agent):
@@ -242,6 +241,9 @@ def sync_memory(p: Paths, plan: Plan) -> None:
         return
     if not p.memory_index.exists():
         plan.do(f"create shared memory snapshot {p.memory_index}", lambda: memory.ensure(p))
+    for agent in ("claude", "codex"):
+        if not find_bin(agent):
+            plan.actions.append(f"(skip) memory: {agent} not installed")
     for agent, cf in memory_targets():
         if agent in IMPORTS:
             body = claude_memory_block(p)

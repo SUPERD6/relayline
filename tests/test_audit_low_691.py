@@ -100,6 +100,8 @@ def test_sync_writes_nothing_for_tools_that_are_not_installed(tmp_path, monkeypa
     assert _tool_files(tmp_path) == []
     assert any("Claude hooks" in a and "not installed" in a for a in plan.actions)
     assert any("Codex hooks" in a and "not installed" in a for a in plan.actions)
+    assert any("memory: claude not installed" in a for a in plan.actions)
+    assert any("memory: codex not installed" in a for a in plan.actions)
 
 
 def test_sync_with_only_codex_installed_leaves_claude_alone(tmp_path, monkeypatch):
@@ -138,3 +140,28 @@ def test_uninstall_still_reaches_a_tool_that_is_no_longer_installed(tmp_path, mo
     sync.uninstall(p, apply=True)
     for f in (tmp_path / "claude-home" / "CLAUDE.md", tmp_path / "codex-home" / "AGENTS.md"):
         assert sync.BEGIN.format(id="memory") not in f.read_text(encoding="utf-8")
+    assert "mem delta" not in (tmp_path / "claude-home" / "settings.json").read_text(encoding="utf-8")
+    assert "ccx:begin hooks" not in (tmp_path / "codex-home" / "config.toml").read_text(encoding="utf-8")
+
+
+def test_doctor_does_not_send_the_person_to_sync_for_a_tool_that_is_not_installed(tmp_path, monkeypatch, capsys):
+    from ccx.config import Paths
+    from ccx.doctor import doctor
+    _only(monkeypatch, tmp_path)
+    ok = doctor(Paths(tmp_path / "hub"))
+    out = capsys.readouterr().out
+    rows = {line.split("  ")[0].strip(): line for line in out.splitlines()}
+    for name in ("Claude memory block", "Codex memory block", "Claude SessionStart hook", "Codex SessionStart hook"):
+        assert "skipped" in rows[name] and "missing" not in rows[name]
+    # (the skill rows may still say missing: sync does link skills for a tool that is not installed)
+    assert "FAIL" in rows["claude CLI"] and "not on PATH" in rows["claude CLI"]   # the install row is unchanged
+    assert ok is False                                # exit status: still driven by the missing CLI, as before
+
+
+def test_doctor_still_says_missing_for_an_installed_tool(tmp_path, monkeypatch, capsys):
+    from ccx.config import Paths
+    from ccx.doctor import doctor
+    _only(monkeypatch, tmp_path, "claude", "codex")
+    doctor(Paths(tmp_path / "hub"))
+    out = capsys.readouterr().out
+    assert "Claude memory block" in out and "missing" in out and "ccx sync" in out
