@@ -73,6 +73,12 @@ receipt_error or environment_error set; pre-registration section 0). b = A right
 sorted p(1..m), adjusted p(i) = max over j <= i of min(1, (m - j + 1) p(j)).
 "unknown" or "null" counts as p = 1 (round-2 pre-registration: an Unknown group).
 
+p4 --paired --baseline (baseline-comparison pre-registration 2026-11-28, section 4; issue #632) adds a top-level
+"baseline" block built by baseline_stats.py: primary (pairs where neither row carries an "interference" mark) and
+sensitivity (all pairs), each with the valid-pair, all-rows and cluster-bootstrap analyses, Tango bounds, stratified
+paired BCa bounds of the total cost ratio, per-layer results, the interference selection-bias check (Fisher exact)
+and the statistical part of the verdict. Seed 20261128, 10 000 resamples. Without --baseline nothing changes.
+
 Examples:
   python scripts/eval/unified_summary.py strength OUT --pair on,off --subset settled
   python scripts/eval/unified_summary.py p4 --tag RUN --out DIR --pair self,ccxlong --text
@@ -89,10 +95,12 @@ import statistics
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import baseline_stats as BS
 import p4_long_session as P4
 import p5_costs
 from p5_costs import money
 from seven_ab import mcnemar_p
+from baseline_stats import Z95, tango_lower, tango_upper, tango_z   # noqa: F401 (moved there; re-exported)
 from shared_context_ab import TASKS
 
 VALID_DEFINITION = ("no error, ccx receipt status is not \"error\", ok is not None, "
@@ -188,9 +196,6 @@ def strength(rows: list[dict], pair: tuple[str, str] | None = None, subset: str 
 
 # ---- statistics (standard library only) ----
 
-Z95 = statistics.NormalDist().inv_cdf(0.95)
-
-
 def _betacf(a: float, b: float, x: float) -> float:
     """Continued fraction of the regularized incomplete beta (modified Lentz; Numerical Recipes 6.4)."""
     tiny, qab, qap, qam = 1e-300, a + b, a + 1, a - 1
@@ -230,32 +235,6 @@ def t_quantile(p: float, df: int) -> float:
     for _ in range(200):
         mid = (lo + hi) / 2
         lo, hi = (mid, hi) if t_cdf(mid, df) < p else (lo, mid)
-    return (lo + hi) / 2
-
-
-def tango_z(n12: int, n21: int, n: int, d: float) -> float:
-    """Tango's score statistic for H0: p12 - p21 = d (Fagerland et al. 2014's notation)."""
-    a = 2 * n
-    b = -n12 - n21 + (2 * n - n12 + n21) * d
-    c = -n21 * d * (1 - d)
-    q = (math.sqrt(max(b * b - 4 * a * c, 0.0)) - b) / (2 * a)
-    var = n * (2 * q + d * (1 - d))
-    num = n12 - n21 - n * d
-    if var <= 0:
-        return math.inf if num > 0 else -math.inf if num < 0 else 0.0
-    return num / math.sqrt(var)
-
-
-def tango_lower(b: int, c: int, n: int, z: float = Z95) -> float | None:
-    """One-sided lower bound of p(B right) - p(A right); b = only A right, c = only B right."""
-    if n <= 0:
-        return None
-    if b == n:
-        return -1.0
-    lo, hi = -1.0, (c - b) / n   # Z(hi) = 0 < z; Z decreases in d
-    for _ in range(200):
-        mid = (lo + hi) / 2
-        lo, hi = (mid, hi) if tango_z(c, b, n, mid) > z else (lo, mid)
     return (lo + hi) / 2
 
 
@@ -372,6 +351,16 @@ def paired_core(entries: list[dict], pair: tuple[str, str]) -> dict:
                      "per_task_ratio_median": statistics.median(per_task) if per_task else None}}
 
 
+def all_rows_cost(row: dict, reserve_usd: float | None):
+    """A known cost as recorded, an unknown one at max(known_usd, reserved_usd or reserve_usd); None if no reserve."""
+    known = money(row.get("usd"))
+    if known is not None:
+        return known
+    reserved = money(row.get("reserved_usd"))
+    reserved = reserved if reserved is not None else reserve_usd
+    return None if reserved is None else max(reserved, money(row.get("known_usd")) or 0)
+
+
 def all_rows_core(entries: list[dict], pair: tuple[str, str], reserve_usd: float | None) -> dict:
     """Secondary: every complete pair; an invalid row counts as wrong. Costs: a known cost as recorded, an
     unknown one at max(known_usd, reserved_usd or --reserve-usd), as p4's budget charges it (pre-registration
@@ -382,14 +371,6 @@ def all_rows_core(entries: list[dict], pair: tuple[str, str], reserve_usd: float
     def outcome(row):
         return row["ok"] is True if pair_valid(row) else False
 
-    def cost(row):
-        known = money(row.get("usd"))
-        if known is not None:
-            return known
-        reserved = money(row.get("reserved_usd"))
-        reserved = reserved if reserved is not None else reserve_usd
-        return None if reserved is None else max(reserved, money(row.get("known_usd")) or 0)
-
     n = len(complete)
     b = sum(outcome(e[a]) and not outcome(e[b_arm]) for e in complete)
     c = sum(not outcome(e[a]) and outcome(e[b_arm]) for e in complete)
@@ -397,7 +378,7 @@ def all_rows_core(entries: list[dict], pair: tuple[str, str], reserve_usd: float
             "reserve_usd": reserve_usd,
             "correctness": {"b": b, "c": c, "difference": (c - b) / n if n else None,
                             "tango_lower_95": tango_lower(b, c, n)},
-            "cost": gmr([(cost(e[a]), cost(e[b_arm])) for e in complete])}
+            "cost": gmr([(all_rows_cost(e[a], reserve_usd), all_rows_cost(e[b_arm], reserve_usd)) for e in complete])}
 
 
 def paired_block(subset: list[dict], pair: tuple[str, str], reserve_usd: float | None = None,
@@ -435,8 +416,113 @@ def paired_block(subset: list[dict], pair: tuple[str, str], reserve_usd: float |
     return result
 
 
+def entry_field(entry: dict, field: str):
+    return next((row.get(field) for row in entry.values() if row.get(field) is not None), None)
+
+
+def outside_free(entry: dict, pair: tuple[str, str]) -> bool:
+    """Neither row of the pair is marked as having overlapped outside work (row "interference", #603).
+    One marked row removes the whole pair (pre-registration 4.1). Rows of a run without --interference-policy
+    record carry no mark and count as free."""
+    return not any(entry[arm].get("interference") for arm in pair)
+
+
+def baseline_pair(entry: dict, pair: tuple[str, str], a_cost, b_cost, a_ok: bool, b_ok: bool) -> BS.Pair:
+    """Layer = row "stratum"; cluster = the repository, or "authored" for every newly written task (source
+    "authored"). A missing repository on an upstream task is an error, not a silent shared cluster."""
+    source = entry_field(entry, "source")
+    repo = entry_field(entry, "repo")
+    if source != "authored" and repo is None:
+        key = tuple(entry[pair[0]].get(k) for k in ("round", "episode", "task"))
+        raise ValueError(f"--baseline: pair {key!r} has no repo (and source is not 'authored'); "
+                         "the cluster bootstrap needs it")
+    return BS.Pair(a_cost, b_cost, a_ok, b_ok, str(entry_field(entry, "stratum") or "all"),
+                   "authored" if source == "authored" else str(repo))
+
+
+def parse_weights(value: str) -> dict[str, float]:
+    """S1=0.5,S2=0.3,S3=0.2: the real-use layer shares w_s (pre-registration 2.1); must sum to 1."""
+    try:
+        weights = {k.strip(): float(v) for k, v in (item.split("=") for item in value.split(","))}
+    except ValueError:
+        raise argparse.ArgumentTypeError("weights must look like S1=0.5,S2=0.3,S3=0.2") from None
+    if not weights or any(w < 0 for w in weights.values()) or abs(sum(weights.values()) - 1) > 1e-9:
+        raise argparse.ArgumentTypeError("weights must be nonnegative and sum to 1")
+    return weights
+
+
+def weighted_secondary(strata: dict[str, dict], weights: dict[str, float] | None) -> dict | None:
+    """Secondary (descriptive): layer results combined with the real-use shares w_s. Correctness difference =
+    sum w_s d_s; cost ratio = sum w_s (B cost per task in s) / sum w_s (A cost per task in s). Null when the layers
+    in the data and in the weights differ, or a layer has no valid pair (the weights would not describe the data)."""
+    if not weights:
+        return None
+    if set(weights) != set(strata) or any(not (g["n_valid_pairs"] and g["cost"]["total_a"]) for g in strata.values()):
+        return {"weights": weights, "difference": None, "total_ratio": None,
+                "note": "layers in the data and in --weights differ, or a layer has no valid pair / cost"}
+    mean_a = {k: g["cost"]["total_a"] / g["n_valid_pairs"] for k, g in strata.items()}
+    mean_b = {k: g["cost"]["total_b"] / g["n_valid_pairs"] for k, g in strata.items()}
+    return {"weights": weights,
+            "difference": sum(w * strata[k]["correctness"]["difference"] for k, w in weights.items()),
+            "total_ratio": sum(w * mean_b[k] for k, w in weights.items())
+            / sum(w * mean_a[k] for k, w in weights.items())}
+
+
+def baseline_pass(entries: list[dict], pair: tuple[str, str], reserve_usd: float | None, reps: int, seed: int,
+                  weights: dict[str, float] | None) -> dict:
+    """The three analyses of pre-registration 4.1 on one set of pair entries (primary or sensitivity)."""
+    a, b_arm = pair
+    complete = [e for e in entries if a in e and b_arm in e]
+    valid_entries = [e for e in complete if pair_valid(e[a]) and pair_valid(e[b_arm])]
+    valid_pairs = [baseline_pair(e, pair, money(e[a]["usd"]), money(e[b_arm]["usd"]),
+                                 e[a]["ok"] is True, e[b_arm]["ok"] is True) for e in valid_entries]
+    # (2) every complete pair: an invalid row is wrong; cost as recorded, or the reservation (all_rows_cost)
+    costs = [(all_rows_cost(e[a], reserve_usd), all_rows_cost(e[b_arm], reserve_usd)) for e in complete]
+    known = all(x is not None and y is not None for x, y in costs)
+    all_pairs = [baseline_pair(e, pair, x or 0.0, y or 0.0, pair_valid(e[a]) and e[a]["ok"] is True,
+                               pair_valid(e[b_arm]) and e[b_arm]["ok"] is True)
+                 for e, (x, y) in zip(complete, costs)]
+    strata = {}
+    for stratum in sorted({p.stratum for p in valid_pairs}):
+        strata[stratum] = paired_core([e for e, p in zip(valid_entries, valid_pairs) if p.stratum == stratum], pair)
+    return {"n_pairs_complete": len(complete), "n_pairs_valid": len(valid_pairs),
+            "valid_pairs": BS.analyze_pairs(valid_pairs, reps, seed),
+            "all_rows": {"reserve_usd": reserve_usd, "cost_known": known,
+                         **BS.analyze_pairs(all_pairs, reps, seed, with_cost=known)},
+            "cluster": BS.cluster_bootstrap(valid_pairs, reps, seed),
+            "by_stratum": strata, "weighted": weighted_secondary(strata, weights)}
+
+
+def baseline_block(rows: list[dict], pair: tuple[str, str], reserve_usd: float | None = None, reps: int = BS.REPS,
+                   seed: int = BS.SEED, weights: dict[str, float] | None = None, planned_pairs: int | None = None,
+                   budget_stopped: bool = False) -> dict:
+    """p4 --paired --baseline (pre-registration 2026-11-28, section 4; issue #632). `rows` are every row of the tag
+    and pair (not an env_clean subset: that filter is deliberately not used, section 4.1).
+    primary = pairs whose two rows have no interference mark (a marked row removes the whole pair);
+    sensitivity = all pairs. Each runs three analyses: valid pairs, all rows (invalid = wrong, cost = reservation),
+    cluster bootstrap over valid pairs. Verdict: BS.baseline_verdict (the statistical part only)."""
+    entries = list(pair_rows(rows, pair).values())
+    a, b_arm = pair
+    free = [e for e in entries if outside_free(e, pair)]
+    passes = {"primary": baseline_pass(free, pair, reserve_usd, reps, seed, weights),
+              "sensitivity": baseline_pass(entries, pair, reserve_usd, reps, seed, weights)}
+    arm_rows = {arm: [r for r in rows if r["arm"] == arm] for arm in pair}
+    flagged = {arm: sum(bool(r.get("interference")) for r in group) for arm, group in arm_rows.items()}
+    bias = BS.interference_bias(flagged[a], len(arm_rows[a]), flagged[b_arm], len(arm_rows[b_arm]))
+    unknown_cost_units = sum(money(r.get("usd")) is None for r in rows)
+    verdict_input = {name: {"valid": result["valid_pairs"], "all_rows": result["all_rows"],
+                            "cluster": {"cluster": result["cluster"]}} for name, result in passes.items()}
+    return {"seed": seed, "reps": reps, "ratio_direction": "B/A", "pair": list(pair),
+            "interference": {"record_mode_rows": sum(r.get("interference_policy") == "record" for r in rows),
+                             "pairs_total": len(entries), "pairs_dropped_from_primary": len(entries) - len(free)},
+            "selection_bias": bias, "unknown_cost_units": unknown_cost_units,
+            "primary": passes["primary"], "sensitivity": passes["sensitivity"],
+            "verdict": BS.baseline_verdict(verdict_input, planned_pairs, unknown_cost_units, bias, budget_stopped)}
+
+
 def p4(rows: list[dict], tag: str, pair: tuple[str, str], paired: bool = False,
-       reserve_usd: float | None = None, expected_first_rung: str | None = None) -> dict:
+       reserve_usd: float | None = None, expected_first_rung: str | None = None,
+       baseline: dict | None = None) -> dict:
     selected = [row for row in rows if row.get("tag") == tag and row.get("arm") in pair]
     if not selected:
         raise ValueError(f"no P4 rows selected for tag={tag!r} and pair={pair!r}; check --tag and --out")
@@ -472,6 +558,8 @@ def p4(rows: list[dict], tag: str, pair: tuple[str, str], paired: bool = False,
     block = P4.interference_block(selected)      # only a run made with --interference-policy record has one (#603)
     if block:
         result["interference"] = block
+    if baseline is not None:                      # opt-in (--baseline): nothing above changes without it
+        result["baseline"] = baseline_block(selected, pair, reserve_usd, **baseline)
     return result
 
 
@@ -518,7 +606,32 @@ def text_report(result: dict) -> str:
                 lines.append(table(list(dispatch), [list(dispatch.values())]))
         if "paired" in result[subset]:
             lines.extend(paired_text(result[subset]["paired"]))
+    if "baseline" in result:
+        lines.extend(baseline_text(result["baseline"]))
     return "\n".join(lines)
+
+
+def baseline_text(block: dict) -> list[str]:
+    lines = [f"baseline (B/A; seed {block['seed']}, {block['reps']} resamples): verdict {block['verdict']['verdict']} "
+             f"(statistical part only); reasons: {block['verdict']['reasons'] or 'none'}"]
+    bias = block["selection_bias"]
+    if bias:
+        lines.append(f"interference bias: share A {bias['a_share']:.3f} B {bias['b_share']:.3f}, "
+                     f"|diff| {bias['abs_share_difference']:.3f}, Fisher p {bias['fisher_p_two_sided']:.4f}, "
+                     f"fails {bias['fails']}")
+    for name in ("primary", "sensitivity"):
+        part = block[name]
+        for key in ("valid_pairs", "all_rows"):
+            r = part[key]
+            cost = r["cost"] or {}
+            bca = cost.get("bca") or {}
+            lines.append(f"{name} / {key}: n {r['n_pairs']} diff {r['difference']} tango [{r['tango_lower_95']}, "
+                         f"{r['tango_upper_95']}] ratio {cost.get('total_ratio')} "
+                         f"bca [{bca.get('bca_lower_95')}, {bca.get('bca_upper_95')}]")
+        cl = part["cluster"] or {}
+        lines.append(f"{name} / cluster: clusters {cl.get('n_clusters')} ratio p95 {cl.get('ratio_upper_95')} "
+                     f"diff p5 {cl.get('difference_lower_95')}")
+    return lines
 
 
 def paired_text(block: dict) -> list[str]:
@@ -572,6 +685,17 @@ def main(argv=None) -> int:
     p.add_argument("--reserve-usd", type=float, help="with --paired: reservation charged to an unknown-cost row "
                    "without reserved_usd in the all_rows secondary analysis")
     p.add_argument("--expected-first-rung", help="with --paired: the dry-run's default_first_rung (model:effort)")
+    p.add_argument("--baseline", action="store_true", help="with --paired: baseline-comparison statistics "
+                   "(pre-registration 2026-11-28 section 4; issue #632): BCa/cluster bootstrap, Tango bounds, "
+                   "primary (no interference mark on either row) and sensitivity (all pairs), Fisher bias check")
+    p.add_argument("--reps", type=int, default=BS.REPS, help="with --baseline: bootstrap resamples (default 10000)")
+    p.add_argument("--seed", type=int, default=BS.SEED, help="with --baseline: bootstrap seed (default 20261128)")
+    p.add_argument("--weights", type=parse_weights,
+                   help="with --baseline: real-use layer shares, e.g. S1=0.5,S2=0.3,S3=0.2")
+    p.add_argument("--planned-pairs", type=int,
+                   help="with --baseline: n of the pre-registration (valid-pair floors 90%% and 80%%)")
+    p.add_argument("--budget-stopped", action="store_true",
+                   help="with --baseline: the run was stopped by the spend rule")
     h = sub.add_parser("holm", help="Holm-adjust p-values; 'unknown' or 'null' counts as 1")
     h.add_argument("pvalues", nargs="+", type=parse_p)
     for command in (s, p, h):
@@ -585,10 +709,22 @@ def main(argv=None) -> int:
         else:
             if (args.reserve_usd is not None or args.expected_first_rung) and not args.paired:
                 raise ValueError("--reserve-usd and --expected-first-rung need --paired")
+            extras = (args.weights, args.planned_pairs, args.budget_stopped, args.reps != BS.REPS,
+                      args.seed != BS.SEED)
+            if any(extras) and not args.baseline:
+                raise ValueError("--reps, --seed, --weights, --planned-pairs and --budget-stopped need --baseline")
+            if args.baseline and not args.paired:
+                raise ValueError("--baseline needs --paired")
+            if args.reps < 100:
+                raise ValueError("--reps must be at least 100")
             if args.reserve_usd is not None and money(args.reserve_usd) is None:
                 raise ValueError("--reserve-usd must be a finite nonnegative number")
             path = args.out / "results.jsonl" if args.out.is_dir() else args.out
-            result = p4(read_rows(path), args.tag, args.pair, args.paired, args.reserve_usd, args.expected_first_rung)
+            baseline = ({"reps": args.reps, "seed": args.seed, "weights": args.weights,
+                         "planned_pairs": args.planned_pairs, "budget_stopped": args.budget_stopped}
+                        if args.baseline else None)
+            result = p4(read_rows(path), args.tag, args.pair, args.paired, args.reserve_usd,
+                        args.expected_first_rung, baseline)
         output = text_report(result) if args.text else json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
