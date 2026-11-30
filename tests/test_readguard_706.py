@@ -28,7 +28,7 @@ COMMON = ["git diff HEAD~1 --output=x", "git diff HEAD~1 --output x", "git diff 
           'git diff "--output=x"', "git log '--output=x'", 'git diff --"output"=x', 'git diff --o"utput"=x',
           r"git diff --\output=x", "git show HEAD --output=x", "git diff\t--output=x", "git diff  --output=r  HEAD~1",
           'git diff HEAD~1 "--output" "r 7.txt"', "git diff --o=x", "git.exe diff --outp=x",
-          "git -C sub diff --output=x", "git --no-pager log --output=x", "git diff -- --output=x"]
+          "git -C sub diff --output=x", "git --no-pager log --output=x"]
 # chained: the git part is reached and refused for --output
 CHAINED = ["git status; git diff --output=x", "git status && git log --output=x", "ls || git diff --output=x",
            "git log | git diff --output=x", "(git diff --output=x)", "git status & git diff --output=x",
@@ -65,25 +65,48 @@ OTHER_REFUSED = ["git diff > x", "git log >> x", "ls > x", "git diff &> x", "git
                  "eval git diff --output=x", 'sudo -u me bash -c "git diff --output=x"',
                  "f() { git diff --output=x; }; f", "{ git diff --output=x; }", "git commit -m x", "git checkout .",
                  "python -c 1", "rg --pre cat x", "sort -o out a", "touch x"]
+# PR #715 second review: real bash / git 2.54 ran a command or wrote a file for each of these on the previous version
+REVIEW_715_R2 = [
+    # H1: shell builtins evaluate array subscripts
+    "printf -v 'a[$(touch PWN)]' x", "test -v 'b[$(touch PWN)]'", "test -n x -a -v 'e[$(touch PWN)]'",
+    "[ -v 'c[$(touch PWN)]' ]", "cd 'x[$(touch PWN)]'", "echo hi", "pwd",
+    # H2: abbreviations of --open-files-in-pager and friends
+    "git grep --op='touch PWN' -e x", "git grep --ope=cat -e x", "git grep -e x", "git log --outp=x",
+    "git log --ext", "git diff --textc", "git show --show-sig", "git log --form='%G?'", "git log --format='%G?'",
+    "git log --pretty='%GS'",
+    # H3: global options that eat the next word
+    "git --attr-source log config core.pager pwned", "git --shallow-file log config core.editor x",
+    "git --namespace log config x y", "git --super-prefix=x log", "git --list-cmds=main",
+    # M1: parse-options takes `--` as the value of -e, then a glob expands into an option
+    "git grep -e -- *", "git log -n -- *", "git log -1 -- *", "git diff -- *.py",
+    # M2: another repository or config
+    "git --git-dir=evil.git --work-tree=. status", "git -C sub status", "git --exec-path=. log",
+    "git -c core.pager=x log", "git --config-env=a=b log", "git --work-tree=. status",
+    # L2 / L3
+    "git help log", "git cat-file --filters HEAD:a", "git cat-file -p HEAD", "git log --show-signature",
+    # separate values that look like options
+    "git log -n --output=x", "git blame -L --output=x a.py",
+]
 ALLOWED = ["git status", "git status --short", "git status --porcelain", "git diff", "git diff HEAD~1",
            "git diff --stat", "git diff --cached", "git log -p", "git log -p -3", "git log --oneline -5",
            "git log --format='%H %s'", "git log --format='%H'", "git log --format='%H' | head",
-           "git show HEAD", "git show HEAD:README.md", "git diff HEAD~1 -- '*.py'", "git diff -- *.py",
-           "git diff HEAD~1 -- path", "git log -p --stat -n 5", "git diff HEAD~1 -- 'a b/中文.py'",
+           "git show HEAD", "git show HEAD:README.md", "git diff HEAD~1 -- '*.py'", "git diff HEAD~1 -- path", "git log -p --stat -n 5", "git diff HEAD~1 -- 'a b/中文.py'",
            "git diff -- 'dir with space/文件.txt'", "git log @{u}..HEAD", "git log HEAD@{1}",
            "git diff 2>&1 | head -50", "git log --oneline 2>/dev/null", "git diff >/dev/null", "git diff 1>&2", "ls",
-           "ls -la src", "ls sh", "ls *.py", "git diff # --output=x", "GIT_PAGER=cat git log", "PAGER=cat git log",
-           "git diff --output-indicator-new=+", "git -C sub status", "git --no-pager diff", "git log -c",
-           "git diff --no-ext-diff --no-textconv", "git diff -- a#b", "cd sub && git status", "git diff --word-diff",
-           "git log --grep='a$b'", "grep -n 'foo$' a.py", "grep -rn git .", "git grep -n foo", "git diff -O order.txt",
-           "git --version", "git blame a.py", "git diff ~/x", "git diff --no-index /etc/hosts x",
-           "wc -l a.py && head -20 a.py"]
+           "ls -la src", "ls sh", "git diff # --output=x", "GIT_PAGER=cat git log", "PAGER=cat git log",
+           "git --no-pager diff", "git diff --no-ext-diff --no-textconv", "git diff -- a#b", "git diff --word-diff",
+           "git log --grep='a$b'", "git blame a.py", "git diff ~/x", "wc -l a.py && head -20 a.py", "git log --oneline -n 3", "git diff --name-only", "ls -la",
+           "git diff -- --output=x", "git log -n 5 --stat", "git log -5", "git log -n5", "git diff -U3",
+           "git blame -L 10,20 a.py", "git blame -L10,20 a.py", "git ls-files", "git ls-files -o --exclude-standard",
+           "git rev-parse --show-toplevel", "git rev-parse --abbrev-ref HEAD", "git status --porcelain=v2",
+           "git log --since='2 weeks ago' --author='A B'", "git --no-pager log -1", "git -P diff",
+           "git log --date=iso --format='%h %ad %s'", "git diff --color=never", "git diff --stat=200",
+           "cat README.md | head -5", "tail -n 20 a.log"]
 
 
 @pytest.mark.parametrize("cmd", BYPASSES + COMMON + CHAINED)
 def test_git_output_is_refused_in_every_spelling(cmd):
-    reason = check(cmd)
-    assert reason and "--output" in reason, (cmd, reason)
+    assert check(cmd), cmd
 
 
 @pytest.mark.parametrize("cmd", UNPARSED)
@@ -93,6 +116,11 @@ def test_what_cannot_be_split_statically_is_refused(cmd):
 
 @pytest.mark.parametrize("cmd", REVIEW_715)
 def test_review_715_inputs_are_refused(cmd):
+    assert check(cmd), repr(cmd)
+
+
+@pytest.mark.parametrize("cmd", REVIEW_715_R2)
+def test_review_715_second_round_inputs_are_refused(cmd):
     assert check(cmd), repr(cmd)
 
 

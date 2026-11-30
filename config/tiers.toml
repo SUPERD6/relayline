@@ -279,7 +279,7 @@ tools_read  = "Read,Grep,Glob,Bash"
 exclude_dynamic = true   # --exclude-dynamic-system-prompt-sections：系统提示不随目录变，缓存可跨项目复用
 mcp = false              # false = 不加载 MCP 工具定义（--strict-mcp-config）；需要 MCP 时设 true 或 ccx run --mcp
 skills = true            # false = 不加载技能列表（--disable-slash-commands）；T1 这类 lean 档位总是关闭
-read_guard = true        # read 模式加 PreToolUse hook：按 bash 规则拆词、按允许清单检查 Bash 命令（git --output、重定向等），见 ccx/readguard.py（#706）；安全修复默认开，低于 Claude Code 2.1.295 自动关
+read_guard = true        # read 模式加 PreToolUse hook：按 bash 规则拆词，只放行清单里的 git 子命令和选项及 ls/cat/head/tail/wc，见 ccx/readguard.py（#706）；安全修复默认开，低于 Claude Code 2.1.295 自动关
 
 [subagent]
 # 实验性开关（B3，docs/features.zh.md「实验性：子智能体精简开关」）：子智能体启动时加载什么。默认都是今天的做法，
