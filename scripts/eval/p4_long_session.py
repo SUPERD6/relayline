@@ -1308,11 +1308,11 @@ def main(argv=None) -> int:
         units = schedule(tasks, a.rounds, arms, a.episode_size)
     except ValueError as exc:
         raise SystemExit(f"{exc}; no model called") from None
-    if a.max_arm_usd is not None:
+    if a.max_arm_usd is not None and not a.summary:
         if not math.isfinite(a.max_arm_usd) or a.max_arm_usd <= 0:
             raise SystemExit("--max-arm-usd must be positive and finite; no model called")
         for arm in arms:
-            if sum(task_caps(a, arm)) + (fill_budget(a) if FA.is_fat(arm) else 0.0) > a.max_arm_usd:
+            if sum(task_caps(a, arm)) + (fill_budget(a) if FA.is_fat(arm) else 0.0) > a.max_arm_usd + 1e-9:
                 raise SystemExit(f"--max-arm-usd {a.max_arm_usd:g} is below one {arm} task reservation; "
                                  "the group would stop before its first unit; no model called")
     previous = [r for r in read_jsonl(a.out) if r.get("tag") == a.tag]
@@ -1579,7 +1579,11 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
         if previous.get("usd") is None:
             budget.spent += previous.get("known_usd", 0)
     arm_limit = getattr(a, "max_arm_usd", None)                    # #630: None = off, nothing below changes
-    arm_spent = previous_arm_usd(previous_rows) if arm_limit is not None else {}
+    run_arms = {u["arm"] for u in units}
+    # Only this run's arms: rows of other arms left in the same results file are not this comparison's spend.
+    previous_by_arm = ({k: v for k, v in previous_arm_usd(previous_rows).items() if k in run_arms}
+                       if arm_limit is not None else {})
+    arm_spent = dict(previous_by_arm)
     stopped_by_arm = None
     # Read only the explicit bare clones before any model starts, keep solutions
     # in evaluator memory, and deny that cache to the agents.
@@ -1776,7 +1780,9 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
                  "spent_known_usd": budget.spent, "cost_unknown": budget.unknown, "budget_usd": budget.cap,
                  "budget_envelope": limits, "not_started": not_started}
         if arm_limit is not None:
-            event["max_arm_usd"] = {"limit": arm_limit, "spent_by_arm": arm_costs, "stopped_by_arm": stopped_by_arm}
+            event["max_arm_usd"] = {"limit": arm_limit, "spent_by_arm": arm_costs, "stopped_by_arm": stopped_by_arm,
+                                    "previous_by_arm": {k: round(v, 6) for k, v in sorted(previous_by_arm.items())},
+                                    "over_limit": sorted(k for k, v in arm_spent.items() if v > arm_limit + 1e-9)}
             if stopped_by_arm:
                 event["stopped_by_arm"] = stopped_by_arm
         if record:

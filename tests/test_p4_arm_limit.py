@@ -96,7 +96,7 @@ def test_the_arm_that_reaches_the_limit_first_stops_the_whole_group_and_is_named
     a.max_arm_usd = 2.7                                           # self reserves 1.5, ccxroute 2.5
     assert P.run_experiment(a, ts, P.schedule(ts, 1, BL.ARMS, 1)) == 2
     rows = P.read_jsonl(a.out)
-    assert 2 <= len(rows) < 12
+    assert len(rows) == 6 and rows[-1]["arm"] == "ccxroute"
     event = events(a)[-1]
     assert event["event"] == "stop" and event["reason"] == "arm_usd_limit" and event["stopped_by_arm"] == "ccxroute"
     spent = event["max_arm_usd"]["spent_by_arm"]
@@ -104,7 +104,7 @@ def test_the_arm_that_reaches_the_limit_first_stops_the_whole_group_and_is_named
     assert spent["self"] == pytest.approx(arm_sum(rows, "self")) and spent["ccxroute"] == pytest.approx(arm_sum(rows, "ccxroute"))
     # it stopped exactly where the rule says: this arm's next reservation no longer fit, the one before it did
     assert spent["ccxroute"] + 2.5 > 2.7
-    assert spent["ccxroute"] - rows[-1]["usd"] + 2.5 <= 2.7 + 1e-9 or rows[-1]["arm"] != "ccxroute"
+    assert spent["ccxroute"] - rows[-1]["usd"] + 2.5 <= 2.7 + 1e-9
     assert event["not_started"]["arm"] == "ccxroute" and event["not_started"]["reservation_usd"] == 2.5
     assert "also_over_arm_limit" not in event["not_started"]
     last = rows[-1]                                               # the last row carries it too
@@ -134,7 +134,7 @@ def test_an_arm_that_never_reaches_the_limit_changes_nothing_but_adds_the_accoun
     assert event["event"] == "complete" and event["reason"] is None and "stopped_by_arm" not in event
     assert event["max_arm_usd"] == {"limit": 15, "spent_by_arm": {"ccxroute": pytest.approx(arm_sum(rows, "ccxroute")),
                                                                  "self": pytest.approx(arm_sum(rows, "self"))},
-                                    "stopped_by_arm": None}
+                                    "stopped_by_arm": None, "previous_by_arm": {}, "over_limit": []}
 
 
 @pytest.mark.parametrize("unset", ["absent", "none"])
@@ -174,7 +174,7 @@ def test_the_total_budget_alone_still_gives_budget_with_an_arm_limit_that_is_not
 
 def test_an_invalid_row_limit_that_trips_before_the_arm_limit_keeps_its_reason(fake_engine, monkeypatch, tmp_path):  # noqa: F811
     a, ts, log = baseline_engine(fake_engine, monkeypatch, tmp_path, route_skills=[], n=6)
-    a.max_arm_usd = 3.1                                           # ccxroute's fifth unit would be the first refused
+    a.max_arm_usd = 2.8                                           # the fourth ccxroute unit still fits (0.3 + 2.5), the fifth would not
     assert P.run_experiment(a, ts, P.schedule(ts, 1, BL.ARMS, 1)) == 2
     event = events(a)[-1]
     assert event["reason"] == "baseline_invalid_over_limit" and event["baseline_invalid_rows"] == 4
@@ -213,3 +213,21 @@ def test_an_arm_already_over_the_limit_in_the_file_stops_before_any_unit_of_the_
     assert [r for r in P.read_jsonl(a.out) if r.get("tag") != "earlier"] == []     # self's first unit did not run
     event = events(a)[-1]
     assert event["reason"] == "arm_usd_limit" and event["stopped_by_arm"] == "ccxroute"
+
+
+def test_rows_of_an_arm_that_is_not_in_this_run_do_not_count(fake_engine, monkeypatch, tmp_path):  # noqa: F811
+    a, ts, log = baseline_engine(fake_engine, monkeypatch, tmp_path, n=2)
+    P.append_jsonl(a.out, {"arm": "ccxlong", "usd": 50.0, "tag": "earlier", "task": "earlier-1"})
+    a.max_arm_usd = 15
+    assert P.run_experiment(a, ts, P.schedule(ts, 1, BL.ARMS, 1)) == 0
+    block = events(a)[-1]["max_arm_usd"]
+    assert "ccxlong" not in block["spent_by_arm"] and block["previous_by_arm"] == {} and block["over_limit"] == []
+
+
+def test_previous_spend_is_reported_apart_from_this_runs(fake_engine, monkeypatch, tmp_path):  # noqa: F811
+    a, ts, log = baseline_engine(fake_engine, monkeypatch, tmp_path, n=1)
+    P.append_jsonl(a.out, {"arm": "ccxroute", "usd": 2.65, "tag": "earlier", "task": "earlier-1"})
+    a.max_arm_usd = 2.7
+    assert P.run_experiment(a, ts, P.schedule(ts, 1, BL.ARMS, 1)) == 2
+    block = events(a)[-1]["max_arm_usd"]
+    assert block["previous_by_arm"] == {"ccxroute": pytest.approx(2.65)}
