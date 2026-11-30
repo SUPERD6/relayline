@@ -20,6 +20,22 @@ These are **engineering checks**, not measured quota recovery, savings or speed 
 `ccx setup` opens with the same three points as the README: experimental quota continuity, shared memory/context,
 and a cross-tool ledger; its wiring and opt-in selftest remain unchanged.
 
+### Newcomer walkthrough on Linux and macOS (CI)
+
+`python scripts/ci/walkthrough.py --allow-download` (or `--wheelhouse <folder>`) does what a new user does, from a
+clone and with stand-in CLIs, and times every step: build the wheel, install it (not editable) into a clean venv,
+check that `claude`/`codex` on PATH are the executable stand-ins from `tests/fakes`, `ccx setup` (preview, then the
+default path with no terminal) under a fresh HOME, `ccx doctor`, then the **README's own first `ccx run ... --check`**
+(read from README.md) in a small git repository, and finally that the receipt (`run.json`, check passed) and a ledger
+row exist. The workflow `.github/workflows/walkthrough.yml` runs it on ubuntu and macOS, Python 3.11 and 3.13, by hand,
+on a push to main and on a pull request that touches setup, sync, doctor, `pyproject.toml`, README, the walkthrough,
+the fake CLIs or the workflow itself; minutes per step land in the job summary. A step known to fail for a product
+reason is shown as "Known issue" with its issue number, not skipped.
+
+It does **not** prove real `claude`/`codex` logins, quota or model behaviour, plugin installation from GitHub, or
+anything on Windows (the tests job covers Windows); the human walkthrough stays [#555](https://github.com/SUPERD6/relayline/issues/555).
+It adds to, and does not replace, `scripts/walkthrough.py` above.
+
 ## Install
 
 **Requirements:**
