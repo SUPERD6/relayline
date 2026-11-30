@@ -102,7 +102,7 @@ def test_the_arm_that_reaches_the_limit_first_stops_the_whole_group_and_is_named
     a.max_arm_usd = 2.7                                           # R = 2.5 for both arms: 0.2 + 2.5 fits, 0.3 + 2.5 does not
     assert P.run_experiment(a, ts, P.schedule(ts, 1, BL.ARMS, 1)) == 2
     rows = P.read_jsonl(a.out)
-    assert len(rows) == 6
+    assert len(rows) == 5                                         # self reaches 0.3 on the fifth row
     event = events(a)[-1]
     named = event["stopped_by_arm"]
     assert event["event"] == "stop" and event["reason"] == "arm_usd_limit" and named in ("self", "ccxroute")
@@ -202,7 +202,7 @@ def test_an_arm_limit_that_trips_before_the_invalid_row_limit_is_the_reason(fake
     a.max_arm_usd = 2.7
     assert P.run_experiment(a, ts, P.schedule(ts, 1, BL.ARMS, 1)) == 2
     event = events(a)[-1]
-    assert event["reason"] == "arm_usd_limit" and event["baseline_invalid_rows"] == 3
+    assert event["reason"] == "arm_usd_limit" and event["baseline_invalid_rows"] == 2   # still under the limit of 3
 
 
 # ------------------------------------------------------------------ a run that starts with rows already in the file
