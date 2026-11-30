@@ -48,10 +48,23 @@ def _writes(clause: str) -> bool:
         r"|(?:创建|新建|提交)\s*(?:PR\b|拉取请求))", clause))
 
 
-def _input(clause: str) -> str | None:
+# Named-file preflight only (--preflight-files): more reading verbs, and a clause that says the file is new or an
+# output is never a named input. Kept apart from `_input` so the default warnings stay as they were.
+_EXTRA_VERBS = (r"(?:(?:summari[sz]e|review|analy[sz]e|explain|describe|audit)\s+|(?:总结|审查|分析|解释)\s*)")
+_NEW_FILE_HINT = re.compile(r"(?i)\b(?:creat\w*|writ\w*|generat\w*|produc\w*|not yet|output of|new|"
+                            r"to be (?:created|written|added)|which you|will be)\b|新建|生成|创建|写入|尚未|还没|输出|新的")
+# Product names that look like a file name; a capitalised bare .js/.ts word is never taken as a file either.
+_NOT_FILES = frozenset(("node.js", "next.js", "vue.js", "react.js", "express.js", "three.js", "d3.js", "chart.js",
+                        "nuxt.js", "nest.js", "ember.js", "angular.js", "backbone.js", "deno.js", "bun.js"))
+
+
+def _input(clause: str, extra: bool = False) -> str | None:
     if re.search(r"(?i)\b(?:if (?:it )?exists|if present|optional|example)\b|如果存在|若存在|可选", clause):
         return None
-    m = re.match(r"(?i)^(?:(?:read|inspect|open)\s+|(?:阅读|读取)\s*)(?:the\s+)?(?:file\s+)?"
+    if extra and _NEW_FILE_HINT.search(clause):
+        return None
+    verbs = _EXTRA_VERBS if extra else r"(?:(?:read|inspect|open)\s+|(?:阅读|读取)\s*)"
+    m = re.match(r"(?i)^" + verbs + r"(?:the\s+)?(?:file\s+)?"
                  r"(?:`([^`]+)`|\"([^\"]+)\"|'([^']+)'|(\S+))", clause)
     if not m:
         return None
@@ -71,7 +84,34 @@ def _input(clause: str) -> str | None:
         return None
     if any(p.lower() in (".ccx", ".codex", ".claude") for p in re.split(r"[/\\]", value)):
         return None
+    if extra and not re.search(r"[/\\]", value) and (value.lower() in _NOT_FILES or (
+            value[:1].isupper() and Path(value).suffix.lower() in (".js", ".ts"))):
+        return None
     return value
+
+
+def _check_paths(command: str, brief: str) -> list[str]:
+    """Files a `git diff [options] -- PATH` check names (it passes on a missing file, so the check alone never
+    notices). Skipped on purpose, because the path may be new, deleted or renamed, or resolved elsewhere: a path the
+    brief itself mentions, any revision before `--`, `git log`/`status`/`show`, any `cd`, quoted paths, globs."""
+    found: list[str] = []
+    if re.search(r"(?:^|[\s;&|])cd\s", command) or "\"" in command or "'" in command:
+        return found
+    for part in re.split(r"&&|\|\||;|\|", command):
+        words = part.split()
+        if len(words) < 3 or words[:2] != ["git", "diff"] or "--" not in words:
+            continue
+        before = words[2:words.index("--")]
+        if any(not w.startswith("-") for w in before):       # a revision or range: not the working tree
+            continue
+        for value in words[words.index("--") + 1:]:
+            if (not value or value.startswith(("-", ":")) or re.search(r"[<>*$?{}~]|://", value)
+                    or not re.fullmatch(r"[A-Za-z0-9_./\\@+-]+", value) or value in brief):
+                continue
+            if not re.search(r"[/\\]", value) and Path(value).suffix.lower() not in _FILE_SUFFIXES:
+                continue
+            found.append(value)
+    return found
 
 
 def _platform_problem(command: str, platform: str) -> bool:
@@ -84,7 +124,7 @@ def _platform_problem(command: str, platform: str) -> bool:
 
 
 def check(brief: str, mode: str, cwd: Path, command: str | None = None, *,
-          platform: str | None = None) -> list[dict[str, str]]:
+          platform: str | None = None, named_files: bool = False) -> list[dict[str, str]]:
     """Return stable warning codes; existence checks read no file contents or directories."""
     platform = os.name if platform is None else platform
     warnings: list[dict[str, str]] = []
@@ -111,6 +151,25 @@ def check(brief: str, mode: str, cwd: Path, command: str | None = None, *,
         if not exists:
             warnings.append({"code": "missing_input", "path": value,
                              "message": f"requested input path does not exist relative to --cwd: {value}"})
+    if named_files:             # --preflight-files only: the extra rules, under their own warning code
+        extra = [(_input(clause, extra=True), "brief") for clause in clauses]
+        extra += [(v, "--check") for v in _check_paths(command or "", brief)]
+        for value, source in extra:
+            if not value or value in seen:
+                continue
+            seen.add(value)
+            if platform != "nt" and (PureWindowsPath(value).drive or "\\" in value):
+                continue
+            if platform == "nt" and value.startswith("/"):
+                continue
+            try:
+                exists = (cwd / value).exists()
+            except (OSError, ValueError):
+                continue
+            if not exists:
+                warnings.append({"code": "missing_named_file", "path": value, "source": source,
+                                 "message": f"file named in {'--check' if source == '--check' else 'the brief'} "
+                                            f"does not exist relative to --cwd: {value}"})
     commands = [command] if command else []
     # Extract before splitting clauses: semicolons inside a quoted command belong to that command.
     for m in re.finditer(r"(?im)(?:^|(?<=;))\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:please\s+)?"

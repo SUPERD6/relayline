@@ -416,11 +416,20 @@ def _cmd_run(a) -> int:
     a.brief = [text]
     if getattr(a, "base", None) and not os.environ.get("CCX_RUN_ID") and not (a.worktree and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write"):
         print("ccx: note: --base only applies to a write run with --worktree; ignored", file=sys.stderr, flush=True)
+    pre = getattr(a, "preflight_files", None)
+    if pre is None:
+        pre = str((cfg.get("run") or {}).get("preflight_files", False)).strip().lower() in ("true", "on", "yes", "1")
     brief_warnings = briefcheck.check(text, apply_mode(_run_spec(a, text))["mode"],
-                                     Path(a.cwd or os.getcwd()), a.check)
+                                     Path(a.cwd or os.getcwd()), a.check, named_files=bool(pre))
     # The foreground dispatcher already printed these; keep them in the detached child's record only.
     if not os.environ.get("CCX_RUN_ID"):
         briefcheck.emit(brief_warnings)
+    missing = [w for w in brief_warnings if w["code"] in ("missing_input", "missing_named_file")]
+    if missing and pre and not getattr(a, "strict_brief", False):
+        _out({"delegated": False, "error": "named input file missing: " + "; ".join(
+            f"{w['path']} (named in {'--check' if w.get('source') == '--check' else 'the brief'})" for w in missing),
+            "brief_warnings": brief_warnings, "hint": "create or fix the path, or pass --no-preflight-files"})
+        return 2
     if brief_warnings and getattr(a, "strict_brief", False):
         _out({"delegated": False, "error": "strict brief check failed", "brief_warnings": brief_warnings})
         return 2
@@ -1542,6 +1551,9 @@ def register(sub) -> None:
     r.add_argument("--brief-file")
     r.add_argument("--strict-brief", action="store_true", help="experimental: refuse dispatch on static brief "
                    "warnings (default: warn on stderr and in the receipt, then continue)")
+    r.add_argument("--preflight-files", action=argparse.BooleanOptionalAction, default=None,
+                   help="refuse before any agent starts when a file the brief or --check names is missing "
+                        "(default: run.preflight_files, off; --no-preflight-files skips it)")
     r.add_argument("--user-task-file", help="UTF-8 original task for test review, preferred over the worker brief")
     r.add_argument("--to", choices=["auto", *DELEGATE_AGENTS, *PROVIDER_AGENTS], default="auto")
     adv.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"])
