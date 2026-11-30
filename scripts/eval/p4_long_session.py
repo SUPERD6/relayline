@@ -1501,9 +1501,12 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
     if a.wait_quiet and not r5.wait_quiet(a.wait_quiet):
         print(f"P4 wait-quiet failed before preflight (limit={a.wait_quiet:g} minutes)", file=sys.stderr)
         return 2
+    # #616: --interference-policy record lets the start-of-run check see outside work without refusing (rep["busy_seen"]);
+    # every other problem still refuses. Default "stop": allow_busy is False and this call is what it always was.
+    record = getattr(a, "interference_policy", "stop") == "record"
     rep = PF.run_checks(PF.Options(a.work, ["self", "ccx2"], jobs=1, claude=getattr(a, "claude_isolation", "flags"),
                                   codex_home=Path(a.codex_home), canary=False, start=True,
-                                  tasks_file=Path(TASKS.__file__), codex_workspace_tmp=True))
+                                  tasks_file=Path(TASKS.__file__), codex_workspace_tmp=True, allow_busy=record))
     if not rep["ok"]:
         for problem in rep.get("problems") or ["preflight returned ok=false without a diagnostic"]:
             print(f"P4 preflight refused: {problem}", file=sys.stderr)
@@ -1517,7 +1520,8 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
     not_started = None
     # --interference-policy record (default "stop": the code below behaves as it always did): outside work marks the
     # rows it overlapped and the run goes on, until too few rows would be clean (interference_stop).
-    record = getattr(a, "interference_policy", "stop") == "record"
+    start_seen = list(rep.get("busy_seen") or []) if record else []   # #616: outside work running at the start
+    start_recorded = list(start_seen)
     between_stop: list[str] = []
     interfered = streak = 0
     carry: list[str] = []          # record: work still running when the last unit ended is still running in the next
@@ -1621,6 +1625,9 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
             if record:
                 now_running = [x for x in between if x.startswith("busy: ") and "cannot list processes" not in x]
                 between = between + [f"busy (still running when the previous unit ended): {x[6:]}" for x in carry]
+                # #616: work already running when the run started overlaps the first unit
+                between = between + [f"busy (running when the run started): {x[6:]}" for x in start_seen]
+                start_seen = []
                 if key in tainted:
                     between.append("busy (an earlier turn of this session overlapped outside work)")
                 between_stop, outside = split_interference(between)
@@ -1659,7 +1666,8 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
         if record:
             event["interference"] = {"policy": "record", "interfered_rows": interfered, "planned_rows": len(units),
                                      "min_clean_share": a.min_clean_share,
-                                     "max_consecutive_interfered": a.max_consecutive_interfered}
+                                     "max_consecutive_interfered": a.max_consecutive_interfered,
+                                     "busy_at_start": start_recorded}
         if max_invalid is not None:
             event.update(cost_unknown_rows=unknown_cost_rows, missing_dispatch_evidence_rows=missing_evidence_rows,
                          start_failed_rows=start_failed_rows,

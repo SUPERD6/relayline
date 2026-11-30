@@ -75,7 +75,9 @@ the pinned round-2 runs do not use it). The run then marks and goes on. Rules fo
 - Work still running when a unit ended is also written to the next row, and a flagged row marks the later turns of
   its lead session (`--episode-size` > 1). `--wait-quiet` cannot be combined with this mode.
 - Only outside work ("busy: ...") is recorded. A moved checkout, a changed CLI version, a changed task file or an
-  unlistable machine still stops the run. The start-of-run check still needs a quiet machine.
+  unlistable machine still stops the run. The start-of-run check no longer refuses on outside work either (#616): what
+  it sees is written to the run's `stop`/`complete` event (`interference.busy_at_start`) and marks the first unit (and
+  its lead session) like work seen between units; every other start-of-run problem still refuses.
 - A flagged row is not re-run to make up the count; a run that stops on the threshold is Unknown for what it did not
   reach. Flagged rows are kept, not dropped from the files.
 
