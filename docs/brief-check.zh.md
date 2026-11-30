@@ -24,4 +24,12 @@
 显式 `bash`、`wsl`、`powershell`、`pwsh` 包装不推测内部兼容性；不推测已安装工具
 或 shell 版本。Windows 检查走原生命令 shell，因此单独出现 `&&` 不算平台冲突。
 
+更窄、需自己打开：`ccx run --preflight-files`（或配置 `run.preflight_files = true`；`--no-preflight-files`
+单次跳过）只在 `missing_input` 警告点名的文件不存在时，于启动任何子 agent 之前（`--bg` 分离之前也一样）
+以退出码 2 和 `delegated: false` 收据停下，并写明是在简报还是 `--check` 里点名的。除 `Read`/`Inspect`/`Open`
+外，`Summarise`、`Review`、`Analyse`、`Explain`、`Describe`、`Audit`（及中文“总结、审查、分析、解释”）
+后的文件，以及 `git diff/status/log/show` 里 `--` 后的路径（`git diff --quiet -- README.md` 在文件不存在时
+也会通过）都算点名。有意不读：`Create`/`Write` 之后的文件、重定向、`test -f x`、脚本、带引号路径和通配符，
+这些是已知漏判。默认关，保持实验性，真实简报上的误停率为 Unknown。
+
 证据仅为假 CLI 工程检查；对真实简报的有效性与误报率为 **Unknown**。

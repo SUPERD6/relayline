@@ -51,7 +51,7 @@ def _writes(clause: str) -> bool:
 def _input(clause: str) -> str | None:
     if re.search(r"(?i)\b(?:if (?:it )?exists|if present|optional|example)\b|如果存在|若存在|可选", clause):
         return None
-    m = re.match(r"(?i)^(?:(?:read|inspect|open)\s+|(?:阅读|读取)\s*)(?:the\s+)?(?:file\s+)?"
+    m = re.match(r"(?i)^(?:(?:read|inspect|open|summari[sz]e|review|analy[sz]e|explain|describe|audit)\s+|(?:阅读|读取|总结|审查|分析|解释)\s*)(?:the\s+)?(?:file\s+)?"
                  r"(?:`([^`]+)`|\"([^\"]+)\"|'([^']+)'|(\S+))", clause)
     if not m:
         return None
@@ -83,6 +83,31 @@ def _platform_problem(command: str, platform: str) -> bool:
                          r"[A-Za-z]:\\\S+\.(?:exe|cmd|bat)(?:\s|$))", command, re.I))
 
 
+def _check_paths(command: str) -> list[str]:
+    """Files a git pathspec in the --check names: `git diff --quiet -- README.md` passes on a missing file, so the
+    check alone never notices. Only the part after `--` of git diff/status/log/show is read; scripts, redirects and
+    `test -f out.txt` are skipped on purpose, because a check may name a file the sub-agent is to create."""
+    found: list[str] = []
+    for part in re.split(r"&&|\|\||;|\|", command):
+        words = part.split()
+        if "\"" in part or "'" in part:
+            continue                    # a quoted path may hold a space: not guessed
+        if len(words) < 3 or words[0] != "git" or "--" not in words:
+            continue
+        sub = next((w for w in words[1:] if not w.startswith("-")), "")
+        if sub not in ("diff", "status", "log", "show"):
+            continue
+        for raw in words[words.index("--") + 1:]:
+            value = raw
+            if (not value or value.startswith(("-", ":")) or re.search(r"[<>*$?{}~]|://", value)
+                    or not re.fullmatch(r"[A-Za-z0-9_./\\@+-]+", value)):
+                continue
+            if not re.search(r"[/\\]", value) and Path(value).suffix.lower() not in _FILE_SUFFIXES:
+                continue
+            found.append(value)
+    return found
+
+
 def check(brief: str, mode: str, cwd: Path, command: str | None = None, *,
           platform: str | None = None) -> list[dict[str, str]]:
     """Return stable warning codes; existence checks read no file contents or directories."""
@@ -94,8 +119,9 @@ def check(brief: str, mode: str, cwd: Path, command: str | None = None, *,
         warnings.append({"code": "read_requires_write",
                          "message": "read mode conflicts with an explicit request to edit a file or create a PR"})
     seen = set()
-    for clause in clauses:
-        value = _input(clause)
+    named = [(_input(clause), "brief") for clause in clauses]
+    named += [(v, "--check") for v in _check_paths(command or "")]
+    for value, source in named:
         if not value or value in seen:
             continue
         seen.add(value)
@@ -109,8 +135,10 @@ def check(brief: str, mode: str, cwd: Path, command: str | None = None, *,
         except (OSError, ValueError):
             continue                    # inaccessible is Unknown, not missing
         if not exists:
-            warnings.append({"code": "missing_input", "path": value,
-                             "message": f"requested input path does not exist relative to --cwd: {value}"})
+            where = "--check" if source == "--check" else "the brief"
+            warnings.append({"code": "missing_input", "path": value, "source": source,
+                             "message": f"requested input path does not exist relative to --cwd: {value} "
+                                        f"(named in {where})"})
     commands = [command] if command else []
     # Extract before splitting clauses: semicolons inside a quoted command belong to that command.
     for m in re.finditer(r"(?im)(?:^|(?<=;))\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:please\s+)?"

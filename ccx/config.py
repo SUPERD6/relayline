@@ -439,6 +439,9 @@ SETTINGS = {   # key -> (type, help). Only these can be set with `ccx config set
     "run.max_usd": (float, "default --max-usd of ccx run / resume: stop the delegation (its attempts, review and fix "
                            "round together) once it has spent this many API-equivalent $ (0 = no limit, the default; "
                            "batch, q run, way and task resume do not read it)"),
+    "run.preflight_files": (_bool, "true | false: ccx run stops before any agent starts when a file the brief "
+                                   "(Read/Inspect/Open/Summarise...) or a git pathspec in --check names does not exist "
+                                   "(default false; --no-preflight-files skips it for one run)"),
     "wake.enabled": (_bool, "true | false: a --bg run that finishes sends the lead one line (Claude Code's inbox, "
                             "else the next turn's hook) instead of the lead polling (default true)"),
     "wake.trust_socket": (_bool, "true | false: a line delivered to Claude Code's inbox is not also left for the "

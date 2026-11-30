@@ -16,7 +16,16 @@ They do not change routing, permissions, verdicts or exit codes. No existing com
 or option is removed. Blocking is **off by default**: opt in with `--strict-brief`.
 With any warning, strict mode prints a refusal receipt (`delegated: false`), exits 2,
 and starts neither an agent nor a background process. With no warning it runs normally.
-There is no new configuration key.
+There is no new configuration key for `--strict-brief`.
+
+Narrower and opt-in: `ccx run --preflight-files` (or `run.preflight_files = true`; `--no-preflight-files` skips it
+for one run) stops with exit 2 and a `delegated: false` receipt, before any agent starts and before `--bg` detaches,
+only when a `missing_input` warning names a file that does not exist, and says where it was named (the brief or
+`--check`). Besides `Read`/`Inspect`/`Open`, the verbs `Summarise`, `Review`, `Analyse`, `Explain`, `Describe` and
+`Audit` (and Chinese `总结`, `审查`, `分析`, `解释`) name an input, and so does a git pathspec after `--` in a
+`git diff/status/log/show` check (`git diff --quiet -- README.md` passes on a missing file). Not read, on purpose:
+files after `Create`/`Write`, redirects, `test -f x`, scripts, quoted paths and globs; those are known misses.
+Off by default: it stays experimental until real briefs show the false-stop rate (Unknown).
 
 Checks use the resolved mode, the original brief and the target `--cwd`, before
 project, role and shared-context text is attached. This is a conservative heuristic,

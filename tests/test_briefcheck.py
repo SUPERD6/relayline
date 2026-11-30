@@ -255,3 +255,80 @@ class TestBriefCLI(Env):
         r = self.run_args("--strict-brief", "--cwd", str(target), "--brief-file", str(brief))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("brief_warnings", json.loads(r.stdout))
+
+
+@pytest.mark.parametrize("text", ["Summarise README.md", "Summarize `docs/a.md` briefly", "Review src/a.py", "总结 README.md"])
+def test_more_reading_verbs_name_inputs(tmp_path, text):
+    w = briefcheck.check(text, "read", tmp_path)
+    assert [x["code"] for x in w] == ["missing_input"] and w[0]["source"] == "brief"
+
+
+@pytest.mark.parametrize("text", ["Review how to write tests", "Explain results", "Create docs/new.md with notes",
+                                  "Summarise README.md if it exists"])
+def test_new_files_and_prose_are_not_inputs(tmp_path, text):
+    assert briefcheck.check(text, "write", tmp_path) == []
+
+
+def test_check_git_pathspec_names_files(tmp_path):
+    w = briefcheck.check("Explain it", "read", tmp_path, "git diff --quiet -- README.md")
+    assert w[0]["path"] == "README.md" and w[0]["source"] == "--check"
+    (tmp_path / "README.md").write_text("x", encoding="utf-8")
+    assert briefcheck.check("Explain it", "read", tmp_path, "git diff --quiet -- README.md") == []
+
+
+@pytest.mark.parametrize("command", ["test -f report.md", "python make.py > out.txt", "pytest -q tests/x.py",
+                                     "git diff --quiet -- 'a b.md'", "git diff --quiet", "git diff -- *.md"])
+def test_check_files_to_be_created_are_not_named(tmp_path, command):
+    assert briefcheck.check("Explain it", "read", tmp_path, command) == []
+
+
+class TestPreflightFiles(Env):
+    def run_args(self, *args, **kwargs):
+        return self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T1",
+                        "--review", "off", "--mode", "read", *args, **kwargs)
+
+    def test_missing_brief_file_stops_before_any_cli(self):
+        r = self.run_args("--preflight-files", "Summarise README.md")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertFalse(out["delegated"])
+        self.assertIn("README.md (named in the brief)", out["error"])
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(list((self.hub / "ccx" / "runs").glob("*/run.json")))
+
+    def test_missing_check_file_stops_and_says_where(self):
+        r = self.run_args("--preflight-files", "--check", "git diff --quiet -- README.md", "Explain the project")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("README.md (named in --check)", json.loads(r.stdout)["error"])
+        self.assertEqual(self.calls(), [])
+
+    def test_existing_file_runs_as_usual(self):
+        (self.work / "README.md").write_text("hello", encoding="utf-8")
+        r = self.run_args("--preflight-files", "Summarise README.md")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("brief_warnings", json.loads(r.stdout))
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_file_to_create_is_not_blocked(self):
+        r = self.run_args("--preflight-files", "--mode", "write", "Create docs/new.md with a summary")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_default_off_only_warns(self):
+        r = self.run_args("Summarise README.md")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_config_turns_it_on_and_flag_skips_it(self):
+        self.assertEqual(self.ccx("config", "set", "run.preflight_files", "true").returncode, 0)
+        r = self.run_args("Summarise README.md")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(self.calls(), [])
+        r = self.run_args("--no-preflight-files", "Summarise README.md")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_background_stops_before_detaching(self):
+        r = self.run_args("--bg", "--preflight-files", "Summarise README.md")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(self.calls(), [])
