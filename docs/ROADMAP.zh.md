@@ -108,7 +108,7 @@ $450 是硬上限，只有维护者能提。累计到 $380 时统筹停下来汇
 |---|---|---|---|---|
 | 0. 不花钱打底 | 11-25 – 11-30 | 先免费拿到后面决定要用的数；把方案拆成 issue | 六份只读结果；issue 和里程碑建好 | [阶段 0](https://github.com/SUPERD6/relayline/milestone/2) |
 | 1. 第二轮照登记跑完（**2026-11-29 完成；B = Unknown**） | 11-27 – 12-06 | 五组都有判定 | 不改门槛和题；每组存档后才开下一组 | [阶段 1](https://github.com/SUPERD6/relayline/milestone/3) |
-| 2. 接力真跑通，一行装得上 | 12-01 – 12-13 | 有一次完整记录的真实接力（等不到真实事件就用一次手动触发的，明确标注）；别人能一行装上最新版 | 一页真实额度事件记录，字段全部来自真实文件，或一页明确标「手动触发」的演示记录；0.8.1 可装 | [阶段 2](https://github.com/SUPERD6/relayline/milestone/1) |
+| 2. 接力真跑通，一行装得上 | 12-01 – 12-13 | 有一次完整记录的真实接力（等不到真实事件就用一次手动触发的，明确标注）；别人能一行装上最新版 | 一页真实额度事件记录，字段全部来自真实文件，或一页明确标「手动触发」的演示记录；0.8.2 可装 | [阶段 2](https://github.com/SUPERD6/relayline/milestone/1) |
 | 3. 地图第一版 | 12-07 – 12-20 | 每格有今天的状态；分流规则 v0 有离线数字；第 4 格有冒烟结果 | 回放、神谕上界、冒烟结果和 `docs/map.md` 发布 | [阶段 3](https://github.com/SUPERD6/relayline/milestone/4) |
 | 4. 简化、首屏、软发布 | 12-14 – 12-22 | README 首屏、高级开关一页、setup 一问、小范围验证、手动触发的接力演示、macOS/Linux 从零安装走查（CI） | README 链接仍是绝对地址；没删任何命令或开关；走查分钟数有记录；演示明确标「手动触发」 | [阶段 4](https://github.com/SUPERD6/relayline/milestone/5) |
 | 5. 文章和信号闸门（底线对照推迟到阶段 7） | 12-28 – 01-10 | 诚实数据文章，底线格写「没测」；01-09 信号闸门 | 文章每个数字有样本量、版本、日期、限制和链接；底线格写「没测」并附试测事实 | [阶段 5](https://github.com/SUPERD6/relayline/milestone/6) |
@@ -149,7 +149,7 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 预登记 PR [#600](https://github.com/SUPERD6/relayline/pull/600) 保持 draft、不冻结；以后要跑之前，先用中性 `self` 臂（[#629](https://github.com/SUPERD6/relayline/issues/629)）做新的试测、至少 20 对，再做新的独立审查和 PIN。评测脚本修复 [#616](https://github.com/SUPERD6/relayline/issues/616)、[#617](https://github.com/SUPERD6/relayline/issues/617) 留在发布前。#600 里的「便宜先做」（H-B）探索（约 $17，不设 Pass/Fail）在阶段 7。
 
 ### 阶段 6：公开发布
-[#561](https://github.com/SUPERD6/relayline/issues/561) 公开发布 · [#562](https://github.com/SUPERD6/relayline/issues/562) 发布当天巡查。发布前维护者本人还要把 0.8.0 发上 PyPI（[#542](https://github.com/SUPERD6/relayline/issues/542)）、发验证帖（[#554](https://github.com/SUPERD6/relayline/issues/554)）并做新手走查（[#555](https://github.com/SUPERD6/relayline/issues/555)）。移到阶段 7：[#560](https://github.com/SUPERD6/relayline/issues/560) 确认轮（仅当正式诊断过了进入条件：主导那家花费比 ≤ 0.7，做对数不少于自己做减 2，不比自带子 agent 臂差；没过就不跑，第 4 格写「诊断未见优势」，效率主张收到「不添乱」）。
+[#561](https://github.com/SUPERD6/relayline/issues/561) 公开发布 · [#562](https://github.com/SUPERD6/relayline/issues/562) 发布当天巡查。发布前维护者本人还要把 0.8.2 发上 PyPI（[#542](https://github.com/SUPERD6/relayline/issues/542)）、发验证帖（[#554](https://github.com/SUPERD6/relayline/issues/554)）并做新手走查（[#555](https://github.com/SUPERD6/relayline/issues/555)）。移到阶段 7：[#560](https://github.com/SUPERD6/relayline/issues/560) 确认轮（仅当正式诊断过了进入条件：主导那家花费比 ≤ 0.7，做对数不少于自己做减 2，不比自带子 agent 臂差；没过就不跑，第 4 格写「诊断未见优势」，效率主张收到「不添乱」）。
 
 ### 阶段 7：发布后
 [#563](https://github.com/SUPERD6/relayline/issues/563) 技术报告（主线：委派评测里的基线偏差；先做文献检索）· [#564](https://github.com/SUPERD6/relayline/issues/564) 并行格（有条件）· [#565](https://github.com/SUPERD6/relayline/issues/565) 默认值变更（每个一条决策记录）· [#566](https://github.com/SUPERD6/relayline/issues/566) 别家当主导的对照 ·

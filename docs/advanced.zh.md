@@ -4,7 +4,7 @@
 
 README 和 `ccx -h` 只给最短的路：安装、`ccx setup`、`ccx run`、`ccx show`、`ccx verify`。其余都在这一页。**一个都没删**：
 下面每个命令、选项和配置项都照常能用，只是不放在默认路径里。本页内容以 `python ccx.py -h`、各命令的 `-h` 和
-`config/tiers.toml`（ccx 0.8.0）为准；和本页不一致时，以它们为准。
+`config/tiers.toml`（ccx 0.8.2）为准；和本页不一致时，以它们为准。
 
 ## 标签怎么读
 
