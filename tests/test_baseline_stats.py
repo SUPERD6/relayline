@@ -502,13 +502,15 @@ def sha_text(text):
 
 # Captured from `ef08fcd9` (before #632) with the same fixture, floats rounded to 9 decimals (canon): p4 without
 # --baseline must not change.
+# "interference" (a record-mode run) was re-pinned in #641: primary_analysis now reads outside_free and the output has
+# an outside_free subset (re-pinned again when that subset became whole pairs); "plain" and "paired" (no record mode) are unchanged.
 GOLDEN = {
     "plain": ("da0aeb7b30a64ecc9e659091123bf25d16fc63413670de10943686a5dc362a42",
              "aaf7aba2c093830875c46c77688e5364eb53e85deb70592e231a2caa94e34a3e"),
     "paired": ("8a6270158c8394c261f0770bcc89eeb6c75107a97723762fd00d186e059eed75",
               "d99a4016fe43fe3b592321814e646f4b8a1aba6690623a63abc9c449e3f0e919"),
-    "interference": ("9fbf94bd9bdc0325bdc871d65dcc75383ae8674bd3bfdaf88c4ec600008d674a",
-                    "c422506fcce42b32b88b0af3531e6dca4537006f89f67e6e64517c38ad8c0a9d"),
+    "interference": ("af294b645ab525f4b837373fe86631c37bd88719d568f9c80be8090e1c707f9b",
+                    "de0f584cb03136ab2d71fe8630d746810b913d9340d73240ac5685cc384bd77b"),
 }
 
 
@@ -580,3 +582,13 @@ def test_incomplete_cost_rows_count_as_unknown_cost_units():
     for r in rows[:5]:
         r["cost_complete"] = False
     assert block(rows, planned_pairs=10)["unknown_cost_units"] == 5
+
+
+def test_outside_free_subset_is_whole_pairs_and_matches_the_paired_block():
+    """#641 review: with --paired the outside_free subset drops the partner of a marked row, so both arms keep the same
+    units; the all subset keeps them."""
+    result = U.p4(golden_rows(True), "t", PAIR, paired=True, reserve_usd=1.5)
+    free = result["outside_free"]
+    assert free["arms"][PAIR[0]]["attempted"] == free["arms"][PAIR[1]]["attempted"] == 6
+    assert free["paired"]["n_tasks"] == 6 and result["all"]["paired"]["n_tasks"] == 8
+    assert free["arms"][PAIR[0]]["attempted"] < result["all"]["arms"][PAIR[0]]["attempted"]

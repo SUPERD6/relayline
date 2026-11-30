@@ -62,7 +62,9 @@
   它变 false，而这些行在「无效行算错、花费按预留计」的分析里本该留下，按它筛掉就等于让剔除无效行有利于出问题的一臂。
   `env_clean` 子集作为次要指标报告，并写分母。只适用于 `--interference-policy record`（默认策略是停机，不标记），
   并只对本条合入之后冻结的预登记生效；已按旧写法（`env_clean`）出过的报告不追溯重做。
-  脚本 `interference_block` 里的 `primary_analysis` 标签目前仍写 `env_clean`，另行修改。
+  脚本 `interference_block` 里的 `primary_analysis` 标签现在写 `outside_free`（#641）。`p4_long_session.py` 的 summary 和 `unified_summary.py p4`
+  对这种运行都在 `all`、`env_clean` 之外输出 `outside_free` 子集，由同一个函数（`outside_free_rows`）生成：一个单元只要有
+  一行被标就整体去掉，搭档行一并离开，两臂留下的单元相同；此前生成的输出仍是旧标签。
 - 报告写清被标掉多少行（分组）、clean 占比和看到的进程（`unified_summary.py p4` 对这种运行会输出 `interference` 块）。
 - 阈值按行数算。成对分析里一行被标，整对作废，最坏只剩 2×占比−1 的对（占比 .75 → .5），选占比时要考虑。和阈值比较的
   是 `outside_free_share`；`clean_share`（`env_clean` 行占比）在行因出错、残留进程等其他原因不 clean 时更低。

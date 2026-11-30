@@ -377,3 +377,32 @@ def test_review_invalid_outcome_reports_arm_and_record(tmp_path, command):
     result = run_cli(tmp_path, *args)
     assert result.returncode == 2
     assert all(value in result.stderr for value in ("bool or null", "row 2", "arm='off'", "task='bad-case'", "rep=2"))
+
+
+def test_p4_record_mode_primary_is_outside_free_and_env_clean_is_secondary():
+    """#641: under --interference-policy record the primary analysis is the units with no outside-work mark on either
+    row (a marked row takes its partner); a row that is only not env_clean (error, leftovers) stays in it.
+    Without record mode the keys and labels are unchanged."""
+    rec = {"interference_policy": "record", "min_clean_share": .5}
+    busy = {"interference": ["busy: x.exe"]}
+    rows = [p4_row("a", 2, 10, task="t1", **rec), p4_row("b", 1, 10, task="t1", **rec),
+            p4_row("a", 4, 10, False, task="t2", **rec), p4_row("b", 4, 10, False, task="t2", **rec),
+            p4_row("a", 8, 10, task="t3", **rec), p4_row("b", 2, 10, task="t3", **busy, **rec),
+            p4_row("a", 8, 10, task="t4", **busy, **rec), p4_row("b", 2, 10, task="t4", **rec)]
+    for paired in (False, True):
+        result = U.p4(rows, "synthetic", ("a", "b"), paired=paired)
+        free = result["outside_free"]["arms"]
+        assert (free["a"]["attempted"], free["b"]["attempted"]) == (2, 2)   # t1, t2 stay; t3, t4 leave as pairs
+        assert (result["all"]["arms"]["a"]["attempted"], result["all"]["arms"]["b"]["attempted"]) == (4, 4)
+        assert result["env_clean"]["arms"]["a"]["attempted"] == 3
+        if paired:
+            assert result["outside_free"]["paired"]["n_tasks"] == 2 and result["all"]["paired"]["n_tasks"] == 4
+    block = result["interference"]
+    assert block["primary_analysis"].startswith("outside_free")
+    assert block["sensitivity_analysis"].startswith("all")
+    assert block["secondary_metric"].startswith("env_clean")
+    text = U.text_report(result)
+    assert "outside_free (primary)" in text and "all (sensitivity)" in text and "env_clean (secondary)" in text
+    plain = U.p4([p4_row("a", 2, 10), p4_row("b", 1, 10)], "synthetic", ("a", "b"))
+    assert "outside_free" not in plain and "interference" not in plain
+    assert "(primary)" not in U.text_report(plain)

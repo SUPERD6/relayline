@@ -389,7 +389,12 @@ def test_record_mode_marks_the_overlapped_rows_and_goes_on(fake_engine, monkeypa
     block = P.interference_block(rows)
     assert (block["rows"], block["interfered_rows"], block["env_clean_rows"], block["clean_share"]) == (8, 3, 5, .625)
     assert BUSY in block["processes_seen"]
-    assert P.summary(rows, 4)["interference"]["clean_share"] == .625
+    summ = P.summary(rows, 4)
+    assert summ["interference"]["clean_share"] == .625
+    # #641: the summary carries the primary analysis the block names, whole units (a marked row takes its partner)
+    free = summ["outside_free"]["arms"]
+    assert free["self"]["attempted"] == free["ccxlong"]["attempted"] == 1   # 4 units, 3 marked
+    assert len(P.outside_free_rows(rows)) == 2
 
 
 def test_record_mode_stops_when_the_clean_share_cannot_be_reached(fake_engine, monkeypatch):

@@ -71,7 +71,10 @@ the pinned round-2 runs do not use it). The run then marks and goes on. Rules fo
   reported as a secondary metric, with its denominator. This applies to `--interference-policy record` only (under the
   default policy a run stops instead of marking) and to preregistrations frozen after this rule is merged; reports
   already made with the old `env_clean` wording are not redone. The script label
-  `primary_analysis` in `interference_block` still reads `env_clean`; it is changed separately.
+  `primary_analysis` in `interference_block` reads `outside_free` (#641). Both `p4_long_session.py`'s summary and `unified_summary.py p4` return an
+  `outside_free` subset next to `all` and `env_clean` for such a run, built by the same function
+  (`outside_free_rows`): a unit stays only when no row of it is marked, so a marked row removes its partner and both
+  arms keep the same units. Outputs made before that keep the old label.
 - The report states how many rows were flagged (per arm), the clean share and the processes seen
   (`unified_summary.py p4` prints an `interference` block for such a run).
 - The threshold counts rows. A paired analysis loses the whole pair when one row is flagged, so it can keep as few as
