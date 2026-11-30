@@ -502,13 +502,15 @@ def sha_text(text):
 
 # Captured from `ef08fcd9` (before #632) with the same fixture, floats rounded to 9 decimals (canon): p4 without
 # --baseline must not change.
+# "interference" (a record-mode run) was re-pinned in #641: primary_analysis now reads outside_free and the output has
+# an outside_free subset; "plain" and "paired" (no record mode) are unchanged.
 GOLDEN = {
     "plain": ("da0aeb7b30a64ecc9e659091123bf25d16fc63413670de10943686a5dc362a42",
              "aaf7aba2c093830875c46c77688e5364eb53e85deb70592e231a2caa94e34a3e"),
     "paired": ("8a6270158c8394c261f0770bcc89eeb6c75107a97723762fd00d186e059eed75",
               "d99a4016fe43fe3b592321814e646f4b8a1aba6690623a63abc9c449e3f0e919"),
-    "interference": ("9fbf94bd9bdc0325bdc871d65dcc75383ae8674bd3bfdaf88c4ec600008d674a",
-                    "c422506fcce42b32b88b0af3531e6dca4537006f89f67e6e64517c38ad8c0a9d"),
+    "interference": ("8c36f258b5a49d3bf78c9a1621096c0966e3a38d50a9937573b4dc7f90c16795",
+                    "bfdbc22e963156868376d7f713882a4e2eebabf24da334d8f9caf905410d32a4"),
 }
 
 
