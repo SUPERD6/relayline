@@ -30,13 +30,17 @@ def command(a) -> int:
         requested_cwd = Path(event.get("cwd") or a.cwd).resolve()
         git_timeout = 2 if a.hook else a.git_timeout_seconds
         relay.validate_git_timeout(git_timeout)
+        no_git_root = False
         try:
             cwd = state.root(requested_cwd, timeout=git_timeout)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             if not a.hook and not isinstance(exc, subprocess.TimeoutExpired):
                 raise
+            no_git_root = True
             cwd = requested_cwd  # capture a minimal Unknown snapshot before emitting the notice
         session = str(event.get("session_id") or a.session_id or "Unknown")
+        if not a.hook:  # a manual re-capture keeps the unconfirmed-rate-limit guard of the session's latest packet
+            evidence = state.inherit_unconfirmed(cwd, session, evidence)
         context_file = state.context_path(cwd, session)
         context = json.loads(context_file.read_text(encoding="utf-8")) if context_file.exists() else {}
         for name in ("goal", "progress", "next_step"):
@@ -49,6 +53,9 @@ def command(a) -> int:
         path, packet = state.capture(cwd, a.source, session, evidence, context,
                                      command_timeout=git_timeout, total_timeout=6 if a.hook else 4 * git_timeout)
         notice = state.notice(packet)
+        if no_git_root:  # continue/hint look for packets at the Git root, so say where this one is
+            notice["packet_path"] = str(path)
+            notice["message"] += f" 此目录不是可用的 Git 仓库，包在 {path}；continue 需在 Git 仓库里执行。"
         state.atomic_json(path.with_suffix(".notification.json"), notice)
         if a.hook:
             # Documented exception to ignored StopFailure output. Durable notice is authoritative.

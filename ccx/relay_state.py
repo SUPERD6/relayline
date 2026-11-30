@@ -147,6 +147,27 @@ def context_path(cwd: Path, session: str) -> Path:
     return storage(cwd) / ("context-" + hashlib.sha256(session.encode()).hexdigest() + ".json")
 
 
+def inherit_unconfirmed(cwd: Path, session: str, evidence: dict) -> dict:
+    """Manual capture of a session whose newest packet is an unconfirmed rate limit keeps that evidence."""
+    if session == "Unknown":
+        return evidence
+    newest = None
+    for file in storage(cwd).glob("*.json"):
+        if file.name.startswith("context-") or file.name.endswith(".notification.json"):
+            continue
+        try:
+            packet = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if (isinstance(packet, dict) and packet.get("source_session") == session[:512]
+                and (newest is None or str(packet.get("captured_at")) >= str(newest.get("captured_at")))):
+            newest = packet
+    signal = (newest or {}).get("quota_signal")
+    if isinstance(signal, dict) and signal.get("kind") == "rate_limit_unconfirmed":
+        return dict(signal)
+    return evidence
+
+
 def capture(cwd: Path, source: str, session: str, evidence: dict, context: dict, *,
             command_timeout: float = 2, total_timeout: float = 6) -> tuple[Path, dict]:
     folder = storage(cwd)
