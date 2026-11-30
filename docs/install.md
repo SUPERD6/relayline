@@ -76,12 +76,17 @@ PATH (putting the whole folder on PATH also puts its `python` and `pip` first).
 **From the plugin marketplace** (the repository is its own marketplace, `relayline`):
 
 ```bash
-claude plugin install relayline --marketplace SUPERD6/relayline     # Claude Code 2.1.275+, one step
-# older Claude Code: claude plugin marketplace add SUPERD6/relayline
+claude plugin install relayline --marketplace SUPERD6/relayline#v0.8.2     # Claude Code 2.1.275+, one step
+# older Claude Code: claude plugin marketplace add SUPERD6/relayline#v0.8.2
 # then: claude plugin install relayline@relayline
-codex plugin marketplace add SUPERD6/relayline   # Codex 0.164
+codex plugin marketplace add SUPERD6/relayline@v0.8.2   # Codex 0.164
 codex plugin add relayline@relayline
 ```
+
+`#v0.8.2` / `@v0.8.2` fixes the marketplace to the git tag of that release, so the plugin stays on the code you
+installed instead of following the default branch ([#686](https://github.com/SUPERD6/relayline/issues/686)); use the
+tag of the version you want. Drop it to follow the default branch (unreleased commits included).
+`ccx setup --advanced` fills in the tag of the installed ccx by itself.
 
 **Checked 2026-11-28 (T2-3, [#543](https://github.com/SUPERD6/relayline/issues/543))**, both installs run for real from
 GitHub, in an isolated home (temporary `HOME`/`USERPROFILE`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`; no login, no
@@ -94,6 +99,35 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
 | `codex plugin add relayline@relayline` | Works: `installed, enabled`, version 0.8.0, the five skills are in Codex's plugin cache. |
 | Codex or Claude Code then *using* the skills in a session | Needs login, not run. |
 
+- **Pinning a tag, checked 2026-11-30 ([#686](https://github.com/SUPERD6/relayline/issues/686))**, run for real from
+  GitHub in an isolated home, Claude Code 2.1.316 and codex-cli 0.172.0 (the Codex flags were also read in `--help`;
+  the Claude Code forms are in its docs, "Plugin commands reference"):
+  - `claude plugin install relayline --marketplace "SUPERD6/relayline#v0.8.2" --json` works: `known_marketplaces.json`
+    records `"ref": "v0.8.2"` and `installed_plugins.json` records the `gitCommitSha` of the tag's commit.
+    `owner/repo@ref` is also accepted by `marketplace add` (docs; not run here).
+  - `codex plugin marketplace add SUPERD6/relayline@v0.8.2` works (`--ref v0.8.2` is the long form, `--help`); its
+    `config.toml` records `ref = "v0.8.2"`, and `codex plugin add relayline@relayline` then installs version 0.8.2.
+  - A tag that does not exist fails cleanly in both (non-zero exit, nothing added).
+  - **An earlier unpinned `relayline` marketplace blocks a pinned add** in both tools (Codex: "already added from a
+    different source; remove it before adding this source"; Claude Code: "its source doesn't match its
+    extraKnownMarketplaces entry"). To move to a tag, run `claude plugin marketplace remove relayline` /
+    `codex plugin marketplace remove relayline`, then add again with the tag.
+  - **`ccx setup` falls back:** it installs pinned to `v<ccx version>` when that is a plain release number. If the tag
+    is not on GitHub (a version not released yet), or an unpinned marketplace is already there, it says so ("not
+    pinned to vX (reason)") and installs from the default branch (or keeps the existing marketplace). A dev or
+    pre-release version (`0.9.0.dev1`, `0.9.0rc1`) is never pinned. A release therefore needs the tag `v<version>`
+    pushed to GitHub, or the plugin installs unpinned.
+  - **What `./` does:** the marketplace entry `"source": "./"` means the plugin is the marketplace repository itself.
+    When the marketplace comes from git (as here), Claude Code copies the plugin into
+    `~/.claude/plugins/cache/relayline/relayline/<version>/` (seen: `.../0.8.2`) and `${CLAUDE_PLUGIN_ROOT}` points
+    there. The version comes from `plugin.json` first (a version written there keeps users on the cached copy until
+    it changes), and the previous version directory is removed 14 days after an update or uninstall (Claude Code docs,
+    "Plugin loading reference", read 2026-11-30; the cleanup was not waited for). Only a marketplace added from a
+    local path loads the plugin in place, without a copy. Codex copies it to
+    `$CODEX_HOME/plugins/cache/relayline/relayline/<version>/` (seen: `.../0.8.2`).
+  - Not checked: `claude plugin update` / `codex plugin marketplace upgrade` on a pinned marketplace. Claude Code's
+    docs say a marketplace added with a `ref` updates to the latest commit of that ref, not the default branch, so
+    after a new release, move to the new tag by removing and adding the marketplace again.
 - **Can `ccx setup` install the plugin for you?** Yes, as an optional step of `ccx setup --advanced` ([#592](https://github.com/SUPERD6/relayline/issues/592)):
   where `claude` / `codex` is on PATH and the plugin is not enabled yet, it shows the commands above and runs them
   only after a yes (default no; it downloads from GitHub, needs no login). The one-question default path and `--yes`
@@ -127,15 +161,16 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
 - **Still install ccx itself** (`pipx install relayline`, then `ccx init` or
   `ccx setup`) to delegate from a terminal or from Codex. `ccx doctor` says so when the plugin is enabled but ccx is
   not installed on its own.
-- **Two copies, two versions:** the plugin tracks the repository's default branch (no tag is pinned), while
+- **Two copies, two versions:** the plugin tracks the repository's default branch unless you added it pinned to a tag
+  (the commands above; `ccx setup` pins it to its own version when that tag exists), while
   `pipx install relayline` gives the PyPI release, so the two can differ. The hooks and Claude Code's Bash tool run the
   plugin's copy; your terminal and Codex run the pipx one; both write the same hub. `ccx doctor` shows a `plugin version`
   warning when they differ, from either side (run from the terminal it reads the plugin's copy; run from Claude Code's
   Bash tool, which is the plugin copy, it runs `ccx --version` on the standalone ccx found on PATH, and says so if
   there is none): update both together (`pipx upgrade relayline` and `claude plugin update relayline`; the
   `update` subcommand is listed by `claude plugin --help` in Claude Code 2.1.316). The check compares version numbers
-  only: it cannot see unreleased commits on the default branch that keep the same number. Whether
-  the plugin commands can pin a tag is not checked yet ([#686](https://github.com/SUPERD6/relayline/issues/686), left over from [#661](https://github.com/SUPERD6/relayline/issues/661)).
+  only: it cannot see unreleased commits on the default branch that keep the same number; a plugin pinned to
+  the tag does not have that gap ([#686](https://github.com/SUPERD6/relayline/issues/686), left over from [#661](https://github.com/SUPERD6/relayline/issues/661)).
 - **No double wiring:** where the plugin is enabled, `ccx sync` leaves the Claude hooks and the five skills to it and
   takes out the copies it wrote earlier (`ccx:` hooks in `settings.json`, links in the tools' `skills/` folders);
   Codex's hook block stays. `ccx doctor` warns if a hook is still there twice.

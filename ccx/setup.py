@@ -94,24 +94,67 @@ def _login_ok(agent: str) -> bool | None:
 
 PLUGIN_SOURCE = "SUPERD6/relayline"     # the repository is its own marketplace (.claude-plugin/marketplace.json)
 # The install commands, checked against `claude plugin install --help` (Claude Code 2.1.316) and
-# `codex plugin add|marketplace add --help` (codex-cli 0.164.0). Needs the network; no login, no credentials.
+# `codex plugin add|marketplace add --help` (codex-cli 0.164.0 / 0.172.0). Needs the network; no login, no credentials.
+# This is the unpinned form (the repository's default branch): the fallback when the release tag is not there.
 PLUGIN_COMMANDS = {
     "claude": [["plugin", "install", "relayline", "--marketplace", PLUGIN_SOURCE, "--json"]],
     "codex": [["plugin", "marketplace", "add", PLUGIN_SOURCE], ["plugin", "add", "relayline@relayline"]],
 }
+# How each tool pins a marketplace to a git ref (checked for real, #686): Claude Code takes `owner/repo#ref` (or `@ref`)
+# in `marketplace add` and in `install --marketplace`; Codex takes `owner/repo@ref` (or `--ref`). Both record the ref.
+_PIN_SEP = {"claude": "#", "codex": "@"}
+
+
+def release_tag() -> str | None:
+    """`v<version>` for a plain release number (0.8.2), the tag the release flow pushes; None for a dev or pre-release
+    version (0.9.0.dev1, 0.9.0rc1), which has no tag on GitHub."""
+    import re
+    from . import __version__
+    return f"v{__version__}" if re.fullmatch(r"\d+\.\d+\.\d+", __version__) else None
+
+
+def plugin_commands(agent: str, pinned: bool = True) -> list[list[str]]:
+    """The install commands of one tool; with `pinned` (the default) and a release version, the marketplace is fixed to
+    the git tag of this ccx version instead of following the default branch."""
+    tag = release_tag() if pinned else None
+    if not tag:
+        return [list(c) for c in PLUGIN_COMMANDS[agent]]
+    pin = PLUGIN_SOURCE + _PIN_SEP[agent] + tag
+    return [[pin if c == PLUGIN_SOURCE else c for c in cmd] for cmd in PLUGIN_COMMANDS[agent]]
 
 
 def plugin_manual(agent: str) -> list[str]:
     """The commands to run by hand, one per line (no `&&`: Windows PowerShell 5.1 has none); --json is for ccx's own use."""
-    return [f"{agent} " + " ".join(c for c in cmd if c != "--json") for cmd in PLUGIN_COMMANDS[agent]]
+    return [f"{agent} " + " ".join(c for c in cmd if c != "--json") for cmd in plugin_commands(agent)]
 
 
-def _install_plugin(agent: str) -> str:
-    """Run the install commands of one tool; -> "" on success, else the reason. Only the last command decides: an
-    already added marketplace may refuse the first one and the plugin still installs (then its error is added)."""
+def _install_plugin(agent: str) -> tuple[str, str]:
+    """-> (error, note). Install pinned to this version's tag; if that fails (no such tag on GitHub, or a relayline
+    marketplace added earlier without a tag, which both tools refuse to re-add from another source), run the unpinned
+    commands once and say so in `note`. error is "" on success."""
+    pinned, plain = plugin_commands(agent), plugin_commands(agent, pinned=False)
+    err, soft = _run_plugin_cmds(agent, pinned)
+    if pinned == plain or err.startswith("timed out"):
+        return err, ""
+    tag = release_tag()
+    if not err:
+        # the plugin installed, but the pinned marketplace add was refused: the marketplace stays as it was (unpinned)
+        return "", (f"not pinned to {tag} ({soft}); the relayline marketplace was added earlier without a tag. To pin "
+                    f"it, remove it first ({agent} plugin marketplace remove relayline), then run the commands above") if soft else ""
+    err2, _ = _run_plugin_cmds(agent, plain)
+    if err2:
+        return err2, ""
+    return "", (f"not pinned to {tag} ({err}); installed from the default branch. To pin it, remove the relayline "
+                f"marketplace first ({agent} plugin marketplace remove relayline), then run the commands above")
+
+
+def _run_plugin_cmds(agent: str, cmds: list[list[str]]) -> tuple[str, str]:
+    """Run the install commands of one tool; -> (error, soft). error is "" on success, else the reason. Only the last
+    command decides: an already added marketplace may refuse the first one and the plugin still installs; that
+    refusal comes back as `soft` (a pinned add refused over an unpinned marketplace must not pass as pinned)."""
     import subprocess
     from .runners import group_flags, kill_tree
-    cmds, first = PLUGIN_COMMANDS[agent], ""
+    first = ""
     for i, cmd in enumerate(cmds):
         try:
             proc = subprocess.Popen([*bin_argv(agent), *cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -123,15 +166,15 @@ def _install_plugin(agent: str) -> str:
                 kill_tree(proc.pid)             # a .cmd shim's children keep the pipes open otherwise
                 proc.kill()
                 proc.communicate()
-                return "timed out after 300 s"
+                return "timed out after 300 s", ""
         except (OSError, subprocess.SubprocessError) as e:
-            return str(e)
+            return str(e), ""
         if proc.returncode != 0:
             msg = ((err or out or "").strip().splitlines() or [f"exit {proc.returncode}"])[-1]
             if i == len(cmds) - 1:
-                return f"{first}; then: {msg}" if first else msg
+                return (f"{first}; then: {msg}" if first else msg), ""
             first = msg
-    return ""
+    return "", first
 
 
 def install_plugins(w: "Wizard", agents: list[str]) -> None:
@@ -155,13 +198,15 @@ def install_plugins(w: "Wizard", agents: list[str]) -> None:
         return
     for a in todo:
         w.say(f"  {a}: installing the plugin (downloads from GitHub, may take a minute)...")
-        err = _install_plugin(a)
+        err, note = _install_plugin(a)
         if err:
             w.say(f"  {a}: plugin install failed ({err}). Setup goes on with `ccx sync` wiring; to try by hand, in order:")
             for line in plugin_manual(a):
                 w.say(f"    {line}")
         else:
             w.say(f"  {a}: plugin installed")
+            if note:
+                w.say(f"    note: {note}")
 
 
 def recent_sessions(days: float = COLD_DAYS, limit: int = COLD_FILES, now: float | None = None) -> list[tuple[str, Path]]:

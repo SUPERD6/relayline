@@ -39,6 +39,9 @@ if argv[:2] == ["plugin", "install"]:
     # FAKE_PLUGIN=fail: the install fails (exit 1); otherwise it "installs": the plugin is enabled in settings.json
     if os.environ.get("FAKE_PLUGIN") == "fail":
         print("Error: could not reach github.com", file=sys.stderr); sys.exit(1)
+    # FAKE_PLUGIN=nopin: the tag is not on the remote, so a source pinned with `#vX.Y.Z` fails (the unpinned one works)
+    if os.environ.get("FAKE_PLUGIN") == "nopin" and any("#v" in a for a in argv):
+        print("fatal: Remote branch v0.0.0 not found in upstream origin", file=sys.stderr); sys.exit(1)
     sj = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
     sj.write_text(json.dumps({"enabledPlugins": {"relayline@relayline": True}}), encoding="utf-8")
     print(json.dumps({"success": True, "plugin": "relayline@relayline"})); sys.exit(0)

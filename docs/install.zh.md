@@ -66,12 +66,16 @@ python -m venv "$env:USERPROFILE\.relayline"; & "$env:USERPROFILE\.relayline\Scr
 **从插件市场装**（仓库本身就是一个插件市场，名字 `relayline`）：
 
 ```bash
-claude plugin install relayline --marketplace SUPERD6/relayline     # Claude Code 2.1.275+，一步装好
-# 旧版 Claude Code：claude plugin marketplace add SUPERD6/relayline
+claude plugin install relayline --marketplace SUPERD6/relayline#v0.8.2     # Claude Code 2.1.275+，一步装好
+# 旧版 Claude Code：claude plugin marketplace add SUPERD6/relayline#v0.8.2
 # 再：claude plugin install relayline@relayline
-codex plugin marketplace add SUPERD6/relayline   # Codex 0.164
+codex plugin marketplace add SUPERD6/relayline@v0.8.2   # Codex 0.164
 codex plugin add relayline@relayline
 ```
+
+`#v0.8.2` / `@v0.8.2` 把市场固定在那个发布的 git tag 上，插件就停在你装的那份代码，不再跟着默认分支走
+（[#686](https://github.com/SUPERD6/relayline/issues/686)）；换成你要的版本的 tag。去掉它就跟默认分支（包括未发布的提交）。
+`ccx setup --advanced` 会自动填上已安装 ccx 的 tag。
 
 **2026-11-28 实测（T2-3，[#543](https://github.com/SUPERD6/relayline/issues/543)）**：两条都从 GitHub 真装过，
 在隔离的家目录里（临时 `HOME`/`USERPROFILE`、`CLAUDE_CONFIG_DIR`、`CODEX_HOME`；没登录、没用任何凭据、没碰你自己的配置），
@@ -84,6 +88,28 @@ Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
 | `codex plugin add relayline@relayline` | 能用：`installed, enabled`，版本 0.8.0，五个技能已在 Codex 的插件缓存里。 |
 | 之后在 Codex / Claude Code 会话里真正*用*这些技能 | 需要登录，未运行。 |
 
+- **固定 tag，2026-11-30 实测（[#686](https://github.com/SUPERD6/relayline/issues/686)）**，从 GitHub 在隔离家目录里真装，
+  Claude Code 2.1.316、codex-cli 0.172.0（Codex 的参数也对照了 `--help`；Claude Code 的写法见其文档 "Plugin commands reference"）：
+  - `claude plugin install relayline --marketplace "SUPERD6/relayline#v0.8.2" --json` 能用：`known_marketplaces.json`
+    记下 `"ref": "v0.8.2"`，`installed_plugins.json` 的 `gitCommitSha` 是该 tag 指向的提交。`marketplace add`
+    也接受 `owner/repo@ref`（文档所述，这次没跑）。
+  - `codex plugin marketplace add SUPERD6/relayline@v0.8.2` 能用（长写法 `--ref v0.8.2`，见 `--help`）；
+    `config.toml` 记下 `ref = "v0.8.2"`，之后 `codex plugin add relayline@relayline` 装的是 0.8.2。
+  - tag 不存在时两边都干净地失败（退出码非零，什么也没加）。
+  - **之前已有一个没带 tag 的 `relayline` 市场，会挡住带 tag 的 add**（两边都是；Codex：“already added from a
+    different source; remove it before adding this source”；Claude Code：“its source doesn't match its
+    extraKnownMarketplaces entry”）。要换成 tag：先 `claude plugin marketplace remove relayline` /
+    `codex plugin marketplace remove relayline`，再带 tag 加一遍。
+  - **`ccx setup` 会退回：** ccx 版本是普通发布号时按 `v<ccx 版本>` 固定安装；tag 不在 GitHub 上（版本还没发布），
+    或已经有一个没固定的市场时，会明说（“not pinned to vX (原因)”）并改从默认分支装（或保留已有市场）。
+    开发版或预发布版本（`0.9.0.dev1`、`0.9.0rc1`）从不固定。所以发布时要把 `v<版本>` tag 推到 GitHub，否则插件装出来是没固定的。
+  - **`./` 是什么行为：** 市场条目 `"source": "./"` 表示插件就是市场仓库本身。市场来自 git（本项目就是）时，Claude Code 把插件复制到
+    `~/.claude/plugins/cache/relayline/relayline/<版本>/`（实测 `.../0.8.2`），`${CLAUDE_PLUGIN_ROOT}` 指向那里；版本先取
+    `plugin.json` 里的（`plugin.json` 写了版本，用户就停在缓存副本上，直到它变）；更新或卸载后，旧版本目录 14 天后清理
+    （Claude Code 文档 "Plugin loading reference"，2026-11-30 读；没等 14 天验证清理）。只有从本地路径加的市场才原地加载、不复制。
+    Codex 复制到 `$CODEX_HOME/plugins/cache/relayline/relayline/<版本>/`（实测 `.../0.8.2`）。
+  - 未核实：在已固定的市场上运行 `claude plugin update` / `codex plugin marketplace upgrade`。Claude Code 文档说带 `ref` 加的市场
+    更新到该 ref 的最新提交，而不是默认分支，所以发布新版本后，要换到新 tag 请移除市场后重新加。
 - **`ccx setup` 能替你装插件吗？** 能，作为 `ccx setup --advanced` 里的一个可选步骤（[#592](https://github.com/SUPERD6/relayline/issues/592)）：
   `claude` / `codex` 在 PATH 上且插件还没启用时，先把上面的命令列出来，回答 yes 才运行（默认 no；会从 GitHub 下载，不需要登录）。
   只问一个问题的默认路径和 `--yes` 都不会做这一步；不在终端里时 `ccx setup` 只列出命令。命令失败时 setup 打印
@@ -109,12 +135,11 @@ Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
   `ccx sync` 写。只在已安装的桌面应用里找到的 `dsh` 默认不接入；sync 只提一次，说明是可选的（把它加到 PATH 后再跑 `ccx sync`）。
 - **ccx 本体仍要装**（`pipx install relayline`，再 `ccx init` 或 `ccx setup`），才能在
   终端或 Codex 里派活。插件已启用、但 ccx 没单独装时，`ccx doctor` 会提示。
-- **两份副本、两个版本：** 插件跟的是仓库默认分支（没有固定 tag），`pipx install relayline` 装的是 PyPI 发布版，两者版本可能不同。
+- **两份副本、两个版本：** 插件跟的是仓库默认分支（除非你按上面的命令固定到某个 tag；`ccx setup` 在该 tag 存在时固定到自己的版本），`pipx install relayline` 装的是 PyPI 发布版，两者版本可能不同。
   hook 和 Claude Code 的 Bash 工具跑插件那份，终端和 Codex 跑 pipx 那份，两份写的是同一个 hub。两者版本不同时 `ccx doctor`
   会给出 `plugin version` 警告，两个方向都查（在终端里跑，读插件那份的版本；在 Claude Code 的 Bash 工具里跑，那就是插件那份，
   会对 PATH 上单独装的 ccx 执行 `ccx --version` 来比，找不到就如实说明）：请一起更新（`pipx upgrade relayline` 和 `claude plugin update relayline`；`claude plugin --help` 在 Claude Code 2.1.316 里列有 `update` 子命令）。
-  这个检查只比版本号，看不到默认分支上版本号没变的未发布提交。插件命令能否固定 tag
-  还没查清（[#686](https://github.com/SUPERD6/relayline/issues/686)，是 [#661](https://github.com/SUPERD6/relayline/issues/661) 的剩余部分）。
+  这个检查只比版本号，看不到默认分支上版本号没变的未发布提交；固定到 tag 的插件没有这个缺口（[#686](https://github.com/SUPERD6/relayline/issues/686)，是 [#661](https://github.com/SUPERD6/relayline/issues/661) 的剩余部分）。
 - **不会接两遍：** 插件启用的工具里，`ccx sync` 把 Claude 的 hook 和这五个技能交给插件，并删掉它以前写的那份
   （`settings.json` 里 ccx 的 hook、各工具 `skills/` 里的链接）；Codex 的 hook 块不动。hook 仍有两份时 `ccx doctor` 会警告。
 
