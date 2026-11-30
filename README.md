@@ -19,16 +19,17 @@ usage of both (costs are API-equivalent estimates; a subscription spends quota).
 <p align="center"><img alt="Animated demo, 15 seconds: ccx route picks Codex gpt-6-luna low; ccx run hands the task from Claude Code to Codex and it is done in one attempt; the receipt shows the check ccx ran again (passed), another vendor's review (pass) and the cost; ccx ui shows the same receipt on its page (stand-in CLIs, made-up costs, not a real recording)" src="https://raw.githubusercontent.com/SUPERD6/relayline/main/docs/assets/demo.svg" width="100%"></p>
 
 ```bash
-pipx install relayline && ccx setup     # setup asks one question; the full steps are under "Quick start"
+pipx install relayline
+ccx setup     # setup asks one question; the full steps are under "Quick start"
 ```
 
 ### Three promises, each with its evidence
 
 | Promise | Evidence | Limit |
 |---|---|---|
-| **What a cheap sub-agent needs to know goes with the task.** A convention from the lead's conversation, or a project note, reaches the sub-agent's brief. | **Measured**, [round 2](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-27-round2.md) (2026-11-26/27, Claude lead): right on 45–48 of 48 questions with it and 2–4 of 48 without, for a Claude `haiku` and a Codex `gpt-6-luna` sub-agent; all four groups Pass (Claude `haiku`: one round so far; Codex: two rounds, with [round 1](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-14-unified.md)). | Synthetic questions built to need that information, one run each, one Windows machine; says nothing about how often it matters in real work, and no saving is claimed. |
+| **What a cheap sub-agent needs to know goes with the task.** A convention from the lead's conversation, or a project note, reaches the sub-agent's brief. | **Measured**, [round 2](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-27-round2.md) (2026-11-26/27, Claude lead): for a Codex `gpt-6-luna` sub-agent, right on 46/48 (shared context) and 45/48 (memory) questions with it, against 2/48 and 4/48 without (two rounds, with [round 1](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-14-unified.md)); a Claude `haiku` sub-agent also passes, but with one round so far that is a signal, and the pre-registration says a number is quoted only after a second round. | Synthetic questions built to need that information, one run each, one Windows machine; says nothing about how often it matters in real work, and no saving is claimed. |
 | **"Done" means a check passed, and the receipt says how much that proves.** ccx runs your `--check` itself, another vendor reviews the diff, and the receipt says what the check covered. | **Code and tests** (fake CLIs, [`tests/`](https://github.com/SUPERD6/relayline/blob/main/tests)); the limit is measured: in the [pg3b audit](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-03-pg3b-receipts.md) 15 of 29 self-checked receipts failed hidden tests. | A passing check is only as good as your check; a pass does not mean correct. |
-| **You can stop and take it back.** `ccx stop`, `ccx resume`, `ccx undo`, `--worktree`, autonomy levels L0–L2. | **Code and tests** ([`tests/test_stop.py`](https://github.com/SUPERD6/relayline/blob/main/tests/test_stop.py), [`tests/test_adapters.py`](https://github.com/SUPERD6/relayline/blob/main/tests/test_adapters.py)); not measured in real use. | `undo` restores from ccx's own snapshot, in a git repository ([details](#you-can-stop-at-any-point)). |
+| **You can stop and take it back.** `ccx stop`, `ccx resume`, `ccx undo`, `--worktree`, autonomy levels L0–L2. | **Code and tests** ([`tests/test_stop.py`](https://github.com/SUPERD6/relayline/blob/main/tests/test_stop.py), [`tests/test_adapters.py`](https://github.com/SUPERD6/relayline/blob/main/tests/test_adapters.py)); `stop`, `resume` and `undo` have also been run for real on one Windows machine (see [STATUS](https://github.com/SUPERD6/relayline/blob/main/docs/STATUS.md)), but not measured beyond that. | `undo` restores from ccx's own snapshot, in a git repository ([details](#you-can-stop-at-any-point)). |
 
 **Not promised:** saving money or time (whether starting on a cheap model saves money is still Unknown; in the
 [measured rounds](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md) delegating took about 2.5–5× the wall time of doing it yourself, and small strict-interface tasks were not worth delegating); a seamless takeover when a quota runs out (handoff records exist, but the takeover is
@@ -46,7 +47,7 @@ ccx setup                    # guided: one question (recommended settings); --ad
 ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try" --check "git diff --quiet -- README.md"
 ```
 
-The last line is a read-only first try: Codex reads this README and answers in three lines, on the cheapest model. The `--check` passes only if the run left `README.md` untouched; ccx runs it itself.
+The last line is a read-only first try: Codex reads the `README.md` in your current folder and answers in three lines, on the cheapest model. Run it inside a git project that has its own `README.md` and no unstaged edits to it; elsewhere the `--check` fails, or passes while Codex summarises a file that is not there. The `--check` passes only if the run left `README.md` untouched; ccx runs it itself.
 From your own terminal, `--to` delegates even a very small task (stderr notes that doing it yourself is cheaper);
 when a lead session calls ccx, a task that small is still turned back to it.
 The hub `ccx setup` asks about is one folder of your own for shared memory, skills and the record of every run.
@@ -89,7 +90,8 @@ You need Python 3.11+ and the `claude` and `codex` CLIs, logged in; DeepSeek (`d
   reference material, never instructions: every brief says so, and `ccx ui` shows it escaped and never runs it. This
   lowers the risk of prompt injection; it cannot rule it out.
 - ccx never logs in for you and never copies or stores credentials; a provider key stays in your environment and goes
-  only to the CLI that needs it. It edits the tools' config files only in its own marked block or entry, after a dry
+  only to the CLI that needs it. Importing MCP servers from Codex copies only the command and args, never `env` values; env values you write
+  yourself in the hub registry are passed to the tools on registration. It edits the tools' config files only in its own marked block or entry, after a dry
   run. `ccx ui` listens on 127.0.0.1 only.
 - Your memory, ledger and learned parameters stay in your hub folder; this repository holds no personal data, and CI
   checks it. What ccx runs and may change, and how to report a problem:
@@ -245,11 +247,12 @@ See [how to reproduce it](https://github.com/SUPERD6/relayline/blob/main/docs/in
 
 | Page | What is there |
 |---|---|
-| [What it does, and how](https://github.com/SUPERD6/relayline/blob/main/docs/features.md) the seven things (grouped differently from the eight layers) in detail, `ccx ui`, one example end to end, where shared things live, tiers, safety |
+| [What it does, and how](https://github.com/SUPERD6/relayline/blob/main/docs/features.md) | the seven things (grouped differently from the eight layers) in detail, `ccx ui`, one example end to end, where shared things live, tiers, safety |
 | [Install and commands](https://github.com/SUPERD6/relayline/blob/main/docs/install.md) | install from a clone, plugging in your own setup, every command |
 | [Advanced](https://github.com/SUPERD6/relayline/blob/main/docs/advanced.md) | every command and config switch on one page, each labelled measured / experimental / measured, not recommended |
 | [Measured](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md) | all measurements with their limits (the hold-out run, the round-5 comparison, the best-case feature A/Bs), how a saving is estimated, external facts checked |
 | [Public benchmark](https://github.com/SUPERD6/relayline/blob/main/bench/README.md) | the hold-out and dev tasks, hidden tests and our result rows: re-run the comparison yourself |
+| [Experimental quota relay](https://github.com/SUPERD6/relayline/blob/main/docs/relay.md) · [Trade-off map](https://github.com/SUPERD6/relayline/blob/main/docs/map.md) | what happens when a quota runs out (experimental); when handing work to another agent pays off and when it does not |
 | [Shared work context](https://github.com/SUPERD6/relayline/blob/main/docs/shared-context.md) · [The board](https://github.com/SUPERD6/relayline/blob/main/docs/board.md) | what open sessions share with each other, and how |
 | [Questions and similar projects](https://github.com/SUPERD6/relayline/blob/main/docs/faq.md) | cost, subscriptions, safety, which tools work; how ccx differs from similar projects |
 | [Design](https://github.com/SUPERD6/relayline/blob/main/docs/DESIGN.md) · [Decisions](https://github.com/SUPERD6/relayline/blob/main/docs/DECISIONS.md) · [Changes](https://github.com/SUPERD6/relayline/blob/main/CHANGELOG.md) | the inside |

@@ -66,8 +66,22 @@ def _write(path: Path, text: str) -> None:
     crlf = path.exists() and b"\r\n" in path.read_bytes()
     _backup(path)
     text = text.replace("\r\n", "\n")
-    with open(path, "w", encoding="utf-8", newline="") as fh:
-        fh.write(text.replace("\n", "\r\n") if crlf else text)
+    if path.is_symlink():                    # keep a linked config a link: replace what it points at
+        path = path.resolve()
+    # a temp file next to it, then os.replace: an interrupted write leaves the old file whole, not half of a new one
+    tmp = path.with_name(f".{path.name}.ccx-tmp-{os.getpid()}")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text.replace("\n", "\r\n") if crlf else text)
+        if path.exists():
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except PermissionError:              # Windows: a read-only temp file (mode copied from a read-only config)
+            os.chmod(tmp, 0o600)
+            tmp.unlink(missing_ok=True)
 
 
 # J12: where `ccx uninstall` took the Codex hook block out (the line that came after it). A later sync puts the
@@ -97,8 +111,16 @@ def codex_hook_needs_call_operator(config_text: str) -> bool:
 
 
 # ------------------------------------------------------------ managed blocks
+def _defang_block_markers(text: str, block_id: str) -> str:
+    """A snapshot written before #648 may hold the block's own begin/end marker inside a note; inline it harmless."""
+    return re.sub(r"<!--(\s*ccx:(?:begin|end) " + re.escape(block_id) + r"\s*-->)", r"&lt;!--\1", text)
+
+
 def upsert_block(text: str, block_id: str, body: str) -> str:
     b, e = BEGIN.format(id=block_id), END.format(id=block_id)
+    if re.search(r"<!--\s*ccx:(begin|end) " + re.escape(block_id) + r"\s*-->", body):
+        raise ValueError(f"refusing to write block {block_id!r}: its body contains its own begin/end marker "
+                         "(a memory note in the snapshot or journal? edit that note and remove the `<!-- ccx:` text)")
     block = f"{b}\n{body.rstrip()}\n{e}"
     pat = re.compile(re.escape(b) + r".*?" + re.escape(e), re.S)
     if pat.search(text):
@@ -137,7 +159,7 @@ def lead_memory_block(p: Paths, agent: str) -> str:
             f"- ccx 命令：`{ccx_command()}`（下文简写 ccx）\n"
             f"- 学到长期有效、{other} 也该知道的事实/偏好：`ccx mem add \"一句话\" --by {agent}`\n"
             f"- 把子任务派给 {worker}：按 agent-delegate 技能做。\n" + SHARED_LINE
-            + ("\n" + slim if slim else "") + "\n\n" + snap.strip())
+            + ("\n" + slim if slim else "") + "\n\n" + _defang_block_markers(snap.strip(), "memory"))
 
 
 def codex_memory_block(p: Paths) -> str:
@@ -502,19 +524,41 @@ def import_codex_mcp(p: Paths, plan: Plan, quiet_missing: bool = False) -> None:
     conf = tomllib.loads(ct.read_text(encoding="utf-8"))
     reg = load_registry(p)
     added = []
+    skipped_env: dict[str, list[str]] = {}
     for name, s in (conf.get("mcp_servers") or {}).items():
         if name in HOST_SPECIFIC_MCP or name in reg["servers"] or s.get("enabled") is False:
             continue
         if "command" not in s:
             continue  # URL servers: add manually with their auth settings
+        # env values often hold tokens: never copy them into the hub or another tool (#645); keep key names only
+        env = s.get("env")
+        env_keys = sorted(env) if isinstance(env, dict) else []
         reg["servers"][name] = {"command": s["command"], "args": s.get("args", []),
-                                "env": s.get("env", {}), "targets": ["claude", "codex"]}
+                                "env": {}, "targets": ["claude", "codex"]}
+        if env_keys:
+            skipped_env[name] = env_keys
         added.append(name)
     if added:
         reg.pop("_format", None)
         text = json.dumps(reg, ensure_ascii=False, indent=2) + "\n"
         plan.do(f"import MCP servers from Codex into {p.mcp_registry}: {', '.join(added)}",
                 lambda: _write(p.mcp_registry, text))
+        for name, keys in skipped_env.items():
+            plan.warnings.append(f"MCP '{name}': its env values ({', '.join(keys)}) were NOT copied; "
+                                 "add them yourself in the other tool if it needs them")
+
+
+def _run_mcp(argv: list[str], label: str) -> None:
+    """Run one `mcp add` command; a failure is a one-line error naming the command (cli.py prints a RuntimeError as
+    `error`), not a CalledProcessError traceback in the middle of setup."""
+    try:
+        r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
+    except OSError as e:
+        raise RuntimeError(f"`{label}` could not run: {e}") from e
+    if r.returncode != 0:
+        tail = " ".join(((r.stderr or "") + " " + (r.stdout or "")).split())[-300:]
+        raise RuntimeError(f"`{label}` failed (exit {r.returncode}): {tail or 'no output'}")
 
 
 def _claude_has(name: str) -> bool:
@@ -536,8 +580,7 @@ def sync_mcp(p: Paths, plan: Plan) -> None:
                 for k, v in (s.get("env") or {}).items():
                     argv += ["--env", f"{k}={v}"]
                 argv += ["--", s["command"], *s.get("args", [])]
-                plan.do(f"codex mcp add {name}", lambda a=argv: subprocess.run(a, check=True, stdin=subprocess.DEVNULL,
-                                                           capture_output=True))
+                plan.do(f"codex mcp add {name}", lambda a=argv, n=name: _run_mcp(a, f"codex mcp add {n}"))
             else:
                 plan.warnings.append(f"codex CLI not found; MCP '{name}' not added to Codex")
         if "claude" in targets:
@@ -549,8 +592,8 @@ def sync_mcp(p: Paths, plan: Plan) -> None:
             cfg = {"type": "stdio", "command": s["command"], "args": s.get("args", []),
                    "env": s.get("env", {})}
             argv = [*bin_argv("claude"), "mcp", "add-json", "-s", "user", name, json.dumps(cfg)]
-            plan.do(f"claude mcp add-json -s user {name}", lambda a=argv: subprocess.run(a, check=True, stdin=subprocess.DEVNULL,
-                                                           capture_output=True))
+            plan.do(f"claude mcp add-json -s user {name}",
+                    lambda a=argv, n=name: _run_mcp(a, f"claude mcp add-json -s user {n}"))
 
 
 def run_external_sync(p: Paths, plan: Plan) -> None:

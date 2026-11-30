@@ -17,6 +17,19 @@ Linux 和 macOS 检查都用假 CLI，不是真实智能体；macOS 证据只有
 这些是 **engineering check**，不能证明真实额度接力、省钱或提速。
 `ccx setup` 开头与 README 一样只介绍三点：实验性额度接力、共享记忆/上下文、跨工具一本账；接线和可选 selftest 不变。
 
+### Linux 和 macOS 上的新手走查（CI）
+
+`python scripts/ci/walkthrough.py --allow-download`（或 `--wheelhouse <目录>`）从源码检出出发，用假 CLI 做新用户会做的事，
+并给每一步计时：构建 wheel、装进干净 venv（不是 editable）、确认 PATH 上的 `claude`/`codex` 是 `tests/fakes` 里
+可执行的假 CLI、在全新 HOME 下跑 `ccx setup`（先预览，再无终端的默认路径）、`ccx doctor`，然后在一个小 git 仓库里跑
+**README 自己写的第一条 `ccx run ... --check`**（从 README.md 读出来），最后检查回执（`run.json`，check 通过）和账本行都在。
+workflow `.github/workflows/walkthrough.yml` 在 ubuntu 和 macOS、Python 3.11 和 3.13 上跑它：手动触发、推送到 main、每周一次、
+以及改到 setup、sync、doctor、`pyproject.toml`、README、走查脚本、假 CLI 或该 workflow 本身的 PR；每步分钟数写进 job summary。
+已知因产品问题失败的步骤会标成「Known issue」并带 issue 号，不会悄悄跳过。
+
+它**不证明**真实 `claude`/`codex` 的登录、额度或模型行为，也不证明从 GitHub 安装插件，也不管 Windows（tests job 覆盖 Windows）；
+人工走查仍是 [#555](https://github.com/SUPERD6/relayline/issues/555)。它是对上面 `scripts/walkthrough.py` 的补充，不是替代。
+
 ## 安装
 
 需要 Python 3.11+（只用标准库），并且 `codex` 和 `claude` 两个 CLI 都已登录；`dsh`（DeepSeek Harness）可选；`gemini` 可选，且只能当子智能体（适配器按它的文档写的，没真跑过）。
@@ -31,7 +44,7 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 
 想用还没发布的最新代码，可以运行：`pipx install git+https://github.com/SUPERD6/relayline`。
 
-最后一行是第一次派活（和 README、`ccx setup` 给的是同一条）。不用向导、一步步来：`ccx init --hub <你的个人hub路径>`、
+最后一行是第一次派活（和 README、`ccx setup` 给的是同一条）。请在带 `README.md` 的项目文件夹里运行（用 README 里带 `--check` 的版本时还要是 git 仓库）；空文件夹里它没有可读的文件。不用向导、一步步来：`ccx init --hub <你的个人hub路径>`、
 `ccx sync`、`ccx sync --apply`、`ccx doctor`。hub 是你自己的一个文件夹，放共享记忆、技能和每次运行的记录。
 本机已经有 hub 时，`ccx init --hub` 换一个文件夹会停下并显示正在用的 hub，确实要换就加 `--force`（旧 hub 里的文件原样留着）。
 `--snapshot` / `--external-sync` 要改掉内容不同的 `layout.toml` 时也一样。
@@ -39,7 +52,8 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 没有 pipx？给它单独建一个虚拟环境一样能装：
 
 ```bash
-python3 -m venv ~/.relayline && ~/.relayline/bin/python -m pip install relayline
+python3 -m venv ~/.relayline
+~/.relayline/bin/python -m pip install relayline
 ```
 
 ```powershell
@@ -53,8 +67,10 @@ python -m venv "$env:USERPROFILE\.relayline"; & "$env:USERPROFILE\.relayline\Scr
 
 ```bash
 claude plugin install relayline --marketplace SUPERD6/relayline     # Claude Code 2.1.275+，一步装好
-# 旧版 Claude Code：claude plugin marketplace add SUPERD6/relayline && claude plugin install relayline@relayline
-codex plugin marketplace add SUPERD6/relayline && codex plugin add relayline@relayline   # Codex 0.164
+# 旧版 Claude Code：claude plugin marketplace add SUPERD6/relayline
+# 再：claude plugin install relayline@relayline
+codex plugin marketplace add SUPERD6/relayline   # Codex 0.164
+codex plugin add relayline@relayline
 ```
 
 **2026-11-28 实测（T2-3，[#543](https://github.com/SUPERD6/relayline/issues/543)）**：两条都从 GitHub 真装过，
@@ -89,6 +105,12 @@ Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
   `ccx sync` 写。只在已安装的桌面应用里找到的 `dsh` 默认不接入；sync 只提一次，说明是可选的（把它加到 PATH 后再跑 `ccx sync`）。
 - **ccx 本体仍要装**（`pipx install relayline`，再 `ccx init` 或 `ccx setup`），才能在
   终端或 Codex 里派活。插件已启用、但 ccx 没单独装时，`ccx doctor` 会提示。
+- **两份副本、两个版本：** 插件跟的是仓库默认分支（没有固定 tag），`pipx install relayline` 装的是 PyPI 发布版，两者版本可能不同。
+  hook 和 Claude Code 的 Bash 工具跑插件那份，终端和 Codex 跑 pipx 那份，两份写的是同一个 hub。两者版本不同时 `ccx doctor`
+  会给出 `plugin version` 警告，两个方向都查（在终端里跑，读插件那份的版本；在 Claude Code 的 Bash 工具里跑，那就是插件那份，
+  会对 PATH 上单独装的 ccx 执行 `ccx --version` 来比，找不到就如实说明）：请一起更新（`pipx upgrade relayline` 和 `claude plugin update relayline`；`claude plugin --help` 在 Claude Code 2.1.316 里列有 `update` 子命令）。
+  这个检查只比版本号，看不到默认分支上版本号没变的未发布提交。插件命令能否固定 tag
+  还没查清（[#686](https://github.com/SUPERD6/relayline/issues/686)，是 [#661](https://github.com/SUPERD6/relayline/issues/661) 的剩余部分）。
 - **不会接两遍：** 插件启用的工具里，`ccx sync` 把 Claude 的 hook 和这五个技能交给插件，并删掉它以前写的那份
   （`settings.json` 里 ccx 的 hook、各工具 `skills/` 里的链接）；Codex 的 hook 块不动。hook 仍有两份时 `ccx doctor` 会警告。
 

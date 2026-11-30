@@ -5,7 +5,7 @@ English · [中文](advanced.zh.md) · back to the [README](../README.md)
 The README and `ccx -h` show the short path: install, `ccx setup`, `ccx run`, `ccx show`, `ccx verify`. Everything else
 is here. **Nothing was removed**: each command, option and config key below still works as before; they are only
 kept off the default path. The contents of this page come from `python ccx.py -h`, each command's `-h` and
-`config/tiers.toml` (ccx 0.7.0); when they disagree with this page, they win.
+`config/tiers.toml` (ccx 0.8.0); when they disagree with this page, they win.
 
 ## How to read the labels
 
@@ -14,7 +14,7 @@ kept off the default path. The contents of this page come from `python ccx.py -h
 | **Measured** | the option or its default has a published measurement; the source is linked or named |
 | **Experimental** | shipped, off by default or on without a real-run test (the effect is Unknown or only partly measured) |
 | **Measured, not recommended** | measured, and the candidate did not clear its gate (or the evidence is Unknown); kept for reproduction |
-| **Shipped** | ordinary plumbing or a convenience; no claim about its effect is made |
+| **Shipped** | ordinary plumbing or a convenience; no claim about its effect is made. A path that calls a real service or CLI but has never run against one (only fake CLIs, replayed samples or not run live) is **Experimental** instead, as in the "fake only" and "not verified" lists of [STATUS](STATUS.md); a row that is mostly shipped says which part is Experimental. Local plumbing that calls no external service (reports, summaries, `--dry-run`, worktree base, output format, readiness check) stays Shipped even where STATUS lists it as engineering-only |
 
 Pass/Fail words follow [Features, "Experimental, measured, not recommended"](features.md#experimental-measured-not-recommended)
 and [Measured](measured.md). They are historical results on older code, not a test of today's main.
@@ -46,9 +46,9 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `undo` | put back the files a write run changed; a dry run unless `--apply`; `--wrong` also records a verdict; `--piece` for a merged batch run | Shipped |
 | `verify` | record your verdict (`--ok 1/0`, `--note`, `--reason`, `--dismiss`); the spot-check and sweep options are below | Shipped |
 | `show` | show a run: `--full`, `--wait [SECONDS]`, `--any` for several ids | Shipped |
-| `q` | the project's work queue: `add`, `ls`, `tree`, `budget`, `done`, `accept`, `run`, `resume` | Shipped |
+| `q` | the project's work queue: `add`, `ls`, `tree`, `budget`, `done`, `accept`, `run`, `resume` | Shipped; running the queue (`run`, `resume`, `accept`) Experimental (stand-ins only, not run with real agent CLIs) |
 | `ui` | live page: `--project`, `--no-open`, `--port`, `--days`, `--export FILE`, `--demo`, `--keep` | Shipped |
-| `mem` | shared memory: `add`, `verify`, `search`, `stale`, `delta`, `show`, `status`, `compact`, `kinds`, `report`, `suggest`, `suggestions`, `accept`, `reject` | Shipped |
+| `mem` | shared memory: `add`, `verify`, `search`, `stale`, `delta`, `show`, `status`, `compact`, `kinds`, `report`, `suggest`, `suggestions`, `accept`, `reject` | Shipped; the note-following effect is Measured ([seven-cores A/B](research/2026-10-24-seven-cores-ab.md) §2.1: 9/9 vs 0/9, 3 tasks; hub memory through start hooks not tested) |
 | `handoff` | pass the baton to the other lead: `--to` (required), `--by`, `--file`, `--next`, `--title`, `--from-transcript` (builds it from the old session file; with `--session`, `--no-model`, `--max-chars`), `--cwd`; `--minutes`, `--difficulty`, `--risk` only with `lead.model_by_task` | Shipped |
 | `lead` | what each turn of your lead re-reads: `--breakdown`, `--cache`, `--suggest`, `--hours`, `--limit`, `--session`; `--hint`, `--threshold`, `--as` are for hooks | Shipped |
 | `demo` | `ccx ui` on made-up data, no account needed: `--no-open`, `--port`, `--export`, `--dir`, `--keep` | Shipped |
@@ -69,7 +69,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 |---|---|---|
 | `stats` | tokens and time per agent and tier: `--summary`, `--days` | Shipped |
 | `report` | static HTML dashboard; `--days`, `--out`, `--no-lead`, `--publish`, `--include-evals`; `--daily [DAY]` (+ `--tz`, `--quota-events`, `--quota-workspace`, `--quota-split`, `--real-use`) writes one Markdown page for a day | Shipped; a saving is shown only after `ccx trial` measured one |
-| `quota` | subscription quota by pace: `--probe`, `--refresh`, `--backfill` | Shipped |
+| `quota` | subscription quota by pace: `--probe`, `--refresh`, `--backfill` | Shipped (probe display); routing on the readings Experimental (fake CLIs and replayed samples only) |
 
 ### Between agents (open sessions call these)
 
@@ -77,7 +77,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 |---|---|---|
 | `peek` | read-only look at another tool's open session in this project (`--session`, `--turns`, `--max-chars`, `--json`, `--cwd`) | Shipped |
 | `board` | unread board messages: `--as`, `--thread`, `--all`, `--limit`, `--peek`, `--init`, `--sync`, `--force`, `--cwd` | Shipped |
-| `say` | write to other open sessions: `--to`, `--thread`, `--from`, `--now`, `--codex-thread`, `--wait`, `--resume`, `--cwd` | Shipped |
+| `say` | write to other open sessions: `--to`, `--thread`, `--from`, `--now`, `--codex-thread`, `--wait`, `--resume`, `--cwd` | Shipped; `--now` in the Codex desktop app Experimental (not run live) |
 | `reply` | answer one board message: `--from`, `--cwd` | Shipped |
 
 ### Advanced (hub, several projects, wiring)
@@ -87,14 +87,14 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `init` | create the shared hub: `--hub`, `--snapshot`, `--external-sync`, `--force` | Shipped |
 | `projects` | the catalog of your projects: `scan` (`--root`), `show` | Shipped |
 | `where` | which project a sentence is about: `--limit` | Shipped |
-| `intake` | tasks you file as issues in a PRIVATE GitHub repository: `status`, `list`, `pull`, `ask`, `done` (`--pr`, `--branch`, `--cost`, `--unverified`, `--close`) | Shipped (needs `intake.github`) |
+| `intake` | tasks you file as issues in a PRIVATE GitHub repository: `status`, `list`, `pull`, `ask`, `done` (`--pr`, `--branch`, `--cost`, `--unverified`, `--close`) | Experimental (needs `intake.github`; not verified against a real repository) |
 | `sync` | link skills, memory, hooks and MCP into both tools; dry run unless `--apply`; `--only skills,memory,hooks,mcp` | Shipped |
 | `config` | `set`, `get`, `list` | Shipped |
 | `uninstall` | remove ccx hooks, blocks and links; dry run unless `--apply` | Shipped |
 | `repair` | re-count ledger rows written before a counting fix; dry run unless `--apply` | Shipped |
 | `agents` | each agent CLI: vendor, abilities, tested version | Shipped |
 | `ability` | task-specific model evidence and your preferences: `show`, `rebuild`, `set VENDOR.MODEL TASK prefer\|avoid\|clear`, `--json`; advisory only | Shipped (preferences do not steer routing yet) |
-| `roles` | opt-in role assignments: `show`, `set`, `unset`, `--cwd`, `--project`, `--ability` | Shipped; empty by default |
+| `roles` | opt-in role assignments: `show`, `set`, `unset`, `--cwd`, `--project`, `--ability` | Experimental (fake CLIs only); empty by default |
 | `relay` | quota handoff: `capture` and `continue` (`capture`: `--hook`, `--source`, `--session-id`, `--goal`, `--progress`, `--next-step`, `--check`; `continue`: `--to`, `--budget-seconds`, `--old-stopped`, `--launch`, `--force-unconfirmed`, `--check`, `--use-packet-check`, `--check-timeout-seconds`; both: `--cwd`, `--git-timeout-seconds`) | Experimental (opt-in, no transparent takeover; see [relay](relay.md)) |
 
 ### Maintenance (`ccx -h --all` lists names only)
@@ -112,8 +112,8 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `turn` | the per-turn hook line: `--as`, `--threshold` | Shipped |
 | `sum` | run a command and keep only a short summary: `--kind`, `--max-chars`, `--shell`, `--ask` | Shipped |
 | `archive` | archive finished sessions: `--older-than`, `--apply`, `--restore` | Shipped |
-| `autonomy` | project manager level: `set [L0\|L1\|L2] --project --auto-merge`, `merge RUN --apply` | Shipped (default L1) |
-| `selftest` | test each installed agent: `--agents`, `--provider` | Shipped |
+| `autonomy` | project manager level: `set [L0\|L1\|L2] --project --auto-merge`, `merge RUN --apply` | Shipped (default L1); `--auto-merge` and L2 Experimental (L2 auto-merge end to end is not verified) |
+| `selftest` | test each installed agent: `--agents`, `--provider` | Shipped; `--provider` for Kimi, GLM, Qwen, OpenRouter Experimental (not run for real; only DeepSeek ran for real) |
 
 ### Developer (measuring ccx itself; also `ccx dev <command>`)
 
@@ -132,21 +132,21 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 | Group | Options | Label |
 |---|---|---|
 | Task | `brief ...` (or `--brief-file`, stdin), `--user-task-file`, `--label`, `--cwd`, `--project`, `--rules-ok` | Shipped |
-| What and where | `--mode read\|write`, `--worktree`, `--no-worktree`, `--base head\|upstream`, `--new`, `--fork`, `--seat NAME`, `--mcp` | Shipped |
+| What and where | `--mode read\|write`, `--worktree`, `--no-worktree`, `--base head\|upstream`, `--new`, `--fork`, `--seat NAME`, `--mcp` | Shipped; `--seat` Experimental (seats: fake CLIs only) |
 | Acceptance | `--check CMD`, `--review auto\|on\|off`, `--namecheck warn\|fail\|off`, `--strict-brief` | `--strict-brief` Experimental; the rest Shipped |
 | Background | `--bg`, `--wait SECONDS` | Shipped |
-| Who | `--to`, `--from`, `--provider`, `--role`, `--model`, `--effort` (only with `--model` or `--provider`), `--tier T0..T4`, `--tradeoff save\|balanced\|fast\|cheapest`, `--no-escalate`, `--no-fallback` | `--tradeoff save` is the shipped default (no measurement compares it with the other tiers); the rest Shipped |
+| Who | `--to`, `--from`, `--provider`, `--role`, `--model`, `--effort` (only with `--model` or `--provider`), `--tier T0..T4`, `--tradeoff save\|balanced\|fast\|cheapest`, `--no-escalate`, `--no-fallback` | `--tradeoff save` is the shipped default (no measurement compares it with the other tiers); `--role` Experimental (roles: fake CLIs only); `--provider` for Kimi, GLM, Qwen, OpenRouter Experimental (adapted, not run for real; only DeepSeek ran for real); the default quota-stop fallback to the other agent (turned off by `--no-fallback`, which stays Shipped) Experimental (stand-ins only, no real quota stop seen); the rest Shipped |
 | Routing rubric | `--files`, `--independent-parts`, `--coupling`, `--clarity`, `--risk`, `--novelty`, `--b`, `--minutes`, `--kind` | Shipped |
-| Limits | `--budget USD` (its own sub-agents), `--max-usd USD` (the whole delegation), `--allow-subagents`, `--no-subagents`, `--subagents auto\|off\|N`, `--parallel` | Shipped |
-| Context | `--context auto\|on\|off`, `--user-words-file PATH` | `--context` Shipped; `--user-words-file` Experimental |
-| Autonomy and queue | `--autonomy L0\|L1\|L2`, `--approved`, `--proposal`, `--task`, `--step`, `--quota AGENT=USED`, `--force`, `--no-ab` | Shipped |
+| Limits | `--budget USD` (its own sub-agents), `--max-usd USD` (the whole delegation), `--allow-subagents`, `--no-subagents`, `--subagents auto\|off\|N`, `--parallel` | Shipped; `--budget`, `--allow-subagents`, `--subagents` (its own sub-agent limits) Experimental (not run live, F11 did not fire) |
+| Context | `--context auto\|on\|off`, `--user-words-file PATH` | `--context` Measured, best case by design (tasks built to need the lead's context; one A/B, 42 pairs; [shared-context A/B](research/2026-10-25-shared-context-ab.md), [Measured](measured.md)); `--user-words-file` Experimental |
+| Autonomy and queue | `--autonomy L0\|L1\|L2`, `--approved`, `--proposal`, `--task`, `--step`, `--quota AGENT=USED`, `--force`, `--no-ab` | Shipped (L0/L1); `--autonomy L2` Experimental (auto-merge end to end is not verified); `--quota` Experimental (quota ordering and reassignment: fake CLIs and replayed samples only) |
 | Look first | `--dry-run`: the rungs it would try; runs nothing | Shipped |
 
 Other commands' options not in the tables above: `ccx q add` (`--brief --dep --parent --check --minutes --mode --kind --to
 --budget --plan`), `q ls` (`--gate --long`), `q run` and `q resume` (`--max --once --lanes --gate --from --force --bg`), `q accept` (`--all-ready --check --dry-run
 --into-protected`), `q done` (`--ok --note`), `verify` spot checks (`--sweep --after-h --sample --list --days --project
 --state --include-evals --builtin --b --agent-id`), `route` and `propose` (`--lead --ctx-files --ctx-tokens --lead-ctx
---turns-left --requests --needs --quota`). All are **Shipped**; read `ccx <command> -h`.
+--turns-left --requests --needs --quota`). All are **Shipped** except `--quota` on `route` and `propose`, which is **Experimental** (quota ordering: fake CLIs and replayed samples only); read `ccx <command> -h`.
 
 ## Config keys (`ccx config set <key> <value>`)
 
@@ -169,7 +169,7 @@ Defaults are the shipped values in `config/tiers.toml`.
 | `routing.cold_start` (`false`) | with no learned outcome for the candidates, the first tier comes from `[cold_start]` | Experimental (bounds provisional) |
 | `defaults.ab_self_rate` (0.1), env `CCX_AB_RATE` | share of routable tasks the lead does itself to measure savings; 0 = off | Shipped |
 | `defaults.max_escalations` (1) | stronger rungs to try after a verified failure | Shipped |
-| `defaults.capacity_fallback` (`true`) | skip models at capacity, at most two switches | Shipped |
+| `defaults.capacity_fallback` (`true`) | skip models at capacity, at most two switches | Experimental (model-busy switching: fake CLIs only) |
 | `defaults.focused_retry` (`false`) | a retry after a failed `--check` resumes the session with the failing output | Experimental (the r6a retries were slow; waits for a measured round) |
 | `defaults.max_parallel` (3) | parallel sub-agents in `ccx batch` | Shipped |
 | `dispatch.cheap_first` (`false`) | cheap first attempt, needs an independent `--check` ([dispatch](dispatch.md)) | Experimental |
@@ -206,11 +206,11 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 | `run.stall_minutes` (0) | stop an attempt that printed no event for this long, marked `stalled` | Experimental |
 | `run.max_usd` (0) | default `--max-usd`; 0 = no limit | Shipped |
 | `sessions.archive` (`after_run`), `sessions.auto_archive_hours` (2) | when finished sub-sessions are archived (`after_run`, `hours`, `off`); env `CCX_NO_AUTO_ARCHIVE=1`, `CCX_NO_START_ARCHIVE=1` | Shipped |
-| `worktree.location` (`sibling`), `worktree.fetch` (`true`), `worktree.fetch_timeout` (15), `worktree.base` (`head`) | where a worktree goes and what it starts from | Shipped |
+| `worktree.location` (`sibling`), `worktree.fetch` (`true`), `worktree.fetch_timeout` (15), `worktree.base` (`head`) | where a worktree goes and what it starts from | Shipped; `worktree.location = inside` Experimental (fake agent CLIs and Git only, not real agent CLIs or Codex project trust inheritance) |
 | `lanes.default` (0), `lanes.max_tokens` (200000), `lanes.max_blocks` (5) | warm lanes for `batch` and `q run` | Measured, not recommended as a default (cost 40% below ten fresh runs, 4–5× one combined run; [report](research/2026-10-25-warm-lanes.md)) |
-| `wake.enabled` (`true`), `wake.trust_socket` (`true`) | a `--bg` run tells the lead one line when it ends | Shipped |
+| `wake.enabled` (`true`), `wake.trust_socket` (`true`) | a `--bg` run tells the lead one line when it ends | Shipped; the Codex desktop wake hook Experimental (not run live) |
 | `output.lead` (`line`) | what the lead gets back: one JSON line or the full result | Shipped |
-| `hooks.timeout_s` (2.0) | seconds a session hook may run | Shipped |
+| `hooks.timeout_s` (2.0) | seconds a session hook may run | Experimental (the live hook timeout is not verified) |
 
 ### Prompt, context and memory
 
@@ -229,7 +229,7 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 
 | Key (default) | What it does | Label |
 |---|---|---|
-| `quota.routing` (`on`), `quota.avoid_above` (0.8), `quota.auto_refresh_min` (60), `quota.probe_timeout` (15) | prefer subscriptions with room; env `CCX_NO_QUOTA_PROBE=1` | Shipped |
+| `quota.routing` (`on`), `quota.avoid_above` (0.8), `quota.auto_refresh_min` (60), `quota.probe_timeout` (15) | prefer subscriptions with room; env `CCX_NO_QUOTA_PROBE=1` | Experimental (quota ordering and reassignment: fake CLIs and replayed samples only; no live reassignment proved) |
 | `billing.mode` (`api`) | `subscription` shows quota units first; routing and USD caps unchanged | Shipped |
 | `report.publish_dir` (empty) | local clone of your private repository for `ccx report --publish` | Shipped |
 | `ui.lang` (unset) | `zh` or `en` for `ccx ui` and the lines ccx writes into conversations | Shipped |
@@ -240,9 +240,9 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 | Key (default) | What it does | Label |
 |---|---|---|
 | `board.github` (empty), `board.max_machine_turns` (6) | private-repository fallback between computers; machine messages in a row | Shipped |
-| `intake.github`, `intake.label` | private repository and label for `ccx intake` | Shipped |
+| `intake.github`, `intake.label` | private repository and label for `ccx intake` | Experimental (not verified against a real repository) |
 | `projects.roots` (empty) | where `ccx projects scan` looks | Shipped |
-| `autonomy.level` (`L1`) | L0 advise only, L1 read-only alone, L2 may merge small branches (file: `max_lines` 80, `max_files` 5, `protected`) | Shipped |
+| `autonomy.level` (`L1`) | L0 advise only, L1 read-only alone, L2 may merge small branches (file: `max_lines` 80, `max_files` 5, `protected`) | Shipped (L0/L1); L2 Experimental (auto-merge end to end is not verified) |
 | `relay.enabled` (`false`) | quota capture and explicit continuation | Experimental |
 | env `CCX_HUB`, `CCX_CONFIG` | use another hub, or another personal config file | Shipped |
 
@@ -256,7 +256,7 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 | `[subagents] fork_turns` (`all`) | `none`: Codex children do not take the parent history | Experimental (waits for M3) |
 | `[claude_subagent]` `tools_write`, `tools_read`, `exclude_dynamic`, `mcp`, `skills` | what a Claude sub-agent loads at start-up | Shipped (start-up cost measured 2026-10-23) |
 | `[cold_start]`, `[lead_by_task]`, `[policy.*]` | tables for the keys above | as their keys |
-| `[tiers.T0..T4]`, `[permissions.*]`, `[providers.*]`, `[pay_per_token.dsh]`, `[roles]` | models and efforts per tier, tool permissions, other model APIs (each pay-per-token one has a `daily_usd` cap), role table | Shipped; the Gemini CLI adapter is Experimental (not run for real) |
+| `[tiers.T0..T4]`, `[permissions.*]`, `[providers.*]`, `[pay_per_token.dsh]`, `[roles]` | models and efforts per tier, tool permissions, other model APIs (each pay-per-token one has a `daily_usd` cap), role table | Shipped; the Gemini CLI adapter and the Kimi, GLM, Qwen and OpenRouter providers through Claude Code are Experimental (adapted, not run for real; only DeepSeek ran for real) |
 
 Source of the three measured switches: [report](research/2026-10-31-b3-lean-switches.md).
 
