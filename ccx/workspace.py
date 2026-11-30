@@ -518,6 +518,13 @@ def _git(cwd: Path, *args: str) -> tuple[int, str]:
     return r.returncode, r.stdout.strip()
 
 
+def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
+    """Like _git for a command that lists paths: real (unquoted) names, split on NUL."""
+    r = subprocess.run(["git", "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd, capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+    return r.returncode, [x for x in r.stdout.split("\0") if x]
+
+
 def undo_snapshot(cwd: Path) -> dict | None:
     """Before a write run: remember the exact working tree (incl. uncommitted edits) without touching it."""
     rc, top = _git(cwd, "rev-parse", "--show-toplevel")
@@ -770,11 +777,15 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         raise FileNotFoundError(f"run {run_id} has no undo snapshot (read-only run, worktree run, or not a git repo)")
     snap = json.loads(f.read_text(encoding="utf-8"))
     repo, base = Path(snap["repo"]), snap["base"]
-    rc_d, changed = _git(repo, "diff", "--name-only", base)
-    rc_u, untracked = _git(repo, "ls-files", "--others", "--exclude-standard")
+    # real names, NUL-separated: with git's default core.quotepath a non-ASCII name comes back C-quoted, and the
+    # checkout / move below would then fail or miss the file (#651)
+    rc_d, changed = _git_z(repo, "diff", "--name-only", base)
+    rc_u, untracked = _git_z(repo, "ls-files", "--others", "--exclude-standard")
     git_failed = rc_d != 0 or rc_u != 0
-    new_files = sorted(set(untracked.splitlines()) - set(snap["untracked"]))
-    restore = [x for x in changed.splitlines() if x]
+    # snapshots written before this fix hold C-quoted names; _unquote leaves real names alone
+    before_untracked = {_unquote(n) for n in snap["untracked"]}
+    new_files = sorted(set(untracked) - before_untracked)
+    restore = [x for x in changed if x]
     if declared is not None:
         from .merge import restrict
         restore, new_files = restrict(restore, declared), restrict(new_files, declared)
@@ -799,7 +810,7 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         out["nothing_to_undo"] = "this run left no changed or new files: there is nothing to undo"
     if apply:
         if restore:
-            rc, msg = _git(repo, "checkout", base, "--", *restore)
+            rc, msg = _git(repo, "--literal-pathspecs", "checkout", base, "--", *restore)
             if rc != 0:
                 raise RuntimeError("git checkout failed: " + msg)
         trash = repo / ".ccx" / "undo" / run_id
