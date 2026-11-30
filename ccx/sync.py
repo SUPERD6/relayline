@@ -509,7 +509,8 @@ def import_codex_mcp(p: Paths, plan: Plan, quiet_missing: bool = False) -> None:
         if "command" not in s:
             continue  # URL servers: add manually with their auth settings
         # env values often hold tokens: never copy them into the hub or another tool (#645); keep key names only
-        env_keys = sorted((s.get("env") or {}).keys())
+        env = s.get("env")
+        env_keys = sorted(env) if isinstance(env, dict) else []
         reg["servers"][name] = {"command": s["command"], "args": s.get("args", []),
                                 "env": {}, "targets": ["claude", "codex"]}
         if env_keys:
