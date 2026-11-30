@@ -13,9 +13,11 @@ def direct_argv(argv: list[str]) -> list[str]:
     native = shim.with_suffix(".exe")
     if native.is_file():
         return [str(native), *argv[1:]]
-    entry = shim.parent / "node_modules" / "@anthropic-ai" / "claude-code" / "cli.js"
     node = shim.parent / "node.exe"
     runtime = str(node) if node.is_file() else shutil.which("node")
-    if entry.is_file() and runtime:
-        return [runtime, str(entry), *argv[1:]]
-    raise ValueError("semantic CLI requires a native executable or known npm entry; batch shim quoting is unsafe")
+    for parts in (("@anthropic-ai", "claude-code", "cli.js"), ("@openai", "codex", "bin", "codex.js")):
+        entry = shim.parent.joinpath("node_modules", *parts)
+        if entry.is_file() and runtime:
+            return [runtime, str(entry), *argv[1:]]
+    raise ValueError("this CLI is only reachable through a batch shim (.cmd/.bat), and cmd.exe would interpret "
+                     "quotes, &, | and %VAR% in the text; need a native executable or a known npm entry")

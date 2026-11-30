@@ -1,0 +1,82 @@
+"""#649: free text given to `codex queue` as an argument must never go through a .cmd shim (cmd.exe interprets it)."""
+from __future__ import annotations
+
+import argparse
+import subprocess
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from ccx.commands import board, delegation
+from ccx.semantic_cli import direct_argv
+
+NASTY = 'say "hi" & calc | echo %PATH%\nsecond line'
+IDLE = {"busy": False, "why": ""}
+
+
+def _shim(tmp_path: Path, native: bool = False, npm_entry: bool = False) -> Path:
+    shim = tmp_path / "codex.cmd"
+    shim.write_text("@echo off\r\n", encoding="utf-8")
+    if native:
+        (tmp_path / "codex.exe").touch()
+    if npm_entry:
+        entry = tmp_path / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+        entry.parent.mkdir(parents=True)
+        entry.touch()
+        (tmp_path / "node.exe").touch()
+    return shim
+
+
+def _run_recorder(calls):
+    def fake_run(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="queued", stderr="")
+    return fake_run
+
+
+def test_direct_argv_codex_npm_entry_keeps_text_literal(tmp_path):
+    shim = _shim(tmp_path, npm_entry=True)
+    out = direct_argv([str(shim), "queue", "--message", NASTY])
+    assert Path(out[0]).resolve() == (tmp_path / "node.exe").resolve()
+    assert Path(out[1]).resolve() == (tmp_path / "node_modules/@openai/codex/bin/codex.js").resolve()
+    assert out[-1] == NASTY
+
+
+def test_direct_argv_unknown_shim_fails(tmp_path):
+    shim = _shim(tmp_path)
+    with pytest.raises(ValueError, match="batch shim"):
+        direct_argv([str(shim), "queue", "--message", NASTY])
+
+
+def test_push_codex_never_passes_text_to_cmd_shim(tmp_path, monkeypatch):
+    monkeypatch.setenv("CCX_CODEX_BIN", str(_shim(tmp_path, native=True)))
+    calls: list = []
+    e = {"id": 1, "from": "claude:c1", "thread": "t", "text": NASTY}
+    with patch("ccx.usage.thread_activity", return_value=IDLE), \
+            patch("subprocess.run", _run_recorder(calls)):
+        r = board.push_codex(tmp_path, e, "thr-1", 0)
+    assert r["ok"] is True
+    assert Path(calls[0][0]).suffix.lower() == ".exe"
+    assert NASTY in calls[0][calls[0].index("--message") + 1]
+
+
+def test_push_codex_refuses_when_only_a_cmd_shim_exists(tmp_path, monkeypatch):
+    monkeypatch.setenv("CCX_CODEX_BIN", str(_shim(tmp_path)))
+    calls: list = []
+    e = {"id": 1, "from": "claude:c1", "thread": "t", "text": NASTY}
+    with patch("ccx.usage.thread_activity", return_value=IDLE), \
+            patch("subprocess.run", _run_recorder(calls)):
+        r = board.push_codex(tmp_path, e, "thr-1", 0)
+    assert calls == []
+    assert r["ok"] is False and "batch shim" in r["output"]
+
+
+def test_send_refuses_when_only_a_cmd_shim_exists(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("CCX_CODEX_BIN", str(_shim(tmp_path)))
+    calls: list = []
+    a = argparse.Namespace(list=False, thread="thr-1", message=[NASTY], force=True, wait=0)
+    with patch("subprocess.run", _run_recorder(calls)):
+        rc = delegation.cmd_send(a)
+    assert rc == 2 and calls == []
+    assert "batch shim" in capsys.readouterr().out
