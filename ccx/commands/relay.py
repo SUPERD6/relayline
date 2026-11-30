@@ -64,6 +64,10 @@ def command(a) -> int:
             else:
                 notice["message"] += (f" 此目录不是 Git 仓库，包在 {path}；continue 需在 Git 仓库里执行。" if zh else
                                       f" This directory is not a Git repository; packet at {path}; continue must run inside a Git repository.")
+        warning = None if no_git_root else state.ignore_warning(cwd)
+        if warning:  # stderr keeps hook stdout JSON clean; the notice carries it too
+            notice["warning"] = warning
+            print("ccx relay: " + warning, file=sys.stderr)
         state.atomic_json(path.with_suffix(".notification.json"), notice)
         if a.hook:
             # Documented exception to ignored StopFailure output. Durable notice is authoritative.

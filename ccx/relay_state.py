@@ -147,6 +147,31 @@ def storage(cwd: Path) -> Path:
     return folder
 
 
+def ignore_warning(cwd: Path) -> str | None:
+    """A one-time warning when the Git repository at `cwd` does not ignore `.ccx` (#681).
+
+    Read-only: it never edits .gitignore or .git/info/exclude. Packets are already kept out of Git by
+    `.ccx/relay/.gitignore`, but the rest of `.ccx` (memory, runs, handoff) is not. Returns None when `.ccx`
+    is ignored, outside a Git repository, on any Git error, or when the warning was already shown here."""
+    try:
+        folder = cwd / ".ccx" / "relay"
+        marker = folder / ".ignore-warned"
+        if marker.exists():
+            return None
+        r = subprocess.run(["git", "check-ignore", "-q", ".ccx"], cwd=cwd, capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=2)
+        if r.returncode != 1:        # 0 = ignored; 128/other = not a repo or Git trouble: stay quiet
+            return None
+        marker.write_text("shown once" + chr(10), encoding="utf-8", newline="")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return ("`.ccx/` is not ignored by Git, so its files could be committed by accident (relay packets are already "
+            "protected by `.ccx/relay/.gitignore`). Add `.ccx/` to .gitignore, or run "
+            "`echo .ccx/ >> .git/info/exclude`. `.ccx/` 没被 Git 忽略，里面的文件可能被误提交"
+            "（交接包已由 `.ccx/relay/.gitignore` 保护）；请把 `.ccx/` 加进 .gitignore，"
+            "或执行 `echo .ccx/ >> .git/info/exclude`。此提示只出现一次。")
+
+
 def context_path(cwd: Path, session: str) -> Path:
     return storage(cwd) / ("context-" + hashlib.sha256(session.encode()).hexdigest() + ".json")
 

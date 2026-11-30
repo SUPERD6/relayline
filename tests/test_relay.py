@@ -46,6 +46,39 @@ class TestRelay(Env):
         self.assertFalse((self.work / ".ccx" / "relay").exists())
         self.assertEqual(self.ccx("relay", "capture", "--goal", "x").returncode, 3)
 
+    def manual_capture(self):
+        r = self.ccx("relay", "capture", "--goal", "g", "--session-id", "s681")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        return r
+
+    def test_ccx_ignored_no_warning_681(self):
+        self.enable()
+        r = self.manual_capture()
+        self.assertNotIn("warning", json.loads(r.stdout))
+        self.assertNotIn("not ignored", r.stderr)
+
+    def test_ccx_not_ignored_warns_once_and_succeeds_681(self):
+        self.enable()
+        (self.work / ".gitignore").write_text("", encoding="utf-8")
+        first = self.manual_capture()
+        self.assertIn(".ccx/", json.loads(first.stdout)["warning"])
+        self.assertIn("not ignored", first.stderr)
+        self.assertIn(".git/info/exclude", first.stderr)
+        second = self.manual_capture()
+        self.assertNotIn("warning", json.loads(second.stdout))
+        self.assertEqual(second.stderr, "")
+        # nothing was edited behind the user's back
+        self.assertEqual((self.work / ".gitignore").read_text(encoding="utf-8"), "")
+
+    def test_ccx_ignore_warning_outside_git_is_silent_681(self):
+        import tempfile
+        from ccx import relay_state
+        with tempfile.TemporaryDirectory() as plain:
+            folder = Path(plain)
+            (folder / ".ccx" / "relay").mkdir(parents=True)
+            self.assertIsNone(relay_state.ignore_warning(folder))
+            self.assertIsNone(relay_state.ignore_warning(folder / "missing"))
+
     def test_real_managed_hook_command_outside_repo(self):
         self.enable()
         self.capture()
