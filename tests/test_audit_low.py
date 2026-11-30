@@ -30,9 +30,13 @@ class TestMetaTolerant(unittest.TestCase):
         memory.mark_used(self.p, [a], by="claude", project="proj-one", via="search")
         memory.verify(self.p, b, by="claude")
         memory.mark_used(self.p, [b], by="claude", project="proj-two", via="search")
+        meta = memory._meta(self.p)       # make the verify event clearly newer than the add timestamp
+        txt = meta.read_text(encoding="utf-8")
+        ts = json.loads([ln for ln in txt.splitlines() if '"verify"' in ln][0])["ts"]
+        meta.write_text(txt.replace(ts, "2099-01-01T00:00:00"), encoding="utf-8")
         self._break_middle()
         self.assertEqual(memory.usage(self.p)[b]["n"], 1)
-        self.assertIn(b, memory.verified_at(self.p))
+        self.assertEqual(memory.verified_at(self.p)[b], "2099-01-01T00:00:00")
         self.assertEqual(memory.project_names(self.p), ["proj-one", "proj-two"])
         self.assertEqual(memory.usage(self.p)[a]["n"], 1)
 
@@ -76,12 +80,20 @@ class TestRepairRerun(unittest.TestCase):
                 raise OSError("busy")
             return real(tmp, dst)
 
+        before = p.ledger.read_text(encoding="utf-8")
         with mock.patch.object(ledger, "replace", boom), self.assertRaises(OSError):
             ledger.repair(p, apply=True)
+        self.assertEqual(p.ledger.read_text(encoding="utf-8"), before)
         self.assertNotIn("codex_total", json.loads(second.read_text(encoding="utf-8"))["attempts"][0])
         out = ledger.repair(p, apply=True)
         self.assertEqual(out["runs_fixed"], 1)
-        self.assertIn("codex_total", json.loads(second.read_text(encoding="utf-8"))["attempts"][0])
+        rec = json.loads(second.read_text(encoding="utf-8"))
+        self.assertIn("codex_total", rec["attempts"][0])
+        rows = {r["run_id"]: r for r in map(json.loads, p.ledger.read_text(encoding="utf-8").splitlines())}
+        self.assertIn("ae_usd", rows["r2"])
+        self.assertEqual(rows["r2"]["ae_usd"], round(rec["attempts"][0]["ae_usd"], 6)
+                         if rec["attempts"][0]["ae_usd"] is not None else None)
+        self.assertNotIn("ae_usd", rows["r1"])
 
 
 class TestStaleHint(unittest.TestCase):

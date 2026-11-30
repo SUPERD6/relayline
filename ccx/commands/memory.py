@@ -233,7 +233,7 @@ def cmd_mem(a) -> int:
         _out({"stale": memory.stale(p), "unused": memory.unused(p),
               "next": "check each: `ccx mem verify N`, or replace: `ccx mem add \"...\" --supersedes N`; notes "
                       f"nobody used for {memory.UNUSED_DAYS} days are listed under \"unused\"; `ccx mem compact` keeps "
-                      "them like the rest, so replace or drop one yourself if it is no longer true"})
+                      "them like the rest; if one is no longer true, replace it with `ccx mem add \"...\" --supersedes N`"})
     elif a.mem_cmd == "delta":
         from ..hookbudget import check, hints
         check()

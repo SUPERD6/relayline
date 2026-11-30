@@ -476,7 +476,6 @@ def repair(p: Paths, apply: bool = False) -> dict:
     """Re-count Codex attempts written before ccx counted only the growth of a resumed session (`codex exec
     resume` reports the session's running total). Dry run unless apply; idempotent (fixed attempts carry
     codex_total). The ledger is backed up first."""
-    import os
     import time
     from . import learn
     from .agents.codex import _codex_growth, _codex_total
