@@ -25,6 +25,8 @@ You need a Git workspace and Claude Code or Codex. Relay is **off by default** a
 
 A fresh session of the other tool also prints one start-up line about an unfinished packet and this command (#523); it never continues on its own.
 
+A runnable, honestly labelled **manual-trigger** walkthrough (real Claude↔Codex run, not a natural quota event): [relay-demo.md](relay-demo.md).
+
 ## Details
 
 Everything below is the full reference. Nothing in it was dropped by the three-step rewrite; it was only moved.
