@@ -57,7 +57,12 @@
 
 - 阈值在第一个单元开跑前写进预登记：`--min-clean-share`（必须给，无默认值；按本次计划的行数，没有外部干扰的行占比
   不可能再达到它时停机）和可选的 `--max-consecutive-interfered`。开跑后不改。
-- 主分析只用 `env_clean` 行，敏感性分析用全部行。两个都报告；结论不一致就写明，判定为 Unknown。
+- 主分析只用没有被标外部干扰的行（成对比较则是整对都没被标的题对），即 `outside_free` 行（`interference` 为空）；
+  敏感性分析用全部行。两个都报告；结论不一致就写明，判定为 Unknown。主分析不要按 `env_clean` 筛：环境错误、残留进程也会让
+  它变 false，而这些行在「无效行算错、花费按预留计」的分析里本该留下，按它筛掉就等于让剔除无效行有利于出问题的一臂。
+  `env_clean` 子集作为次要指标报告，并写分母。只适用于 `--interference-policy record`（默认策略是停机，不标记），
+  并只对本条合入之后冻结的预登记生效；已按旧写法（`env_clean`）出过的报告不追溯重做。
+  脚本 `interference_block` 里的 `primary_analysis` 标签目前仍写 `env_clean`，另行修改。
 - 报告写清被标掉多少行（分组）、clean 占比和看到的进程（`unified_summary.py p4` 对这种运行会输出 `interference` 块）。
 - 阈值按行数算。成对分析里一行被标，整对作废，最坏只剩 2×占比−1 的对（占比 .75 → .5），选占比时要考虑。和阈值比较的
   是 `outside_free_share`；`clean_share`（`env_clean` 行占比）在行因出错、残留进程等其他原因不 clean 时更低。
