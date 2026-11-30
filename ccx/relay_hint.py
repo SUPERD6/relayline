@@ -13,6 +13,24 @@ _ID = re.compile(r"[0-9a-f]{32}\.json")
 MAX_PACKETS = 50                    # a hook must stay fast: look at the newest few only
 
 
+def _real_session(value) -> bool:
+    """A session id that identifies one session; packets without one all carry the literal "Unknown"."""
+    return isinstance(value, str) and value.strip() not in ("", "Unknown")
+
+
+def _real_time(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _real_session(value) -> bool:
+    """A session id that identifies one session; packets without one all carry the literal "Unknown"."""
+    return isinstance(value, str) and value.strip() not in ("", "Unknown")
+
+
+def _real_time(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 def pending(root: Path, me: str | None) -> dict | None:
     """The newest packet of this workspace that came from the *other* tool and has no continue record yet."""
     if me not in ("claude", "codex"):               # a DeepSeek-behind-Claude lead or no --as is not told
@@ -28,9 +46,10 @@ def pending(root: Path, me: str | None) -> dict | None:
         if any(folder.glob(f.stem + ".continue-*.json")):
             try:
                 done = json.loads(f.read_text(encoding="utf-8"))
-                if isinstance(done, dict) and done.get("source_session"):
+                if (isinstance(done, dict) and _real_session(done.get("source_session"))
+                        and _real_time(done.get("captured_at"))):
                     key = str(done["source_session"])
-                    handled[key] = max(handled.get(key, ""), str(done.get("captured_at")))
+                    handled[key] = max(handled.get(key, ""), done["captured_at"])
             except (OSError, ValueError):
                 pass
     for f in files:
@@ -45,7 +64,8 @@ def pending(root: Path, me: str | None) -> dict | None:
         quota = packet.get("quota_signal")
         if isinstance(quota, dict) and quota.get("source") == "manual":
             continue                                  # a milestone `ccx relay capture` is not a stop (#646)
-        if str(packet.get("captured_at")) < handled.get(str(packet.get("source_session")), ""):
+        newer_done = handled.get(str(packet.get("source_session")), "")
+        if newer_done and _real_time(packet.get("captured_at")) and packet["captured_at"] < newer_done:
             continue                                  # the same session was already continued from a newer packet
         if any(folder.glob(f.stem + ".continue-*.json")):
             continue                                  # already handled once

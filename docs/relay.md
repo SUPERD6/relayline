@@ -89,10 +89,13 @@ An exclusive durable packet claim prevents duplicate launch, while a workspace-w
 ### A new session is told about an unfinished packet (#523)
 
 With `relay.enabled = true`, the session-start hook that already runs `ccx mem delta` (Claude Code and Codex) adds one
-plain-text line when this workspace holds a packet that came from the *other* tool, is in state `quota_stopped`,
-`rate_limit_unconfirmed` or `captured`, and has no `<packet>.continue-*.json` record yet: the packet id, the one-line
+plain-text line when this workspace holds a packet that came from the *other* tool, is in state `quota_stopped` or
+`rate_limit_unconfirmed`, and has no `<packet>.continue-*.json` record yet: the packet id, the one-line
 goal, and the `ccx relay continue ...` command, with the reminder to make sure the old session is stopped and to ask the
-person first. It only looks: it never continues or launches anything, so the old-session-stopped attestation and the
+person first. Two kinds of packet are not offered (#646): a manual `ccx relay capture` milestone
+(`quota_signal.source=manual`; it is not a stop, so continue it explicitly with `ccx relay continue <id>`), and an older
+packet of a `source_session` whose newer packet already has a continue record (treated as handled; packets without a real
+session id, or without `captured_at`, are never matched this way). It only looks: it never continues or launches anything, so the old-session-stopped attestation and the
 person's yes stay as they were. With relay off, no packet, or a packet from the same tool, the hook prints nothing extra.
 Checked against the hooks docs on 2026-11-26 (Claude Code 2.1.316, codex-cli 0.164.0): plain stdout of a SessionStart
 hook is added to the context in both tools (`hookSpecificOutput.additionalContext` is the JSON form; ccx keeps plain
