@@ -13,6 +13,9 @@ on:
       - "ccx/sync.py"
       - "ccx/doctor.py"
       - "pyproject.toml"
+      - "config/**"
+      - "skills/**"
+      - "hub-seed/**"
       - "README.md"
       - "scripts/ci/walkthrough.py"
       - "scripts/walkthrough.py"
@@ -26,6 +29,9 @@ on:
       - "ccx/sync.py"
       - "ccx/doctor.py"
       - "pyproject.toml"
+      - "config/**"
+      - "skills/**"
+      - "hub-seed/**"
       - "README.md"
       - "scripts/ci/walkthrough.py"
       - "scripts/walkthrough.py"
@@ -34,6 +40,10 @@ on:
       - "tests/fakes/fake_log.py"
       - ".github/workflows/walkthrough.yml"
   workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"      # weekly: main changes outside the paths above (cli, delegate, ledger, ...) still get checked
+permissions:
+  contents: read
 concurrency:
   group: walkthrough-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}

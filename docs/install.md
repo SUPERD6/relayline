@@ -28,7 +28,7 @@ check that `claude`/`codex` on PATH are the executable stand-ins from `tests/fak
 default path with no terminal) under a fresh HOME, `ccx doctor`, then the **README's own first `ccx run ... --check`**
 (read from README.md) in a small git repository, and finally that the receipt (`run.json`, check passed) and a ledger
 row exist. The workflow `.github/workflows/walkthrough.yml` runs it on ubuntu and macOS, Python 3.11 and 3.13, by hand,
-on a push to main and on a pull request that touches setup, sync, doctor, `pyproject.toml`, README, the walkthrough,
+on a push to main, weekly, and on a pull request that touches setup, sync, doctor, `pyproject.toml`, README, the walkthrough,
 the fake CLIs or the workflow itself; minutes per step land in the job summary. A step known to fail for a product
 reason is shown as "Known issue" with its issue number, not skipped.
 

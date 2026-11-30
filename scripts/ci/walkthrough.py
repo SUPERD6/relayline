@@ -43,8 +43,12 @@ def readme_first_command(readme: Path) -> list[str]:
     """The `ccx run ...` line of README's Quick start, as an argv without the leading `ccx`. Failing to find it is a
     failure of this script: the walkthrough must follow what the README tells a newcomer."""
     text = readme.read_text(encoding="utf-8")
-    quick = text.split("## Quick start", 1)[1]
-    block = re.search(r"```bash\n(.*?)```", quick, re.S).group(1)
+    if "## Quick start" not in text:
+        raise SystemExit("README has no '## Quick start' section")
+    found = re.search(r"```bash\n(.*?)```", text.split("## Quick start", 1)[1], re.S)
+    if not found:
+        raise SystemExit("README's Quick start has no bash block")
+    block = found.group(1)
     for line in block.splitlines():
         if line.startswith("ccx run "):
             argv = shlex.split(line)
@@ -81,7 +85,10 @@ class Walk:
                                   encoding="utf-8", errors="replace", timeout=300)
             rc, out, err = proc.returncode, proc.stdout, proc.stderr
         except (OSError, subprocess.TimeoutExpired) as exc:
-            rc, out, err = None, "", f"{type(exc).__name__}: {exc}"
+            def text(x):
+                return x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "")
+            rc, out, err = None, text(getattr(exc, "stdout", None)), \
+                f"{type(exc).__name__}: {exc}\n" + text(getattr(exc, "stderr", None))
         seconds = time.perf_counter() - t0
         base_mod.write(self.base / "logs" / (name + ".stdout.txt"), out)
         base_mod.write(self.base / "logs" / (name + ".stderr.txt"), err)
@@ -228,8 +235,14 @@ class Walk:
             record = json.loads(run_json.read_text(encoding="utf-8"))
             holder["record"] = record
             chk = record.get("check") or {}
-            if not chk.get("passed"):
+            if not chk.get("passed") or chk.get("exit") != 0:
                 return f"the README's --check did not pass in the receipt: {chk}"
+            if chk.get("cmd") != argv[argv.index("--check") + 1]:
+                return f"the receipt's check is {chk.get('cmd')!r}, not the README's"
+            if record.get("kind") not in (None, "ok") or result.get("ok") is not True:
+                return f"receipt kind={record.get('kind')!r}, ok={result.get('ok')!r}"
+            if not str(result.get("summary") or "").strip():
+                return "the run's answer (summary) is empty"
             return ""
         self.run("readme-first-run", [self.ccx, *argv], expect=receipt)
         if not self.ok() or "record" not in holder:
@@ -268,7 +281,8 @@ def base_mod_calls(base: Path) -> list[dict]:
 
 def summary_markdown(result: dict, title: str) -> str:
     total = sum(r["seconds"] for r in result["steps"])
-    lines = [f"### {title}: {result['verdict']} ({total / 60:.1f} min)", "",
+    known = f", known issue {', '.join(result['known_issues'])}" if result["known_issues"] else ""
+    lines = [f"### {title}: {result['verdict']}{known} ({total / 60:.1f} min)", "",
              "| Step | Result | Minutes | Seconds | Note |", "|---|---|---:|---:|---|"]
     for r in result["steps"]:
         mark = {"Pass": "pass", "Fail": "**FAIL**", "Known issue": f"known issue {r.get('issue', '')}"}[r["verdict"]]

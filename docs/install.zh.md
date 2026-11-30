@@ -23,7 +23,7 @@ Linux 和 macOS 检查都用假 CLI，不是真实智能体；macOS 证据只有
 并给每一步计时：构建 wheel、装进干净 venv（不是 editable）、确认 PATH 上的 `claude`/`codex` 是 `tests/fakes` 里
 可执行的假 CLI、在全新 HOME 下跑 `ccx setup`（先预览，再无终端的默认路径）、`ccx doctor`，然后在一个小 git 仓库里跑
 **README 自己写的第一条 `ccx run ... --check`**（从 README.md 读出来），最后检查回执（`run.json`，check 通过）和账本行都在。
-workflow `.github/workflows/walkthrough.yml` 在 ubuntu 和 macOS、Python 3.11 和 3.13 上跑它：手动触发、推送到 main、
+workflow `.github/workflows/walkthrough.yml` 在 ubuntu 和 macOS、Python 3.11 和 3.13 上跑它：手动触发、推送到 main、每周一次、
 以及改到 setup、sync、doctor、`pyproject.toml`、README、走查脚本、假 CLI 或该 workflow 本身的 PR；每步分钟数写进 job summary。
 已知因产品问题失败的步骤会标成「Known issue」并带 issue 号，不会悄悄跳过。
 
