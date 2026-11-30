@@ -153,6 +153,17 @@ class TestRead(unittest.TestCase):
         self.assertNotIn("github_pat_", out)
         self.assertNotIn("AAAA", out)
 
+    def test_handoff_redacts_before_tail_cuts(self):
+        tok = "github_pat_" + "Q1w2" * 8
+        key = "sk_live_" + "k" * 30
+        d = {"agent": "claude", "session": "s", "users": ["goal", "x " + tok, "y"], "plan": [], "texts": [],
+             "files": [], "final": "z" * 1495 + tok + "end",               # [-1500:] would start inside the token
+             "failed": [{"cmd": "run", "exit": 1, "out": "p " + key + " " + "z" * 60}]}
+        text = transcript.build(d, self.t, self.t / "s.jsonl")
+        self.assertNotRegex(text, r"github_pat_|Q1w2|sk_live_|kkkk")
+        out = transcript.from_model("ok " + "z" * 10 + tok, "claude", self.t, self.t / "s.jsonl", max_chars=40)
+        self.assertNotIn("Q1w2", out)
+
     def test_redact_more_formats(self):
         jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.fakesig1234"
         for s in ("github_pat_" + "A1b2" * 8, "sk_live_" + "x" * 24, "rk_test_" + "y" * 24,

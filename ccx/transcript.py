@@ -113,7 +113,7 @@ def read_codex(path: Path) -> dict:
         elif typ == "item_completed" and it.get("type") == "CommandExecution" and it.get("exit_code") not in (0, None):
             cmd = it.get("command") or []
             d["failed"].append({"cmd": cmd[-1] if isinstance(cmd, list) and cmd else str(cmd),
-                                "exit": it.get("exit_code"), "out": (it.get("aggregated_output") or "")[-300:]})
+                                "exit": it.get("exit_code"), "out": redact(it.get("aggregated_output") or "")[-300:]})
         elif typ == "task_complete" and pl.get("last_agent_message"):
             d["final"] = pl["last_agent_message"]
         elif typ == "user_message":
@@ -180,7 +180,7 @@ def read_claude(path: Path) -> dict:
                 elif c.get("type") == "tool_result" and c.get("is_error") and c.get("tool_use_id") in bash:
                     out = c.get("content")
                     out = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
-                    d["failed"].append({"cmd": bash[c["tool_use_id"]], "exit": "error", "out": out[-300:]})
+                    d["failed"].append({"cmd": bash[c["tool_use_id"]], "exit": "error", "out": redact(out)[-300:]})
         elif e.get("type") == "assistant":
             texts = [c.get("text") or "" for c in content or [] if isinstance(c, dict) and c.get("type") == "text"]
             if any(t.strip() for t in texts):
@@ -346,8 +346,10 @@ def _plan_text(d: dict) -> str:
 
 
 def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int = MAX_CHARS, runs: str = "") -> str:
-    users = d["users"]
+    users = [redact(u) for u in d["users"]]       # redact before any cut: a tail cut drops a token's prefix
     goal = users[0] if users else "(no user message found)"
+    d = {**d, "final": redact(d["final"] or ""),
+         "failed": [{**x, "cmd": redact(str(x["cmd"])), "out": redact(str(x["out"]))} for x in d["failed"]]}
     recent = users[-3:] if len(users) > 1 else []
     earlier = users[1:-3] if len(users) > 4 else []
     files = list(dict.fromkeys(d["files"]))
@@ -401,7 +403,7 @@ def from_model(text: str, by: str, root: Path, path: Path, unfinished: str = "",
     status = _git(root, "status", "--short")
     parts = [f"_Written by {by} from the session file (`ccx handoff --from-transcript`, model fallback: the code "
              f"could not read its format; {time.strftime('%Y-%m-%d %H:%M')}). Check before trusting._",
-             text.strip()[:max_chars * 3 // 4],
+             redact(text.strip())[:max_chars * 3 // 4],   # redact first: a cut must not leave a token body
              "## On disk now\n```\n" + (status or "(clean or not a git repository)") + "\n```"]
     if unfinished:
         parts.append("## Unfinished tasks\n" + unfinished)

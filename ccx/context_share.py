@@ -367,10 +367,10 @@ def summary(evs: list[dict], agent: str, sid: str, root: Path, what: str, max_ch
         shown: dict[float, set[str]] = {}
         for i, e in enumerate(ask):          # the sentences of each ask as shown, a cut-off last one left out
             txt = _short(e["text"], NEWEST_ASK if i == len(ask) - 1 else 500)
-            cut = txt.endswith("...") and txt != " ".join(e["text"].split())
+            cut = txt.endswith("...") and txt != " ".join(redact(e["text"]).split())
             sents = [x.strip(" -*#>\t") for x in _SENT.split(txt.removesuffix("...") if cut else txt)]
             shown.setdefault(e["ts"], set()).update(_norm(x) for x in (sents[:-1] if cut else sents) if x)
-        keep = [e for e in dec if not (e["who"] == "person" and _norm(e["text"]) in shown.get(e["ts"], ()))]
+        keep = [e for e in dec if not (e["who"] == "person" and _norm(redact(e["text"])) in shown.get(e["ts"], ()))]
         if stats is not None:
             stats.update(deduped=len(dec) - len(keep), deduped_chars=sum(len(e["text"]) for e in dec if e not in keep))
         dec = keep
