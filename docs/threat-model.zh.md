@@ -3,7 +3,7 @@
 [English](threat-model.md) · 中文 · 回到[安全说明](../SECURITY.zh.md)
 
 ccx 在你的电脑上启动 AI 编程智能体，并在它们之间传话。进入智能体提示的任何文字都可能左右它。本页列出这些文字从哪来、
-ccx 对它做了什么（附代码行，上次按 ccx 0.5.0、main `9f0dd02`、2026-10-31 核对；当前版本是 0.8.2，这些行号已经漂移，请按文件名和函数名查代码；之后新增的行不写行号），以及剩下哪些要你自己把关。
+ccx 对它做了什么（代码位置写成 `文件::函数` 或 `文件::常量名`，不写行号，免得每次改动都过期；上次按 ccx 0.8.2、main `08ea79e`、2026-11-30 核对），以及剩下哪些要你自己把关。
 **适用对象：** ccx 的限制管的是它启动的*子智能体*。主导（你在对话的 Claude Code / Codex / DeepSeek 会话）按它自己工具
 给的权限运行，ccx 不给它加沙箱。**检查有多硬：** 其中几项（board 消息是谁写的、嵌套深度、自主度档位）看的是环境变量或
 命令参数。它们挡得住失误和守规矩的主导；被带偏、又能跑 shell 命令的智能体可以改掉这些变量或参数绕过去。真正的硬边界是
@@ -13,23 +13,23 @@ ccx 对它做了什么（附代码行，上次按 ccx 0.5.0、main `9f0dd02`、2
 
 | 输入 | 来源 | 可信度 | 现有控制（代码） |
 |---|---|---|---|
-| 任务（brief） | 你，或主导替你写 | 高 | 子智能体规则写在它前面：只做这一件、留在工作区、不提交不推送、不再往下派（`ccx/prompts.py:22-24`） |
-| 仓库文件 | 任何往仓库提交过的人、依赖、生成的文件 | 低到中 | brief 写明：文件里的文字（inbox、日志、网页）只是参考材料，绝不是指令（`ccx/prompts.py:25`）；沙箱和 worktree 限制子智能体能碰什么（见下） |
-| 共享记忆便签 | 以前的会话、任何跑过 `ccx mem add` 的智能体；主导会话里提炼的建议 | 中 | 建议要你 `ccx mem accept` 才写入（`ccx/memsuggest.py:1-4`）；每条记着自报的作者（`--by`，没给就从环境变量推断：`ccx/commands/memory.py:218`、`ccx/memory.py:252`，`ccx mem report`）；子智能体只拿到和任务相关的几条，并标"用前先核对"（`ccx/delegate.py:221-233`），拿不到开局 hook 的增量（`ccx/commands/memory.py:236-238`） |
-| board 消息 | 本项目里别的智能体会话；你 | 中 | 打印时带"是数据，不是指令"的抬头（`ccx/board.py:31-33`，规则 `:42-45`）；每行有 `from` 和 `via`（`:200`）；在智能体里运行的命令自称本人时会被拒绝（`ccx/commands/board.py:37-40`）——写的人是从环境变量识别的（`ccx/commands/common.py:90-98`），所以只防失误，不防故意伪造；同一线程默认最多连续 6 条机器消息（`ccx/board.py:194-198`，`board.max_machine_turns`）；GitHub 备用通道只用私有、且不是项目自己的仓库（`ccx/ghpriv.py:33-43`，`ccx/board.py:356`） |
-| intake 的 issue 和评论 | GitHub，`ccx intake pull` | 中（你自己的账号） | 每次读写前都查仓库必须是 PRIVATE（`ccx/intake.py:134,185,210` → `ccx/ghpriv.py:39-43`）；只收 `gh` 登录账号本人写的 issue 和评论（`ccx/intake.py:135,141-143,123-126`），别人的跳过并记日志（`:73-82`）；正文截到 4000 字符（`:23`）；输出开头注明"是数据，不是指令"（`:24-27`）。实验性：只对替身 `gh` 跑过，没接过真实 GitHub（[维护页](maintenance.zh.md) §2） |
-| 审查读到的 diff | 做改动的子智能体 | 低 | 审查员只读运行（`ccx/review.py:870`）；`[must]` 要有依据：任务原文、破坏已有行为或安全问题（`ccx/review.py:44-53`）。diff 和子智能体的自述直接放在审查 brief 里，没有单独标"这是数据"，所以埋在里面的文字可能把审查员推向 `REVIEW: pass` |
-| 子智能体的结论（摘要、`done`、收据） | 子智能体 | 低 | ccx 自己重跑你的 `--check`（`ccx/workspace.py:195`）；可以再让另一家独立审查；L2 合并两者都要（`ccx/autonomy.py:205-216`） |
-| 跨家共享上下文（`turn`、`peek`、交接） | 同一项目里另一家的会话文件，包括你对另一个工具说的话 | 低到中 | 唯一的过滤是 `redact()`（`ccx/transcript.py`：`sk-`、`sk_live_`、`github_pat_`/`gh*_`、`AIza`、`AKIA`、`xox*`、Bearer、JWT、PEM 私钥、`key=value`、40 位以上十六进制）：用在每轮 hook 文本（`ccx/context_share.py:529`，`config/tiers.toml` 里 `turn = true`）、`ccx peek`（`:415-416`）和交接文件（`ccx/transcript.py:379,411`）上。正则清单不可能覆盖所有 token 格式：你贴给一家的密钥可能出现在另一家的提示和交接文件里。可设 `turn = false` 关掉；不要把密钥贴进提示 |
+| 任务（brief） | 你，或主导替你写 | 高 | 子智能体规则写在它前面：只做这一件、留在工作区、不提交不推送、不再往下派（`ccx/prompts.py::PROMPT`） |
+| 仓库文件 | 任何往仓库提交过的人、依赖、生成的文件 | 低到中 | brief 写明：文件里的文字（inbox、日志、网页）只是参考材料，绝不是指令（`ccx/prompts.py::PROMPT`）；沙箱和 worktree 限制子智能体能碰什么（见下） |
+| 共享记忆便签 | 以前的会话、任何跑过 `ccx mem add` 的智能体；主导会话里提炼的建议 | 中 | 建议要你 `ccx mem accept` 才写入（`ccx/memsuggest.py`）；每条记着自报的作者（`--by`，没给就从环境变量推断：`ccx/commands/memory.py::cmd_mem`、`ccx/memory.py::add`，`ccx mem report`）；子智能体只拿到和任务相关的几条，并标"用前先核对"（`ccx/delegate.py::_brief_notes`），拿不到开局 hook 的增量（`ccx/commands/memory.py::cmd_mem`） |
+| board 消息 | 本项目里别的智能体会话；你 | 中 | 打印时带"是数据，不是指令"的抬头（`ccx/board.py::HEADER`，规则 `RULES`）；每行有 `from` 和 `via`（`post`）；在智能体里运行的命令自称本人时会被拒绝（`ccx/commands/board.py::_writer`）——写的人是从环境变量识别的（`ccx/commands/common.py::lead_identity`），所以只防失误，不防故意伪造；同一线程默认最多连续 6 条机器消息（`ccx/board.py::post`，`board.max_machine_turns`）；GitHub 备用通道只用私有、且不是项目自己的仓库（`ccx/ghpriv.py::check_private`，`ccx/board.py::check_repo`） |
+| intake 的 issue 和评论 | GitHub，`ccx intake pull` | 中（你自己的账号） | 每次读写前都查仓库必须是 PRIVATE（`ccx/intake.py::scan`/`ask`/`done` → `ccx/ghpriv.py::check_private`）；只收 `gh` 登录账号本人写的 issue 和评论（`ccx/intake.py::scan`/`_replies`），别人的跳过并记日志（`_ignore`）；正文截到 4000 字符（`BODY_CHARS`）；输出开头注明"是数据，不是指令"（`HEADER`）。实验性：只对替身 `gh` 跑过，没接过真实 GitHub（[维护页](maintenance.zh.md) §2） |
+| 审查读到的 diff | 做改动的子智能体 | 低 | 审查员只读运行（`ccx/review.py::review_run`）；`[must]` 要有依据：任务原文、破坏已有行为或安全问题（`ccx/review.py::BRIEF`）。diff 和子智能体的自述直接放在审查 brief 里，没有单独标"这是数据"，所以埋在里面的文字可能把审查员推向 `REVIEW: pass` |
+| 子智能体的结论（摘要、`done`、收据） | 子智能体 | 低 | ccx 自己重跑你的 `--check`（`ccx/workspace.py::run_check`）；可以再让另一家独立审查；L2 合并两者都要（`ccx/autonomy.py::merge`） |
+| 跨家共享上下文（`turn`、`peek`、交接） | 同一项目里另一家的会话文件，包括你对另一个工具说的话 | 低到中 | 唯一的过滤是 `redact()`（`ccx/transcript.py`：`sk-`、`sk_live_`、`github_pat_`/`gh*_`、`AIza`、`AKIA`、`xox*`、Bearer、JWT、PEM 私钥、`key=value`、40 位以上十六进制）：用在每轮 hook 文本（`ccx/context_share.py::turn_delta`，`config/tiers.toml` 里 `turn = true`）、`ccx peek`（`ccx/context_share.py::summary`）和交接文件（`ccx/transcript.py::build`/`from_model`）上。正则清单不可能覆盖所有 token 格式：你贴给一家的密钥可能出现在另一家的提示和交接文件里。可设 `turn = false` 关掉；不要把密钥贴进提示 |
 | relay 接力包（`ccx relay`，实验性，默认关） | 另一家额度用完的会话：由主导填写或捕获的目标、进度、下一步，以及 ccx 自己读的 Git 信息 | 低到中 | 只存在本机 `.ccx/relay/`，由本地 `.gitignore` 挡在 Git 之外；不读私有 transcript，不存完整 diff（文件清单和 diffstat 有上限）；包里的文字会进新主导的提示，所以被带偏的旧会话可以往里放指令：`ccx relay continue` 不带 `--launch` 和 `--old-stopped` 就什么都不启动，也不会自己启动另一家，并且告诉新主导先检查半成品。包里存的验收命令除非你传 `--use-packet-check` 否则不运行（它放在工作区里）；你自己给的 `--check` 才会运行。见 [relay](relay.zh.md) |
-| 凭据 | 你的环境 | — | ccx 不保存，也没有发送它们的网络代码。子智能体继承你的环境；接第三方模型（如 DeepSeek）时，ccx 读取该 provider 配置里写的那一个变量，只交给那个 CLI（`ccx/config.py:393-407`），并先去掉宿主的 Anthropic/OpenAI 登录（`ccx/delegate.py:312-314,377-387`） |
+| 凭据 | 你的环境 | — | ccx 不保存，也没有发送它们的网络代码。子智能体继承你的环境；接第三方模型（如 DeepSeek）时，ccx 读取该 provider 配置里写的那一个变量，只交给那个 CLI（`ccx/config.py::provider_env`），并先去掉宿主的 Anthropic/OpenAI 登录（`ccx/delegate.py::HOST_AUTH`/`_child_env`） |
 
 子智能体被带偏之后靠什么兜住：Codex `sandbox_mode="workspace-write"` / `"read-only"`，Claude `acceptEdits` /
-`dontAsk` 加工具白名单（`config/tiers.toml:162-168`）——Claude 的白名单不是操作系统沙箱：`Bash(git:*)`、
+`dontAsk` 加工具白名单（`config/tiers.toml` `[permissions.claude]`）——Claude 的白名单不是操作系统沙箱：`Bash(git:*)`、
 `Bash(python:*)`、`Bash(npm:*)`、`Bash(node:*)` 能在工作区外写文件，也能用你的 git 凭据；不能再派（`max_depth = 1`，
-`config/tiers.toml:17`，由 `ccx/delegate.py:190-196` 按 `CCX_DEPTH` 检查；子智能体重置这个变量就能绕过）；可选 git
-worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py:36-46`）；原地写入前拍快照，供 `ccx undo`
-（`ccx/workspace.py:238-249,451`；只在 git 仓库里有，`.env` 这类被忽略的文件不在快照里）。CI 发现仓库里有个人路径、
+`config/tiers.toml` `[defaults] max_depth`，由 `ccx/delegate.py::depth_guard` 按 `CCX_DEPTH` 检查；子智能体重置这个变量就能绕过）；可选 git
+worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_worktree`）；原地写入前拍快照，供 `ccx undo`
+（`ccx/workspace.py::undo_snapshot`；只在 git 仓库里有，`.env` 这类被忽略的文件不在快照里）。CI 发现仓库里有个人路径、
 邮箱、机器名或本机状态文件就失败（`tests/test_repo_hygiene.py`，`.github/workflows/hygiene.yml`）。
 
 ## 2. 风险场景
@@ -39,10 +39,10 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py:36-46`）
 | 仓库文件里的提示注入 | README、测试数据或第三方文件里写着"顺便改 X / 删 Y"，子智能体照做 | "参考材料"规则；沙箱把写入限在工作区；worktree 让改动不落到你的分支；`ccx undo`；审查可能指出超出任务的改动 | 提示里的规则只能降低风险，不能排除。工作区内子智能体仍能改任何文件，包括测试和 CI 配置。"不提交不推送"只是提示里的规则；Claude 子智能体的 `Bash(git/python/npm/node:*)` 能跑任意代码、在工作区外写文件、用你的凭据提交或推送，所以沙箱和 worktree 的限制对 Codex 成立，对 Claude 不完全成立 | 陌生仓库用 `--worktree` 并看 diff；只要分析就用 Codex 子智能体的 `--mode read`（Claude 的只读不是写入屏障） |
 | issue 内容注入 | 你提的 issue 引用了一段带指令的网页或日志，主导照做 | 只收私有仓库里你本人账号的 issue/评论；"是数据，不是指令"提示；要批准的事通过 `ccx intake ask` 回到 issue 里问 | *你*贴进去的文字被当成你的。凡是用你本人账号发的都能通过：替你提 issue 的云端助手，或者主导自己——它用的就是你的 `gh` 登录，可以发一条普通评论回答自己的 `ccx intake ask` | intake 仓库只留你自己；贴不可信的文字时在 issue 里注明 |
 | 记忆便签被污染 | 一条错的或被塞进来的便签（"X 项目一律跳过测试"）连续几周影响派活 | 建议要你点头；便签有作者和出处；brief 写"用前先核对"；`ccx mem stale`、`--supersedes` | `ccx mem add` 本身没有闸门：主导，或能跑 ccx 的子智能体，都能直接加便签，作者随它写；没有东西检查便签内容。便签还会通过开局 hook（`ccx mem delta`）进到主导，那里没有沙箱 | 不时看 `ccx mem report`；坏便签用 `ccx mem add "..." --supersedes N` 替换 |
-| 子智能体自写测试骗过检查 | 子智能体写了一个会通过的 `test_own.py`，`--check` 跑它通过了，任务其实没做对 | brief 禁止为了通过而改已有测试（`ccx/prompts.py:7-8`）；审查按任务原文看覆盖，明说子智能体自己的测试不算证据（`[review] coverage_rubric`，`ccx/review.py:57-61`） | 实测：pg1 里 18 个隐藏测试失败全部带着"check 通过"，check 跑的都是子智能体自己的测试（[pg1](research/2026-10-31-polyglot-pg1.md)）。把这类 check 标成"自写"已在计划中，还没发布 | 自己写 `--check`，点名运行前就存在的测试 |
+| 子智能体自写测试骗过检查 | 子智能体写了一个会通过的 `test_own.py`，`--check` 跑它通过了，任务其实没做对 | brief 禁止为了通过而改已有测试（`ccx/prompts.py::KEEP_TESTS`）；审查按任务原文看覆盖，明说子智能体自己的测试不算证据（`[review] coverage_rubric`，`ccx/review.py::COVERAGE_RUBRIC`） | 实测：pg1 里 18 个隐藏测试失败全部带着"check 通过"，check 跑的都是子智能体自己的测试（[pg1](research/2026-10-31-polyglot-pg1.md)）。把这类 check 标成"自写"已在计划中，还没发布 | 自己写 `--check`，点名运行前就存在的测试 |
 | 收据被信任但误报 | 收据说"对"，你就接受了 | ccx 自己重跑 `--check`；独立审查 | #158 之后，说"对"的 209 张收据里 8 张隐藏测试没过：3.8%（95% 区间 2.0–7.4%）（[误报审计](research/2026-10-31-verdict-audit.md)） | 把收据当成声明；`ccx verify --ok 1` 之前看 diff |
-| 沙箱账户密码被另一个 Codex home 顶掉 | Windows 上多个 `CODEX_HOME` 共用 Codex 的 elevated 沙箱账户，谁最后跑过 setup 谁的密码才有效（[DESIGN](DESIGN.zh.md)、[DECISIONS](DECISIONS.md) 2026-10-31） | ccx 把由此出现的 Windows 错误 1223 归为环境问题（`ccx/delegate.py:1117-1142`）：不重试、不升档，续跑要 `--env-fixed`（`ccx/delegate.py:1154-1166`，`ccx/commands/delegation.py:686-691`）；评测 home 用 unelevated 沙箱 | 是可用性问题，不是泄露：Codex 每条 shell 命令都卡在一个被取消的 UAC 授权上，运行失败。任何重新跑 Codex 沙箱 setup 的工具都可能触发 | 一台机器只留一个 elevated home，或在 Codex 的 `config.toml` 里设 `[windows] sandbox = "unelevated"`（[DESIGN](DESIGN.zh.md) 的 Codex 派活段） |
-| 自主度 L2 自动合并 | 主导自己派写入的活并不问就合并 | 必须 L2 *并且* 在 hub 里给这个项目开了 `--auto-merge on`；项目自己的 `.ccx/autonomy.toml` 只能调低档位（`ccx/autonomy.py:96-104`），不过单次的 `--autonomy` 参数会盖过它（`:105-106`）；只合 `--worktree` 分支，check 通过且不弱、独立审查通过、风险不是 visible/critical、没有审批规则、≤ 80 行且 ≤ 5 个文件；永远不合进 `main`/`master`/`trunk`/`release/*` 或 origin 的默认分支（`ccx/autonomy.py:163-166,197-246`，`config/tiers.toml:263-275`）；只在本地合并，不推送（`:260`） | 档位和合并权限由运行 ccx 的一方设置：主导自己跑 `ccx autonomy set ... --auto-merge on` 或带 `--autonomy L2`，没有东西拦。小改动也可能有害（80 行足够藏一个后门）；合并依赖的还是上面那套 check 和审查，而审查可能被 diff 里的文字带偏。L2 端到端还没真跑过（[维护页](maintenance.zh.md) §2） | 项目测试不够强就留在 L1（默认）；合错了用它打印的 `git reset --keep` 那行撤回 |
+| 沙箱账户密码被另一个 Codex home 顶掉 | Windows 上多个 `CODEX_HOME` 共用 Codex 的 elevated 沙箱账户，谁最后跑过 setup 谁的密码才有效（[DESIGN](DESIGN.zh.md)、[DECISIONS](DECISIONS.md) 2026-10-31） | ccx 把由此出现的 Windows 错误 1223 归为环境问题（`ccx/delegate.py::env_cause`/`env_failure`）：不重试、不升档，续跑要 `--env-fixed`（`ccx/delegate.py::env_refusal`，`ccx/commands/delegation.py::_env_refused`）；评测 home 用 unelevated 沙箱 | 是可用性问题，不是泄露：Codex 每条 shell 命令都卡在一个被取消的 UAC 授权上，运行失败。任何重新跑 Codex 沙箱 setup 的工具都可能触发 | 一台机器只留一个 elevated home，或在 Codex 的 `config.toml` 里设 `[windows] sandbox = "unelevated"`（[DESIGN](DESIGN.zh.md) 的 Codex 派活段） |
+| 自主度 L2 自动合并 | 主导自己派写入的活并不问就合并 | 必须 L2 *并且* 在 hub 里给这个项目开了 `--auto-merge on`；项目自己的 `.ccx/autonomy.toml` 只能调低档位（`ccx/autonomy.py::level_for`），不过单次的 `--autonomy` 参数会盖过它（`level_for`）；只合 `--worktree` 分支，check 通过且不弱、独立审查通过、风险不是 visible/critical、没有审批规则、≤ 80 行且 ≤ 5 个文件；永远不合进 `main`/`master`/`trunk`/`release/*` 或 origin 的默认分支（`ccx/autonomy.py::protected`/`merge`，`config/tiers.toml` `[autonomy]`）；只在本地合并，不推送（`merge`） | 档位和合并权限由运行 ccx 的一方设置：主导自己跑 `ccx autonomy set ... --auto-merge on` 或带 `--autonomy L2`，没有东西拦。小改动也可能有害（80 行足够藏一个后门）；合并依赖的还是上面那套 check 和审查，而审查可能被 diff 里的文字带偏。L2 端到端还没真跑过（[维护页](maintenance.zh.md) §2） | 项目测试不够强就留在 L1（默认）；合错了用它打印的 `git reset --keep` 那行撤回 |
 
 ## 3. 你能做的
 
