@@ -218,4 +218,28 @@ def test_fingerprint_does_not_read_nested_private_directory(tmp_path, directory)
     secret.parent.mkdir(parents=True)
     secret.write_text("private", encoding="utf-8")
     with patch("pathlib.Path.open", side_effect=AssertionError("must not read")):
-        assert relay_state.fingerprint(tmp_path, [f"nested/{directory}/data"], float("inf")) == "Unknown"
+        # #647: private paths are skipped (name only), not turned into a wholly Unknown fingerprint.
+        assert relay_state.fingerprint(tmp_path, [f"nested/{directory}/data"], float("inf")) != "Unknown"
+
+
+def test_fingerprint_private_path_does_not_hide_other_changes(tmp_path):
+    (tmp_path / ".ccx").mkdir()
+    (tmp_path / ".ccx" / "memo").write_text("x", encoding="utf-8")
+    work = tmp_path / "a.txt"
+    work.write_text("one", encoding="utf-8")
+    names = [".ccx/memo", "a.txt"]
+    first = relay_state.fingerprint(tmp_path, names, float("inf"))
+    work.write_text("two", encoding="utf-8")
+    second = relay_state.fingerprint(tmp_path, names, float("inf"))
+    assert "Unknown" not in (first, second) and first != second
+
+
+def test_fingerprint_over_200_files_is_not_unknown(tmp_path):
+    names = []
+    for i in range(250):
+        (tmp_path / f"f{i:03}.txt").write_text(str(i), encoding="utf-8")
+        names.append(f"f{i:03}.txt")
+    first = relay_state.fingerprint(tmp_path, names, float("inf"))
+    (tmp_path / "f000.txt").write_text("changed", encoding="utf-8")
+    second = relay_state.fingerprint(tmp_path, names, float("inf"))
+    assert "Unknown" not in (first, second) and first != second

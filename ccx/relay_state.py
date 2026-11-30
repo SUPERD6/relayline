@@ -83,17 +83,25 @@ def snapshot(cwd: Path, *, command_timeout: float = 2, total_timeout: float = 6)
 
 def fingerprint(cwd: Path, names: list[str], deadline: float) -> str:
     """Hash dirty file bytes without persisting them; bound work and never follow outside symlinks."""
-    if len(names) > 200:
-        return "Unknown"
-    digest, total = hashlib.sha256(), 0
+    digest, total, read_count = hashlib.sha256(), 0, 0
+    private = {".ccx", ".codex", ".claude"}
+    base = cwd.resolve()
     for name in sorted(set(names)):
+        if not name or time.monotonic() >= deadline:
+            return "Unknown"
         path = cwd / name
         resolved = path.resolve()
-        private = {".ccx", ".codex", ".claude"}
-        if (not name or time.monotonic() >= deadline or not resolved.is_relative_to(cwd.resolve())
+        # Private paths, outside symlinks and files past the 200th are skipped: only the name is hashed, so
+        # adding or removing them is still seen, but their bytes are not read (#647).
+        skip = (not resolved.is_relative_to(base)
                 or private.intersection(part.casefold() for part in Path(name).parts)
-                or private.intersection(part.casefold() for part in resolved.relative_to(cwd.resolve()).parts)):
-            return "Unknown"
+                or private.intersection(part.casefold() for part in resolved.relative_to(base).parts)
+                or read_count >= 200)
+        if skip:
+            digest.update(name.encode("utf-8", errors="replace"))
+            digest.update(b"skipped")
+            continue
+        read_count += 1
         digest.update(name.encode("utf-8", errors="replace"))
         try:
             if path.is_symlink():
