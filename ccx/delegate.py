@@ -1540,7 +1540,8 @@ def run(req: Request, p: Paths) -> dict:
 # the model picked that could not start, say a missing `rg`) is the model's problem and still climbs.
 ENV_MARKERS = ("shellexecuteexw", "createprocesswithlogonw", "orchestrator_helper_launch",
                "failed to launch setup helper",
-               "ccx launch failed")      # runners.execute: the agent's own process could not be started (#585: WinError 206)
+               "ccx launch failed",      # runners.execute: the agent's own process could not be started (#585: WinError 206)
+               "ccx launch refused")     # runners.execute: a .cmd shim would hand cmd.exe text it re-interprets (#713)
 
 
 def env_failure(status: str | None, ok: bool, kind: str | None, *texts: str | None) -> str | None:
@@ -1598,6 +1599,10 @@ def env_hint(record: dict) -> str:
         fix = ("the current (elevated) Windows sandbox mode needs one UAC approval: run `codex` once yourself in this "
                "folder and allow the prompt, or switch Codex to `[windows] sandbox = \"unelevated\"`; keep CODEX_HOME "
                "outside a temp folder")
+    elif "ccx launch refused" in why:
+        var = f"CCX_{agent.upper()}_BIN"
+        fix = (f"ccx did not start `{agent}` because it is only reachable through a `.cmd` shim and an argument holds a "
+               f"character cmd.exe would re-interpret, nothing ran: set `{var}` to the native executable (.exe)")
     elif "ccx launch failed" in why:
         fix = (f"ccx could not start the `{agent}` process at all (see the error, e.g. Windows `[WinError 206]` = a "
                "command line over 32767 characters): fix that, nothing ran")

@@ -40,9 +40,9 @@ def launch_argv(argv: list[str]) -> list[str]:
     try:
         return direct_argv(argv)
     except ValueError:
-        if not any(set(a) & _CMD_META for a in argv[1:]):
+        if not any(set(a) & _CMD_META for a in argv):     # argv[0] too: a shim path with `&` is cut there
             return argv
         shim = Path(argv[0]).stem.upper()
         raise ValueError(f"{Path(argv[0]).name} is only reachable through a batch shim (.cmd/.bat) and an argument "
                          "(for example a project path or the JSON text) holds a character cmd.exe would reinterpret "
-                         f"(& | % ^ < >); set CCX_{shim}_BIN to the native executable or the npm entry's node launcher") from None
+                         f"(& | % ^ < >); set CCX_{shim}_BIN to the native executable (.exe); it points at the shim now") from None
