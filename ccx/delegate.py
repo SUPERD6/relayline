@@ -370,6 +370,24 @@ def claude_slim_flags(cfg: dict, mode: str, mcp: bool | None = None, agent_tool:
     return out
 
 
+def read_guard_state(cfg: dict, perm: list[str]) -> str:
+    """Whether a read-mode Claude run gets ccx's PreToolUse guard (ccx/readguard.py, #706), and if not, why. Recorded
+    in run.json as `read_guard`. The `--disallowed-tools` deny list stays either way."""
+    if not (cfg.get("claude_subagent") or {}).get("read_guard", True):
+        return "off: [claude_subagent] read_guard = false"
+    if "--settings" in perm:
+        return "off: the permissions pass their own --settings"
+    if "--bare" in perm:
+        return "off: --bare skips hooks (provider run)"
+    try:
+        from .agents.claude import _extra_settings
+        if _extra_settings().get("disableAllHooks"):
+            return "off: CCX_CLAUDE_SETTINGS sets disableAllHooks"
+    except (OSError, ValueError):
+        pass                                   # claude_invocation reports a bad CCX_CLAUDE_SETTINGS itself
+    return "on"
+
+
 class _Heartbeat:
     """While a sub-agent works on a task-checkpoint step, keep the task's heartbeat fresh, so a long run is
     not mistaken for an interrupted one (the checkpoint treats >10 min of silence as interrupted)."""
@@ -944,6 +962,11 @@ def run(req: Request, p: Paths) -> dict:
             kw["memories"] = False             # [subagent] codex_memories = false: every Codex rung
         if cli == "claude" and clean_claude:
             kw["clean"] = True                 # not in a fork run (see clean_claude)
+        if cli == "claude" and req.mode == "read":
+            guard_state = read_guard_state(cfg, perm)
+            record["read_guard"] = guard_state
+            if guard_state == "on":
+                kw["read_guard"] = True        # #706: the parsed-argument check, on top of the deny list
         from .timeouts import deadline_prompt
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
                            prompt=deadline_prompt(user_words.attach(prompt, words), cfg, timeout),

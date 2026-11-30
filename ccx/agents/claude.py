@@ -75,7 +75,7 @@ def put_settings(inv: Invocation, data: dict) -> None:
 
 def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,
                       run_dir: Path, resume_id: str | None = None, lean: bool = False,
-                      cache_ttl: str | None = None, clean: bool = False) -> Invocation:
+                      cache_ttl: str | None = None, clean: bool = False, read_guard: bool = False) -> Invocation:
     """cache_ttl: "5m" or "1h" sets Claude Code's `promptCacheTtl` for this run's main conversation (only ccx's
     one-shot reviewer, when `[review] cache_ttl` is set; None = Claude Code's own choice). Checked 2026-10-26 against
     code.claude.com/docs/en/prompt-caching ("Choose the TTL yourself": `promptCacheTtl` takes 5m or 1h, applies to
@@ -106,6 +106,13 @@ def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pr
         settings = {**_extra_settings(), "ultracode": False, "workflowKeywordTriggerEnabled": False}
         if cache_ttl in ("5m", "1h"):
             settings["promptCacheTtl"] = cache_ttl
+        if read_guard:
+            # read mode (#706): a PreToolUse hook checks each Bash command on its parsed arguments (ccx/readguard.py)
+            from ..readguard import hook_settings
+            hooks = dict(settings.get("hooks") or {})
+            for event, entries in hook_settings().items():
+                hooks[event] = [*(hooks.get(event) or []), *entries]
+            settings["hooks"] = hooks
         argv += ["--settings", ""]
         spill = settings
     else:
