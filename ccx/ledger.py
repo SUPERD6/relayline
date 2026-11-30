@@ -516,10 +516,8 @@ def repair(p: Paths, apply: bool = False) -> dict:
     if not apply or not fixed:
         out["note"] = "dry run: add --apply" if not apply else "nothing to fix"
         return out
-    for f, rec in fixed:
-        tmp = f.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, f)
+    # Ledger first, run.json after: if a step fails, the run.json files still hold the old numbers, so running
+    # `repair --apply` again recomputes and fixes the same rows (the other order would say "nothing to fix").
     if p.ledger.exists():
         by_id = {rec["run_id"]: rec for _, rec in fixed}
         lines = p.ledger.read_text(encoding="utf-8").splitlines()
@@ -535,10 +533,19 @@ def repair(p: Paths, apply: bool = False) -> dict:
             rid = row.get("run_id")
             new.append(json.dumps(_slim(by_id[rid], load_config(p)), ensure_ascii=False)
                        if not row.get("type") and rid in by_id else line)
+        try:      # rows appended while we rewrote are kept
+            now = p.ledger.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            now = lines
+        new += now[len(lines):]
         tmp = p.ledger.with_suffix(".jsonl.tmp")
         tmp.write_text("\n".join(new) + "\n", encoding="utf-8")
-        os.replace(tmp, p.ledger)
+        replace(tmp, p.ledger)
         out["ledger_backup"] = str(bak)
+    for f, rec in fixed:
+        tmp = f.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+        replace(tmp, f)
     return out
 
 

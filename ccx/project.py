@@ -307,7 +307,9 @@ def pending_handoff(root: Path, me: str, advance: bool = True) -> str:
                 m = _HEAD.match(f.read_text(encoding="utf-8", errors="replace"))
                 if m and m.group(3) <= old:
                     names.append(f.name)
-        seen[me] = sorted({*names, *(f.name for f, _, _ in todo)}, key=lambda n: _order(Path(n)))[-200:]
+        hdir = root / ".ccx" / "handoffs"      # forget only files that are gone, never one that still exists
+        keep = {n for n in (*names, *(f.name for f, _, _ in todo)) if (hdir / n).exists() or (hdir.parent / n).exists()}
+        seen[me] = sorted(keep, key=lambda n: _order(Path(n)))
         (root / ".ccx" / "handoff.seen.json").write_text(json.dumps(seen), encoding="utf-8")
     f, m, text = todo[-1]
     rel = f.relative_to(root).as_posix()

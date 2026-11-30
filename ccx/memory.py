@@ -150,16 +150,32 @@ def verify(p: Paths, seq: int, by: str = "user") -> dict:
     return ev
 
 
+def _meta_events(p: Paths) -> list[dict]:
+    """Events in journal-meta.jsonl; a broken line is skipped, the lines after it still count."""
+    try:
+        text = _meta(p).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    out = []
+    for line in text.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict):
+            out.append(ev)
+    return out
+
+
 def verified_at(p: Paths) -> dict[int, str]:
     """seq -> when it was last written or checked."""
     out = {e["seq"]: e.get("ts") for e in entries(p)}
-    try:
-        for line in _meta(p).read_text(encoding="utf-8").splitlines():
-            ev = json.loads(line)
+    for ev in _meta_events(p):
+        try:
             if ev.get("ev") == "verify":
                 out[ev["seq"]] = max(out.get(ev["seq"]) or "", ev["ts"])
-    except (OSError, ValueError):
-        pass
+        except (KeyError, TypeError):
+            continue
     return out
 
 
@@ -532,15 +548,14 @@ def format_use_report(r: dict) -> str:
 def usage(p: Paths) -> dict[int, dict]:
     """seq -> {"n": times used, "last": when}."""
     out: dict[int, dict] = {}
-    try:
-        for line in _meta(p).read_text(encoding="utf-8").splitlines():
-            ev = json.loads(line)
+    for ev in _meta_events(p):
+        try:
             if ev.get("ev") == "used":
                 u = out.setdefault(ev["seq"], {"n": 0, "last": ""})
                 u["n"] += 1
                 u["last"] = max(u["last"], ev["ts"])
-    except (OSError, ValueError):
-        pass
+        except (KeyError, TypeError):
+            continue
     return out
 
 
@@ -631,13 +646,9 @@ def project_names(p: Paths) -> list[str]:
         names += [str(x.get("name")) for x in (projects.load(p).get("projects") or []) if x.get("name")]
     except Exception:  # noqa: BLE001 — no catalog: the used-in projects still count
         pass
-    try:
-        for line in _meta(p).read_text(encoding="utf-8").splitlines():
-            ev = json.loads(line)
-            if ev.get("ev") == "used" and ev.get("project"):
-                names.append(str(ev["project"]))
-    except (OSError, ValueError):
-        pass
+    for ev in _meta_events(p):
+        if ev.get("ev") == "used" and ev.get("project"):
+            names.append(str(ev["project"]))
     return [n for n in dict.fromkeys(names) if n and n != "unknown"]
 
 
