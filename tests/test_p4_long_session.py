@@ -345,3 +345,129 @@ def test_round2_mode_failed_step_row_keeps_its_own_check(fake_engine, monkeypatc
     assert all(r["env_clean"] is (not r["environment_error"] and not r["between_units"]) for r in rows)
     other = [r for r in rows if r["arm"] != rows[1]["arm"]]
     assert other and all(r["env_clean"] for r in other)
+
+
+# ---- #603: --interference-policy record (default stop, unchanged) ----------------------------------------------
+
+BUSY = "busy: pid 515 python.exe -m pytest"
+
+
+def _between_hits(calls_hit, problem=BUSY):
+    """A fake between-units check that reports `problem` on the calls whose 1-based number is in `calls_hit`."""
+    calls = []
+
+    def check(*a, **k):
+        calls.append(1)
+        return [problem] if len(calls) in calls_hit else []
+    return check
+
+
+def _record(a, share=.5, streak=None):
+    a.interference_policy, a.min_clean_share, a.max_consecutive_interfered = "record", share, streak
+    return a
+
+
+def _stop_event(a):
+    return [json.loads(x) for x in a.out.with_suffix(".events.jsonl").read_text().splitlines()][-1]
+
+
+def test_record_mode_marks_the_overlapped_rows_and_goes_on(fake_engine, monkeypatch):
+    a, ts, log = fake_engine
+    monkeypatch.setattr(P.PF, "between_units", _between_hits({3, 6}))
+    assert P.run_experiment(_record(a, .5), ts, P.schedule(ts)) == 0
+    rows = P.read_jsonl(a.out)
+    assert len(rows) == 8
+    assert [r["env_clean"] for r in rows] == [True, True, False, True, True, False, True, True]
+    assert [bool(r["interference"]) for r in rows] == [False, False, True, False, False, True, False, False]
+    assert rows[2]["interference"] == [BUSY] and rows[2]["between_units"] == [BUSY]
+    assert all(r["interference_policy"] == "record" and r["min_clean_share"] == .5 for r in rows)
+    event = _stop_event(a)
+    assert event["event"] == "complete" and event["interference"]["interfered_rows"] == 2
+    block = P.interference_block(rows)
+    assert (block["rows"], block["interfered_rows"], block["env_clean_rows"], block["clean_share"]) == (8, 2, 6, .75)
+    assert block["processes_seen"] == [BUSY]
+    assert P.summary(rows, 4)["interference"]["clean_share"] == .75
+
+
+def test_record_mode_stops_when_the_clean_share_cannot_be_reached(fake_engine, monkeypatch):
+    # 8 planned rows, clean share at least .6: at most 3 rows may be interfered with; the 4th stops the run.
+    a, ts, log = fake_engine
+    monkeypatch.setattr(P.PF, "between_units", _between_hits({1, 2, 3, 4, 5}))
+    assert P.run_experiment(_record(a, .6), ts, P.schedule(ts)) == 2
+    rows = P.read_jsonl(a.out)
+    assert len(rows) == 4 and not any(r["env_clean"] for r in rows)
+    assert _stop_event(a)["reason"] == "interference_share"
+
+
+def test_record_mode_share_at_the_limit_does_not_stop(fake_engine, monkeypatch):
+    a, ts, log = fake_engine
+    monkeypatch.setattr(P.PF, "between_units", _between_hits({1, 2, 3, 4}))      # 4 of 8 = exactly share .5
+    assert P.run_experiment(_record(a, .5), ts, P.schedule(ts)) == 0
+    assert len(P.read_jsonl(a.out)) == 8
+
+
+def test_record_mode_stops_after_consecutive_interfered_rows(fake_engine, monkeypatch):
+    a, ts, log = fake_engine
+    monkeypatch.setattr(P.PF, "between_units", _between_hits({2, 3}))
+    assert P.run_experiment(_record(a, .1, streak=2), ts, P.schedule(ts)) == 2
+    assert len(P.read_jsonl(a.out)) == 3
+    assert _stop_event(a)["reason"] == "interference_streak"
+
+
+def test_record_mode_still_stops_on_other_environment_problems(fake_engine, monkeypatch):
+    # a moved checkout, a changed CLI version or an unlistable machine is not "outside work": the run stops as before
+    a, ts, log = fake_engine
+    monkeypatch.setattr(P.PF, "between_units", _between_hits({2}, "task file changed"))
+    assert P.run_experiment(_record(a, .1), ts, P.schedule(ts)) == 2
+    rows = P.read_jsonl(a.out)
+    assert len(rows) == 2 and rows[-1]["interference"] == [] and rows[-1]["env_clean"] is False
+    assert _stop_event(a)["reason"] == "environment"
+    assert P.split_interference(["busy: cannot list processes"]) == (["busy: cannot list processes"], [])
+
+
+@pytest.mark.parametrize("policy", [None, "stop"])
+def test_default_mode_is_unchanged(fake_engine, monkeypatch, policy):
+    # no option (or the explicit default): outside work stops the run at once and rows carry none of the new fields
+    a, ts, log = fake_engine
+    if policy:
+        a.interference_policy = policy
+    monkeypatch.setattr(P.PF, "between_units", _between_hits({3}))
+    assert P.run_experiment(a, ts, P.schedule(ts)) == 2
+    rows = P.read_jsonl(a.out)
+    assert len(rows) == 3 and [r["env_clean"] for r in rows] == [True, True, False]
+    assert not any(k in r for r in rows for k in ("interference", "interference_policy", "min_clean_share"))
+    event = _stop_event(a)
+    assert event["reason"] == "environment" and "interference" not in event
+    assert "interference" not in P.summary(rows, 4)
+
+
+def test_interference_options_are_validated_and_default_off():
+    base = ["--run", "--budget", "1"]
+    a = P.parser().parse_args(base)
+    assert (a.interference_policy, a.min_clean_share, a.max_consecutive_interfered) == ("stop", None, None)
+    P.resolve_options(a)
+    for argv in (["--interference-policy", "record"],
+                 ["--interference-policy", "record", "--min-clean-share", "0"],
+                 ["--interference-policy", "record", "--min-clean-share", "1.5"],
+                 ["--interference-policy", "record", "--min-clean-share", ".5", "--max-consecutive-interfered", "0"],
+                 ["--min-clean-share", ".5"]):
+        with pytest.raises(SystemExit):
+            P.resolve_options(P.parser().parse_args([*base, *argv]))
+    ok = P.parser().parse_args([*base, "--interference-policy", "record", "--min-clean-share", ".7"])
+    P.resolve_options(ok)
+
+
+def test_unified_summary_gives_primary_and_sensitivity_for_a_record_run(fake_engine, monkeypatch):
+    import unified_summary as U
+    a, ts, log = fake_engine
+    monkeypatch.setattr(P.PF, "between_units", _between_hits({3}))
+    assert P.run_experiment(_record(a, .5), ts, P.schedule(ts)) == 0
+    rows = P.read_jsonl(a.out)
+    result = U.p4(rows, "fake", ("self", "ccxlong"))
+    assert result["interference"]["interfered_rows"] == 1 and result["interference"]["rows"] == 8
+    assert sum(s["attempted"] for s in result["all"]["arms"].values()) == 8
+    assert sum(s["attempted"] for s in result["env_clean"]["arms"].values()) == 7
+    assert "(primary)" in U.text_report(result) and "(sensitivity)" in U.text_report(result)
+    plain = U.p4([{k: v for k, v in r.items() if not k.startswith("interference")} for r in rows],
+                 "fake", ("self", "ccxlong"))
+    assert "interference" not in plain and "(primary)" not in U.text_report(plain)
