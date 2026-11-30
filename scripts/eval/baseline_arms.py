@@ -81,8 +81,9 @@ def validate(a, arms) -> None:
         problems.append(f"--lead-budget {LEAD_USD:g} --child-budget {CHILD_USD:g} are required (preregistration section 0: "
                         f"each lead ${LEAD_USD:g} per task; ccxroute's sub-agents another ${CHILD_USD:g}, used only "
                         "if it delegates)")
-    if getattr(a, "max_invalid_rows", None) is None:
-        problems.append("--max-invalid-rows must be given (the preregistration writes 3): without it a bad row stops the run")
+    if getattr(a, "max_invalid_rows", None) != 3:
+        problems.append("--max-invalid-rows 3 is required (preregistration section 5): past 3 invalid rows, which "
+                        "include a row whose arm is not what it says, the run stops")
     if problems:
         raise SystemExit("baseline arms: " + "; ".join(problems) + "; no model called")
 
@@ -137,7 +138,9 @@ def manifest(home: Path, hub: Path | None = None) -> dict:
         text = data.decode("utf-8", errors="replace")
         if hub_text and hub_text in text:
             # the hub's own path is in the file (CLAUDE.md @-imports its memory index): `sha256` is of the text with
-            # it replaced by <hub>, so the same install hashes the same in any folder; the raw one is kept apart
+            # it replaced by <hub>. CLAUDE.md and settings.json also name this checkout's ccx command (python and
+            # ccx.py paths), so hashes compare on one machine and checkout only: freeze them from the evaluation clone.
+            # The raw hash is kept apart
             entry.update(sha256_raw=entry["sha256"], sha256=sha256_text(text.replace(hub_text, "<hub>")),
                          hub_path_normalized=True)
         if "mcpServers" in text:
