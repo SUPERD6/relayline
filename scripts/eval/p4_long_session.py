@@ -236,17 +236,22 @@ class Budget:
             self.spent += amount
 
 
+def arm_reservation(a, arms) -> float:
+    """#630: R, the largest single-task reservation among this run's arms (lead + child, plus a fat arm's fill)."""
+    return max(sum(task_caps(a, arm)) + (fill_budget(a) if FA.is_fat(arm) else 0.0) for arm in arms)
+
+
 def arm_limit_hit(limit: float | None, spent_by_arm: dict, arm: str, reservation: float) -> str | None:
     """#630 --max-arm-usd: the arm that has reached the per-arm cumulative limit, or None (also None without a limit).
 
-    The arm about to run is checked with its reservation (spent + reservation > limit, same 1e-9 slack as
-    Budget.reserve). Any other arm is checked on what it has already spent (spent > limit): once an arm is over
-    the limit the group is done, whichever arm's unit comes next. The unit's own arm is reported first."""
+    One line for every arm: before a unit runs, an arm whose cumulative cost + R > limit stops the group, where R
+    is the largest task reservation among the run's arms (arm_reservation), not the arm's own, so the arms stop
+    at the same cumulative cost. An arm already over the limit is covered by the same test. The arm of the unit
+    about to run is reported first; same 1e-9 slack as Budget.reserve."""
     if limit is None:
         return None
-    if spent_by_arm.get(arm, 0.0) + reservation > limit + 1e-9:
-        return arm
-    return next((other for other, spent in spent_by_arm.items() if spent > limit + 1e-9), None)
+    others = sorted(k for k in spent_by_arm if k != arm)
+    return next((name for name in (arm, *others) if spent_by_arm.get(name, 0.0) + reservation > limit + 1e-9), None)
 
 
 def previous_arm_usd(rows: list[dict]) -> dict:
@@ -1311,10 +1316,9 @@ def main(argv=None) -> int:
     if a.max_arm_usd is not None and not a.summary:
         if not math.isfinite(a.max_arm_usd) or a.max_arm_usd <= 0:
             raise SystemExit("--max-arm-usd must be positive and finite; no model called")
-        for arm in arms:
-            if sum(task_caps(a, arm)) + (fill_budget(a) if FA.is_fat(arm) else 0.0) > a.max_arm_usd + 1e-9:
-                raise SystemExit(f"--max-arm-usd {a.max_arm_usd:g} is below one {arm} task reservation; "
-                                 "the group would stop before its first unit; no model called")
+        if arm_reservation(a, arms) > a.max_arm_usd + 1e-9:
+            raise SystemExit(f"--max-arm-usd {a.max_arm_usd:g} is below the largest task reservation "
+                             f"({arm_reservation(a, arms):g}); the group would stop before its first unit; no model called")
     previous = [r for r in read_jsonl(a.out) if r.get("tag") == a.tag]
     if a.summary:
         ids = {t["id"] for t in tasks}
@@ -1339,8 +1343,9 @@ def main(argv=None) -> int:
             "budget_semantics": "before a task: spent + lead allowance + child allowance <= budget; unknown accounting stops; operational overrun envelope is not an absolute provider hard cap; Claude Code 2.1.316 --help: --max-budget-usd resume scope (invocation vs session) Unknown"}
     if a.max_arm_usd is not None:
         plan["max_arm_usd"] = {"limit": a.max_arm_usd, "stop_reason": "arm_usd_limit",
-                               "rule": "before a unit: its arm's cumulative cost + the unit's reservation <= limit, "
-                                       "and no arm already over the limit"}
+                               "reservation_r_usd": arm_reservation(a, arms),
+                               "rule": "before a unit: every arm's cumulative cost + R <= limit, R = the largest task "
+                                       "reservation among the run's arms (the same line for both arms)"}
     if a.interference_policy == "record":
         plan["interference"] = {"policy": "record", "min_clean_share": a.min_clean_share,
                                 "max_consecutive_interfered": a.max_consecutive_interfered}
@@ -1580,6 +1585,7 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
             budget.spent += previous.get("known_usd", 0)
     arm_limit = getattr(a, "max_arm_usd", None)                    # #630: None = off, nothing below changes
     run_arms = {u["arm"] for u in units}
+    arm_r = arm_reservation(a, sorted(run_arms)) if arm_limit is not None else 0.0
     # Only this run's arms: rows of other arms left in the same results file are not this comparison's spend.
     previous_by_arm = ({k: v for k, v in previous_arm_usd(previous_rows).items() if k in run_arms}
                        if arm_limit is not None else {})
@@ -1637,7 +1643,7 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
             # #546: a fat episode's fill (once, before its first task) is reserved on top of that task.
             fill_cap = fill_budget(a) if FA.is_fat(u["arm"]) and key not in sessions else 0.0
             budget_fits = budget.reserve(lead_cap + child_cap + fill_cap)
-            arm_hit = arm_limit_hit(arm_limit, arm_spent, u["arm"], lead_cap + child_cap + fill_cap)
+            arm_hit = arm_limit_hit(arm_limit, arm_spent, u["arm"], arm_r)
             if not budget_fits or arm_hit:
                 # Both at once: the total budget stays the reason (as before); the arm that also hit its limit is
                 # still recorded in not_started. stopped_by_arm is set only when the arm limit is the reason.
