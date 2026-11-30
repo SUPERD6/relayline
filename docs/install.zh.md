@@ -98,6 +98,7 @@ Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
   因为 cmd.exe 会重新解释 `&`、`|`、`%` 和引号。标准 npm 布局（垫片旁有 `.exe`，或旁边有
   `node_modules/@anthropic-ai/claude-code/cli.js` / `@openai/codex/bin/codex.js`）会自动找到。非标准布局下命令会停下并报错、
   点名环境变量：把 `CCX_CLAUDE_BIN` / `CCX_CODEX_BIN` 设成原生可执行文件。
+  `ccx run` 是主路径，所以放宽一些：只有 `.cmd` 垫片时照常运行，只有某个参数（比如 `-C` 的项目路径）含 `&`、`|`、`%`、`^`、`<`、`>` 或换行时才拒绝，同样点名变量。
 - `CODEX_HOME` 在系统临时目录下时，Codex 会打印一条关于 PATH 别名的无害警告。
 
 - **Claude Code** 得到五个技能（名字是 `relayline:agent-delegate`、`relayline:task-routing`、`relayline:task-split`、

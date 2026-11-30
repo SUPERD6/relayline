@@ -28,3 +28,21 @@ def direct_argv(argv: list[str]) -> list[str]:
             return [runtime, str(entry), *argv[1:]]
     raise ValueError("this CLI is only reachable through a batch shim (.cmd/.bat), and cmd.exe would interpret "
                      "quotes, &, | and %VAR% in the text; need a native executable or a known npm entry (e.g. set " + f"CCX_{shim.stem.upper()}_BIN to the native executable)")
+
+
+_CMD_META = set("&|%^<>\r\n")
+
+
+def launch_argv(argv: list[str]) -> list[str]:
+    """argv for starting an agent CLI (#713). Straight to the real entry when one is found (`direct_argv`). A .cmd/.bat
+    shim with no direct entry still runs as before, UNLESS an argument holds a character cmd.exe would re-interpret
+    (`& | % ^ < >` or a line break): then ValueError, naming the variable. Never touches non-shim argv."""
+    try:
+        return direct_argv(argv)
+    except ValueError:
+        if not any(set(a) & _CMD_META for a in argv[1:]):
+            return argv
+        shim = Path(argv[0]).stem.upper()
+        raise ValueError(f"{Path(argv[0]).name} is only reachable through a batch shim (.cmd/.bat) and an argument "
+                         "(for example a project path or the JSON text) holds a character cmd.exe would reinterpret "
+                         f"(& | % ^ < >); set CCX_{shim}_BIN to the native executable or the npm entry's node launcher") from None
