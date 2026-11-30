@@ -91,18 +91,25 @@ def fingerprint(cwd: Path, names: list[str], deadline: float) -> str:
             return "Unknown"
         path = cwd / name
         resolved = path.resolve()
-        # Private paths, outside symlinks and files past the 200th are skipped: only the name is hashed, so
-        # adding or removing them is still seen, but their bytes are not read (#647).
-        skip = (not resolved.is_relative_to(base)
-                or private.intersection(part.casefold() for part in Path(name).parts)
-                or private.intersection(part.casefold() for part in resolved.relative_to(base).parts)
-                or read_count >= 200)
-        if skip:
-            digest.update(name.encode("utf-8", errors="replace"))
-            digest.update(b"skipped")
+        outside = not resolved.is_relative_to(base)
+        in_private = bool(private.intersection(part.casefold() for part in Path(name).parts)
+                          or (not outside
+                              and private.intersection(part.casefold() for part in resolved.relative_to(base).parts)))
+        name_bytes = name.encode("utf-8", errors="replace")
+        # Skipped entries (#647): private paths, outside symlinks and files past the 200th are never opened.
+        # Private paths (tool state, e.g. journals the child's own ccx calls rewrite) hash the name only; the
+        # others also hash lstat size and mtime_ns, so editing them still moves the fingerprint.
+        if in_private or outside or read_count >= 200:
+            digest.update(b"\0S\0" + name_bytes + b"\0")
+            if not in_private:
+                try:
+                    info = os.lstat(path)
+                    digest.update(f"{info.st_size}:{info.st_mtime_ns}".encode())
+                except OSError:
+                    digest.update(b"missing")
             continue
         read_count += 1
-        digest.update(name.encode("utf-8", errors="replace"))
+        digest.update(b"\0F\0" + name_bytes + b"\0")
         try:
             if path.is_symlink():
                 digest.update(os.readlink(path).encode("utf-8", errors="replace"))
