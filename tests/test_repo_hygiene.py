@@ -40,6 +40,29 @@ PATTERNS = [
 DATA_DIR = "docs/research/data/"
 DRIVE_PATH = re.compile(r"(?<![\w])[A-Za-z]:(?:\\\\|/)[\w.-]+")
 
+# Outside scrubbed data, absolute drive paths are scanned in documents and config (not in code, tests or scripts, where
+# they appear as test inputs and Windows lookup lists). A drive path there passes when its first folder is a generic
+# Windows folder or a placeholder.
+CODE_SUFFIXES = (".py", ".ps1", ".sh", ".cmd", ".bat")
+CODE_DIRS = ("tests/", "scripts/", "ccx/")
+PROSE_EXEMPT = ("docs/research/", "CHANGELOG.md")      # history and measurement write-ups quote throwaway example folders
+DRIVE_GENERIC = {"users", "windows", "program", "programdata", "temp", "tmp", "path", "hub", "project", "work"}
+# Strings shaped like a provider key; fixtures that are visibly fake (notareal..., abcdefg..., example) pass.
+SECRET = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:sk-(?:ant-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
+    r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)")
+SECRET_FAKE = re.compile(r"notareal|not-a-real|abcdefg|example|fake|dummy|placeholder|x{6,}|0{6,}|1234567", re.IGNORECASE)
+
+
+def find_secrets(line: str) -> list[str]:
+    return [m.group(0) for m in SECRET.finditer(line) if not SECRET_FAKE.search(m.group(0))]
+
+
+def find_doc_drive_paths(line: str) -> list[str]:
+    return [m.group(0) for m in DRIVE_PATH.finditer(line)
+            if m.group(0)[2:].lower().lstrip("\\/") not in DRIVE_GENERIC]
+
+
 # Folder names that are not a person: placeholders, CI runners, test stand-ins.
 PLACEHOLDERS = {
     "you", "your", "yourname", "your-name", "user", "username", "user-name", "me", "name", "someone", "somebody",
@@ -137,9 +160,11 @@ def test_no_personal_paths_in_tracked_files():
         except OSError:                         # deleted in the working tree, a submodule, ...
             continue
         in_data = rel.startswith(DATA_DIR)
+        is_doc = not in_data and not rel.startswith(CODE_DIRS + PROSE_EXEMPT) and not rel.endswith(CODE_SUFFIXES)
         for lineno, line in enumerate(_lines_of(data), 1):
-            extra = [m.group(0) for m in DRIVE_PATH.finditer(line)] if in_data else []
-            for hit in find_personal_data(line) + extra:
+            extra = [m.group(0) for m in DRIVE_PATH.finditer(line)] if in_data else                 find_doc_drive_paths(line) if is_doc else []
+            for hit in find_personal_data(line) + extra + [h for h in find_secrets(line)
+                                                    if not (rel.startswith("tests/") and "PRIVATE KEY" in h)]:
                 found.append(f"{rel}:{lineno}: {hit}")
     assert not found, ("personal data in tracked files (a machine path, e-mail address or machine name; use <you>, "
                        "example.com or a placeholder):\n" + "\n".join(found))
@@ -182,6 +207,14 @@ _U = "C:\\" + "Users\\"     # spelled in two parts so this file does not trip it
 ])
 def test_names_that_look_like_escapes_are_still_found(text):
     assert find_personal_data(text)
+
+
+def test_drive_paths_and_secrets_outside_data():
+    assert find_doc_drive_paths("see D:/something/path here") and find_doc_drive_paths("D:\\\\Work2\\\\x")
+    assert not find_doc_drive_paths("C:\\Users\\<you>") and not find_doc_drive_paths("c:/users/x")
+    assert find_secrets("key=" + "sk-" + "A1b2C3d4E5f6G7h8I9j0K1") and find_secrets("ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6")
+    assert find_secrets("-----BEGIN RSA " + "PRIVATE KEY-----")
+    assert not find_secrets("sk-notarealcredential1234567890") and not find_secrets("sk-")
 
 
 def test_drive_paths_in_scrubbed_data():
