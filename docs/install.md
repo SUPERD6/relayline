@@ -62,7 +62,8 @@ are). The same goes for a `--snapshot` / `--external-sync` that would replace a 
 No pipx? A virtual environment of its own does the same:
 
 ```bash
-python3 -m venv ~/.relayline && ~/.relayline/bin/python -m pip install relayline
+python3 -m venv ~/.relayline
+~/.relayline/bin/python -m pip install relayline
 ```
 
 ```powershell
@@ -76,8 +77,10 @@ PATH (putting the whole folder on PATH also puts its `python` and `pip` first).
 
 ```bash
 claude plugin install relayline --marketplace SUPERD6/relayline     # Claude Code 2.1.275+, one step
-# older Claude Code: claude plugin marketplace add SUPERD6/relayline && claude plugin install relayline@relayline
-codex plugin marketplace add SUPERD6/relayline && codex plugin add relayline@relayline   # Codex 0.164
+# older Claude Code: claude plugin marketplace add SUPERD6/relayline
+# then: claude plugin install relayline@relayline
+codex plugin marketplace add SUPERD6/relayline   # Codex 0.164
+codex plugin add relayline@relayline
 ```
 
 **Checked 2026-11-28 (T2-3, [#543](https://github.com/SUPERD6/relayline/issues/543))**, both installs run for real from

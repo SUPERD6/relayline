@@ -19,7 +19,8 @@ usage of both (costs are API-equivalent estimates; a subscription spends quota).
 <p align="center"><img alt="Animated demo, 15 seconds: ccx route picks Codex gpt-6-luna low; ccx run hands the task from Claude Code to Codex and it is done in one attempt; the receipt shows the check ccx ran again (passed), another vendor's review (pass) and the cost; ccx ui shows the same receipt on its page (stand-in CLIs, made-up costs, not a real recording)" src="https://raw.githubusercontent.com/SUPERD6/relayline/main/docs/assets/demo.svg" width="100%"></p>
 
 ```bash
-pipx install relayline && ccx setup     # setup asks one question; the full steps are under "Quick start"
+pipx install relayline
+ccx setup     # setup asks one question; the full steps are under "Quick start"
 ```
 
 ### Three promises, each with its evidence
