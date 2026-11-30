@@ -81,6 +81,19 @@ def snapshot(cwd: Path, *, command_timeout: float = 2, total_timeout: float = 6)
     return out
 
 
+def link_target(path: Path) -> str | None:
+    """The link's own target string (symlink or Windows junction), or None for anything else.
+
+    Only the link is read, the target is never opened. `os.readlink` raises OSError for a regular file or
+    directory and reads a junction as well as a symlink on Windows (3.8+), so `os.path.isjunction` (3.12+)
+    is not needed and 3.11 has no special case (#704).
+    """
+    try:
+        return str(os.readlink(path))
+    except (OSError, ValueError):
+        return None
+
+
 def fingerprint(cwd: Path, names: list[str], deadline: float) -> str:
     """Hash dirty file bytes without persisting them; bound work and never follow outside symlinks."""
     digest, total, read_count = hashlib.sha256(), 0, 0
@@ -107,8 +120,10 @@ def fingerprint(cwd: Path, names: list[str], deadline: float) -> str:
                     digest.update(f"{info.st_size}:{info.st_mtime_ns}".encode())
                     # A link's own target string (#702): read from the link, the target is never opened. On
                     # Windows a re-pointed link can keep the same lstat size (0) and mtime tick.
-                    if path.is_symlink():
-                        digest.update(b"\0L\0" + os.readlink(path).encode("utf-8", errors="replace"))
+                    # Not gated on is_symlink(): it is False for a Windows junction (#704), readlink reads both.
+                    target = link_target(path)
+                    if target is not None:
+                        digest.update(b"\0L\0" + target.encode("utf-8", errors="replace"))
                 except OSError:
                     digest.update(b"missing")
             continue

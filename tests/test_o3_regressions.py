@@ -1,5 +1,6 @@
 """Review regressions; subprocess cases use only fake CLIs in disposable repos."""
 import json
+import os
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -295,6 +296,48 @@ def test_fingerprint_outside_symlink_is_not_followed_but_edits_show(tmp_path):
     (repo / "link").unlink()
     (repo / "link").symlink_to(outside)
     assert relay_state.fingerprint(repo, ["link"], float("inf")) != first
+
+
+def _fingerprint_with_fake_link(tmp_path, target):
+    """Skipped outside entry whose lstat is pinned and whose link target is faked: needs no symlink rights (#704)."""
+    repo = tmp_path / "repo"
+    repo.mkdir(exist_ok=True)
+    real_lstat = os.lstat
+    pinned = type("St", (), {"st_size": 0, "st_mtime_ns": 1})()
+
+    def lstat(path, *args, **kwargs):
+        return pinned if Path(path).name == "fake704" else real_lstat(path, *args, **kwargs)
+
+    def readlink(path, *args, **kwargs):
+        if Path(path).name != "fake704":
+            raise OSError("not a link")
+        if target is None:
+            raise OSError("not a link")
+        return target
+
+    with patch("ccx.relay_state.os.lstat", lstat), patch("ccx.relay_state.os.readlink", readlink), \
+            patch("pathlib.Path.open", side_effect=AssertionError("must not read")):
+        return relay_state.fingerprint(repo, ["../fake704"], float("inf"))
+
+
+def test_fingerprint_repointed_link_changes_with_pinned_lstat(tmp_path):
+    first = _fingerprint_with_fake_link(tmp_path, "C:\\one")
+    assert first != "Unknown"
+    assert _fingerprint_with_fake_link(tmp_path, "C:\\one") == first
+    assert _fingerprint_with_fake_link(tmp_path, "C:\\two") != first
+    # Not a link at all (readlink raises): same size/mtime hash, no target part, no crash.
+    plain = _fingerprint_with_fake_link(tmp_path, None)
+    assert plain not in ("Unknown", first)
+
+
+def test_link_target_reads_only_the_link_and_survives_errors(tmp_path):
+    (tmp_path / "f").write_text("x", encoding="utf-8")
+    assert relay_state.link_target(tmp_path / "f") is None
+    assert relay_state.link_target(tmp_path / "absent") is None
+    with patch("ccx.relay_state.os.readlink", return_value="J:\\junction-target"):
+        assert relay_state.link_target(tmp_path / "anything") == "J:\\junction-target"
+    with patch("ccx.relay_state.os.readlink", side_effect=ValueError("embedded null")):
+        assert relay_state.link_target(tmp_path / "anything") is None
 
 
 def test_fingerprint_private_path_is_never_opened(tmp_path):
