@@ -294,6 +294,8 @@ class Unit:
     label: str = ""
     claude: str = "flags"                 # flags | config-dir | ccx-home
     ccx_home: bool = False                # ccx-home mode and an arm whose lead uses ccx: its home gets ccx's install
+    skill_lead: bool = False              # #629: a lead that may load skills (no --disable-slash-commands) in a fresh home;
+                                          # without ccx_home its home stays empty (the baseline's `self` arm)
     codex_home: Path | None = None        # the dedicated eval CODEX_HOME (None: the real one, recorded as such)
     dsh: str = "unit"                     # unit (fresh DSH_HOME per unit) | real
     agents: tuple = ()                    # agents the eval itself defines (--agents), allowed in the init event
@@ -433,7 +435,7 @@ def lead_settings(u: Unit, extra_deny: list[str] = ()) -> dict:
 def lead_flags(u: Unit) -> list[str]:
     """Extra flags for a headless Claude lead (ccx sub-agents get the same through prepare's environment). A
     ccx-home lead also loads user settings: they are its own home's, which hold ccx's hooks and nothing else."""
-    if u.ccx_home:
+    if u.ccx_home or u.skill_lead:
         return ["--setting-sources", LEAD_SETTING_SOURCES, "--settings", str(u.lead_settings_file)]
     return ["--setting-sources", SETTING_SOURCES, "--settings", str(u.settings_file)]
 
@@ -511,11 +513,12 @@ def prepare(u: Unit, extra_deny: list[str] = ()) -> dict:
     (u.x / "gitconfig").write_text("[user]\n\tname = eval\n\temail = eval@example.invalid\n"
                                    "[init]\n\tdefaultBranch = master\n", encoding="utf-8")
     u.settings_file.write_text(json.dumps(claude_settings(u, extra_deny), indent=1), encoding="utf-8")
-    if u.ccx_home:
+    if u.ccx_home or u.skill_lead:
         if not u.fresh_home:
             raise ValueError("a ccx home needs --claude-isolation ccx-home")
         u.lead_settings_file.write_text(json.dumps(lead_settings(u, extra_deny), indent=1), encoding="utf-8")
-        install_ccx_home(u)
+        if u.ccx_home:
+            install_ccx_home(u)
     env = base_env()
     env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
     if "CLAUDE_CODE_GIT_BASH_PATH" not in env and _git_bash():
@@ -1029,7 +1032,7 @@ def check_init(text: str, allowed: list[Path], prefixes: list[str] = (), agents:
                ok_skills: set[str] = frozenset(), ok_hooks: tuple[str, ...] = (),
                skill_dirs: list[Path] = (),
                bundled_ok: frozenset[str] = CLAUDE_BUNDLED_SKILLS,
-               record_skills: bool = False) -> tuple[list[str], dict]:
+               record_skills: bool = False, skill_lead: bool = False) -> tuple[list[str], dict]:
     """Problems in a Claude stream's start: hooks that ran, MCP servers, skills, slash commands, an output style,
     non-builtin plugins or agents, memory paths outside the unit (`allowed` folders; `prefixes`: folder-name prefixes
     paths of the unit's own <claude home>/projects/<folder>, one ending in "-" a prefix). Also returns the init
@@ -1044,7 +1047,9 @@ def check_init(text: str, allowed: list[Path], prefixes: list[str] = (), agents:
     `record_skills` (a daily-config arm's sub-agent runs, r5.DAILY_ARMS: their Claude sub-agents load the person's
     skills and user settings on purpose): skills, slash commands and non-builtin plugins are recorded
     (`skills_loaded`, `slash_commands`, `plugins_nonbuiltin`), not problems; hooks, MCP servers, agents, an output
-    style and memory paths are checked as for every other run."""
+    style and memory paths are checked as for every other run. `skill_lead` (#629, the baseline's `self` arm): a
+    skill lead whose home holds no ccx install, so `ok_skills` is empty; Claude Code's own bundled skills are allowed
+    and recorded as above, any other skill, and every hook, is still a problem."""
     probs, info = [], {}
     ran: list[str] = []
     roots = [_norm(p) for p in allowed]
@@ -1068,7 +1073,7 @@ def check_init(text: str, allowed: list[Path], prefixes: list[str] = (), agents:
                 raw = []
             ccx = [_skill_name(x) for x in raw if _skill_name(x) in ok_skills]
             other = [_skill_name(x) for x in raw if _skill_name(x) not in ok_skills]
-            if ok_skills:
+            if ok_skills or skill_lead:
                 on_disk = lambda n: any((Path(d) / n).exists() for d in skill_dirs)  # noqa: E731
                 bundled = sorted({_skill_name(x) for x in raw if _skill_name(x) not in ok_skills and ":" not in x
                                   and _skill_name(x) in bundled_ok and not on_disk(_skill_name(x))})
@@ -1081,7 +1086,7 @@ def check_init(text: str, allowed: list[Path], prefixes: list[str] = (), agents:
             if ccx:
                 info["skills"] = ccx
             if ev.get("slash_commands") and not record_skills:
-                if ok_skills:          # a lead allowed skills gets the commands that come with them: recorded
+                if ok_skills or skill_lead:   # a lead allowed skills gets the commands that come with them: recorded
                     info["slash_commands"] = len(ev["slash_commands"])
                 else:
                     probs.append(f"slash commands loaded: {len(ev['slash_commands'])}")
@@ -1216,7 +1221,7 @@ def audit(u: Unit, stream: str, daily: bool = False) -> dict:
     allowed = [u.x, u.repo, u.hub, u.worktrees] + ([u.claude_dir] if u.fresh_home else [])
     pre = u.own_project_dirs()
     ok = {"ok_skills": set(ccx_skill_names()), "ok_hooks": CCX_HOOK_EVENTS, "skill_dirs": foreign_skill_dirs(u)} \
-        if u.ccx_home else {}
+        if u.ccx_home else ({"skill_dirs": foreign_skill_dirs(u), "skill_lead": True} if u.skill_lead else {})
     probs, info = check_init(stream, allowed, pre, set(u.agents), **ok) if stream else ([], {})
     inputs = tool_inputs(stream)
     sids = session_ids(stream)
