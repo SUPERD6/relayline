@@ -218,4 +218,94 @@ def test_fingerprint_does_not_read_nested_private_directory(tmp_path, directory)
     secret.parent.mkdir(parents=True)
     secret.write_text("private", encoding="utf-8")
     with patch("pathlib.Path.open", side_effect=AssertionError("must not read")):
-        assert relay_state.fingerprint(tmp_path, [f"nested/{directory}/data"], float("inf")) == "Unknown"
+        # #647: private paths are skipped (name only), not turned into a wholly Unknown fingerprint.
+        assert relay_state.fingerprint(tmp_path, [f"nested/{directory}/data"], float("inf")) != "Unknown"
+
+
+def test_fingerprint_private_path_does_not_hide_other_changes(tmp_path):
+    (tmp_path / ".ccx").mkdir()
+    (tmp_path / ".ccx" / "memo").write_text("x", encoding="utf-8")
+    work = tmp_path / "a.txt"
+    work.write_text("one", encoding="utf-8")
+    names = [".ccx/memo", "a.txt"]
+    first = relay_state.fingerprint(tmp_path, names, float("inf"))
+    work.write_text("two", encoding="utf-8")
+    second = relay_state.fingerprint(tmp_path, names, float("inf"))
+    assert "Unknown" not in (first, second) and first != second
+
+
+def test_fingerprint_over_200_files_is_not_unknown(tmp_path):
+    names = []
+    for i in range(250):
+        (tmp_path / f"f{i:03}.txt").write_text(str(i), encoding="utf-8")
+        names.append(f"f{i:03}.txt")
+    first = relay_state.fingerprint(tmp_path, names, float("inf"))
+    (tmp_path / "f000.txt").write_text("changed", encoding="utf-8")
+    second = relay_state.fingerprint(tmp_path, names, float("inf"))
+    assert "Unknown" not in (first, second) and first != second
+
+
+def _many(tmp_path, count=250):
+    names = []
+    for i in range(count):
+        (tmp_path / f"f{i:03}.txt").write_text(str(i), encoding="utf-8")
+        names.append(f"f{i:03}.txt")
+    return names
+
+
+def test_fingerprint_reads_at_most_200_paths(tmp_path):
+    names = _many(tmp_path)
+    real_open = Path.open
+    opened = []
+
+    def counting(self, *args, **kwargs):
+        opened.append(self.name)
+        return real_open(self, *args, **kwargs)
+    with patch("pathlib.Path.open", counting):
+        assert relay_state.fingerprint(tmp_path, names, float("inf")) != "Unknown"
+    assert len(opened) == 200 and "f249.txt" not in opened
+
+
+def test_fingerprint_sees_edit_add_and_delete_past_the_200th(tmp_path):
+    names = _many(tmp_path)
+    first = relay_state.fingerprint(tmp_path, names, float("inf"))
+    last = tmp_path / "f249.txt"
+    last.write_text("a much longer replacement", encoding="utf-8")
+    edited = relay_state.fingerprint(tmp_path, names, float("inf"))
+    assert edited != first
+    assert relay_state.fingerprint(tmp_path, names[:-1], float("inf")) != edited
+    last.unlink()
+    assert relay_state.fingerprint(tmp_path, names, float("inf")) not in (first, edited)
+
+
+def test_fingerprint_outside_symlink_is_not_followed_but_edits_show(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "secret.txt"
+    target.write_text("s", encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    try:
+        (repo / "link").symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    with patch("pathlib.Path.open", side_effect=AssertionError("must not read")):
+        first = relay_state.fingerprint(repo, ["link"], float("inf"))
+    assert first != "Unknown"
+    (repo / "link").unlink()
+    (repo / "link").symlink_to(outside)
+    assert relay_state.fingerprint(repo, ["link"], float("inf")) != first
+
+
+def test_fingerprint_private_path_is_never_opened(tmp_path):
+    (tmp_path / ".ccx").mkdir()
+    (tmp_path / ".ccx" / "memo").write_text("x", encoding="utf-8")
+    (tmp_path / "a.txt").write_text("one", encoding="utf-8")
+    real_open = Path.open
+
+    def guard(self, *args, **kwargs):
+        if ".ccx" in self.parts:
+            raise AssertionError("private path opened")
+        return real_open(self, *args, **kwargs)
+    with patch("pathlib.Path.open", guard):
+        assert relay_state.fingerprint(tmp_path, [".ccx/memo", "a.txt"], float("inf")) != "Unknown"
