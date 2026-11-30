@@ -261,7 +261,8 @@ write = ["-c", "sandbox_mode=\"workspace-write\""]
 
 [permissions.claude]
 # dontAsk：没被允许的工具一律拒绝，不会卡在等人点"允许"。
-read  = ["--permission-mode", "dontAsk", "--allowed-tools", "Read Grep Glob Bash(git status:*) Bash(git diff:*) Bash(git log:*) Bash(ls:*)"]
+# read 另加 deny：git diff/log 的 --output=<文件> 能把输出写到任意路径（#650），所以拒绝命令里任何位置的 --out*（含缩写）。
+read  = ["--permission-mode", "dontAsk", "--allowed-tools", "Read Grep Glob Bash(git status:*) Bash(git diff:*) Bash(git log:*) Bash(ls:*)", "--disallowed-tools", "Bash(git * --out*)"]
 write = ["--permission-mode", "acceptEdits", "--allowed-tools", "Read Grep Glob Edit Write Bash(git:*) Bash(python:*) Bash(pytest:*) Bash(npm:*) Bash(node:*)"]
 
 # Claude 子智能体的启动开销（实测 2026-10-23，haiku）：默认约 4.6 万 token，每次启动还会重新写入约 9.6k 缓存。
