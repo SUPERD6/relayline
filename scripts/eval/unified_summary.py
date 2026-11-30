@@ -501,8 +501,8 @@ def text_report(result: dict) -> str:
     if "interference" in result:
         block = result["interference"]
         lines.append("interference (record mode): " + ", ".join(f"{k} = {block[k]}" for k in (
-            "rows", "interfered_rows", "env_clean_rows", "clean_share", "min_clean_share", "primary_analysis",
-            "sensitivity_analysis")))
+            "rows", "interfered_rows", "interfered_by_arm", "env_clean_rows", "clean_share", "outside_free_share",
+            "min_clean_share", "processes_seen", "primary_analysis", "sensitivity_analysis")))
     for subset in ("all", "env_clean"):
         lines.append(subset + ("" if "interference" not in result else
                                " (sensitivity)" if subset == "all" else " (primary)"))

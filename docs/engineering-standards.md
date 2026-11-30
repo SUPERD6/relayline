@@ -67,6 +67,13 @@ the pinned round-2 runs do not use it). The run then marks and goes on. Rules fo
   verdicts differ, say so and the verdict is Unknown.
 - The report states how many rows were flagged (per arm), the clean share and the processes seen
   (`unified_summary.py p4` prints an `interference` block for such a run).
+- The threshold counts rows. A paired analysis loses the whole pair when one row is flagged, so it can keep as few as
+  2 × share − 1 of the pairs (share .75 → .5): choose the share with that in mind. The share compared with the
+  threshold is `outside_free_share`; `clean_share` (rows with `env_clean`) is lower when rows are unclean for other
+  reasons (errors, leftovers). `summary()`'s own `env_clean` verdict is Unknown as soon as one row is flagged; read the
+  primary analysis from `unified_summary.py p4 --paired`.
+- Work still running when a unit ended is also written to the next row, and a flagged row marks the later turns of
+  its lead session (`--episode-size` > 1). `--wait-quiet` cannot be combined with this mode.
 - Only outside work ("busy: ...") is recorded. A moved checkout, a changed CLI version, a changed task file or an
   unlistable machine still stops the run. The start-of-run check still needs a quiet machine.
 - A flagged row is not re-run to make up the count; a run that stops on the threshold is Unknown for what it did not

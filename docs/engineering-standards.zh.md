@@ -59,6 +59,11 @@
   不可能再达到它时停机）和可选的 `--max-consecutive-interfered`。开跑后不改。
 - 主分析只用 `env_clean` 行，敏感性分析用全部行。两个都报告；结论不一致就写明，判定为 Unknown。
 - 报告写清被标掉多少行（分组）、clean 占比和看到的进程（`unified_summary.py p4` 对这种运行会输出 `interference` 块）。
+- 阈值按行数算。成对分析里一行被标，整对作废，最坏只剩 2×占比−1 的对（占比 .75 → .5），选占比时要考虑。和阈值比较的
+  是 `outside_free_share`；`clean_share`（`env_clean` 行占比）在行因出错、残留进程等其他原因不 clean 时更低。
+  `summary()` 自己的 `env_clean` 结论一有被标行就是 Unknown；主分析以 `unified_summary.py p4 --paired` 为准。
+- 单元结束时仍在跑的外部进程也会写进下一行；被标行所在的长会话（`--episode-size` > 1），后面的轮次也一并标掉。
+  不能和 `--wait-quiet` 同用。
 - 只有外部干扰（"busy: ..."）被记录。检出被移动、CLI 版本变了、任务文件变了、进程列不出来仍然停机；开跑前的检查
   仍然要求机器安静。
 - 被标掉的行不为凑数重跑；因阈值停机的运行，没跑到的部分是 Unknown。被标掉的行保留在文件里，不删。
