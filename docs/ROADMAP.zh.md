@@ -1,6 +1,6 @@
 # 路线图
 
-[English](ROADMAP.md) · 中文 · 更新于 2026-11-29 · 追踪 issue [#528](https://github.com/SUPERD6/relayline/issues/528)
+[English](ROADMAP.md) · 中文 · 更新于 2026-12-01 · 追踪 issue [#528](https://github.com/SUPERD6/relayline/issues/528)
 
 **这是一份活文档。** 它记录 relayline 往哪走、哪些已经证明、哪些还没有。结果改变了计划，就用 PR 更新本文件（和
 [ROADMAP.md](ROADMAP.md)），并在文末「[调整记录](#调整记录)」加一行写明原因。每个任务和每个阶段的交接都走 GitHub
@@ -29,7 +29,7 @@ issue 或 PR；统筹会话在每个阶段结束时检查一次路线图。追�
 | 层 | 是什么 | 现在到哪了 | 目标 |
 |---|---|---|---|
 | 1. 可靠性常开 | 四件 agent 常出的事有人兜底：会忘、会卡、会谎报完成、互相踩 | 会忘：共享上下文和记忆一轮实测 Pass。会卡：只有工程检查。谎报：执行式检查有效，但回执假阳性还没过线。互相踩：worktree 在 Windows 上实测 | ≥ 5 次真实额度事件且 ≥ 80% 接上并做完；回执假阳性 ≤ 2%；共享上下文在 Codex 上凑齐第二轮 Pass |
-| 2. 取舍地图 | 一张表：哪类任务用哪种做法能在哪一维赢、其他维最多输多少。分流器照表选，没证明的格默认「自己做」 | 12 格里没有一格已证明 | 发布时：底线格有一次正式判定，肥上下文格只有冒烟结果（正式诊断在发布后），其余格如实标状态 |
+| 2. 取舍地图 | 一张表：哪类任务用哪种做法能在哪一维赢、其他维最多输多少。分流器照表选，没证明的格默认「自己做」 | 12 格里没有一格已证明 | 发布时：底线格仍是「没测」（付费对照推迟到发布后，见阶段 5），肥上下文格只有冒烟结果（正式诊断在发布后），其余格如实标状态 |
 | 3. 高级开关藏起来 | 默认路径只留安装、接力、检查与回执、共享记忆、账本；实验开关保留，但不出现在首屏和日常命令里 | `ccx -h` 只列日常命令，`ccx advanced` 列全部；安装要三步 | 一行安装加一条 `ccx setup`；不用记任何命令 |
 
 三层都不删任何东西：「藏」指不放在 README 前两屏、不放在日常命令列表里，集中到一页（[T4-2](https://github.com/SUPERD6/relayline/issues/551)），每个开关标一个标签。
@@ -44,9 +44,9 @@ issue 或 PR；统筹会话在每个阶段结束时检查一次路线图。追�
 
 | 格 | 任务类型和做法 | 想赢的维 | 状态（证据） | 要证明的门槛 | 测法 | 花费 | 顺序 | Issue |
 |---|---|---|---|---|---|---|---|---|
-| 底线 | 装了 ccx、走默认路径 | 不比自己做差 | **没测。** 最近一次相关结果是 Fail（0/30 次派活，花费 1.27 倍，门槛 1.2） | 做对率差的下界 > −0.10；总花费比上界 ≤ 1.1 | 先数装了不用的 token → 离线回放 → 混合题付费对照 | $0，然后 $15–25（推算） | 1 | [#531](https://github.com/SUPERD6/relayline/issues/531) [#544](https://github.com/SUPERD6/relayline/issues/544) [#556](https://github.com/SUPERD6/relayline/issues/556) [#557](https://github.com/SUPERD6/relayline/issues/557) |
+| 底线 | 装了 ccx、走默认路径 | 不比自己做差 | **没测。** 最近一次相关结果是 Fail（0/30 次派活，花费 1.27 倍，门槛 1.2）。2026-11-30 的试测显示现有预算判不了它，所以付费对照推迟到发布后（[#705](https://github.com/SUPERD6/relayline/issues/705)、[试测](https://github.com/SUPERD6/relayline/issues/557#issuecomment-7270043013)） | 做对率差的下界 > −0.10；总花费比上界 ≤ 1.1 | 先数装了不用的 token → 离线回放 → 混合题付费对照（发布后） | 发布前 $0；发布后 $50–193（推算） | 1（付费部分在发布后） | [#531](https://github.com/SUPERD6/relayline/issues/531) [#544](https://github.com/SUPERD6/relayline/issues/544) [#556](https://github.com/SUPERD6/relayline/issues/556) [#557](https://github.com/SUPERD6/relayline/issues/557) |
 | 1 | 小活（自己做 ≤ 3–4 次请求）派出去 | — | **已证伪**：25/30 对 12/30；交接花费约等于自己做 | 正确做法是自己做；要证明的是「判成自己做不多花钱」 | 并入底线 | $0 | 1 | [#545](https://github.com/SUPERD6/relayline/issues/545) |
-| 2 | 中等活、短上下文、同家便宜档先试（第二轮 B 组） | 总花费 | **Unknown**（第二轮 B 组：两次运行被停，[报告](research/2026-11-27-round2.zh.md)）；问题移到底线对照（#556、#600） | 按预登记，四项全过 | 底线对照（#556），记录不停机（#603） | 约 $26.5（推算），B 已花 $8.64 | 移到阶段 5 | [#536](https://github.com/SUPERD6/relayline/issues/536) |
+| 2 | 中等活、短上下文、同家便宜档先试（第二轮 B 组） | 总花费 | **Unknown**（第二轮 B 组：两次运行被停，[报告](research/2026-11-27-round2.zh.md)）；问题移到底线对照（#556、#600），而它推迟到发布后 | 按预登记，四项全过 | 底线对照（#556），记录不停机（#603） | 约 $26.5（推算），B 已花 $8.64 | 发布后 | [#536](https://github.com/SUPERD6/relayline/issues/536) |
 | 3 | 中到大活、短上下文、跨家便宜子 agent | 总花费 | **线索互相矛盾**：0.70 倍（旧代码）、0.55–0.62 倍（开发集）；也有更贵或做对率掉的 | 总花费比上界 ≤ 0.8；做对率下界 > −0.15 | 在已有数据上算神谕上界，不单开评测 | $0 | 6 | [#544](https://github.com/SUPERD6/relayline/issues/544) |
 | 4 | 长活 + 肥上下文 + 跨家 | 主导那家的额度 | **有线索，按真实条件没测**：主导自身花费 0.24 倍，主导 token −54%。见下面「225k 重读改变了什么」。2026-11-29 冒烟（开发题，n=1，只算诊断）：fatccx、fatself 都做对；fatnative 没测 | 主导那家花费的几何平均上界 ≤ 0.6；护栏：总花费 ≤ 1.2 倍、做对率下界 > −0.15、墙钟 ≤ 3 倍；并且不比自带子 agent 差 | 冒烟已做（2026-11-29，$2.347）；正式诊断（`--episode-size 4`）和新题确认移到发布后 | $15–25，然后 $30–55 | 发布后 | [#546](https://github.com/SUPERD6/relayline/issues/546) [#547](https://github.com/SUPERD6/relayline/issues/547) [#560](https://github.com/SUPERD6/relayline/issues/560) |
 | 5 | 一批说明清楚的机械小活，打包成一次便宜运行 | 省，也可能更快 | **有线索**：十块一次做完全对，$0.004–0.005，68–83 秒。对「自己做」没测 | 总花费比上界 ≤ 0.8；做对率下界 > −0.15；墙钟照报 | 10–15 批，两臂；移到发布后 | $5–8 | 发布后 | [#548](https://github.com/SUPERD6/relayline/issues/548) |
@@ -90,10 +90,10 @@ $101.92（少 $80.08）；按「所有派活」口径是 $358.48（其中含按 
 
 | 项 | 评测花费（API 等价美元） | 出处 |
 |---|---|---|
-| 已花（2026-11-29） | 约 **$114**：$101.92（账本核对；原为「约 $182」）+ 第二轮 A 组四组 $1.45 + B 组两次 $8.64 + 肥上下文冒烟 $2.35 = $114.36 | [#529](https://github.com/SUPERD6/relayline/issues/529)、[第二轮报告](research/2026-11-27-round2.zh.md)、[#547](https://github.com/SUPERD6/relayline/issues/547) |
-| 底线对照（混合题） | $15–25（推算），是发布前唯一新增的评测花费 | [#557](https://github.com/SUPERD6/relayline/issues/557) |
-| 到发布新增 | 约 $15–25 | 上一行 |
-| 到发布累计 | 约 **$129–139**；距 $450 上限还剩 $311–321 | $114.36 + 新增 |
+| 已花（2026-12-01） | 约 **$119**：$101.92（账本核对；原为「约 $182」）+ 第二轮 A 组四组 $1.45 + B 组两次 $8.64 + 肥上下文冒烟 $2.35 + 底线对照试测 $4.98（保守口径）= $119.34 | [#529](https://github.com/SUPERD6/relayline/issues/529)、[第二轮报告](research/2026-11-27-round2.zh.md)、[#547](https://github.com/SUPERD6/relayline/issues/547)、[#557 试测](https://github.com/SUPERD6/relayline/issues/557#issuecomment-7270043013) |
+| 发布前新增付费评测花费 | **$0**：底线对照推迟（[#705](https://github.com/SUPERD6/relayline/issues/705)） | 2026-12-01 的决定 |
+| 到发布累计 | 约 **$119**；距 $450 上限还剩 $331 | $119.34 + $0 |
+| 发布后：底线对照（混合题） | $50–193（推算）：按试测点估计的波动约 234 题 / $50–75，按其上界约 630 题 / $125–193；只有维护者决定要跑才跑，且要先做新试测（#629 中性 self 臂，至少 20 对） | [#557](https://github.com/SUPERD6/relayline/issues/557) [试测](https://github.com/SUPERD6/relayline/issues/557#issuecomment-7270043013) |
 | 发布后可选 | 肥上下文正式诊断两组 $15–25（需维护者批预算）；第 5 格打包实验 $5–8；第 4 格确认轮 $30–45，加选题约 $10；[#600](https://github.com/SUPERD6/relayline/pull/600) 里的「便宜先做」（H-B）探索约 $17，不设 Pass/Fail；并行格 $15–25；改默认前的确认 $20–40 | [#547](https://github.com/SUPERD6/relayline/issues/547) [#548](https://github.com/SUPERD6/relayline/issues/548) [#560](https://github.com/SUPERD6/relayline/issues/560) [#564](https://github.com/SUPERD6/relayline/issues/564) [#565](https://github.com/SUPERD6/relayline/issues/565) |
 
 $450 是硬上限，只有维护者能提。累计到 $380 时统筹停下来汇报剩余计划。每次评测开跑前先用冒烟或开发题量出单价，超线就停。
@@ -111,9 +111,9 @@ $450 是硬上限，只有维护者能提。累计到 $380 时统筹停下来汇
 | 2. 接力真跑通，一行装得上 | 12-01 – 12-13 | 有一次完整记录的真实接力（等不到真实事件就用一次手动触发的，明确标注）；别人能一行装上最新版 | 一页真实额度事件记录，字段全部来自真实文件，或一页明确标「手动触发」的演示记录；0.8.1 可装 | [阶段 2](https://github.com/SUPERD6/relayline/milestone/1) |
 | 3. 地图第一版 | 12-07 – 12-20 | 每格有今天的状态；分流规则 v0 有离线数字；第 4 格有冒烟结果 | 回放、神谕上界、冒烟结果和 `docs/map.md` 发布 | [阶段 3](https://github.com/SUPERD6/relayline/milestone/4) |
 | 4. 简化、首屏、软发布 | 12-14 – 12-22 | README 首屏、高级开关一页、setup 一问、小范围验证、手动触发的接力演示、macOS/Linux 从零安装走查（CI） | README 链接仍是绝对地址；没删任何命令或开关；走查分钟数有记录；演示明确标「手动触发」 | [阶段 4](https://github.com/SUPERD6/relayline/milestone/5) |
-| 5. 底线对照和文章 | 12-28 – 01-10 | 底线判定；诚实数据文章；01-09 信号闸门 | Pass/Fail/Unknown；文章每个数字有样本量、版本、日期、限制和链接 | [阶段 5](https://github.com/SUPERD6/relayline/milestone/6) |
+| 5. 文章和信号闸门（底线对照推迟到阶段 7） | 12-28 – 01-10 | 诚实数据文章，底线格写「没测」；01-09 信号闸门 | 文章每个数字有样本量、版本、日期、限制和链接；底线格写「没测」并附试测事实 | [阶段 5](https://github.com/SUPERD6/relayline/milestone/6) |
 | 6. 公开发布 | 01-11 – 01-24 | 01-19 公开发布（确认轮移到阶段 7） | README、文章、地图页一致；每个外部 issue 24 小时内有回应 | [阶段 6](https://github.com/SUPERD6/relayline/milestone/7) |
-| 7. 发布后 | 01-25 – 02-28 | 肥上下文正式诊断、第 5 格和第 4 格确认轮、「便宜先做」探索、Gemini / Antigravity、技术报告、并行格、默认值决策、1.0 | 每次改默认都有决策记录和两份报告 | [阶段 7](https://github.com/SUPERD6/relayline/milestone/8) |
+| 7. 发布后 | 01-25 – 02-28 | 付费底线对照（维护者决定要跑才跑）、肥上下文正式诊断、第 5 格和第 4 格确认轮、「便宜先做」探索、Gemini / Antigravity、技术报告、并行格、默认值决策、1.0 | 每次改默认都有决策记录和两份报告 | [阶段 7](https://github.com/SUPERD6/relayline/milestone/8) |
 
 ### 阶段 0：不花钱打底（除 T0-7 外已完成）
 [#529](https://github.com/SUPERD6/relayline/issues/529) 花费对账 · [#530](https://github.com/SUPERD6/relayline/issues/530) 开销分解 · [#531](https://github.com/SUPERD6/relayline/issues/531) 装了不用的开销 · [#532](https://github.com/SUPERD6/relayline/issues/532) 真实使用现状 ·
@@ -143,8 +143,10 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 [#555](https://github.com/SUPERD6/relayline/issues/555) 新手走查（维护者本人做）。演示必须录真实事件，写日期、两个 CLI 版本和提交号；不拿回放冒充真实。因为真实事件是 0 次，发布前新增两件：[#620](https://github.com/SUPERD6/relayline/issues/620) 手动触发的接力演示（一次真跑，明确标「手动触发」，不计入第 10 格要求的 5 次真实事件，也不冒充 #553 的「真实事件」版）和 [#621](https://github.com/SUPERD6/relayline/issues/621) macOS/Linux 从零安装到第一张回执的走查（用 CI 跑；目前只在 Windows 上走过）。
 
 ### 阶段 5：底线对照和文章
-[#556](https://github.com/SUPERD6/relayline/issues/556) 预登记 · [#557](https://github.com/SUPERD6/relayline/issues/557) 运行 · [#558](https://github.com/SUPERD6/relayline/issues/558) 文章初稿 · [#559](https://github.com/SUPERD6/relayline/issues/559) 信号闸门。底线若 **Fail**，这是最严重的结果：停所有新功能，先把默认路径改保守（需决策记录），首屏不能写「不比原始的差」。
-跑之前：预登记 PR [#600](https://github.com/SUPERD6/relayline/pull/600) 仍是 draft，转正前要新的独立审查、冒烟和 PIN；评测脚本修复 [#616](https://github.com/SUPERD6/relayline/issues/616)、[#617](https://github.com/SUPERD6/relayline/issues/617) 留在发布前。#600 里的「便宜先做」（H-B）探索（约 $17，不设 Pass/Fail）移到阶段 7。
+[#556](https://github.com/SUPERD6/relayline/issues/556) 预登记 · [#557](https://github.com/SUPERD6/relayline/issues/557) 运行 · [#558](https://github.com/SUPERD6/relayline/issues/558) 文章初稿 · [#559](https://github.com/SUPERD6/relayline/issues/559) 信号闸门。
+**推迟（2026-12-01 决定，[#705](https://github.com/SUPERD6/relayline/issues/705)）：** 付费底线对照（[#556](https://github.com/SUPERD6/relayline/issues/556) / [#557](https://github.com/SUPERD6/relayline/issues/557)）发布前不跑，#557 移到阶段 7。原因：2026-11-30 的[试测](https://github.com/SUPERD6/relayline/issues/557#issuecomment-7270043013)（目标 20 对、实得 10 个有效重复对，只有旧设置的 `self` 一臂，保守口径 $4.98）测得对数花费波动 0.164（单侧 95% 上界 0.27，两次对错不一致 0/10）；功效到 0.80，按点估计约需 234 题 / $50–75，按上界约需 630 题 / $125–193，$25 以内功效只有约 0.18–0.47。功效低时跑出来是 Fail，不是 Unknown，所以发布前便宜跑一次回答不了问题。底线格是「没测」。为它写的脚本保留，发布后若要跑再用（#629、#630、#631、#632、#633、#634）。
+首屏可以说什么、不能说什么：可以说装了不用的开销是估计值（主导第一次请求约 710 token，±30%）、底线没测；不能写「不比自己做差」或「不比原始的差」。发布不再依赖底线判定。若以后跑了并且底线 **Fail**，这是最严重的结果：停所有新功能，先把默认路径改保守（需决策记录）。
+预登记 PR [#600](https://github.com/SUPERD6/relayline/pull/600) 保持 draft、不冻结；以后要跑之前，先用中性 `self` 臂（[#629](https://github.com/SUPERD6/relayline/issues/629)）做新的试测、至少 20 对，再做新的独立审查和 PIN。评测脚本修复 [#616](https://github.com/SUPERD6/relayline/issues/616)、[#617](https://github.com/SUPERD6/relayline/issues/617) 留在发布前。#600 里的「便宜先做」（H-B）探索（约 $17，不设 Pass/Fail）在阶段 7。
 
 ### 阶段 6：公开发布
 [#561](https://github.com/SUPERD6/relayline/issues/561) 公开发布 · [#562](https://github.com/SUPERD6/relayline/issues/562) 发布当天巡查。发布前维护者本人还要把 0.8.0 发上 PyPI（[#542](https://github.com/SUPERD6/relayline/issues/542)）、发验证帖（[#554](https://github.com/SUPERD6/relayline/issues/554)）并做新手走查（[#555](https://github.com/SUPERD6/relayline/issues/555)）。移到阶段 7：[#560](https://github.com/SUPERD6/relayline/issues/560) 确认轮（仅当正式诊断过了进入条件：主导那家花费比 ≤ 0.7，做对数不少于自己做减 2，不比自带子 agent 臂差；没过就不跑，第 4 格写「诊断未见优势」，效率主张收到「不添乱」）。
@@ -152,7 +154,7 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 ### 阶段 7：发布后
 [#563](https://github.com/SUPERD6/relayline/issues/563) 技术报告（主线：委派评测里的基线偏差；先做文献检索）· [#564](https://github.com/SUPERD6/relayline/issues/564) 并行格（有条件）· [#565](https://github.com/SUPERD6/relayline/issues/565) 默认值变更（每个一条决策记录）· [#566](https://github.com/SUPERD6/relayline/issues/566) 别家当主导的对照 ·
 [#567](https://github.com/SUPERD6/relayline/issues/567) 1.0（要底线两轮 Pass 和 5 次真实接力事件）。
-2026-11-29 移到这里：肥上下文两组正式诊断（[#547](https://github.com/SUPERD6/relayline/issues/547)，$15–25，需维护者批预算）· 第 5 格 [#548](https://github.com/SUPERD6/relayline/issues/548) / [#607](https://github.com/SUPERD6/relayline/issues/607) / 预登记 PR [#608](https://github.com/SUPERD6/relayline/pull/608)（draft 保留）· 第 4 格确认轮 [#560](https://github.com/SUPERD6/relayline/issues/560) · [#600](https://github.com/SUPERD6/relayline/pull/600) 里的「便宜先做」（H-B）探索（$17，不设 Pass/Fail）· Gemini / Antigravity 实现 [#609](https://github.com/SUPERD6/relayline/issues/609)–[#614](https://github.com/SUPERD6/relayline/issues/614)（调研已合并，PR [#615](https://github.com/SUPERD6/relayline/pull/615)）。
+2026-12-01 移到这里：付费底线对照 [#557](https://github.com/SUPERD6/relayline/issues/557)（预登记 [#556](https://github.com/SUPERD6/relayline/issues/556) / PR #600 保持 draft；推算 $50–193；维护者决定要不要跑）。2026-11-29 移到这里：肥上下文两组正式诊断（[#547](https://github.com/SUPERD6/relayline/issues/547)，$15–25，需维护者批预算）· 第 5 格 [#548](https://github.com/SUPERD6/relayline/issues/548) / [#607](https://github.com/SUPERD6/relayline/issues/607) / 预登记 PR [#608](https://github.com/SUPERD6/relayline/pull/608)（draft 保留）· 第 4 格确认轮 [#560](https://github.com/SUPERD6/relayline/issues/560) · [#600](https://github.com/SUPERD6/relayline/pull/600) 里的「便宜先做」（H-B）探索（$17，不设 Pass/Fail）· Gemini / Antigravity 实现 [#609](https://github.com/SUPERD6/relayline/issues/609)–[#614](https://github.com/SUPERD6/relayline/issues/614)（调研已合并，PR [#615](https://github.com/SUPERD6/relayline/pull/615)）。
 
 ## 闸门和退路
 
@@ -167,7 +169,7 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 没信号且多数说「再买一个订阅」→ 停止为接力加功能，退回「个人工具 + 一份诚实的评测报告」；没信号但追问集中在别处 → 用被追问的那件事做下一个两周验证，最多换一次切口。
 
 其他退出条件：到 12-20 仍没有真实额度事件 → 验证帖推迟（不拿回放冒充真实；手动触发的演示 #620 标明「手动触发」，不能顶替真实事件）；真实事件里钩子始终不触发 → 最多修两轮，然后改成半自动的「说一句接力」，并去掉「自动」两个字；
-官方做了跨厂商接力 → 立刻重估；底线 Fail → 见阶段 5；任何一次真实事件出现两个 agent 同时写同一分支 → 把接力从 setup 推荐项里拿掉，直到修好并有测试；累计到 $380 → 停下汇报。
+官方做了跨厂商接力 → 立刻重估；底线 Fail（只有发布后跑了对照才可能出现）→ 见阶段 5；发布前没有底线判定 → 首屏写「没测」，不写「不比自己做差」；任何一次真实事件出现两个 agent 同时写同一分支 → 把接力从 setup 推荐项里拿掉，直到修好并有测试；累计到 $380 → 停下汇报。
 时间滑了一周以上就砍范围不砍纪律：机械小活实验和确认轮已经移到发布后（2026-11-29），最后才动发布日期。
 
 ## 交接规则
@@ -188,3 +190,4 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 | 2026-11-29 | 阶段 1 完成，B = Unknown。B 组的问题移到阶段 5 底线对照（[#556](https://github.com/SUPERD6/relayline/issues/556) / [#600](https://github.com/SUPERD6/relayline/pull/600)）；新评测用记录不停机，外部干扰只记录、不停机（[#603](https://github.com/SUPERD6/relayline/issues/603)）。依赖 B 组行的 #538、#539 改用新评测的行，推迟到新评测之后 | B 组两次运行都被维护者机器上别的工作停下（120 行里的 77 和 9 行）；用户 2026-11-29 决定不再重跑 | [第二轮报告](research/2026-11-27-round2.zh.md) · [#538](https://github.com/SUPERD6/relayline/issues/538) · [#539](https://github.com/SUPERD6/relayline/issues/539) |
 | 2026-11-29 | 发布前范围收缩。发布前保留：底线对照 [#557](https://github.com/SUPERD6/relayline/issues/557)（预登记 PR #600 仍是 draft）、肥上下文冒烟（已做完，$2.347）、地图页 [#549](https://github.com/SUPERD6/relayline/issues/549)、脚本修复 #616 / #617、0.8.0 上 PyPI、验证帖 #554、新手走查 #555。发布前新增：手动触发的接力演示（[#620](https://github.com/SUPERD6/relayline/issues/620)）、macOS/Linux 安装走查（[#621](https://github.com/SUPERD6/relayline/issues/621)）。移到阶段 7：肥上下文正式诊断、第 5 格（#548 / #607 / PR #608）、第 4 格确认轮 #560、#600 里的 H-B 探索、Gemini / Antigravity #609–#614。预算：已花约 $114，到发布累计约 $129–139（原 $196–264）；$450 上限不变；日期（01-09 闸门、01-19 发布）不变 | 按原计划到 01-19 公开发布时，取舍地图没有一格正式证明、真实额度接力事件 0 次；发布前再塞评测只会挤掉发布本身。用户 2026-11-29 决定：「按建议收缩」 | [#619](https://github.com/SUPERD6/relayline/issues/619) · [#620](https://github.com/SUPERD6/relayline/issues/620) · [#621](https://github.com/SUPERD6/relayline/issues/621) · 本 PR |
 | 2026-11-29 | 对外页 [map.zh.md](map.zh.md) 出第一版：12 格、无一格已证明。第 9 格改为实测 Pass（第二轮 A 组）；第 2 格表里没有报告可链的「4 道开发题」比值已去掉 | 第二轮报告：A1/A2/A1x/A2x Pass；对外地图不用没有报告链接的数 | [#549](https://github.com/SUPERD6/relayline/issues/549) |
+| 2026-12-01 | 付费底线对照（[#557](https://github.com/SUPERD6/relayline/issues/557)）推迟到公开发布之后；底线格和地图写「没测」；发布前新增付费评测花费变为 $0（发布后推算 $50–193）；已花 $119.34（原 $114.36 加上 $4.98 试测） | 2026-11-30 的试测（$4.98，目标 20 对、实得 10 个有效重复对，只有旧设置的 `self` 一臂）测得对数花费波动 0.164（上界 0.27）；功效到 0.80 约需 234 题 / $50–75 到 630 题 / $125–193，$25 以内功效约 0.18–0.47，功效低时跑出来是 Fail 而不是 Unknown。维护者在统筹建议发布前不跑之后说：「都按你推荐的来」 | [#705](https://github.com/SUPERD6/relayline/issues/705) · [#557 试测评论](https://github.com/SUPERD6/relayline/issues/557#issuecomment-7270043013) · 本 PR |

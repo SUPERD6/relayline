@@ -1,6 +1,6 @@
 # 取舍地图
 
-[English](map.md) · 中文 · 状态截至 2026-11-29 · 计划：[ROADMAP](ROADMAP.zh.md)（格子定义、过线条件、顺序）· 追踪 [#528](https://github.com/SUPERD6/relayline/issues/528)
+[English](map.md) · 中文 · 状态截至 2026-12-01 · 计划：[ROADMAP](ROADMAP.zh.md)（格子定义、过线条件、顺序）· 追踪 [#528](https://github.com/SUPERD6/relayline/issues/528)
 
 **一句话：** relayline 有一张地图，回答「什么时候把活派给别的 agent 划算，什么时候不划算」。今天**没有任何一格被证明**（共 12 格：底线加第 1–11 格）。
 有两件事测过且结果好：给子 agent 传它需要的共享上下文或记忆（第 9 格，下面写了限制）；一件事测出来结果差（小任务派出去，第 1 格），
@@ -19,7 +19,7 @@
 
 | 格 | 任务与做法 | 赢在 | 今天的状态 | 证据（链接） | 什么能让它变绿 |
 |---|---|---|---|---|---|
-| 底线 | 装上、走默认路径 | 不比自己做差 | **没测** | 安装开销是按字符数推算的估计（±30%），不是真 CLI 实测：主导第一次请求约 710 token（范围 600–1,310），按 710 算占真实 225k 请求的 0.31%；但在 11–25k 的薄评测上下文里同样的 token 超过 1%（[#531](https://github.com/SUPERD6/relayline/issues/531)）。没有跑过混合任务的对比 | 底线对比里正确率差下界 > −0.10，总成本比上界 ≤ 1.1（[#556](https://github.com/SUPERD6/relayline/issues/556) 预登记，[#557](https://github.com/SUPERD6/relayline/issues/557) 运行） |
+| 底线 | 装上、走默认路径 | 不比自己做差 | **没测** | 安装开销是按字符数推算的估计（±30%），不是真 CLI 实测：主导第一次请求约 710 token（范围 600–1,310），按 710 算占真实 225k 请求的 0.31%；但在 11–25k 的薄评测上下文里同样的 token 超过 1%（[#531](https://github.com/SUPERD6/relayline/issues/531)）。没有跑过混合任务的对比，发布前也不打算跑：2026-11-30 的试测（$4.98，保守口径）得到 10 个有效重复对（目标 20），只有一臂（`self`，旧设置），对数花费波动 0.164（单侧 95% 上界 0.27），10 对里没有一对对错不同；功效到 0.80 大约要 234 题（$50–75）到 630 题（$125–193），$25 以内功效约 0.18–0.47。试测只是诊断，不是这一格的结果（[#557 评论](https://github.com/SUPERD6/relayline/issues/557#issuecomment-7270043013)，[决定 #705](https://github.com/SUPERD6/relayline/issues/705)） | 底线对比里正确率差下界 > −0.10，总成本比上界 ≤ 1.1（推迟到发布后）（[#556](https://github.com/SUPERD6/relayline/issues/556) 预登记，[#557](https://github.com/SUPERD6/relayline/issues/557) 运行） |
 | 1 | 小任务（自己做 ≤ 3–4 次请求）派出去 | — | **已否定** | Polyglot pg1：经主导派出去答对 12/30，自己做 25/30；派出去每个成功的成本是自己做的 3.1 倍。题小、接口严格、只有一套设置（[pg1](research/2026-10-31-polyglot-pg1.zh.md)） | 不用证明：正确做法就是自己做。剩下要证明的是「路由到自己做」不花钱，也就是底线（[#545](https://github.com/SUPERD6/relayline/issues/545)） |
 | 2 | 中等任务、上下文短、同厂商便宜模型先做 | 总成本 | **Unknown** | 第二轮 B 组最终是 **Unknown**：两次正式运行都被维护者机器上的其他工作停下，第 1 次停在 120 行里的 77 行（派活那一臂还一个子 agent 都没启动，`WinError 206`），第 2 次停在 9 行，所以它们的比值说明不了便宜先做的问题。2026-11-29 维护者决定不用最后一次允许的重跑（[第二轮报告](research/2026-11-27-round2.zh.md)）。做法不同（跨厂商，Codex 子 agent）的小规模测试 G3（6 题）没过，只作背景：便宜先做答对 2/6，自己做 3/6，成本 0.60 倍，墙钟 2.72 倍（[第一轮](research/2026-11-14-unified.zh.md)） | 问题并入和「自己做」的底线对比（[#556](https://github.com/SUPERD6/relayline/issues/556)、[#557](https://github.com/SUPERD6/relayline/issues/557)），用记录不停机的模式跑（[#603](https://github.com/SUPERD6/relayline/issues/603)）；新研究的结果不算第二轮。B 组原来的条件：正确性非劣效边界 0.15，单题与总成本比 ≤ 0.8，墙钟中位数比 ≤ 2（[#536](https://github.com/SUPERD6/relayline/issues/536)、[#537](https://github.com/SUPERD6/relayline/issues/537)） |
 | 3 | 中到大任务、上下文短、跨厂商便宜子 agent | 总成本 | **线索，互相矛盾** | 旧代码上 ccx 每个成功 $0.063，主导自己做 $0.090（0.70 倍），两边都答对 29/30；是逐点读数，不是统计非劣效（[hc1](research/2026-10-29-hc1-holdout.zh.md)）。相反，上面 pg1 派出去是 3.1 倍。离线回放脚本已有（[#544](https://github.com/SUPERD6/relayline/issues/544)，脚本在 [PR #596](https://github.com/SUPERD6/relayline/pull/596) 合入），还没有公布它的结果 | 在已有数据上算神谕上界和回放（[#544](https://github.com/SUPERD6/relayline/issues/544)）；要变成证明，还需要一轮付费、新题的测试满足：总成本比上界 ≤ 0.8，正确率下界 > −0.15 |
