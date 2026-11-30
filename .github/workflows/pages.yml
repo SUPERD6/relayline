@@ -1,8 +1,17 @@
 name: website
-# Manual only: run it from the Actions tab once GitHub Pages is enabled (Settings → Pages → Source: GitHub Actions).
+# Runs by hand from the Actions tab and on every push to main that changes what the site is built from, so the
+# live page cannot fall behind main (it stayed on 2026-10-31 while it was manual only, #658).
+# Needs GitHub Pages enabled (Settings → Pages → Source: GitHub Actions).
 # It builds _site/ with scripts/build_site.py (site/, docs/assets/, a sample dashboard from stand-in CLIs).
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "docs/assets/**"
+      - "scripts/build_site.py"
+      - ".github/workflows/pages.yml"
 permissions:
   contents: read
   pages: write

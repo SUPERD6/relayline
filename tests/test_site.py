@@ -24,5 +24,26 @@ class TestSiteBuild(unittest.TestCase):
                         self.assertTrue(((Path(d) / "_site" / page).parent / src).resolve().exists(), (page, src))
 
 
+class TestPagesWorkflow(unittest.TestCase):
+    """The site redeploys when main changes what it is built from (it stayed stale after 2026-10-31, #658)."""
+
+    def setUp(self):
+        self.text = (ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
+
+    def test_push_to_main_triggers(self):
+        on = self.text.split("permissions:")[0]
+        self.assertIn("push:", on)
+        self.assertRegex(on, r"branches:\s*\[main\]")
+        for path in ("site/**", "docs/assets/**", "scripts/build_site.py"):
+            self.assertIn(f'"{path}"', on)
+
+    def test_manual_run_kept(self):
+        self.assertIn("workflow_dispatch:", self.text)
+
+    def test_release_checklist_mentions_site(self):
+        for name in ("maintenance.md", "maintenance.zh.md"):
+            self.assertIn("pages.yml", (ROOT / "docs" / name).read_text(encoding="utf-8"), name)
+
+
 if __name__ == "__main__":
     unittest.main()
