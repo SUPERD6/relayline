@@ -419,6 +419,16 @@ def read_guard_state(cfg: dict, perm: list[str]) -> str:
     return "on"
 
 
+def repo_settings_state(cfg: dict, perm: list[str]) -> str:
+    """Whether a read-mode Claude run leaves out the task repo's own .claude/settings.json and settings.local.json
+    (#719), and if not, why. Recorded in run.json as `read_repo_settings`."""
+    if not (cfg.get("claude_subagent") or {}).get("read_ignore_repo_settings", True):
+        return "loaded: [claude_subagent] read_ignore_repo_settings = false"
+    if "--setting-sources" in perm:
+        return "loaded: the permissions pass their own --setting-sources"
+    return "ignored"
+
+
 class _Heartbeat:
     """While a sub-agent works on a task-checkpoint step, keep the task's heartbeat fresh, so a long run is
     not mistaken for an interrupted one (the checkpoint treats >10 min of silence as interrupted)."""
@@ -1004,6 +1014,14 @@ def run(req: Request, p: Paths) -> dict:
                 record["read_guard_warned"] = guard_state
                 print(f"ccx: warning: read-mode guard is {guard_state}; only the deny list stops git --output "
                       "(see docs/threat-model.md)", file=sys.stderr, flush=True)
+            repo_state = repo_settings_state(cfg, perm)
+            record["read_repo_settings"] = repo_state
+            if repo_state == "ignored":
+                kw["repo_settings"] = False    # #719: the repo's .claude/settings*.json (hooks, env, allow rules) stay out
+            elif record.get("read_repo_settings_warned") != repo_state:
+                record["read_repo_settings_warned"] = repo_state
+                print(f"ccx: warning: read mode {repo_state}; the task repo's .claude/settings.json hooks and env "
+                      "run in this read-only run (see docs/threat-model.md)", file=sys.stderr, flush=True)
         from .timeouts import deadline_prompt
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
                            prompt=deadline_prompt(user_words.attach(prompt, words), cfg, timeout),

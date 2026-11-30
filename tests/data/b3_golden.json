@@ -129,6 +129,8 @@
    "--exclude-dynamic-system-prompt-sections",
    "--strict-mcp-config",
    "--disable-slash-commands",
+   "--setting-sources",
+   "user",
    "--settings",
    "{\"ultracode\": false, \"workflowKeywordTriggerEnabled\": false, \"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"<PY>\", \"args\": [\"-I\", \"<ROOT>/ccx/readguard.py\"], \"timeout\": 30, \"onFailure\": \"block\"}]}]}, \"disableAllHooks\": false}"
   ],

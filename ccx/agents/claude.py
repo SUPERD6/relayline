@@ -39,6 +39,18 @@ def _extra_settings() -> dict:
 
 # [subagent] clean: no user settings layer (~/.claude/settings.json, its hooks, `language`, `env`)
 CLEAN_SETTING_SOURCES = "project,local"
+ALL_SETTING_SOURCES = "user,project,local"
+# #719: the layers a task repo supplies. Measured with claude 2.1.316 -p (Windows, 2026-11-30): a never-trusted repo's
+# .claude/settings.json hooks (SessionStart, PreToolUse) and `env` (BASH_ENV) ran, and an untracked
+# .claude/settings.local.json `permissions.allow` rule applied; `--setting-sources user` stopped all three
+REPO_SETTING_SOURCES = ("project", "local")
+
+
+def without_repo_sources(sources: str) -> str:
+    """The --setting-sources value with the repo's own layers taken out ("" = load no settings file at all; claude
+    2.1.316 accepts it and still applies --settings)."""
+    return ",".join(s.strip() for s in (sources or ALL_SETTING_SOURCES).split(",")
+                    if s.strip() and s.strip() not in REPO_SETTING_SOURCES)
 
 
 # A command line ends at 32767 characters on Windows (CreateProcess; Python raises `[WinError 206]`). A unit that
@@ -76,7 +88,7 @@ def put_settings(inv: Invocation, data: dict) -> None:
 def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,
                       run_dir: Path, resume_id: str | None = None, lean: bool = False,
                       cache_ttl: str | None = None, clean: bool = False, read_guard: bool = False,
-                      read_guard_allow: tuple[str, ...] = ()) -> Invocation:
+                      read_guard_allow: tuple[str, ...] = (), repo_settings: bool = True) -> Invocation:
     """cache_ttl: "5m" or "1h" sets Claude Code's `promptCacheTtl` for this run's main conversation (only ccx's
     one-shot reviewer, when `[review] cache_ttl` is set; None = Claude Code's own choice). Checked 2026-10-26 against
     code.claude.com/docs/en/prompt-caching ("Choose the TTL yourself": `promptCacheTtl` takes 5m or 1h, applies to
@@ -97,7 +109,12 @@ def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pr
     if no_skills and "--strict-mcp-config" not in argv:
         argv += ["--strict-mcp-config"]
     sources = CLEAN_SETTING_SOURCES if clean else os.environ.get("CCX_CLAUDE_SETTING_SOURCES", "").strip()
-    if sources and "--setting-sources" not in argv:
+    if not repo_settings and "--setting-sources" not in argv:
+        # read mode (#719): no .claude/settings.json / settings.local.json from the task repo (hooks, env, allow
+        # rules); the user layer stays unless clean / CCX_CLAUDE_SETTING_SOURCES left it out. The repo's CLAUDE.md
+        # is not loaded either (measured): the sub-agent can still Read it
+        argv += ["--setting-sources", without_repo_sources(sources)]
+    elif sources and "--setting-sources" not in argv:
         # opt-in (an evaluation's clean room): which settings layers load, e.g. "project,local" leaves out the
         # user's ~/.claude/settings.json and its hooks (claude 2.1.309 --help: --setting-sources user,project,local)
         argv += ["--setting-sources", sources]

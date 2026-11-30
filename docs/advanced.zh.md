@@ -254,6 +254,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `[subagents] fork_turns`（`all`） | `none`：Codex 子会话不带父会话历史 | 实验性（等 M3） |
 | `[claude_subagent]` 的 `tools_write`、`tools_read`、`exclude_dynamic`、`mcp`、`skills` | Claude 子智能体启动时加载什么 | 普通功能（启动开销 2026-10-23 实测） |
 | `[claude_subagent]` 的 `read_guard = true` | read 模式加一个 PreToolUse hook，按 bash 规则拆词后检查每条 Bash 命令（`ccx/readguard.py`，#706）；只放行清单里的 git 子命令/选项和 `ls cat head tail wc`，你自己加进 read 权限的命令不在清单里也会被拒；`false` 只去掉 hook（只剩能被绕过的 deny 清单）。run.json 的 `read_guard` 记它开没开 | 作为安全修复默认开（Claude Code 2.1.316、只在 Windows、2026-11-30 实测；低于 2.1.295 自动关） |
+| `[claude_subagent]` 的 `read_ignore_repo_settings = true` | read 模式加 `--setting-sources`，去掉 `project`、`local` 两层：任务仓库自带的 `.claude/settings.json` / `.claude/settings.local.json`（hooks、`env`、allow 规则）不加载（#719）；你的用户级设置照常加载（`[subagent] clean` 本来就去掉的除外），仓库的 `CLAUDE.md` 不再自动加载（子 agent 仍可用 Read 去读）。`false` 恢复原来的启动方式。run.json 的 `read_repo_settings` 记它是哪种 | 作为安全修复默认开（Claude Code 2.1.316、只在 Windows、2026-11-30 实测） |
 | `[cold_start]`、`[lead_by_task]`、`[policy.*]` | 上面各键用到的表 | 同对应的键 |
 | `[tiers.T0..T4]`、`[permissions.*]`、`[providers.*]`、`[pay_per_token.dsh]`、`[roles]` | 每档的模型和强度、工具权限、其他模型 API（按 token 付费的都有 `daily_usd` 上限）、角色表 | 普通功能；Gemini CLI 适配器，以及经 Claude Code 的 Kimi、GLM、Qwen、OpenRouter 提供方是实验性（已适配，没真跑过；只有 DeepSeek 真跑过） |
 
