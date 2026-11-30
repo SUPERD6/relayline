@@ -48,7 +48,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `show` | show a run: `--full`, `--wait [SECONDS]`, `--any` for several ids | Shipped |
 | `q` | the project's work queue: `add`, `ls`, `tree`, `budget`, `done`, `accept`, `run`, `resume` | Shipped |
 | `ui` | live page: `--project`, `--no-open`, `--port`, `--days`, `--export FILE`, `--demo`, `--keep` | Shipped |
-| `mem` | shared memory: `add`, `verify`, `search`, `stale`, `delta`, `show`, `status`, `compact`, `kinds`, `report`, `suggest`, `suggestions`, `accept`, `reject` | Shipped |
+| `mem` | shared memory: `add`, `verify`, `search`, `stale`, `delta`, `show`, `status`, `compact`, `kinds`, `report`, `suggest`, `suggestions`, `accept`, `reject` | Shipped; the note-following effect is Measured ([seven-cores A/B](research/2026-10-24-seven-cores-ab.md) §2.1: 9/9 vs 0/9, 3 tasks; hub memory through start hooks not tested) |
 | `handoff` | pass the baton to the other lead: `--to` (required), `--by`, `--file`, `--next`, `--title`, `--from-transcript` (builds it from the old session file; with `--session`, `--no-model`, `--max-chars`), `--cwd`; `--minutes`, `--difficulty`, `--risk` only with `lead.model_by_task` | Shipped |
 | `lead` | what each turn of your lead re-reads: `--breakdown`, `--cache`, `--suggest`, `--hours`, `--limit`, `--session`; `--hint`, `--threshold`, `--as` are for hooks | Shipped |
 | `demo` | `ccx ui` on made-up data, no account needed: `--no-open`, `--port`, `--export`, `--dir`, `--keep` | Shipped |
@@ -138,8 +138,8 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 | Who | `--to`, `--from`, `--provider`, `--role`, `--model`, `--effort` (only with `--model` or `--provider`), `--tier T0..T4`, `--tradeoff save\|balanced\|fast\|cheapest`, `--no-escalate`, `--no-fallback` | `--tradeoff save` is the shipped default (no measurement compares it with the other tiers); the rest Shipped |
 | Routing rubric | `--files`, `--independent-parts`, `--coupling`, `--clarity`, `--risk`, `--novelty`, `--b`, `--minutes`, `--kind` | Shipped |
 | Limits | `--budget USD` (its own sub-agents), `--max-usd USD` (the whole delegation), `--allow-subagents`, `--no-subagents`, `--subagents auto\|off\|N`, `--parallel` | Shipped |
-| Context | `--context auto\|on\|off`, `--user-words-file PATH` | `--context` Measured ([shared-context A/B](research/2026-10-25-shared-context-ab.md), [Measured](measured.md)); `--user-words-file` Experimental |
-| Autonomy and queue | `--autonomy L0\|L1\|L2`, `--approved`, `--proposal`, `--task`, `--step`, `--quota AGENT=USED`, `--force`, `--no-ab` | Shipped |
+| Context | `--context auto\|on\|off`, `--user-words-file PATH` | `--context` Measured, best case by design (tasks built to need the lead's context; one A/B, 42 pairs; [shared-context A/B](research/2026-10-25-shared-context-ab.md), [Measured](measured.md)); `--user-words-file` Experimental |
+| Autonomy and queue | `--autonomy L0\|L1\|L2`, `--approved`, `--proposal`, `--task`, `--step`, `--quota AGENT=USED`, `--force`, `--no-ab` | Shipped (L0/L1); `--autonomy L2` Experimental (auto-merge end to end is not verified) |
 | Look first | `--dry-run`: the rungs it would try; runs nothing | Shipped |
 
 Other commands' options not in the tables above: `ccx q add` (`--brief --dep --parent --check --minutes --mode --kind --to
@@ -242,7 +242,7 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 | `board.github` (empty), `board.max_machine_turns` (6) | private-repository fallback between computers; machine messages in a row | Shipped |
 | `intake.github`, `intake.label` | private repository and label for `ccx intake` | Experimental (not verified against a real repository) |
 | `projects.roots` (empty) | where `ccx projects scan` looks | Shipped |
-| `autonomy.level` (`L1`) | L0 advise only, L1 read-only alone, L2 may merge small branches (file: `max_lines` 80, `max_files` 5, `protected`) | Shipped |
+| `autonomy.level` (`L1`) | L0 advise only, L1 read-only alone, L2 may merge small branches (file: `max_lines` 80, `max_files` 5, `protected`) | Shipped (L0/L1); L2 Experimental (auto-merge end to end is not verified) |
 | `relay.enabled` (`false`) | quota capture and explicit continuation | Experimental |
 | env `CCX_HUB`, `CCX_CONFIG` | use another hub, or another personal config file | Shipped |
 
