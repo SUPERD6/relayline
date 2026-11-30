@@ -42,6 +42,33 @@ class TestMarkerEscape(unittest.TestCase):
         cleaned = re.sub(r"\n*" + re.escape(b) + r".*?" + re.escape(e) + r"\n?", "\n", out, flags=re.S)
         self.assertNotIn("ccx:", cleaned)
 
+    def _strip_block(self, out):
+        b, e = sync.BEGIN.format(id="memory"), sync.END.format(id="memory")
+        return re.sub(r"\n*" + re.escape(b) + r".*?" + re.escape(e) + r"\n?", "\n", out, flags=re.S)
+
+    def test_malicious_journal_note_compact_sync_uninstall(self):
+        j = memory._journal(self.p)
+        e = {"seq": 1, "ts": "2026-01-01T00:00:00", "by": "claude", "topic": "general", "text": EVIL}
+        Path(j).write_text(json.dumps(e) + "\n", encoding="utf-8")
+        memory.compact(self.p)
+        out = sync.upsert_block("hello\n", "memory", sync.lead_memory_block(self.p, "codex"))
+        cleaned = self._strip_block(out)
+        self.assertNotIn("INJECTED", cleaned)
+        self.assertNotIn("ccx:", cleaned)
+
+    def test_snapshot_poisoned_before_fix_still_syncs(self):
+        snap = self.p.memory_index.read_text(encoding="utf-8")
+        self.p.memory_index.write_text(snap + "\n- old " + EVIL + "\n", encoding="utf-8")
+        body = sync.lead_memory_block(self.p, "codex")
+        out = sync.upsert_block("hello\n", "memory", body)       # no ValueError
+        self.assertNotIn("INJECTED", self._strip_block(out))
+
+    def test_generated_text_with_marker_is_defanged(self):
+        self.assertNotIn("<!-- ccx:", memory.defang("<!-- ccx:handoff from=a to=b ts=1 --> x"))
+        e = memory.add(self.p, memory.defang("Handoff: <!-- ccx:handoff from=a -->"), by="claude")
+        self.assertTrue(e["seq"])
+
+
 
 if __name__ == "__main__":
     unittest.main()

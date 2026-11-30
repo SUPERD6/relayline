@@ -28,6 +28,11 @@ NOTES_BEGIN = re.compile(r"<!--\s*ccx:notes begin seq=(\d+)\s*-->")
 NOTES_END = "<!-- ccx:notes end -->"
 # any ccx marker inside a note would let it escape its managed block
 MARKER_RE = re.compile(r"<!--\s*ccx:", re.I)
+
+
+def defang(text: str) -> str:
+    """Make a ccx marker harmless (`&lt;!-- ccx:`) so generated text can be stored as a note."""
+    return MARKER_RE.sub("&lt;!-- ccx:", text)
 NOTES_TITLE = "## 共享记录 / Shared notes（ccx mem compact 合并，勿手改 / merged by ccx, do not edit）"
 SNAPSHOT_TEMPLATE = """# 共享记忆（Claude Code 与 Codex 共用） / Shared memory
 
@@ -582,15 +587,16 @@ def compact(p: Paths) -> dict:
         text = p.memory_index.read_text(encoding="utf-8")
         head, blocks, tail = _split_notes(text)
         existing = {t for items in blocks.values() for t in items}
-        replaced = {x["text"] for x in es if any(y.get("supersedes") == x["seq"] for y in es)}
+        replaced = {defang(x["text"]) for x in es if any(y.get("supersedes") == x["seq"] for y in es)}
         for items in blocks.values():                # a replaced note leaves the snapshot too
             items[:] = [t for t in items if t not in replaced]
         for e in es:
-            if e["text"] in replaced:
+            t = defang(e["text"])
+            if t in replaced:
                 continue
-            if e["text"] not in existing:
-                blocks.setdefault(e["topic"], []).append(MARKER_RE.sub("&lt;!-- ccx:", e["text"]))
-                existing.add(e["text"])
+            if t not in existing:
+                blocks.setdefault(e["topic"], []).append(t)
+                existing.add(t)
         seq = max(e["seq"] for e in es)
         body = "\n".join(f"### {topic}\n" + "\n".join(f"- {t}" for t in items) for topic, items in blocks.items())
         section = f"<!-- ccx:notes begin seq={seq} -->\n{NOTES_TITLE}\n\n{body}\n{NOTES_END}"
