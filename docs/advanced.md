@@ -5,7 +5,7 @@ English · [中文](advanced.zh.md) · back to the [README](../README.md)
 The README and `ccx -h` show the short path: install, `ccx setup`, `ccx run`, `ccx show`, `ccx verify`. Everything else
 is here. **Nothing was removed**: each command, option and config key below still works as before; they are only
 kept off the default path. The contents of this page come from `python ccx.py -h`, each command's `-h` and
-`config/tiers.toml` (ccx 0.8.0); when they disagree with this page, they win.
+`config/tiers.toml` (ccx 0.8.2); when they disagree with this page, they win.
 
 ## How to read the labels
 

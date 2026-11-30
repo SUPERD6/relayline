@@ -2,6 +2,170 @@
 
 ## Unreleased
 
+## 0.8.2 — 2026-11-30 (release-readiness audit security and docs fixes, partial read-mode protection, floor-comparison evaluation tooling, Linux/macOS install walkthrough, relay fixes)
+- 0.8.1 was tagged (`v0.8.1`) but never published to PyPI; its notes below ship together with 0.8.2, the first PyPI version after 0.6.0.
+- ci: `walkthrough` workflow and `scripts/ci/walkthrough.py` (#621): on ubuntu and macOS, Python 3.11 and 3.13, a newcomer's
+  path with fake CLIs only (wheel build, non-editable install, `ccx setup`, `ccx doctor`, the README's first
+  `ccx run --check` in a git repo, receipt and ledger row), with per-step minutes in the job summary. Runs by hand, on
+  main, and on PRs that touch setup, sync, doctor, pyproject, README or the walkthrough. No command or option changed.
+- docs(relay): `docs/relay-demo.md` / `.zh.md` — a manual-trigger relay walkthrough with real Claude Code 2.1.316 and
+  codex-cli 0.172.0 output in both directions, clearly marked as not a natural quota event (#622).
+- feat(demo): `scripts/demo/relay_manual_demo.py` builds the demo repo with its own hub/config and prints the commands;
+  `tests/test_relay_demo.py` keeps it working with fake CLIs. No command or option changed.
+- eval(p4): the fat arms' default filler ratio `--fill-chars-per-token` is 3.12 instead of 4.0. Measured once on
+  2026-11-29 (Claude Code 2.1.316, claude-sonnet-5-5, main tier 225k, n=1): the filler is about 3.19 chars/token, so 4.0
+  filled 287,027 tokens (+27.6%, outside the 15% tolerance) and stopped the first unit; 3.12 filled 225,547 (+0.2%).
+  The heavy tier (360k) uses the same ratio by extrapolation, not measured. An explicit `--fill-chars-per-token` is used
+  as given; no option was removed. This is an evaluation-script default, not a product default (Fixes #617).
+- Engineering standards (EN + 中文): under `--interference-policy record` the primary analysis now uses rows/pairs
+  with no outside-work mark (`outside_free`) instead of `env_clean` rows; `env_clean` becomes a secondary metric. Applies
+  to preregistrations frozen after this change; earlier reports are not redone. Docs only; the script label in
+  `interference_block` is changed separately.
+- eval: new `scripts/eval/baseline_power.py` (standard library only), the formal power simulation of the baseline
+  comparison pre-registration (sections 3.1, 3.2, 4; #634). Layered, repository-clustered, log-normal-cost data;
+  the three analyses and both gates come from `baseline_stats.py` (#632), not a copy. Prints per-n cost-only and
+  overall power (lower of the sigma values), the first n with power >= 0.80 (`> 240` if none) and the n the budget
+  buys with its power; JSON with `--json`. `--sims`, `--resamples`, `--workers`: results are the same for any
+  worker count. Nothing existing changed.
+- eval: the baseline comparison's two arms, opt-in (`p4_long_session.py --arms self,ccxroute --claude-isolation ccx-home
+  --neutral-prompt`, new `scripts/eval/baseline_arms.py`). `self` runs in a fresh, empty `CLAUDE_CONFIG_DIR`;
+  `ccxroute` in a fresh home holding only ccx's install (R7 `install_ccx_home`) with `lead.route_map = true` in its hub.
+  Both get the same neutral prompt (common text plus brief) and the same lead command line (skills allowed, `Skill`
+  tool, session file kept, `--strict-mcp-config` kept, no `Agent`), lead cap $1.5 each, `ccxroute` sub-agents another
+  $1.0, one lead session per task. The dry run prints each home's file list with SHA-256, the routing rule text,
+  `PROVEN_CELLS`, the complete argv, prompt SHA-256 and caps; result rows add a `baseline` block (tokens per request
+  split into new input / cache read / cache write, `ccx` calls by sub-command, dispatches, the home as the lead found it,
+  the skills the init event listed) and mark a row invalid when `self` has any ccx or `ccxroute` lacks ccx's skills.
+  Nothing changes for the existing arms, defaults or output; `ccx/` is untouched (Fixes #629).
+- eval: `p4_long_session.py --split baseline --tasks-file F --tasks-sha256 H`, opt-in (new `scripts/eval/baseline_tasks.py`):
+  reads the baseline comparison's frozen mixed task file (`{"schema": "relayline-baseline-tasks/1", "accepted": [...]}`,
+  each task with `stratum` S1/S2/S3 and `source` upstream/authored, S3 only authored). The SHA-256 must match before
+  anything is parsed (the error names expected and actual); the schema is checked (layers, sources, 40-hex commit,
+  unique ids, every layer present, a `cluster` key must agree with the rule). Result rows add `stratum`, `source` and
+  `cluster` (an upstream task's repository, `authored` for every newly written one) next to the existing `repo`; the dry
+  run prints `baseline_tasks` (file SHA-256, tasks per layer and source, cluster count, who runs first per task). Task
+  order is the file's order, and the arms alternate as before. The split inherits the round-2 behaviour (isolation list,
+  file SHA in the plan, invalid-row counters). No other split, option or output changes; no task file is shipped
+  (Fixes #631).
+- eval: `p4_long_session.py --max-arm-usd X`, opt-in, off by default: before a unit runs, if any arm's cumulative cost
+  plus R (the largest task reservation among the run's arms, the same for every arm) would exceed X, the whole group stops with
+  `reason: arm_usd_limit`. The stop event, its `max_arm_usd` block and the last result row record `stopped_by_arm` and
+  every arm's cumulative cost; when the total `--budget` is also exhausted at the same unit, `budget` stays the reason.
+  Refused before any model starts when X is not positive and finite or is below R. Without
+  the option, rows, events and the dry-run plan are unchanged; `ccx/` is untouched (Fixes #630).
+- Docs: the FAQ, both site pages and SECURITY (English and Chinese) no longer say a sub-agent's edits "stay in the
+  task folder". They now say Codex stays inside its workspace sandbox, Claude's allow-list is not a sandbox (its
+  `git`, `python`, `npm`, `node` commands can write outside the folder), and recommend `--worktree` or `--mode read`
+  for untrusted repos. A test keeps the old wording from coming back (#644).
+- docs: the FAQ comparison with Claude Code's built-in sub-agent no longer says the hold-out set is pending; it now gives the
+  published hc1 numbers (historical, old code) and notes that hc2 did not rerun the built-in arm (#657).
+- security: a memory note can no longer carry a `<!-- ccx:` marker out of its managed block. `ccx mem add` refuses such a
+  note, `compact` escapes ones already in the journal, and `upsert_block` refuses a body that holds its own begin/end
+  marker, so `ccx uninstall` removes the block cleanly (Fixes #648). A snapshot polluted before this fix is inlined with the
+  markers escaped, so `ccx sync` keeps working; text already leaked into a user file by an older sync is not cleaned. No command or option removed, no default changed.
+- Fix: `ccx mem add --supersedes N` and `ccx mem verify N` now also accept notes already folded into the snapshot by
+  `ccx mem compact` (found in `journal.archive.jsonl`); superseding one removes its line from the snapshot (#653).
+- Fix: on Windows, `ccx send` and the board's push into a live Codex conversation no longer hand free text to a
+  `codex.cmd` shim as an argument, where cmd.exe would interpret quotes, `&`, `|`, `%VAR%` and newlines (#649). They
+  now resolve the shim to its native `.exe` or the known npm entry (`@openai/codex/bin/codex.js`) and, when neither
+  exists, refuse with a clear message (`ok: false`) instead of sending. Nothing changes when a direct executable exists.
+  The npm entry is chosen by the shim's own name (a `codex.cmd` never runs Claude Code's `cli.js`, and the reverse).
+  Narrowing: codex installed through pnpm, yarn, volta or scoop shims has no such entry, so `ccx send` / `board say --now`
+  now refuse for it (`ok: false`, with `why` and `next`); set `CCX_CODEX_BIN` to the native codex executable to send.
+  The node runtime must be a real `.exe` (next to the shim, or `node.exe` found on PATH); a `node.cmd`/`node.bat` on PATH
+  is treated as unresolved and refused, since it would hand the text to cmd.exe again.
+- features.md / features.zh.md: item 6 "No drop in quality" is now "Check before you trust". It states that delegating can lower quality (pg1 12/30 vs 25/30, with a cheap luna-low worker; round 5 first ccx run, before that round's fixes, 17/20 vs 19/20, later runs 18-20/20) and, separately, that the B3 lean-switch setting `clean = true` lost 3 pairs against the daily setup (27/30 vs 30/30, failed its registered rule, linked to the B3 research report) and that a passing check is not proof of correctness, with links to measured.md and the B3 report. Docs only; no command or option changed (#656).
+- Relay: the dirty-file fingerprint no longer becomes wholly Unknown when a path is private (`.ccx`, `.codex`, `.claude`),
+  an outside symlink, or there are more than 200 dirty files; those files are never opened. Private paths hash the name
+  only; the others also hash `lstat` size and mtime, so a successful relay is no longer reported as `changes_unknown`
+  with exit 2 and edits to ordinary files past the 200th are still seen (#647).
+- README (EN + ZH): the first promise now quotes only the Codex `gpt-6-luna` numbers (two rounds, 45–46 of 48 with it and
+  2–4 of 48 without). The Claude `haiku` result is described as a one-round signal without a number, as the round-2
+  pre-registration requires (#654).
+- Fix: `ccx undo` now works when the run touched files with non-ASCII names (e.g. Chinese). The file lists come from
+  `git -c core.quotepath=off ... -z` (real names, NUL-separated) and the restore uses `--literal-pathspecs`, so
+  undo no longer fails at `git checkout` or at moving a new file aside, and no longer leaves the tree half restored
+  without `undone.json` or the ledger event (#651). The names stored in the snapshot (still C-quoted by `undo_snapshot`) are turned back into real names with `_unquote` before they are compared, so snapshots from older versions keep working.
+- Security (partial): Claude `--mode read` allowed `git diff:*` / `git log:*` by prefix, and git's `--output=<file>` can write to
+  any path (#650). The read-mode argv now also carries one `--disallowed-tools` value that refuses any `git` command containing
+  `--out*` (with or without a space before it) or `--` / `--o` / `--ou` followed by a quote or a backslash. This is text matching
+  on the raw command, not a write barrier. Measured with Claude Code 2.1.316 (Windows, haiku) on 2026-11-30 on `git diff` /
+  `git log` / `git show`: it blocks plain (`--output=x`), space-separated (`--output x`), abbreviated (`--out=x`, `--outpu=x`),
+  whole-argument quoted (`"--output=x"`, `'--output=x'`) and quote- or backslash-split option names (`--"output"=x`, `--\output=x`);
+  `git diff`, `git log -3 --oneline`, `git status` still run. Known bypasses (same measurement, a file was written): spellings
+  that split the leading `--` itself, `-""-output=x`, `-\-output=x`, `-''-output=x`, `-"-"output=x`. #650 stays open; a check on
+  the parsed arguments that replaces the text matching is tracked in #706. Not tested: shell redirection, repo-config exec paths (diff.external, textconv, core.fsmonitor)
+  (#682), other operating systems and versions. Write mode and the allow-list are unchanged.
+- A read run that forks the lead's session under `--no-subagents` now puts `Agent` into the same `--disallowed-tools` value instead of a second flag.
+- Fix: `ccx setup` / `ccx sync` no longer copy the `env` values of Codex MCP servers into the hub registry, the
+  Claude user config or a `codex mcp add --env` command line (#645). Only the command and args are imported; the
+  preview and result warn which env key names were not copied (never their values), so the person adds them in the
+  other tool themselves. Env values written by hand in the hub registry are still synced as before.
+  Registries written by earlier versions may already hold copied env values (and the Claude user config too): check
+  `mcp/servers.json` in your hub by hand and clear them. Secrets placed in `args` are still copied; that is outside #645.
+- README and docs/install: the one-line install `pipx install relayline && ccx setup` and the other `&&`-joined install
+  commands are now one command per line, because Windows PowerShell 5.1 has no `&&` (#659).
+- docs: `docs/advanced.md` (and `.zh.md`) now label paths that never ran against a real service or CLI (intake, `--auto-merge`/L2, `defaults.capacity_fallback`, `quota.routing`) as Experimental, mark `--context` (best case by design) and the `mem` note-following effect as Measured with links to the A/Bs, label L2 on the `--autonomy` and `autonomy.level` rows Experimental, label the quota (`ccx quota` routing, `--quota`), seats, roles, `say --now`, own sub-agent limits, wake hook and `hooks.timeout_s` rows Experimental (the part not run live), the default quota-stop fallback, Kimi/GLM/Qwen/OpenRouter providers, queue running and `worktree.location = inside` Experimental, narrow the legend so local plumbing with no external call stays Shipped, and fix the header version to 0.8.0. No command or option changed. Fixes #655.
+- Security (#652): the secret filter (`redact()`) now also catches `github_pat_` fine-grained tokens, Stripe `sk_/rk_` live and test keys, Google `AIza` keys, JWTs and PEM/OpenSSH private-key blocks (a block cut off before its END line is redacted to the end, on purpose). The `sk_/rk_` and JWT patterns no longer rely on `\b`, so a token written straight after Chinese text is still caught. The shared context is redacted before it is cut: `turn`/`peek` redact before each item's length cut (`_short`) and the overall cut, and the hand-off builder (`transcript.build`, `from_model`, and the failed-command output captured when reading a session) now redacts every field before its head or tail slice, so a cut can no longer leave a token prefix or, worse, a token body without its prefix. `docs/threat-model.md` (EN + ZH) lists the cross-vendor shared context as a data flow. No option or default changed.
+- Docs (#660): README, README.zh and docs/install (en/zh) now say the first delegation command is meant for a project folder that has its own `README.md` (a git repository, with README.md unmodified, for the `--check` version); elsewhere the check fails or passes on a file that is not there. The command itself is unchanged. A test now pins the prerequisite wording. The runtime pre-check (stop before launch when the brief names a missing file) is tracked in #683.
+- The website workflow (`pages.yml`) now also runs on every push to main that changes `site/`, `docs/assets/`,
+  `scripts/build_site.py`, `ccx/` or `tests/fakes/`, so the live page no longer falls behind main (it had stayed on 2026-10-31); manual runs
+  are kept. The release checklist in `docs/maintenance.md` has a step to confirm the website run and the live install
+  command (Fixes #658).
+- Fix: the session-start relay hint (`ccx mem delta`) no longer offers a milestone packet written by a manual
+  `ccx relay capture` (`quota_signal.source` is `manual`) as an unfinished relay, and no longer offers an older packet
+  of a session (same `source_session`) once a newer packet of that session already has a continue record (#646).
+  Hook-made and quota-stop packets behave as before; relay stays off by default and experimental.
+- `ccx doctor` now warns (`plugin version`) when the relayline plugin's bundled ccx and the standalone ccx are different
+  versions, from either side: run from the terminal it reads the plugin copy's version; run from the plugin copy
+  (Claude Code's Bash tool) it runs `--version` on the standalone ccx on PATH, and says so when none is found instead
+  of reporting a match. Without `installed_plugins.json` only the newest cache folder counts. docs/install.md (and
+  .zh.md) describe the drift. Detection only; pinning the plugin to a tag and the `./` cache behaviour are still open
+  (#686, left over from #661).
+- Refreshed docs/STATUS.md and docs/STATUS.zh.md to 2026-11-30: tag v0.8.1 exists but is not published (PyPI still 0.6.0),
+  pre-launch scope narrowed, manual-trigger relay demo (real quota events still 0), Linux/macOS install walkthrough in CI
+  with fake CLIs, state of the launch-readiness audit #644-#661, floor comparison not run and not yet decided
+  (Fixes #687).
+- Config files ccx writes (`settings.json`, `config.toml`, `AGENTS.md`) are now written through a temp file and
+  `os.replace`, so an interrupted write leaves the old file whole; line endings, file mode and symlinks are kept.
+- A failing `codex mcp add` / `claude mcp add-json` during `ccx sync` / `ccx setup` is now a one-line error naming the
+  command, exit code and output tail, not a `CalledProcessError` traceback.
+- `ccx doctor` summary now says to install a missing official CLI.
+- README: fix the broken first row of the "More" table, add relay and map links to it (EN and ZH), and align the undo wording with docs/STATUS.md (stop, resume and undo were also run for real on one Windows machine).
+- Tests: add tests/test_readme_tables.py, which checks every README table row has the same column count as its header (EN and ZH).
+- Memory: a broken line in `journal-meta.jsonl` no longer drops the verify / used events after it (`verified_at`,
+  `usage`, `project_names`); the handoff "seen" list is no longer cut at 200 (only files that are gone are
+  forgotten); `ccx ledger repair --apply` replaces the ledger first, with the retrying replace, so it can be re-run
+  after a failure, and re-reads the ledger before replacing it to narrow the window in which rows appended
+  meanwhile are lost; the `ccx mem stale` hint now says what `compact` really does
+  (#692).
+- Packaging: `bin/ccx.cmd` now checks for Python 3.11+ before running and prints one line if `python` is missing from
+  PATH or older than 3.11.
+- Tests: the hygiene scan now checks absolute drive paths in all tracked documents, config and `ccx/` code (tests,
+  scripts and research write-ups stay out), and scans for provider-key-shaped strings and private key headers
+  (obviously fake fixtures pass).
+- Docs: fix `ccx delegate --to codex` to `ccx run --to codex` and `ccx board sync` to `ccx board --sync`;
+  repair the garbled `captured_at` sentence and add the `ccx relay continue` exit-code rules in `docs/relay.md`.
+- Docs: add the 2026-11-14, 2026-11-27 and 2026-11-29 reports to the research index, point `docs/measured.md` at the
+  later evaluation rounds, state in `docs/features.md` that routing does not learn from the ledger, add the relay
+  packet to the threat model (line numbers there are marked as drifted), and list all command modules in `AGENTS.md`.
+- relay: a manual `ccx relay capture` for a session whose newest packet is an unconfirmed rate limit keeps
+  that `rate_limit_unconfirmed` signal, so `continue --launch` still needs `--force-unconfirmed`. A hook capture
+  outside a Git repository now names the packet path in its notice.
+  The guard is inherited until a newer confirmed quota packet exists or `--force-unconfirmed` is given, and the
+  inherited signal carries `inherited_from`. A packet saved outside Git (or when the Git lookup times out) gets a
+  matching message and no `continue_command`. (#690)
+- Fix: the relay dirty-file fingerprint now also hashes an outside symlink's own target string (read from the link; the
+  target is never opened), so re-pointing a link is seen on Windows too, where a re-created link can keep the same
+  `lstat` size and mtime tick. This also fixes the Windows test failure on main (#702).
+- docs: the paid floor comparison (#556/#557) is deferred until after the public launch. ROADMAP, the trade-off map and
+  STATUS (English and Chinese) now say the floor cell is "not tested", cite the 2026-11-30 pilot (10 valid repeat pairs,
+  $4.98, power 0.80 needs about $50-193 at the pilot's spread, and no budget reaches it with fewer than 20 pairs under #600 section 3.1), and state that the first screen must not claim "no worse than doing it
+  yourself". No command, option or default changed; the evaluation scripts built for it stay. (Fixes #705)
+- Docs: Claude's `--mode read` is no longer described as leaving the tree untouched or as safe for untrusted
+  repos (FAQ, site, SECURITY, features, threat model, EN + ZH); only Codex's read mode is a sandbox, and
+  untrusted repos should use `--worktree` or a Codex sub-agent (#708, #650, #706).
+
 ## 0.8.1 — 2026-11-30 (one-question setup, Windows long-settings fix, plugin install in setup, evaluation tooling and round-2 report)
 - 0.8.0 was never published to PyPI (no tag, no release); its notes below ship together with 0.8.1. 0.7.0 was not published to PyPI
   either (GitHub Release only), so 0.8.1 is the first PyPI version after 0.6.0. PyPI currently has 0.6.0.
