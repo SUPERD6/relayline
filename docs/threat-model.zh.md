@@ -3,7 +3,7 @@
 [English](threat-model.md) · 中文 · 回到[安全说明](../SECURITY.zh.md)
 
 ccx 在你的电脑上启动 AI 编程智能体，并在它们之间传话。进入智能体提示的任何文字都可能左右它。本页列出这些文字从哪来、
-ccx 对它做了什么（附代码行，按 ccx 0.5.0、main `9f0dd02`、2026-10-31 核对），以及剩下哪些要你自己把关。
+ccx 对它做了什么（附代码行，上次按 ccx 0.5.0、main `9f0dd02`、2026-10-31 核对；当前版本是 0.8.1，这些行号已经漂移，请按文件名和函数名查代码；之后新增的行不写行号），以及剩下哪些要你自己把关。
 **适用对象：** ccx 的限制管的是它启动的*子智能体*。主导（你在对话的 Claude Code / Codex / DeepSeek 会话）按它自己工具
 给的权限运行，ccx 不给它加沙箱。**检查有多硬：** 其中几项（board 消息是谁写的、嵌套深度、自主度档位）看的是环境变量或
 命令参数。它们挡得住失误和守规矩的主导；被带偏、又能跑 shell 命令的智能体可以改掉这些变量或参数绕过去。真正的硬边界是
@@ -21,6 +21,7 @@ ccx 对它做了什么（附代码行，按 ccx 0.5.0、main `9f0dd02`、2026-10
 | 审查读到的 diff | 做改动的子智能体 | 低 | 审查员只读运行（`ccx/review.py:870`）；`[must]` 要有依据：任务原文、破坏已有行为或安全问题（`ccx/review.py:44-53`）。diff 和子智能体的自述直接放在审查 brief 里，没有单独标"这是数据"，所以埋在里面的文字可能把审查员推向 `REVIEW: pass` |
 | 子智能体的结论（摘要、`done`、收据） | 子智能体 | 低 | ccx 自己重跑你的 `--check`（`ccx/workspace.py:195`）；可以再让另一家独立审查；L2 合并两者都要（`ccx/autonomy.py:205-216`） |
 | 跨家共享上下文（`turn`、`peek`、交接） | 同一项目里另一家的会话文件，包括你对另一个工具说的话 | 低到中 | 唯一的过滤是 `redact()`（`ccx/transcript.py`：`sk-`、`sk_live_`、`github_pat_`/`gh*_`、`AIza`、`AKIA`、`xox*`、Bearer、JWT、PEM 私钥、`key=value`、40 位以上十六进制）：用在每轮 hook 文本（`ccx/context_share.py:529`，`config/tiers.toml` 里 `turn = true`）、`ccx peek`（`:415-416`）和交接文件（`ccx/transcript.py:379,411`）上。正则清单不可能覆盖所有 token 格式：你贴给一家的密钥可能出现在另一家的提示和交接文件里。可设 `turn = false` 关掉；不要把密钥贴进提示 |
+| relay 接力包（`ccx relay`，实验性，默认关） | 另一家额度用完的会话：由主导填写或捕获的目标、进度、下一步，以及 ccx 自己读的 Git 信息 | 低到中 | 只存在本机 `.ccx/relay/`，由本地 `.gitignore` 挡在 Git 之外；不读私有 transcript，不存完整 diff（文件清单和 diffstat 有上限）；包里的文字会进新主导的提示，所以被带偏的旧会话可以往里放指令：`ccx relay continue` 不带 `--launch` 和 `--old-stopped` 就什么都不启动，也不会自己启动另一家，并且告诉新主导先检查半成品。包里存的验收命令除非你传 `--use-packet-check` 否则不运行（它放在工作区里）；你自己给的 `--check` 才会运行。见 [relay](relay.zh.md) |
 | 凭据 | 你的环境 | — | ccx 不保存，也没有发送它们的网络代码。子智能体继承你的环境；接第三方模型（如 DeepSeek）时，ccx 读取该 provider 配置里写的那一个变量，只交给那个 CLI（`ccx/config.py:393-407`），并先去掉宿主的 Anthropic/OpenAI 登录（`ccx/delegate.py:312-314,377-387`） |
 
 子智能体被带偏之后靠什么兜住：Codex `sandbox_mode="workspace-write"` / `"read-only"`，Claude `acceptEdits` /

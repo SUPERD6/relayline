@@ -135,6 +135,6 @@ false`. `wake.trust_socket false` also leaves a hook copy of a delivered line (f
 ## GitHub fallback (optional)
 
 `ccx config set board.github owner/repo` (the person's own repository; it must be **private** — ccx checks with
-`gh repo view` and refuses a public one, and refuses the repository the project itself pushes to). `ccx board sync`
+`gh repo view` and refuses a public one, and refuses the repository the project itself pushes to). `ccx board --sync`
 posts new local messages as comments on one issue and pulls the others' at most every 10 minutes; the hook starts
 that in the background when it is due. Not configured → ccx never touches the network for the board.

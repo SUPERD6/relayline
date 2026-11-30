@@ -40,9 +40,13 @@ def login_line(out: str) -> str:
 
 
 def summary_lines(rows: list[tuple[str, str, str]]) -> list[str]:
-    """What to do, blocking items first: a CLI that is not logged in (its login command), a hub that is not set up
-    (`ccx init`), then the wiring `ccx sync` adds. A new user read only the last line, which named sync alone."""
+    """What to do, blocking items first: a missing official CLI (install it), a CLI that is not logged in (its login
+    command), a hub that is not set up (`ccx init`), then the wiring `ccx sync` adds. A new user read only the last line, which named sync alone."""
     todo = []
+    for name, state, detail in rows:
+        if state == "FAIL" and name.endswith(" CLI") and detail == "not on PATH":
+            agent = name.split()[0]
+            todo.append(f"install the {agent} CLI (or set CCX_{agent.upper()}_BIN), then run `ccx doctor` again")
     for name, state, _ in rows:
         if state == "FAIL" and name.endswith(" login"):
             agent = name.split()[0]
