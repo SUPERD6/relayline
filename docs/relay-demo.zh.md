@@ -38,6 +38,8 @@ python scripts/demo/relay_manual_demo.py setup --source codex DEMO_DIR2  # Codex
 
 ## 逐步（Claude → Codex，真实输出）
 
+下面的命令按 bash 写法展示（`\` 续行、`$D`）；脚本会把同样的命令打印成单行。
+
 **0. 检查一开始就会失败（故意的）。**
 
 ```text

@@ -40,6 +40,8 @@ prints in your shell, then follow the steps. Below, `$D` is `DEMO_DIR`; paths ar
 
 ## Step by step (Claude → Codex, real output)
 
+The commands below are shown bash-style (`\` continuation, `$D`); the script prints the same commands on one line.
+
 **0. The check fails on purpose.**
 
 ```text

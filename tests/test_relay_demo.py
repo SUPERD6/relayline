@@ -68,6 +68,7 @@ class TestRelayDemo(Env):
         self.assertEqual(launch.returncode, 0, launch.stderr + launch.stdout)
         rec = json.loads(launch.stdout)
         self.assertEqual(rec["state"], "exited")
+        # needs `python` on PATH (the demo check is the literal `python check_calc.py`)
         # the fake lead does not fix calc.py, so ccx's own check run must say fail: it judges the workspace
         self.assertEqual(rec["verification"], "fail")
         self.assertNotEqual(rec["check_result"]["exit"], 0)
