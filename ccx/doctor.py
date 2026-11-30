@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -216,8 +217,12 @@ def plugin_copy_versions(homes=None) -> dict[str, str]:
         except (OSError, ValueError, AttributeError):
             pass
         if not roots:       # no installPath on record: use the cache layout (old version folders can linger there)
-            try:
-                roots += list((home / "plugins" / "cache").glob("*/relayline/*"))
+            try:       # keep only the newest folder per marketplace, so a stale old version does not count
+                newest: dict[Path, Path] = {}
+                for c in (home / "plugins" / "cache").glob("*/relayline/*"):
+                    if c.parent not in newest or c.stat().st_mtime >= newest[c.parent].stat().st_mtime:
+                        newest[c.parent] = c
+                roots += list(newest.values())
             except OSError:
                 pass
         for r in roots:
@@ -230,23 +235,60 @@ def plugin_copy_versions(homes=None) -> dict[str, str]:
     return out
 
 
-def plugin_version_drift(running: str, copies: dict[str, str], running_from: str = "") -> str | None:
-    """A warning when the plugin's bundled ccx differs from the ccx running now (both write the same hub), else
-    None. Skipped when this process is itself the plugin copy: there is nothing separate to compare against."""
-    here = os.path.normcase(os.path.realpath(running_from)) if running_from else ""
-    def inside(p: str) -> bool:     # path-boundary test: .../0.7.0 does not contain .../0.7.0-rc1/...
-        root = os.path.normcase(os.path.realpath(p))
-        try:
-            return bool(here) and os.path.commonpath([here, root]) == root
-        except ValueError:          # different drives
-            return False
-    other = {p: v for p, v in copies.items() if v != running and not inside(p)}
-    if not other:
+def _inside(here: str, p: str) -> bool:
+    """Path-boundary test: .../0.7.0 does not contain .../0.7.0-rc1/..."""
+    root = os.path.normcase(os.path.realpath(p))
+    try:
+        return bool(here) and os.path.commonpath([here, root]) == root
+    except ValueError:          # different drives
+        return False
+
+
+def standalone_ccx_version(copies: dict[str, str], which=None, run=None) -> str | None:
+    """Version of the ccx on PATH that is not a plugin copy (the pipx one), from `ccx --version`; None when there is
+    none or it cannot be read. Used when doctor itself runs from the plugin copy (Claude Code's Bash tool)."""
+    import shutil
+    found = (which or shutil.which)("ccx")
+    if not found:
         return None
-    return (f"ccx {running} (this one) and the plugin's bundled copy "
-            + ", ".join(sorted({v for v in other.values()})) + " write the same hub: hooks and Claude Code's Bash "
-            "tool run the plugin copy, your terminal and Codex run this one, so they can behave differently. "
-            "Update both together (`pipx upgrade relayline` and `claude plugin update relayline`)")
+    real = os.path.normcase(os.path.realpath(found))
+    if any(_inside(real, p) for p in copies):
+        return None
+    rc, out = (run or _run)([found, "--version"], timeout=10)
+    m = re.search(r"(\d[\w.+-]*)\s*$", out) if rc == 0 else None
+    return m.group(1) if m else None
+
+
+def plugin_version_row(running: str, copies: dict[str, str], running_from: str = "",
+                       standalone: str | None = None) -> tuple[str, str]:
+    """(status, detail) for doctor's `plugin version` row. Two directions: run from the terminal copy it compares
+    with the plugin's bundled copy; run from the plugin copy it compares with the standalone ccx (`standalone`, its
+    version, or None when not found) and says so when it could not, instead of claiming the versions match."""
+    here = os.path.normcase(os.path.realpath(running_from)) if running_from else ""
+    hint = "Update both together (`pipx upgrade relayline` and `claude plugin update relayline`)"
+    if any(_inside(here, p) for p in copies):
+        if standalone is None:
+            return "ok", ("running from the plugin copy; no standalone ccx was found on PATH to compare with "
+                          "(run `ccx doctor` from your terminal to check)")
+        if standalone != running:
+            return "WARN", (f"this is the plugin's bundled ccx {running}, the standalone ccx on PATH is {standalone}; "
+                            "both write the same hub, hooks and Claude Code's Bash tool run this one, your terminal "
+                            "and Codex the other, so they can behave differently. " + hint)
+        return "ok", f"the plugin's bundled ccx and the standalone one are both {running}"
+    other = {p: v for p, v in copies.items() if v != running}
+    if other:
+        return "WARN", (f"ccx {running} (this one) and the plugin's bundled copy "
+                        + ", ".join(sorted(set(other.values()))) + " write the same hub: hooks and Claude Code's Bash "
+                        "tool run the plugin copy, your terminal and Codex run this one, so they can behave "
+                        "differently (copies are found in the plugin cache and may include an old folder). " + hint)
+    return "ok", "the plugin's bundled ccx and this one are the same version (or none was found)"
+
+
+def plugin_version_drift(running: str, copies: dict[str, str], running_from: str = "") -> str | None:
+    """A warning when the plugin's bundled ccx differs from the ccx running now, else None (terminal direction
+    only; `plugin_version_row` also covers running from the plugin copy)."""
+    status, detail = plugin_version_row(running, copies, running_from, standalone=running)
+    return detail if status == "WARN" else None
 
 
 def plugin_ccx(tools: list[str], which=None) -> tuple[str, str]:
@@ -487,9 +529,8 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     if plugged:
         add("relayline plugin", *plugin_ccx(sorted(plugged)))
         from . import __version__ as running
-        drift = plugin_version_drift(running, plugin_copy_versions(), __file__)
-        add("plugin version", "WARN" if drift else "ok",
-            drift or "the plugin's bundled ccx and this one are the same version (or none was found)")
+        copies = plugin_copy_versions()
+        add("plugin version", *plugin_version_row(running, copies, __file__, standalone_ccx_version(copies)))
     if (cp := codex_plugin(claude_home())):
         add("codex-plugin-cc", *cp)
     ct = codex_home() / "config.toml"
