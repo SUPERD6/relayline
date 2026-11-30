@@ -54,3 +54,26 @@ def test_doctor_summary_says_to_install_a_missing_cli():
     assert any("install the codex CLI" in x for x in lines)
     assert not any("claude" in x for x in lines)
     assert summary_lines([("codex CLI", "ok", "1.0")]) == []
+
+
+def test_write_through_a_symlink_keeps_the_link(tmp_path):
+    target = tmp_path / "real.toml"
+    target.write_bytes(b"a = 1\n")
+    link = tmp_path / "config.toml"
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks cannot be made here")
+    sync._write(link, "a = 2\n")
+    assert link.is_symlink()
+    assert target.read_bytes() == b"a = 2\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_write_keeps_file_mode(tmp_path):
+    f = tmp_path / "settings.json"
+    f.write_bytes(b"{}\n")
+    f.chmod(0o600)
+    sync._write(f, '{"a": 1}\n')
+    assert (f.stat().st_mode & 0o777) == 0o600
+    assert f.read_bytes() == b'{"a": 1}\n'

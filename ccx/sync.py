@@ -77,7 +77,11 @@ def _write(path: Path, text: str) -> None:
             shutil.copymode(path, tmp)
         os.replace(tmp, path)
     finally:
-        tmp.unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except PermissionError:              # Windows: a read-only temp file (mode copied from a read-only config)
+            os.chmod(tmp, 0o600)
+            tmp.unlink(missing_ok=True)
 
 
 # J12: where `ccx uninstall` took the Codex hook block out (the line that came after it). A later sync puts the
