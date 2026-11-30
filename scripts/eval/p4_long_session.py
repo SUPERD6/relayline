@@ -33,6 +33,7 @@ import p5_arms as P5A
 import fat_arms as FA
 import dispatch_eval as DE
 import baseline_arms as BL
+import baseline_tasks as BT
 import long_environment as LE
 from common import ROOT, append_jsonl, read_jsonl
 from ccx import runners as R
@@ -41,6 +42,9 @@ ARMS = ("self", "ccxlong")
 N = 4
 # Round 2 (#346): frozen task files of any size; invalid rows continue (up to a limit) instead of stopping.
 ROUND2 = ("r2b", "r2c")
+# #631: the baseline comparison's frozen mixed task file behaves like a round-2 file (isolation list, SHA in the plan,
+# invalid-row counters) and adds stratum/source/cluster; opt-in, nothing else moves.
+FROZEN = (*ROUND2, BT.SPLIT)
 TASK_FIELDS = ("repo", "commit", "brief", "tests", "code")
 WEB_TOOLS = ("WebFetch", "WebSearch")
 # Claude Code's built-in `web-fetch` agent (#510). The deny rules above already cover the pages it fetches (it calls
@@ -748,6 +752,7 @@ class Episode:
         reset_repo(self.iso.repo, material["tar"], self.native, self.arm == DE.ARM2, task.get("stubs"),
                    task.get("stub_version"))
         row = {**u, "session_id": self.sid, "reference_commit": task["commit"], "repo": task["repo"],
+               **(BT.row_fields(task) if getattr(a, "split", None) == BT.SPLIT else {}),
                "env_clean": False, "ok": None, "usd": None, "cost_complete": False,
                "evidence": getattr(a, "evidence", "not run"),
                "claude_isolation": self.iso.claude,
@@ -1115,10 +1120,11 @@ def parser():
     p.add_argument("--native-checkout", action="store_true", help="experimental, default off except p5: native Git EOL checkout plus baseline gate")
     p.add_argument("--focused-retry", action="store_true", help="experimental, default off: enable existing defaults.focused_retry in each isolated ccx hub")
     p.add_argument("--artifacts-root", type=Path, help="explicit artifact run directory for legacy --recompute receipts")
-    p.add_argument("--split", choices=("dev", "final", "all", "p5", "dispatch", *ROUND2), default="all",
-                   help="r2b / r2c (round 2, #346): tasks from --tasks-file, checked against --tasks-sha256")
-    p.add_argument("--tasks-file", type=Path, help="r2b/r2c only: frozen selection JSON {\"accepted\": [...]}, any number of tasks")
-    p.add_argument("--tasks-sha256", help="r2b/r2c only: required SHA-256 of --tasks-file")
+    p.add_argument("--split", choices=("dev", "final", "all", "p5", "dispatch", *FROZEN), default="all",
+                   help="r2b / r2c (round 2, #346): tasks from --tasks-file, checked against --tasks-sha256; baseline (#631): the "
+                        "baseline comparison's frozen mixed file (schema relayline-baseline-tasks/1), same two options")
+    p.add_argument("--tasks-file", type=Path, help="r2b/r2c/baseline only: frozen selection JSON {\"accepted\": [...]}, any number of tasks")
+    p.add_argument("--tasks-sha256", help="r2b/r2c/baseline only: required SHA-256 of --tasks-file")
     p.add_argument("--max-tasks", type=int, help="optional: refuse a task file with more tasks than this")
     p.add_argument("--gates", choices=("p4", "p5"), default="p4", help="opt-in Stage 5 gates; Stage 4 verdicts unchanged")
     p.add_argument("--arms", default=",".join(ARMS), help="opt-in ccxlongcheap / ccxcheapfirst / ccxcheapfirst2, or the fat-context diagnostic arms fatself,fatnative,fatccx (#546, round-2 splits only, see scripts/eval/fat_arms.py), or the baseline pair self,ccxroute (#629, see scripts/eval/baseline_arms.py; needs --claude-isolation ccx-home --neutral-prompt); defaults remain self,ccxlong")
@@ -1199,11 +1205,11 @@ def parser():
 
 def resolve_options(a) -> None:
     """#346 options: refuse combinations that would silently mean something else, fill split-dependent defaults."""
-    round2 = a.split in ROUND2
+    round2 = a.split in FROZEN
     if round2 and (not a.tasks_file or not a.tasks_sha256):
         raise SystemExit(f"--split {a.split} requires --tasks-file and --tasks-sha256; no model called")
     if not round2 and (a.tasks_file or a.tasks_sha256):
-        raise SystemExit("--tasks-file / --tasks-sha256 are only for --split r2b / r2c; no model called")
+        raise SystemExit("--tasks-file / --tasks-sha256 are only for --split r2b / r2c / baseline; no model called")
     raw = str(a.max_escalation_rate).strip().lower()
     try:
         a.max_escalation_rate = None if raw == "none" else float(raw)
@@ -1262,7 +1268,7 @@ def main(argv=None) -> int:
         rows = recompute_rows(read_jsonl(a.recompute), a.artifacts_root)
         selected = [r for r in rows if r.get("tag") == a.tag and
                     (a.split == "all" or r.get("task") in {t["id"] for t in load_tasks(a)})]
-        if a.split in ROUND2:
+        if a.split in FROZEN:
             a.task_count = len(load_tasks(a))
         print(json.dumps({"rows": selected, "summary": summary(selected, expected_count(a), gates=a.gates,
                                                                max_escalation_rate=a.max_escalation_rate)}, indent=2))
@@ -1355,17 +1361,19 @@ def main(argv=None) -> int:
         plan["dispatch"] = {"cheap_first": True, "tasks": 6, "selection": "first six validated P4 tasks in frozen order; reused dev/final, not unseen",
                             "stop_escalation_rate_above": a.max_escalation_rate, "maximum_operational_envelope_usd": 8,
                             "evidence": "not run", "policy": "independent check only; check.baseline on_fail; new failures only"}
-    if a.split in ROUND2:
-        digest = PF.sha256_file(Path(a.tasks_file))
+    if a.split in FROZEN:
+        digest = a.tasks_sha256.lower() if a.split == BT.SPLIT else PF.sha256_file(Path(a.tasks_file))
         plan.update(tasks_file=str(a.tasks_file), tasks_file_sha256=digest, selection_sha256=digest,
                     src_layout_tasks=sum(t.get("src_layout") is True for t in tasks))
-    if a.split in ROUND2 or set(DE.ARMS) & set(arms):
+    if a.split == BT.SPLIT:
+        plan["baseline_tasks"] = BT.plan_facts(tasks, digest, units)       # #631: SHA, layers, clusters, who goes first
+    if a.split in FROZEN or set(DE.ARMS) & set(arms):
         plan.update(plan_settings(a, arms))
     if FA.any_fat(arms):
         plan["fat"] = FA.plan(a, arms)
     if a.baseline:
         plan["baseline"] = baseline_plan(a, arms, tasks, units)
-    if a.split in ROUND2 or a.hide:
+    if a.split in FROZEN or a.hide:
         plan["isolation"] = isolation_plan(a, units)
     if a.split == "p5" and len(tasks) != 8:
         plan["selection_status"] = "Unknown: incomplete eligible episodes; selected estimate is not a full experiment price"
@@ -1432,6 +1440,8 @@ def load_task_file(path: Path, sha256: str, split: str) -> list[dict]:
 
 
 def load_tasks(a) -> list[dict]:
+    if getattr(a, "split", None) == BT.SPLIT:
+        return BT.load(a.tasks_file, a.tasks_sha256)
     if getattr(a, "split", None) in ROUND2:
         return load_task_file(a.tasks_file, a.tasks_sha256, a.split)
     return selected_tasks(a.split)
@@ -1565,7 +1575,7 @@ def native_checkout(a):
 
 def expected_count(a, fallback: int = 0) -> int:
     split = getattr(a, "split", None)
-    if split in ROUND2:
+    if split in FROZEN:
         return getattr(a, "task_count", fallback) * a.rounds
     return {"dev": 4, "final": 8, "all": 12, "p5": 8, "dispatch": 6}[split] * a.rounds if split else fallback
 
@@ -1681,6 +1691,9 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
                     if session:
                         session.rows.append(row)
                 row.update({"ok": None, "env_clean": False, "error": type(exc).__name__, "environment_error": True})
+                if getattr(a, "split", None) == BT.SPLIT:       # #631: a failed row still says which layer and cluster it is
+                    for key, value in {"repo": task["repo"], **BT.row_fields(task)}.items():
+                        row.setdefault(key, value)
                 row["known_usd"] = row.get("known_usd", 0) + max(0, child["usd"] - (session.child_total if session else 0))
                 if max_invalid is None or isinstance(exc, KeyboardInterrupt):
                     stopped = "interrupted_or_error"

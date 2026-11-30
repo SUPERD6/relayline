@@ -903,7 +903,13 @@ def run(req: Request, p: Paths) -> dict:
             if cli == "codex":
                 perm += ["--disable", "multi_agent", "--disable", "multi_agent_v2"]   # v2 tools stay in 0.164: see mode_text
             elif forking:
-                perm += ["--disallowed-tools", "Agent"]
+                if "--disallowed-tools" in perm:
+                    # one flag with one value: how the CLI treats a repeated flag is unverified (#650), and a
+                    # lost read-mode deny (git --output) would be silent
+                    i = perm.index("--disallowed-tools") + 1
+                    perm[i] = perm[i] + " Agent"
+                else:
+                    perm += ["--disallowed-tools", "Agent"]
         elif cli == "codex" and extra:
             # through a provider, Codex's own sub-agents would ask for OpenAI's models on the provider's server; and
             # apps/plugins send every connector's full tool list there: ~210k extra input tokens per request with

@@ -100,6 +100,41 @@ class TestRelay(Env):
         non_git.mkdir()
         self._assert_unknown_git_hook(non_git, {}, "ValueError")
 
+    def test_hook_outside_git_notice_names_packet_location_690(self):
+        self.enable()
+        non_git = self.work.parent / "non-git-690"
+        non_git.mkdir()
+        event = {"hook_event_name": "StopFailure", "error": "rate_limit", "cwd": str(non_git), "session_id": "s690"}
+        notice = json.loads(self.ccx("relay", "capture", "--hook", stdin=json.dumps(event)).stdout)["relay"]
+        path = non_git.resolve() / ".ccx" / "relay" / (notice["packet"] + ".json")
+        self.assertEqual(Path(notice["packet_path"]).resolve(), path)
+        self.assertTrue(path.exists())
+
+    def test_manual_recapture_keeps_unconfirmed_guard_690(self):
+        self.enable()
+        self.capture()  # goal for session-1
+        event = {"hook_event_name": "StopFailure", "error": "rate_limit", "session_id": "session-1",
+                 "cwd": str(self.work)}
+        self.assertEqual(self.ccx("relay", "capture", "--hook", stdin=json.dumps(event)).returncode, 0)
+        packet = self.capture()  # manual, after the rate limit
+        args = ("relay", "continue", packet, "--to", "codex", "--budget-seconds", "30", "--old-stopped", "--launch")
+        rejected = self.ccx(*args)
+        self.assertEqual(rejected.returncode, 3)
+        self.assertIn("--force-unconfirmed", rejected.stdout)
+        self.assertFalse((self.work / "relay-fake-call.json").exists())
+
+    def test_inherit_unconfirmed_wins_same_second_tie_690(self):
+        from ccx import relay_state
+        folder = relay_state.storage(self.work)
+        stamp = "2026-11-30T00:00:00Z"
+        for name, kind in (("a", "unknown"), ("b", "rate_limit_unconfirmed"), ("c", "unknown")):
+            (folder / (name + ".json")).write_text(json.dumps(
+                {"id": name, "source_session": "tie", "captured_at": stamp,
+                 "quota_signal": {"kind": kind, "source": "StopFailure"}}), encoding="utf-8")
+        out = relay_state.inherit_unconfirmed(self.work, "tie", {"kind": "unknown", "source": "manual"})
+        self.assertEqual(out["kind"], "rate_limit_unconfirmed")
+        self.assertEqual(out["inherited_from"], "b")
+
     def test_hook_without_git_writes_unknown_packet_and_notice(self):
         self.enable()
         self._assert_unknown_git_hook(self.work, {"PATH": ""}, "FileNotFoundError")
