@@ -90,6 +90,7 @@ def cmd_fresh(a) -> int:
     import sys
     from .. import project
     from ..runners import bin_argv
+    from ..semantic_cli import direct_argv
     root = project.find_root() or learn.cp_root(Path.cwd())
     agent = a.as_ or _caller(None)
     if agent not in leads():
@@ -119,6 +120,12 @@ def cmd_fresh(a) -> int:
         if not sys.stdin.isatty():
             out["launch"] = "skipped: not in a terminal"
         else:
+            try:        # the prompt carries the folder name: never through a .cmd shim (#685)
+                cmd = direct_argv(cmd)
+            except ValueError as e:
+                out["launch"] = f"not started: {e}"
+                _out(out)
+                return 2
             _out(out)
             return subprocess.call(cmd, cwd=root)
     _out(out)
