@@ -19,6 +19,8 @@ def direct_argv(argv: list[str]) -> list[str]:
         return [str(native), *argv[1:]]
     node = shim.parent / "node.exe"
     runtime = str(node) if node.is_file() else shutil.which("node")
+    if runtime and Path(runtime).suffix.lower() != ".exe":   # node.cmd/.bat on PATH would put the text back into cmd.exe
+        runtime = None
     parts = _NPM_ENTRIES.get(shim.stem.lower())     # the entry must belong to this shim, not just exist next to it
     if parts:
         entry = shim.parent.joinpath("node_modules", *parts)

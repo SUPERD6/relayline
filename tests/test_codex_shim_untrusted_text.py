@@ -110,8 +110,35 @@ def test_push_codex_runs_node_entry_with_exact_text(tmp_path, monkeypatch):
     monkeypatch.setenv("CCX_CODEX_BIN", str(shim))
     calls: list = []
     e = {"id": 1, "from": "claude:c1", "thread": "t", "text": NASTY}
-    with patch("ccx.usage.thread_activity", return_value=IDLE),             patch("subprocess.run", _run_recorder(calls)):
+    with patch("ccx.usage.thread_activity", return_value=IDLE), \
+         patch("subprocess.run", _run_recorder(calls)):
         r = board.push_codex(tmp_path, e, "thr-1", 0)
     assert r["ok"] is True
     assert Path(calls[0][0]).name == "node.exe" and calls[0][1].endswith("codex.js")
     assert calls[0][calls[0].index("--message") + 1] == board.pushed_text(e)
+
+
+def _entry_only(tmp_path: Path) -> Path:
+    shim = _shim(tmp_path)
+    entry = tmp_path / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+    entry.parent.mkdir(parents=True)
+    entry.touch()
+    return shim
+
+
+@pytest.mark.parametrize("name", ["node.cmd", "node.bat"])
+def test_node_batch_shim_on_path_fails_closed(tmp_path, name):
+    shim = _entry_only(tmp_path)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    with patch("ccx.semantic_cli.shutil.which", return_value=str(other / name)):
+        with pytest.raises(ValueError, match="batch shim"):
+            direct_argv([str(shim), "queue", "--message", NASTY])
+
+
+def test_node_exe_found_on_path_is_accepted(tmp_path):
+    shim = _entry_only(tmp_path)
+    node = tmp_path / "elsewhere" / "node.exe"
+    with patch("ccx.semantic_cli.shutil.which", return_value=str(node)):
+        out = direct_argv([str(shim), "queue", "--message", NASTY])
+    assert out[0] == str(node) and out[1].endswith("codex.js") and out[-1] == NASTY
