@@ -12,7 +12,7 @@ FILES = ["docs/faq.md", "docs/faq.zh.md", "site/index.html", "site/zh/index.html
          "SECURITY.md", "SECURITY.zh.md"]
 OLD_PHRASES = ["Edits stay in the task's", "只能改任务所在的文件夹", "只能改任务工作目录里的文件",
                "those two options keep your tree untouched", "这两个选项不会动你的工作区"]
-# Claude's read mode is an allow-list plus a few deny rules, not a write barrier (#650, #708).
+# Claude's read mode is an allow-list (at most partial deny rules, #672), not a write barrier (#650, #708).
 READ_FILES = FILES + ["docs/features.md", "docs/features.zh.md", "docs/threat-model.md", "docs/threat-model.zh.md"]
 READ_OLD_PHRASES = [
     "keeps your tree untouched", "`--mode read` 不会动你的工作区", "<code>--mode read</code> 不会动你的工作区",
@@ -66,4 +66,12 @@ def test_no_read_mode_untouched_claim():
 def test_read_mode_is_not_called_a_write_barrier_for_claude():
     for rel in READ_FILES:
         text = re.sub(r"<[^>]+>", "", _read(rel))
-        assert "not a write barrier" in text or "不是写入屏障" in text, rel
+        zh = ".zh." in rel or rel.startswith("site/zh/")
+        want = "不是写入屏障" if zh else "not a write barrier"
+        assert want in text, rel
+
+
+def test_no_reworded_read_mode_promise():
+    pattern = re.compile(r"--mode read(</code>)?`?[^.。\n]{0,40}(untouched|alone|不会动|不动)")
+    for rel in READ_FILES:
+        assert not pattern.search(_read(rel)), rel

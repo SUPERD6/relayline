@@ -51,7 +51,7 @@ repo (`tests/test_repo_hygiene.py`, `.github/workflows/hygiene.yml`).
 
 - **Autonomy level**: L0 only suggests, L1 (default) has the lead stop before a write run until you approve it, L2
   dispatches and may merge small checked branches. These bind a lead that follows ccx's output, not a steered one. `ccx autonomy set L0 --project NAME`; a project can pin itself lower in `.ccx/autonomy.toml`.
-- **`--mode read`**: for review and analysis. Codex: a read-only sandbox. Claude: a tool allow-list plus a few deny rules, not a write barrier (measured 2026-11-30 on Claude Code 2.1.316: some spellings of `git diff --output=<file>` still write a file, #650; the fix is tracked in #706). For a repo you do not trust use `--worktree` or a Codex sub-agent.
+- **`--mode read`**: for review and analysis. Codex: a read-only sandbox. Claude: a tool allow-list with at most partial deny rules (#672), not a write barrier (measured 2026-11-30 on Claude Code 2.1.316: `git diff --output=<file>` spellings wrote a file, #650; the fix is tracked in #706). For a repo you do not trust use `--worktree` or a Codex sub-agent.
 - **`--worktree`**: edits land on a branch `ccx/<run>` beside the repo, not in your working tree. The
   sub-agent is told not to commit even if the brief says to, and ccx does not widen Codex's sandbox to the git
   directory (a worktree's lives under the main repository's `.git`; committing would need its shared objects and

@@ -48,7 +48,7 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py:36-46`）
 
 - **自主度档位**：L0 只给建议，L1（默认）让主导在写入前停下等你批准，L2 自己派并可能合并小的、检查过的分支。这些约束的是
   照 ccx 输出办事的主导，挡不住被带偏的主导。`ccx autonomy set L0 --project 名字`；项目也可以在 `.ccx/autonomy.toml` 里把自己压低。
-- **`--mode read`**：用于审查和分析。Codex：只读沙箱。Claude：工具允许清单加少量禁止规则，不是写入屏障（2026-11-30 在 Claude Code 2.1.316 上实测：`git diff --output=<文件>` 的某些写法仍能写出文件，见 #650；真修在 #706）。不信任的仓库请用 `--worktree` 或 Codex 子智能体。
+- **`--mode read`**：用于审查和分析。Codex：只读沙箱。Claude：工具允许清单（顶多有部分禁止规则，#672），不是写入屏障（2026-11-30 在 Claude Code 2.1.316 上实测：`git diff --output=<文件>` 的各种写法都写出了文件，见 #650；真修在 #706）。不信任的仓库请用 `--worktree` 或 Codex 子智能体。
 - **`--worktree`**：改动落在仓库旁边的分支 `ccx/<run>`，不碰你的工作区。即使 brief 要求提交，也会告诉子智能体不要提交；ccx 不把 Codex 的沙箱扩到 git 目录（worktree 的 git 目录在主仓库 `.git` 下，提交需要那里共享的 objects 和 `refs/heads/ccx/` 可写）。单独 `ccx run --worktree` 的改动留着不提交：回执里的 `commit_state` 列出这些文件由你提交，子智能体若仍然提交了也会标出来。`ccx q` 和 batch lanes 会自己在 worktree 里按块提交（#334）。
 - **`ccx undo <run_id> --apply`**：把原地写入的文件放回去；新文件挪到一边，不删除。（worktree 运行没有快照：删分支即可。）
 - **intake**：`intake.github` 只指向你自己的私有仓库；ccx 拒绝公开仓库。
