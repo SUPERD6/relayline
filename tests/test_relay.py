@@ -123,6 +123,18 @@ class TestRelay(Env):
         self.assertIn("--force-unconfirmed", rejected.stdout)
         self.assertFalse((self.work / "relay-fake-call.json").exists())
 
+    def test_inherit_unconfirmed_wins_same_second_tie_690(self):
+        from ccx import relay_state
+        folder = relay_state.storage(self.work)
+        stamp = "2026-11-30T00:00:00Z"
+        for name, kind in (("a", "unknown"), ("b", "rate_limit_unconfirmed"), ("c", "unknown")):
+            (folder / (name + ".json")).write_text(json.dumps(
+                {"id": name, "source_session": "tie", "captured_at": stamp,
+                 "quota_signal": {"kind": kind, "source": "StopFailure"}}), encoding="utf-8")
+        out = relay_state.inherit_unconfirmed(self.work, "tie", {"kind": "unknown", "source": "manual"})
+        self.assertEqual(out["kind"], "rate_limit_unconfirmed")
+        self.assertEqual(out["inherited_from"], "b")
+
     def test_hook_without_git_writes_unknown_packet_and_notice(self):
         self.enable()
         self._assert_unknown_git_hook(self.work, {"PATH": ""}, "FileNotFoundError")

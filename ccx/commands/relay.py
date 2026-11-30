@@ -30,13 +30,14 @@ def command(a) -> int:
         requested_cwd = Path(event.get("cwd") or a.cwd).resolve()
         git_timeout = 2 if a.hook else a.git_timeout_seconds
         relay.validate_git_timeout(git_timeout)
-        no_git_root = False
+        no_git_root = no_git_timeout = False
         try:
             cwd = state.root(requested_cwd, timeout=git_timeout)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             if not a.hook and not isinstance(exc, subprocess.TimeoutExpired):
                 raise
             no_git_root = True
+            no_git_timeout = isinstance(exc, subprocess.TimeoutExpired)
             cwd = requested_cwd  # capture a minimal Unknown snapshot before emitting the notice
         session = str(event.get("session_id") or a.session_id or "Unknown")
         if not a.hook:  # a manual re-capture keeps the unconfirmed-rate-limit guard of the session's latest packet
@@ -55,7 +56,14 @@ def command(a) -> int:
         notice = state.notice(packet)
         if no_git_root:  # continue/hint look for packets at the Git root, so say where this one is
             notice["packet_path"] = str(path)
-            notice["message"] += f" 此目录不是可用的 Git 仓库，包在 {path}；continue 需在 Git 仓库里执行。"
+            notice.pop("continue_command", None)  # cannot work from here: load_packet looks under the Git root
+            zh = packet["quota_signal"].get("kind") == "rate_limit_unconfirmed"  # same language as the base message
+            if no_git_timeout:
+                notice["message"] += (f" Git 根目录查询超时，包在 {path}；用 --git-timeout-seconds 重试手动 capture。" if zh else
+                                      f" Git root lookup timed out; packet at {path}; retry a manual capture with --git-timeout-seconds.")
+            else:
+                notice["message"] += (f" 此目录不是 Git 仓库，包在 {path}；continue 需在 Git 仓库里执行。" if zh else
+                                      f" This directory is not a Git repository; packet at {path}; continue must run inside a Git repository.")
         state.atomic_json(path.with_suffix(".notification.json"), notice)
         if a.hook:
             # Documented exception to ignored StopFailure output. Durable notice is authoritative.

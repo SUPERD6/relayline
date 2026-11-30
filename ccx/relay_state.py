@@ -151,7 +151,7 @@ def inherit_unconfirmed(cwd: Path, session: str, evidence: dict) -> dict:
     """Manual capture of a session whose newest packet is an unconfirmed rate limit keeps that evidence."""
     if session == "Unknown":
         return evidence
-    newest = None
+    found = []
     for file in storage(cwd).glob("*.json"):
         if file.name.startswith("context-") or file.name.endswith(".notification.json"):
             continue
@@ -159,12 +159,18 @@ def inherit_unconfirmed(cwd: Path, session: str, evidence: dict) -> dict:
             packet = json.loads(file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if (isinstance(packet, dict) and packet.get("source_session") == session[:512]
-                and (newest is None or str(packet.get("captured_at")) >= str(newest.get("captured_at")))):
-            newest = packet
-    signal = (newest or {}).get("quota_signal")
-    if isinstance(signal, dict) and signal.get("kind") == "rate_limit_unconfirmed":
-        return dict(signal)
+        if isinstance(packet, dict) and packet.get("source_session") == session[:512]:
+            found.append(packet)
+    if not found:
+        return evidence
+    latest = max(str(p.get("captured_at")) for p in found)
+    # captured_at has one-second resolution: within the newest second the unconfirmed packet wins (fail safe).
+    group = [p for p in found if str(p.get("captured_at")) == latest]
+    for packet in group:
+        signal = packet.get("quota_signal")
+        if isinstance(signal, dict) and signal.get("kind") == "rate_limit_unconfirmed":
+            # The guard lasts until a newer confirmed quota packet exists or continue gets --force-unconfirmed.
+            return {**signal, "inherited_from": str(packet.get("id"))}
     return evidence
 
 

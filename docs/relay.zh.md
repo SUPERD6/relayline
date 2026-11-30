@@ -13,7 +13,7 @@
    ccx sync --only hooks --apply
    ```
 
-2. **Claude Code 撞到额度上限时，你只做一件事：停掉旧会话**（以及它自带的自动恢复等待）。不用敲命令：钩子已经存好了交接包和一个通知文件 `.ccx/relay/<id>.notification.json`，里面有包 id 和第 3 步的命令骨架（`--budget-seconds` 要你自己填，真要启动再加 `--launch`）。如果通知写的是“可能只是限速”，也可以选择等一等；仍要启动的话，第 3 步还要加 `--force-unconfirmed`。没有目标的包不能接续（`agent-delegate` 技能通常会替你记下目标）：自己运行 `ccx relay capture --session-id SESSION_ID --goal "要完成什么"`，它会存一个**新**包，第 3 步用新包的 id。
+2. **Claude Code 撞到额度上限时，你只做一件事：停掉旧会话**（以及它自带的自动恢复等待）。不用敲命令：钩子已经存好了交接包和一个通知文件 `.ccx/relay/<id>.notification.json`，里面有包 id 和第 3 步的命令骨架（`--budget-seconds` 要你自己填，真要启动再加 `--launch`）。如果钩子是在 Git 仓库外运行的（或 Git 查询超时），通知里给的是 `packet_path` 而不是命令，`continue` 要在 Git 仓库里执行。之后对同一会话的手动 capture，若其最新的包是“可能只是限速”，会沿用这个提示，直到出现已确认的额度包或加了 `--force-unconfirmed`。如果通知写的是“可能只是限速”，也可以选择等一等；仍要启动的话，第 3 步还要加 `--force-unconfirmed`。没有目标的包不能接续（`agent-delegate` 技能通常会替你记下目标）：自己运行 `ccx relay capture --session-id SESSION_ID --goal "要完成什么"`，它会存一个**新**包，第 3 步用新包的 id。
 
 3. **到另一家继续**，包 id 取自通知文件：
 
