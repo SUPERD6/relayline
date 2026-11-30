@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.8.1 — 2026-11-29 (one-question setup, Windows long-settings fix, plugin install in setup, evaluation tooling and round-2 report)
+## 0.8.1 — 2026-11-30 (one-question setup, Windows long-settings fix, plugin install in setup, evaluation tooling and round-2 report)
 - 0.8.0 was never published to PyPI (no tag, no release); its notes below ship together with 0.8.1. 0.7.0 was not published to PyPI
   either (GitHub Release only), so 0.8.1 is the first PyPI version after 0.6.0. PyPI currently has 0.6.0.
 - Added `docs/advanced.md` and `docs/advanced.zh.md`: every command, `ccx run` option and `config set` key on one
@@ -118,6 +118,36 @@
   boundary vs arXiv 2611.33893, system, evaluation design, results from round 1 and round-2 A groups, limits).
   Group B, the router, the baseline comparison and the relay scenario are marked TODO. No new numbers; every number
   links to its report. Docs only (Refs #563).
+- Add the public trade-off map page (`docs/map.md` + `docs/map.zh.md`), first version as of 2026-11-29: all 12 cells (floor + 1–11),
+  none proven, each number linked to its report or issue, plus the evidence that would turn each cell green. Group B is
+  final Unknown; the fat-context diagnostic only had a 2-unit smoke run (not evidence), the formal runs and cells 5 and 6 are
+  after the public release. `docs/ROADMAP*.md` cell 9 is brought in line with the round-2 report and cell 2 drops the
+  unreported "4 dev tasks" ratios (adjustment-log line added). Docs only, no command or option touched. Fixes #549.
+- eval(p4): with `--interference-policy record`, the start-of-run check no longer refuses when other projects' work
+  (a pytest, a `codex.exe`, ...) is running. What it sees is kept in the final `stop`/`complete` event
+  (`interference.busy_at_start`) and marks the first unit (and its lead session) as overlapped
+  (`busy (running when the run started): ...`, `env_clean=false`). Every other start-of-run problem still refuses, and
+  a machine whose processes cannot be listed still refuses (Fixes #616).
+- eval(preflight): `Options.allow_busy` (default False) moves "busy" from `problems` to `rep["busy_seen"]`; the setup
+  that a problem-free check enables (work dir, Codex home) still runs. Default `stop` mode: unchanged, same refusal
+  text and exit code.
+- docs(roadmap): pre-launch scope shrunk on 2026-11-29 (docs/ROADMAP.md and ROADMAP.zh.md only; no code, default or command
+  changed). The formal fat-context diagnostic, cell 5, the cell 4 confirmation round, the "cheap first" exploration and
+  the Gemini / Antigravity work move to phase 7; a hand-triggered relay demo and a macOS/Linux install walkthrough are
+  added before launch; the budget table is recomputed (spent about $114, cumulative at launch about $129-139; the $450
+  cap and the 01-09 / 01-19 dates are unchanged) (Fixes #619).
+- eval: new `scripts/eval/baseline_mix.py` (read only): sorts the real delegations in a ledger snapshot into S1 / S2 /
+  S3 / out of scope / unclassified by the prereg section 2.1 rule, de-duplicated by `run_id` and cut at a given time,
+  and says whether the equal-share fallback applies. Output is counts, shares and the ledger's SHA-256 only
+  (Fixes #633). Nothing existing changed; `ccx/daily.py` is untouched.
+- `scripts/eval/unified_summary.py p4 --paired --baseline` (opt-in, #632): baseline-comparison statistics for the
+  pre-registration (2026-11-28, section 4): stratified paired BCa one-sided 95% bounds (jackknife acceleration) of the
+  total cost ratio, cluster bootstrap by repository (newly written tasks form one cluster), Tango lower and upper
+  bounds, primary (no interference mark on either row of a pair) and sensitivity (all pairs) analyses with three
+  analyses each, per-layer and w_s-weighted secondary results, the interference selection-bias check (Fisher exact),
+  and the statistical part of the verdict. Seed 20261128, 10 000 resamples. Without `--baseline` the output is
+  unchanged (pinned by a hash test). The pure functions live in `scripts/eval/baseline_stats.py` for reuse by the
+  power simulation (#634); the Tango functions moved there and are re-exported from `unified_summary`.
 
 ## 0.8.0 — 2026-11-27 (relay across vendors, relay check and start hint, daily real-use page, public roadmap)
 - Credential guard (opt-in, still off by default) now covers Codex: ccx replaces its own `-c sandbox_mode=...` with an
