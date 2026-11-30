@@ -78,6 +78,14 @@ class TestFirstDelegation(FirstEnv):
         out = self.j("run", "--from", "claude", "--to", "codex", "--mode", "read", setup.FIRST_TASK)
         self.assertEqual((out["tier"], out["status"]), ("T1", "done"))
 
+    def test_docs_state_the_readme_prerequisite_of_the_first_command(self):         # #660
+        for doc, words in (("README.md", ("git project", "own `README.md`")), ("README.zh.md", ("git 项目", "自带 `README.md`")),
+                           ("docs/install.md", ("project folder containing `README.md`",)),
+                           ("docs/install.zh.md", ("README.md",))):
+            text = (ROOT / doc).read_text(encoding="utf-8")
+            for w in words:
+                self.assertIn(w, text, doc)
+
 
 # ------------------------------------------------------------------ 2: environment failures do not climb
 class TestEnvFailure(FirstEnv):

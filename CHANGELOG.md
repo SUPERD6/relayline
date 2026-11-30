@@ -2,6 +2,153 @@
 
 ## Unreleased
 
+## 0.8.1 — 2026-11-30 (one-question setup, Windows long-settings fix, plugin install in setup, evaluation tooling and round-2 report)
+- 0.8.0 was never published to PyPI (no tag, no release); its notes below ship together with 0.8.1. 0.7.0 was not published to PyPI
+  either (GitHub Release only), so 0.8.1 is the first PyPI version after 0.6.0. PyPI currently has 0.6.0.
+- Added `docs/advanced.md` and `docs/advanced.zh.md`: every command, `ccx run` option and `config set` key on one
+  page, each labelled Measured / Experimental / Measured, not recommended / Shipped, with sources; README links to it
+  (#551). Docs only: no command or option removed.
+- `ccx setup` on a terminal now asks one question by default ("set up with the recommended settings?"). A yes takes
+  the recommended answer to every step: hub in the default place, hub skeleton, wiring (each changed file still backed
+  up, `ccx uninstall` removes it), health check. The notes scan and the paid selftest are left out of that path and
+  named at the end (`ccx selftest`). A no changes nothing and points to `ccx setup --advanced`.
+- New `ccx setup --advanced` keeps the step-by-step questions exactly as before (hub location, create hub, each
+  change, notes from your sessions, selftest). `--yes`, `--hub`, and the plan printed when not on a terminal are
+  unchanged; `relay.enabled` stays false. Fixes #552.
+- Evaluation (#546): the fat-context diagnostic arms for trade-off map cell 4, new and opt-in in
+  `scripts/eval/p4_long_session.py` (`--arms fatself,fatnative,fatccx`, any subset, round-2 task files only; no
+  existing arm, default, task file or preregistration changes). The same task is done by the lead itself, by Claude
+  Code's built-in sub-agent (Agent tool, the `worker` definition earlier built-in arms used) or by Codex through ccx
+  (the shipped default path, as `ccxlong`), after the lead has been filled to a measured context: `--fat-tier main`
+  (225,000 tokens, the measured real re-read median) or `heavy` (360,000), or `--fat-tokens N`. The fill is a first
+  turn of the same Claude session with deterministic, task-independent filler (`scripts/eval/fat_arms.py`), once per
+  episode; its cost is recorded apart as `fill_usd` (not in a task's `usd`, but charged to the run budget and reserved
+  before the episode starts); the real fill size is read from the stream (`fill_measured_tokens`) and a fill outside
+  `--fill-tolerance` marks the row invalid and stops the run. Rows reuse the existing preflight, audit,
+  accounting and `between_units`, and add `agent_calls`, `ccx_calls`, `worker_requests` and `arm_conformance` (a lead
+  that did not follow its arm is an invalid row, kept). The dry run prints each arm's tools, agents, lead model, fill
+  and budgets under `fat`; the summary has a descriptive `fat` section (no verdict: the rule is #547's
+  preregistration). Checked with fake CLIs only; not run for real: `sonnet[1m]` availability, the filler's real
+  tokens per character and whether `result.usage` counts native sub-agent tokens are Unknown until the #547 smoke
+  test (the cost check fails closed, so a native row is cost-unknown, never silently wrong).
+- Add `lead.route_map` (default off, experimental): one short split-rule paragraph (v0: do everything yourself, no ccx
+  call; proven cells empty until the #544 replay) injected through the existing `guidance_for` places. Off = output
+  unchanged. Kept: every command and option, `slim_small` text. See docs/lead-slim.md. Refs #545.
+- Fix: on Windows, every Claude sub-agent failed to start with `[WinError 206]` when its `--settings` JSON (hundreds of
+  deny rules from `CCX_CLAUDE_SETTINGS`, e.g. an evaluation's forbidden folders) passed 32767 characters (#585). Past
+  6000 characters ccx now writes the JSON to `claude-settings.json` in the run's folder and passes its path to
+  `--settings` (checked on claude 2.1.316: a file path works, 52 KB run fine); short settings stay inline as before.
+  The credential guard reads and rewrites that file, and only ccx's own (an arbitrary settings file is still refused).
+- A sub-agent whose process cannot be started (any `OSError` from the launch) now ends the run as `kind: env` with
+  `needs_lead` ("ccx launch failed: ..."): no climb, no retry, no fallback, nothing is read as a wrong answer.
+  Any `OSError` at launch counts, also a temporary one (no memory, no handles): it is not retried.
+  The settings file denies Read/Edit/Write/Bash on itself, so a sub-agent cannot change its own rules.
+  Codex was not affected: its prompt goes through stdin and its long arguments are checked by the credential guard,
+  which refuses (a clear error) instead of launching past the limit.
+- eval(strength): removed the Claude `--settings` length refusals (`SETTINGS_MAX_CHARS`) in `run_unit` and `execute`.
+  They compared `CCX_CLAUDE_SETTINGS` with the Windows command-line limit, but since #588 ccx writes a long
+  `--settings` JSON to a file, so the command line no longer carries it and the check guarded nothing (Fixes #589).
+  `strength_retest` dry run still reports `claude_settings_chars_last_unit`; `within_settings_limit` is gone.
+  Kept: every ccx command and option; the eval's isolation/deny rules are unchanged. Checked: new test starts a unit
+  with 2500 deny rules (it was refused before); the ccx side is covered by `tests/test_long_settings_585.py`.
+- docs: 2026-11-16 round-2 prereg (frozen) still says a settings length above 30000 refuses the run; since #588/#589 it no longer does. The registered verdict rules are unaffected.
+- Round-2 preregistration: change-log entry for group B's stopped first formal attempt (Unknown) and its rerun
+  conditions (infrastructure faults #585/#586, new tag `r2-b2`, new PIN after #587/#588, budget). Docs only.
+- Add `scripts/eval/router_replay.py` (offline, no CLI, $0): replays router rules (always self, always delegate,
+  threshold on a row feature tuned on one half of the tasks and scored on the other) over any rows file and prints
+  the oracle upper bound (per task the better arm). Experimental measurement tool; no command or option changed.
+  Kept: every `ccx` command and option. Checked by `tests/test_router_replay.py`. Refs #544.
+- docs/install: recorded a real run of both plugin installs from GitHub in an isolated home (Claude Code 2.1.316,
+  codex-cli 0.164.0): `claude plugin install relayline --marketplace SUPERD6/relayline` and
+  `codex plugin marketplace add` + `codex plugin add` both installs work without login (install only); the Codex install is no longer marked
+  experimental. States that `ccx setup` does not install the plugin itself (it wires with `ccx sync`), and the
+  Windows `Filename too long` case with a very deep `CODEX_HOME`. Docs only; no command or option changed.
+- README first screen rewritten (English and 中文): one sentence on handoff plus checking, the install line, three
+  promises each with its evidence level (measured: round-2 A groups; code and tests: receipts and stop/undo), and a
+  "Not promised" paragraph (money or time saving still Unknown, seamless quota takeover experimental, no sandbox for
+  Claude sub-agents, a passing check is not correctness). The demo animation stays, labelled as stand-in CLIs, with a
+  placeholder comment for the real recording (#553). Nothing below the first screen was removed; the three old
+  bullets live on in the promises, the eight-layer table and docs/relay.md. Docs only; no command or option changed.
+- `ccx setup --advanced`: an optional step before the wiring offers to install the relayline plugin where `claude` /
+  `codex` is on PATH (`claude plugin install relayline --marketplace SUPERD6/relayline --json`; `codex plugin
+  marketplace add` + `codex plugin add relayline@relayline`). Default no, only after a yes; never in the
+  one-question path or with `--yes`. A failure prints the manual command and setup goes on with `ccx sync`.
+  Arguments checked against Claude Code 2.1.316 and codex-cli 0.164.0 `--help`. docs/install(.zh).md updated
+  (Fixes #592).
+- eval(r5, batch): with `--jobs` > 1, work started outside the run (pytest, another eval) that the watcher sees is now
+  written to every unit running at that moment, not only to the unit that ends next (`r5.UnitWatch`, used by both
+  scripts; `preflight.Watch`, which P4 and P13 use, is unchanged). A unit's own end-of-unit "busy" check is also given to
+  the units still running. A row that overlapped the work is now `env_clean=false` where it used to stay true (Fixes #519).
+- Difference from the registered `env_clean` definition (not a retro edit): the definition ("the machine did not change
+  during the unit") is unchanged; only the bookkeeping under `--jobs` > 1 catches rows it used to miss. P4/P13 are
+  unchanged; with `--jobs 1`, a sample taken between two units (nothing running) is no longer carried to the next unit
+  (the end-of-unit check still sees work that is running). Round 2 A/B rows are not affected (they come from
+  `strength_retest` / `p4_long_session`, which use neither r5's nor batch's pool). Older r5/batch rows from parallel runs
+  may have missed an overlap and still say clean; they are not recomputed.
+- eval(p4_long_session): new `--interference-policy record` (default `stop`, behaviour unchanged), with required
+  `--min-clean-share` and optional `--max-consecutive-interfered`. Outside work seen between units marks the rows it
+  overlapped (`env_clean=false`, the process in `interference`) and the run goes on; it stops when the clean share can
+  no longer reach the threshold or too many rows in a row were interfered with. Other environment problems still stop.
+  `summary` and `unified_summary.py p4` add an `interference` block (primary = `env_clean` rows, sensitivity = all
+  rows). `docs/engineering-standards*.md` say how a new preregistration may use it (Fixes #603).
+- docs(research): round 2 group B is finally **Unknown**. The pre-registration change log gains a 2026-11-29 entry (the
+  second run `r2-b2` stopped at 9 of 120 rows; the remaining rerun is not used, on the user's decision), and the round 2
+  report replaces the `PENDING` placeholder with the final status, both runs' rows and spend. No threshold, sample,
+  task file, registered SHA-256 or pin changed; no claim about cheap-first delegation is made. (Refs #537, #536)
+- docs: STATUS updated to 2026-11-29 and ROADMAP phase 1 marked done: round 2 groups A1, A2, A1x, A2x Pass, group B
+  finally Unknown (two stopped runs, not rerun); B's question moves to the phase-5 floor comparison (#556, #600) and
+  the new evaluation records outside interference instead of stopping (#603); #538 and #539 wait for the new
+  evaluation's rows. Docs only; no command or option changed. (Refs #540, #528)
+- docs(research): `docs/research/2026-11-29-gemini-antigravity.md` (+ `.zh.md`) compares Antigravity CLI (`agy`) and
+  Gemini CLI as sub-agent and lead from the official docs read on 2026-11-29 (nothing run for real), and recommends
+  wiring `agy` first in six pieces (Refs #609, #610, #611, #612, #613, #614).
+- eval(p4): a row whose sub-agent never started ("could not start <agent>", e.g. WinError 206) is now invalid
+  (`invalid_reason` = `subagent_start_failed`, field `start_failed`) and counts toward `--max-invalid-rows`: the group
+  stops once more than that many such rows exist (event field `start_failed_rows`). A receipt that is merely missing or
+  says error stays `receipt_error` and is not capped (Fixes #586).
+- eval(unified_summary): `p4` counts `arms.<arm>.valid` with the same rule as `--paired` and P4's own summary
+  (`invalid_reason`, `receipt_error`, `environment_error`), so cost ratios no longer mix in start-failed rows.
+- Difference from the round-2 prereg (not a retro edit): the registered stop list (section 0: a, b, c, d) has no cap on
+  start failures; this adds one for the rerun, with the same limit (3). Registered verdict rules are unchanged.
+- Add the round-2 pre-registered evaluation report (`docs/research/2026-11-27-round2.md` + `.zh.md`): A1, A2, A1x and A2x
+  all Pass (numbers from `unified_summary.py`, re-run on the archived rows); group B's first run is Unknown (stopped, the
+  delegating arm broke on WinError 206), and its rerun verdict is a marked placeholder. Docs only, no command or option
+  touched. Refs #537.
+- docs/research: technical report working draft `tech-report-draft.md` / `.zh.md` (problem, related work with the
+  boundary vs arXiv 2611.33893, system, evaluation design, results from round 1 and round-2 A groups, limits).
+  Group B, the router, the baseline comparison and the relay scenario are marked TODO. No new numbers; every number
+  links to its report. Docs only (Refs #563).
+- Add the public trade-off map page (`docs/map.md` + `docs/map.zh.md`), first version as of 2026-11-29: all 12 cells (floor + 1–11),
+  none proven, each number linked to its report or issue, plus the evidence that would turn each cell green. Group B is
+  final Unknown; the fat-context diagnostic only had a 2-unit smoke run (not evidence), the formal runs and cells 5 and 6 are
+  after the public release. `docs/ROADMAP*.md` cell 9 is brought in line with the round-2 report and cell 2 drops the
+  unreported "4 dev tasks" ratios (adjustment-log line added). Docs only, no command or option touched. Fixes #549.
+- eval(p4): with `--interference-policy record`, the start-of-run check no longer refuses when other projects' work
+  (a pytest, a `codex.exe`, ...) is running. What it sees is kept in the final `stop`/`complete` event
+  (`interference.busy_at_start`) and marks the first unit (and its lead session) as overlapped
+  (`busy (running when the run started): ...`, `env_clean=false`). Every other start-of-run problem still refuses, and
+  a machine whose processes cannot be listed still refuses (Fixes #616).
+- eval(preflight): `Options.allow_busy` (default False) moves "busy" from `problems` to `rep["busy_seen"]`; the setup
+  that a problem-free check enables (work dir, Codex home) still runs. Default `stop` mode: unchanged, same refusal
+  text and exit code.
+- docs(roadmap): pre-launch scope shrunk on 2026-11-29 (docs/ROADMAP.md and ROADMAP.zh.md only; no code, default or command
+  changed). The formal fat-context diagnostic, cell 5, the cell 4 confirmation round, the "cheap first" exploration and
+  the Gemini / Antigravity work move to phase 7; a hand-triggered relay demo and a macOS/Linux install walkthrough are
+  added before launch; the budget table is recomputed (spent about $114, cumulative at launch about $129-139; the $450
+  cap and the 01-09 / 01-19 dates are unchanged) (Fixes #619).
+- eval: new `scripts/eval/baseline_mix.py` (read only): sorts the real delegations in a ledger snapshot into S1 / S2 /
+  S3 / out of scope / unclassified by the prereg section 2.1 rule, de-duplicated by `run_id` and cut at a given time,
+  and says whether the equal-share fallback applies. Output is counts, shares and the ledger's SHA-256 only
+  (Fixes #633). Nothing existing changed; `ccx/daily.py` is untouched.
+- `scripts/eval/unified_summary.py p4 --paired --baseline` (opt-in, #632): baseline-comparison statistics for the
+  pre-registration (2026-11-28, section 4): stratified paired BCa one-sided 95% bounds (jackknife acceleration) of the
+  total cost ratio, cluster bootstrap by repository (newly written tasks form one cluster), Tango lower and upper
+  bounds, primary (no interference mark on either row of a pair) and sensitivity (all pairs) analyses with three
+  analyses each, per-layer and w_s-weighted secondary results, the interference selection-bias check (Fisher exact),
+  and the statistical part of the verdict. Seed 20261128, 10 000 resamples. Without `--baseline` the output is
+  unchanged (pinned by a hash test). The pure functions live in `scripts/eval/baseline_stats.py` for reuse by the
+  power simulation (#634); the Tango functions moved there and are re-exported from `unified_summary`.
+
 ## 0.8.0 — 2026-11-27 (relay across vendors, relay check and start hint, daily real-use page, public roadmap)
 - Credential guard (opt-in, still off by default) now covers Codex: ccx replaces its own `-c sandbox_mode=...` with an
   inline Codex permission profile (`default_permissions="ccx-credential-guard"`, `extends=":read-only"|":workspace"`,

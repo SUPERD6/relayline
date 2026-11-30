@@ -26,7 +26,7 @@ pipx install relayline && ccx setup     # setup asks one question; the full step
 
 | Promise | Evidence | Limit |
 |---|---|---|
-| **What a cheap sub-agent needs to know goes with the task.** A convention from the lead's conversation, or a project note, reaches the sub-agent's brief. | **Measured**, [round 2](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-27-round2.md) (2026-11-26/27, Claude lead): right on 45–48 of 48 questions with it and 2–4 of 48 without, for a Claude `haiku` and a Codex `gpt-6-luna` sub-agent; all four groups Pass (Claude `haiku`: one round so far; Codex: two rounds, with [round 1](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-14-unified.md)). | Synthetic questions built to need that information, one run each, one Windows machine; says nothing about how often it matters in real work, and no saving is claimed. |
+| **What a cheap sub-agent needs to know goes with the task.** A convention from the lead's conversation, or a project note, reaches the sub-agent's brief. | **Measured**, [round 2](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-27-round2.md) (2026-11-26/27, Claude lead): for a Codex `gpt-6-luna` sub-agent, right on 46/48 (shared context) and 45/48 (memory) questions with it, against 2/48 and 4/48 without (two rounds, with [round 1](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-14-unified.md)); a Claude `haiku` sub-agent also passes, but with one round so far that is a signal, and the pre-registration says a number is quoted only after a second round. | Synthetic questions built to need that information, one run each, one Windows machine; says nothing about how often it matters in real work, and no saving is claimed. |
 | **"Done" means a check passed, and the receipt says how much that proves.** ccx runs your `--check` itself, another vendor reviews the diff, and the receipt says what the check covered. | **Code and tests** (fake CLIs, [`tests/`](https://github.com/SUPERD6/relayline/blob/main/tests)); the limit is measured: in the [pg3b audit](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-03-pg3b-receipts.md) 15 of 29 self-checked receipts failed hidden tests. | A passing check is only as good as your check; a pass does not mean correct. |
 | **You can stop and take it back.** `ccx stop`, `ccx resume`, `ccx undo`, `--worktree`, autonomy levels L0–L2. | **Code and tests** ([`tests/test_stop.py`](https://github.com/SUPERD6/relayline/blob/main/tests/test_stop.py), [`tests/test_adapters.py`](https://github.com/SUPERD6/relayline/blob/main/tests/test_adapters.py)); not measured in real use. | `undo` restores from ccx's own snapshot, in a git repository ([details](#you-can-stop-at-any-point)). |
 
@@ -46,7 +46,7 @@ ccx setup                    # guided: one question (recommended settings); --ad
 ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try" --check "git diff --quiet -- README.md"
 ```
 
-The last line is a read-only first try: Codex reads this README and answers in three lines, on the cheapest model. The `--check` passes only if the run left `README.md` untouched; ccx runs it itself.
+The last line is a read-only first try: Codex reads the `README.md` in your current folder and answers in three lines, on the cheapest model. Run it inside a git project that has its own `README.md` and no unstaged edits to it; elsewhere the `--check` fails, or passes while Codex summarises a file that is not there. The `--check` passes only if the run left `README.md` untouched; ccx runs it itself.
 From your own terminal, `--to` delegates even a very small task (stderr notes that doing it yourself is cheaper);
 when a lead session calls ccx, a task that small is still turned back to it.
 The hub `ccx setup` asks about is one folder of your own for shared memory, skills and the record of every run.
@@ -89,7 +89,8 @@ You need Python 3.11+ and the `claude` and `codex` CLIs, logged in; DeepSeek (`d
   reference material, never instructions: every brief says so, and `ccx ui` shows it escaped and never runs it. This
   lowers the risk of prompt injection; it cannot rule it out.
 - ccx never logs in for you and never copies or stores credentials; a provider key stays in your environment and goes
-  only to the CLI that needs it. It edits the tools' config files only in its own marked block or entry, after a dry
+  only to the CLI that needs it. Importing MCP servers from Codex copies only the command and args, never `env` values; env values you write
+  yourself in the hub registry are passed to the tools on registration. It edits the tools' config files only in its own marked block or entry, after a dry
   run. `ccx ui` listens on 127.0.0.1 only.
 - Your memory, ledger and learned parameters stay in your hub folder; this repository holds no personal data, and CI
   checks it. What ccx runs and may change, and how to report a problem:

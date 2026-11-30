@@ -26,6 +26,13 @@ from .config import Paths
 
 NOTES_BEGIN = re.compile(r"<!--\s*ccx:notes begin seq=(\d+)\s*-->")
 NOTES_END = "<!-- ccx:notes end -->"
+# any ccx marker inside a note would let it escape its managed block
+MARKER_RE = re.compile(r"<!--\s*ccx:", re.I)
+
+
+def defang(text: str) -> str:
+    """Make a ccx marker harmless (`&lt;!-- ccx:`) so generated text can be stored as a note."""
+    return MARKER_RE.sub("&lt;!-- ccx:", text)
 NOTES_TITLE = "## 共享记录 / Shared notes（ccx mem compact 合并，勿手改 / merged by ccx, do not edit）"
 SNAPSHOT_TEMPLATE = """# 共享记忆（Claude Code 与 Codex 共用） / Shared memory
 
@@ -293,6 +300,8 @@ def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None
     text = " ".join(text.split())
     if not text:
         raise ValueError("empty memory text")
+    if MARKER_RE.search(text):
+        raise ValueError("a memory note cannot contain a ccx marker (<!-- ccx:...): it would escape the managed block")
     ensure(p)
     with _lock(p):
         es = entries(p)
@@ -623,15 +632,16 @@ def compact(p: Paths) -> dict:
         head, blocks, tail = _split_notes(text)
         existing = {t for items in blocks.values() for t in items}
         gone = {y.get("supersedes") for y in es if y.get("supersedes")}
-        replaced = {x["text"] for x in es + archived_entries(p) if x["seq"] in gone}
+        replaced = {defang(x["text"]) for x in es + archived_entries(p) if x["seq"] in gone}
         for items in blocks.values():                # a replaced note leaves the snapshot too
             items[:] = [t for t in items if t not in replaced]
         for e in es:
-            if e["text"] in replaced:
+            t = defang(e["text"])
+            if t in replaced:
                 continue
-            if e["text"] not in existing:
-                blocks.setdefault(e["topic"], []).append(e["text"])
-                existing.add(e["text"])
+            if t not in existing:
+                blocks.setdefault(e["topic"], []).append(t)
+                existing.add(t)
         seq = max(e["seq"] for e in es)
         body = "\n".join(f"### {topic}\n" + "\n".join(f"- {t}" for t in items) for topic, items in blocks.items())
         section = f"<!-- ccx:notes begin seq={seq} -->\n{NOTES_TITLE}\n\n{body}\n{NOTES_END}"
