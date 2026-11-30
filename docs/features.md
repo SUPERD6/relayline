@@ -389,8 +389,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      merge: you decide. It is checked between steps, so a running step finishes and the total can go over by one
      step (an attempt, or one review with its reviewers). Only `ccx run` / `ccx resume` read it (`batch`, `q run`,
      `way` and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
-6. **Learn and report.** Every run goes into a ledger and back into task-routing / task-split, so the next pick is
-   better. `ccx report` builds a dashboard: who spent how many tokens of which kind, quota use and spend; a saving only once `ccx trial` has measured one.
+6. **Learn and report.** Every run goes into a ledger; routing does not learn from it (see "does not steer routing" above), so a past run does not change the next pick.
+   `ccx report` builds a dashboard: who spent how many tokens of which kind, quota use and spend; a saving only once `ccx trial` has measured one.
 
 The other way round, run the same command inside Codex with `--to claude`: Codex leads, Claude Code is the sub-agent.
 Codex's sandbox decides whether that works: ccx writes its run records into the hub and the sub-agent needs the

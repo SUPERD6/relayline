@@ -114,5 +114,5 @@ Claude Code 和 Codex 每轮开始前都会跑 `UserPromptSubmit` hook（Claude 
 ## GitHub 后备（可选）
 
 `ccx config set board.github owner/repo`（用户自己的仓库，必须是**私人**的——ccx 用 `gh repo view` 检查，公开仓库拒绝，
-项目本身推送的仓库也拒绝）。`ccx board sync` 把本机新留言作为评论发到一个 issue 上，并拉取别处的，最多每 10 分钟一次；
+项目本身推送的仓库也拒绝）。`ccx board --sync` 把本机新留言作为评论发到一个 issue 上，并拉取别处的，最多每 10 分钟一次；
 到时间时 hook 在后台启动它。没配置就完全不碰网络。
