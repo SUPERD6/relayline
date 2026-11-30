@@ -105,6 +105,10 @@ def fingerprint(cwd: Path, names: list[str], deadline: float) -> str:
                 try:
                     info = os.lstat(path)
                     digest.update(f"{info.st_size}:{info.st_mtime_ns}".encode())
+                    # A link's own target string (#702): read from the link, the target is never opened. On
+                    # Windows a re-pointed link can keep the same lstat size (0) and mtime tick.
+                    if path.is_symlink():
+                        digest.update(b"\0L\0" + os.readlink(path).encode("utf-8", errors="replace"))
                 except OSError:
                     digest.update(b"missing")
             continue

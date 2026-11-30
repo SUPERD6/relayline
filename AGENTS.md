@@ -10,7 +10,8 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
 
 ## Layout
 - `ccx/` — the CLI (`python ccx.py -h`): `cli.py` (parser + `main`), `commands/` (one module per command group,
-  each with `register(sub)`: `delegation`, `memory`, `install`, `records`; shared helpers in `common`),
+  each with `register(sub)`: `delegation`, `memory`, `install`, `records`, `relay`, `board`, `discuss`, `intake`,
+  `projects`, `ui`, `ways`, `workqueue`, `ability`, `autonomy`; shared helpers in `common`; see `ls ccx/commands`),
   `setup.py` (the `ccx setup` wizard), `delegate.py` (run loop) with `prompts.py` (what a sub-agent is told),
   `plan.py` (which rungs, fallback), `workspace.py` (worktree, check, undo), `verdicts.py` (verify, probable
   verdicts), `review.py` (independent review), `agents/<name>.py` (one adapter per CLI: argv,

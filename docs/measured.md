@@ -2,6 +2,15 @@
 
 English · [中文](measured.zh.md) · back to the [README](../README.md) · all [research reports](research/README.md)
 
+## Later evaluation rounds
+
+The optimization snapshot below is the 2026-11-05 round. Two preregistered rounds came after it, with their own reports:
+
+* [Unified test G1-G4 (2026-11-11 to 11-13)](research/2026-11-14-unified.md): G1 shared context (its dsh arm later corrected to Unknown) and G2 memory Pass; G3 (cheap first round) and G4 (long tasks, diagnostic) Fail.
+* [Round 2 of the unified evaluation (2026-11-26 to 11-27)](research/2026-11-27-round2.md): all four A groups Pass; group B has no verdict.
+
+The "round 2" mentioned in the token-cost section further down is an older run (the 2026-10-25 seven-cores round 2), not this 2026-11-27 round.
+
 ## Optimization snapshot (2026-11-05)
 
 [Stage report and raw-row reproduction](research/2026-11-05-optimize-results.md): no evidence here supports
