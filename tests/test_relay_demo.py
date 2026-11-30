@@ -34,8 +34,8 @@ class TestRelayDemo(Env):
         plan = self.setup_demo()
         repo = Path(plan["repo"])
         self.assertTrue((repo / ".git").is_dir())
-        self.assertEqual(Path(plan["env"]["CCX_HUB"]).parent, self.demo)      # not the real hub
-        self.assertEqual(Path(plan["env"]["CCX_CONFIG"]).parent, self.demo)
+        self.assertEqual(Path(plan["env"]["CCX_HUB"]).parent.resolve(), self.demo.resolve())      # not the real hub
+        self.assertEqual(Path(plan["env"]["CCX_CONFIG"]).parent.resolve(), self.demo.resolve())
         self.assertNotEqual(plan["env"]["CCX_HUB"], self.env["CCX_HUB"])
         self.assertNotIn("CLAUDE_CONFIG_DIR", plan["env"])                    # the CLIs' own login is left alone
         self.assertNotIn("CODEX_HOME", plan["env"])
