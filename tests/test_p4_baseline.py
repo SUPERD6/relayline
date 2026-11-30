@@ -202,7 +202,7 @@ def test_new_options_default_off_and_the_default_arms_are_unchanged():
 @pytest.mark.parametrize("drop,message", [
     (["--neutral-prompt"], "--neutral-prompt is required"),
     (["--claude-isolation", "ccx-home"], "--claude-isolation ccx-home is required"),
-    (["--max-invalid-rows", "3"], "--max-invalid-rows must be given"),
+    (["--max-invalid-rows", "3"], "--max-invalid-rows 3 is required"),
 ])
 def test_baseline_arms_refuse_a_missing_piece(tmp_path, drop, message):
     flags = list(FLAGS)
@@ -347,7 +347,7 @@ def test_row_facts_mark_a_row_that_is_not_what_its_arm_says():
 
 # ------------------------------------------------------------------ a run with the fake lead
 
-def baseline_engine(fake_engine, monkeypatch, tmp_path, route_skills=None):  # noqa: F811
+def baseline_engine(fake_engine, monkeypatch, tmp_path, route_skills=None, n=2):  # noqa: F811
     a, ts, log = _r2_engine(fake_engine, monkeypatch, tmp_path, lambda hub: [])
     monkeypatch.setattr(P.r5.r3, "lead_argv", lambda *x, **k: [
         sys.executable, str(FAKE), "--model", "sonnet", "--tools", TOOLS, "--allowed-tools", TOOLS.replace(",", " "),
@@ -356,7 +356,7 @@ def baseline_engine(fake_engine, monkeypatch, tmp_path, route_skills=None):  # n
     a.claude_isolation, a.neutral_prompt, a.baseline, a.arms = "ccx-home", True, True, "self,ccxroute"
     monkeypatch.setenv("P4_FAKE_ROUTE_SKILLS", json.dumps(PF.ccx_skill_names() if route_skills is None else route_skills))
     monkeypatch.setenv("P4_FAKE_CCX_CALL", "1")
-    return a, ts[:2], log
+    return a, ts[:n], log
 
 
 def test_a_fake_run_of_both_arms_records_per_request_tokens_calls_and_one_prompt_and_argv(
@@ -406,6 +406,16 @@ def test_a_fake_run_marks_a_ccxroute_lead_that_did_not_see_ccxs_skills_as_invali
     rows = P.read_jsonl(a.out)
     assert {r["invalid_reason"] for r in rows if r["arm"] == "ccxroute"} == {"ccxroute_skills_not_listed"}
     assert {r["invalid_reason"] for r in rows if r["arm"] == "self"} == {None}
+
+
+def test_invalid_baseline_rows_past_three_stop_the_run(fake_engine, monkeypatch, tmp_path):  # noqa: F811
+    a, ts, log = baseline_engine(fake_engine, monkeypatch, tmp_path, route_skills=[], n=6)
+    assert P.run_experiment(a, ts, P.schedule(ts, 1, BL.ARMS, 1)) == 2
+    rows = P.read_jsonl(a.out)
+    bad = [r for r in rows if r["invalid_reason"] == "ccxroute_skills_not_listed"]
+    assert len(bad) == 4 and len(rows) < 12                                   # stopped on the fourth, not at the budget
+    event = [json.loads(x) for x in a.out.with_suffix(".events.jsonl").read_text(encoding="utf-8").splitlines()][-1]
+    assert event["reason"] == "baseline_invalid_over_limit" and event["baseline_invalid_rows"] == 4
 
 
 def test_a_default_fake_run_has_no_baseline_block_and_keeps_the_legacy_command(fake_engine, tmp_path):  # noqa: F811

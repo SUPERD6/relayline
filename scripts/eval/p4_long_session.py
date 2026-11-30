@@ -1579,7 +1579,7 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
     max_invalid = getattr(a, "max_invalid_rows", None)
     max_rate = getattr(a, "max_escalation_rate", .3)
     cheap_arms = [arm for arm in DE.ARMS if any(u["arm"] == arm for u in units)]
-    unknown_cost_rows = missing_evidence_rows = start_failed_rows = 0
+    unknown_cost_rows = missing_evidence_rows = start_failed_rows = baseline_invalid_rows = 0
     try:
         for u in units:
             lead_cap, child_cap = task_caps(a, u["arm"])
@@ -1665,6 +1665,10 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
                     stopped = stopped or "dispatch_evidence_unknown"
                 if start_failed_rows > max_invalid:
                     stopped = stopped or "subagent_start_failed"   # #586: a broken arm must not run on
+                if (row.get("baseline") or {}).get("invalid"):
+                    baseline_invalid_rows += 1                      # #629: an arm that is not what it says
+                    if baseline_invalid_rows > max_invalid:
+                        stopped = stopped or "baseline_invalid_over_limit"
             # Journal outside every agent's allowed roots; never inject a grade
             # into the session, ccx verify, shared memory, or the live repo.
             append_jsonl(a.out.with_suffix(".pending.jsonl"), row)
@@ -1718,7 +1722,7 @@ def run_experiment(a, tasks: list[dict], units: list[dict]) -> int:
                                      "busy_at_start": start_recorded}
         if max_invalid is not None:
             event.update(cost_unknown_rows=unknown_cost_rows, missing_dispatch_evidence_rows=missing_evidence_rows,
-                         start_failed_rows=start_failed_rows,
+                         start_failed_rows=start_failed_rows, baseline_invalid_rows=baseline_invalid_rows,
                          max_invalid_rows=max_invalid, unknown_cost_charged_at="reservation")
         append_jsonl(a.out.with_suffix(".events.jsonl"), event)
     print(json.dumps(summary(rows, expected_count(a, len(units) // 2), limits, getattr(a, "gates", "p4"),
