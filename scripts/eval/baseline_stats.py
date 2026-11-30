@@ -307,11 +307,12 @@ def analyze_pairs(pairs: list[Pair], reps: int = REPS, seed: int = SEED, cluster
     return out
 
 
-def analysis_gates(result: dict, min_difference: float = -0.10, max_ratio: float = 1.1) -> dict:
+def analysis_gates(result: dict, kind: str = "bca", min_difference: float = -0.10, max_ratio: float = 1.1) -> dict:
     """Pass/Fail of the two gates on one analysis (None = Unknown: a needed number is missing).
-    Correctness: lower bound > -0.10. Cost: upper bound <= 1.1. The bound is the BCa one for analyses 1 and 2 and
-    the cluster-bootstrap percentile for analysis 3 (result["cluster"])."""
-    if "cluster" in result:
+    Correctness: lower bound > -0.10. Cost: upper bound <= 1.1. `kind` says which bounds decide: "bca" (analyses 1
+    and 2: Tango lower bound and BCa upper bound, `result` from `analyze_pairs`) or "cluster" (analysis 3:
+    cluster-bootstrap percentiles, `result` = {"cluster": cluster_bootstrap(...)})."""
+    if kind == "cluster":
         cl = result["cluster"]
         corr_bound = cl["difference_lower_95"] if cl else None
         cost_bound = cl["ratio_upper_95"] if cl else None
@@ -353,6 +354,7 @@ def baseline_verdict(passes: dict, planned_pairs: int | None = None, unknown_cos
     primary_valid, sens_valid = passes["primary"]["valid"], passes["sensitivity"]["valid"]
     reasons = []
     if budget_stopped:
+        # a slightly stricter premise than "B > 1.1 x A on the completed pairs": the ratio must exceed 1.1 in both passes
         costs = [r["cost"] or {} for r in (primary_valid, sens_valid)]
         lowers = [(c["bca"] or {}).get("bca_lower_95") if c.get("bca") else None for c in costs]
         over = all(c.get("total_ratio") is not None and c["total_ratio"] > 1.1 for c in costs)
@@ -371,7 +373,8 @@ def baseline_verdict(passes: dict, planned_pairs: int | None = None, unknown_cos
         reasons.append(f"{unknown_cost_units} units with unknown cost (> 3)")
     verdicts = {}
     for name in ("primary", "sensitivity"):
-        gates = {key: analysis_gates(result) for key, result in passes[name].items()}
+        gates = {key: analysis_gates(result, "cluster" if key == "cluster" else "bca")
+                 for key, result in passes[name].items()}
         verdicts[name] = {"gates": gates, "verdict": pass_fail_unknown(list(gates.values()))}
     if "Unknown" in (verdicts["primary"]["verdict"], verdicts["sensitivity"]["verdict"]):
         reasons.append("a needed number is missing in some analysis")

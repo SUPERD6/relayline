@@ -424,7 +424,26 @@ def outside_free(entry: dict, pair: tuple[str, str]) -> bool:
     """Neither row of the pair is marked as having overlapped outside work (row "interference", #603).
     One marked row removes the whole pair (pre-registration 4.1). Rows of a run without --interference-policy
     record carry no mark and count as free."""
-    return not any(entry[arm].get("interference") for arm in pair)
+    return not any((entry.get(arm) or {}).get("interference") for arm in pair)
+
+
+def baseline_valid(row: dict) -> bool:
+    """pair_valid plus a non-empty path_hits (forbidden-path audit hit: excluded from analysis 1, counted wrong and
+    charged its reservation in analysis 2; pre-registration 4.1)."""
+    return pair_valid(row) and not row.get("path_hits")
+
+
+def baseline_cost(row: dict, reserve_usd: float | None):
+    """Analysis 2 cost (pre-registration 4.1): a valid row at its recorded cost; an invalid row at its reservation
+    (its own reserved_usd, else --reserve-usd), never below what it is known to have cost. None when an invalid row
+    has no reservation to charge, so the all-rows cost cannot be stated (the verdict then stays Unknown)."""
+    if baseline_valid(row):
+        return all_rows_cost(row, reserve_usd)
+    reserved = money(row.get("reserved_usd"))
+    reserved = reserved if reserved is not None else reserve_usd
+    if reserved is None:
+        return None
+    return max(reserved, money(row.get("usd")) or 0, money(row.get("known_usd")) or 0)
 
 
 def baseline_pair(entry: dict, pair: tuple[str, str], a_cost, b_cost, a_ok: bool, b_ok: bool) -> BS.Pair:
@@ -473,14 +492,14 @@ def baseline_pass(entries: list[dict], pair: tuple[str, str], reserve_usd: float
     """The three analyses of pre-registration 4.1 on one set of pair entries (primary or sensitivity)."""
     a, b_arm = pair
     complete = [e for e in entries if a in e and b_arm in e]
-    valid_entries = [e for e in complete if pair_valid(e[a]) and pair_valid(e[b_arm])]
+    valid_entries = [e for e in complete if baseline_valid(e[a]) and baseline_valid(e[b_arm])]
     valid_pairs = [baseline_pair(e, pair, money(e[a]["usd"]), money(e[b_arm]["usd"]),
                                  e[a]["ok"] is True, e[b_arm]["ok"] is True) for e in valid_entries]
     # (2) every complete pair: an invalid row is wrong; cost as recorded, or the reservation (all_rows_cost)
-    costs = [(all_rows_cost(e[a], reserve_usd), all_rows_cost(e[b_arm], reserve_usd)) for e in complete]
+    costs = [(baseline_cost(e[a], reserve_usd), baseline_cost(e[b_arm], reserve_usd)) for e in complete]
     known = all(x is not None and y is not None for x, y in costs)
-    all_pairs = [baseline_pair(e, pair, x or 0.0, y or 0.0, pair_valid(e[a]) and e[a]["ok"] is True,
-                               pair_valid(e[b_arm]) and e[b_arm]["ok"] is True)
+    all_pairs = [baseline_pair(e, pair, x or 0.0, y or 0.0, baseline_valid(e[a]) and e[a]["ok"] is True,
+                               baseline_valid(e[b_arm]) and e[b_arm]["ok"] is True)
                  for e, (x, y) in zip(complete, costs)]
     strata = {}
     for stratum in sorted({p.stratum for p in valid_pairs}):
@@ -501,15 +520,17 @@ def baseline_block(rows: list[dict], pair: tuple[str, str], reserve_usd: float |
     primary = pairs whose two rows have no interference mark (a marked row removes the whole pair);
     sensitivity = all pairs. Each runs three analyses: valid pairs, all rows (invalid = wrong, cost = reservation),
     cluster bootstrap over valid pairs. Verdict: BS.baseline_verdict (the statistical part only)."""
-    entries = list(pair_rows(rows, pair).values())
     a, b_arm = pair
+    # a task with only one arm's row (a run stopped mid-task) is not a pair: it is in neither analysis
+    entries = [e for e in pair_rows(rows, pair).values() if a in e and b_arm in e]
     free = [e for e in entries if outside_free(e, pair)]
     passes = {"primary": baseline_pass(free, pair, reserve_usd, reps, seed, weights),
               "sensitivity": baseline_pass(entries, pair, reserve_usd, reps, seed, weights)}
     arm_rows = {arm: [r for r in rows if r["arm"] == arm] for arm in pair}
     flagged = {arm: sum(bool(r.get("interference")) for r in group) for arm, group in arm_rows.items()}
     bias = BS.interference_bias(flagged[a], len(arm_rows[a]), flagged[b_arm], len(arm_rows[b_arm]))
-    unknown_cost_units = sum(money(r.get("usd")) is None for r in rows)
+    unknown_cost_units = sum(money(r.get("usd")) is None or r.get("cost_complete") is False
+                             or r.get("invalid_reason") == "cost_unknown" for r in rows)
     verdict_input = {name: {"valid": result["valid_pairs"], "all_rows": result["all_rows"],
                             "cluster": {"cluster": result["cluster"]}} for name, result in passes.items()}
     return {"seed": seed, "reps": reps, "ratio_direction": "B/A", "pair": list(pair),

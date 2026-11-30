@@ -525,3 +525,36 @@ def test_cli_baseline_json_text_and_flag_errors(tmp_path):
                  ["--paired", "--baseline", "--weights", "S1=0.5"]):
         result = run_cli(tmp_path, *base, *args)
         assert result.returncode == 2 and result.stderr, args
+
+
+def test_task_with_only_one_arm_is_not_a_pair_and_does_not_crash():
+    rows = pair_rows(10)
+    rows.pop()                                               # the last task has no ccxroute row (run stopped)
+    out = block(rows, planned_pairs=10)
+    assert out["interference"]["pairs_total"] == 9 and out["sensitivity"]["n_pairs_complete"] == 9
+
+
+def test_invalid_row_with_a_known_cost_is_charged_its_reservation():
+    """Analysis 2: an environment_error row that cost 0.01 but reserved 5.0 counts 5.0, so a fast failure cannot
+    lower an arm's total (pre-registration 4.1). A path_hits row is invalid the same way."""
+    rows = pair_rows(10)
+    for r in rows:
+        if r["arm"] == "ccxroute" and r["episode"] == 3:
+            r.update(environment_error=True, usd=0.01, known_usd=0.01, reserved_usd=5.0)
+        if r["arm"] == "ccxroute" and r["episode"] == 4:
+            r.update(path_hits=["/etc/passwd"], reserved_usd=4.0)
+    out = block(rows, planned_pairs=10)["sensitivity"]
+    expected = sum(1 + t / 100 for t in range(1, 11) if t not in (3, 4)) + 5.0 + 4.0
+    assert out["all_rows"]["cost"]["total_b"] == pytest.approx(expected)
+    assert out["n_pairs_valid"] == 8 and out["all_rows"]["b"] == 2
+    # no reservation anywhere: the cost of an invalid row cannot be stated
+    for r in rows:
+        r.pop("reserved_usd", None)
+    assert block(rows, planned_pairs=10)["sensitivity"]["all_rows"]["cost_known"] is False
+
+
+def test_incomplete_cost_rows_count_as_unknown_cost_units():
+    rows = pair_rows(10)
+    for r in rows[:5]:
+        r["cost_complete"] = False
+    assert block(rows, planned_pairs=10)["unknown_cost_units"] == 5
