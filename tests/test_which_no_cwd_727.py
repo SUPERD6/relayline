@@ -217,7 +217,7 @@ def test_no_direct_shutil_which_left_outside_the_helper():
 def test_no_helper_program_started_by_bare_name():
     """`git`, `taskkill`, `tasklist` are started through runners.exe_path, never as a bare name in an argv.
     Only the literal `run([...` / `Popen([...` / `call([...` / `check_output([...` form is seen: an argv first put in a
-    variable, a tuple, a different helper name or a line break after `(` is not caught (reviewing new launches is
+    variable, a tuple or a different helper name is not caught (a line break after `(` is; reviewing new launches is
     still a human job)."""
     pattern = re.compile(r"""(?:run|Popen|call|check_output)\(\s*\[\s*["'](git|taskkill|tasklist)["']""")
     offenders = []
@@ -273,6 +273,18 @@ def test_path_entries_that_are_not_absolute_are_skipped(planted, monkeypatch):
     real = _exe(bin_dir / "tool727.exe")
     monkeypatch.setenv("PATH", os.pathsep.join([*entries, str(bin_dir)]))
     assert nc(runners.which("tool727")) == nc(real)
+
+
+@win
+def test_root_relative_path_entry_without_a_drive_is_skipped(tmp_path):
+    """`\\dir` is "absolute" to Python 3.11 and relative to 3.13; either way it depends on the current drive, so it is
+    skipped. The same directory with its drive letter is searched."""
+    real = _exe(tmp_path / "rooted727" / "tool727.exe")
+    with_drive = str(real.parent)
+    without_drive = os.path.splitdrive(with_drive)[1]
+    assert without_drive.startswith("\\")
+    assert runners.which("tool727", path=without_drive) is None
+    assert nc(runners.which("tool727", path=with_drive)) == nc(real)
 
 
 @win

@@ -108,8 +108,9 @@ def which(name: str, path: str | None = None, exts: tuple[str, ...] | None = Non
     NeedCurrentDirectoryForExePath says no (that is the `NoDefaultCurrentDirectoryInExePath` environment variable,
     which we cannot ask every user to set); passing `path=` does not help in any of them. So on Windows the PATH
     directories are walked here and the answer is an absolute path. Only absolute PATH entries are searched: an
-    empty entry, "." , a relative directory, a drive-relative `C:bin` and an unexpanded `%VAR%\\bin` would all
-    resolve against the current directory, so they are skipped.
+    empty entry, "." , a relative directory, a drive-relative `C:bin`, a root-relative `\\bin` (no drive) and an unexpanded `%VAR%\\bin` would all
+    resolve against the current directory or its drive (and Python 3.11 and 3.13 disagree on whether `\\bin` is
+    absolute), so only an entry with a drive letter or a UNC share is searched and the rest are skipped.
 
     Differences from `shutil.which`, besides the current directory: a PATHEXT that is unset or empty falls back to
     `.COM;.EXE;.BAT;.CMD` (shutil's default is longer); a name that already ends in one of those extensions is tried
@@ -126,7 +127,7 @@ def which(name: str, path: str | None = None, exts: tuple[str, ...] | None = Non
     seen: set[str] = set()
     for d in raw.split(os.pathsep):
         d = d.strip().strip('"')
-        if not d or not os.path.isabs(d) or os.path.normcase(d) in seen:
+        if not d or not (os.path.splitdrive(d)[0] and os.path.isabs(d)) or os.path.normcase(d) in seen:
             continue
         seen.add(os.path.normcase(d))
         for n in names:
