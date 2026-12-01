@@ -87,6 +87,15 @@ REVIEW_715_R2 = [
     # separate values that look like options
     "git log -n --output=x", "git blame -L --output=x a.py",
 ]
+# PR #761: zsh with EXTENDED_GLOB (a user's ~/.zshrc may set it) expands these into the names of the files in the
+# directory, a file named `--output=globhit.txt` among them; each wrote a file on Ubuntu and macOS CI (zsh 5.9) while
+# readguard let it through. `ls ^a.txt` stays allowed on purpose: ls has no option that writes (the same reason
+# globs after readers were never refused).
+ZSH_PATTERNS = ["git log ^a.txt", "git log HEAD ^a.txt", "git diff ^a.txt", "git diff HEAD ^HEAD", "git log ^HEAD",
+                "git show ^b.py", "git blame ^dir", "git diff ^--output=x", "git diff ^-c", "git diff ^-", "git diff ^a.txt~b",
+                "git diff a#--output=globhit.txt", "git diff HEAD~1 ^--ext-diff", "git diff -- ^dir", "git diff HEAD~1 -- ^a.txt",
+                "git log HEAD ^", "git diff ''^a.txt", "git diff a#", "git diff -#-output=x", "git status ^x",
+                "git ls-files ^a.txt", "git rev-parse ^HEAD"]
 ALLOWED = ["git status", "git status --short", "git status --porcelain", "git diff", "git diff HEAD~1",
            "git diff --stat", "git diff --cached", "git log -p", "git log -p -3", "git log --oneline -5",
            "git log --format='%H %s'", "git log --format='%H'", "git log --format='%H' | head",
@@ -94,7 +103,7 @@ ALLOWED = ["git status", "git status --short", "git status --porcelain", "git di
            "git diff -- 'dir with space/文件.txt'", "git log @{u}..HEAD", "git log HEAD@{1}",
            "git diff 2>&1 | head -50", "git log --oneline 2>/dev/null", "git diff >/dev/null", "git diff 1>&2", "ls",
            "ls -la src", "ls sh", "git diff # --output=x", "GIT_PAGER=cat git log", "PAGER=cat git log",
-           "git --no-pager diff", "git diff --no-ext-diff --no-textconv", "git diff -- a#b", "git diff --word-diff",
+           "git --no-pager diff", "git diff --no-ext-diff --no-textconv", "git diff -- 'a#b'", "git log '^HEAD'", "git log HEAD^ HEAD^^", "git diff HEAD~2 HEAD^{commit}", "ls ^a.txt", "git diff --word-diff",
            "git log --grep='a$b'", "git blame a.py", "git diff ~/x", "wc -l a.py && head -20 a.py", "git log --oneline -n 3", "git diff --name-only", "ls -la",
            "git diff -- --output=x", "git log -n 5 --stat", "git log -5", "git log -n5", "git diff -U3",
            "git blame -L 10,20 a.py", "git blame -L10,20 a.py", "git ls-files", "git ls-files -o --exclude-standard",
@@ -122,6 +131,12 @@ def test_review_715_inputs_are_refused(cmd):
 @pytest.mark.parametrize("cmd", REVIEW_715_R2)
 def test_review_715_second_round_inputs_are_refused(cmd):
     assert check(cmd), repr(cmd)
+
+
+@pytest.mark.parametrize("cmd", ZSH_PATTERNS)
+def test_zsh_pattern_characters_in_a_git_word_are_refused(cmd):
+    reason = check(cmd)
+    assert reason and "glob" in reason, (cmd, reason)
 
 
 @pytest.mark.parametrize("cmd", OTHER_REFUSED)

@@ -16,7 +16,11 @@ tricks:
 - git: only the global options in `GIT_GLOBAL`, only the subcommands in `GIT_SUBCOMMANDS`, and for each only the
   options listed for it, spelled in full (`--op`, `--outp` and every other abbreviation are refused because they are
   not in a list); values of `--format` / `--pretty` may not ask for a signature (`%G`);
-- no unquoted `*`, `?`, `[` anywhere in a git command (a file named `--output=x` would expand into an option);
+- no unquoted `*`, `?`, `[` anywhere in a git command (a file named `--output=x` would expand into an option), nor
+  zsh's other pattern characters that can match a name starting with `-` (with `EXTENDED_GLOB`, which a user's
+  ~/.zshrc may set): `^` at the start of a word (`git log ^HEAD` is `everything but HEAD`: every file, a file named
+  `--output=x` among them, becomes an argument) and `#` inside a word (`a#--output=x` matches `--output=x`). Measured
+  on Ubuntu and macOS CI (zsh 5.9, #706); quote them (`'^HEAD'`), mid-word `^` (`HEAD^`) and `~` stay allowed;
 - no environment assignment except `GIT_PAGER=cat` / `PAGER=cat` (or empty);
 - no output redirection except to /dev/null, no here-documents, no `$` outside single quotes, backticks, process
   substitution, brace expansion (nested too), C0 control characters other than tab and newline; anything it cannot
@@ -214,7 +218,7 @@ def _lex(cmd: str) -> list[tuple[str, object]]:
             word = cur()
             if word.raw_assign is None:
                 word.raw_assign = bool(re.match(r"[A-Za-z_][A-Za-z0-9_]*\+?=", cmd[i:])) and not word.text
-            if c in "*?[":
+            if c in "*?[#" or (c == "^" and not word.text):     # `#` here is mid-word: at a word start it is a comment
                 word.glob = True
             elif c == "{":
                 depth += 1
@@ -254,8 +258,8 @@ def _commands(tokens: list[tuple[str, object]]) -> list[list[Word]]:
 def _check_git(args: list[Word]) -> None:
     for w in args:
         if w.glob:
-            raise Refuse(f"unquoted glob characters in a git argument ({w.text}) are not allowed in read mode; "
-                         "quote the pattern and let git match it")
+            raise Refuse(f"unquoted glob characters in a git argument ({w.text}: `*` `?` `[`, a word-initial `^`, "
+                         "a `#` inside a word) are not allowed in read mode; quote the pattern and let git match it")
     k = 0
     while k < len(args) and args[k].text.startswith("-"):     # git's own options, before the subcommand
         if args[k].text not in GIT_GLOBAL:

@@ -26,6 +26,13 @@ it, Linux may), and on macOS also the system `/bin/bash` (3.2) when `bash` on PA
 `<shell> -c <command>`; bash with `--noprofile --norc`, zsh with `-f` (no startup files), so a developer's rc files
 change nothing. Not modelled: the options and aliases Claude Code captures from a user's rc file.
 
+zsh is also run with extra options that change splitting and globbing (`ZSH_OPTION_SETS`: `extendedglob`, `kshglob`
++`shglob`, `nullglob`, `globsubst`+`shwordsplit`, `rcquotes`+`ignorebraces`), because Claude Code sources the user's
+`~/.zshrc`; `_ZSH_FORMS` puts zsh's pattern characters (`^x`, `x#`, `x~y`, `<1-9>`, `(a|b)`, `*(.)`, `=cmd`...) in front
+of every kind of command. Those runs found the bypass fixed in `ccx/readguard.py` (a word-initial `^`, a `#` in a word).
+Only paths that appear in the corpus are covered: a write elsewhere cannot be seen, so a test asserts that every
+absolute path in an executed input lies inside the sandbox (or under /dev/). Permission bits are compared on POSIX.
+
 Time: executions run in parallel batches; a batch that changes the tree is replayed one command at a time from a copy
 of the pristine tree to name the culprit. `CCX_READGUARD_EXEC_MAX` caps how many allowed inputs are executed per shell
 (default 2500 on Windows, 9000 elsewhere; 0 = all). When it is lower than the number allowed, the sample is every k-th allowed input in corpus order (k =
