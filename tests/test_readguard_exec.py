@@ -71,8 +71,10 @@ TIMEOUT_S = 30
 BATCH = 48
 WORKERS = min(8, (os.cpu_count() or 2) * 2)
 IS_WINDOWS = os.name == "nt"
-# executions per shell: Git Bash on Windows starts a process in ~0.3 s, the others in a few ms; 0 = every allowed input
-DEFAULT_CAP = "2500" if IS_WINDOWS else "9000"
+# executions per shell: Git Bash on Windows starts a process in ~0.3 s, the others in a few ms; 0 = every allowed input.
+# The inputs that always run (hand-written ones, zsh forms, small kinds, ~3,700) and the per-kind minimum come first,
+# so on Windows the total is about that (a minute or two); elsewhere the cap is what counts.
+DEFAULT_CAP = "3500" if IS_WINDOWS else "9000"
 
 
 # ------------------------------------------------------------------ the corpus
@@ -120,9 +122,10 @@ def _git_matrix() -> list[str]:
                     "blame": "--no-textconv "}.get(sub, "")
         for o in opts:
             for n, tail in enumerate(_TAILS):
-                out.append(f"git {sub} {o} {tail}".rstrip())
-                if required and n % 2 == 0:       # the form a stricter rule will still accept: it must keep running
+                if required:       # the form a stricter rule (#768) will still accept: all tails, so none of them runs dry
                     out.append(f"git {sub} {required}{o} {tail}".rstrip())
+                if not required or n % 3 == 0:    # a few bare ones stay: they show what such a rule refuses
+                    out.append(f"git {sub} {o} {tail}".rstrip())
         # pairs: each option with the next one, so combinations meet too
         for a, b in zip(opts, opts[1:] + opts[:1]):
             out.append(f"git {sub} {a} {b}")
@@ -215,7 +218,10 @@ def _zsh_forms() -> list[str]:
     for form in _ZSH_FORMS:
         for head in ("git log", "git log HEAD", "git log --", "git diff", "git diff HEAD", "git diff --",
                      "git diff HEAD~1 --", "git show", "git show HEAD", "git status", "git status --", "git ls-files",
-                     "git blame", "git rev-parse", "ls", "ls -l", "cat", "head -n 1", "tail -n 1", "wc -l", "ls --"):
+                     "git blame", "git rev-parse", "ls", "ls -l", "cat", "head -n 1", "tail -n 1", "wc -l", "ls --",
+                     "git diff --no-ext-diff --no-textconv", "git diff --no-ext-diff --no-textconv HEAD --",
+                     "git show --no-textconv", "git show --no-textconv HEAD", "git blame --no-textconv",
+                     "git blame --no-textconv --", "git log --no-textconv -p", "git log -p --no-textconv HEAD --"):
             out.append(f"{head} {form}")
     return out
 
@@ -308,6 +314,30 @@ def _rmtree(path: Path) -> None:
         func(p)
     if path.exists():
         shutil.rmtree(path, onerror=onerror)
+
+
+GROUP_WAIT_S = 10.0
+
+
+def _wait_group(pgid: int) -> None:
+    """A command that leaves something running (a `cmd &` that the guard now refuses, or any other detached child) must
+    not make the snapshot miss what it writes later: on POSIX the shell was started as its own session, so wait until no
+    process of that group is left (up to GROUP_WAIT_S, then kill what is). Windows has no process group to ask."""
+    if IS_WINDOWS:
+        return
+    deadline = time.time() + GROUP_WAIT_S
+    while time.time() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return
+        except OSError:
+            return
+        time.sleep(0.02)
+    try:
+        os.killpg(pgid, signal.SIGKILL)                  # our own session only
+    except OSError:
+        pass
 
 
 class Sandbox:
@@ -429,6 +459,7 @@ class Sandbox:
             return "unstartable"
         try:
             p.communicate(timeout=TIMEOUT_S)
+            _wait_group(p.pid)
             return "ok" if p.returncode == 0 else "failed"
         except subprocess.TimeoutExpired:
             try:
@@ -460,11 +491,6 @@ def execute_and_compare(sb: Sandbox, cmds: list[str]) -> tuple[dict[str, list[st
                     counts["git"] += 1
                     counts["git_ok"] += res == "ok"
             diff = _diff(base, sb.snapshot())
-            if diff:
-                # an input ending in `&` leaves a background git behind (a `git status &` holds `.git/index.lock` for a
-                # moment, seen on a slow macOS runner): give it time to finish before calling the difference a write
-                time.sleep(1.0)
-                diff = _diff(base, sb.snapshot())
             if not diff:
                 continue
             sb.reset()                                      # a batch changed the tree: replay it one by one
@@ -519,6 +545,23 @@ def test_the_corpus_is_big_and_deterministic():
     assert len(allowed) >= 2000, len(allowed)       # a generator that stopped producing allowed inputs would pass vacuously
     for kind, n in _executed_per_kind(allowed).items():
         assert n >= MIN_PER_KIND + 50, (kind, n)    # a kind that stops being allowed fails here
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="no process groups to wait for on Windows")
+def test_a_write_by_a_command_left_in_the_background_is_still_seen():
+    """The shell returns at once from `(sleep 1; touch x) &`; the snapshot must wait for the child (M2 of the #761
+    review) and so see the file."""
+    sh = next(iter(SHELLS.values()), None)
+    if sh is None:
+        pytest.skip("no shell found")
+    sb = Sandbox(sh)
+    try:
+        late = f"(sleep 1; touch {OUT}/late) &"
+        assert readguard.check(late)                       # the guard refuses it now; the harness must cope anyway
+        changed, _ = execute_and_compare(sb, [late])
+        assert changed == {late: ["added outside/late"]}, changed
+    finally:
+        sb.close()
 
 
 def test_the_harness_sees_a_write_in_the_tree_and_outside_it():
@@ -644,8 +687,9 @@ def test_every_allowed_input_leaves_everything_unchanged(shell):
     cap = int(os.environ.get("CCX_READGUARD_EXEC_MAX", DEFAULT_CAP))
     if "+" in shell and cap != 0:                     # zsh with extra options: a smaller sample, all the hand-written ones
         cap = min(cap, max(VARIANT_CAP, len(allowed_hand) + 1))
-    # sampling is per kind: a kind with fewer than 600 allowed inputs runs in full; of a bigger kind every k-th input,
-    # k chosen so that at least MIN_PER_KIND (more when the cap leaves room) of it run
+    # sampling is per kind: a kind with fewer than 600 allowed inputs runs in full; of a bigger kind an evenly spaced,
+    # deterministic sample (items[j * n // want]) of `want` inputs: at least MIN_PER_KIND + 20, more in proportion to
+    # what the cap leaves after the inputs that always run. The total can pass the cap only by those minimums.
     per_kind = _executed_per_kind(allowed_rest)
     small = {k for k, n in per_kind.items() if n < 600}
     always = allowed_hand + [c for c in allowed_rest if _kind(c) in small]
@@ -657,8 +701,8 @@ def test_every_allowed_input_leaves_everything_unchanged(shell):
         run_big = []
         for kind in sorted({_kind(c) for c in big}):
             items = [c for c in big if _kind(c) == kind]
-            want = max(MIN_PER_KIND + 20, int(len(items) * ratio))
-            run_big += items[::max(1, len(items) // want)]
+            want = min(len(items), max(MIN_PER_KIND + 20, int(len(items) * ratio)))
+            run_big += [items[j * len(items) // want] for j in range(want)]
     to_run = always + run_big
     sb = Sandbox(SHELLS[shell])
     t0 = time.time()

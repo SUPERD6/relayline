@@ -24,8 +24,10 @@ read them differently. Everything is an allow-list; nothing is a list of known t
   `{...}` only right after `@` or `^` (`@{u}`, `HEAD^{commit}`). Everything else (`!`, `<`, a leading `^` or `=`, ...)
   must be quoted. zsh reads these as patterns that can match a name starting with `-` (a file called `--output=x`
   becomes an option), most of them only with options such as `EXTENDED_GLOB` that a user's ~/.zshrc may set;
-- an unquoted `(` after the first word of a command is refused (a subshell there is never needed; in zsh it is a
-  glob group), and so is a `#`: inside a word, and also one that starts a comment which has any text after it (zsh
+- an unquoted `&` that runs a command in the background is refused (`&&`, `&>`, `>&`, `|&` are judged as before): the
+  command would go on running after the check and after the execution test's last look at the tree;
+- an unquoted `(` after the first word of a command or after a redirection is refused (a subshell there is never
+  needed; in zsh it is a glob group), and so is a `#`: inside a word, and also one that starts a comment which has any text after it (zsh
   takes the `#` after a `(...)` group as an ordinary character, so the "comment" would be commands bash never sees).
   This applies to the readers too, whose other arguments are not restricted. Measured on Ubuntu and macOS CI (zsh
   5.9, #706, #780); only what the execution test's corpus contains is covered;
@@ -276,15 +278,21 @@ def _lex(cmd: str) -> list[tuple[str, object]]:
 def _commands(tokens: list[tuple[str, object]]) -> list[list[Word]]:
     """Group tokens into simple commands; check every redirection on the way."""
     cmds: list[list[Word]] = [[]]
+    redirected = False                               # a redirection already came in this command
     k = 0
     while k < len(tokens):
         kind, val = tokens[k]
         if kind == "op" and val in SEPARATORS:
-            if val == "(" and cmds[-1]:
+            if val == "&":
+                raise Refuse("running a command in the background (an unquoted `&`) is not allowed in read mode: "
+                             "nothing here needs it, and a command left running after the check is one it did not see")
+            if val == "(" and (cmds[-1] or redirected):
                 raise Refuse("an unquoted `(` after a word is not allowed in read mode (zsh reads it as a glob group, "
                              "and what follows may not be what it looks like); put the word in single quotes")
             cmds.append([])
+            redirected = False
         elif kind == "op":
+            redirected = True
             if k + 1 >= len(tokens) or tokens[k + 1][0] != "word":
                 raise Refuse(f"cannot parse: `{val}` without a target")
             target = tokens[k + 1][1].text           # type: ignore[union-attr]

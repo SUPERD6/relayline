@@ -110,6 +110,12 @@ ZSH_M1 = ["git log --format=%^y -1", "git log --pretty=format:^y -1", "git show 
           "git diff {-a}-output=globhit.txt", "git diff {-}-output=x", "git diff {-,}-output=x", "git diff -{-}output=x",
           "git diff {a-c}-output=x", "git diff {--}output=x", "git log HEAD^{a,b}", "git log HEAD^{1..2}", "git log x{y}",
           "git diff -<1-9>/dev/null", "git diff <-> /dev/null"]
+# PR #761 review: a command left running in the background is one the guard did not see to the end
+BACKGROUND = ["git status &", "git log -1 & git status", "git diff &", "ls & ls", "git status\ngit diff &",
+              "(git status) &", "git status && git log &", "git diff 2>&1 &"]
+# a `(` after a redirection is as much in argument position as one after a word
+REDIRECT_THEN_PAREN = [">/dev/null (ls)#", "2>/dev/null (cat)", "git diff >/dev/null (a|b)", "> /dev/null (ls)", "2>&1 (ls)",
+                       "git status 2>&1 (ls)#"]
 ALLOWED = ["git status", "git status --short", "git status --porcelain", "git diff", "git diff HEAD~1",
            "git diff --stat", "git diff --cached", "git log -p", "git log -p -3", "git log --oneline -5",
            "git log --format='%H %s'", "git log --format='%H'", "git log --format='%H' | head",
@@ -152,6 +158,23 @@ def test_review_715_second_round_inputs_are_refused(cmd):
 def test_zsh_pattern_characters_in_a_git_word_are_refused(cmd):
     reason = check(cmd)
     assert reason and "unquoted" in reason, (cmd, reason)
+
+
+@pytest.mark.parametrize("cmd", BACKGROUND)
+def test_background_runs_are_refused(cmd):
+    reason = check(cmd)
+    assert reason and "background" in reason, (cmd, reason)
+
+
+def test_and_and_redirections_with_ampersands_still_pass():
+    for ok in ("git status && git log", "git diff &> /dev/null", "git diff 2>&1 | head -3", "git status |& head -2",
+               "git diff 1>&2", "wc -l a.py && head -20 a.py"):
+        assert check(ok) is None, ok
+
+
+@pytest.mark.parametrize("cmd", REDIRECT_THEN_PAREN)
+def test_a_paren_after_a_redirection_is_refused(cmd):
+    assert check(cmd), cmd
 
 
 @pytest.mark.parametrize("cmd", ZSH_H1)
