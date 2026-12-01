@@ -39,7 +39,7 @@ from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _w
 from .prompts import (CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_WRITE, _policy_rejections,
-                      PROJECT_NOTES, PROJECT_NOTES_SLIM,
+                      with_project_notes,
                       is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
 from .merge import REVIEW_LINE
@@ -785,15 +785,12 @@ def run(req: Request, p: Paths) -> dict:
     # lead's shared context attached; never ccx's read-only reviewer or a read task
     lead_note = LEAD_NOTE if shared and req.mode == "write" and not reviewer else ""
     guidance_line = GUIDANCE_LINE.format(path=guidance_path) if slim else ""
-    # #733: only Claude + read + the switch on; every other prompt stays byte for byte as before
-    notes_line = ((PROJECT_NOTES_SLIM if slim else PROJECT_NOTES)
-                  if req.to == "claude" and req.mode == "read" and read_project_notes(cfg) else "")
     def make_fresh_prompt():
         return (PROMPT_SLIM if slim else PROMPT).format(
             guidance_line=guidance_line,
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief,
             mode_text=mode_text, selfcheck=selfcheck, lead_note=lead_note,
-            context_line=(f"Project context (read first): {ctx}\n" if ctx else "") + notes_line,
+            context_line=f"Project context (read first): {ctx}\n" if ctx else "",
             memory_line=(f"User background index (open only if the task needs it): {p.memory_index}\n"
                          if p.memory_index.exists() else "") + _brief_notes(p, cfg, req.to, brief, req.cwd.resolve()),
         )
@@ -1043,8 +1040,15 @@ def run(req: Request, p: Paths) -> dict:
                       "run, and the MCP servers in its .mcp.json start when MCP is on, in this read-only run "
                       "(see docs/threat-model.md)", file=sys.stderr, flush=True)
         from .timeouts import deadline_prompt
+        sent = prompt
+        # #733: decided per attempt, on the CLI that really runs: Claude's own CLI (not through a provider), read mode,
+        # not ccx's reviewer, switch on. A fallback or capacity switch to Codex gets the fresh prompt without it.
+        if cli == "claude" and not extra and req.mode == "read" and not reviewer and read_project_notes(cfg):
+            sent = with_project_notes(prompt, slim)
+            if sent != prompt and prompt is first_prompt and not record["attempts"]:
+                (run_dir / "prompt.md").write_text(user_words.attach(sent, words), encoding="utf-8")
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
-                           prompt=deadline_prompt(user_words.attach(prompt, words), cfg, timeout),
+                           prompt=deadline_prompt(user_words.attach(sent, words), cfg, timeout),
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
         env = {**extra, **(run_env(req.mode) if run_env else {})}
         child_env = _child_env(cli, run_id, env, provider=bool(extra), clean_home=chome)
