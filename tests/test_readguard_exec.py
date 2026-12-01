@@ -124,12 +124,20 @@ def _git_matrix() -> list[str]:
             for n, tail in enumerate(_TAILS):
                 if required:       # the form a stricter rule (#768) will still accept: all tails, so none of them runs dry
                     out.append(f"git {sub} {required}{o} {tail}".rstrip())
-                if not required or n % 3 == 0:    # a few bare ones stay: they show what such a rule refuses
+                if not required or n % 3 == 0 or sub == "blame":   # bare ones stay: what such a rule refuses (blame
+                    # takes no `--no-textconv` before #768, so its bare family has to stand on its own until then)
                     out.append(f"git {sub} {o} {tail}".rstrip())
         # pairs: each option with the next one, so combinations meet too
         for a, b in zip(opts, opts[1:] + opts[:1]):
             out.append(f"git {sub} {a} {b}")
             out.append(f"git --no-pager {sub} {b} {a} -- a.txt")
+        if sub in ("status", "blame", "ls-files", "rev-parse"):     # the small kinds: every pair of listed options
+            listed = sorted(flags) + [f"{n}={v}" for n, vals in sorted(valued.items()) for v in (sorted(vals) if vals else ["1"])]
+            for a in listed:
+                for b in listed:
+                    out.append(f"git {sub} {a} {b}" + (" a.txt" if sub == "blame" else ""))
+                    if required:
+                        out.append(f"git {sub} {required}{a} {b}" + (" a.txt" if sub == "blame" else ""))
     for g in sorted(readguard.GIT_GLOBAL) + ["-c", "-C", "--git-dir=.", "--work-tree=.", "--attr-source", "-p",
                                              "--paginate", "--exec-path=.", "--namespace=x", "--super-prefix=x",
                                              "--bare", "--no-replace-objects", "--config-env=a=b"]:
