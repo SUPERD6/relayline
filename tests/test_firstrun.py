@@ -52,6 +52,22 @@ class TestFirstDelegation(FirstEnv):
                      env={"CLAUDECODE": "1"})                  # detected, not named: the same
         self.assertFalse(out["delegated"])
 
+    def test_the_cheaper_self_note_needs_a_person_and_a_very_small_task(self):
+        # #741: README promises the stderr note only for a person at a terminal with a task that scores T0
+        big = "Refactor the auth module across src/ to use the new token store, update all callers and add tests"
+        r = self.ccx("run", "--to", "codex", "--mode", "read", "--dry-run", big)       # a person, but not a small task
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("cheaper", r.stderr)
+        self.assertNotIn("cheaper_self", json.loads(r.stdout).get("route", {}))
+        r = self.ccx("run", "--to", "codex", "--mode", "read", "--dry-run", "--force",
+                     "Summarise README.md in three lines", env={"CLAUDECODE": "1"})  # a lead's call, forced through
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("cheaper", r.stderr)
+        r = self.ccx("run", "--to", "codex", "--mode", "read", "--dry-run", "Summarise README.md in three lines",
+                     env={"CLAUDECODE": "1"})                  # a lead's call, small: refused on stdout, silent on stderr
+        self.assertEqual(r.stderr.strip(), "")
+        self.assertFalse(json.loads(r.stdout)["delegated"])
+
     def test_who_counts_as_a_person(self):
         self.assertTrue(person_named_to("user", "codex"))
         self.assertFalse(person_named_to("user", "auto"))

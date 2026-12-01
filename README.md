@@ -48,8 +48,8 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 ```
 
 The last line is a read-only first try: Codex reads the `README.md` in your current folder and answers in three lines, on the cheapest model. Run it inside a git project that has its own `README.md` and no unstaged edits to it; elsewhere the `--check` fails, or passes while Codex summarises a file that is not there. The `--check` passes only if the run left `README.md` untouched; ccx runs it itself.
-From your own terminal, `--to` delegates even a very small task (stderr notes that doing it yourself is cheaper);
-when a lead session calls ccx, a task that small is still turned back to it.
+From your own terminal (no Claude Code or Codex session around ccx), `--to` delegates even a task that scores as very small, with one stderr line that doing it yourself is cheaper (a larger task gets no such line);
+when a lead session calls ccx (an agent's subprocess counts), a task that small is still turned back to it: `delegated: false` in the JSON on stdout, nothing on stderr.
 The hub `ccx setup` asks about is one folder of your own for shared memory, skills and the record of every run.
 
 Then the job ccx is for, a chore with a check that says whether it is done (in your project, with your test command; the test file the `--check` names must already exist, or ccx stops before starting the sub-agent):
