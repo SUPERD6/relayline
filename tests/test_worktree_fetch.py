@@ -14,6 +14,7 @@ from test_stop import StopEnv, wait_for
 from ccx import workspace
 from ccx.config import load_config, worktree_fetch, worktree_fetch_timeout
 from ccx.runners import group_flags, kill_tree, pid_alive
+from _argv_names import bare
 
 
 REAL_RUN = subprocess.run
@@ -160,7 +161,7 @@ class TestWorktreeFetch(UpstreamRepo):
         info = {}
         with mock.patch.object(workspace.subprocess, "Popen", wraps=REAL_POPEN) as popen:
             wt = workspace.make_worktree(self.work, "no-fetch", base_info=info)
-        self.assertFalse(any(c.args[0][:2] == ["git", "fetch"] for c in popen.call_args_list))
+        self.assertFalse(any(bare(c.args[0])[:2] == ["git", "fetch"] for c in popen.call_args_list))
         self.assertEqual(info, {"base_behind": 0})
         self.assertEqual(wt, workspace.canonical(self.work.parent / ".ccx-worktrees" / self.work.name / "no-fetch"))
 
@@ -171,7 +172,7 @@ class TestWorktreeFetch(UpstreamRepo):
         proc.communicate.side_effect = [subprocess.TimeoutExpired("git fetch", 2), ("", "")]
 
         def popen(args, *a, **kw):
-            if args[:2] == ["git", "fetch"]:
+            if bare(args)[:2] == ["git", "fetch"]:
                 fetches.append((args, kw))
                 return proc
             return REAL_POPEN(args, *a, **kw)
@@ -181,7 +182,7 @@ class TestWorktreeFetch(UpstreamRepo):
                 mock.patch("ccx.runners.kill_tree", return_value=True) as kill:
             wt = workspace.make_worktree(self.work, "timeout", base_info=info)
         self.assertEqual(len(fetches), 1)
-        self.assertEqual(fetches[0][0], ["git", "fetch", "--", "origin", "main"])
+        self.assertEqual(bare(fetches[0][0]), ["git", "fetch", "--", "origin", "main"])
         self.assertEqual(fetches[0][1]["stdin"], subprocess.DEVNULL)
         for key, value in group_flags().items():
             self.assertEqual(fetches[0][1][key], value)
@@ -199,15 +200,15 @@ class TestWorktreeFetch(UpstreamRepo):
         def popen(args, *a, **kw):
             calls.append(args)
             proc = REAL_POPEN(args, *a, **kw)
-            if args[:2] == ["git", "fetch"]:
+            if bare(args)[:2] == ["git", "fetch"]:
                 proc.communicate = mock.Mock(wraps=proc.communicate)
                 fetches.append(proc)
             return proc
 
         with mock.patch.object(workspace.subprocess, "Popen", popen):
             workspace.make_worktree(self.work, "order")
-        fetch = next(i for i, args in enumerate(calls) if args[:2] == ["git", "fetch"])
-        add = next(i for i, args in enumerate(calls) if args[:3] == ["git", "worktree", "add"])
+        fetch = next(i for i, args in enumerate(calls) if bare(args)[:2] == ["git", "fetch"])
+        add = next(i for i, args in enumerate(calls) if bare(args)[:3] == ["git", "worktree", "add"])
         self.assertLess(fetch, add)
         fetches[0].communicate.assert_called_once_with(timeout=15)
 

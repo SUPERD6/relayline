@@ -121,6 +121,218 @@ def test_missing_first_receipt_fields_are_unknown_and_poison_session(field):
     assert state.cumulative == 0
 
 
+# #662: a background task that finishes after the first turn starts a second turn, and the CLI prints a second
+# `result` in the same invocation. Numbers below are the two real receipts of one such unit, reduced to the counters.
+TWO_TURN = [
+    {"type": "result", "session_id": "s", "total_cost_usd": 0.1096408, "subtype": "success",
+     "usage": {"input_tokens": 18, "output_tokens": 4805, "cache_read_input_tokens": 108548,
+               "cache_creation_input_tokens": 12675},
+     "modelUsage": {"m": {"inputTokens": 18, "outputTokens": 4805, "cacheReadInputTokens": 108548,
+                          "cacheCreationInputTokens": 12675}}},
+    {"type": "result", "session_id": "s", "total_cost_usd": 0.1193798, "subtype": "success",
+     "usage": {"input_tokens": 2, "output_tokens": 228, "cache_read_input_tokens": 18590,
+               "cache_creation_input_tokens": 1399},
+     "modelUsage": {"m": {"inputTokens": 20, "outputTokens": 5033, "cacheReadInputTokens": 127138,
+                          "cacheCreationInputTokens": 14074}}},
+]
+
+
+def stream_of(*results):
+    return "\n".join(json.dumps(r) for r in results) + "\n"
+
+
+def test_last_turn_alone_is_still_unknown():
+    """The old reading: only the last result's usage is compared, so the cumulative modelUsage differs."""
+    assert P.LeadCost().observe(TWO_TURN[-1])["lead_usd"] is None
+
+
+def test_two_result_turns_are_summed_and_charged_the_cumulative_cost():
+    row = P.LeadCost().observe(P.lead_result(stream_of(*TWO_TURN), 0), True)
+    assert row["cost_cumulative_check"] is True and row["cost_errors"] == []
+    assert row["lead_usd"] == pytest.approx(0.1193798)
+    # the last turn's raw usage and the summed counters are kept apart
+    assert row["lead_result_usage"]["output_tokens"] == 228
+    assert row["lead_summed_usage"]["output_tokens"] == 5033 and row["lead_result_count"] == 2
+    assert "rule v2" in row["cost_basis"] and row["cost_basis"] != OLD_BASIS
+
+
+def test_single_result_row_has_count_one_and_the_new_basis():
+    row = P.LeadCost().observe(receipt(1))
+    assert row["lead_result_count"] == 1 and row["lead_summed_usage"] == row["lead_model_usage"]
+    assert row["cost_basis"] == P.COST_BASIS and row["cost_basis"] != OLD_BASIS
+
+
+OLD_BASIS = ("CLI session cumulative total_cost_usd minus previous validated cumulative; modelUsage counters "
+             "checked against summed per-invocation result.usage")
+
+
+def assistant(parent=None):
+    return {"type": "assistant", "parent_tool_use_id": parent, "message": {}}
+
+
+@pytest.mark.parametrize("tail", [[assistant()], [{"type": "system", "subtype": "init"}]])
+def test_run_cut_after_the_second_result_is_unknown(tail):
+    """3 turns, killed in turn 3: only two results are printed and their sum equals the turn-2 cumulative."""
+    fin = P.lead_result(stream_of(*TWO_TURN, *tail), 0)
+    row = P.LeadCost().observe(fin, True)
+    assert row["lead_usd"] is None and row["cost_cumulative_check"] is False
+    assert any("stream continues" in e for e in row["cost_errors"])
+
+
+def test_subagent_events_after_the_last_result_do_not_count_as_a_cut():
+    fin = P.lead_result(stream_of(*TWO_TURN, assistant(parent="toolu_1")), 0)
+    assert P.LeadCost().observe(fin, True)["lead_usd"] == pytest.approx(0.1193798)
+
+
+@pytest.mark.parametrize("rc", [None, 1, 143])
+def test_several_results_need_a_clean_exit(rc):
+    row = P.LeadCost().observe(P.lead_result(stream_of(*TWO_TURN), rc), True)
+    assert row["lead_usd"] is None and row["lead_summed_usage"] == dict.fromkeys(P.USAGE_COUNTERS)
+
+
+def test_model_cost_sum_must_match_total_cost():
+    first, second = (json.loads(json.dumps(r)) for r in TWO_TURN)
+    second["modelUsage"]["m"]["costUSD"] = 0.1193798
+    assert P.LeadCost().observe(P.lead_result(stream_of(first, second), 0), True)["lead_usd"] is not None
+    second["modelUsage"]["m"]["costUSD"] = 0.2
+    row = P.LeadCost().observe(P.lead_result(stream_of(first, second), 0), True)
+    assert row["lead_usd"] is None and "costUSD" in " ".join(row["cost_errors"])
+
+
+def replay(tmp_path, rows, name="rows.jsonl"):
+    source = tmp_path / name
+    for r in rows:
+        P.append_jsonl(source, r)
+    return P.recompute_rows(P.read_jsonl(source))
+
+
+def test_old_row_without_new_fields_replays_with_the_old_rule_and_label(tmp_path):
+    """A row written before rule v2: replayed from the row alone, same verdict, its own basis label, no v2 fields."""
+    fin = receipt(1)
+    old = {"tag": "t", "round": 1, "episode": 1, "turn": 1, "arm": "self", "session_id": "session",
+           "lead_cumulative_usd": COSTS[0], "lead_result_usage": fin["usage"],
+           "lead_model_usage": {k: sum(m[v] for m in fin["modelUsage"].values()) for k, v in P.USAGE_COUNTERS.items()},
+           "cost_basis": OLD_BASIS, "cost_complete": True, "ccx_usd": 0, "usd": COSTS[0], "lead_usd": COSTS[0]}
+    out = replay(tmp_path, [old])[0]
+    assert out["lead_usd"] == pytest.approx(COSTS[0]) and out["cost_basis"] == OLD_BASIS
+    assert "lead_summed_usage" not in out and "lead_result_count" not in out
+
+
+def test_v2_row_replays_from_its_own_fields(tmp_path):
+    row = P.LeadCost().observe(P.lead_result(stream_of(*TWO_TURN), 0), True)
+    row.update({"tag": "t", "round": 1, "episode": 1, "turn": 1, "arm": "self", "session_id": "s",
+                "cost_complete": True, "ccx_usd": 0, "usd": row["lead_usd"]})
+    out = replay(tmp_path, [row])[0]
+    assert out["lead_usd"] == pytest.approx(0.1193798) and out["lead_result_count"] == 2
+    # a v2 row that was unknown stays unknown
+    bad = dict(row, lead_summed_usage=dict.fromkeys(P.USAGE_COUNTERS))
+    assert replay(tmp_path, [bad], "bad.jsonl")[0]["lead_usd"] is None
+
+
+def v2_row(fin, **extra):
+    row = P.LeadCost().observe(fin, True)
+    row.update({"tag": "t", "round": 1, "episode": 1, "turn": 1, "arm": "self", "session_id": "s",
+                "cost_complete": True, "ccx_usd": 0, "usd": row["lead_usd"]}, **extra)
+    return row
+
+
+def test_runtime_unknown_from_cost_usd_stays_unknown_when_replayed_from_the_row(tmp_path):
+    first, second = (json.loads(json.dumps(r)) for r in TWO_TURN)
+    second["modelUsage"]["m"]["costUSD"] = 0.2   # not the cumulative total
+    row = v2_row(P.lead_result(stream_of(first, second), 0))
+    assert row["lead_usd"] is None and row["lead_cost_usd_ok"] is False
+    out = replay(tmp_path, [row])[0]
+    assert out["lead_usd"] is None and any("costUSD" in e for e in out["cost_errors"])
+
+
+def test_runtime_cut_error_stays_unknown_when_replayed_from_the_row(tmp_path):
+    row = v2_row(P.lead_result(stream_of(*TWO_TURN, assistant()), 0))
+    assert row["lead_usd"] is None and row["lead_result_error"]
+    assert replay(tmp_path, [row])[0]["lead_usd"] is None
+
+
+@pytest.mark.parametrize("tail", [{"type": "user"}, {"type": "system", "subtype": "task_notification"},
+                                  {"type": "rate_limit_event"}])
+def test_any_main_conversation_event_after_the_last_result_is_a_cut(tail):
+    row = P.LeadCost().observe(P.lead_result(stream_of(*TWO_TURN, tail), 0), True)
+    assert row["lead_usd"] is None
+
+
+def test_last_result_without_usage_still_counts_all_results():
+    first, second = (json.loads(json.dumps(r)) for r in TWO_TURN)
+    second.pop("usage")
+    fin = P.lead_result(stream_of(first, second), 0)
+    assert fin["lead_result_count"] == 2
+    row = P.LeadCost().observe(fin, True)
+    assert row["lead_result_count"] == 2 and row["lead_usd"] is None
+
+
+def test_costusd_is_skipped_when_absent_and_all_models_must_report_it_when_any_does():
+    first, second = (json.loads(json.dumps(r)) for r in TWO_TURN)
+    assert "costUSD" not in second["modelUsage"]["m"]
+    assert P.LeadCost().observe(P.lead_result(stream_of(first, second), 0), True)["lead_usd"] is not None
+    # two models, the counters split between them, only one reports costUSD
+    m = second["modelUsage"]["m"]
+    half = {k: v // 2 for k, v in m.items()}
+    other = {k: v - half[k] for k, v in m.items()}
+    half["costUSD"] = 0.1193798
+    second["modelUsage"] = {"a": half, "b": other}
+    row = P.LeadCost().observe(P.lead_result(stream_of(first, second), 0), True)
+    assert row["cost_cumulative_check"] is True and row["lead_cost_usd_ok"] is False and row["lead_usd"] is None
+
+
+def artifacts_with(tmp_path, stream_text):
+    stream = tmp_path / "artifacts" / "u1" / "streams" / "lead.jsonl"
+    stream.parent.mkdir(parents=True)
+    stream.write_text(stream_text, encoding="utf-8")
+    return tmp_path / "artifacts"
+
+
+@pytest.mark.parametrize("rc, known", [(0, True), (None, False), (1, False)])
+def test_artifacts_replay_of_a_multi_result_stream_reads_rc_from_the_row(tmp_path, rc, known):
+    artifacts = artifacts_with(tmp_path, stream_of(*TWO_TURN))
+    row = {"tag": "t", "round": 1, "episode": 1, "turn": 1, "arm": "self", "session_id": "s",
+           "streams": {"dir": "u1"}, "cost_complete": True, "ccx_usd": 0, "usd": 1}
+    if rc is not None:
+        row["rc"] = rc
+    out = P.recompute_rows([row], artifacts)[0]
+    assert (out["lead_usd"] is not None) is known
+    if known:
+        assert out["lead_usd"] == pytest.approx(0.1193798) and out["lead_result_count"] == 2
+
+
+def test_old_and_v2_rows_can_share_one_results_file(tmp_path):
+    fin = receipt(1)
+    old = {"tag": "t", "round": 1, "episode": 1, "turn": 1, "arm": "self", "session_id": "session",
+           "lead_cumulative_usd": COSTS[0], "lead_result_usage": fin["usage"],
+           "lead_model_usage": {k: sum(m[v] for m in fin["modelUsage"].values()) for k, v in P.USAGE_COUNTERS.items()},
+           "cost_basis": OLD_BASIS, "cost_complete": True, "ccx_usd": 0, "usd": COSTS[0], "lead_usd": COSTS[0]}
+    new = v2_row(P.lead_result(stream_of(*TWO_TURN), 0))
+    old_out, new_out = replay(tmp_path, [old, new])
+    assert old_out["cost_basis"] == OLD_BASIS and "lead_summed_usage" not in old_out
+    assert new_out["cost_basis"] == P.COST_BASIS and new_out["lead_result_count"] == 2
+    assert old_out["lead_usd"] == pytest.approx(COSTS[0]) and new_out["lead_usd"] == pytest.approx(0.1193798)
+
+
+@pytest.mark.parametrize("edit", ["counter", "bad_first", "session", "no_first_usage"])
+def test_two_result_turns_stay_unknown_when_anything_is_off(edit):
+    first, second = (json.loads(json.dumps(r)) for r in TWO_TURN)
+    if edit == "counter":
+        first["usage"]["output_tokens"] += 1
+    elif edit == "bad_first":
+        first["usage"]["input_tokens"] = "18"
+    elif edit == "session":
+        first["session_id"] = "other"
+    else:
+        first.pop("usage")
+    fin = P.lead_result(stream_of(first, second), 0)
+    assert P.LeadCost().observe(fin, fin.get("session_id") == "s")["lead_usd"] is None
+
+
+def test_single_result_stream_is_unchanged():
+    assert P.lead_result(stream_of(TWO_TURN[0])) == TWO_TURN[0]
+
+
 @pytest.mark.parametrize("value", [-1, float("nan"), float("inf"), True, "0.1"])
 def test_invalid_cumulative_values_are_unknown(value):
     fin = receipt(1)

@@ -18,6 +18,7 @@ from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..modes import resolve_mode
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve
+from ..runners import exe_path
 
 
 def _root(a) -> Path:
@@ -221,7 +222,7 @@ def item_runs(p, root: Path, it: dict) -> list[dict]:
 
 @functools.lru_cache(maxsize=64)
 def _top(root: str) -> str | None:
-    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True,
+    r = subprocess.run([exe_path("git"), "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 

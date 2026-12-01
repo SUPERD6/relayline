@@ -16,6 +16,7 @@ from pathlib import Path
 from . import ledger
 from .config import Paths, load_config, worktree_location
 from .verdicts import _hard_verdict, verify
+from .runners import exe_path
 
 # `git worktree add` reads every worktree already registered; one another `worktree add` is creating at that moment
 # has its .git/worktrees/<name>/ but no commondir yet, and git stops: "fatal: failed to read
@@ -101,7 +102,7 @@ def _upstream_state(root: Path, cfg: dict) -> dict | None:
         remote_branch = merge.removeprefix("refs/heads/")
         error = ""
         try:
-            proc = subprocess.Popen(["git", "fetch", "--", remote, remote_branch], cwd=root,
+            proc = subprocess.Popen([exe_path("git"), "fetch", "--", remote, remote_branch], cwd=root,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                     encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
                                     env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, **group_flags())
@@ -223,7 +224,7 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
     already made for it (deleting it first would read the worktrees again and meet the same race)."""
     from .config import WORKTREE_BASES, worktree_base
     cwd = canonical(cwd)
-    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd,
+    top = subprocess.run([exe_path("git"), "rev-parse", "--show-toplevel"], cwd=cwd,
                          capture_output=True, text=True, encoding="utf-8", errors="replace")
     if top.returncode != 0:
         raise RuntimeError("--worktree needs a git repository")
@@ -249,7 +250,7 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
         # start is a commit, which never sets up tracking; --no-track stays as a guard (branch.autoSetupMerge)
         args = ["--no-track", "-b", branch, str(wt), start] if start else ["-b", branch, str(wt)]
         for n in range(tries):
-            r = subprocess.run(["git", "worktree", "add", *args], cwd=root,
+            r = subprocess.run([exe_path("git"), "worktree", "add", *args], cwd=root,
                                capture_output=True, text=True, encoding="utf-8", errors="replace")
             if r.returncode == 0:
                 return wt
@@ -513,7 +514,7 @@ def _check_doubt(cmd: str, cwd: Path) -> dict:
 
 
 def _git(cwd: Path, *args: str) -> tuple[int, str]:
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                        stdin=subprocess.DEVNULL)
     return r.returncode, r.stdout.strip()
 
@@ -523,7 +524,7 @@ def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
 
     Decoded as UTF-8 (git on Windows and macOS always emits UTF-8). A POSIX name that is not valid UTF-8 still
     cannot be restored; it failed before too (it was quoted), so this is a known limit, not a regression."""
-    r = subprocess.run(["git", "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd, capture_output=True,
+    r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd, capture_output=True,
                        text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     return r.returncode, [x for x in r.stdout.split("\0") if x]
 
@@ -583,7 +584,7 @@ def full_tree(cwd: Path) -> str | None:
         env = {**os.environ, "GIT_INDEX_FILE": str(idx)}
 
         def g(*args: str) -> tuple[int, str]:
-            r = subprocess.run(["git", *args], cwd=top, capture_output=True, text=True, encoding="utf-8",
+            r = subprocess.run([exe_path("git"), *args], cwd=top, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", stdin=subprocess.DEVNULL, env=env)
             return r.returncode, r.stdout.strip()
         if g("add", "-A", "--", ".", ":(exclude).ccx", ":(exclude,glob)**/.ccx/**")[0] != 0:
@@ -621,7 +622,7 @@ def fix_delta(p: Paths, prev_id: str | None, cwd: Path) -> str | None:
         return None
     rc, top = _git(cwd, "rev-parse", "--show-toplevel")
     try:
-        r = subprocess.run(["git", "-c", "core.quotepath=off", "diff", end["tree"], now],
+        r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", "diff", end["tree"], now],
                            cwd=top if rc == 0 and top else cwd, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL)
     except OSError:
@@ -739,7 +740,7 @@ def unchanged(snap: dict | None, since: float | None = None) -> bool | None:
             return None
         if snap.get("head") and head != snap["head"]:
             return False
-        r = subprocess.run(["git", "diff", "--quiet", snap["base"], "--", ".", ":(exclude).ccx"], cwd=repo,
+        r = subprocess.run([exe_path("git"), "diff", "--quiet", snap["base"], "--", ".", ":(exclude).ccx"], cwd=repo,
                            capture_output=True, stdin=subprocess.DEVNULL)
         if r.returncode == 1:
             return False

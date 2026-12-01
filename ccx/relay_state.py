@@ -9,6 +9,7 @@ import subprocess
 import time
 import uuid
 from datetime import datetime, timezone
+from .runners import exe_path
 
 
 def utc_now() -> str:
@@ -28,7 +29,7 @@ def atomic_json(path: Path, value: dict) -> None:
 
 
 def git(cwd: Path, *args: str, timeout: float = 2) -> str:
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, encoding="utf-8", errors="replace",
+    r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, encoding="utf-8", errors="replace",
                        stdin=subprocess.DEVNULL, timeout=timeout)
     if r.returncode:
         raise ValueError("relay requires a Git workspace: " + r.stderr.strip())
@@ -179,7 +180,7 @@ def ignore_warning(cwd: Path, *, mark: bool = True) -> str | None:
         marker = folder / ".ignore-warned"
         if marker.exists():
             return None
-        r = subprocess.run(["git", "check-ignore", "-q", ".ccx"], cwd=cwd, capture_output=True,
+        r = subprocess.run([exe_path("git"), "check-ignore", "-q", ".ccx"], cwd=cwd, capture_output=True,
                            stdin=subprocess.DEVNULL, timeout=2)
         if r.returncode != 1:        # 0 = ignored; 128/other = not a repo or Git trouble: stay quiet
             return None

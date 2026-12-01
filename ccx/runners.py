@@ -96,11 +96,77 @@ def classify(text: str) -> str:
     return "error"
 
 
+_WIN_PATHEXT = ".COM;.EXE;.BAT;.CMD"
+_LAUNCH_EXTS = (".exe", ".com")        # what CreateProcess itself adds to a bare name; .cmd/.bat go through cmd.exe
+
+
+def which(name: str, path: str | None = None, exts: tuple[str, ...] | None = None) -> str | None:
+    """`shutil.which` that never finds a program through the current directory on Windows (#727).
+
+    A task repository is untrusted: a `node.exe` / `claude.cmd` / `git.exe` it carries must not win over the
+    program on PATH. `shutil.which` searches "." first on Windows in Python 3.11, and in 3.12+ unless
+    NeedCurrentDirectoryForExePath says no (that is the `NoDefaultCurrentDirectoryInExePath` environment variable,
+    which we cannot ask every user to set); passing `path=` does not help in any of them. So on Windows the PATH
+    directories are walked here and the answer is an absolute path. Only absolute PATH entries are searched: an
+    empty entry, "." , a relative directory, a drive-relative `C:bin`, a root-relative `\\bin` (no drive) and an unexpanded `%VAR%\\bin` would all
+    resolve against the current directory or its drive (and Python 3.11 and 3.13 disagree on whether `\\bin` is
+    absolute), so only an entry with a drive letter or a UNC share is searched and the rest are skipped.
+
+    Differences from `shutil.which`, besides the current directory: a PATHEXT that is unset or empty falls back to
+    `.COM;.EXE;.BAT;.CMD` (shutil's default is longer); a name that already ends in one of those extensions is tried
+    as written only; double quotes around a PATH entry are removed; and `exts`, when given, replaces PATHEXT
+    (`exe_path` passes `.exe`/`.com`). A name with a directory part or a drive (`.\\x`, `C:\\x`) is an explicit path
+    and goes to `shutil.which` unchanged, as does everything on Linux and macOS."""
+    if os.name != "nt" or os.path.isabs(name) or any(c in name for c in "/\\:"):
+        return shutil.which(name, path=path)
+    raw = os.environ.get("PATH", "") if path is None else path
+    wanted = exts if exts is not None else tuple((os.environ.get("PATHEXT") or _WIN_PATHEXT).split(";"))
+    wanted = tuple(e for e in wanted if e)
+    low = name.lower()
+    names = [name] if any(low.endswith(e.lower()) for e in wanted) else [name + e for e in wanted]
+    seen: set[str] = set()
+    for d in raw.split(os.pathsep):
+        d = d.strip().strip('"')
+        if not d or not (os.path.splitdrive(d)[0] and os.path.isabs(d)) or os.path.normcase(d) in seen:
+            continue
+        seen.add(os.path.normcase(d))
+        for n in names:
+            cand = os.path.join(d, n)
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                return cand
+    return None
+
+
+_EXE_CACHE: dict[tuple[str, str], str] = {}
+
+
+def exe_path(name: str) -> str:
+    """What to put first in an argv that starts a helper program by its bare name (`git`, `taskkill`...). On Windows
+    that is the absolute path of an `.exe`/`.com` on PATH: a bare name handed to `subprocess` is searched for in the
+    parent process's current directory too (measured: a planted `gh.exe` ran when the parent had no
+    `NoDefaultCurrentDirectoryInExePath` in its own environment), and a `.cmd`/`.bat` is never chosen, because Python
+    starts those through cmd.exe without escaping the arguments. Raises FileNotFoundError when there is none
+    (what `subprocess` would have raised). Elsewhere the name itself: nothing changes on Linux and macOS."""
+    if os.name != "nt":
+        return name
+    key = (name, os.environ.get("PATH", ""))
+    hit = _EXE_CACHE.get(key)
+    if hit and os.path.isfile(hit):
+        return hit
+    found = which(name, exts=_LAUNCH_EXTS)
+    if not found:
+        raise FileNotFoundError(f"{name} (.exe) not found on PATH")
+    _EXE_CACHE[key] = found
+    return found
+
+
 def find_bin(agent: str) -> str | None:
     override = os.environ.get(f"CCX_{agent.upper()}_BIN")
     if override:
+        if os.name == "nt" and not os.path.isabs(override) and not any(c in override for c in "/\\:"):
+            return which(override)             # a bare program name: PATH decides, never the current directory
         return override
-    found = shutil.which(agent) or (shutil.which(agent + ".cmd") if os.name == "nt" else None)
+    found = which(agent) or (which(agent + ".cmd") if os.name == "nt" else None)
     if found or os.environ.get("CCX_NO_LOCATE"):     # tests set it: never find a real CLI by itself
         return found
     try:                                  # not on PATH: the adapter may know where its app keeps it
@@ -229,7 +295,7 @@ def kill_tree(pid: int | None) -> bool:
         return False
     try:
         if os.name == "nt":
-            r = subprocess.run(["taskkill", "/PID", str(int(pid)), "/T", "/F"], capture_output=True,
+            r = subprocess.run([exe_path("taskkill"), "/PID", str(int(pid)), "/T", "/F"], capture_output=True,
                                stdin=subprocess.DEVNULL, timeout=30)
             return r.returncode == 0
         import signal

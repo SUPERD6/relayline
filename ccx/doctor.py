@@ -10,6 +10,7 @@ import sys
 from . import memory
 from .config import Paths, claude_home, codex_home, load_config, worktree_location
 from .runners import bin_argv, find_bin
+from .runners import which as runners_which
 from .sync import BEGIN, PLUGIN, codex_hook_needs_call_operator, plugin_tools
 
 
@@ -257,8 +258,7 @@ def _inside(here: str, p: str) -> bool:
 def standalone_ccx_version(copies: dict[str, str], which=None, run=None) -> str | None:
     """Version of the ccx on PATH that is not a plugin copy (the pipx one), from `ccx --version`; None when there is
     none or it cannot be read. Used when doctor itself runs from the plugin copy (Claude Code's Bash tool)."""
-    import shutil
-    found = (which or shutil.which)("ccx")
+    found = (which or runners_which)("ccx")
     if not found:
         return None
     real = os.path.normcase(os.path.realpath(found))
@@ -333,8 +333,7 @@ def plugin_ccx(tools: list[str], which=None) -> tuple[str, str]:
     """The relayline plugin carries its own copy of ccx: its hooks and Claude Code's Bash tool run that one. A
     terminal, Codex as the lead and `ccx setup` need ccx installed too; say so when it isn't (the copy the plugin
     puts on the Bash tool's PATH doesn't count)."""
-    import shutil
-    found = (which or shutil.which)("ccx")
+    found = (which or runners_which)("ccx")
     inside = found and any(os.path.normcase(str(h / "plugins")) in os.path.normcase(found)
                            for h in (claude_home(), codex_home()))
     where = "enabled in " + " and ".join(tools)

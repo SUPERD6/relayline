@@ -131,7 +131,7 @@ def test_node_batch_shim_on_path_fails_closed(tmp_path, name):
     shim = _entry_only(tmp_path)
     other = tmp_path / "elsewhere"
     other.mkdir()
-    with patch("ccx.semantic_cli.shutil.which", return_value=str(other / name)):
+    with patch("ccx.semantic_cli.which", return_value=str(other / name)):
         with pytest.raises(ValueError, match="batch shim"):
             direct_argv([str(shim), "queue", "--message", NASTY])
 
@@ -139,6 +139,6 @@ def test_node_batch_shim_on_path_fails_closed(tmp_path, name):
 def test_node_exe_found_on_path_is_accepted(tmp_path):
     shim = _entry_only(tmp_path)
     node = tmp_path / "elsewhere" / "node.exe"
-    with patch("ccx.semantic_cli.shutil.which", return_value=str(node)):
+    with patch("ccx.semantic_cli.which", return_value=str(node)):
         out = direct_argv([str(shim), "queue", "--message", NASTY])
     assert out[0] == str(node) and out[1].endswith("codex.js") and out[-1] == NASTY

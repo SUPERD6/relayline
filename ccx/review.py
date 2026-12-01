@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .runners import without_launcher_vars
+from .runners import exe_path
 
 if TYPE_CHECKING:
     from .config import Paths
@@ -107,7 +108,7 @@ _OUT_OF_SCOPE = re.compile(r"^\s*\[must\][\s:—–-]*[(\[]?\s*(out[- ]of[- ]sco
 
 def _git(cwd: Path, *args: str) -> str:
     try:
-        r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=30,
+        r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, timeout=30,
                            stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
                            env=without_launcher_vars(os.environ))
         return r.stdout if r.returncode == 0 else ""

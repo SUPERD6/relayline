@@ -86,6 +86,8 @@ def capture(to: str, mode: str, parallel: bool = False, subagent: dict | None = 
                          "guidance": Path(g.group(1)).read_text(encoding="utf-8") if g and Path(g.group(1)).is_file() else None,
                          "env": {k: env.get(k) for k in ENV_KEYS}, "child_env": dict(env)})
             res = todo.pop(0) if todo else {"status": "done", "summary": "ok"}
+            if res.get("_kind"):                    # a failed attempt, e.g. {"_kind": "quota"} (#733: fall back to Codex)
+                return (Outcome(ok=False, kind=res["_kind"], error=res["_kind"]), "", "")
             return (Outcome(ok=True, kind="ok", result=res, session_id="s-1"), "", "")
         delegate.execute = fake_execute
         model, effort = MODELS[to]

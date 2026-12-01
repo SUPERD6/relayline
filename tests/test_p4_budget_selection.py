@@ -100,7 +100,13 @@ def test_observed_overrun_is_charged_and_stops_next_task(fake_engine, monkeypatc
     a.lead_budget = a.child_budget = 1.5
     a.budget = 4
     original = P.r5.r3.last_result
-    monkeypatch.setattr(P.r5.r3, "last_result", lambda out: {**original(out), "total_cost_usd": 5})
+    def overrun(out):
+        # A real overrun moves total_cost_usd and the models' costUSD together (their sum is checked since #662).
+        fin = original(out)
+        models = {k: {**v, "costUSD": 5} for k, v in fin["modelUsage"].items()}
+        return {**fin, "total_cost_usd": 5, "modelUsage": models}
+
+    monkeypatch.setattr(P.r5.r3, "last_result", overrun)
     assert P.run_experiment(a, tasks, P.schedule(tasks)) == 2
     assert len(log.read_text(encoding="utf-8").splitlines()) == 1
     event, = P.read_jsonl(a.out.with_suffix(".events.jsonl"))
