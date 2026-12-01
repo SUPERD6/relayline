@@ -59,6 +59,20 @@ def test_switch_off_with_mcp_on_brings_the_repo_mcp_json_back():
     assert "--strict-mcp-config" not in argv and sources(argv) == []
 
 
+def test_fork_read_run_has_no_strict_flag_and_relies_on_setting_sources_alone():
+    """A --fork run skips claude_slim_flags: no --strict-mcp-config even with MCP off, so only --setting-sources user
+    keeps the repo's .mcp.json out."""
+    argv = B.capture("claude", "read", req_kw={**MID, "fork_lead": "lead-1"})["argv"]
+    assert "--fork-session" in argv and "--strict-mcp-config" not in argv and sources(argv) == ["user"]
+
+
+def test_warning_for_own_repo_sources_names_the_mcp_servers(capsys):
+    perm = ('[permissions.claude]\nread = ["--permission-mode", "dontAsk", "--allowed-tools", "Read",'
+            ' "--setting-sources=user,project"]\n')
+    B.capture("claude", "read", tiers_extra=perm)
+    assert ".mcp.json" in capsys.readouterr().err
+
+
 def test_write_with_mcp_on_is_not_changed_by_this_fix():
     """Out of scope for #731: a write run loads the repo's layers, so with MCP on its `.mcp.json` servers start."""
     argv = B.capture("claude", "write", req_kw={**MID, "mcp": True})["argv"]
