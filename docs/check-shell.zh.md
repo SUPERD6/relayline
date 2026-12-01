@@ -20,4 +20,30 @@ Linux/macOS 沿用原有 shell 路径。
 选择 Bash 的命令含反斜杠路径时，检查结果新增 `shell_warning`，提醒使用正斜杠或谨慎引用
 Windows 路径，因为 Bash 会解释转义符。
 
+## 任务目录里的裸程序名（Windows，默认关）
+
+cmd.exe 对不带目录的程序名（`git`、`ruff`）会先在当前目录找，验收的当前目录就是任务仓库或 worktree，之后才查 PATH。
+所以仓库自带的 `git.bat` 会顶替真 `git` 运行。设 `[check] no_cwd_exe = true`（`ccx config set check.no_cwd_exe true`）后，
+ccx 给验收命令的环境（传给 cmd.exe 的那份，不是 ccx 自己的）加上 `NoDefaultCurrentDirectoryInExePath=1`，cmd.exe 就不再搜当前目录。
+不信任的仓库请打开。实验性：只有工程检查，没有实测效果。
+
+这个变量会被验收命令下面的**整棵子进程树**继承，不只是第一个程序：验收里任何按裸名字启动程序的地方（`subprocess.run([...])`、
+`shell=True`、批处理文件）现在都只在 PATH 上找。独立审查实测：变量设成任何值都生效，`=0` 也一样，所以下游没法再把它关掉。
+代价，也就是打开后会坏的写法：
+
+- 按裸名字调仓库根目录里的脚本或程序：`gradlew build`、`mvnw test`、`make html`（Sphinx 的 `make.bat`）、`build.bat`、`test.cmd`；
+  要写成 `.\gradlew build` 等；
+- `cd sub && tool`：第一个词是 `cd`，下面说的提示不会出现；
+- 测试代码里按裸名字启动仓库根目录里的程序；
+- npm script 按裸名字调包根目录里的 `.cmd`（`node_modules/.bin` 在 PATH 上，那里的程序不受影响）。
+
+这样的验收失败、而且第一个词是目录里的文件、PATH 上又没有时，ccx 会在验收的 stderr 里加一行说明，文件名按磁盘上的实际大小写
+显示（`.\MyTool.bat`），PATHEXT 取自传给验收的环境。只解释这一种情况：第一个词是内建命令、或是在进程树更深处启动的程序，都没有提示。
+多数验收（`pytest`、`npm test`）本来就要执行仓库代码，所以开关主要对 `git diff --check`、`ruff check` 这类有意义。Linux、macOS 和
+Bash 路径（`export ...` 类验收，用绝对路径找 bash）不变。
+
+默认关，原因：README 和 `docs/` 里没有任何一句保证过验收不受仓库里同名程序影响，而上面的代价是实在的、没测过。同一个漏洞还让**子 agent
+自己**能放一个同名程序（`exit 0` 的 `ruff.cmd`）在它的 worktree 里让 `--check` 通过，这一条单独记在
+[#774](https://github.com/SUPERD6/relayline/issues/774)（见 [DECISIONS](DECISIONS.md)）。
+
 证据等级：使用隔离测试与假 agent CLI 的 **engineering check**；真实 agent 评测：**not run**。

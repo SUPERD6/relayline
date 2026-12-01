@@ -116,21 +116,21 @@ BACKGROUND = ["git status &", "git log -1 & git status", "git diff &", "ls & ls"
 # a `(` after a redirection is as much in argument position as one after a word
 REDIRECT_THEN_PAREN = [">/dev/null (ls)#", "2>/dev/null (cat)", "git diff >/dev/null (a|b)", "> /dev/null (ls)", "2>&1 (ls)",
                        "git status 2>&1 (ls)#"]
-ALLOWED = ["git status", "git status --short", "git status --porcelain", "git diff", "git diff HEAD~1",
-           "git diff --stat", "git diff --cached", "git log -p", "git log -p -3", "git log --oneline -5",
+ALLOWED = ["git status", "git status --short", "git status --porcelain", "git diff --no-ext-diff --no-textconv", "git diff --no-ext-diff --no-textconv HEAD~1",
+           "git diff --no-ext-diff --no-textconv --stat", "git diff --no-ext-diff --no-textconv --cached", "git log -p --no-textconv", "git log -p --no-textconv -3", "git log --oneline -5",
            "git log --format='%H %s'", "git log --format='%H'", "git log --format='%H' | head",
-           "git show HEAD", "git show HEAD:README.md", "git diff HEAD~1 -- '*.py'", "git diff HEAD~1 -- path", "git log -p --stat -n 5", "git diff HEAD~1 -- 'a b/中文.py'",
-           "git diff -- 'dir with space/文件.txt'", "git log @{u}..HEAD", "git log HEAD@{1}",
-           "git diff 2>&1 | head -50", "git log --oneline 2>/dev/null", "git diff >/dev/null", "git diff 1>&2", "ls",
-           "ls -la src", "ls sh", "git diff #", "GIT_PAGER=cat git log", "PAGER=cat git log",
-           "git --no-pager diff", "git diff --no-ext-diff --no-textconv", "git diff --no-ext-diff --no-textconv -- 'a#b'", "git log '^HEAD'", "git log HEAD^ HEAD^^",
-           "git diff --no-ext-diff --no-textconv HEAD~2 HEAD^{commit}", "ls ^a.txt", "git diff --word-diff",
-           "git log --grep='a$b'", "git blame a.py", "git diff ~/x", "wc -l a.py && head -20 a.py", "git log --oneline -n 3", "git diff --name-only", "ls -la",
-           "git diff -- --output=x", "git log -n 5 --stat", "git log -5", "git log -n5", "git diff -U3",
-           "git blame -L 10,20 a.py", "git blame -L10,20 a.py", "git ls-files", "git ls-files -o --exclude-standard",
+           "git show --no-textconv HEAD", "git show --no-textconv HEAD:README.md", "git diff --no-ext-diff --no-textconv HEAD~1 -- '*.py'", "git diff --no-ext-diff --no-textconv HEAD~1 -- path", "git log -p --no-textconv --stat -n 5", "git diff --no-ext-diff --no-textconv HEAD~1 -- 'a b/中文.py'",
+           "git diff --no-ext-diff --no-textconv -- 'dir with space/文件.txt'", "git log @{u}..HEAD", "git log HEAD@{1}",
+           "git diff --no-ext-diff --no-textconv 2>&1 | head -50", "git log --oneline 2>/dev/null", "git diff --no-ext-diff --no-textconv >/dev/null", "git diff --no-ext-diff --no-textconv 1>&2", "ls",
+           "ls -la src", "ls sh", "git diff --no-ext-diff --no-textconv #", "GIT_PAGER=cat git log", "PAGER=cat git log",
+           "git --no-pager diff --no-ext-diff --no-textconv", "git diff --no-ext-diff --no-textconv", "git diff --no-ext-diff --no-textconv -- 'a#b'", "git log '^HEAD'", "git log HEAD^ HEAD^^",
+           "git diff --no-ext-diff --no-textconv HEAD~2 HEAD^{commit}", "ls ^a.txt", "git diff --no-ext-diff --no-textconv --word-diff",
+           "git log --grep='a$b'", "git blame --no-textconv a.py", "git diff --no-ext-diff --no-textconv ~/x", "wc -l a.py && head -20 a.py", "git log --oneline -n 3", "git diff --no-ext-diff --no-textconv --name-only", "ls -la",
+           "git diff --no-ext-diff --no-textconv -- --output=x", "git log -n 5 --stat", "git log -5", "git log -n5", "git diff --no-ext-diff --no-textconv -U3",
+           "git blame --no-textconv -L 10,20 a.py", "git blame --no-textconv -L10,20 a.py", "git ls-files", "git ls-files -o --exclude-standard",
            "git rev-parse --show-toplevel", "git rev-parse --abbrev-ref HEAD", "git status --porcelain=v2",
-           "git log --since='2 weeks ago' --author='A B'", "git --no-pager log -1", "git -P diff",
-           "git log --date=iso --format='%h %ad %s'", "git diff --color=never", "git diff --stat=200",
+           "git log --since='2 weeks ago' --author='A B'", "git --no-pager log -1", "git -P diff --no-ext-diff --no-textconv",
+           "git log --date=iso --format='%h %ad %s'", "git diff --no-ext-diff --no-textconv --color=never", "git diff --no-ext-diff --no-textconv --stat=200",
            "cat README.md | head -5", "tail -n 20 a.log"]
 
 
@@ -167,8 +167,8 @@ def test_background_runs_are_refused(cmd):
 
 
 def test_and_and_redirections_with_ampersands_still_pass():
-    for ok in ("git status && git log", "git diff &> /dev/null", "git diff 2>&1 | head -3", "git status |& head -2",
-               "git diff 1>&2", "wc -l a.py && head -20 a.py"):
+    for ok in ("git status && git log", "git diff --no-ext-diff --no-textconv &> /dev/null", "git diff --no-ext-diff --no-textconv 2>&1 | head -3", "git status |& head -2",
+               "git diff --no-ext-diff --no-textconv 1>&2", "wc -l a.py && head -20 a.py"):
         assert check(ok) is None, ok
 
 
