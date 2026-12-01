@@ -70,6 +70,22 @@ SELFCHECK_CMD = ("The acceptance check is `{check}`; ccx runs it again afterward
                  "anything you are unsure of, or that the lead must decide, in open_questions.")
 
 
+# #735: a read-mode run with --check was told SELFCHECK_CMD ("List the check in commands_run and its outcome in
+# verification"). A read run has no shell (Claude's read allow-list has no Bash for it), so the sub-agent could not run
+# the check, wrote "not run" and reported partial while ccx's own run of the check passed (receipt: PARTIAL, ok: true).
+# For read mode the check is ccx's job alone, and not running it is said to be no reason for partial.
+SELFCHECK_CMD_READ = (ANSWER + "The acceptance check is `{check}`. ccx runs it itself after you finish; this run is "
+                      "read-only, so do not run it and do not try to. Not running it is not a reason to report partial, "
+                      "blocked or unverified: set status by whether the task itself is done. In verification say what you "
+                      "read or checked yourself; do not list the check in commands_run. Put anything you are unsure of, "
+                      "or that the lead must decide, in open_questions.")
+SELFCHECK_CMD_READ_SLIM = ("The acceptance check is `{check}`. ccx runs it itself after you finish; this run is "
+                           "read-only, so do not run it. Not running it is not a reason to report partial or "
+                           "unverified: set status by whether the task itself is done. In verification say what you "
+                           "read; do not list the check in commands_run. For a task that only asks for an answer, "
+                           "summary is the answer itself; put anything you are unsure of in open_questions.")
+
+
 # ccx's independent reviewer (review.py, caller "ccx-review", read mode) runs no tests: the builder's "run the
 # tests" Finish text contradicted its brief. Reading stays allowed through the shell, because a Codex reviewer reads
 # files only that way ("read-only" alone made gpt-6-luna/low say it had no tool to read files, E8 2026-10-24).
