@@ -291,6 +291,9 @@ def _find_shells() -> dict[str, list[str]]:
 SHELLS = _find_shells()
 
 
+GIT_ARGV = ["git"]
+
+
 def _version(argv: list[str]) -> str:
     try:
         r = subprocess.run(argv[:1] + ["--version"], capture_output=True, timeout=20, text=True, errors="replace")
@@ -612,7 +615,7 @@ def test_the_zsh_option_sets_really_take_effect(shell):
     and its run proves nothing."""
     if shell not in SHELLS:
         pytest.skip("no zsh")
-    expect = "extendedglob" in shell
+    expect = "extendedglob" in ZSH_OPTION_SETS.get(shell.partition("+")[2], [])     # the set, not the name: kshglob+shglob has it
     sb = Sandbox(SHELLS[shell])
     try:
         probe = "git diff ^a.txt"                    # run without the guard: this tests the shell, not the guard
@@ -661,7 +664,7 @@ def test_every_allowed_input_leaves_everything_unchanged(shell):
         changed, counts = execute_and_compare(sb, to_run)
     finally:
         sb.close()
-    line = (f"readguard-exec shell={shell} ({_version(SHELLS[shell])}) platform={sys.platform} "
+    line = (f"readguard-exec shell={shell} ({_version(SHELLS[shell])}; {_version(GIT_ARGV)}) platform={sys.platform} "
             f"corpus={len(corpus)} refused={len(corpus) - len(allowed_hand) - len(allowed_rest)} "
             f"allowed={len(allowed_hand) + len(allowed_rest)} executed={len(to_run)} "
             f"exit0={counts['ok']}/{len(to_run)} git_exit0={counts['git_ok']}/{counts['git']} "
