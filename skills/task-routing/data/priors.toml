@@ -88,6 +88,12 @@ output = 50.00
 [prices.haiku]
 cache_write_5m_mult = 1.25   # Anthropic: cache writes bill above input
 cache_write_1h_mult = 2.0    # headless claude -p writes its ~48.7k-token start-up prompt with 1h TTL
+# Haiku 5.5 is priced per request by prompt length (platform.claude.com/docs/en/about-claude/pricing, checked
+# 2026-12-01): a request whose prompt (fresh + cache writes + cache reads) is over 100,000 tokens pays 5x on every
+# line (input 0.50, 5m write 0.625, 1h write 1.00, read 0.05, output 2.50). The rates below are the <=100k tier; a
+# request ccx knows to be long gets the multiplier (learn.price_usd `requests=`; #759).
+long_prompt_tokens = 100000
+long_prompt_mult = 5.0
 input = 0.10
 cached = 0.01
 output = 0.50

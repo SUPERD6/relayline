@@ -142,6 +142,36 @@ def claude_inputs(lines) -> list[int]:
     return out
 
 
+def claude_request_usages(lines) -> list[dict]:
+    """One usage_dict per request of the main conversation (same selection and de-duplication by message.id as
+    `claude_inputs`; a message repeated per content block keeps its last line). Used to price a request by its own
+    prompt length (learn.price_usd `requests=`, #759); [] when the stream has none."""
+    from .runners import usage_dict
+    by_id: dict = {}
+    order: list = []
+    for line in lines:
+        if '"assistant"' not in line or '"usage"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("type") != "assistant" or e.get("isSidechain") or e.get("parent_tool_use_id"):
+            continue
+        m = e.get("message") or {}
+        u = m.get("usage")
+        if not u or m.get("model") == "<synthetic>":
+            continue
+        cc = u.get("cache_creation") or {}
+        key = m.get("id") if m.get("id") is not None else len(order)
+        if key not in by_id:
+            order.append(key)
+        by_id[key] = usage_dict(fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
+                                write_1h=cc.get("ephemeral_1h_input_tokens", 0) or 0,
+                                cached=u.get("cache_read_input_tokens", 0) or 0, out=u.get("output_tokens", 0) or 0)
+    return [by_id[k] for k in order]
+
+
 def codex_inputs(sid: str | None, since: float, home: Path | None = None) -> list[int]:
     """One entry per request the Codex session made since `since` (the attempt's start), from its rollout file."""
     if not sid:

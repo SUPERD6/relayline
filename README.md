@@ -83,7 +83,7 @@ ccx undo <run_id>            # if you don't want it: shows what would be restore
 
 ccx passes the run only when your `--check` passes when ccx runs it itself; `--review on` has another vendor's model
 read the diff; the JSON result carries the run id and the `check`, plus a `review` verdict when a review ran; the cost is
-in its last field, `recap` (`... check=passed review=pass cost=~$0.0026`, an API-equivalent estimate). A run that may
+in its last field, `recap` (`... check=passed review=pass cost=~$0.0026`, an API-equivalent estimate; when it differs a lot from the CLI's own reported cost, `recap` says so, see [where the cost figure comes from](https://github.com/SUPERD6/relayline/blob/main/docs/features.md#where-a-runs-cost-figure-comes-from-759)). A run that may
 edit files and has no `--check` gets a one-line reminder on stderr.
 
 `ccx -h` lists the everyday commands (run, resume, show, verify, q, undo, ui, mem, ...); `ccx advanced` (same as `ccx -h --all`) lists every group: the ones agents call to each other (board, say, reply, peek), the advanced ones (hub, several projects, install), maintenance, and the developer ones (trial, ab, bench) last, which also run as `ccx dev <command>`. Nothing was removed: old command lines work as before ([commands](https://github.com/SUPERD6/relayline/blob/main/docs/features.md#commands-everyday-first-nothing-removed)).

@@ -1168,7 +1168,14 @@ def run(req: Request, p: Paths) -> dict:
             if oc.session_id:
                 seen[oc.session_id] = codex_total
                 oc.usage = _add_children(oc.usage, oc.session_id, t0, kids)
-        ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0) if oc.usage else None
+        req_usages = None
+        if cli == "claude" and not extra and oc.usage:
+            try:                       # a request over the model's long-prompt threshold is priced higher (#759)
+                from . import reqstats
+                req_usages = reqstats.claude_request_usages(so.splitlines())
+            except Exception:  # noqa: BLE001 — only refines the estimate
+                req_usages = None
+        ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0, requests=req_usages) if oc.usage else None
         record["attempts"].append({
             **({"credential_guard": guard} if guard is not None else {}),
             **({"dispatch_phase": dispatch_phase} if cheap_dispatch else {}),
@@ -2078,6 +2085,26 @@ def _fix_progress(record: dict) -> str:
     return "fix completed" if status == "done" else f"fix attempted (status={status})"
 
 
+COST_GAP_RATIO, COST_GAP_MIN_USD = 0.25, 0.05
+
+
+def cost_gap_note(record: dict) -> str | None:
+    """Say so when ccx's estimate (`ae_usd`, from the price table) and the CLI's own `total_cost_usd` (`cost_usd`)
+    disagree by more than 25 % and 5 cents, over the attempts that have both (#759). The recap shows the estimate; the
+    CLI figure is the vendor's own count, so it is the one to trust when they differ. None when they agree, or when
+    either is unknown (Codex and DeepSeek report no dollar figure, so they never get this note)."""
+    est = cli = 0.0
+    for a in record.get("attempts") or []:
+        if a.get("ae_usd") is not None and a.get("cost_usd") is not None:
+            est += float(a["ae_usd"])
+            cli += float(a["cost_usd"])
+    if cli > 0 and abs(est - cli) >= COST_GAP_MIN_USD and abs(est - cli) / cli > COST_GAP_RATIO:
+        return (f"cost estimate ${est:.4f} differs from the CLI-reported ${cli:.4f} "
+                f"({'estimate may be low' if est < cli else 'estimate may be high'}; trust the CLI figure, "
+                f"`cost_usd` in run.json)")
+    return None
+
+
 def recap(record: dict, res: dict) -> str:
     """One line for the end of `ccx run`'s output (its last key), so a lead that pipes it through `tail` still has
     the run_id: status, check, review, API-equivalent cost and what to run next."""
@@ -2095,6 +2122,9 @@ def recap(record: dict, res: dict) -> str:
         usd = cc["ae_usd"]
     lead = f" needs_lead={res['needs_lead'].split(':')[0]}" if res.get("needs_lead") else ""
     notes = receipt_notes(res)
+    gap = cost_gap_note(record)
+    if gap:
+        notes.append(gap)
     if record.get("first_review") and review == "unclear":
         notes.append(f"{_fix_progress(record)}; independent re-review=unclear (not independently verified)")
     receipt = {"ok": record.get("ok"), "kind": record.get("kind"), **res}
