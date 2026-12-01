@@ -21,7 +21,7 @@ def _junction(link: Path, target: Path) -> None:
 
 
 def _fp(repo: Path, name: str = "lnk") -> str:
-    with patch("pathlib.Path.open", side_effect=AssertionError("must not read through the link")):
+    with patch("ccx.relay_state.Path.open", side_effect=AssertionError("must not read through the link")):
         return relay_state.fingerprint(repo, [name], float("inf"))
 
 
