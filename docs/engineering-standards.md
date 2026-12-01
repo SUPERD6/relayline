@@ -95,11 +95,15 @@ the pinned round-2 runs do not use it). The run then marks and goes on. Rules fo
 
 - New behavior starts off by default. Enable it by default only after its thresholds pass. A default change needs
   a decision linked to its report.
-- Exception, security fixes (#715, #730): a fix may start on without passing thresholds only if all of these hold.
-  (1) It removes a measured, specific risk in a protection that the mode already claims (for example read mode being
-  read-only), with a reproduction and the tool version and platform. (2) It only narrows what a run may do or load.
-  (3) A switch restores the old behavior. (4) A decision row records the evidence, the cost accepted and what was
-  not verified. (5) A fresh agent reviewed it independently. (6) It changes no default unrelated to that risk.
+- Exception for security fixes (#715, #730): a default with a switch may start on without passing thresholds only if
+  all of these hold. (1) It removes a measured, specific risk in a protection that the README, `docs/` or a config
+  comment already states (the decision row quotes that line), with a reproduction and the tool version and platform;
+  the risk was raised in an issue, and the decision row says who confirmed handling it as a security fix. (2) It only
+  narrows what a run may do, load or write out. (3) A switch restores the old behavior. (4) The decision row records
+  the evidence, the cost accepted (write "none" if none) and what was not verified. (5) A fresh agent that did not
+  write the change reviewed it independently. (6) It changes no default unrelated to that risk. The decision row
+  stands in for the report link the first rule asks for. The contract rule at the end of this section still applies.
+  Pure bug fixes are outside "new behavior starts off".
 - Mark features supported only by engineering checks as experimental.
 - Preserve commands and options as required by [AGENTS](../AGENTS.md). Stop investing in abandoned features:
   keep them off and experimental; spend no more on them.

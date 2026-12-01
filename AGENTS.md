@@ -37,7 +37,7 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
   fixing, reviewing, in CI or in an evaluation gets its own issue instead of growing the current PR (unless the
   current change caused it). Cutting something back means a switch, a default-off option or a "not recommended"
   note in the docs, not deleting the feature; a default changes only after a measured result clears its bar
-  (see [docs/engineering-standards.md](docs/engineering-standards.md)).
+  (the one exception: security fixes, [docs/engineering-standards.md](docs/engineering-standards.md) section 4).
 - The plan lives in [docs/ROADMAP.md](docs/ROADMAP.md) (tracker issue #528). Every task and phase hand-off goes through an issue or
   PR; when a result changes the plan, a PR updates `docs/ROADMAP*.md` and adds the reason to its adjustment log; the lead
   checks the roadmap once at the end of each phase.
