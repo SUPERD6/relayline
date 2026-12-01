@@ -460,6 +460,11 @@ def execute_and_compare(sb: Sandbox, cmds: list[str]) -> tuple[dict[str, list[st
                     counts["git"] += 1
                     counts["git_ok"] += res == "ok"
             diff = _diff(base, sb.snapshot())
+            if diff:
+                # an input ending in `&` leaves a background git behind (a `git status &` holds `.git/index.lock` for a
+                # moment, seen on a slow macOS runner): give it time to finish before calling the difference a write
+                time.sleep(1.0)
+                diff = _diff(base, sb.snapshot())
             if not diff:
                 continue
             sb.reset()                                      # a batch changed the tree: replay it one by one
