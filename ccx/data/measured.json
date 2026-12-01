@@ -136,9 +136,9 @@
     }
   ],
   "tests": {
-    "count": "268",
-    "date": "2026-10-24",
-    "en": "268, on Linux, Windows and macOS × Python 3.11–3.13 (logic only, not real CLIs)",
-    "zh": "268 个，Linux、Windows、macOS × Python 3.11–3.13（只证明逻辑，不证明真机）"
+    "count": null,
+    "date": "CI",
+    "en": "Linux, Windows and macOS × Python 3.11–3.13 (logic only, not real CLIs)",
+    "zh": "Linux、Windows、macOS × Python 3.11–3.13（只证明逻辑，不证明真机）"
   }
 }

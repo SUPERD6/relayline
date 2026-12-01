@@ -142,7 +142,7 @@ comments. Provider names resolve to their configured vendor, so DeepSeek through
 Cold start shows `ccx/data/ability-seed.json` as **separate, sourced workflow measurements**, never synthetic local
 runs or pooled model rates. All 16 entries come from [Measured](measured.md): hc1's self/builtin/ccx2 rows (right,
 cost per success and median wall); r5 self, builtin, r5d builtin2, r5f builtin and r5e/r5f/r5g/r5h ccx2 rows (same
-three columns, r5g cost/wall unknown); pg1's all-30 self/ccx2/direct rows (same columns); and r4's two published
+three columns, r5g cost/wall left empty: measured.md gives them only in a note, not in a table); pg1's all-30 self/ccx2/direct rows (same columns); and r4's two published
 cost-per-success numbers, $0.595 ccx2 / $0.567 self. r4's sample count, accuracy, wall and model are unknown;
 built-in model identities are also unknown. These are workflow costs (ccx2 includes a lead), from different task
 sets and versions; `code` is only a coarse benchmark family. They do not establish a vendor's strength at a
