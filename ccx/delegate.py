@@ -36,7 +36,7 @@ from .runners import BUILDERS, Outcome, execute, usage_dict, wall_now, without_l
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
 from .ledger import write_record as _write_record  # noqa: F401
 from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _within_budget, other  # noqa: F401
-from .prompts import (CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
+from .prompts import (READ_GIT_NOTE, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       is_policy_line, review_permission)
@@ -721,6 +721,10 @@ def run(req: Request, p: Paths) -> dict:
         # the CLI the reviewer runs on (a provider agent runs on another one's): its tools decide the wording
         pv = provider_of(cfg, req.provider or req.to)
         mode_text = review_permission(pv.get("agent", "claude") if pv else req.to)
+    if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True):
+        _pv = provider_of(cfg, req.provider or req.to)
+        if (_pv.get("agent", "claude") if _pv else req.to) == "claude":
+            mode_text += READ_GIT_NOTE       # #682: how to write the git commands ccx's read-mode check lets through
     if not req.allow_subagents:
         # codex-cli 0.164 offers its multi_agent v2 tools (spawn_agent ...) even with both features disabled and
         # --ignore-user-config (checked 2026-10-24), so the rule has to be said; the spend watchdog stays as backstop
@@ -1045,6 +1049,11 @@ def run(req: Request, p: Paths) -> dict:
             from .readguard import git_guard_env
             env.update(git_guard_env({**os.environ, **env}, run_dir))
         child_env = _child_env(cli, run_id, env, provider=bool(extra), clean_home=chome)
+        if git_env_on:
+            # `git -c` writes GIT_CONFIG_PARAMETERS, which outranks the GIT_CONFIG_COUNT entries above; the caller's
+            # own value would keep a `core.fsmonitor` of theirs alive in the guarded environment
+            for k in [k for k in child_env if k.upper() == "GIT_CONFIG_PARAMETERS"]:
+                child_env.pop(k)
         from .credential_guard import protect, record_guard
         try:
             guard = protect(cli, inv, cfg, req.cwd, child_env)

@@ -26,13 +26,17 @@ Repository config that runs programs by itself (#682, #747) is handled in two pl
 command line: (1) `git_guard_env` gives the sub-agent's process environment `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` /
 `GIT_CONFIG_VALUE_n` entries, which outrank the repository's own config (`core.fsmonitor`, `core.hooksPath` for the
 hooks `git status` / `git diff` run when they refresh the index, `log.showSignature`, every `gpg.*.program`), plus
-`GIT_OPTIONAL_LOCKS=0`; (2) `diff.external` and `diff.<name>.textconv` cannot be switched off from the environment
+`GIT_OPTIONAL_LOCKS=0` (that keeps `git status` from rewriting the index; `git diff` rewrites it anyway),
+`diff.submodule=short`, `protocol.allow=never` and `GIT_NO_LAZY_FETCH=1` (a partial clone's automatic fetch of a missing
+object runs `remote.<name>.uploadpack` / `core.sshCommand`); (2) `diff.external` and `diff.<name>.textconv` cannot be switched off from the environment
 (measured: an empty or `false` value makes git try to run it) and their names are not known in advance, so `git diff`
 must carry `--no-ext-diff --no-textconv`, `git show` / `git blame` / a `git log` that prints a patch must carry
 `--no-textconv`, and `--pretty` / `--format` take only a built-in name or a literal format (a `pretty.<name>` alias
-from the repo config can expand to `%G?`). Not covered: `filter.<name>.clean` / `.process` drivers (run by `git status`,
-`git diff`, `git blame`, `git ls-files -m` for files with a `filter=` attribute; names unknown in advance, no value
-that stops them was found).
+from the repo config can expand to `%G?`); `git status` takes no `-v` / `--verbose` (it prints the staged diff through
+textconv and takes no `--no-textconv`). Not covered (#765): `filter.<name>.clean` / `.process` drivers, run by `git status`,
+`git diff`, `git blame`, `git ls-files -m` for any file with a `filter=` attribute (from `.gitattributes`,
+`.git/info/attributes` or `core.attributesFile`) whose stat does not match the index; names unknown in advance, no
+value that stops them was found. So a plain `git status` can still run a program the repository names.
 
 Standard library only and no package imports: Claude Code starts this file directly with ccx's own interpreter."""
 from __future__ import annotations
@@ -90,7 +94,7 @@ _SEPARATE = {"log": {"-n"}, "show": {"-n"}, "blame": {"-L"}}
 _STUCK = {"log": ("-n", "-U"), "show": ("-n", "-U"), "diff": ("-U",), "blame": ("-L",)}
 GIT_SUBCOMMANDS: dict[str, tuple[set, dict]] = {
     "status": ({"-s", "--short", "-b", "--branch", "--porcelain", "--long", "-u", "-uno", "-unormal", "-uall",
-                "--ignored", "-z", "--show-stash", "--ahead-behind", "--no-ahead-behind", "-v", "--verbose"},
+                "--ignored", "-z", "--show-stash", "--ahead-behind", "--no-ahead-behind"},
                {"--porcelain": {"v1", "v2"}, "--untracked-files": {"no", "normal", "all"},
                 "--ignored": {"traditional", "no", "matching"}}),
     "diff": (_DIFF_FLAGS | {"--cached", "--staged", "--merge-base", "--exit-code", "--quiet"}, dict(_DIFF_VALUED)),
@@ -280,6 +284,12 @@ def _require_no_program_flags(sub: str, opts: list[str]) -> None:
     elif sub == "log" and any(o in _LOG_PATCH or o.startswith(("--unified", "-U")) for o in opts):
         need = ["--no-textconv"]
     missing = [o for o in need if o not in opts]
+    if missing and sub in ("show", "blame"):
+        # neither is in the default read permissions (`git status|diff|log` only), so a retry with the option would be
+        # refused by the permissions: point at the Read tool; the option stays the way for a run that allows them
+        raise Refuse(f"git {sub} is not in the default read-mode permissions and can run the repository's own "
+                     f"`diff.<name>.textconv` program; to see a file's content use the Read tool. If your read "
+                     f"permissions do allow it, write `git {sub} {' '.join(need)} ...`")
     if missing:
         raise Refuse(f"git {sub} must be written with {' '.join(missing)} in read mode: the repository's own config "
                      "can name a program (`diff.external`, `diff.<name>.textconv`) that this command would run. "
@@ -408,19 +418,29 @@ def git_guard_env(base: Mapping[str, str], scratch: Path) -> dict[str, str]:
     two paths that must name nothing (an empty hooks folder, a program that does not exist: git then reports the
     signature as unverifiable instead of running anything).
 
+    `GIT_CONFIG_PARAMETERS` (what `git -c` writes) outranks all of these, so a caller that has it must drop it from the
+    child's environment (ccx/delegate.py does).
+
     Not here, and why: `diff.external` and `diff.<name>.textconv` (no value turns them off, see
-    `_require_no_program_flags`), `filter.<name>.clean` / `.process` (not covered)."""
+    `_require_no_program_flags`), `filter.<name>.clean` / `.process` (not covered: #765)."""
     no_hooks = scratch / "no-hooks"
     no_hooks.mkdir(parents=True, exist_ok=True)
     no_gpg = str(scratch / "no-gpg" / "gpg").replace("\\", "/")
     pairs = [("core.fsmonitor", "false"), ("core.hooksPath", str(no_hooks).replace("\\", "/")),
              ("log.showSignature", "false"), ("gpg.program", no_gpg), ("gpg.openpgp.program", no_gpg),
-             ("gpg.x509.program", no_gpg), ("gpg.ssh.program", no_gpg)]
+             ("gpg.x509.program", no_gpg), ("gpg.ssh.program", no_gpg),
+             # `diff.submodule=diff` in the repo config makes `git diff` / `git log -p` / `git show` start a process in
+             # the submodule, which does not get --no-textconv (measured)
+             ("diff.submodule", "short"),
+             # a partial clone fetches a missing object by itself, which runs `remote.<name>.uploadpack`, `ext::` urls,
+             # `core.sshCommand`, `core.gitProxy` (measured: GIT_NO_LAZY_FETCH below stops it; this key also stops it,
+             # and on a git older than 2.45, which has no such variable, it is the only layer; not measured there)
+             ("protocol.allow", "never")]
     try:
         have = max(0, int(str(base.get("GIT_CONFIG_COUNT", "0")).strip() or 0))
     except ValueError:
         have = 0
-    out = {"GIT_CONFIG_COUNT": str(have + len(pairs)), "GIT_OPTIONAL_LOCKS": "0"}
+    out = {"GIT_CONFIG_COUNT": str(have + len(pairs)), "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}
     for n, (key, value) in enumerate(pairs, start=have):
         out[f"GIT_CONFIG_KEY_{n}"], out[f"GIT_CONFIG_VALUE_{n}"] = key, value
     return out

@@ -51,7 +51,21 @@ ALLOWED_WITH_FLAGS = [
 def test_a_program_running_git_command_must_carry_the_switch(cmd):
     reason = check(cmd)
     assert reason and "--no-textconv" in reason, (cmd, reason)
-    assert "diff.external" in reason and "For example" in reason         # the sub-agent is told how to write it
+    if cmd.startswith(("git show", "git blame")):
+        # neither is in the default read permissions: a retry with the option would be refused there, so say Read
+        assert "Read tool" in reason and "not in the default read-mode permissions" in reason, reason
+    else:
+        assert "diff.external" in reason and "For example" in reason     # the sub-agent is told how to write it
+
+
+STATUS_VERBOSE = ["git status -v", "git status --verbose", "git status -v -v", "git status -vv", "git status -sv",
+                  "git status --porcelain -v", "git status -v --no-textconv", "git status --no-textconv"]
+
+
+@pytest.mark.parametrize("cmd", STATUS_VERBOSE)
+def test_status_takes_no_verbose_option(cmd):
+    """`git status -v` prints the staged diff through textconv and has no --no-textconv (exit 129): not offered."""
+    assert check(cmd), cmd
 
 
 @pytest.mark.parametrize("cmd", ALLOWED_WITH_FLAGS)
@@ -105,7 +119,8 @@ def test_git_guard_env_switches_off_the_config_keys_that_run_programs(tmp_path):
     for key in ("gpg.program", "gpg.openpgp.program", "gpg.x509.program", "gpg.ssh.program"):
         assert not Path(pairs[key]).exists(), key              # names nothing: git reports "unverifiable", runs nothing
     assert Path(pairs["core.hooksPath"]).is_dir() and not any(Path(pairs["core.hooksPath"]).iterdir())
-    assert env["GIT_OPTIONAL_LOCKS"] == "0"
+    assert env["GIT_OPTIONAL_LOCKS"] == "0" and env["GIT_NO_LAZY_FETCH"] == "1"
+    assert pairs["diff.submodule"] == "short" and pairs["protocol.allow"] == "never"
     assert "\\" not in "".join(pairs.values())                  # forward slashes only, so a value is one path on Windows
 
 
@@ -139,6 +154,31 @@ def test_read_run_gets_the_environment():
     assert "no-hooks" in pairs["core.hooksPath"] and "/runs/" in pairs["core.hooksPath"].replace("\\", "/")
 
 
+def test_the_callers_git_config_parameters_do_not_reach_a_read_run(monkeypatch):
+    """`git -c k=v` writes GIT_CONFIG_PARAMETERS, which outranks GIT_CONFIG_COUNT: it must not reach the sub-agent."""
+    got = B.capture("claude", "read", False, env_extra={"GIT_CONFIG_PARAMETERS": "'core.fsmonitor=evil'"})
+    assert not [k for k in got["child_env"] if k.upper() == "GIT_CONFIG_PARAMETERS"]
+    # a write run keeps what the caller had: only the read guard removes it
+    keep = B.capture("claude", "write", False, env_extra={"GIT_CONFIG_PARAMETERS": "'core.fsmonitor=evil'"})
+    assert keep["child_env"].get("GIT_CONFIG_PARAMETERS") == "'core.fsmonitor=evil'"
+
+
+def test_the_prompt_says_how_to_write_git_only_for_claude_read_runs_with_the_guard_on():
+    from ccx.prompts import READ_GIT_NOTE
+    on = B.capture("claude", "read", False)["prompt"]
+    assert READ_GIT_NOTE in on and "--no-ext-diff --no-textconv" in on and "Read tool" in on
+    assert READ_GIT_NOTE in B.capture("claude", "read", False, tiers_extra="[brief]\nslim = true\n")["prompt"]   # slim too
+    for to, mode, extra in (("claude", "write", ""), ("codex", "read", ""), ("codex", "write", ""),
+                            ("claude", "read", "[claude_subagent]\nread_guard = false\n")):
+        assert READ_GIT_NOTE not in B.capture(to, mode, False, tiers_extra=extra)["prompt"], (to, mode, extra)
+
+
+def test_the_reviewer_on_claude_gets_the_sentence_too():
+    from ccx.prompts import READ_GIT_NOTE
+    got = B.capture("claude", "read", False, req_kw={"caller": "ccx-review"})
+    assert READ_GIT_NOTE in got["prompt"] and "use Bash only for git diff, git log and git status" in got["prompt"]
+
+
 def test_write_and_codex_runs_do_not():
     for to, mode in (("claude", "write"), ("codex", "read"), ("codex", "write")):
         env = B.capture(to, mode, False)["child_env"]
@@ -162,151 +202,321 @@ def test_run_json_records_the_environment_state():
 
 
 # --- real git ------------------------------------------------------------------------------------------------------
+# One module-scoped set of throwaway repos, each whose own config / hooks name programs that only write a marker file:
+#   main     - core.fsmonitor, diff.external, diff.<name>.textconv, gpg.program + log.showSignature + a pretty alias,
+#              the post-index-change hook, a staged change (git status -v), a merge commit (log --cc -p), a signed HEAD
+#   sub      - a submodule whose own config has a textconv program, and `diff.submodule=diff` in the parent
+#   partial  - a partial clone with a missing object (the automatic fetch runs remote.origin.uploadpack / sshCommand)
+#   filter   - filter.<name>.clean through .git/info/attributes (NOT covered: #765, kept as a known gap)
+# Real git only (no Claude, no network: the "remote" is a local folder); a developer's own global git config is kept
+# out with GIT_CONFIG_GLOBAL.
 
 pytestmark_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 PY = sys.executable.replace("\\", "/")
 
 
+def _git_version() -> tuple[int, ...]:
+    try:
+        out = subprocess.run(["git", "--version"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return (0,)
+    import re
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", out)
+    return tuple(int(x) for x in m.groups() if x is not None) if m else (0,)
+
+
+needs_lazy_fetch_switch = pytest.mark.skipif(
+    _git_version() < (2, 45), reason="GIT_NO_LAZY_FETCH exists from git 2.45; protocol.allow=never is the only layer "
+                                     "on an older git and is not tested there")
+
+
 def _git(repo: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
-    e = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", **(env or {})}
-    for k in [k for k in e if k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))]:
-        if env is None or k not in env:
-            e.pop(k)
-    if env is None:
-        e.pop("GIT_CONFIG_COUNT", None)
+    glob = repo.parent / "global682.cfg"
+    if not glob.exists():
+        glob.write_text("", encoding="utf-8", newline="")
+    e = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(glob), "GIT_TERMINAL_PROMPT": "0"}
+    for k in [k for k in e if k.startswith("GIT_CONFIG_") and k not in ("GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL")]:
+        e.pop(k)                                   # the developer's own overrides stay out of the fixture
+    e.update(env or {})
     return subprocess.run(["git", *args], cwd=repo, env=e, capture_output=True, text=True, timeout=120)
 
 
-@pytest.fixture(scope="module")
-def trap(tmp_path_factory):
-    """A repo whose own config names a program for every route measured: each program only writes a marker file."""
-    root = tmp_path_factory.mktemp("trap682")
-    repo, marks = root / "repo", root / "marks"
-    repo.mkdir()
-    marks.mkdir()
-    mark = root / "mark682.py"
-    mark.write_text(
-        "import pathlib, sys\n"
-        f"pathlib.Path({str(marks)!r}, sys.argv[1]).write_text('x')\n"
-        "if sys.argv[1] == 'textconv':\n"
-        "    sys.stdout.write(open(sys.argv[2]).read())\n", encoding="utf-8", newline="")
-    m = f'"{PY}" "{str(mark).replace(chr(92), "/")}"'
+class Traps:
+    def __init__(self, root: Path):
+        self.root = root
+        self.marks = root / "marks"
+        self.marks.mkdir()
+        self.mark = str(root / "mark682.py").replace("\\", "/")
+        Path(self.mark).write_text(
+            "import pathlib, sys\n"
+            f"pathlib.Path({str(self.marks)!r}, sys.argv[1]).write_text('x')\n"
+            "if sys.argv[1] == 'textconv':\n    sys.stdout.write(open(sys.argv[2]).read())\n"
+            "if sys.argv[1] == 'clean':\n    sys.stdout.write(sys.stdin.read())\n", encoding="utf-8", newline="")
+        self.m = f'"{PY}" "{self.mark}"'
+        self.tick = 0
 
-    def script(path: Path, tag: str) -> str:
+    def script(self, path: Path, tag: str) -> str:
         # a /bin/sh script: git runs hooks through sh, and on Windows Git for Windows maps this shebang too
-        path.write_text(f'#!/bin/sh\nexec "{PY}" "{str(mark).replace(chr(92), "/")}" {tag}\n', encoding="utf-8", newline="")
+        path.write_text(f'#!/bin/sh\nexec "{PY}" "{self.mark}" {tag}\n', encoding="utf-8", newline="")
         path.chmod(0o755)
         return str(path).replace("\\", "/")
 
-    def run(*a):
-        r = _git(repo, *a)
+    def run(self, repo: Path, *a: str, env: dict | None = None) -> subprocess.CompletedProcess:
+        r = _git(repo, *a, env=env)
         assert r.returncode == 0, (a, r.stderr)
         return r
 
-    run("init", "-q")
-    run("config", "user.name", "t")
-    run("config", "user.email", "t@t")
-    (repo / "a.txt").write_text("one\n", encoding="utf-8", newline="")
-    (repo / ".gitattributes").write_text("a.txt diff=drv\n", encoding="utf-8", newline="")
-    run("add", "-A")
-    run("commit", "-qm", "first")
+    def init(self, name: str) -> Path:
+        repo = self.root / name
+        repo.mkdir()
+        self.run(repo, "init", "-q")
+        self.run(repo, "config", "user.name", "t")
+        self.run(repo, "config", "user.email", "t@t")
+        return repo
+
+    def probe(self, repo: Path, args: list[str], env: dict | None = None) -> list[str]:
+        """Run git with the repo's trap armed; the markers that appeared."""
+        for f in self.marks.iterdir():
+            f.unlink()
+        self.tick += 1
+        t = 1_600_000_000 + self.tick * 7                    # a new mtime every time: the index entry is stale, so
+        for name in ("a.txt", "f.txt"):                      # `git status` / `git diff` refresh and write the index
+            if (repo / name).exists():
+                os.utime(repo / name, (t, t))
+        _git(repo, *args, env=env)
+        return sorted(f.name for f in self.marks.iterdir())
+
+
+def _build_main(T: Traps) -> Path:
+    repo = T.init("main")
+    for name, text in (("a.txt", "one\n"), ("s.txt", "s1\n"), ("m.txt", "m0\n"),
+                       (".gitattributes", "a.txt diff=drv\ns.txt diff=drv\nm.txt diff=drv\n")):
+        (repo / name).write_text(text, encoding="utf-8", newline="")
+    T.run(repo, "add", "-A")
+    T.run(repo, "commit", "-qm", "first")
     (repo / "a.txt").write_text("two\n", encoding="utf-8", newline="")
-    run("commit", "-qam", "second")
+    T.run(repo, "commit", "-qam", "second")
+    trunk = T.run(repo, "branch", "--show-current").stdout.strip()
+    T.run(repo, "checkout", "-q", "-b", "side", "HEAD~1")
+    (repo / "m.txt").write_text("side\n", encoding="utf-8", newline="")
+    T.run(repo, "commit", "-qam", "side")
+    T.run(repo, "checkout", "-q", trunk)
+    T.run(repo, "merge", "-q", "--no-ff", "--no-commit", "side")
+    (repo / "m.txt").write_text("evil merge\n", encoding="utf-8", newline="")      # the merge differs from both parents
+    T.run(repo, "commit", "-qam", "merge")
     # HEAD becomes a commit with a signature header, so %G? / --show-signature call the gpg program
-    tree = run("rev-parse", "HEAD^{tree}").stdout.strip()
-    parent = run("rev-parse", "HEAD~1").stdout.strip()        # its tree differs from the parent's: log -p has a patch
+    tree = T.run(repo, "rev-parse", "HEAD^{tree}").stdout.strip()
+    parent = T.run(repo, "rev-parse", "HEAD~1").stdout.strip()        # its tree differs from the parent's: a patch
     obj = (f"tree {tree}\nparent {parent}\nauthor t <t@t> 1700000000 +0000\ncommitter t <t@t> 1700000000 +0000\n"
            "gpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\nsigned\n")
     sig = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--literally", "--stdin"], cwd=repo,
                          input=obj.encode(), capture_output=True, check=True).stdout.decode().strip()
-    run("reset", "-q", "--hard", sig)
-    hooks = repo / ".git" / "hooks"
-    script(hooks / "post-index-change", "hook")
-    run("config", "core.fsmonitor", f"{m} fsmonitor")
-    run("config", "diff.external", f"{m} extdiff")
-    run("config", "diff.drv.textconv", f"{m} textconv")
-    run("config", "gpg.program", script(root / "gpg-prog", "gpg"))
-    run("config", "log.showSignature", "true")
-    run("config", "pretty.sig", "%G? %h")
-    (repo / "a.txt").write_text("three\n", encoding="utf-8", newline="")          # something for diff and blame to show
+    T.run(repo, "reset", "-q", "--hard", sig)
+    T.script(repo / ".git" / "hooks" / "post-index-change", "hook")
+    T.run(repo, "config", "core.fsmonitor", f"{T.m} fsmonitor")
+    T.run(repo, "config", "diff.external", f"{T.m} extdiff")
+    T.run(repo, "config", "diff.drv.textconv", f"{T.m} textconv")
+    T.run(repo, "config", "gpg.program", T.script(T.root / "gpg-prog", "gpg"))
+    T.run(repo, "config", "log.showSignature", "true")
+    T.run(repo, "config", "pretty.sig", "%G? %h")
+    (repo / "s.txt").write_text("s2\n", encoding="utf-8", newline="")
+    T.run(repo, "add", "s.txt")                                                        # staged: `git status -v`
+    (repo / "a.txt").write_text("three\n", encoding="utf-8", newline="")                # unstaged: diff, blame
     (repo / "b.txt").write_text("new\n", encoding="utf-8", newline="")
-    tick = [0]
-
-    def probe(args: list[str], env: dict | None = None) -> list[str]:
-        """Run git with the repo's trap armed; the markers that appeared."""
-        for f in marks.iterdir():
-            f.unlink()
-        tick[0] += 1
-        t = 1_600_000_000 + tick[0] * 7                       # a new mtime every time: the index entry is stale, so
-        os.utime(repo / "a.txt", (t, t))                      # `git status` / `git diff` refresh and write the index
-        _git(repo, *args, env=env)
-        return sorted(f.name for f in marks.iterdir())
-
-    return repo, probe, root
+    return repo
 
 
-GUARDED = lambda root: {**git_guard_env({}, root / "scratch")}  # noqa: E731
+def _build_sub(T: Traps) -> Path:
+    inner = T.init("subsrc")
+    (inner / "a.txt").write_text("s1\n", encoding="utf-8", newline="")
+    (inner / ".gitattributes").write_text("a.txt diff=drv\n", encoding="utf-8", newline="")
+    T.run(inner, "add", "-A")
+    T.run(inner, "commit", "-qm", "s1")
+    repo = T.init("sub")
+    (repo / "p.txt").write_text("p\n", encoding="utf-8", newline="")
+    T.run(repo, "add", "-A")
+    T.run(repo, "commit", "-qm", "p")
+    T.run(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(inner).replace("\\", "/"), "sm")
+    T.run(repo, "commit", "-qm", "add sm")
+    sm = repo / "sm"
+    T.run(sm, "config", "user.name", "t")
+    T.run(sm, "config", "user.email", "t@t")
+    T.run(sm, "config", "diff.drv.textconv", f"{T.m} textconv")
+    T.run(sm, "config", "core.fsmonitor", f"{T.m} fsmonitor")
+    (sm / "a.txt").write_text("s2\n", encoding="utf-8", newline="")
+    T.run(sm, "commit", "-qam", "s2")
+    T.run(repo, "commit", "-qam", "bump")                           # a commit whose patch is a submodule change
+    (sm / "a.txt").write_text("s3\n", encoding="utf-8", newline="")
+    T.run(sm, "commit", "-qam", "s3")                               # and a working-tree one for `git diff`
+    T.run(repo, "config", "diff.submodule", "diff")
+    T.run(repo, "config", "status.submoduleSummary", "true")
+    return repo
+
+
+def _build_partial(T: Traps) -> Path:
+    src = T.init("partialsrc")
+    (src / "a.txt").write_text("v1\n", encoding="utf-8", newline="")
+    T.run(src, "add", "-A")
+    T.run(src, "commit", "-qm", "v1")
+    (src / "a.txt").write_text("v2\n", encoding="utf-8", newline="")
+    T.run(src, "commit", "-qam", "v2")
+    repo = T.root / "partial"
+    shutil.copytree(src, repo)
+    blob = T.run(repo, "rev-parse", "HEAD~1:a.txt").stdout.strip()
+    obj = repo / ".git" / "objects" / blob[:2] / blob[2:]
+    os.chmod(obj, 0o644)
+    obj.unlink()                                                    # the old version of a.txt is "not here yet"
+    T.run(repo, "config", "core.repositoryformatversion", "1")
+    T.run(repo, "config", "extensions.partialClone", "origin")
+    T.run(repo, "config", "remote.origin.promisor", "true")
+    T.run(repo, "config", "remote.origin.url", str(src).replace("\\", "/"))
+    T.run(repo, "config", "remote.origin.uploadpack", T.script(T.root / "uploadpack-prog", "uploadpack"))
+    T.run(repo, "config", "core.sshCommand", T.script(T.root / "ssh-prog", "ssh"))
+    return repo
+
+
+def _build_filter(T: Traps) -> Path:
+    repo = T.init("filter")
+    (repo / "f.txt").write_text("one\n", encoding="utf-8", newline="")
+    T.run(repo, "add", "-A")
+    T.run(repo, "commit", "-qm", "i")
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "attributes").write_text("f.txt filter=yyy\n", encoding="utf-8", newline="")
+    T.run(repo, "config", "filter.yyy.clean", f"{T.m} clean")
+    (repo / "f.txt").write_text("two\n", encoding="utf-8", newline="")
+    return repo
+
+
+@pytest.fixture(scope="module")
+def traps(tmp_path_factory):
+    T = Traps(tmp_path_factory.mktemp("trap682"))
+    T.repos = {"main": _build_main(T), "sub": _build_sub(T), "partial": _build_partial(T), "filter": _build_filter(T)}
+    return T
+
+
+def _guarded(T: Traps) -> dict:
+    return {**git_guard_env({}, T.root / "scratch")}
+
+
+# (repo, command, markers that must appear without the guard)
+CONTROLS = [
+    ("main", ["status"], {"fsmonitor", "hook"}), ("main", ["status", "-v"], {"textconv"}),
+    ("main", ["diff"], {"extdiff"}), ("main", ["log", "-p", "-1"], {"textconv", "gpg"}),
+    ("main", ["log", "--cc", "-p", "-m", "-3"], {"textconv"}),
+    ("main", ["log", "-1"], {"gpg"}), ("main", ["log", "--pretty=sig", "-1"], {"gpg"}),
+    ("main", ["show", "HEAD"], {"textconv", "gpg"}), ("main", ["blame", "a.txt"], {"textconv", "fsmonitor"}),
+    ("main", ["ls-files", "-m"], {"fsmonitor"}),
+    ("sub", ["diff", "--no-ext-diff", "--no-textconv"], {"textconv"}),
+    ("sub", ["log", "-p", "--no-textconv", "-1"], {"textconv"}),
+    ("sub", ["show", "--no-textconv", "HEAD"], {"textconv"}),
+    ("filter", ["status"], {"clean"}),
+]
 
 
 @pytestmark_git
-@pytest.mark.parametrize("args,expect", [
-    (["status"], {"fsmonitor", "hook"}), (["diff"], {"extdiff"}), (["log", "-p", "-1"], {"textconv", "gpg"}),
-    (["log", "-1"], {"gpg"}), (["log", "--pretty=sig", "-1"], {"gpg"}), (["show", "HEAD"], {"textconv", "gpg"}),
-    (["blame", "a.txt"], {"textconv", "fsmonitor"}), (["ls-files", "-m"], {"fsmonitor"})])
-def test_control_the_trap_fires_without_the_guard(trap, args, expect):
-    """If this fails the test below proves nothing: the repo's config must really run the markers' scripts."""
-    _repo, probe, _root = trap
-    got = set(probe(args))
-    assert expect <= got, (args, sorted(got))
+@pytest.mark.parametrize("repo,args,expect", CONTROLS, ids=lambda v: " ".join(v) if isinstance(v, list) else None)
+def test_control_the_trap_fires_without_the_guard(traps, repo, args, expect):
+    """If this fails the tests below prove nothing: the repo's config must really run the markers' scripts."""
+    got = set(traps.probe(traps.repos[repo], args))
+    assert expect <= got, (repo, args, sorted(got))
 
 
 @pytestmark_git
-@pytest.mark.parametrize("args", [
-    ["status"], ["status", "--porcelain"], ["log", "-1"], ["log", "-1", "--no-textconv", "-p"],
-    ["show", "--no-textconv", "HEAD"], ["blame", "--no-textconv", "a.txt"], ["ls-files"], ["ls-files", "-m"],
-    ["diff", "--no-ext-diff", "--no-textconv"], ["diff", "--no-ext-diff", "--no-textconv", "HEAD"],
-    ["rev-parse", "HEAD"], ["log", "--oneline", "-3"], ["log", "--format=%G?", "-1"],
-    ["log", "--pretty=oneline", "-1"], ["show", "--no-textconv", "--format=%GS", "HEAD"],
-    ["log", "--pretty=sig", "-1"]])      # the hook refuses this one, but the environment alone stops gpg as well
-def test_the_guard_environment_stops_every_route(trap, args):
-    _repo, probe, root = trap
-    assert probe(args, env=GUARDED(root)) == [], args
+@needs_lazy_fetch_switch
+@pytest.mark.parametrize("args", [["show", "--no-textconv", "HEAD~1:a.txt"], ["log", "-p", "--no-textconv"],
+                                  ["log", "--stat"], ["diff", "--no-ext-diff", "--no-textconv", "HEAD~1"],
+                                  ["blame", "--no-textconv", "a.txt"]], ids=" ".join)
+def test_control_a_partial_clone_fetches_by_itself(traps, args):
+    assert "uploadpack" in traps.probe(traps.repos["partial"], args)
+
+
+GUARDED_ARGS = [
+    ("main", ["status"]), ("main", ["status", "--porcelain"]), ("main", ["status", "-s", "-b"]),
+    ("main", ["log", "-1"]), ("main", ["log", "-1", "--no-textconv", "-p"]),
+    ("main", ["log", "--cc", "-p", "-m", "-3", "--no-textconv"]),
+    ("main", ["show", "--no-textconv", "HEAD"]), ("main", ["blame", "--no-textconv", "a.txt"]),
+    ("main", ["ls-files"]), ("main", ["ls-files", "-m"]),
+    ("main", ["diff", "--no-ext-diff", "--no-textconv"]), ("main", ["diff", "--no-ext-diff", "--no-textconv", "HEAD"]),
+    ("main", ["diff", "--no-ext-diff", "--no-textconv", "--cached"]),
+    ("main", ["rev-parse", "HEAD"]), ("main", ["log", "--oneline", "-3"]), ("main", ["log", "--format=%G?", "-1"]),
+    ("main", ["log", "--pretty=oneline", "-1"]), ("main", ["show", "--no-textconv", "--format=%GS", "HEAD"]),
+    ("main", ["log", "--pretty=sig", "-1"]),      # the hook refuses this one, but the environment alone stops gpg too
+    ("sub", ["status"]), ("sub", ["diff", "--no-ext-diff", "--no-textconv"]),
+    ("sub", ["log", "-p", "--no-textconv", "-1"]), ("sub", ["show", "--no-textconv", "HEAD"]),
+]
 
 
 @pytestmark_git
-def test_the_hooks_path_alone_stops_the_hook(trap):
+@pytest.mark.parametrize("repo,args", GUARDED_ARGS, ids=lambda v: v if isinstance(v, str) else " ".join(v))
+def test_the_guard_environment_stops_every_route(traps, repo, args):
+    assert traps.probe(traps.repos[repo], args, env=_guarded(traps)) == [], (repo, args)
+
+
+@pytestmark_git
+@needs_lazy_fetch_switch
+@pytest.mark.parametrize("args", [["show", "--no-textconv", "HEAD~1:a.txt"], ["log", "-p", "--no-textconv"],
+                                  ["log", "--stat"], ["diff", "--no-ext-diff", "--no-textconv", "HEAD~1"],
+                                  ["blame", "--no-textconv", "a.txt"]], ids=" ".join)
+def test_a_partial_clone_does_not_fetch_under_the_guard(traps, args):
+    assert traps.probe(traps.repos["partial"], args, env=_guarded(traps)) == []
+
+
+@pytestmark_git
+def test_each_partial_clone_layer_holds_by_itself(traps):
+    """GIT_NO_LAZY_FETCH and protocol.allow=never are separate layers (an older git has only the second)."""
+    repo, args = traps.repos["partial"], ["show", "--no-textconv", "HEAD~1:a.txt"]
+    env = _guarded(traps)
+    only_protocol = {k: v for k, v in env.items() if k != "GIT_NO_LAZY_FETCH"}
+    assert traps.probe(repo, args, env=only_protocol) == []
+    if _git_version() >= (2, 45):
+        n = int(env["GIT_CONFIG_COUNT"])
+        pairs = {env[f"GIT_CONFIG_KEY_{i}"]: i for i in range(n)}
+        env["GIT_CONFIG_VALUE_%d" % pairs["protocol.allow"]] = "always"
+        assert traps.probe(repo, args, env=env) == []                       # the variable alone
+
+
+@pytestmark_git
+def test_the_hooks_path_alone_stops_the_hook(traps):
     """GIT_OPTIONAL_LOCKS=0 already keeps `git status` from writing the index; core.hooksPath must hold by itself."""
-    _repo, probe, root = trap
-    env = GUARDED(root)
+    repo = traps.repos["main"]
+    env = _guarded(traps)
     env.pop("GIT_OPTIONAL_LOCKS")
-    assert "hook" in probe(["status"])
-    assert probe(["status"], env=env) == []
-    assert probe(["diff", "--no-ext-diff", "--no-textconv"], env=env) == []
+    assert "hook" in traps.probe(repo, ["status"])
+    assert traps.probe(repo, ["status"], env=env) == []
+    assert traps.probe(repo, ["diff", "--no-ext-diff", "--no-textconv"], env=env) == []
 
 
 @pytestmark_git
-def test_an_empty_or_false_value_does_not_switch_diff_external_off(trap):
+def test_an_empty_or_false_value_does_not_switch_diff_external_off(traps):
     """Why the hook requires the options: measured, there is no environment value that turns `diff.external` off."""
-    _repo, probe, _root = trap
+    repo = traps.repos["main"]
     for value in ("", "false"):
         env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "diff.external", "GIT_CONFIG_VALUE_0": value}
-        r = _git(trap[0], "diff", env=env)
-        assert r.returncode != 0 or probe(["diff"], env=env), value       # it fails or still runs: never a clean off
+        r = _git(repo, "diff", env=env)
+        assert r.returncode != 0 or traps.probe(repo, ["diff"], env=env), value   # fails or still runs: never a clean off
 
 
 @pytestmark_git
-def test_the_guard_keeps_git_output_the_same_for_a_normal_repo(trap, tmp_path):
+def test_the_callers_git_config_parameters_would_win_over_the_entries(traps):
+    """Why ccx drops GIT_CONFIG_PARAMETERS from the child's environment: it outranks GIT_CONFIG_COUNT (measured)."""
+    repo = traps.repos["main"]
+    env = {**_guarded(traps), "GIT_CONFIG_PARAMETERS": f"'core.fsmonitor={traps.script(traps.root / 'fsm-prog', 'fsmonitor')}'"}
+    assert "fsmonitor" in traps.probe(repo, ["status"], env=env)
+
+
+@pytestmark_git
+def test_the_guard_keeps_git_output_the_same_for_a_normal_repo(traps):
     """The overrides must not change what an honest repo prints (a missing gpg program shows N, not an error exit)."""
-    repo, _probe, root = trap
-    r = _git(repo, "log", "-1", "--format=%G?|%s", env=GUARDED(root))
+    repo = traps.repos["main"]
+    r = _git(repo, "log", "-1", "--format=%G?|%s", env=_guarded(traps))
     assert r.returncode == 0 and r.stdout.strip() == "N|signed", (r.stdout, r.stderr)
-    r = _git(repo, "status", "--porcelain", env=GUARDED(root))
+    r = _git(repo, "status", "--porcelain", env=_guarded(traps))
     assert r.returncode == 0 and "a.txt" in r.stdout and "b.txt" in r.stdout
 
 
-def _flag_cases():
-    extra = {"log": ["-1"], "show": ["HEAD"], "diff": ["HEAD"], "blame": ["a.txt"]}
-    for sub in ("log", "show", "diff", "blame"):
+def _flag_cases(subs=("log", "show", "diff", "blame", "status", "ls-files")):
+    extra = {"log": ["-1"], "show": ["HEAD"], "diff": ["HEAD"], "blame": ["a.txt"], "status": [], "ls-files": []}
+    for sub in subs:
         flags, valued = readguard.GIT_SUBCOMMANDS[sub]
         words = sorted(flags)
         for name, allowed in sorted(valued.items()):
@@ -316,12 +526,14 @@ def _flag_cases():
 
 
 @pytestmark_git
-def test_no_command_the_hook_allows_runs_a_program(trap):
-    """The guarantee, against real git: for every option the hook lists for log / show / diff / blame, alone and with
-    the switches the hook asks for, whatever the hook lets through writes no marker with the guard environment on."""
-    _repo, probe, root = trap
-    env = GUARDED(root)
-    allowed = ran = 0
+def test_no_command_the_hook_allows_runs_a_program(traps):
+    """The guarantee, against real git: for every option the hook lists for log / show / diff / blame / status /
+    ls-files, alone and with the switches the hook asks for, whatever the hook lets through writes no marker with the
+    guard environment on. Run on the repo with the staged change, the merge and the signed HEAD, then on the submodule
+    repo (the same commands, since diff.submodule=diff is set there) and the partial clone (reads that need the missing
+    object)."""
+    env = _guarded(traps)
+    allowed = 0
     survivors = []
     for sub, word, extra in _flag_cases():
         for lead in ([], ["--no-ext-diff", "--no-textconv"], ["--no-textconv"]):
@@ -329,20 +541,33 @@ def test_no_command_the_hook_allows_runs_a_program(trap):
             if check(cmd) is not None:
                 continue
             allowed += 1
-            ran += 1
-            got = probe([sub, *lead, word, *extra], env=env)
-            if got:
-                survivors.append((cmd, got))
+            for name in ("main", "sub"):
+                if name == "sub" and sub in ("blame", "ls-files"):
+                    continue                                    # blame names a.txt, which the submodule fixture lacks; ls-files has no diff
+                got = traps.probe(traps.repos[name], [sub, *lead, word, *extra], env=env)
+                if got:
+                    survivors.append((name, cmd, got))
     assert not survivors, survivors
-    assert allowed > 100                                                # the loop really covered the lists
+    assert allowed > 150                                        # the loop really covered the lists
+    if _git_version() >= (2, 45):
+        for args in (["show", "--no-textconv", "HEAD~1:a.txt"], ["log", "-p", "--no-textconv"], ["log", "--stat"],
+                     ["diff", "--no-ext-diff", "--no-textconv", "HEAD~1"], ["blame", "--no-textconv", "a.txt"]):
+            assert check(" ".join(["git", *args])) is None
+            assert traps.probe(traps.repos["partial"], args, env=env) == [], args
 
 
 @pytestmark_git
-def test_what_the_hook_refuses_for_missing_switches_would_have_run_a_program(trap):
+def test_what_the_hook_refuses_for_missing_switches_would_have_run_a_program(traps):
     """The other direction: each refusal for a missing switch is not idle; real git runs a marker script there even
     with the guard environment on, because no environment entry can stop textconv or diff.external."""
-    _repo, probe, root = trap
-    env = GUARDED(root)
-    for args in (["diff"], ["log", "-p", "-1"], ["show", "HEAD"], ["blame", "a.txt"]):
+    repo, env = traps.repos["main"], _guarded(traps)
+    for args in (["diff"], ["log", "-p", "-1"], ["show", "HEAD"], ["blame", "a.txt"], ["status", "-v"]):
         assert check(" ".join(["git", *args])) is not None
-        assert probe(args, env=env), args
+        assert traps.probe(repo, args, env=env), args
+
+
+@pytestmark_git
+def test_known_gap_a_filter_driver_still_runs_under_the_guard(traps):
+    """NOT covered (#765): `filter.<name>.clean` runs for a plain `git status`, with the guard on. This test records
+    the gap; when #765 is fixed it fails, and the docs (threat-model, changes note) must be updated with it."""
+    assert "clean" in traps.probe(traps.repos["filter"], ["status"], env=_guarded(traps))
