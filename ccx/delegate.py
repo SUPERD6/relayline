@@ -392,6 +392,20 @@ def _claude_version() -> str:
     return _CLAUDE_VERSIONS[argv]
 
 
+READ_DENIED_TOOLS = ("Write", "Edit", "NotebookEdit")   # Claude Code's file-writing tools (#734)
+
+
+def add_disallowed(perm: list[str], tools: tuple[str, ...]) -> None:
+    """Add tools to the value after `--disallowed-tools` in perm (one flag, one space-separated value), or add the
+    flag; tools already listed are not repeated."""
+    if "--disallowed-tools" in perm:
+        i = perm.index("--disallowed-tools") + 1
+        have = perm[i].split()      # entries may hold spaces inside (...): only whole names are compared, text kept
+        perm[i] = " ".join([perm[i], *(t for t in tools if t not in have)]).strip()
+    else:
+        perm += ["--disallowed-tools", " ".join(tools)]
+
+
 def read_guard_state(cfg: dict, perm: list[str]) -> str:
     """Whether a read-mode Claude run gets ccx's PreToolUse guard (ccx/readguard.py, #706), and if not, why. Recorded
     in run.json as `read_guard`. The `--disallowed-tools` deny list stays either way."""
@@ -1024,6 +1038,11 @@ def run(req: Request, p: Paths) -> dict:
         if cli == "claude" and clean_claude:
             kw["clean"] = True                 # not in a fork run (see clean_claude)
         if cli == "claude" and req.mode == "read":
+            if (cfg.get("claude_subagent") or {}).get("read_deny_write_tools", True):
+                # #734: permissions.allow from every settings layer merges (your ~/.claude/settings.json too); deny
+                # outranks allow at any level, so the file-writing tools stay refused however `tools_read` or an allow
+                # rule is set. One flag with one value (a repeated flag is unverified, #650)
+                add_disallowed(perm, READ_DENIED_TOOLS)
             guard_state = read_guard_state(cfg, perm)
             record["read_guard"] = guard_state
             if guard_state == "on":
