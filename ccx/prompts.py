@@ -71,18 +71,21 @@ SELFCHECK_CMD = ("The acceptance check is `{check}`; ccx runs it again afterward
 
 
 # #735: a read-mode run with --check was told SELFCHECK_CMD ("List the check in commands_run and its outcome in
-# verification"). A read run has no shell (Claude's read allow-list has no Bash for it), so the sub-agent could not run
-# the check, wrote "not run" and reported partial while ccx's own run of the check passed (receipt: PARTIAL, ok: true).
-# For read mode the check is ccx's job alone, and not running it is said to be no reason for partial.
-SELFCHECK_CMD_READ = (ANSWER + "The acceptance check is `{check}`. ccx runs it itself after you finish; this run is "
-                      "read-only, so do not run it and do not try to. Not running it is not a reason to report partial, "
-                      "blocked or unverified: set status by whether the task itself is done. In verification say what you "
-                      "read or checked yourself; do not list the check in commands_run. Put anything you are unsure of, "
-                      "or that the lead must decide, in open_questions.")
-SELFCHECK_CMD_READ_SLIM = ("The acceptance check is `{check}`. ccx runs it itself after you finish; this run is "
-                           "read-only, so do not run it. Not running it is not a reason to report partial or "
-                           "unverified: set status by whether the task itself is done. In verification say what you "
-                           "read; do not list the check in commands_run. For a task that only asks for an answer, "
+# verification"). Observed on 0.8.2 (run 20261130-213307-1b72, Claude haiku/low): the sub-agent tried the check, but as
+# `cd <dir> && git diff --quiet -- README.md; echo exit=$?`, Bash was denied (permission_denials in the run), so it
+# reported partial ("not run") while ccx's own run of the check passed (receipt PARTIAL with ok: true). Whether current
+# main would have allowed that compound command is not verified (0.8.2 had no read guard; main's guard allows the
+# check only as written). Read mode does have a shell, so the text does not say otherwise: it says ccx runs the check
+# and decides by it, the sub-agent may skip it, and not running it is no reason for partial. Neutral for Codex too.
+SELFCHECK_CMD_READ = (ANSWER + "The acceptance check is `{check}`. ccx runs it itself after you finish and that "
+                      "result counts; you may skip it. Not running it, or being unable to, is not a reason to report "
+                      "partial, blocked or unverified: set status by whether the task itself is done. In verification "
+                      "say what you read or checked yourself. Put anything you are unsure of, or that the lead must "
+                      "decide, in open_questions.")
+SELFCHECK_CMD_READ_SLIM = ("The acceptance check is `{check}`. ccx runs it itself after you finish and that result "
+                           "counts; you may skip it. Not running it, or being unable to, is not a reason to report "
+                           "partial, blocked or unverified: set status by whether the task itself is done. In "
+                           "verification say what you read or checked. For a task that only asks for an answer, "
                            "summary is the answer itself; put anything you are unsure of in open_questions.")
 
 
