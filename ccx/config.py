@@ -345,6 +345,9 @@ SETTINGS = {   # key -> (type, help). Only these can be set with `ccx config set
     "dispatch.cheap_first": (_bool, "experimental: cheap first attempt with independent --check; default false"),
     "check.baseline": (str, "off (default) | on_fail: experimental clean-dispatch-tree failure comparison"),
     "check.sensitivity": (str, "off (default) | warn | escalate: experimental dispatch-tree check sensitivity"),
+    "check.no_cwd_exe": (_bool, "true | false: Windows only, for untrusted repos: a --check run by cmd.exe no longer "
+                                "finds a bare program name (git, ruff) in the task directory before PATH; a program "
+                                "in the repo root then needs .\\name (default false)"),
     "review.mode": (str, "read (default) | tests (experimental task-derived tests); legacy auto/on/off remain valid"),
     "review.tests_model": (str, "test reviewer model or vendor:model[:effort]; empty keeps the cross-vendor candidate"),
     "review.tests_effort": (str, "task-derived test reviewer effort; empty keeps the selected candidate's effort"),
@@ -480,6 +483,14 @@ SETTINGS = {   # key -> (type, help). Only these can be set with `ccx config set
     "ui.lang": (str, "zh | en: language of `ccx ui` and of the lines ccx writes into conversations (unset: the "
                      "page follows the browser, the lines stay English)"),
 }
+
+
+def check_no_cwd_exe(cfg: dict) -> bool:
+    """Windows only: `--check` commands do not find a bare program name in the task directory (#753). Opt-in."""
+    enabled = (cfg.get("check") or {}).get("no_cwd_exe", False)
+    if not isinstance(enabled, bool):
+        raise ValueError("check.no_cwd_exe must be true or false")
+    return enabled
 
 
 def _toml_value(v) -> str:

@@ -44,6 +44,9 @@ namecheck = "warn"        # 写入运行后，静态查改动过的函数里有�
 [check]
 baseline = "off"         # experimental: on_fail reruns a failed check on the clean dispatch-time Git tree
 sensitivity = "off"      # experimental: off | warn | escalate; compare passing checks too (one baseline per command)
+no_cwd_exe = false       # Windows: true = a --check run by cmd.exe never takes a bare program name (git, ruff) from the task
+# directory first (sets NoDefaultCurrentDirectoryInExePath for the check; #753). Turn on for untrusted repos: a program
+# in the repo root then needs `.\name`. Default false: nothing in the docs claims this protection yet (docs/DECISIONS.md).
 
 [git]
 auto_stage_resolved = false # experimental: parent stages marker-free resolved conflicts; never commits

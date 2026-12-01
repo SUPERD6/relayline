@@ -24,5 +24,18 @@ failure retains the existing verdict. Linux/macOS keep their existing shell path
 Checks selected for Bash that contain backslash paths add a `shell_warning` field:
 use forward slashes or quote Windows paths carefully because Bash interprets escapes.
 
+## Bare program names in the task directory (Windows, off by default)
+
+cmd.exe looks for a bare program name (`git`, `ruff`) in the current directory, which for a check is the task repo or
+worktree, before PATH. So a `git.bat` the repo carries runs instead of the real `git`. With `[check] no_cwd_exe = true`
+(`ccx config set check.no_cwd_exe true`) ccx starts the check with `NoDefaultCurrentDirectoryInExePath=1` in its
+environment (the one handed to cmd.exe; ccx's own is not read for this) and cmd.exe no longer searches the directory.
+Turn it on for repos you do not trust. Cost: a check that relies on a program in the repo root by its bare name
+(`mytool`, a `mytool.bat` there) fails; write `.\mytool`. When such a check fails and the first word is a file in the
+directory that is not on PATH, ccx adds a line to the check's stderr saying so. Most checks (`pytest`, `npm test`)
+run the repo's code anyway, so the switch matters mostly for `git diff --check`, `ruff check` and similar. Linux,
+macOS and the Bash path (`export ...` checks, found by absolute path) are unchanged. Default off: no documented
+protection promised this, and the cost above is real (see [DECISIONS](DECISIONS.md)).
+
 Evidence: **engineering check** with isolated tests and fake agent CLIs; real-agent
 evaluation: **not run**.

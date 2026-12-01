@@ -20,4 +20,14 @@ Linux/macOS 沿用原有 shell 路径。
 选择 Bash 的命令含反斜杠路径时，检查结果新增 `shell_warning`，提醒使用正斜杠或谨慎引用
 Windows 路径，因为 Bash 会解释转义符。
 
+## 任务目录里的裸程序名（Windows，默认关）
+
+cmd.exe 对不带目录的程序名（`git`、`ruff`）会先在当前目录找，验收的当前目录就是任务仓库或 worktree，之后才查 PATH。
+所以仓库自带的 `git.bat` 会顶替真 `git` 运行。设 `[check] no_cwd_exe = true`（`ccx config set check.no_cwd_exe true`）后，
+ccx 给验收命令的环境（传给 cmd.exe 的那份，不是 ccx 自己的）加上 `NoDefaultCurrentDirectoryInExePath=1`，cmd.exe 就不再搜当前目录。
+不信任的仓库请打开。代价：靠仓库根目录里的程序、直接写裸名字（`mytool`、那里的 `mytool.bat`）的验收会失败，要写成 `.\mytool`。
+这样的验收失败、而且第一个词是目录里的文件、PATH 上又没有时，ccx 会在验收的 stderr 里加一行说明。多数验收（`pytest`、`npm test`）
+本来就要执行仓库代码，所以开关主要对 `git diff --check`、`ruff check` 这类有意义。Linux、macOS 和 Bash 路径（`export ...` 类验收，
+用绝对路径找 bash）不变。默认关：文档里没有任何声称保证过这一点，而上面的代价是实在的（见 [DECISIONS](DECISIONS.md)）。
+
 证据等级：使用隔离测试与假 agent CLI 的 **engineering check**；真实 agent 评测：**not run**。
