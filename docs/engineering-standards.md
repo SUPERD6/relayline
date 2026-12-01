@@ -95,6 +95,11 @@ the pinned round-2 runs do not use it). The run then marks and goes on. Rules fo
 
 - New behavior starts off by default. Enable it by default only after its thresholds pass. A default change needs
   a decision linked to its report.
+- Exception, security fixes (#715, #730): a fix may start on without passing thresholds only if all of these hold.
+  (1) It removes a measured, specific risk in a protection that the mode already claims (for example read mode being
+  read-only), with a reproduction and the tool version and platform. (2) It only narrows what a run may do or load.
+  (3) A switch restores the old behavior. (4) A decision row records the evidence, the cost accepted and what was
+  not verified. (5) A fresh agent reviewed it independently. (6) It changes no default unrelated to that risk.
 - Mark features supported only by engineering checks as experimental.
 - Preserve commands and options as required by [AGENTS](../AGENTS.md). Stop investing in abandoned features:
   keep them off and experimental; spend no more on them.
