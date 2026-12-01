@@ -389,7 +389,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      merge: you decide. It is checked between steps, so a running step finishes and the total can go over by one
      step (an attempt, or one review with its reviewers). Only `ccx run` / `ccx resume` read it (`batch`, `q run`,
      `way` and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
-6. **Learn and report.** Every run goes into a ledger; routing does not learn from it (see "does not steer routing" above), so a past run does not change the next pick.
+6. **Learn and report.** Every run goes into a ledger. The ledger itself, and the `ccx ability` evidence (see "does not steer routing" above), do not steer routing. What does: a run that has a difficulty (a pick made with rubric flags or `--minutes`) and ends in a definite failure, or a success that was checked, also updates `ccx/routing-state.json` (`learn.record_outcomes`), and `ccx verify` corrects it. Later picks by task-routing read that file, so such a past run can change the next pick; runs without a difficulty, `--dismiss`ed ones and infrastructure failures (quota, capacity, auth, timeout, env) do not.
    `ccx report` builds a dashboard: who spent how many tokens of which kind, quota use and spend; a saving only once `ccx trial` has measured one.
 
 The other way round, run the same command inside Codex with `--to claude`: Codex leads, Claude Code is the sub-agent.
@@ -423,7 +423,7 @@ Everything personal lives in **your hub** folder. `ccx init --hub <path>` sets i
 | MCP servers | `mcp/servers.json` | `ccx sync` registers them with `claude mcp add-json` / `codex mcp add` |
 | project background | `<project>/.ccx/context.md` | every brief points to it; the sub-agent reads it itself |
 | runs / ledger | `ccx/runs/`, `ccx/ledger.jsonl` | `ccx show` / `ccx stats` / `ccx report` |
-| learned estimates | `ccx/routing-state.json`, `ccx/split-state.json` | shared by both agents, updated after each verified run |
+| learned estimates | `ccx/routing-state.json`, `ccx/split-state.json` | shared by both agents; updated after a run that has a difficulty and a definite or checked result, and by `ccx verify` |
 | settings | `ccx/settings.toml` | `ccx config set ...` |
 | work queue | `<project>/.ccx/queue/` | `ccx q tree`; open work is shown at session start |
 
