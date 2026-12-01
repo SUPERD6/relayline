@@ -115,6 +115,9 @@ REVIEW_PERMISSION_CLAUDE = ("read-only review: read and search files with Read, 
 # through `diff.external` / textconv) and refuses a `--pretty` alias; the refusal says the same, but only after a
 # wasted turn: ccx's reviewer would meet it on its first call. `git show` / `git blame` are not in the default read
 # permissions, so the way to see a file is the Read tool. Other runs keep their text byte for byte.
+# It is there whenever the config switch is on, on purpose also when the hook is off for an old Claude Code: then the
+# model writing the options itself is the only protection left. The prompt is built once from the run's first target,
+# so a fall back from Codex to Claude does not get it (the hook refuses once and says what to write).
 READ_GIT_NOTE = ("; git here is `git diff --no-ext-diff --no-textconv`, `git log -p --no-textconv`, `git log` "
                  "(--pretty only oneline, short, medium, full, fuller or format:<...>), `git status`; "
                  "read a file's content with the Read tool, not git show or git blame")

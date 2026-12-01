@@ -120,7 +120,8 @@ def test_git_guard_env_switches_off_the_config_keys_that_run_programs(tmp_path):
         assert not Path(pairs[key]).exists(), key              # names nothing: git reports "unverifiable", runs nothing
     assert Path(pairs["core.hooksPath"]).is_dir() and not any(Path(pairs["core.hooksPath"]).iterdir())
     assert env["GIT_OPTIONAL_LOCKS"] == "0" and env["GIT_NO_LAZY_FETCH"] == "1"
-    assert pairs["diff.submodule"] == "short" and pairs["protocol.allow"] == "never"
+    assert pairs["diff.submodule"] == "short" and "protocol.allow" not in pairs
+    assert env["GIT_ALLOW_PROTOCOL"] == "none"       # overrides every protocol.* key, the repo's own included
     assert "\\" not in "".join(pairs.values())                  # forward slashes only, so a value is one path on Windows
 
 
@@ -154,13 +155,61 @@ def test_read_run_gets_the_environment():
     assert "no-hooks" in pairs["core.hooksPath"] and "/runs/" in pairs["core.hooksPath"].replace("\\", "/")
 
 
-def test_the_callers_git_config_parameters_do_not_reach_a_read_run(monkeypatch):
-    """`git -c k=v` writes GIT_CONFIG_PARAMETERS, which outranks GIT_CONFIG_COUNT: it must not reach the sub-agent."""
-    got = B.capture("claude", "read", False, env_extra={"GIT_CONFIG_PARAMETERS": "'core.fsmonitor=evil'"})
-    assert not [k for k in got["child_env"] if k.upper() == "GIT_CONFIG_PARAMETERS"]
-    # a write run keeps what the caller had: only the read guard removes it
+PARAMS_CASES = [
+    # (what `git -c ...` leaves in the environment, entries kept, entries dropped)
+    ("'safe.directory=/x y' 'core.fsmonitor=false'", [("safe.directory", "/x y"), ("core.fsmonitor", "false")], 0),
+    ("'safe.directory'='/x y' 'a.b'='it'\\''s'", [("safe.directory", "/x y"), ("a.b", "it's")], 0),
+    ("'k.only'= 'd.e'=''", [("k.only", "true"), ("d.e", "")], 0),                  # no value = true; '' = empty
+    ("'k.only'", [("k.only", "true")], 0),
+    ("'a.b.c=1' 'Sub.Section.Key=v'", [("a.b.c", "1"), ("Sub.Section.Key", "v")], 0),
+    ("", [], 0), ("   ", [], 0),
+    ("'unclosed", [], 1), ("x\\", [], 1), ("'a.b=c\\'d'", [], 1),
+    ("'bad' 'also bad=1' 'ok.key=1'", [("ok.key", "1")], 2),                      # a key git would refuse
+    ("'.x=1' 'a.=2' '1a.b=3'", [], 3),
+]
+
+
+@pytest.mark.parametrize("text,kept,dropped", PARAMS_CASES)
+def test_git_config_parameters_are_read_the_way_git_writes_them(text, kept, dropped):
+    assert readguard.parse_config_parameters(text) == (kept, dropped), text
+
+
+def test_the_callers_git_c_settings_become_entries_ahead_of_ours(tmp_path):
+    base = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "n",
+            "GIT_CONFIG_PARAMETERS": "'safe.directory=/x y' 'core.fsmonitor=evil'"}
+    env = git_guard_env(base, tmp_path)
+    n = int(env["GIT_CONFIG_COUNT"])
+    merged = {**base, **env}
+    order = [(merged[f"GIT_CONFIG_KEY_{i}"], merged[f"GIT_CONFIG_VALUE_{i}"]) for i in range(n)]
+    assert order[0] == ("user.name", "n")                                          # what the environment had
+    assert order[1:3] == [("safe.directory", "/x y"), ("core.fsmonitor", "evil")]  # then the caller's -c settings
+    assert order.index(("core.fsmonitor", "false")) > order.index(("core.fsmonitor", "evil"))   # ours win
+
+
+def test_the_callers_git_config_parameters_variable_does_not_reach_a_read_run():
+    """`git -c k=v` writes GIT_CONFIG_PARAMETERS, which outranks GIT_CONFIG_COUNT: the variable may not stay, but what
+    it carried does (as entries)."""
+    got = B.capture("claude", "read", False,
+                    env_extra={"GIT_CONFIG_PARAMETERS": "'safe.directory=/x y' 'core.fsmonitor=evil'"})
+    env = got["child_env"]
+    assert not [k for k in env if k.upper() == "GIT_CONFIG_PARAMETERS"]
+    pairs = [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(int(env["GIT_CONFIG_COUNT"]))]
+    assert ("safe.directory", "/x y") in pairs and pairs[-1][0] != "safe.directory"
+    assert pairs.index(("core.fsmonitor", "false")) > pairs.index(("core.fsmonitor", "evil"))
+    assert got["record"]["read_git_env"] == "on"
+    # a write run keeps what the caller had: only the read guard touches it
     keep = B.capture("claude", "write", False, env_extra={"GIT_CONFIG_PARAMETERS": "'core.fsmonitor=evil'"})
     assert keep["child_env"].get("GIT_CONFIG_PARAMETERS") == "'core.fsmonitor=evil'"
+
+
+def test_an_unreadable_git_c_setting_is_dropped_and_said_so():
+    got = B.capture("claude", "read", False,
+                    env_extra={"GIT_CONFIG_PARAMETERS": "'safe.directory=/x y' 'not a key=1' 'x.y=2'"})
+    env = got["child_env"]
+    assert not [k for k in env if k.upper() == "GIT_CONFIG_PARAMETERS"]
+    pairs = [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(int(env["GIT_CONFIG_COUNT"]))]
+    assert ("safe.directory", "/x y") in pairs and ("x.y", "2") in pairs and not any(" " in k for k, _ in pairs)
+    assert got["record"]["read_git_env"].startswith("on; dropped 1 ")
 
 
 def test_the_prompt_says_how_to_write_git_only_for_claude_read_runs_with_the_guard_on():
@@ -194,7 +243,12 @@ def test_an_older_claude_code_still_gets_the_environment(monkeypatch):
     # the hook needs Claude Code 2.1.295+; the environment entries do not depend on it
     from ccx import delegate
     monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.200 (Claude Code)")
-    assert "GIT_OPTIONAL_LOCKS" in B.capture("claude", "read", False)["child_env"]
+    got = B.capture("claude", "read", False)
+    assert "GIT_OPTIONAL_LOCKS" in got["child_env"]
+    # the prompt clause follows the config switch, not whether the hook runs: with the hook off, the model writing the
+    # options itself is the only protection left
+    from ccx.prompts import READ_GIT_NOTE
+    assert READ_GIT_NOTE in got["prompt"]
 
 
 def test_run_json_records_the_environment_state():
@@ -226,8 +280,8 @@ def _git_version() -> tuple[int, ...]:
 
 
 needs_lazy_fetch_switch = pytest.mark.skipif(
-    _git_version() < (2, 45), reason="GIT_NO_LAZY_FETCH exists from git 2.45; protocol.allow=never is the only layer "
-                                     "on an older git and is not tested there")
+    _git_version() < (2, 45), reason="GIT_NO_LAZY_FETCH exists from git 2.45 (older git: GIT_ALLOW_PROTOCOL=none is "
+                                     "the only switch, tested by the layer test below on whatever git runs it)")
 
 
 def _git(repo: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -353,14 +407,17 @@ def _build_sub(T: Traps) -> Path:
     return repo
 
 
-def _build_partial(T: Traps) -> Path:
-    src = T.init("partialsrc")
+def _build_partial(T: Traps, kind: str = "file") -> Path:
+    """kind: how the missing object would be fetched; the repo's own `protocol.<name>.allow=always` is part of the
+    trap (it outranks a `protocol.allow=never` entry from GIT_CONFIG_COUNT, which is why the guard uses
+    GIT_ALLOW_PROTOCOL instead)."""
+    src = T.init("partialsrc" if kind == "file" else f"partialsrc-{kind}")
     (src / "a.txt").write_text("v1\n", encoding="utf-8", newline="")
     T.run(src, "add", "-A")
     T.run(src, "commit", "-qm", "v1")
     (src / "a.txt").write_text("v2\n", encoding="utf-8", newline="")
     T.run(src, "commit", "-qam", "v2")
-    repo = T.root / "partial"
+    repo = T.root / ("partial" if kind == "file" else f"partial-{kind}")
     shutil.copytree(src, repo)
     blob = T.run(repo, "rev-parse", "HEAD~1:a.txt").stdout.strip()
     obj = repo / ".git" / "objects" / blob[:2] / blob[2:]
@@ -369,9 +426,17 @@ def _build_partial(T: Traps) -> Path:
     T.run(repo, "config", "core.repositoryformatversion", "1")
     T.run(repo, "config", "extensions.partialClone", "origin")
     T.run(repo, "config", "remote.origin.promisor", "true")
-    T.run(repo, "config", "remote.origin.url", str(src).replace("\\", "/"))
-    T.run(repo, "config", "remote.origin.uploadpack", T.script(T.root / "uploadpack-prog", "uploadpack"))
-    T.run(repo, "config", "core.sshCommand", T.script(T.root / "ssh-prog", "ssh"))
+    if kind == "file":
+        T.run(repo, "config", "remote.origin.url", str(src).replace("\\", "/"))
+        T.run(repo, "config", "remote.origin.uploadpack", T.script(T.root / "uploadpack-prog", "uploadpack"))
+        T.run(repo, "config", "protocol.file.allow", "always")
+    elif kind == "ssh":
+        T.run(repo, "config", "remote.origin.url", "ssh://example.invalid/x.git")     # never reached: the program is ours
+        T.run(repo, "config", "core.sshCommand", T.script(T.root / "ssh-prog", "ssh"))
+        T.run(repo, "config", "protocol.ssh.allow", "always")
+    else:
+        T.run(repo, "config", "remote.origin.url", f"ext::{T.script(T.root / 'ext-prog', 'ext')} x")
+        T.run(repo, "config", "protocol.ext.allow", "always")
     return repo
 
 
@@ -390,7 +455,8 @@ def _build_filter(T: Traps) -> Path:
 @pytest.fixture(scope="module")
 def traps(tmp_path_factory):
     T = Traps(tmp_path_factory.mktemp("trap682"))
-    T.repos = {"main": _build_main(T), "sub": _build_sub(T), "partial": _build_partial(T), "filter": _build_filter(T)}
+    T.repos = {"main": _build_main(T), "sub": _build_sub(T), "partial": _build_partial(T),
+               "partial-ssh": _build_partial(T, "ssh"), "partial-ext": _build_partial(T, "ext"), "filter": _build_filter(T)}
     return T
 
 
@@ -462,17 +528,25 @@ def test_a_partial_clone_does_not_fetch_under_the_guard(traps, args):
 
 
 @pytestmark_git
-def test_each_partial_clone_layer_holds_by_itself(traps):
-    """GIT_NO_LAZY_FETCH and protocol.allow=never are separate layers (an older git has only the second)."""
-    repo, args = traps.repos["partial"], ["show", "--no-textconv", "HEAD~1:a.txt"]
-    env = _guarded(traps)
-    only_protocol = {k: v for k, v in env.items() if k != "GIT_NO_LAZY_FETCH"}
-    assert traps.probe(repo, args, env=only_protocol) == []
-    if _git_version() >= (2, 45):
-        n = int(env["GIT_CONFIG_COUNT"])
-        pairs = {env[f"GIT_CONFIG_KEY_{i}"]: i for i in range(n)}
-        env["GIT_CONFIG_VALUE_%d" % pairs["protocol.allow"]] = "always"
-        assert traps.probe(repo, args, env=env) == []                       # the variable alone
+@pytest.mark.parametrize("repo,marker", [("partial", "uploadpack"), ("partial-ssh", "ssh"), ("partial-ext", "ext")])
+def test_a_repo_that_allows_its_own_protocol_still_cannot_fetch_under_the_guard(traps, repo, marker):
+    """The repo's `protocol.<name>.allow=always` outranks a `protocol.allow=never` entry (measured), so the guard sets
+    GIT_ALLOW_PROTOCOL=none, which overrides every `protocol.*` key. Here without GIT_NO_LAZY_FETCH, i.e. as on a git
+    older than 2.45 (that part is not measured on an old git; this runs on the git that is installed)."""
+    args = ["show", "--no-textconv", "HEAD~1:a.txt"]
+    assert marker in traps.probe(traps.repos[repo], args)                                  # the trap fires unguarded
+    env = {k: v for k, v in _guarded(traps).items() if k != "GIT_NO_LAZY_FETCH"}
+    assert traps.probe(traps.repos[repo], args, env=env) == []
+    # and the config entry alone is not enough: that is why the variable is there
+    entry = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.allow", "GIT_CONFIG_VALUE_0": "never"}
+    assert marker in traps.probe(traps.repos[repo], args, env=entry)
+
+
+@pytestmark_git
+@needs_lazy_fetch_switch
+def test_the_lazy_fetch_switch_holds_by_itself(traps):
+    env = {k: v for k, v in _guarded(traps).items() if k != "GIT_ALLOW_PROTOCOL"}
+    assert traps.probe(traps.repos["partial"], ["show", "--no-textconv", "HEAD~1:a.txt"], env=env) == []
 
 
 @pytestmark_git
@@ -502,6 +576,19 @@ def test_the_callers_git_config_parameters_would_win_over_the_entries(traps):
     repo = traps.repos["main"]
     env = {**_guarded(traps), "GIT_CONFIG_PARAMETERS": f"'core.fsmonitor={traps.script(traps.root / 'fsm-prog', 'fsmonitor')}'"}
     assert "fsmonitor" in traps.probe(repo, ["status"], env=env)
+
+
+@pytestmark_git
+def test_a_callers_git_c_settings_survive_and_ours_still_win(traps):
+    """Real git: what `git -c` left in GIT_CONFIG_PARAMETERS reaches git as an entry; a caller's `core.fsmonitor`
+    program does not run, because our entry for the same key comes after it."""
+    repo = traps.repos["main"]
+    fsm = traps.script(traps.root / "fsm2-prog", "fsmonitor")
+    params = f"'user.name'='kept from the caller' 'core.fsmonitor'='{fsm}'"
+    env = git_guard_env({"GIT_CONFIG_PARAMETERS": params}, traps.root / "scratch")
+    assert traps.probe(repo, ["status"], env=env) == []
+    r = _git(repo, "config", "--get", "user.name", env=env)
+    assert r.stdout.strip() == "kept from the caller", (r.stdout, r.stderr)
 
 
 @pytestmark_git
@@ -567,7 +654,9 @@ def test_what_the_hook_refuses_for_missing_switches_would_have_run_a_program(tra
 
 
 @pytestmark_git
-def test_known_gap_a_filter_driver_still_runs_under_the_guard(traps):
-    """NOT covered (#765): `filter.<name>.clean` runs for a plain `git status`, with the guard on. This test records
-    the gap; when #765 is fixed it fails, and the docs (threat-model, changes note) must be updated with it."""
-    assert "clean" in traps.probe(traps.repos["filter"], ["status"], env=_guarded(traps))
+@pytest.mark.xfail(strict=True, reason="known gap #765: filter.<name>.clean / .process still run under the guard")
+def test_known_gap_a_filter_driver_does_not_run_under_the_guard(traps):
+    """NOT covered (#765), written as the behavior we want: no marker for a plain `git status`. It fails today (xfail,
+    strict). When #765 is fixed this XPASSes and the run fails: then remove the xfail mark and update the docs
+    (docs/threat-model.md and .zh.md, changes/768.md, the decision row) to say the gap is closed."""
+    assert traps.probe(traps.repos["filter"], ["status"], env=_guarded(traps)) == []

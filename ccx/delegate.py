@@ -721,6 +721,9 @@ def run(req: Request, p: Paths) -> dict:
         # the CLI the reviewer runs on (a provider agent runs on another one's): its tools decide the wording
         pv = provider_of(cfg, req.provider or req.to)
         mode_text = review_permission(pv.get("agent", "claude") if pv else req.to)
+    # on whenever the config switch `read_guard` is on, on purpose not whether the hook runs: with the hook off for an
+    # old Claude Code, the model writing the options itself is the only protection left. Built once, from the first
+    # target: a fall back from Codex to Claude later does not get it (the hook then refuses once and says why)
     if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True):
         _pv = provider_of(cfg, req.provider or req.to)
         if (_pv.get("agent", "claude") if _pv else req.to) == "claude":
@@ -1046,12 +1049,18 @@ def run(req: Request, p: Paths) -> dict:
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
         env = {**extra, **(run_env(req.mode) if run_env else {})}
         if git_env_on:
-            from .readguard import git_guard_env
-            env.update(git_guard_env({**os.environ, **env}, run_dir))
+            from .readguard import git_guard_env, parse_config_parameters
+            base = {**os.environ, **env}
+            env.update(git_guard_env(base, run_dir))
+            # the caller's `git -c` settings became entries ahead of ours; what could not be read is dropped, said here
+            lost = parse_config_parameters(next((v for k, v in base.items() if k.upper() == "GIT_CONFIG_PARAMETERS"),
+                                                ""))[1]
+            if lost:
+                record["read_git_env"] = f"on; dropped {lost} unreadable `git -c` setting(s) of the caller"
         child_env = _child_env(cli, run_id, env, provider=bool(extra), clean_home=chome)
         if git_env_on:
-            # `git -c` writes GIT_CONFIG_PARAMETERS, which outranks the GIT_CONFIG_COUNT entries above; the caller's
-            # own value would keep a `core.fsmonitor` of theirs alive in the guarded environment
+            # `git -c` writes GIT_CONFIG_PARAMETERS, which outranks the GIT_CONFIG_COUNT entries above; git_guard_env
+            # has turned the caller's settings into entries ahead of ours, so the variable itself must not stay
             for k in [k for k in child_env if k.upper() == "GIT_CONFIG_PARAMETERS"]:
                 child_env.pop(k)
         from .credential_guard import protect, record_guard

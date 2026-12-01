@@ -410,6 +410,44 @@ def parse_version(text: str) -> tuple[int, ...] | None:
     return tuple(int(x) for x in m.groups()) if m else None
 
 
+_CONFIG_KEY = re.compile(r"[A-Za-z][A-Za-z0-9-]*(\.[^\x00-\x1f=]+)?\.[A-Za-z][A-Za-z0-9-]*\Z")
+
+
+def parse_config_parameters(text: str) -> tuple[list[tuple[str, str]], int]:
+    r"""The settings in a `GIT_CONFIG_PARAMETERS` value (what `git -c key=value` leaves in the environment) as
+    (key, value) pairs in order, and how many entries could not be used. Two forms exist, both shell-quoted words
+    separated by spaces: `'key=value'` (older git) and `'key'='value'` (newer; `'key'` or `'key'=` for no value).
+    shlex reads both the same way (`'it'\''s'` is `it's`). A key without a value is `true`, as for `git -c key`. An
+    entry whose key git would not accept (it would make every git command fail) is dropped, and so is a value that
+    cannot be split at all (counted as one)."""
+    import shlex
+    text = text or ""
+    # raw words first: a quoted segment, a backslash-escaped quote, or any other non-blank character, run together
+    raw = re.findall(r"(?:'[^']*'|\\.|[^\s'\\])+", text)
+    if re.sub(r"\s+", "", "".join(raw)) != re.sub(r"\s+", "", text):
+        return [], 1                                  # a quote that never closes, a trailing backslash
+    pairs: list[tuple[str, str]] = []
+    dropped = 0
+    for word in raw:
+        no_value = word.endswith("=")                    # `'key'=` is a key with no value (`'key'=''` is an empty one)
+        try:
+            parts = shlex.split(word[:-1] if no_value else word, posix=True)
+        except ValueError:
+            dropped += 1
+            continue
+        if len(parts) != 1:
+            dropped += 1
+            continue
+        key, eq, value = parts[0].partition("=")
+        if no_value:
+            key, eq, value = parts[0], "", ""
+        if not _CONFIG_KEY.match(key) or "\x00" in value:
+            dropped += 1
+            continue
+        pairs.append((key, value if eq else "true"))
+    return pairs, dropped
+
+
 def git_guard_env(base: Mapping[str, str], scratch: Path) -> dict[str, str]:
     """#682 / #747: environment entries for a read-mode sub-agent that switch off the repository-config keys that run
     programs on their own. git reads `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` after the
@@ -418,8 +456,10 @@ def git_guard_env(base: Mapping[str, str], scratch: Path) -> dict[str, str]:
     two paths that must name nothing (an empty hooks folder, a program that does not exist: git then reports the
     signature as unverifiable instead of running anything).
 
-    `GIT_CONFIG_PARAMETERS` (what `git -c` writes) outranks all of these, so a caller that has it must drop it from the
-    child's environment (ccx/delegate.py does).
+    `GIT_CONFIG_PARAMETERS` (what `git -c` writes) outranks all of these (measured), so it may not stay in the child's
+    environment (ccx/delegate.py removes it). The caller's own settings in it are kept: they become entries after the
+    ones `base` already has and before ours (`parse_config_parameters`; what cannot be parsed is dropped, and
+    delegate.py notes how many in run.json `read_git_env`).
 
     Not here, and why: `diff.external` and `diff.<name>.textconv` (no value turns them off, see
     `_require_no_program_flags`), `filter.<name>.clean` / `.process` (not covered: #765)."""
@@ -432,15 +472,21 @@ def git_guard_env(base: Mapping[str, str], scratch: Path) -> dict[str, str]:
              # `diff.submodule=diff` in the repo config makes `git diff` / `git log -p` / `git show` start a process in
              # the submodule, which does not get --no-textconv (measured)
              ("diff.submodule", "short"),
-             # a partial clone fetches a missing object by itself, which runs `remote.<name>.uploadpack`, `ext::` urls,
-             # `core.sshCommand`, `core.gitProxy` (measured: GIT_NO_LAZY_FETCH below stops it; this key also stops it,
-             # and on a git older than 2.45, which has no such variable, it is the only layer; not measured there)
-             ("protocol.allow", "never")]
+             ]
     try:
         have = max(0, int(str(base.get("GIT_CONFIG_COUNT", "0")).strip() or 0))
     except ValueError:
         have = 0
-    out = {"GIT_CONFIG_COUNT": str(have + len(pairs)), "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}
+    kept, _dropped = parse_config_parameters(next((v for k, v in base.items() if k.upper() == "GIT_CONFIG_PARAMETERS"),
+                                                  ""))
+    pairs = kept + pairs
+    # A partial clone fetches a missing object by itself, which runs `remote.<name>.uploadpack`, `ext::` addresses,
+    # `core.sshCommand`, `core.gitProxy`. GIT_NO_LAZY_FETCH=1 stops that (git 2.45+; measured). Before 2.45 the only
+    # switch is GIT_ALLOW_PROTOCOL=none, which overrides every `protocol.*` config key (git docs; measured on 2.54 with
+    # the variable alone, not on an older git). A `protocol.allow=never` entry is not enough: the repo config's own
+    # `protocol.<name>.allow=always` outranks it (measured).
+    out = {"GIT_CONFIG_COUNT": str(have + len(pairs)), "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1",
+           "GIT_ALLOW_PROTOCOL": "none"}
     for n, (key, value) in enumerate(pairs, start=have):
         out[f"GIT_CONFIG_KEY_{n}"], out[f"GIT_CONFIG_VALUE_{n}"] = key, value
     return out
