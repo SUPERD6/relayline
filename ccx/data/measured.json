@@ -137,8 +137,8 @@
   ],
   "tests": {
     "count": null,
-    "date": "2026-10-24",
-    "en": "Run in CI on Linux, Windows and macOS × Python 3.11–3.13 (logic only, not real CLIs)",
-    "zh": "在 CI 里跑 Linux、Windows、macOS × Python 3.11–3.13（只证明逻辑，不证明真机）"
+    "date": "CI",
+    "en": "Linux, Windows and macOS × Python 3.11–3.13 (logic only, not real CLIs)",
+    "zh": "Linux、Windows、macOS × Python 3.11–3.13（只证明逻辑，不证明真机）"
   }
 }

@@ -134,7 +134,7 @@ user. Both figures stay; the second window is longer and newer, and it is the on
 | 2026-10-17 to 10-24 (7 days) | 2,456 / 164 | 351,853 (about 352k), $0.112 per request | [measurement report](research/2026-10-24-h11-e8-f9-measurements.md) |
 | 2026-10-23 to 11-25 (newer, longer) | 40,242 / 706 | **225,389**; input total median 228,362; p25 152,060, p75 358,902, p90 545,958; weekly medians 151k to 284k | [#532](https://github.com/SUPERD6/relayline/issues/532) (the numbers are in the issue body and could change if it is edited) |
 
-The first window is a week of dense development of this repository, so it is higher than the longer one; it cannot be
+The first window is higher than the longer one; [#532](https://github.com/SUPERD6/relayline/issues/532) thinks that week was dense development of this repository (a guess, not tested). It cannot be
 recomputed (the longer window starts on 2026-10-23), and Codex-led sessions were not recomputed over the longer window
 (Unknown). The "about $0.07 saved per small task" extrapolation below uses the older 352k.
 
@@ -149,12 +149,15 @@ has the comparison. Each row is its own task set and ccx version; they are not p
 |---|---|---|---|---|---|
 | seven-cores A/B round 1 (2026-10-24, 0.4.0) | 7 Python tasks of 5–15 minutes, × 3 | 10.9 s | – | 33.7 s | about 3× |
 | hc1 hold-out (2026-10-29, old code) | 10 repository tasks × 3 | 21 s | 123 s | 61 s | about 3× |
-| [round 3](research/2026-10-25-r3.md) (2026-10-25, 0.5.0) | 10 small-package tasks that need the code read first, one requirement inferred | 14 s | 41 s | 63 s | about 4.5× |
+| [round 3](research/2026-10-25-r3.md) (2026-10-25, 0.5.0) | 10 small-package tasks × 2 that need the code read first, one requirement inferred | 14 s | 41 s | 63 s | about 4.5× |
 | [round 4, long lead session](research/2026-10-26-r4.md) (2026-10-26, 0.5.0+) | 5 small tasks, lead with ~110k tokens of history | 19 s | 44 s | 75 s | about 3.9× |
 | round 5, dev set (2026-10-26/27) | 10 repository changes × 2 | 94 s | 276–316 s | 236–267 s | 2.5–2.8× |
 | polyglot pg1 (2026-10-31) | 30 small exercises | 11 s | – | 57 s | about 5× |
-| optimization snapshot, P4 (2026-11-05) | 8 long-task units | 39.8 s | – | 218.6 s | 5.498× |
+| optimization snapshot, P4 (report dated 2026-11-05; the run date is not stated there) | 8 long-task units | 39.8 s | – | 218.6 s | 5.498× |
 | unified round 1, G3 / G4 (2026-11-11 to 11-13) | 6 / 8 tasks | – | – | – | 2.72× / 4.98× |
+
+P4 has a known limit: its acceptance was contaminated by historical line-ending (LF) problems (see the optimization
+snapshot below), so its 5.498× is the least reliable row; it is the source of the README's "about 5.5×" upper end.
 
 Against the built-in sub-agent ccx was faster in hc1 (61 vs 123 s) and on the dev set (236–267 vs 276–316 s), and slower
 in round 3 (63 vs 41 s) and round 4 (75 vs 44 s). hc2 did not rerun self, so it adds no row.
@@ -230,7 +233,7 @@ repository's 5 tasks may have their answers in the ccx code ccx ran on, so the e
 is the clean one; 10 tasks and one lead model only; API-equivalent prices. All eight limits are in the report.
 
 How the percentages are defined: each is 1 − (ccx's cost per success ÷ the other arm's cost per success), from the
-unrounded values in [bench/results/hc1.jsonl](../bench/results/hc1.jsonl): about 30 % and 39 % over all rows, and 15 %
+unrounded values in [bench/results/hc1.jsonl](../bench/results/hc1.jsonl): about 30 % and 39 % over the clean rows, and 15 %
 and 42 % on the external repositories. Read off the rounded dollars in the table the external saving against self
 would be about 17 % ($0.030 against $0.036); the report's 15 % is the right one, because each dollar figure is rounded
 to the third decimal. These are ratios of two means, not the paired estimate; the paired differences and their
@@ -283,8 +286,8 @@ sub-agent there, ratio 1.02), lower in round 5 (above).
 r5g's cost and wall are – above because the r5 report's §7 table stops at r5f and no table published them (the
 ability seed keeps them empty for the same reason). The published rows
 ([bench/results/r5-dev.jsonl](../bench/results/r5-dev.jsonl)) give, with the same definitions as the r5h row, 18/20
-right, $0.131 per success and a median wall of 265 s; these figures are only in this note. r6a (also run after the
-fixes: 18/20, $0.1395 per success, median wall 164 s) is not counted among the four runs, because the
+right, $0.131 per success and a median wall of 265 s; these figures are only in this note. r6a is a different experiment (per-arm
+n = 10; arms in [Other experimental options](#other-experimental)) and is not counted among the four runs, because the
 [data notes](../bench/README.md) draw no conclusion from it.
 
 ## External benchmark (polyglot pg1, 2026-10-31)
@@ -321,6 +324,8 @@ which has the method and all limits:
 
 Only 30 clean pairs per arm instead of the registered 50, and one shared baseline. The ratios of medians are low but the
 paired statistics do not support a reliable saving (the report's "The median and the pairs disagree").
+
+<a id="other-experimental"></a>
 
 ## Other experimental options in the README table
 
@@ -388,6 +393,8 @@ measured or extrapolated.
 | Slim start of a Claude sub-agent | Fixed context per request 46k → **13.6k** tokens | Single run |
 | Accounting vs. Codex's own weekly quota | **$2.8–4.4** API-equivalent per 1%, stable across 4 windows | 4 windows |
 | Tests | Run in CI on Linux, Windows and macOS × Python 3.11–3.13 (the count has grown since 0.4.0 and is not repeated here) | Logic only, not real CLIs |
+
+<a id="how-savings-measured"></a>
 
 ## How savings are measured
 

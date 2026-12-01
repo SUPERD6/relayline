@@ -63,7 +63,7 @@
     <ul class="limits">
       <li><b>历史 hc1 未见更差</b>——用的是逐点规则，不是统计意义上的非劣检验。我们不说它更准。</li>
       <li><b>小题方向相反：</b>polyglot 30 道没有自带测试的练习题（pg1，2026-10-31）上，ccx 做对 12/30，自己做 25/30，每次成功贵 3.1 倍、用时约 5 倍；和 hc1 是不同的题和 ccx 版本，不是配对比较。小而接口严格的题自己做（<a href="https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-10-31-polyglot-pg1.zh.md">报告</a>）。</li>
-      <li><b>仅历史 hc1（旧代码，2026-10-29，没在当前代码上重跑）：每次成功比自己做便宜约 30%</b>（差值的 95% 区间 −$0.054 到 −$0.004），比内置子智能体默认用法便宜约 39%；只看 5 个外部仓库任务（干净的那一半：本仓库的任务答案可能就在 ccx 的代码里）约便宜 15% 和 42%。把它当线索，不是定论：pg1 方向相反、hc2 更贵，<a href="https://github.com/SUPERD6/relayline/blob/main/docs/map.zh.md">取舍地图</a>把它列为互相矛盾。</li>
+      <li><b>仅历史 hc1（旧代码，2026-10-29，没在当前代码上重跑）：每次成功比自己做便宜约 30%</b>（差值的 95% 区间 −$0.054 到 −$0.004），比内置子智能体默认用法便宜约 39%；只看 5 个外部仓库任务（干净的那一半：本仓库的任务答案可能就在 ccx 的代码里）约便宜 15% 和 42%。把它当线索，不是定论：pg1 方向相反，hc2（没重跑 self）每次成功更贵，既不能证实也不能推翻它；<a href="https://github.com/SUPERD6/relayline/blob/main/docs/map.zh.md">取舍地图</a>把它列为互相矛盾。</li>
       <li><b>hc2：self 和内置子智能体本轮没有重跑。</b>成本和墙钟都高于 hc1，代码和沙箱环境的影响没有分开，不能认定产品变慢或省钱没了（<a href="https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-04-hc2-holdout.zh.md">hc2 报告</a>）。历史 hc1 为 self 用时约 3 倍。</li>
       <li>内置子智能体是默认用法；精简用法的内置子智能体在开发集上比 ccx 便宜。只有 10 个任务、一种主导模型，金额是 API 等价价；只在一台 Windows 电脑上真跑（macOS、Linux 只在 CI 里跑）。</li>
       <li><b>收据限制：</b>hc2 普通 ok 19 张没有误报，只能说这轮没有；95% 上界约 15%，不能说低于 2%；done 只有 6 张。#223 前审计 8/209 = 3.8%，之后没有 done 收据足够的重测。<a href="https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-03-pg3b-receipts.zh.md">pg3b</a> 普通 ok 为 0，按预登记证据不足，测不到 2% 门槛；29 张自检收据独立审查全 pass，其中 15 张隐藏测试不过，pass 不算做对。</li>
@@ -86,7 +86,7 @@
     <div><h3>① 对话</h3><p><code>ccx discuss</code> 让两三家各给意见；对话板（<code>ccx say</code>、<code>ccx reply</code>）让开着的会话互相留言。还没实测；Claude Code 当主导时要到下一轮才看到消息。</p></div>
     <div><h3>② 共享记忆</h3><p>你的 hub 和项目的 <code>.ccx/</code>；跟任务有关的便签自动写进每份说明；<code>ccx handoff</code> 交接。项目便签被遵守 9/9，没有便签 0/9；3 个任务 × 3。</p></div>
     <div><h3>③ 拆分与流水线</h3><p><code>ccx q</code>：持久的工作队列，每块一个 worktree，按依赖合并。小任务交给 Codex 的对照里，主导每个任务都少发一次请求，21/21，但总花费基本持平、token 3.3 倍。</p></div>
-    <div><h3>④ 派活与选人</h3><p><code>ccx route</code> 选人、模型和 effort。历史 hc1（旧代码，2026-10-29，没在当前代码上重跑）每成功 $0.063，self $0.090，是线索不是定论（和 pg1、hc2 互相矛盾）；候选 hc2 $0.088，self 和内置本轮未重跑。代码与沙箱影响未隔离。</p></div>
+    <div><h3>④ 派活与选人</h3><p><code>ccx route</code> 选人、模型和 effort。历史 hc1（旧代码，2026-10-29，没在当前代码上重跑）每成功 $0.063，self $0.090，是线索不是定论（和 pg1 矛盾；hc2 没重跑 self，每次成功更贵，既不能证实也不能推翻）；候选 hc2 $0.088，self 和内置本轮未重跑。代码与沙箱影响未隔离。</p></div>
     <div><h3>⑤ 验收与收据</h3><p>ccx 重跑你的 <code>--check</code>，另一家审查改动。hc2 隐藏测试 28/30（干净 25/27）；<a href="https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-03-pg3b-receipts.zh.md">pg3b</a> 的 29 张 <code>ok_self_checked</code> 中 15 张隐藏测试不过，独立审查全 pass，这种 pass 不算做对。</p></div>
     <div><h3>⑥ 控制与恢复</h3><p><code>ccx stop</code>、<code>ccx resume</code>、<code>ccx undo</code>、<code>--worktree</code>、自主度 L0&ndash;L2。只靠交接文件，下一个智能体接上 3/3（受控运行）；一个真实长会话起初失败。</p></div>
     <div><h3>⑦ 测量与诚实</h3><p>跨厂商一本账、评测前查干净环境、公开基准、负结果也发布。一次运行上 API 等价花费与 Claude 自报差 1.5%；订阅用户付的是额度。</p></div>
