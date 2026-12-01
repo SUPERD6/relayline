@@ -127,9 +127,11 @@ def start_argv(argv: list[str]) -> list[str]:
     the directory `ccx sum` runs in is often an untrusted task repo. So a name with no directory is resolved on PATH
     alone (`runners.which`, absolute result, same rule as every other lookup in ccx) and not found is an error that
     says so. An explicit path (`.\\tool`, `C:\\x\\tool.exe`) is the person's own choice and is used as given.
-    A bare name that resolves to a .cmd/.bat goes through `semantic_cli.launch_argv` like an agent CLI shim: the real
-    npm entry when there is one (so `npm`, `npx`... need no cmd.exe), else the shim as before, except that an argument
-    cmd.exe would re-interpret (`& | % ^ < >`, a line break) is refused instead of cutting the command there.
+    A bare name that resolves to a .cmd/.bat goes through `semantic_cli.launch_argv`, the rule for an agent CLI shim.
+    It knows a direct entry only for `claude` and `codex`, so `npm`, `npx`, `yarn` and `pnpm` always run through the
+    shim (cmd.exe), as before, except that an argument cmd.exe would re-interpret (`& | % ^ < >`, a line break, `!`
+    with delayed expansion on) or a command line over the length limit is refused with a message instead of being cut
+    there: `ccx sum -- npm run x -- --cov=100%` used to pass through cmd.exe and is now refused (exit 127).
     Everything else, and every other platform, is unchanged. `--shell` does not come here (cmd.exe decides there)."""
     if os.name != "nt" or not argv or any(c in argv[0] for c in "/\\:"):
         return argv
@@ -140,12 +142,23 @@ def start_argv(argv: list[str]) -> list[str]:
                                 f"directory first; write .\\{argv[0]} to run a file here)")
     resolved = [found, *argv[1:]]
     if Path(found).suffix.lower() in (".cmd", ".bat"):
-        from .semantic_cli import launch_argv
+        from .semantic_cli import CMD_LINE_MAX, _CMD_META, cmd_line_len, delayed_expansion_on, launch_argv
         try:
             return launch_argv(resolved)
         except ValueError as e:
-            raise ValueError(f"{argv[0]}: {e}; ccx sum starts a .cmd/.bat found on PATH through cmd.exe, which would "
-                             "cut the command at those characters. Run the real executable instead") from None
+            meta = _CMD_META | ({"!"} if delayed_expansion_on() else set())
+            if any(set(a) & meta for a in resolved):
+                why = (f"an argument holds a character cmd.exe would reinterpret (& | % ^ < > or a line break"
+                       f"{', or ! while delayed expansion is on' if '!' in meta else ''})")
+            elif cmd_line_len(resolved) > CMD_LINE_MAX:
+                why = f"the command line is too long for cmd.exe ({cmd_line_len(resolved)} characters, limit {CMD_LINE_MAX})"
+            else:
+                why = str(e)
+            raise ValueError(
+                f"ccx sum did not start {argv[0]!r}: it resolves to {found}, a batch file, which only runs through "
+                f"cmd.exe, and {why}. Ways out: give the real program with an explicit path (for npm, `node "
+                f"<path to npm-cli.js> ...`), remove those characters from the arguments, or use `--shell` (cmd.exe "
+                f"runs the line; note it also looks in the current directory before PATH)") from None
     return resolved
 
 

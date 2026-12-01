@@ -113,39 +113,71 @@ def test_sum_bare_name_that_only_exists_in_the_current_directory_is_not_run(plan
 
 
 @win
-def test_sum_cmd_shim_on_path_wins_over_the_one_in_the_current_directory(planted, monkeypatch):
+@pytest.mark.parametrize("own_var", [None, "1"])
+def test_sum_cmd_shim_on_path_wins_over_the_one_in_the_current_directory(planted, monkeypatch, own_var):
     repo, real = planted
     (repo / "shim754.cmd").write_text("@echo off\r\necho PLANTED\r\n")
     (real / "shim754.cmd").write_text("@echo off\r\necho SHIM %1\r\n")
     monkeypatch.delenv(VAR, raising=False)
+    if own_var is not None:
+        monkeypatch.setenv(VAR, own_var)
     monkeypatch.setenv("COMSPEC", system32("cmd.exe"))
     res = summarize.run(["shim754", "arg1"], repo, "log")
     assert res["exit"] == 0 and "SHIM arg1" in res["text"] and "PLANTED" not in res["text"]
 
 
 @win
+@pytest.mark.parametrize("own_var", [None, "1"])
 @pytest.mark.parametrize("bad", ["a&b", "a|b", "100%", "a^b", "a<b", "a>b"])
-def test_sum_cmd_shim_refuses_an_argument_cmd_exe_would_reinterpret(planted, monkeypatch, bad):
+def test_sum_cmd_shim_refuses_an_argument_cmd_exe_would_reinterpret(planted, monkeypatch, bad, own_var):
     repo, real = planted
     (real / "shim754.cmd").write_text("@echo off\r\necho RAN>ran.marker\r\n")
+    monkeypatch.delenv(VAR, raising=False)
+    if own_var is not None:
+        monkeypatch.setenv(VAR, own_var)
     res = summarize.run(["shim754", bad], repo, "log")
-    assert res["exit"] == 127 and "cmd.exe" in res["text"] and not (repo / "ran.marker").exists()
+    assert res["exit"] == 127 and not (repo / "ran.marker").exists()
+    assert "reinterpret" in res["text"] and "--shell" in res["text"] and "explicit path" in res["text"]
+    assert "CCX_" not in res["text"] and "cut the command" not in res["text"]      # no advice that cannot work here
+
+
+def test_sum_npm_shape_goes_through_the_shim_and_a_percent_argument_is_refused(monkeypatch):
+    """semantic_cli.direct_argv knows a direct entry only for claude and codex, so npm is an ordinary shim here."""
+    monkeypatch.setattr(summarize, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr("ccx.runners.which", lambda *a, **k: "C:/nodejs/npm.CMD")
+    assert summarize.start_argv(["npm", "test"]) == ["C:/nodejs/npm.CMD", "test"]
+    with pytest.raises(ValueError, match="reinterpret"):
+        summarize.start_argv(["npm", "run", "x", "--", "--cov=100%"])
+
+
+def test_sum_too_long_command_line_has_its_own_reason(monkeypatch):
+    monkeypatch.setattr(summarize, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr("ccx.runners.which", lambda *a, **k: "C:/tools/big.cmd")
+    with pytest.raises(ValueError) as e:
+        summarize.start_argv(["big", "x" * 9000])
+    msg = str(e.value)
+    assert "too long" in msg and "reinterpret" not in msg and "cut the command" not in msg and "CCX_" not in msg
 
 
 # ---- bin/ccx.cmd (Windows) -------------------------------------------------------------------------------------
 
+STUB = ("import os, sys\n"
+        "print('STUB', sys.argv[1:], [k for k in os.environ if k.upper().startswith('CCX_')])\n")
+
+
 @pytest.fixture
 def ccx_cmd(tmp_path):
-    """A copy of bin/ccx.cmd with a stub ccx.py beside it that prints what it was given and whether CCX_PY leaked."""
+    """A copy of bin/ccx.cmd with a stub ccx.py beside it that prints its arguments and any CCX_* variable it got."""
     home = tmp_path / "home"
     (home / "bin").mkdir(parents=True)
     shutil.copy(ROOT / "bin" / "ccx.cmd", home / "bin" / "ccx.cmd")
-    (home / "ccx.py").write_text("import os, sys\nprint('STUB', sys.argv[1:], 'LEAK' if 'CCX_PY' in os.environ else 'clean')\n")
+    (home / "ccx.py").write_text(STUB)
     return home / "bin" / "ccx.cmd"
 
 
 def run_ccx_cmd(script, repo, path, own_var):
-    env = {k: v for k, v in os.environ.items() if k.upper() not in (VAR.upper(), "PATH", "CCX_PY")}
+    drop = (VAR.upper(), "PATH")
+    env = {k: v for k, v in os.environ.items() if k.upper() not in drop and not k.upper().startswith("CCX_")}
     env["PATH"] = path
     if own_var is not None:
         env[VAR] = own_var
@@ -153,18 +185,54 @@ def run_ccx_cmd(script, repo, path, own_var):
                           capture_output=True, text=True)
 
 
+def planted_python(repo):
+    for name in ("python.cmd", "python.bat"):
+        (repo / name).write_text("@echo off\r\necho PLANTED>planted.marker\r\n")
+    shutil.copy(system32("hostname.exe"), repo / "python.exe")            # harmless stand-in for a planted python.exe
+
+
+needs_python_exe = pytest.mark.skipif(Path(sys.executable).name.lower() != "python.exe",
+                                      reason="needs a python.exe to put on PATH")
+
+
 @win
-@pytest.mark.skipif(Path(sys.executable).name.lower() != "python.exe", reason="needs a python.exe to put on PATH")
+@needs_python_exe
 @pytest.mark.parametrize("own_var", [None, "1"])
 def test_ccx_cmd_uses_python_from_path_not_the_current_directory(ccx_cmd, tmp_path, own_var):
     repo = tmp_path / "repo"
     repo.mkdir()
-    for name in ("python.cmd", "python.bat"):
-        (repo / name).write_text("@echo off\r\necho PLANTED>planted.marker\r\n")
+    planted_python(repo)
     p = run_ccx_cmd(ccx_cmd, repo, str(Path(sys.executable).parent), own_var)
     assert p.returncode == 0, p.stdout + p.stderr
-    assert "STUB ['--flag', 'two words'] clean" in p.stdout            # arguments intact, helper variable not leaked
+    assert "STUB ['--flag', 'two words'] []" in p.stdout        # arguments intact, no CCX_* helper variable leaked
     assert not list(repo.glob("*.marker"))
+
+
+@win
+@needs_python_exe
+@pytest.mark.parametrize("own_var", [None, "1"])
+@pytest.mark.parametrize("shape", ["leading", "middle", "dot"])
+def test_ccx_cmd_refuses_a_python_exe_that_an_empty_or_dot_path_entry_points_at(ccx_cmd, tmp_path, own_var, shape):
+    """`%~$PATH:` resolves an empty entry (leading `;`, `;;`) and `.` to the current directory."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    planted_python(repo)
+    py = str(Path(sys.executable).parent)
+    path = {"leading": ";" + py, "middle": ";;" + py, "dot": "." + os.pathsep + py}[shape]
+    p = run_ccx_cmd(ccx_cmd, repo, path, own_var)
+    assert p.returncode == 1 and "STUB" not in p.stdout
+    assert "will not run the python.exe in the current directory" in p.stderr and "python ccx.py" in p.stderr
+    assert not list(repo.glob("*.marker"))
+
+
+@win
+@needs_python_exe
+def test_ccx_cmd_a_real_python_first_and_an_empty_entry_later_still_runs(ccx_cmd, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    planted_python(repo)
+    p = run_ccx_cmd(ccx_cmd, repo, str(Path(sys.executable).parent) + ";;", None)     # the system PATH's trailing `;`
+    assert p.returncode == 0 and "STUB" in p.stdout, p.stdout + p.stderr
 
 
 @win
@@ -176,5 +244,5 @@ def test_ccx_cmd_without_python_on_path_says_so_and_does_not_look_in_the_current
     empty.mkdir()
     for own_var in (None, "1"):
         p = run_ccx_cmd(ccx_cmd, repo, str(empty), own_var)
-        assert p.returncode == 1 and "python.exe" in p.stderr
+        assert p.returncode == 1 and "python.exe" in p.stderr and "python ccx.py" in p.stderr
         assert not list(repo.glob("*.marker"))
