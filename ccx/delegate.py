@@ -419,6 +419,9 @@ def read_guard_state(cfg: dict, perm: list[str]) -> str:
     return "on"
 
 
+MIN_SETTING_SOURCES_VERSION = (2, 1, 316)   # the only version `--setting-sources user` was measured on (#719, #731)
+
+
 def repo_settings_state(cfg: dict, perm: list[str]) -> str:
     """Whether a read-mode Claude run leaves out the task repo's own .claude/settings.json and settings.local.json
     (#719), and if not, why. Recorded in run.json as `read_repo_settings`."""
@@ -431,6 +434,16 @@ def repo_settings_state(cfg: dict, perm: list[str]) -> str:
         layers = {s.strip() for s in own.split(",")}
         repo = "loads the repo's settings" if layers & set(REPO_SETTING_SOURCES) else "leaves the repo's settings out"
         return f"not managed: the permissions pass their own --setting-sources ({repo})"
+    # --setting-sources was measured only on Claude Code 2.1.316 (#719, #731); an older one may reject the flag,
+    # ignore it, or still load the repo's hooks/env/.mcp.json (its changelog lists --setting-sources fixes up to
+    # 2.1.314). ccx still passes the flag (nothing is refused) but says "unverified" instead of "ignored" (#750)
+    from .readguard import parse_version
+    got = parse_version(_claude_version())
+    want = ".".join(map(str, MIN_SETTING_SOURCES_VERSION))
+    if got is None:
+        return f"ignored (unverified: Claude Code version unknown, measured on {want}+)"
+    if got < MIN_SETTING_SOURCES_VERSION:
+        return f"ignored (unverified: Claude Code {'.'.join(map(str, got))} is older than {want})"
     return "ignored"
 
 
@@ -1023,8 +1036,14 @@ def run(req: Request, p: Paths) -> dict:
                       "(see docs/threat-model.md)", file=sys.stderr, flush=True)
             repo_state = repo_settings_state(cfg, perm)
             record["read_repo_settings"] = repo_state
-            if repo_state == "ignored":
+            if repo_state.startswith("ignored"):
                 kw["repo_settings"] = False    # #719: the repo's .claude/settings*.json (hooks, env, allow rules) stay out
+                if repo_state != "ignored" and record.get("read_repo_settings_warned") != repo_state:
+                    # #750: an older (or unreadable) Claude Code was never measured; the flag is still passed
+                    record["read_repo_settings_warned"] = repo_state
+                    print(f"ccx: warning: read mode {repo_state}; the task repo's .claude/settings.json hooks and env "
+                          "and the servers in its .mcp.json may still load in this read-only run; update Claude Code "
+                          "or use a repo you trust (see docs/threat-model.md)", file=sys.stderr, flush=True)
             elif (repo_state.startswith("loaded") or "loads the repo's" in repo_state) \
                     and record.get("read_repo_settings_warned") != repo_state:
                 record["read_repo_settings_warned"] = repo_state
