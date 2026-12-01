@@ -19,7 +19,7 @@ usage of both (costs are API-equivalent estimates; a subscription spends quota).
 <p align="center"><img alt="Animated demo, 15 seconds: ccx route picks Codex gpt-6-luna low; ccx run hands the task from Claude Code to Codex and it is done in one attempt; the receipt shows the check ccx ran again (passed), another vendor's review (pass) and the cost; ccx ui shows the same receipt on its page (stand-in CLIs, made-up costs, not a real recording)" src="https://raw.githubusercontent.com/SUPERD6/relayline/main/docs/assets/demo.svg" width="100%"></p>
 
 ```bash
-pipx install relayline
+pipx install relayline      # no pipx: python -m pip install relayline (details under "Quick start")
 ccx setup     # setup asks one question; the full steps are under "Quick start"
 ```
 
@@ -40,17 +40,39 @@ Every command and switch, labelled measured / experimental / not recommended, is
 
 ## Quick start
 
+You need Python 3.11+ (`python --version`) and the `claude` or the `codex` CLI, logged in; DeepSeek (`dsh`, or a key in
+`DEEPSEEK_API_KEY`) is optional. The example below delegates to
+Codex; `--to codex` hands the work to Codex and `--to claude` hands it to Claude Code, so write the one whose CLI you
+have (with only one installed, also leave out `--review on` in the second example below: the review needs the other
+vendor's CLI).
+
 ```bash
-claude plugin install relayline --marketplace SUPERD6/relayline   # the skills and hooks in Claude Code (2.1.275+)
+claude plugin install relayline --marketplace SUPERD6/relayline   # optional plugin for Claude Code (2.1.275+; `claude --version` shows yours)
 pipx install relayline                                            # ccx itself, for your terminal and Codex
 ccx setup                    # guided: one question (recommended settings); --advanced asks every step
 ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try" --check "git diff --quiet -- README.md"
 ```
 
-The last line is a read-only first try: Codex reads the `README.md` in your current folder and answers in three lines, on the cheapest model. Run it inside a git project that has its own `README.md` and no unstaged edits to it; elsewhere the `--check` fails, or passes while Codex summarises a file that is not there. The `--check` passes only if the run left `README.md` untouched; ccx runs it itself.
+`ccx setup` changes files outside your project: hooks in `~/.claude/settings.json` and in Codex's `config.toml`, a
+managed block in `CLAUDE.md` and Codex's `AGENTS.md`, links to the skills, MCP servers added through each tool's own
+CLI, and its hub folder (default `~/.ccx-hub`). To see most of that first, run `ccx sync`: without `--apply` it only
+prints what it would change and writes nothing. Setup's one question does not list the files; after you say yes it
+prints each change and makes it, backing up every changed file first (`ccx uninstall` removes it again).
+`ccx setup --advanced` prints the same list and asks "Make these changes?" before it writes.
+
+The last line of that block is a read-only first try: Codex reads the `README.md` in your current folder and answers in three lines, on the cheapest model. Run it inside a git project that has its own `README.md` and no unstaged edits to it; elsewhere the `--check` fails, or passes while Codex summarises a file that is not there. The `--check` passes only if the run left `README.md` untouched; ccx runs it itself.
 From your own terminal (no Claude Code or Codex session around ccx), `--to` delegates even a task that scores as very small, with one stderr line that doing it yourself is cheaper (a larger task gets no such line);
 when a lead session calls ccx (an agent's subprocess counts), a task that small is still turned back to it: `delegated: false` in the JSON on stdout, nothing on stderr.
 The hub `ccx setup` asks about is one folder of your own for shared memory, skills and the record of every run.
+
+No pipx? `python -m pip install relayline` does the same (if your system Python refuses to install packages, use a
+virtual environment, see the
+[install guide](https://github.com/SUPERD6/relayline/blob/main/docs/install.md)). If the shell says `ccx` is not found
+(pip's scripts folder may not be on your PATH), write `python -m ccx` wherever this page says `ccx`: it is the same program, run by the Python you installed it with.
+
+The plugin is optional: `ccx run` does not need it, and `ccx setup` never installs it (only `--advanced` offers to, and asks
+first). Codex has a plugin too ([install guide](https://github.com/SUPERD6/relayline/blob/main/docs/install.md)); where a plugin is enabled, `ccx setup`
+leaves it the skills (in Claude Code also the hooks).
 
 Then the job ccx is for, a chore with a check that says whether it is done (in your project, with your test command; the test file the `--check` names must already exist, or ccx stops before starting the sub-agent):
 
@@ -60,11 +82,11 @@ ccx undo <run_id>            # if you don't want it: shows what would be restore
 ```
 
 ccx passes the run only when your `--check` passes when ccx runs it itself; `--review on` has another vendor's model
-read the diff; the JSON result carries the run id, the check, the review and the cost. A run that may edit files and
-has no `--check` gets a one-line reminder on stderr.
+read the diff; the JSON result carries the run id and the `check`, plus a `review` verdict when a review ran; the cost is
+in its last field, `recap` (`... check=passed review=pass cost=~$0.0026`, an API-equivalent estimate). A run that may
+edit files and has no `--check` gets a one-line reminder on stderr.
 
-You need Python 3.11+ and the `claude` and `codex` CLIs, logged in; DeepSeek (`dsh`, or a key in
-`DEEPSEEK_API_KEY`) is optional. `ccx -h` lists the everyday commands (run, resume, show, verify, q, undo, ui, mem, ...); `ccx advanced` (same as `ccx -h --all`) lists every group: the ones agents call to each other (board, say, reply, peek), the advanced ones (hub, several projects, install), maintenance, and the developer ones (trial, ab, bench) last, which also run as `ccx dev <command>`. Nothing was removed: old command lines work as before ([commands](https://github.com/SUPERD6/relayline/blob/main/docs/features.md#commands-everyday-first-nothing-removed)).
+`ccx -h` lists the everyday commands (run, resume, show, verify, q, undo, ui, mem, ...); `ccx advanced` (same as `ccx -h --all`) lists every group: the ones agents call to each other (board, say, reply, peek), the advanced ones (hub, several projects, install), maintenance, and the developer ones (trial, ab, bench) last, which also run as `ccx dev <command>`. Nothing was removed: old command lines work as before ([commands](https://github.com/SUPERD6/relayline/blob/main/docs/features.md#commands-everyday-first-nothing-removed)).
 
 
 ## You can stop at any point
