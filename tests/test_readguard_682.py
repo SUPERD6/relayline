@@ -440,28 +440,77 @@ def _build_partial(T: Traps, kind: str = "file") -> Path:
     return repo
 
 
-def _build_filter(T: Traps) -> Path:
-    repo = T.init("filter")
+def _build_filter(T: Traps, name: str = "filter", source: str = "info", drivers: tuple[str, ...] = ("clean",),
+                  required: bool = False, driver_name: str = "yyy") -> Path:
+    """#765: a repo whose `f.txt` carries `filter=<driver_name>` (attribute from `source`: `.git/info/attributes`,
+    a `.gitattributes` in the work tree, or the file `core.attributesFile` names) and whose config gives the driver
+    programs that only write a marker (`clean` / `smudge` / `process`; `required=true` makes git fail when a program
+    does). The work tree file differs from the index, so git has to run the clean filter to compare them."""
+    repo = T.init(name)
     (repo / "f.txt").write_text("one\n", encoding="utf-8", newline="")
     T.run(repo, "add", "-A")
     T.run(repo, "commit", "-qm", "i")
-    (repo / ".git" / "info").mkdir(exist_ok=True)
-    (repo / ".git" / "info" / "attributes").write_text("f.txt filter=yyy\n", encoding="utf-8", newline="")
-    T.run(repo, "config", "filter.yyy.clean", f"{T.m} clean")
+    line = f"f.txt filter={driver_name}\n"
+    if source == "info":
+        (repo / ".git" / "info").mkdir(exist_ok=True)
+        (repo / ".git" / "info" / "attributes").write_text(line, encoding="utf-8", newline="")
+    elif source == "gitattributes":
+        (repo / ".gitattributes").write_text(line, encoding="utf-8", newline="")
+    else:
+        assert source == "global"
+        attrs = repo.parent / f"attrs-{name}"
+        attrs.write_text(line, encoding="utf-8", newline="")
+        T.run(repo, "config", "core.attributesFile", str(attrs).replace("\\", "/"))
+    for d in drivers:
+        T.run(repo, "config", f"filter.{driver_name}.{d}", f"{T.m} {d}")
+    if required:
+        T.run(repo, "config", f"filter.{driver_name}.required", "true")
     (repo / "f.txt").write_text("two\n", encoding="utf-8", newline="")
     return repo
+
+
+# name -> (source of the attribute, drivers, required): every route #765 measured, plus the ones that decide whether
+# an empty program is enough (`required=true` makes git fail on one) and the dotted / mixed-case names
+FILTER_REPOS = {
+    "filter": ("info", ("clean",), False), "filter-info-process": ("info", ("process",), False),
+    "filter-gitattributes-clean": ("gitattributes", ("clean",), False),
+    "filter-gitattributes-process": ("gitattributes", ("process",), False),
+    "filter-global-clean": ("global", ("clean",), False), "filter-global-process": ("global", ("process",), False),
+    "filter-all-three": ("info", ("clean", "smudge", "process"), False),
+    "filter-required-clean": ("info", ("clean",), True), "filter-required-process": ("gitattributes", ("process",), True),
+}
 
 
 @pytest.fixture(scope="module")
 def traps(tmp_path_factory):
     T = Traps(tmp_path_factory.mktemp("trap682"))
     T.repos = {"main": _build_main(T), "sub": _build_sub(T), "partial": _build_partial(T),
-               "partial-ssh": _build_partial(T, "ssh"), "partial-ext": _build_partial(T, "ext"), "filter": _build_filter(T)}
+               "partial-ssh": _build_partial(T, "ssh"), "partial-ext": _build_partial(T, "ext"),
+               **{n: _build_filter(T, n, *spec) for n, spec in FILTER_REPOS.items()}}
+    T.repos["filter-dotted"] = _build_filter(T, "filter-dotted", driver_name="My.Drv")
+    T.repos["filter-unicode"] = _build_filter(T, "filter-unicode", driver_name="spät")
     return T
 
 
 def _guarded(T: Traps) -> dict:
     return {**git_guard_env({}, T.root / "scratch")}
+
+
+def _guarded_for(T: Traps, repo: Path, **kw) -> dict:
+    """The environment ccx gives a read-mode run started in `repo`: the filter names are read from its config first
+    (what ccx/delegate.py does). The scan sees the same git config as the fixture's other git calls."""
+    from ccx.gitfilters import scan_filter_names
+    names, bad = scan_filter_names(repo, _scan_env(T))
+    assert not bad, bad
+    return {**git_guard_env({}, T.root / "scratch", names), **kw}
+
+
+def _scan_env(T: Traps) -> dict:
+    """The fixture's own git environment (no system or developer global config), for ccx's scan of a repo."""
+    e = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(T.root / "global682.cfg")}
+    for k in [k for k in e if k.startswith("GIT_CONFIG_") and k not in ("GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL")]:
+        e.pop(k)
+    return e
 
 
 # (repo, command, markers that must appear without the guard)
@@ -475,7 +524,15 @@ CONTROLS = [
     ("sub", ["diff", "--no-ext-diff", "--no-textconv"], {"textconv"}),
     ("sub", ["log", "-p", "--no-textconv", "-1"], {"textconv"}),
     ("sub", ["show", "--no-textconv", "HEAD"], {"textconv"}),
-    ("filter", ["status"], {"clean"}),
+    ("filter-dotted", ["status"], {"clean"}), ("filter-unicode", ["status"], {"clean"}),
+    # #765: every filter route measured: the attribute from each of the three sources, `clean` and `process` (`smudge`
+    # never runs under the commands the hook allows: it is in the repos only to show that), `required=true`
+    # (`process` takes precedence over `clean` when both are set: only `process` runs)
+    *[(n, ["status"], {"process"} if "process" in spec[1] else {"clean"}) for n, spec in FILTER_REPOS.items()],
+    *[("filter", args, {"clean"}) for args in (["status", "--porcelain"], ["diff", "--no-ext-diff", "--no-textconv"],
+                                               ["diff", "--no-ext-diff", "--no-textconv", "HEAD"],
+                                               ["diff", "--no-ext-diff", "--no-textconv", "--stat"],
+                                               ["blame", "--no-textconv", "f.txt"], ["ls-files", "-m"])],
 ]
 
 
@@ -653,10 +710,192 @@ def test_what_the_hook_refuses_for_missing_switches_would_have_run_a_program(tra
         assert traps.probe(repo, args, env=env), args
 
 
+
+
+# --- #765: filter drivers (`filter.<name>.clean` / `.process`) --------------------------------------------------------
+# No environment value switches filters off as a whole, but an entry for each driver NAME outranks the repo config, and
+# ccx reads the names from the repo config before the run (ccx/gitfilters.py). Measured with the scripts above.
+
+FILTER_ALL = [*FILTER_REPOS, "filter-dotted", "filter-unicode"]
+FILTER_COMMANDS = [["status"], ["status", "--porcelain"], ["diff", "--no-ext-diff", "--no-textconv"],
+                   ["diff", "--no-ext-diff", "--no-textconv", "HEAD"], ["diff", "--no-ext-diff", "--no-textconv", "--stat"],
+                   ["blame", "--no-textconv", "f.txt"], ["ls-files", "-m"], ["log", "-p", "--no-textconv", "-1"],
+                   ["show", "--no-textconv", "HEAD"]]
+
+
 @pytestmark_git
-@pytest.mark.xfail(strict=True, reason="known gap #765: filter.<name>.clean / .process still run under the guard")
-def test_known_gap_a_filter_driver_does_not_run_under_the_guard(traps):
-    """NOT covered (#765), written as the behavior we want: no marker for a plain `git status`. It fails today (xfail,
-    strict). When #765 is fixed this XPASSes and the run fails: then remove the xfail mark and update the docs
-    (docs/threat-model.md and .zh.md, changes/768.md, the decision row) to say the gap is closed."""
-    assert traps.probe(traps.repos["filter"], ["status"], env=_guarded(traps)) == []
+@pytest.mark.parametrize("repo", FILTER_ALL)
+def test_filter_drivers_do_not_run_under_the_guard(traps, repo):
+    """For every attribute source, every driver kind and `required=true`: with the names switched off, no command the
+    hook lets through runs a program, and none of them fails."""
+    env = _guarded_for(traps, traps.repos[repo])
+    for args in FILTER_COMMANDS:
+        assert check(" ".join(["git", *args])) is None, args
+        got = traps.probe(traps.repos[repo], args, env=env)
+        assert got == [], (repo, args, got)
+        r = _git(traps.repos[repo], *args, env=env)
+        assert r.returncode == 0, (repo, args, r.stderr)
+
+
+@pytestmark_git
+@pytest.mark.parametrize("repo", FILTER_ALL)
+def test_the_names_are_what_stops_a_filter(traps, repo):
+    """The control: the same guard environment WITHOUT the names (the state before #765) leaves the driver running. If
+    this ever stops holding, the test above proves nothing."""
+    got = traps.probe(traps.repos[repo], ["status"], env=_guarded(traps))
+    assert got, repo
+    assert set(got) <= {"clean", "process"}
+
+
+@pytestmark_git
+def test_no_command_the_hook_allows_runs_a_filter(traps):
+    """Every option the hook lists for the commands that look at the work tree (status, diff, blame, ls-files), alone
+    and with the switches the hook asks for, on a clean-driver repo, a process-driver repo behind a
+    `core.attributesFile` and a `required=true` repo: no marker."""
+    extra = {"diff": ["HEAD"], "blame": ["f.txt"], "status": [], "ls-files": []}
+    allowed, survivors = 0, []
+    for name in ("filter", "filter-global-process", "filter-required-clean"):
+        env = _guarded_for(traps, traps.repos[name])
+        for sub, word, _ in _flag_cases(("status", "diff", "blame", "ls-files")):
+            for lead in ([], ["--no-ext-diff", "--no-textconv"], ["--no-textconv"]):
+                args = [sub, *lead, word, *extra[sub]]
+                if check(" ".join(["git", *args])) is not None:
+                    continue
+                allowed += 1
+                got = traps.probe(traps.repos[name], args, env=env)
+                if got:
+                    survivors.append((name, args, got))
+    assert not survivors, survivors
+    assert allowed > 100                                          # the loop really covered the lists
+
+
+@pytestmark_git
+def test_an_empty_program_alone_breaks_a_required_filter(traps):
+    """Why `required` is set to false too: with `required=true` left as the repo has it, an empty program makes every
+    command fail (git: "clean filter 'yyy' failed"), which would break the sub-agent's git instead of protecting it."""
+    repo = traps.repos["filter-required-clean"]
+    entries = [("filter.yyy.clean", ""), ("filter.yyy.smudge", ""), ("filter.yyy.process", "")]
+    env = {"GIT_CONFIG_COUNT": str(len(entries))}
+    for i, (k, v) in enumerate(entries):
+        env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = k, v
+    r = _git(repo, "status", env=env)
+    assert r.returncode != 0 and "filter" in r.stderr, (r.returncode, r.stderr)
+
+
+@pytestmark_git
+def test_switching_filters_off_keeps_git_output_the_same_otherwise(traps):
+    repo = traps.repos["filter"]
+    r = _git(repo, "status", "--porcelain", env=_guarded_for(traps, repo))
+    assert r.returncode == 0 and r.stdout.strip() == "M f.txt", (r.stdout, r.stderr)
+
+
+# the scan itself
+
+@pytestmark_git
+def test_the_scan_lists_repo_level_drivers_only(traps, tmp_path):
+    from ccx.gitfilters import scan_filter_names
+    repo = traps.repos["filter"]
+    inc = tmp_path / "inc.cfg"
+    _git(repo, "config", "-f", str(inc), "filter.included.clean", "prog")
+    _git(repo, "config", "include.path", str(inc).replace("\\", "/"))
+    _git(repo, "config", "extensions.worktreeConfig", "true")
+    _git(repo, "config", "--worktree", "filter.fromworktree.process", "prog")
+    _git(repo, "config", "filter.onlyrequired.required", "true")             # no program: nothing to switch off
+    _git(repo, "config", "filter.A.B.c.smudge", "prog")                        # a dotted, mixed-case name
+    env = _scan_env(traps)
+    glob = Path(env["GIT_CONFIG_GLOBAL"])
+    old = glob.read_text(encoding="utf-8")
+    try:
+        glob.write_text('[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tprocess = git-lfs filter-process\n',
+                        encoding="utf-8", newline="")
+        names, bad = scan_filter_names(repo, env)
+    finally:
+        glob.write_text(old, encoding="utf-8", newline="")
+        for key in ("include.path", "extensions.worktreeConfig", "filter.onlyrequired.required", "filter.A.B.c.smudge"):
+            _git(repo, "config", "--unset", key)
+        _git(repo, "config", "--worktree", "--unset", "filter.fromworktree.process")
+    assert bad == []
+    assert sorted(names) == sorted(["yyy", "included", "fromworktree", "A.B.c"]), names      # lfs is yours: left alone
+
+
+def test_the_scan_finds_nothing_outside_a_repository(tmp_path):
+    from ccx.gitfilters import scan_filter_names
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    assert scan_filter_names(tmp_path, env) == ([], [])
+
+
+def test_the_scan_says_so_when_it_cannot_read_the_config(tmp_path):
+    from ccx.gitfilters import scan_filter_names
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    names, bad = scan_filter_names(tmp_path / "missing", dict(os.environ))
+    assert names == [] and len(bad) == 1 and "could not read the git configuration" in bad[0], bad
+
+
+def test_the_scan_parser_reads_both_output_forms():
+    from ccx.gitfilters import _parse
+    scoped = ("global\x00filter.g.clean\nx\x00local\x00core.bare\nfalse\x00local\x00filter.a.b.clean\nprog\x00"
+              "worktree\x00filter.w.process\nprog\x00local\x00filter.v.required\ntrue\x00local\x00filter.nl\x00")
+    assert _parse(scoped, True) == (["a.b", "w"], [])
+    plain = "filter.l.smudge\nprog\x00filter.l.clean\nprog\x00core.x\n1\x00filter.�.clean\nprog\x00"
+    assert _parse(plain, False) == (["l"], ["\\ufffd"])
+
+
+def test_filter_names_become_four_entries_after_the_ones_the_caller_has(tmp_path):
+    base = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "a"}
+    env = {**base, **git_guard_env(base, tmp_path, ["yyy", "A.B"])}
+    pairs = _pairs(env)
+    for name in ("yyy", "A.B"):
+        assert [pairs[f"filter.{name}.{v}"] for v in ("clean", "smudge", "process", "required")] == ["", "", "", "false"]
+    assert pairs["user.name"] == "a" and pairs["core.fsmonitor"] == "false"
+    assert int(env["GIT_CONFIG_COUNT"]) == len(_pairs(git_guard_env({}, tmp_path))) + 1 + 8
+    assert git_guard_env({}, tmp_path) == git_guard_env({}, tmp_path, [])        # no names: byte for byte as before
+
+
+# what a read-mode run records and says (no real git config is read from the user's folder here: a minimal `.git`)
+
+MINI_GIT = {".git/HEAD": "ref: refs/heads/main\n", ".git/objects/info/.keep": "", ".git/refs/heads/.keep": "",
+            ".git/config": '[core]\n\trepositoryformatversion = 0\n[filter "yyy"]\n\tclean = prog\n'
+                           '[filter "My.Drv"]\n\tprocess = prog\n'}
+
+
+@pytestmark_git
+def test_a_read_run_switches_the_folders_filters_off_and_records_it():
+    got = B.capture("claude", "read", False, files=MINI_GIT)
+    pairs = _pairs(got["child_env"])
+    assert pairs["filter.yyy.clean"] == "" and pairs["filter.My.Drv.process"] == "" and pairs["filter.yyy.required"] == "false"
+    assert got["record"]["read_git_filters"] == "switched off: yyy, My.Drv"
+    assert got["record"]["read_git_env"] == "on"
+
+
+@pytestmark_git
+def test_a_folder_without_filters_gets_no_filter_entries():
+    got = B.capture("claude", "read", False)
+    assert not any(k.startswith("filter.") for k in _pairs(got["child_env"]))
+    assert got["record"]["read_git_filters"] == "none defined in the repo config"
+
+
+def test_a_scan_that_fails_warns_once_and_is_recorded(monkeypatch, capsys):
+    from ccx import gitfilters
+    monkeypatch.setattr(gitfilters, "scan_filter_names", lambda cwd, env: (["yyy"], ["could not read the git configuration (git exit 128: boom)"]))
+    got = B.capture("claude", "read", False)
+    rec = got["record"]["read_git_filters"]
+    assert rec.startswith("not fully switched off: could not read the git configuration") and "(switched off: yyy)" in rec
+    err = capsys.readouterr().err
+    assert err.count("ccx: warning: read mode: git filter programs") == 1 and "threat-model.md" in err
+    assert _pairs(got["child_env"])["filter.yyy.clean"] == ""         # what could be read is still switched off
+
+
+def test_the_switch_turns_the_filter_entries_off_too():
+    got = B.capture("claude", "read", False, files=MINI_GIT, tiers_extra="[claude_subagent]\nread_guard = false\n")
+    assert not any(k.startswith("GIT_CONFIG_KEY_") for k in got["child_env"])
+    assert got["record"]["read_git_filters"] == "off: [claude_subagent] read_guard = false"
+
+
+def test_write_and_codex_runs_do_not_scan_for_filters():
+    for to, mode in (("claude", "write"), ("codex", "read")):
+        got = B.capture(to, mode, False, files=MINI_GIT)
+        assert "read_git_filters" not in got["record"], (to, mode)
+        assert not any(k.startswith("GIT_CONFIG_KEY_") for k in got["child_env"])

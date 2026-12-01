@@ -47,10 +47,12 @@ object runs `remote.<name>.uploadpack` / `core.sshCommand`); (2) `diff.external`
 must carry `--no-ext-diff --no-textconv`, `git show` / `git blame` / a `git log` that prints a patch must carry
 `--no-textconv`, and `--pretty` / `--format` take only a built-in name or a literal format (a `pretty.<name>` alias
 from the repo config can expand to `%G?`); `git status` takes no `-v` / `--verbose` (it prints the staged diff through
-textconv and takes no `--no-textconv`). Not covered (#765): `filter.<name>.clean` / `.process` drivers, run by `git status`,
+textconv and takes no `--no-textconv`). `filter.<name>.clean` / `.process` drivers (#765) are run by `git status`,
 `git diff`, `git blame`, `git ls-files -m` for any file with a `filter=` attribute (from `.gitattributes`,
-`.git/info/attributes` or `core.attributesFile`) whose stat does not match the index; names unknown in advance, no
-value that stops them was found. So a plain `git status` can still run a program the repository names.
+`.git/info/attributes` or `core.attributesFile`) whose stat does not match the index. Their names are not known when
+the hook runs, so ccx reads them from the folder's repository-level git config before the run (ccx/gitfilters.py)
+and `git_guard_env` switches each one off by name; when the config cannot be read, run.json `read_git_filters` and a
+warning on stderr say so.
 
 Standard library only and no package imports: Claude Code starts this file directly with ccx's own interpreter."""
 from __future__ import annotations
@@ -58,7 +60,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 GUARD_TIMEOUT_S = 30
@@ -510,7 +512,7 @@ def parse_config_parameters(text: str) -> tuple[list[tuple[str, str]], int]:
     return pairs, dropped
 
 
-def git_guard_env(base: Mapping[str, str], scratch: Path) -> dict[str, str]:
+def git_guard_env(base: Mapping[str, str], scratch: Path, filter_names: Sequence[str] = ()) -> dict[str, str]:
     """#682 / #747: environment entries for a read-mode sub-agent that switch off the repository-config keys that run
     programs on their own. git reads `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` after the
     repository's `.git/config`, so these win (measured on git 2.54, one repo per key). `base`: the environment the
@@ -523,8 +525,13 @@ def git_guard_env(base: Mapping[str, str], scratch: Path) -> dict[str, str]:
     ones `base` already has and before ours (`parse_config_parameters`; what cannot be parsed is dropped, and
     delegate.py notes how many in run.json `read_git_env`).
 
+    `filter_names` (#765): the filter drivers the repository's own config defines (ccx/gitfilters.py reads them before
+    the run). For each name, `clean`, `smudge` and `process` become empty and `required` false: git then runs nothing
+    for a `filter=<name>` attribute (measured on 2.54; with `required=true` left as the repo has it, an empty program
+    makes every command fail). The names are not known when the hook runs, which is why this is done by name.
+
     Not here, and why: `diff.external` and `diff.<name>.textconv` (no value turns them off, see
-    `_require_no_program_flags`), `filter.<name>.clean` / `.process` (not covered: #765)."""
+    `_require_no_program_flags`)."""
     no_hooks = scratch / "no-hooks"
     no_hooks.mkdir(parents=True, exist_ok=True)
     no_gpg = str(scratch / "no-gpg" / "gpg").replace("\\", "/")
@@ -541,6 +548,9 @@ def git_guard_env(base: Mapping[str, str], scratch: Path) -> dict[str, str]:
         have = 0
     kept, _dropped = parse_config_parameters(next((v for k, v in base.items() if k.upper() == "GIT_CONFIG_PARAMETERS"),
                                                   ""))
+    for name in filter_names:
+        pairs += [(f"filter.{name}.clean", ""), (f"filter.{name}.smudge", ""), (f"filter.{name}.process", ""),
+                  (f"filter.{name}.required", "false")]
     pairs = kept + pairs
     # A partial clone fetches a missing object by itself, which runs `remote.<name>.uploadpack`, `ext::` addresses,
     # `core.sshCommand`, `core.gitProxy`. GIT_NO_LAZY_FETCH=1 stops that (git 2.45+; measured). Before 2.45 the only

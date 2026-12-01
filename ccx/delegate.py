@@ -1122,6 +1122,8 @@ def run(req: Request, p: Paths) -> dict:
             # switch as the hook turns off the environment entries that outrank it (ccx/readguard.py git_guard_env)
             git_env_on = bool((cfg.get("claude_subagent") or {}).get("read_guard", True))
             record["read_git_env"] = "on" if git_env_on else "off: [claude_subagent] read_guard = false"
+            if not git_env_on:
+                record["read_git_filters"] = "off: [claude_subagent] read_guard = false"
             if guard_state == "on":
                 kw["read_guard"] = True        # #706: the parsed-argument check, on top of the deny list
                 if req.check:
@@ -1162,9 +1164,24 @@ def run(req: Request, p: Paths) -> dict:
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
         env = {**extra, **(run_env(req.mode) if run_env else {})}
         if git_env_on:
+            from .gitfilters import scan_filter_names
             from .readguard import git_guard_env, parse_config_parameters
             base = {**os.environ, **env}
-            env.update(git_guard_env(base, run_dir))
+            # #765: the folder's own `filter.<name>.clean` / `.process` programs run under plain git status / diff /
+            # blame; their names are in the repo config, so read them (runs no program) and switch each off by name
+            filters, filter_bad = scan_filter_names(cwd, base)
+            env.update(git_guard_env(base, run_dir, filters))
+            shown = ", ".join(filters[:10]) + (f", ... ({len(filters)} in all)" if len(filters) > 10 else "")
+            filter_state = (f"switched off: {shown}" if filters else "none defined in the repo config")
+            if filter_bad:
+                filter_state = f"not fully switched off: {'; '.join(filter_bad)}" + (f" (switched off: {shown})" if filters else "")
+            record["read_git_filters"] = filter_state
+            if filter_bad and record.get("read_git_filters_warned") != filter_state:
+                record["read_git_filters_warned"] = filter_state
+                print(f"ccx: warning: read mode: git filter programs of the task folder are {filter_state}; a file with "
+                      "a `filter=` attribute that git has to compare with the index can make a plain `git status` run a "
+                      "program the repo config names. Use a folder you trust, or a Codex read-only run "
+                      "(see docs/threat-model.md)", file=sys.stderr, flush=True)
             # the caller's `git -c` settings became entries ahead of ours; what could not be read is dropped, said here
             lost = parse_config_parameters(next((v for k, v in base.items() if k.upper() == "GIT_CONFIG_PARAMETERS"),
                                                 ""))[1]
