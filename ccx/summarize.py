@@ -5,6 +5,7 @@ failures and their last frames for tests, a per-file summary and the first hunks
 little context for logs. Too long even then: `--ask "..."` lets a cheap routed model answer from the saved log."""
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import time
@@ -120,14 +121,42 @@ def cut(text: str, argv: list[str], kind: str = "auto", max_chars: int = MAX_CHA
     return out, kind
 
 
+def start_argv(argv: list[str]) -> list[str]:
+    """The argv `ccx sum` starts (#754). On Windows CreateProcess looks for a bare program name in the *parent's*
+    current directory before PATH (unless the parent's own environment sets NoDefaultCurrentDirectoryInExePath), and
+    the directory `ccx sum` runs in is often an untrusted task repo. So a name with no directory is resolved on PATH
+    alone (`runners.which`, absolute result, same rule as every other lookup in ccx) and not found is an error that
+    says so. An explicit path (`.\\tool`, `C:\\x\\tool.exe`) is the person's own choice and is used as given.
+    A bare name that resolves to a .cmd/.bat goes through `semantic_cli.launch_argv` like an agent CLI shim: the real
+    npm entry when there is one (so `npm`, `npx`... need no cmd.exe), else the shim as before, except that an argument
+    cmd.exe would re-interpret (`& | % ^ < >`, a line break) is refused instead of cutting the command there.
+    Everything else, and every other platform, is unchanged. `--shell` does not come here (cmd.exe decides there)."""
+    if os.name != "nt" or not argv or any(c in argv[0] for c in "/\\:"):
+        return argv
+    from .runners import which
+    found = which(argv[0])
+    if not found:
+        raise FileNotFoundError(f"{argv[0]!r} was not found on PATH (on Windows ccx does not look in the current "
+                                f"directory first; write .\\{argv[0]} to run a file here)")
+    resolved = [found, *argv[1:]]
+    if Path(found).suffix.lower() in (".cmd", ".bat"):
+        from .semantic_cli import launch_argv
+        try:
+            return launch_argv(resolved)
+        except ValueError as e:
+            raise ValueError(f"{argv[0]}: {e}; ccx sum starts a .cmd/.bat found on PATH through cmd.exe, which would "
+                             "cut the command at those characters. Run the real executable instead") from None
+    return resolved
+
+
 def run(argv: list[str], cwd: Path, kind: str = "auto", max_chars: int = MAX_CHARS, shell: bool = False,
         timeout: int = 1800) -> dict:
     t0 = time.time()
     try:
-        r = subprocess.run(" ".join(argv) if shell else argv, cwd=cwd, shell=shell, capture_output=True,
+        r = subprocess.run(" ".join(argv) if shell else start_argv(argv), cwd=cwd, shell=shell, capture_output=True,
                            text=True, encoding="utf-8", errors="replace", timeout=timeout)
         text, rc = (r.stdout or "") + (("\n" + r.stderr) if r.stderr else ""), r.returncode
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError) as e:         # not found, or refused by start_argv: could not start
         text, rc = str(e), 127
     except subprocess.TimeoutExpired as e:
         text, rc = ((e.stdout or "") if isinstance(e.stdout, str) else "") + f"\n[timed out after {timeout}s]", 124
