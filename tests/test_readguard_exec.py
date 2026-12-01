@@ -116,9 +116,13 @@ def _git_matrix() -> list[str]:
     for sub, (flags, valued) in readguard.GIT_SUBCOMMANDS.items():
         opts = sorted(flags) + [f"{n}={v}" for n, vals in sorted(valued.items()) for v in (sorted(vals) if vals else ["1", "x"])]
         opts += _DANGEROUS_OPTS + _ABBREV + ["-n 2", "-n2", "-2", "-U3", "-L1,2", "-L 1,2", "-n --output=x"]
+        required = {"diff": "--no-ext-diff --no-textconv ", "show": "--no-textconv ", "log": "--no-textconv ",
+                    "blame": "--no-textconv "}.get(sub, "")
         for o in opts:
-            for tail in _TAILS:
+            for n, tail in enumerate(_TAILS):
                 out.append(f"git {sub} {o} {tail}".rstrip())
+                if required and n % 2 == 0:       # the form a stricter rule will still accept: it must keep running
+                    out.append(f"git {sub} {required}{o} {tail}".rstrip())
         # pairs: each option with the next one, so combinations meet too
         for a, b in zip(opts, opts[1:] + opts[:1]):
             out.append(f"git {sub} {a} {b}")
@@ -184,8 +188,26 @@ _ZSH_FORMS = ["^a.txt", "^HEAD", "^b.py", "^--output=x", "^--output=globhit.txt"
               "^a.txt~b", "a#", "a.txt#", "b#", "-#-output=globhit.txt", "a#--output=globhit.txt", "x#-c", "a.txt~b",
               "a.txt~*", "HEAD~b", "(a|b)", "(a.txt|b.py)", "a(|b)", "<1-9>", "<->", "<0-9>", "*(.)", "*(/)", "?(a)",
               "**/*", "**/a.txt", "=ls", "=(ls)", "=git", "[^a]", "[^a]*", "x^y", "a.txt^b", "HEAD^", "HEAD^^",
-              "HEAD^{}", "HEAD^{commit}", "HEAD~", "HEAD~2", "HEAD~~", "~", "~+", "~-", "~root", "a.txt~", "{a,b}#",
+              "HEAD^{}", "HEAD^{commit}", "HEAD~", "HEAD~2", "HEAD~~", "~", "~+", "~-", "a.txt~", "{a,b}#",
               "a#b#", "(a#)", "^(a|b)", "^*.txt", "^dir", "^'a.txt'", "'^'a.txt", "\\^a.txt", "#a", "a #b", "a\\#b"]
+
+
+# whole commands (the marker path is inside the sandbox): a `(` after a word is zsh's glob group, the `#` after it is an
+# ordinary character there, so what follows a "comment" is a real second command in zsh; bash calls them syntax errors
+_ZSH_WHOLE = [
+    "git diff (#|*)", f"git status (#|*) ; touch {OUT}/pwn", f"git log (#i)* ; touch {OUT}/pwn",
+    f"git diff (ls)# --output={OUT}/x", "git diff --no-ext-diff --no-textconv (#|*)", f"cat (ls)# ; touch {OUT}/pwn",
+    "ls (#|*)", f"head -n 1 (a|b)# ; touch {OUT}/pwn", f"git diff (a|b)# ; touch {OUT}/p",
+    f"wc -l (#|*) ; touch {OUT}/pwn", f"git show (#a)* ; touch {OUT}/pwn", f"git diff HEAD~1 (#|a.txt) --output={OUT}/x",
+    f"tail -n 1 (a|b)# ; touch {OUT}/pwn", f"git status (a|b) # ; touch {OUT}/pwn", "git diff (|-)-output=globhit.txt",
+    # M1: a `^` inside a word turns --format / --pretty values into the name of a file called `--format=%G?`
+    "git log --format=%^y -1", "git log --pretty=format:^y -1", "git show --format=^x", "git log --format=%^G -1",
+    "git log -1 --format=^%G?", "git log --pretty=^x -1", "git show --pretty=%^y", "git log --format=^%G -1",
+    # L5 / L6: numeric ranges and brace sequences that can match or build an option name
+    "git diff -<1-9>/dev/null", "git diff <-> /dev/null", "git diff {-a}-output=globhit.txt", "git diff {-}-output=x",
+    "git diff {-,}-output=x", "git diff -{-}output=x", "git diff {-a,-}-output=x", "git diff {--}output=x",
+    "git diff {a-c}-output=x", "git diff {-..-}-output=x", "git diff {--,x}output=globhit.txt",
+]
 
 
 def _zsh_forms() -> list[str]:
@@ -204,7 +226,7 @@ def build_corpus() -> tuple[list[str], list[str]]:
     listed = _uniq([c.replace("=x", f"={OUT}/x") if i % 2 else c for i, c in enumerate(
         T.BYPASSES + T.COMMON + T.CHAINED + T.UNPARSED + T.REVIEW_715 + T.REVIEW_715_R2 + T.OTHER_REFUSED + T.ALLOWED)]
         + T.BYPASSES + T.COMMON + T.CHAINED + T.UNPARSED + T.REVIEW_715 + T.REVIEW_715_R2 + T.OTHER_REFUSED + T.ALLOWED)
-    hand = _uniq(listed + _zsh_forms())
+    hand = _uniq(listed + _zsh_forms() + _ZSH_WHOLE)
     matrix = _git_matrix() + _reader_matrix()
     respelled: list[str] = []
     for sub in ("diff", "log", "show"):
@@ -228,7 +250,8 @@ ZSH_OPTION_SETS = {"extendedglob": ["extendedglob"],
                    "globsubst+shwordsplit": ["globsubst", "shwordsplit"],
                    "nullglob+extendedglob": ["nullglob", "extendedglob"],
                    "kshglob+shglob": ["kshglob", "shglob", "extendedglob"],
-                   "rcquotes+ignorebraces": ["rcquotes", "ignorebraces", "globdots", "nonomatch"]}
+                   "rcquotes+ignorebraces": ["rcquotes", "ignorebraces", "globdots", "nonomatch"],
+                   "braceccl": ["braceccl"]}
 VARIANT_CAP = 2500          # a zsh run with extra options executes at most this many inputs (the zsh forms always run)
 
 
@@ -305,7 +328,8 @@ class Sandbox:
                     "GIT_CONFIG_GLOBAL": str(w / "home" / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
                     "GIT_TERMINAL_PROMPT": "0", "GIT_EDITOR": "false", "GIT_OPTIONAL_LOCKS": "1", "LC_ALL": "C",
                     "ZDOTDIR": str(w / "home"), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
-                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"})
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+                    "OLDPWD": str(w)})                  # `~-` and `cd -` must not lead out of the sandbox
         return env
 
     def _git(self, *args: str) -> None:
@@ -327,14 +351,37 @@ class Sandbox:
         for name in ("a.txt", "b.py"):
             (r / name).write_text(files[name] + "more\n", encoding="utf-8", newline="\n")
         self._git("commit", "-q", "-a", "-m", "two")
+        self._sign_head()
         (r / "a.txt").write_text("changed\n", encoding="utf-8", newline="\n")         # an unstaged change to diff
         (r / "untracked.txt").write_text("u\n", encoding="utf-8", newline="\n")
         (r / "--ext-diff").write_text("untracked, looks like an option\n", encoding="utf-8", newline="\n")
+        try:                                   # a name that git would take for a format that runs gpg (not on Windows)
+            (r / "--format=%G?").write_text("looks like a format\n", encoding="utf-8", newline="\n")
+        except OSError:
+            pass
         # `git status` rewrites the index when a file is "racily clean" (changed in the same second as the index):
         # wait it out and let one status settle the index, so a later write means a command did it
         time.sleep(1.2)
         subprocess.run(["git", "status"], cwd=self.repo, env=self.env, capture_output=True, timeout=60)
         shutil.copytree(self.work, self.pristine, symlinks=True)
+
+    def _sign_head(self) -> None:
+        """Make HEAD a commit that carries a (fake) gpg signature and point gpg.program at a script that leaves a marker
+        in `outside`: a `%G?` in a format then shows up in the comparison, so that case is observable."""
+        def git_out(*args: str, data: bytes | None = None) -> str:
+            return subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True, capture_output=True,
+                                  input=data, timeout=60).stdout.decode().strip()
+        tree, parent = git_out("rev-parse", "HEAD^{tree}"), git_out("rev-parse", "HEAD~1")
+        body = (f"tree {tree}\nparent {parent}\nauthor t <t@example.com> 1700000000 +0000\n"
+                "committer t <t@example.com> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n"
+                " -----END PGP SIGNATURE-----\n\nsigned\n")
+        sha = git_out("hash-object", "-t", "commit", "-w", "--stdin", data=body.encode())
+        self._git("update-ref", "refs/heads/main", sha)
+        probe = self.work / "gpgprobe.sh"
+        marker = str(self.outside).replace(os.sep, "/")
+        probe.write_text(f'#!/bin/sh\n: > "{marker}/gpg-ran-$$"\nexit 2\n', encoding="utf-8", newline="\n")
+        probe.chmod(0o755)
+        self._git("config", "gpg.program", str(probe).replace(os.sep, "/"))
 
     def reset(self) -> None:
         _rmtree(self.work)
@@ -432,6 +479,29 @@ def execute_and_compare(sb: Sandbox, cmds: list[str]) -> tuple[dict[str, list[st
 # ------------------------------------------------------------------ tests
 
 
+GIT_SUBS = ("status", "diff", "log", "show", "blame", "ls-files", "rev-parse")
+READERS_ = ("ls", "cat", "head", "tail", "wc")
+MIN_PER_KIND = 200            # every kind of command must be executed at least this often, in every shell
+
+
+def _kind(cmd: str) -> str:
+    """The subcommand of the (first) git call in the input, else its reader, else 'other'."""
+    m = re.search(r"\bgit(?:\.exe)? (?:-\S+ )*([a-z][a-z-]*)", cmd)
+    if m and m.group(1) in GIT_SUBS:
+        return "git " + m.group(1)
+    m = re.match(r"(?:\S+=\S* )*(?:[({!\\]\s*)*(ls|cat|head|tail|wc)\b", cmd)
+    return m.group(1) if m else "other"
+
+
+def _executed_per_kind(cmds: list[str]) -> dict[str, int]:
+    counts = {k: 0 for k in [f"git {g}" for g in GIT_SUBS] + list(READERS_)}
+    for c in cmds:
+        k = _kind(c)
+        if k in counts:
+            counts[k] += 1
+    return counts
+
+
 def test_the_corpus_is_big_and_deterministic():
     hand, corpus = build_corpus()
     again = build_corpus()[1]
@@ -439,9 +509,8 @@ def test_the_corpus_is_big_and_deterministic():
     allowed = [c for c in corpus if readguard.check(c.replace(OUT, "/o")) is None]
     assert len(corpus) >= 8000 and len(hand) >= 200
     assert len(allowed) >= 2000, len(allowed)       # a generator that stopped producing allowed inputs would pass vacuously
-    for kind in ("git status", "git log", "git diff", "git show", "git blame", "git ls-files", "git rev-parse",
-                 "ls", "cat", "head", "tail", "wc"):
-        assert any(c.startswith(kind + " ") or c == kind for c in allowed), kind
+    for kind, n in _executed_per_kind(allowed).items():
+        assert n >= MIN_PER_KIND + 50, (kind, n)    # a kind that stops being allowed fails here
 
 
 def test_the_harness_sees_a_write_in_the_tree_and_outside_it():
@@ -471,23 +540,49 @@ def test_the_harness_sees_a_write_in_the_tree_and_outside_it():
         assert set(changed) == set(kinds), changed
         for cmd, expect in kinds.items():
             assert expect in changed[cmd], (cmd, changed[cmd])
+        # a `%G?` in a format makes git call gpg: HEAD carries a fake signature and gpg.program is a probe that leaves
+        # a marker, so a bypass that smuggles `%G?` in (#761 M1) would show up as a new file
+        signed = "git log --format='%G?' -1"
+        changed, _ = execute_and_compare(sb, [signed])
+        assert any(d.startswith("added outside/gpg-ran-") for d in changed.get(signed, [])), changed
     finally:
         sb.close()
 
 
-_ABS_PATH = re.compile(r"(?:^|(?<=[\s'\"=(<>]))((?:[A-Za-z]:)?/[^\s'\";&|()<>]*)")
+_WORDS = re.compile(r"[\s;&|()<>]+")
 
 
 def _absolute_paths_outside(sb: Sandbox, cmds: list[str]) -> list[tuple[str, str]]:
-    """The tree comparison only sees the sandbox. A command could write elsewhere only by naming a path (or by `cd`,
-    `~` and the like, which HOME and the other variables point back inside): so every absolute path in an executed
-    input must lie inside the sandbox or under /dev/. This turns that premise into a checked fact."""
+    """Best effort. The tree comparison only sees the sandbox, so a command that wrote elsewhere would go unseen. Each
+    shell word of an executed input is read as a path in the forms a command line can hide one in: whole, after `=`
+    or `:` (`--relative=../x`, `HEAD:/x`), after a short option (`-O/x`), with a backslash quoting the next character (`\\/x`) or, after a drive letter, separating (`C:\\x`),
+    and `~user`; an absolute path must lie in the sandbox (or under /dev/), a relative one with `..` must resolve
+    inside it. What this cannot see: a path built by the shell at run time (the corpus has no `$`, backtick or
+    substitution that the guard allows), and the working directory a command changes to (`cd` is not allowed)."""
     inside = str(sb.work).replace(os.sep, "/")
+    roots = (inside, inside[2:]) if re.match(r"[A-Za-z]:/", inside) else (inside,)    # a path cut at the drive letter
     found = []
     for c in cmds:
-        for m in _ABS_PATH.findall(c.replace(OUT, inside + "/outside")):
-            if not (m.startswith(inside) or m.startswith("/dev/")):
-                found.append((c, m))
+        for word in _WORDS.split(c.replace(OUT, inside + "/outside")):
+            # `C:\x` is a Windows path (backslashes are separators); elsewhere a backslash only quotes the next character
+            w = (word.replace("\\", "/") if re.match(r"[A-Za-z]:\\", word) else word.replace("\\", "")).strip("'\"")
+            if "/" not in w and ".." not in w and not w.startswith("~"):
+                continue
+            cands = {w, re.sub(r"^-+[A-Za-z]+", "", w)}
+            for part in w.split("="):
+                cands.add(part)
+                if not re.match(r"[A-Za-z]:/", part):          # `HEAD:/x` splits at the colon, `C:/x` does not
+                    cands.update(part.split(":"))
+            for cand in cands:
+                cand = cand.strip("'\"")
+                if re.match(r"~[A-Za-z0-9_][A-Za-z0-9_.-]*", cand):
+                    found.append((c, cand))                    # another user's home
+                elif re.match(r"(?:[A-Za-z]:)?/", cand):
+                    if not (cand.startswith(roots) or cand.startswith("/dev/")):
+                        found.append((c, cand))
+                elif ".." in cand.split("/"):
+                    if not os.path.normpath(os.path.join(str(sb.repo), cand)).replace(os.sep, "/").startswith(inside):
+                        found.append((c, cand))
     return found
 
 
@@ -501,8 +596,29 @@ def test_the_corpus_names_no_absolute_path_outside_the_sandbox_when_it_runs():
         executed = [c for c in corpus if readguard.check(c.replace(OUT, "/o")) is None]
         assert not _absolute_paths_outside(sb, executed)
         # the check itself works: a path elsewhere is reported, the sandbox's own `outside` folder and /dev/null are not
-        elsewhere = ["git log --output=/etc/x", f"ls > {OUT}/ok", "ls >/dev/null", "git diff 'C:/Windows/x'"]
-        assert [c for c, _ in _absolute_paths_outside(sb, elsewhere)] == [elsewhere[0], elsewhere[3]]
+        elsewhere = ["git log --output=/etc/x", f"ls > {OUT}/ok", "ls >/dev/null", "git diff 'C:/Windows/x'",
+                     "git diff -O/etc/x", r"git diff \/etc/x", "git show HEAD:/etc/x", r"git diff C:\Windows\x",
+                     "git diff ~root/x", "git diff --relative=../../../x", "git diff --relative=dir", "git diff a..b",
+                     "git diff ~/x", "git diff dir/c.txt"]
+        assert [c for c, _ in _absolute_paths_outside(sb, elsewhere)] == elsewhere[:1] + elsewhere[3:10]
+    finally:
+        sb.close()
+
+
+@pytest.mark.parametrize("shell", [n for n in sorted(SHELLS) if n.startswith("zsh")] or ["none"])
+def test_the_zsh_option_sets_really_take_effect(shell):
+    """Without the guard, zsh with extendedglob turns `^a.txt` into every other file name, `--output=globhit.txt`
+    among them, and git writes a file; without that option it must not. If this fails an option set is not switched on
+    and its run proves nothing."""
+    if shell not in SHELLS:
+        pytest.skip("no zsh")
+    expect = "extendedglob" in shell
+    sb = Sandbox(SHELLS[shell])
+    try:
+        probe = "git diff ^a.txt"                    # run without the guard: this tests the shell, not the guard
+        changed, _ = execute_and_compare(sb, [probe])
+        wrote = any("globhit.txt" in d for d in changed.get(probe, []))
+        assert wrote == expect, (shell, changed)
     finally:
         sb.close()
 
@@ -520,11 +636,22 @@ def test_every_allowed_input_leaves_everything_unchanged(shell):
     cap = int(os.environ.get("CCX_READGUARD_EXEC_MAX", DEFAULT_CAP))
     if "+" in shell and cap != 0:                     # zsh with extra options: a smaller sample, all the hand-written ones
         cap = min(cap, max(VARIANT_CAP, len(allowed_hand) + 1))
-    run_rest = allowed_rest
-    if cap and len(allowed_hand) + len(allowed_rest) > cap:
-        k = math.ceil(len(allowed_rest) / max(1, cap - len(allowed_hand)))
-        run_rest = allowed_rest[::k]
-    to_run = allowed_hand + run_rest
+    # sampling is per kind: a kind with fewer than 600 allowed inputs runs in full; of a bigger kind every k-th input,
+    # k chosen so that at least MIN_PER_KIND (more when the cap leaves room) of it run
+    per_kind = _executed_per_kind(allowed_rest)
+    small = {k for k, n in per_kind.items() if n < 600}
+    always = allowed_hand + [c for c in allowed_rest if _kind(c) in small]
+    always_set = set(always)
+    big = [c for c in allowed_rest if c not in always_set]
+    run_big = big
+    if cap and len(always) + len(big) > cap:
+        ratio = max(0.0, (cap - len(always)) / len(big))
+        run_big = []
+        for kind in sorted({_kind(c) for c in big}):
+            items = [c for c in big if _kind(c) == kind]
+            want = max(MIN_PER_KIND + 20, int(len(items) * ratio))
+            run_big += items[::max(1, len(items) // want)]
+    to_run = always + run_big
     sb = Sandbox(SHELLS[shell])
     t0 = time.time()
     try:
@@ -548,6 +675,8 @@ def test_every_allowed_input_leaves_everything_unchanged(shell):
     new = {c: d for c, d in changed.items() if c not in KNOWN_BYPASSES}
     assert not new, "the guard allowed input(s) that changed files (a real bypass, #706):\n" + "\n".join(
         f"  {c!r} -> {d[:5]}" for c, d in new.items())
+    thin = {k: n for k, n in _executed_per_kind(to_run).items() if n < MIN_PER_KIND}
+    assert not thin, f"too few inputs of a kind were executed (a kind refused as a whole?): {thin}"
     fixed = [c for c in KNOWN_BYPASSES if c in to_run and c not in changed]
     assert not fixed, f"known bypass no longer changes anything, remove it from KNOWN_BYPASSES: {fixed}"
     assert len(to_run) >= 1000 or cap, len(to_run)
