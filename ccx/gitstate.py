@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from .runners import exe_path
 
 # what `ccx q run` and `ccx batch` print (under "shared_folder") when they kept writers in the project folder
 SHARED_WHY = ("the project has uncommitted changes, which a worktree (made from the last commit) would not see: "
@@ -22,7 +23,7 @@ BASE_NOTE = "base: HEAD, uncommitted changes not included: commit first"
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8",
+    return subprocess.run([exe_path("git"), *args], cwd=root, capture_output=True, text=True, encoding="utf-8",
                           errors="replace", stdin=subprocess.DEVNULL)
 
 

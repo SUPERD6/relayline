@@ -88,6 +88,7 @@ from .config import Paths, claude_home, codex_home, load_config
 from .ledger import is_eval
 from .usage import _ts
 from .workspace import _unquote
+from .runners import exe_path
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
 INTERNAL = ("review:", "quota-probe", "selftest", "handoff-from-transcript")
@@ -2124,7 +2125,7 @@ def _git_read(repo: str, args: list[str], cap: int) -> tuple[bytes, bool, bool]:
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "PAGER": "cat"}
     flags = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
-        proc = subprocess.Popen(["git", "-C", repo, "-c", "core.quotepath=off", "--no-pager", *args],
+        proc = subprocess.Popen([exe_path("git"), "-C", repo, "-c", "core.quotepath=off", "--no-pager", *args],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 env=env, **flags)
     except OSError:

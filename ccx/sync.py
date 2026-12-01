@@ -31,7 +31,7 @@ if sys.version_info >= (3, 11):
 
 from . import memory
 from .config import Paths, ccx_argv, claude_home, codex_home, data_dir
-from .runners import bin_argv, find_bin
+from .runners import bin_argv, find_bin, which
 from .semantic_cli import direct_argv
 
 BEGIN = "<!-- ccx:begin {id} -->"
@@ -178,8 +178,8 @@ IMPORTS = {"claude"}       # context files that load `@path` themselves, so the 
 def on_path(agent: str) -> bool:
     """Installed where the person runs it: on PATH (or an explicit CCX_<AGENT>_BIN), not only found inside an
     installed app (an adapter's `locate`, e.g. the DeepSeek desktop app's own dsh)."""
-    return bool(os.environ.get(f"CCX_{agent.upper()}_BIN") or shutil.which(agent)
-                or (os.name == "nt" and shutil.which(agent + ".cmd")))
+    return bool(os.environ.get(f"CCX_{agent.upper()}_BIN") or which(agent)
+                or (os.name == "nt" and which(agent + ".cmd")))
 
 
 def _has_memory_block(f: Path) -> bool:

@@ -5,7 +5,8 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
+
+from .runners import which
 
 
 def _bash_expansion(token: str) -> bool:
@@ -68,12 +69,12 @@ def find_bash(env: dict) -> str | None:
     share native Windows executable/path semantics with Git Bash.
     """
     path = next((v for k, v in env.items() if k.upper() == "PATH"), "")
-    bash = shutil.which("bash", path=path)
+    bash = which("bash", path=path)
     if bash and not re.search(
             r"[\\/](?:windows[\\/](?:system32|syswow64|sysnative)|windowsapps(?:[\\/].*)?)[\\/]bash\.exe$",
             bash, re.I):
         return bash
-    git = shutil.which("git", path=path)
+    git = which("git", path=path)
     if git:
         # Git may be exposed from cmd/, mingw64/bin/, or a Scoop shim/symlink.
         roots = list(Path(git).resolve().parents)[:4]
