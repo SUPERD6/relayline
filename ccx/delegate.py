@@ -395,15 +395,50 @@ def _claude_version() -> str:
 READ_DENIED_TOOLS = ("Write", "Edit", "NotebookEdit")   # Claude Code's file-writing tools (#734)
 
 
+_DISALLOWED_FLAGS = ("--disallowed-tools", "--disallowedTools")   # the CLI's two spellings (claude --help)
+
+
+def _flag_at(perm: list[str], names: tuple[str, ...]) -> tuple[int, str, bool] | None:
+    """Where perm sets one of the flags `names`: (index of the value or of the `--flag=value` item, flag, joined)."""
+    for i, a in enumerate(perm):
+        for n in names:
+            if a == n and i + 1 < len(perm):
+                return i + 1, n, False
+            if a.startswith(n + "="):
+                return i, n, True
+    return None
+
+
 def add_disallowed(perm: list[str], tools: tuple[str, ...]) -> None:
-    """Add tools to the value after `--disallowed-tools` in perm (one flag, one space-separated value), or add the
-    flag; tools already listed are not repeated."""
-    if "--disallowed-tools" in perm:
-        i = perm.index("--disallowed-tools") + 1
-        have = perm[i].split()      # entries may hold spaces inside (...): only whole names are compared, text kept
-        perm[i] = " ".join([perm[i], *(t for t in tools if t not in have)]).strip()
-    else:
+    """Add tools to the one `--disallowed-tools` value in perm (also written `--disallowedTools`, or `--flag=value`),
+    or add the flag; tools already listed are not repeated. Never a second flag: how the CLI treats a repeated flag is
+    unverified (#650)."""
+    hit = _flag_at(perm, _DISALLOWED_FLAGS)
+    if hit is None:
         perm += ["--disallowed-tools", " ".join(tools)]
+        return
+    i, flag, joined = hit
+    value = perm[i][len(flag) + 1:] if joined else perm[i]
+    have = set(re.split(r"[\s,]+", value))     # entries may hold spaces inside (...): only whole names are compared
+    value = " ".join([value, *(t for t in tools if t not in have)]).strip()
+    perm[i] = f"{flag}={value}" if joined else value
+
+
+def named_write_tools(perm: list[str]) -> list[str]:
+    """The file-writing tools (READ_DENIED_TOOLS) that perm itself names in `--tools` or `--allowed-tools`
+    (`--allowedTools`, `--flag=value` too), which a read run is about to lose to the deny (#734)."""
+    found: list[str] = []
+    for flags in (("--tools",), ("--allowed-tools", "--allowedTools")):
+        hit = _flag_at(perm, flags)
+        if hit is None:
+            continue
+        i, flag, joined = hit
+        value = perm[i][len(flag) + 1:] if joined else perm[i]
+        for item in re.split(r"[\s,]+", value):
+            name = item.split("(", 1)[0]
+            if name in READ_DENIED_TOOLS and name not in found:
+                found.append(name)
+    return found
 
 
 def read_guard_state(cfg: dict, perm: list[str]) -> str:
@@ -1012,13 +1047,9 @@ def run(req: Request, p: Paths) -> dict:
             if cli == "codex":
                 perm += ["--disable", "multi_agent", "--disable", "multi_agent_v2"]   # v2 tools stay in 0.164: see mode_text
             elif forking:
-                if "--disallowed-tools" in perm:
-                    # one flag with one value: how the CLI treats a repeated flag is unverified (#650), and a
-                    # lost read-mode deny (git --output) would be silent
-                    i = perm.index("--disallowed-tools") + 1
-                    perm[i] = perm[i] + " Agent"
-                else:
-                    perm += ["--disallowed-tools", "Agent"]
+                # one flag with one value: how the CLI treats a repeated flag is unverified (#650), and a
+                # lost read-mode deny (git --output) would be silent
+                add_disallowed(perm, ("Agent",))
         elif cli == "codex" and extra:
             # through a provider, Codex's own sub-agents would ask for OpenAI's models on the provider's server; and
             # apps/plugins send every connector's full tool list there: ~210k extra input tokens per request with
@@ -1058,7 +1089,17 @@ def run(req: Request, p: Paths) -> dict:
                 # #734: permissions.allow from every settings layer merges (your ~/.claude/settings.json too); deny
                 # outranks allow at any level, so the file-writing tools stay refused however `tools_read` or an allow
                 # rule is set. One flag with one value (a repeated flag is unverified, #650)
+                named = named_write_tools(perm)
                 add_disallowed(perm, READ_DENIED_TOOLS)
+                record["read_deny_write_tools"] = ("on" if not named else
+                                                   f"on: denied although you named {', '.join(named)} (tools_read or the permissions)")
+                if named and record.get("read_deny_write_tools_warned") != named:
+                    record["read_deny_write_tools_warned"] = named
+                    print(f"ccx: warning: read mode refuses {', '.join(named)}, which your tools_read or permissions name; "
+                          "set [claude_subagent] read_deny_write_tools = false to let a read run use them "
+                          "(see docs/threat-model.md)", file=sys.stderr, flush=True)
+            else:
+                record["read_deny_write_tools"] = "off: [claude_subagent] read_deny_write_tools = false"
             guard_state = read_guard_state(cfg, perm)
             record["read_guard"] = guard_state
             if guard_state == "on":
@@ -1067,8 +1108,8 @@ def run(req: Request, p: Paths) -> dict:
                     kw["read_guard_allow"] = (req.check,)   # the acceptance command, allowed exactly as above
             elif record.get("read_guard_warned") != guard_state:
                 record["read_guard_warned"] = guard_state
-                print(f"ccx: warning: read-mode guard is {guard_state}; only the deny list stops git --output "
-                      "(see docs/threat-model.md)", file=sys.stderr, flush=True)
+                print(f"ccx: warning: read-mode guard is {guard_state}; only the deny list stops git --output, "
+                      "and a Bash(*)-style allow in your settings lets shell writes through (see docs/threat-model.md)", file=sys.stderr, flush=True)
             repo_state = repo_settings_state(cfg, perm)
             record["read_repo_settings"] = repo_state
             if repo_state == "ignored":
