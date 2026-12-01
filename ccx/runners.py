@@ -97,55 +97,64 @@ def classify(text: str) -> str:
 
 
 _WIN_PATHEXT = ".COM;.EXE;.BAT;.CMD"
+_LAUNCH_EXTS = (".exe", ".com")        # what CreateProcess itself adds to a bare name; .cmd/.bat go through cmd.exe
 
 
-def which(name: str, path: str | None = None) -> str | None:
-    """`shutil.which` that never looks in the current directory on Windows (#727).
+def which(name: str, path: str | None = None, exts: tuple[str, ...] | None = None) -> str | None:
+    """`shutil.which` that never finds a program through the current directory on Windows (#727).
 
     A task repository is untrusted: a `node.exe` / `claude.cmd` / `git.exe` it carries must not win over the
     program on PATH. `shutil.which` searches "." first on Windows in Python 3.11, and in 3.12+ unless
     NeedCurrentDirectoryForExePath says no (that is the `NoDefaultCurrentDirectoryInExePath` environment variable,
     which we cannot ask every user to set); passing `path=` does not help in any of them. So on Windows the PATH
-    directories are walked here, with `shutil.which`'s own PATHEXT rule, and the answer is an absolute path.
-    Only the entries the person wrote in PATH are searched: an empty entry is skipped, a relative one such as "."
-    is still theirs to have written. A name with a directory part (`.\\x`, `C:\\x`) is an explicit path and goes
-    to `shutil.which` unchanged, as does everything on Linux and macOS."""
+    directories are walked here and the answer is an absolute path. Only absolute PATH entries are searched: an
+    empty entry, "." , a relative directory, a drive-relative `C:bin` and an unexpanded `%VAR%\\bin` would all
+    resolve against the current directory, so they are skipped.
+
+    Differences from `shutil.which`, besides the current directory: a PATHEXT that is unset or empty falls back to
+    `.COM;.EXE;.BAT;.CMD` (shutil's default is longer); a name that already ends in one of those extensions is tried
+    as written only; double quotes around a PATH entry are removed; and `exts`, when given, replaces PATHEXT
+    (`exe_path` passes `.exe`/`.com`). A name with a directory part or a drive (`.\\x`, `C:\\x`) is an explicit path
+    and goes to `shutil.which` unchanged, as does everything on Linux and macOS."""
     if os.name != "nt" or os.path.isabs(name) or any(c in name for c in "/\\:"):
         return shutil.which(name, path=path)
     raw = os.environ.get("PATH", "") if path is None else path
-    exts = [e for e in (os.environ.get("PATHEXT") or _WIN_PATHEXT).split(";") if e]
+    wanted = exts if exts is not None else tuple((os.environ.get("PATHEXT") or _WIN_PATHEXT).split(";"))
+    wanted = tuple(e for e in wanted if e)
     low = name.lower()
-    names = [name] if any(low.endswith(e.lower()) for e in exts) else [name + e for e in exts]
+    names = [name] if any(low.endswith(e.lower()) for e in wanted) else [name + e for e in wanted]
     seen: set[str] = set()
     for d in raw.split(os.pathsep):
         d = d.strip().strip('"')
-        if not d or os.path.normcase(d) in seen:
+        if not d or not os.path.isabs(d) or os.path.normcase(d) in seen:
             continue
         seen.add(os.path.normcase(d))
         for n in names:
             cand = os.path.join(d, n)
             if os.path.isfile(cand) and os.access(cand, os.X_OK):
-                return os.path.abspath(cand)
+                return cand
     return None
 
 
-_EXE_CACHE: dict[tuple[str, str, str], str] = {}
+_EXE_CACHE: dict[tuple[str, str], str] = {}
 
 
 def exe_path(name: str) -> str:
     """What to put first in an argv that starts a helper program by its bare name (`git`, `taskkill`...). On Windows
-    that is `which(name)`: CreateProcess documents that it searches the parent's current directory for a bare name
-    too, so the planted program is avoided at launch, not only at lookup. Raises FileNotFoundError when it is not on
-    PATH (what `subprocess` would have raised). Elsewhere the name itself: nothing changes on Linux and macOS."""
+    that is the absolute path of an `.exe`/`.com` on PATH: a bare name handed to `subprocess` is searched for in the
+    parent process's current directory too (measured: a planted `gh.exe` ran when the parent had no
+    `NoDefaultCurrentDirectoryInExePath` in its own environment), and a `.cmd`/`.bat` is never chosen, because Python
+    starts those through cmd.exe without escaping the arguments. Raises FileNotFoundError when there is none
+    (what `subprocess` would have raised). Elsewhere the name itself: nothing changes on Linux and macOS."""
     if os.name != "nt":
         return name
-    key = (name, os.environ.get("PATH", ""), os.environ.get("PATHEXT", ""))
+    key = (name, os.environ.get("PATH", ""))
     hit = _EXE_CACHE.get(key)
     if hit and os.path.isfile(hit):
         return hit
-    found = which(name)
+    found = which(name, exts=_LAUNCH_EXTS)
     if not found:
-        raise FileNotFoundError(f"{name} not found on PATH")
+        raise FileNotFoundError(f"{name} (.exe) not found on PATH")
     _EXE_CACHE[key] = found
     return found
 

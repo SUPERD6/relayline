@@ -200,19 +200,25 @@ def test_non_windows_behaviour_is_unchanged(monkeypatch):
 
 
 def test_no_direct_shutil_which_left_outside_the_helper():
-    """New code must go through ccx.runners.which: `shutil.which` searches the current directory on Windows."""
+    """New code must go through ccx.runners.which: `shutil.which` searches the current directory on Windows.
+    Catches `shutil.which` and `from shutil import which`; it cannot catch `import shutil as sh; sh.which`,
+    `getattr(shutil, "which")` or a copy of the function kept in a variable."""
     offenders = []
     for f in sorted((ROOT / "ccx").rglob("*.py")):
         if f.name == "runners.py":
             continue
         for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
-            if re.search(r"\bshutil\.which\b", line) and not line.lstrip().startswith("#"):
+            if (re.search(r"\bshutil\.which\b", line) or re.search(r"\bfrom\s+shutil\s+import\b.*\bwhich\b", line)) \
+                    and not line.lstrip().startswith("#"):
                 offenders.append(f"{f.relative_to(ROOT).as_posix()}:{n}")
     assert not offenders, "use ccx.runners.which (#727): " + ", ".join(offenders)
 
 
 def test_no_helper_program_started_by_bare_name():
-    """`git`, `taskkill`, `tasklist` are started through runners.exe_path, never as a bare name in an argv."""
+    """`git`, `taskkill`, `tasklist` are started through runners.exe_path, never as a bare name in an argv.
+    Only the literal `run([...` / `Popen([...` / `call([...` / `check_output([...` form is seen: an argv first put in a
+    variable, a tuple, a different helper name or a line break after `(` is not caught (reviewing new launches is
+    still a human job)."""
     pattern = re.compile(r"""(?:run|Popen|call|check_output)\(\s*\[\s*["'](git|taskkill|tasklist)["']""")
     offenders = []
     for f in sorted((ROOT / "ccx").rglob("*.py")):
@@ -221,3 +227,75 @@ def test_no_helper_program_started_by_bare_name():
             offenders.append(f"{f.relative_to(ROOT).as_posix()}:{text.count(chr(10), 0, m.start()) + 1}")
     assert not offenders, "start it with runners.exe_path (#727): " + ", ".join(offenders)
 
+
+
+NODEFAULT = "NoDefaultCurrentDirectoryInExePath"
+
+
+@win
+def test_exe_path_never_picks_a_cmd_or_bat_shim(tmp_path, monkeypatch):
+    """CreateProcess adds only .exe to a bare name; a .cmd would be run by cmd.exe with the arguments unescaped."""
+    first, second = tmp_path / "first", tmp_path / "second"
+    shim = _exe(first / "x727.cmd")
+    _exe(first / "y727.bat")
+    real = _exe(second / "x727.exe")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(first), str(second)]))
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    assert nc(runners.which("x727")) == nc(shim)              # an agent CLI lookup still finds the shim ...
+    assert nc(runners.exe_path("x727")) == nc(real)           # ... a helper program start never does
+    with pytest.raises(FileNotFoundError):
+        runners.exe_path("y727")                              # only a .bat on PATH: not a program we may start
+    shim.unlink()
+    assert nc(runners.exe_path("x727")) == nc(real)
+
+
+@win
+def test_exe_path_accepts_com_and_rejects_other_extensions(tmp_path, monkeypatch):
+    com = _exe(tmp_path / "bin" / "z727.com")
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    assert nc(runners.exe_path("z727")) == nc(com)
+    com.unlink()
+    with pytest.raises(FileNotFoundError):
+        runners.exe_path("z727")                              # a stale cached hit is not trusted
+
+
+@win
+def test_path_entries_that_are_not_absolute_are_skipped(planted, monkeypatch):
+    """Empty, ".", a relative directory, a drive-relative one and an unexpanded %VAR% entry all mean "somewhere under
+    the current directory"; none of them may find the planted program."""
+    repo, bin_dir = planted
+    for sub in (".", "relbin", "%JAVA_HOME727%/bin"):
+        _exe(repo / sub / "tool727.exe")
+    entries = ["", ".", "relbin", "%JAVA_HOME727%\\bin", "C:relbin", "  "]
+    monkeypatch.setenv("PATH", os.pathsep.join(entries))
+    assert runners.which("tool727") is None
+    assert runners.find_bin("claude") is None
+    real = _exe(bin_dir / "tool727.exe")
+    monkeypatch.setenv("PATH", os.pathsep.join([*entries, str(bin_dir)]))
+    assert nc(runners.which("tool727")) == nc(real)
+
+
+@win
+def test_quoted_path_entry(tmp_path):
+    spaced = _exe(tmp_path / "with space" / "tool727.exe")
+    assert nc(runners.which("tool727", path=f'"{spaced.parent}"')) == nc(spaced)
+
+
+@win
+@pytest.mark.parametrize("value", [None, "1"])
+def test_helper_start_runs_the_path_program_whatever_the_host_sets(planted, monkeypatch, value):
+    """The real launch, with `NoDefaultCurrentDirectoryInExePath` unset and set in THIS process (CreateProcess reads
+    the parent's own environment, not the child's `env=`; Claude Code sets it for itself, so a test run inside it
+    cannot see what a person's terminal does). Harmless System32 exes stand in: `whoami` prints DOMAIN\\user,
+    `hostname` does not."""
+    repo, bin_dir = planted
+    system32 = Path(os.environ["SystemRoot"]) / "System32"
+    shutil.copy(system32 / "hostname.exe", _exe(repo / "tool727.exe"))
+    shutil.copy(system32 / "whoami.exe", _exe(bin_dir / "tool727.exe"))
+    if value is None:
+        monkeypatch.delenv(NODEFAULT, raising=False)
+    else:
+        monkeypatch.setenv(NODEFAULT, value)
+    r = subprocess.run([runners.exe_path("tool727")], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                       timeout=30)
+    assert r.returncode == 0 and "\\" in r.stdout
