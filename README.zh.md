@@ -17,7 +17,7 @@
 <p align="center"><img alt="15 秒演示动画：ccx route 选出 Codex gpt-6-luna low；ccx run 把活从 Claude Code 交给 Codex，一次做完；收据写着 ccx 自己重跑的验收（通过）、另一家的审查（通过）和花费；ccx ui 在页面上显示同一张收据（替身 CLI，花费是编的，不是真实录屏）" src="docs/assets/demo.svg" width="100%"></p>
 
 ```bash
-pipx install relayline
+pipx install relayline      # 没有 pipx：python -m pip install relayline（详见下面「快速开始」）
 ccx setup     # setup 只问一个问题；完整步骤见下面「快速开始」
 ```
 
@@ -35,8 +35,13 @@ Claude 子智能体的沙箱（它只是工具白名单，见[安全边界](#安
 
 ## 快速开始
 
+需要 Python 3.11+（`python --version`），以及登录好的 `claude` 或 `codex` 命令行；DeepSeek（`dsh`，或 `DEEPSEEK_API_KEY`
+里的密钥）可选。`claude --version` 能看到你的 Claude Code 版本。下面的示例派给 Codex：`--to codex` 把活交给 Codex，
+`--to claude` 交给 Claude Code，写你装了的那一家（只装了一家时，下面第二个示例里的 `--review on` 也要去掉：审查需要
+另一家的命令行）。
+
 ```bash
-claude plugin install relayline --marketplace SUPERD6/relayline   # Claude Code 里的技能和 hook（2.1.275+）
+claude plugin install relayline --marketplace SUPERD6/relayline   # 可选，只对 Claude Code（2.1.275+）：把技能和 hook 作为插件装上
 pipx install relayline                                            # ccx 本体，给终端和 Codex 用
 ccx setup                    # 向导：只问一个问题（推荐设置）；--advanced 逐步询问
 ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try" --check "git diff --quiet -- README.md"
@@ -45,6 +50,20 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 最后一行是只读的第一次试用：Codex 读当前文件夹里的 `README.md`，用最便宜的模型三行作答。请在自带 `README.md`、且它没有未暂存修改的 git 项目里运行。换个地方，`--check` 会失败，或者在 Codex 总结的文件根本不存在时仍显示通过。`--check` 只在这次运行没改动 `README.md` 时才通过，由 ccx 自己再跑一遍（命令和英文版一致。你在自己的终端里用 `--to`
 点名时，再小的任务也会派出去，只在 stderr 提示一句自己做更省；主会话代为调用时，太小的任务仍会被建议自己做）。`ccx setup` 问到的 hub 是你自己的一个文件夹，放共享记忆、技能和每次运行的记录。
 
+没有 pipx？`python -m pip install relayline` 效果一样（系统自带的 Python 不让装包时，用虚拟环境，见
+[安装说明](docs/install.zh.md)）。shell 提示找不到 `ccx` 时（pip 的脚本目录可能不在 PATH 里），把本页的 `ccx` 都写成
+`python -m ccx`：是同一个程序，由你装它时用的那个 Python 运行。
+
+插件那一行是可选的。`ccx run` 不需要插件；没有插件时，`ccx setup` 自己接上同样的技能和会话 hook；插件已启用的地方，
+它会把 Claude Code 里的技能和 hook 留给插件。`ccx setup` 不会替你装插件（只有 `ccx setup --advanced` 会提出代装，
+并且先问你），需要的话自己运行那一行。
+
+`ccx setup` 会改你项目之外的文件：`~/.claude/settings.json` 和 Codex 的 `config.toml` 里的 hook，`CLAUDE.md` 和
+Codex 的 `AGENTS.md` 里的一段受管内容，技能的链接，经各工具自己的命令行加上的 MCP 服务器，以及它自己的 hub 文件夹
+（默认 `~/.ccx-hub`）。想先看大部分改动，运行 `ccx sync`：不带 `--apply` 时它只打印会改什么，不写任何东西。setup 的那
+一个问题不会列出这些文件；你答应后它会逐项打印并立刻改，改每个文件前先备份（`ccx uninstall` 能再撤掉）。
+`ccx setup --advanced` 会打印同样的清单，并在写入前问「Make these changes?」。
+
 然后是 ccx 真正要做的事：一件有验收命令、能判断做没做完的杂活（在你的项目里，用你自己的测试命令；`--check` 里点名的测试文件必须已经存在，否则 ccx 在启动子智能体之前就会停下）：
 
 ```bash
@@ -52,10 +71,9 @@ ccx run --to codex --check "python -m pytest -q tests/test_dates.py" --review on
 ccx undo <run_id>            # 不想要：先显示会还原什么；加 --apply 才真还原
 ```
 
-只有 ccx 自己跑你的 `--check` 通过了，这次运行才算过；`--review on` 让另一家的模型读改动；JSON 结果里有运行 id、
-验收、审查和花费。可能改文件、却没给 `--check` 的运行，会在 stderr 提醒一行。
+只有 ccx 自己跑你的 `--check` 通过了，这次运行才算过；`--review on` 让另一家的模型读改动；JSON 结果里有运行 id 和 `check`，跑过审查时还有 `review` 结论；花费在
+最后一个字段 `recap` 里（`... check=passed review=pass cost=~$0.0026`，API 等价估算）。可能改文件、却没给 `--check` 的运行，会在 stderr 提醒一行。
 
-需要 Python 3.11+，以及登录好的 `claude` 和 `codex` 命令行；DeepSeek（`dsh`，或 `DEEPSEEK_API_KEY` 里的密钥）可选。
 `ccx -h` 只列日常命令（run、resume、show、verify、q、undo、ui、mem 等）；`ccx advanced`（等于 `ccx -h --all`）列出所有分组：智能体之间互相调用的（board、say、reply、peek）、进阶（hub、多个项目、安装）、维护，开发者用的（trial、ab、bench 等）放在最后，也可以写成 `ccx dev <命令>`。一个命令都没删，旧写法照常能用（[命令](docs/features.zh.md#命令日常的在前一个不删)）。
 
 
