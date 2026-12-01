@@ -386,3 +386,80 @@ def test_readonly_recompute_cli_outside_repo(tmp_path):
     assert result["summary"]["all"]["verdict"] == "Unknown"
     assert hashlib.sha256(source.read_bytes()).hexdigest() == before
     assert P.recompute_rows(result["rows"])[-1]["episode_usd"] == .2583
+
+
+# #769: a crashed CLI prints one `result` with `usage`, `total_cost_usd` and `modelUsage` all cleared. Hand-built from
+# the shape in the issue (subtype error_during_execution; counters 0; one model key whose values are 0), not from
+# a real run.
+def crash_zero_result(**changes):
+    zero = dict.fromkeys(P.USAGE_COUNTERS, 0)
+    result = {"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": "s",
+              "total_cost_usd": 0, "usage": zero,
+              "modelUsage": {"m": {v: 0 for v in P.USAGE_COUNTERS.values()}}}
+    result.update(changes)
+    return result
+
+
+@pytest.mark.parametrize("changes", [
+    {}, {"is_error": False}, {"subtype": "success"}, {"subtype": "error_max_turns", "is_error": False},
+    {"modelUsage": {"m": {v: 0 for v in P.USAGE_COUNTERS.values()}, "n": {v: 0 for v in P.USAGE_COUNTERS.values()}}}])
+def test_crash_cleared_result_is_unknown_not_zero_dollars(changes):
+    result = crash_zero_result(**changes)
+    # `is_error` alone, or a non-success subtype alone, is enough
+    row = P.LeadCost().observe(result)
+    assert row["lead_usd"] is None and row["cost_errors"] and CRASH_ERR in row["lead_result_error"]
+    assert row["cost_cumulative_check"] is True   # the counters do agree (all zero): that is the bug's blind spot
+
+
+CRASH_ERR = "all-zero usage"
+
+
+def test_crash_cleared_result_is_unknown_through_the_stream_reader_too():
+    for rc in (0, 1):
+        fin = P.lead_result(stream_of(crash_zero_result()), rc)
+        assert P.LeadCost().observe(fin)["lead_usd"] is None
+        assert CRASH_ERR in fin["lead_result_error"]
+
+
+def test_crash_cleared_result_among_several_results_is_unknown():
+    fin = P.lead_result(stream_of(*TWO_TURN[:1], crash_zero_result()), 0)
+    row = P.LeadCost().observe(fin, True)
+    assert row["lead_usd"] is None and CRASH_ERR in row["lead_result_error"]
+
+
+def test_crash_cleared_result_stays_unknown_when_replayed_from_the_row(tmp_path):
+    row = v2_row(P.lead_result(stream_of(crash_zero_result()), 0))
+    assert row["lead_usd"] is None and CRASH_ERR in row["lead_result_error"]
+    out = replay(tmp_path, [row])[0]
+    assert out["lead_usd"] is None and any(CRASH_ERR in e for e in out["cost_errors"])
+    assert out["cost_complete"] is False
+
+
+def test_crash_cleared_result_in_a_later_turn_poisons_the_session():
+    state = P.LeadCost()
+    assert state.observe(receipt(1))["lead_usd"] == pytest.approx(COSTS[0])
+    assert state.observe(crash_zero_result(total_cost_usd=0))["lead_usd"] is None and state.failed
+
+
+def test_error_results_that_did_spend_keep_the_normal_checks():
+    """Narrow on purpose: any non-zero counter or non-zero cost is not the crash shape."""
+    spent = receipt(1)
+    spent.update(subtype="error_max_turns", is_error=True)
+    row = P.LeadCost().observe(spent)
+    assert row["lead_usd"] == pytest.approx(COSTS[0]) and row["lead_result_error"] is None
+    assert P.crash_zero(crash_zero_result(total_cost_usd=0.01)) is False
+    one = dict.fromkeys(P.USAGE_COUNTERS, 0)
+    one["output_tokens"] = 1
+    assert P.crash_zero(crash_zero_result(usage=one)) is False
+    assert P.crash_zero(crash_zero_result(usage={"input_tokens": 0})) is False
+
+
+def test_clean_success_with_zero_counters_is_still_known_zero_dollars():
+    """What is not caught: `subtype` success and `is_error` false (or absent) with all zeros keeps the old verdict,
+    because nothing in the receipt tells it apart from a turn that really cost nothing."""
+    clean = crash_zero_result(subtype="success", is_error=False)
+    assert P.crash_zero(clean) is False
+    row = P.LeadCost().observe(clean)
+    assert row["lead_usd"] == 0 and row["lead_result_error"] is None
+    bare = {k: v for k, v in clean.items() if k not in ("subtype", "is_error")}
+    assert P.LeadCost().observe(bare)["lead_usd"] == 0

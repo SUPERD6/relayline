@@ -72,6 +72,25 @@ def finite_cost(value):
             and math.isfinite(value) and value >= 0 else None)
 
 
+CRASH_ZERO_ERROR = ("result is not a clean success and reports all-zero usage and zero cost (a crashed CLI clears "
+                    "them; #769): the spend is unknown, not $0")
+
+
+def crash_zero(result: dict) -> bool:
+    """#769: a crash-cleared `result`: `subtype` is a string other than "success" or `is_error` is true, the four
+    `usage` counters are all 0 and `total_cost_usd` is 0. A turn that ran has at least one non-zero counter, so
+    this carries no spend information and must not count as a known $0. Deliberately narrow: a `success` result
+    (`is_error` false) with zero counters is not matched here, and an error result with any non-zero counter or any
+    non-zero cost keeps the normal checks."""
+    usage = result.get("usage")
+    if not isinstance(usage, dict) or finite_cost(result.get("total_cost_usd")) != 0:
+        return False
+    if not all(type(usage.get(k)) is int and usage[k] == 0 for k in USAGE_COUNTERS):
+        return False
+    subtype = result.get("subtype")
+    return result.get("is_error") is True or (isinstance(subtype, str) and subtype != "success")
+
+
 def lead_result(stdout: str, rc: int | None = None) -> dict:
     """The receipt to hand to LeadCost: the last `result` event, with its four usage counters summed over every
     `result` event of the invocation (#662).
@@ -105,7 +124,7 @@ def lead_result(stdout: str, rc: int | None = None) -> dict:
                 events.append(event)
     indexes = [i for i, e in enumerate(events) if e.get("type") == "result"]
     if len(indexes) < 2:
-        return last
+        return {**last, "lead_result_error": CRASH_ZERO_ERROR} if isinstance(last, dict) and crash_zero(last) else last
     results = [events[i] for i in indexes]
     merged = dict(results[-1])
     summed = {}
@@ -117,6 +136,8 @@ def lead_result(stdout: str, rc: int | None = None) -> dict:
         summed = dict.fromkeys(USAGE_COUNTERS)
         merged["lead_result_error"] = ("several results but the process did not exit 0 or the stream continues "
                                        "after the last result; the sum cannot be trusted")
+    if any(crash_zero(r) for r in results):
+        merged["lead_result_error"] = "; ".join(filter(None, [merged.get("lead_result_error"), CRASH_ZERO_ERROR]))
     merged["lead_summed_usage"] = summed
     merged["lead_result_count"] = len(results)
     if len({r.get("session_id") for r in results}) != 1:
@@ -157,8 +178,11 @@ class LeadCost:
             cost_sum_ok = cost_sum_ok and (cumulative is not None and all(finite_cost(c) is not None for c in costs)
                                            and math.isclose(sum(costs), cumulative, rel_tol=1e-9, abs_tol=1e-12))
         errors = []
-        if result.get("lead_result_error"):
-            errors.append(result["lead_result_error"])
+        result_error = result.get("lead_result_error")
+        if crash_zero(result) and not result_error:
+            result_error = CRASH_ZERO_ERROR
+        if result_error:
+            errors.append(result_error)
         if not cost_sum_ok:
             errors.append("modelUsage costUSD differs from total_cost_usd")
         if self.failed:
@@ -176,7 +200,7 @@ class LeadCost:
                "lead_result_usage": invocation, "lead_model_usage": totals,
                "lead_summed_usage": ({k: counted.get(k) for k in USAGE_COUNTERS} if isinstance(counted, dict) else None),
                "lead_result_count": count, "lead_cost_usd_ok": cost_sum_ok,
-               "lead_result_error": result.get("lead_result_error"),
+               "lead_result_error": result_error,
                "cost_cumulative_check": check, "cost_errors": errors,
                "lead_usd": None if errors else cumulative - self.cumulative}
         if errors:
