@@ -7,20 +7,28 @@ form (`command` + `args`, no shell) with `onFailure: "block"`, so a crash, a mis
 the call instead of letting it through (Claude Code docs, hooks page, "Exec form and shell form" and "Block the
 action when a hook fails"; `onFailure` needs v2.1.295+; checked 2026-11-30 against Claude Code 2.1.316).
 
-The splitting follows bash (Claude Code's Bash tool runs Git Bash on Windows); zsh-only syntax is not modelled, only
-refused where it shows (an unquoted `(` stuck to a word). Everything is an allow-list; nothing is a list of known
-tricks:
+The splitting follows bash (Claude Code's Bash tool runs Git Bash on Windows, and on macOS/Linux follows the user's
+shell, which may be zsh with options from ~/.zshrc); zsh-only syntax is not modelled, it is kept out by what is
+allowed: a git word may hold only a short list of unquoted characters, and `(` and `#` are refused where zsh and bash
+read them differently. Everything is an allow-list; nothing is a list of known tricks:
 - a command word must be bare `git`, one of `READERS` (external tools with no option that writes or runs anything;
   no shell builtins, since `printf -v` / `test -v` evaluate array subscripts), or the run's exact acceptance command
   (passed as `--allow <command>`);
 - git: only the global options in `GIT_GLOBAL`, only the subcommands in `GIT_SUBCOMMANDS`, and for each only the
   options listed for it, spelled in full (`--op`, `--outp` and every other abbreviation are refused because they are
   not in a list); values of `--format` / `--pretty` may not ask for a signature (`%G`);
-- no unquoted `*`, `?`, `[` anywhere in a git command (a file named `--output=x` would expand into an option), nor
-  zsh's other pattern characters that can match a name starting with `-` (with `EXTENDED_GLOB`, which a user's
-  ~/.zshrc may set): `^` at the start of a word (`git log ^HEAD` is `everything but HEAD`: every file, a file named
-  `--output=x` among them, becomes an argument) and `#` inside a word (`a#--output=x` matches `--output=x`). Measured
-  on Ubuntu and macOS CI (zsh 5.9, #706); quote them (`'^HEAD'`), mid-word `^` (`HEAD^`) and `~` stay allowed;
+- no unquoted `*`, `?`, `[` anywhere in a git command (a file named `--output=x` would expand into an option), and
+  an unquoted word of a git command may hold only `[A-Za-z0-9._/:=,+%@-]` and non-ASCII letters, plus: `^` and `~` in
+  the middle of a word that does not start with `-` (`HEAD^`, `HEAD~2`; a word starting with `-` is an option, and
+  `--format=%^y` would let zsh pick a file called `--format=%G?`), `~` at the start only as `~` or `~/...`, and
+  `{...}` only right after `@` or `^` (`@{u}`, `HEAD^{commit}`). Everything else (`!`, `<`, a leading `^` or `=`, ...)
+  must be quoted. zsh reads these as patterns that can match a name starting with `-` (a file called `--output=x`
+  becomes an option), most of them only with options such as `EXTENDED_GLOB` that a user's ~/.zshrc may set;
+- an unquoted `(` after the first word of a command is refused (a subshell there is never needed; in zsh it is a
+  glob group), and so is a `#`: inside a word, and also one that starts a comment which has any text after it (zsh
+  takes the `#` after a `(...)` group as an ordinary character, so the "comment" would be commands bash never sees).
+  This applies to the readers too, whose other arguments are not restricted. Measured on Ubuntu and macOS CI (zsh
+  5.9, #706, #780); only what the execution test's corpus contains is covered;
 - no environment assignment except `GIT_PAGER=cat` / `PAGER=cat` (or empty);
 - no output redirection except to /dev/null, no here-documents, no `$` outside single quotes, backticks, process
   substitution, brace expansion (nested too), C0 control characters other than tab and newline; anything it cannot
@@ -118,11 +126,32 @@ class Refuse(Exception):
 
 
 class Word:
-    __slots__ = ("text", "glob", "brace", "quoted", "raw_assign")
+    __slots__ = ("text", "glob", "brace", "quoted", "raw_assign", "bad")
 
     def __init__(self) -> None:
         self.text, self.glob, self.brace, self.quoted = "", False, False, False
+        self.bad = None                    # the first unquoted character a git word may not hold (see `_unquoted_ok`)
         self.raw_assign = None             # True when the word starts `NAME=` with NAME unquoted (a real assignment)
+
+
+SAFE_CHARS = "._/:,+%@-"                   # besides letters and digits; see the module docstring
+
+
+def _unquoted_ok(c: str, word: Word, nxt: str, depth: int) -> bool:
+    """May this unquoted character be part of a git word (`word.text` is what came before it)?"""
+    if c.isalnum() or c in SAFE_CHARS:
+        return True
+    if c == "=":
+        return bool(word.text)             # a word-initial `=cmd` is zsh's path expansion
+    if c in "^~":
+        if word.text:
+            return word.text[0] != "-"
+        return c == "~" and nxt in ("", "/", " ", "\t", "\n", ";", "&", "|", ")", "<", ">")
+    if c == "{":
+        return word.text[-1:] in ("@", "^")
+    if c == "}":
+        return depth > 0
+    return False
 
 
 def _lex(cmd: str) -> list[tuple[str, object]]:
@@ -156,7 +185,11 @@ def _lex(cmd: str) -> list[tuple[str, object]]:
             i += 1
         elif c == "#" and w is None:
             j = cmd.find("\n", i)
-            i = n if j < 0 else j
+            j = n if j < 0 else j
+            if cmd[i + 1:j].strip():
+                raise Refuse("a comment with text after the `#` is not allowed in read mode (zsh may read what "
+                             "follows as commands); drop the comment")
+            i = j
         elif c == "\\":
             if i + 1 >= n:
                 raise Refuse("cannot parse: trailing backslash")
@@ -201,6 +234,9 @@ def _lex(cmd: str) -> list[tuple[str, object]]:
         elif c in ";&|()<>":
             if c in "<>" and i + 1 < n and cmd[i + 1] == "(":
                 raise Refuse("process substitution is not allowed in read mode")
+            if c == "<" and re.match(r"<\d*-\d*>", cmd[i:]):
+                raise Refuse("an unquoted `<N-M>` is zsh's numeric glob, not a redirection, and is not allowed in "
+                             "read mode; put it in single quotes")
             if c == "(" and w is not None:
                 # `f()` with no space, zsh `=(...)` / `*(e:...)`. A spaced `f () ( ... )` is not refused here: it
                 # splits into ordinary commands, and the body is checked like any other command
@@ -218,7 +254,12 @@ def _lex(cmd: str) -> list[tuple[str, object]]:
             word = cur()
             if word.raw_assign is None:
                 word.raw_assign = bool(re.match(r"[A-Za-z_][A-Za-z0-9_]*\+?=", cmd[i:])) and not word.text
-            if c in "*?[#" or (c == "^" and not word.text):     # `#` here is mid-word: at a word start it is a comment
+            if c == "#":
+                raise Refuse("an unquoted `#` inside a word is not allowed in read mode (zsh with extendedglob reads it "
+                             "as a pattern); put the word in single quotes")
+            if word.bad is None and not _unquoted_ok(c, word, cmd[i + 1:i + 2], depth):
+                word.bad = c
+            if c in "*?[":
                 word.glob = True
             elif c == "{":
                 depth += 1
@@ -239,6 +280,9 @@ def _commands(tokens: list[tuple[str, object]]) -> list[list[Word]]:
     while k < len(tokens):
         kind, val = tokens[k]
         if kind == "op" and val in SEPARATORS:
+            if val == "(" and cmds[-1]:
+                raise Refuse("an unquoted `(` after a word is not allowed in read mode (zsh reads it as a glob group, "
+                             "and what follows may not be what it looks like); put the word in single quotes")
             cmds.append([])
         elif kind == "op":
             if k + 1 >= len(tokens) or tokens[k + 1][0] != "word":
@@ -258,8 +302,14 @@ def _commands(tokens: list[tuple[str, object]]) -> list[list[Word]]:
 def _check_git(args: list[Word]) -> None:
     for w in args:
         if w.glob:
-            raise Refuse(f"unquoted glob characters in a git argument ({w.text}: `*` `?` `[`, a word-initial `^`, "
-                         "a `#` inside a word) are not allowed in read mode; quote the pattern and let git match it")
+            raise Refuse(f"unquoted glob characters in a git argument ({w.text}) are not allowed in read mode; "
+                         "quote the pattern and let git match it")
+        if w.bad is not None:
+            hint = ("; zsh reads a leading `^` as a pattern: quote it ('^main') or write main..feature"
+                    if w.bad == "^" and w.text.startswith("^") else "; put the word in single quotes")
+            raise Refuse(f"the unquoted character {w.bad!r} in a git argument ({w.text}) is not allowed in read mode "
+                         f"(only letters, digits and . _ / : = , + % @ - are, plus ^ and ~ inside a word that does "
+                         f"not start with -, ~/ at the start, and {{...}} after @ or ^){hint}")
     k = 0
     while k < len(args) and args[k].text.startswith("-"):     # git's own options, before the subcommand
         if args[k].text not in GIT_GLOBAL:

@@ -96,13 +96,27 @@ ZSH_PATTERNS = ["git log ^a.txt", "git log HEAD ^a.txt", "git diff ^a.txt", "git
                 "git diff a#--output=globhit.txt", "git diff HEAD~1 ^--ext-diff", "git diff -- ^dir", "git diff HEAD~1 -- ^a.txt",
                 "git log HEAD ^", "git diff ''^a.txt", "git diff a#", "git diff -#-output=x", "git status ^x",
                 "git ls-files ^a.txt", "git rev-parse ^HEAD"]
+# zsh reads a `(` after a word as a glob group, and the `#` after it as an ordinary character, so "comment" text may be a
+# second command (bash: syntax error); the same inputs wrote files / ran `touch` in zsh on CI before #780 was fixed
+ZSH_H1 = ["git diff (#|*)", "git status (#|*) ; touch pwn", "git log (#i)* ; touch pwn", "git diff (ls)# --output=x",
+          "git diff --no-ext-diff --no-textconv (#|*)", "cat (ls)# ; touch pwn", "ls (#|*)", "head -n 1 (a|b)# ; touch pwn",
+          "wc -l (a|b)", "git diff (a|b)", "ls ( a )", "git diff # --output=x", "git status # ; touch pwn",
+          "git status #x", "git log -1 # a\ngit status", "ls #x", "cat a#b", "ls a#", "git diff a#--output=x"]
+# a `^` or `~` inside a word that starts with `-` lets zsh (extendedglob) turn a --format / --pretty value into a file name
+# such as `--format=%G?`, which makes git run gpg; the other characters have no business unquoted in a git word
+ZSH_M1 = ["git log --format=%^y -1", "git log --pretty=format:^y -1", "git show --format=^x", "git log --format=%^G -1",
+          "git log -1 --format=^%G?", "git log --pretty=^x -1", "git log -^1", "git log --max-count=~1",
+          "git log ~-", "git log ~+", "git log ~root", "git log =ls", "git diff HEAD =(ls)", "git log !HEAD",
+          "git diff {-a}-output=globhit.txt", "git diff {-}-output=x", "git diff {-,}-output=x", "git diff -{-}output=x",
+          "git diff {a-c}-output=x", "git diff {--}output=x", "git log HEAD^{a,b}", "git log HEAD^{1..2}", "git log x{y}",
+          "git diff -<1-9>/dev/null", "git diff <-> /dev/null"]
 ALLOWED = ["git status", "git status --short", "git status --porcelain", "git diff", "git diff HEAD~1",
            "git diff --stat", "git diff --cached", "git log -p", "git log -p -3", "git log --oneline -5",
            "git log --format='%H %s'", "git log --format='%H'", "git log --format='%H' | head",
            "git show HEAD", "git show HEAD:README.md", "git diff HEAD~1 -- '*.py'", "git diff HEAD~1 -- path", "git log -p --stat -n 5", "git diff HEAD~1 -- 'a b/中文.py'",
            "git diff -- 'dir with space/文件.txt'", "git log @{u}..HEAD", "git log HEAD@{1}",
            "git diff 2>&1 | head -50", "git log --oneline 2>/dev/null", "git diff >/dev/null", "git diff 1>&2", "ls",
-           "ls -la src", "ls sh", "git diff # --output=x", "GIT_PAGER=cat git log", "PAGER=cat git log",
+           "ls -la src", "ls sh", "git diff #", "GIT_PAGER=cat git log", "PAGER=cat git log",
            "git --no-pager diff", "git diff --no-ext-diff --no-textconv", "git diff --no-ext-diff --no-textconv -- 'a#b'", "git log '^HEAD'", "git log HEAD^ HEAD^^",
            "git diff --no-ext-diff --no-textconv HEAD~2 HEAD^{commit}", "ls ^a.txt", "git diff --word-diff",
            "git log --grep='a$b'", "git blame a.py", "git diff ~/x", "wc -l a.py && head -20 a.py", "git log --oneline -n 3", "git diff --name-only", "ls -la",
@@ -137,7 +151,23 @@ def test_review_715_second_round_inputs_are_refused(cmd):
 @pytest.mark.parametrize("cmd", ZSH_PATTERNS)
 def test_zsh_pattern_characters_in_a_git_word_are_refused(cmd):
     reason = check(cmd)
-    assert reason and "glob" in reason, (cmd, reason)
+    assert reason and "unquoted" in reason, (cmd, reason)
+
+
+@pytest.mark.parametrize("cmd", ZSH_H1)
+def test_zsh_group_and_hash_differences_are_refused(cmd):
+    assert check(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", ZSH_M1)
+def test_characters_zsh_reads_as_patterns_are_refused_in_a_git_word(cmd):
+    assert check(cmd), cmd
+
+
+def test_the_refusal_of_a_leading_caret_says_what_to_write():
+    reason = check("git log ^main feature")
+    assert "'^main'" in reason and "main..feature" in reason
+    assert check("git log '^main' feature") is None and check("git log main..feature") is None
 
 
 @pytest.mark.parametrize("cmd", OTHER_REFUSED)
