@@ -21,6 +21,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
+from .runners import exe_path
 
 RULE_FILES = ("AGENTS.md", "CLAUDE.md")
 BUILD_FILES = ("pyproject.toml", "package.json", "Cargo.toml", "go.mod", "setup.py", "pom.xml", "build.gradle",
@@ -143,7 +144,7 @@ def title_and_summary(text: str) -> tuple[str, str]:
 
 def _git(d: Path, *args: str) -> str:
     try:
-        r = subprocess.run(["git", "-C", str(d), *args], capture_output=True, text=True, encoding="utf-8",
+        r = subprocess.run([exe_path("git"), "-C", str(d), *args], capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=10, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return ""

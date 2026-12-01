@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from pathlib import Path
-import shutil
+
+from .runners import which
 
 
 _NPM_ENTRIES = {"claude": ("@anthropic-ai", "claude-code", "cli.js"),
@@ -13,12 +14,15 @@ def direct_argv(argv: list[str]) -> list[str]:
     """Resolve known npm layout without executing/reading a batch shim. Unknown layouts fail closed."""
     if not argv or Path(argv[0]).suffix.lower() not in (".cmd", ".bat"):
         return argv
-    shim = Path(argv[0]).resolve()
+    first = argv[0]
+    if not any(c in first for c in "/\\:"):          # a bare shim name: PATH decides, never the current directory (#727)
+        first = which(first) or first
+    shim = Path(first).resolve()
     native = shim.with_suffix(".exe")
     if native.is_file():
         return [str(native), *argv[1:]]
     node = shim.parent / "node.exe"
-    runtime = str(node) if node.is_file() else shutil.which("node")
+    runtime = str(node) if node.is_file() else which("node")
     if runtime and Path(runtime).suffix.lower() != ".exe":   # node.cmd/.bat on PATH would put the text back into cmd.exe
         runtime = None
     parts = _NPM_ENTRIES.get(shim.stem.lower())     # the entry must belong to this shim, not just exist next to it

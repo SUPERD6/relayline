@@ -8,12 +8,13 @@ import subprocess
 from pathlib import Path
 
 from .config import git_auto_stage
+from .runners import exe_path
 
 MAX_FILE_BYTES = 4 * 1024 * 1024
 
 
 def _git(cwd: Path, *args: str, input_data: bytes | None = None) -> str:
-    r = subprocess.run(["git", "--literal-pathspecs", *args], cwd=cwd, capture_output=True,
+    r = subprocess.run([exe_path("git"), "--literal-pathspecs", *args], cwd=cwd, capture_output=True,
                        input=input_data, **({"stdin": subprocess.DEVNULL} if input_data is None else {}),
                        timeout=15)
     if r.returncode:
