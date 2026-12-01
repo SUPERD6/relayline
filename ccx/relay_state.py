@@ -142,7 +142,12 @@ def fingerprint(cwd: Path, names: list[str], deadline: float) -> str:
                             return "Unknown"
                         digest.update(chunk)
             elif path.exists():
-                return "Unknown"
+                # A Windows directory junction: is_symlink() and is_file() are both False but it exists (#723).
+                # Hash its own target string like a symlink and never walk into it; anything else stays Unknown.
+                target = link_target(path)
+                if target is None:
+                    return "Unknown"
+                digest.update(target.encode("utf-8", errors="replace"))
             else:
                 digest.update(b"missing")
         except OSError:
