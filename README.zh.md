@@ -54,7 +54,7 @@ Codex 的 `AGENTS.md` 里的一段受管内容，技能的链接，经各工具�
 `ccx setup --advanced` 会打印同样的清单，并在写入前问「Make these changes?」。
 
 上面代码块的最后一行是只读的第一次试用：Codex 读当前文件夹里的 `README.md`，用最便宜的模型三行作答。请在自带 `README.md`、且它没有未暂存修改的 git 项目里运行。换个地方，`--check` 会失败，或者在 Codex 总结的文件根本不存在时仍显示通过。`--check` 只在这次运行没改动 `README.md` 时才通过，由 ccx 自己再跑一遍（命令和英文版一致。你在自己的终端里用 `--to`
-点名时，再小的任务也会派出去，只在 stderr 提示一句自己做更省；主会话代为调用时，太小的任务仍会被建议自己做）。`ccx setup` 问到的 hub 是你自己的一个文件夹，放共享记忆、技能和每次运行的记录。
+点名时（ccx 外面没有 Claude Code 或 Codex 会话），评分很小的任务也会派出去，只在 stderr 提示一句自己做更省，较大的任务没有这句；主会话调用时（agent 的子进程也算），太小的任务仍会被建议自己做：stdout 的 JSON 里是 `delegated: false`，stderr 没有输出）。`ccx setup` 问到的 hub 是你自己的一个文件夹，放共享记忆、技能和每次运行的记录。
 
 没有 pipx？`python -m pip install relayline` 效果一样（系统自带的 Python 不让装包时，用虚拟环境，见
 [安装说明](docs/install.zh.md)）。shell 提示找不到 `ccx` 时（pip 的脚本目录可能不在 PATH 里），把本页的 `ccx` 都写成

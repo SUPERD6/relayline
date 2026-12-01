@@ -61,8 +61,8 @@ prints each change and makes it, backing up every changed file first (`ccx unins
 `ccx setup --advanced` prints the same list and asks "Make these changes?" before it writes.
 
 The last line of that block is a read-only first try: Codex reads the `README.md` in your current folder and answers in three lines, on the cheapest model. Run it inside a git project that has its own `README.md` and no unstaged edits to it; elsewhere the `--check` fails, or passes while Codex summarises a file that is not there. The `--check` passes only if the run left `README.md` untouched; ccx runs it itself.
-From your own terminal, `--to` delegates even a very small task (stderr notes that doing it yourself is cheaper);
-when a lead session calls ccx, a task that small is still turned back to it.
+From your own terminal (no Claude Code or Codex session around ccx), `--to` delegates even a task that scores as very small, with one stderr line that doing it yourself is cheaper (a larger task gets no such line);
+when a lead session calls ccx (an agent's subprocess counts), a task that small is still turned back to it: `delegated: false` in the JSON on stdout, nothing on stderr.
 The hub `ccx setup` asks about is one folder of your own for shared memory, skills and the record of every run.
 
 No pipx? `python -m pip install relayline` does the same (if your system Python refuses to install packages, use a
