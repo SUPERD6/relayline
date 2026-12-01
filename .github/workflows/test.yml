@@ -29,11 +29,25 @@ jobs:
     outputs:
       test: ${{ steps.p.outputs.test }}
       package: ${{ steps.p.outputs.package }}
+      readguard: ${{ steps.p.outputs.readguard }}
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - id: p
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          echo "readguard=false" >> "$GITHUB_OUTPUT"
           if [ "${{ github.event_name }}" = pull_request ]; then
+            # the read-guard execution job (macOS included) only when the guard, its tests or this workflow changed
+            # (a failed listing runs the job: better one macOS job too many than a skipped check)
+            files=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --paginate --jq '.[].filename') \
+              || files=ccx/readguard.py
+            if grep -E -q '^(ccx/readguard\.py|tests/test_readguard_[^/]*\.py|\.github/workflows/test\.yml)$' <<< "$files"; then
+              echo "readguard=true" >> "$GITHUB_OUTPUT"
+            fi
             echo 'test={"include":[{"os":"windows-latest","python":"3.11"},{"os":"ubuntu-latest","python":"3.13"}]}' >> "$GITHUB_OUTPUT"
             echo 'package={"os":["ubuntu-latest"]}' >> "$GITHUB_OUTPUT"
           else
@@ -103,7 +117,10 @@ jobs:
     # the shells differ (macOS: bash 3.2 and zsh; Linux: bash and zsh), so this one file runs on both here. Not in
     # `ci-ok`: a queue for the few macOS runners must not hold a merge; the same file runs in the `test` jobs above
     # (Linux, Windows) and in main's full matrix (macOS too), and `-s` prints the per-shell numbers into the log.
-    if: github.event_name == 'pull_request'
+    # Only when a pull request touches ccx/readguard.py, tests/test_readguard_*.py or this file (`plan` decides), so
+    # other pull requests do not wait for a macOS runner.
+    needs: plan
+    if: github.event_name == 'pull_request' && needs.plan.outputs.readguard == 'true'
     name: readguard-exec (${{ matrix.os }})
     strategy:
       fail-fast: false

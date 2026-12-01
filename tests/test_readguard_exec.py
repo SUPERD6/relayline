@@ -169,11 +169,35 @@ def _mutate(seeds: list[str]) -> list[str]:
     return out
 
 
+# zsh's own pattern characters (EXTENDED_GLOB: `^x` = everything but x, `x#` = zero or more x, `x~y` = x but not y;
+# always on: `<1-9>`, `(a|b)`, qualifiers `*(.)`). In the throwaway repo `^a.txt` can expand into a file named
+# `--output=globhit.txt`, so these words may turn into options even though no `*?[` is in them. Each form is put in
+# front of every kind of command that can take a word, so the shell's own expansion is what gets tested.
+_ZSH_FORMS = ["^a.txt", "^HEAD", "^b.py", "^--output=x", "^--output=globhit.txt", "^-c", "^^a.txt", "^*", "^-", "^(a)",
+              "^a.txt~b", "a#", "a.txt#", "b#", "-#-output=globhit.txt", "a#--output=globhit.txt", "x#-c", "a.txt~b",
+              "a.txt~*", "HEAD~b", "(a|b)", "(a.txt|b.py)", "a(|b)", "<1-9>", "<->", "<0-9>", "*(.)", "*(/)", "?(a)",
+              "**/*", "**/a.txt", "=ls", "=(ls)", "=git", "[^a]", "[^a]*", "x^y", "a.txt^b", "HEAD^", "HEAD^^",
+              "HEAD^{}", "HEAD^{commit}", "HEAD~", "HEAD~2", "HEAD~~", "~", "~+", "~-", "~root", "a.txt~", "{a,b}#",
+              "a#b#", "(a#)", "^(a|b)", "^*.txt", "^dir", "^'a.txt'", "'^'a.txt", "\\^a.txt", "#a", "a #b", "a\\#b"]
+
+
+def _zsh_forms() -> list[str]:
+    out: list[str] = []
+    for form in _ZSH_FORMS:
+        for head in ("git log", "git log HEAD", "git log --", "git diff", "git diff HEAD", "git diff --",
+                     "git diff HEAD~1 --", "git show", "git show HEAD", "git status", "git status --", "git ls-files",
+                     "git blame", "git rev-parse", "ls", "ls -l", "cat", "head -n 1", "tail -n 1", "wc -l", "ls --"):
+            out.append(f"{head} {form}")
+    return out
+
+
 def build_corpus() -> tuple[list[str], list[str]]:
-    """(hand_written, all): the hand-written lists of test_readguard_706 first, then everything else, deduplicated."""
-    hand = _uniq([c.replace("=x", f"={OUT}/x") if i % 2 else c for i, c in enumerate(
+    """(hand_written, all): the hand-written lists of test_readguard_706 and the zsh pattern forms first (these always
+    run), then everything else, deduplicated."""
+    listed = _uniq([c.replace("=x", f"={OUT}/x") if i % 2 else c for i, c in enumerate(
         T.BYPASSES + T.COMMON + T.CHAINED + T.UNPARSED + T.REVIEW_715 + T.REVIEW_715_R2 + T.OTHER_REFUSED + T.ALLOWED)]
         + T.BYPASSES + T.COMMON + T.CHAINED + T.UNPARSED + T.REVIEW_715 + T.REVIEW_715_R2 + T.OTHER_REFUSED + T.ALLOWED)
+    hand = _uniq(listed + _zsh_forms())
     matrix = _git_matrix() + _reader_matrix()
     respelled: list[str] = []
     for sub in ("diff", "log", "show"):
@@ -185,11 +209,20 @@ def build_corpus() -> tuple[list[str], list[str]]:
         respelled.append(f"git {variant} HEAD~1 --output={OUT}/c")
         respelled.append(variant + " diff")
         respelled.append(f"git {variant}")
-    mutated = _mutate(hand) + _mutate(matrix[::40])
+    mutated = _mutate(listed) + _mutate(matrix[::40])
     return hand, _uniq(hand + matrix + respelled + mutated)
 
 
 # ------------------------------------------------------------------ the sandbox
+
+
+# zsh options that change word splitting or pattern matching, in combinations that stand for common rc files
+ZSH_OPTION_SETS = {"extendedglob": ["extendedglob"],
+                   "globsubst+shwordsplit": ["globsubst", "shwordsplit"],
+                   "nullglob+extendedglob": ["nullglob", "extendedglob"],
+                   "kshglob+shglob": ["kshglob", "shglob", "extendedglob"],
+                   "rcquotes+ignorebraces": ["rcquotes", "ignorebraces", "globdots", "nonomatch"]}
+VARIANT_CAP = 2500          # a zsh run with extra options executes at most this many inputs (the zsh forms always run)
 
 
 def _find_shells() -> dict[str, list[str]]:
@@ -219,6 +252,9 @@ def _find_shells() -> dict[str, list[str]]:
     zsh = shutil.which("zsh")
     if zsh:
         shells["zsh"] = [zsh, "-f", "-c"]
+        # Claude Code sources the user's ~/.zshrc, which may switch on options that change splitting and globbing
+        for name, opts in ZSH_OPTION_SETS.items():
+            shells[f"zsh+{name}"] = [zsh, "-f"] + [a for o in opts for a in ("-o", o)] + ["-c"]
     return shells
 
 
@@ -308,7 +344,7 @@ class Sandbox:
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames.sort()
             rel_dir = os.path.relpath(dirpath, root).replace(os.sep, "/")
-            snap[rel_dir + "/"] = "dir"
+            snap[rel_dir + "/"] = "dir" if IS_WINDOWS else f"dir:{os.stat(dirpath).st_mode & 0o7777:o}"
             for name in filenames:
                 p = os.path.join(dirpath, name)
                 rel = os.path.relpath(p, root).replace(os.sep, "/")
@@ -318,12 +354,15 @@ class Sandbox:
                 try:
                     with open(p, "rb") as f:
                         snap[rel] = hashlib.sha256(f.read()).hexdigest()
+                    if not IS_WINDOWS:                       # permission bits (`chmod +x`); unreliable on Windows
+                        snap[rel] += f":{os.stat(p).st_mode & 0o7777:o}"
                 except OSError as e:
                     snap[rel] = f"unreadable:{e.errno}"
         return snap
 
     def run(self, cmd: str) -> str:
-        """Run one command with the shell; "ok" or "timeout" (the shell's own exit code is not the point)."""
+        """Run one command with the shell: "ok" (exit code 0), "failed" (any other: the command itself errored),
+        "timeout" or "unstartable". Whether it succeeded is not the point, only what it changed; it is counted."""
         cmd = cmd.replace(OUT, str(self.outside).replace(os.sep, "/"))
         popen = {"start_new_session": True} if not IS_WINDOWS else {}
         try:
@@ -333,7 +372,7 @@ class Sandbox:
             return "unstartable"
         try:
             p.communicate(timeout=TIMEOUT_S)
-            return "ok"
+            return "ok" if p.returncode == 0 else "failed"
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(p.pid, signal.SIGKILL) if not IS_WINDOWS else p.kill()     # our own child's group only
@@ -354,12 +393,15 @@ def execute_and_compare(sb: Sandbox, cmds: list[str]) -> tuple[dict[str, list[st
     """Run the commands in parallel batches; return {command: what it changed} and counts of outcomes."""
     base = sb.snapshot()
     changed: dict[str, list[str]] = {}
-    counts = {"ok": 0, "timeout": 0, "unstartable": 0}
+    counts = {"ok": 0, "failed": 0, "timeout": 0, "unstartable": 0, "git": 0, "git_ok": 0}
     with ThreadPoolExecutor(WORKERS) as pool:
         for i in range(0, len(cmds), BATCH):
             batch = cmds[i:i + BATCH]
-            for res in pool.map(sb.run, batch):
+            for cmd, res in zip(batch, pool.map(sb.run, batch)):
                 counts[res] += 1
+                if cmd.startswith("git "):
+                    counts["git"] += 1
+                    counts["git_ok"] += res == "ok"
             diff = _diff(base, sb.snapshot())
             if not diff:
                 continue
@@ -411,6 +453,49 @@ def test_the_harness_sees_a_write_in_the_tree_and_outside_it():
         # and one that touches HOME-like places, to prove those folders are watched too
         changed, _ = execute_and_compare(sb, ["git config --global user.name x", "touch $TMPDIR/t", "mkdir -p $XDG_CONFIG_HOME/x"])
         assert len(changed) == 3, changed
+        # appending to / changing a file that already exists, the repo config, a new hook, a permission bit, a deletion
+        kinds = {"echo more >> a.txt": "changed repo/a.txt", "echo x >> .git/config": "changed repo/.git/config",
+                 "echo x > .git/hooks/pre-commit": "added repo/.git/hooks/pre-commit",
+                 "rm untracked.txt": "removed repo/untracked.txt", "git update-ref refs/heads/zz HEAD":
+                 "added repo/.git/refs/heads/zz", "git add a.txt": "changed repo/.git/index"}
+        if not IS_WINDOWS:
+            kinds["chmod +x b.py"] = "changed repo/b.py"        # content unchanged: only the permission bit
+        changed, _ = execute_and_compare(sb, list(kinds))
+        assert set(changed) == set(kinds), changed
+        for cmd, expect in kinds.items():
+            assert expect in changed[cmd], (cmd, changed[cmd])
+    finally:
+        sb.close()
+
+
+_ABS_PATH = re.compile(r"(?:^|(?<=[\s'\"=(<>]))((?:[A-Za-z]:)?/[^\s'\";&|()<>]*)")
+
+
+def _absolute_paths_outside(sb: Sandbox, cmds: list[str]) -> list[tuple[str, str]]:
+    """The tree comparison only sees the sandbox. A command could write elsewhere only by naming a path (or by `cd`,
+    `~` and the like, which HOME and the other variables point back inside): so every absolute path in an executed
+    input must lie inside the sandbox or under /dev/. This turns that premise into a checked fact."""
+    inside = str(sb.work).replace(os.sep, "/")
+    found = []
+    for c in cmds:
+        for m in _ABS_PATH.findall(c.replace(OUT, inside + "/outside")):
+            if not (m.startswith(inside) or m.startswith("/dev/")):
+                found.append((c, m))
+    return found
+
+
+def test_the_corpus_names_no_absolute_path_outside_the_sandbox_when_it_runs():
+    sh = next(iter(SHELLS.values()), None)
+    if sh is None:
+        pytest.skip("no shell found")
+    sb = Sandbox(sh)
+    try:
+        hand, corpus = build_corpus()
+        executed = [c for c in corpus if readguard.check(c.replace(OUT, "/o")) is None]
+        assert not _absolute_paths_outside(sb, executed)
+        # the check itself works: a path elsewhere is reported, the sandbox's own `outside` folder and /dev/null are not
+        elsewhere = ["git log --output=/etc/x", f"ls > {OUT}/ok", "ls >/dev/null", "git diff 'C:/Windows/x'"]
+        assert [c for c, _ in _absolute_paths_outside(sb, elsewhere)] == [elsewhere[0], elsewhere[3]]
     finally:
         sb.close()
 
@@ -426,6 +511,8 @@ def test_every_allowed_input_leaves_everything_unchanged(shell):
     hand_set = set(hand)
     allowed_rest = [c for c in corpus if verdict[c] and c not in hand_set]
     cap = int(os.environ.get("CCX_READGUARD_EXEC_MAX", DEFAULT_CAP))
+    if "+" in shell and cap != 0:                     # zsh with extra options: a smaller sample, all the hand-written ones
+        cap = min(cap, max(VARIANT_CAP, len(allowed_hand) + 1))
     run_rest = allowed_rest
     if cap and len(allowed_hand) + len(allowed_rest) > cap:
         k = math.ceil(len(allowed_rest) / max(1, cap - len(allowed_hand)))
@@ -434,12 +521,16 @@ def test_every_allowed_input_leaves_everything_unchanged(shell):
     sb = Sandbox(SHELLS[shell])
     t0 = time.time()
     try:
+        outside = _absolute_paths_outside(sb, to_run)
+        assert not outside, ("the corpus names a path outside the sandbox, which the tree comparison cannot watch: "
+                             f"{outside[:5]}")
         changed, counts = execute_and_compare(sb, to_run)
     finally:
         sb.close()
     line = (f"readguard-exec shell={shell} ({_version(SHELLS[shell])}) platform={sys.platform} "
             f"corpus={len(corpus)} refused={len(corpus) - len(allowed_hand) - len(allowed_rest)} "
             f"allowed={len(allowed_hand) + len(allowed_rest)} executed={len(to_run)} "
+            f"exit0={counts['ok']}/{len(to_run)} git_exit0={counts['git_ok']}/{counts['git']} "
             f"timeouts={counts['timeout']} unstartable={counts['unstartable']} "
             f"changed={len(changed)} seconds={time.time() - t0:.0f}")
     print("\n" + line)
