@@ -121,6 +121,57 @@ def test_missing_first_receipt_fields_are_unknown_and_poison_session(field):
     assert state.cumulative == 0
 
 
+# #662: a background task that finishes after the first turn starts a second turn, and the CLI prints a second
+# `result` in the same invocation. Numbers below are the two real receipts of one such unit, reduced to the counters.
+TWO_TURN = [
+    {"type": "result", "session_id": "s", "total_cost_usd": 0.1096408, "subtype": "success",
+     "usage": {"input_tokens": 18, "output_tokens": 4805, "cache_read_input_tokens": 108548,
+               "cache_creation_input_tokens": 12675},
+     "modelUsage": {"m": {"inputTokens": 18, "outputTokens": 4805, "cacheReadInputTokens": 108548,
+                          "cacheCreationInputTokens": 12675}}},
+    {"type": "result", "session_id": "s", "total_cost_usd": 0.1193798, "subtype": "success",
+     "usage": {"input_tokens": 2, "output_tokens": 228, "cache_read_input_tokens": 18590,
+               "cache_creation_input_tokens": 1399},
+     "modelUsage": {"m": {"inputTokens": 20, "outputTokens": 5033, "cacheReadInputTokens": 127138,
+                          "cacheCreationInputTokens": 14074}}},
+]
+
+
+def stream_of(*results):
+    return "\n".join(json.dumps(r) for r in results) + "\n"
+
+
+def test_last_turn_alone_is_still_unknown():
+    """The old reading: only the last result's usage is compared, so the cumulative modelUsage differs."""
+    assert P.LeadCost().observe(TWO_TURN[-1])["lead_usd"] is None
+
+
+def test_two_result_turns_are_summed_and_charged_the_cumulative_cost():
+    row = P.LeadCost().observe(P.lead_result(stream_of(*TWO_TURN)), True)
+    assert row["cost_cumulative_check"] is True and row["cost_errors"] == []
+    assert row["lead_usd"] == pytest.approx(0.1193798)
+    assert row["lead_result_usage"]["output_tokens"] == 5033
+
+
+@pytest.mark.parametrize("edit", ["counter", "bad_first", "session", "no_first_usage"])
+def test_two_result_turns_stay_unknown_when_anything_is_off(edit):
+    first, second = (json.loads(json.dumps(r)) for r in TWO_TURN)
+    if edit == "counter":
+        first["usage"]["output_tokens"] += 1
+    elif edit == "bad_first":
+        first["usage"]["input_tokens"] = "18"
+    elif edit == "session":
+        first["session_id"] = "other"
+    else:
+        first.pop("usage")
+    fin = P.lead_result(stream_of(first, second))
+    assert P.LeadCost().observe(fin, fin.get("session_id") == "s")["lead_usd"] is None
+
+
+def test_single_result_stream_is_unchanged():
+    assert P.lead_result(stream_of(TWO_TURN[0])) == TWO_TURN[0]
+
+
 @pytest.mark.parametrize("value", [-1, float("nan"), float("inf"), True, "0.1"])
 def test_invalid_cumulative_values_are_unknown(value):
     fin = receipt(1)

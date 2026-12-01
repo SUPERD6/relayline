@@ -69,6 +69,39 @@ def finite_cost(value):
             and math.isfinite(value) and value >= 0 else None)
 
 
+def lead_result(stdout: str) -> dict:
+    """The receipt to hand to LeadCost: the last `result` event, with its four usage counters summed over every
+    `result` event of the invocation (#662).
+
+    `claude -p` takes another turn when background work finishes (a Bash command that moved to the background,
+    a subagent) and prints a second `result` for it. `total_cost_usd` and `modelUsage` are session-cumulative, so
+    the last result already covers both turns, but `usage` is per turn: comparing the last turn's `usage` alone to
+    `modelUsage` dropped the whole first turn and made a correct receipt look inconsistent. Still fail closed: any
+    result whose counters are not non-negative ints, or with a different session id, makes the check fail, and
+    the equality with `modelUsage` stays exact. One result: unchanged."""
+    last = r5.r3.last_result(stdout)
+    results = []
+    for line in stdout.splitlines():
+        if line.startswith("{") and '"type":"result"' in line.replace(" ", ""):
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "result":
+                results.append(event)
+    if len(results) < 2 or not isinstance(last.get("usage"), dict):
+        return last
+    merged = dict(last)
+    usage = dict(last["usage"])
+    for key in USAGE_COUNTERS:
+        values = [(r.get("usage") or {}).get(key) if isinstance(r.get("usage"), dict) else None for r in results]
+        usage[key] = sum(values) if all(type(v) is int and v >= 0 for v in values) else None
+    merged["usage"] = usage
+    if len({r.get("session_id") for r in results}) != 1:
+        merged["session_id"] = None
+    return merged
+
+
 @dataclass
 class LeadCost:
     """Fail closed for the rest of a session after a missing/inconsistent receipt."""
@@ -714,7 +747,7 @@ class Episode:
         self.wall += wall
         stream = a.work / f"{self.iso.key}-fill.jsonl"
         stream.write_text(out, encoding="utf-8", newline="")
-        fin = r5.r3.last_result(out)
+        fin = lead_result(out)
         match = fin.get("session_id") == self.sid
         tel = telemetry(out)
         cost = self.lead_cost.observe(fin, match)
@@ -809,7 +842,7 @@ class Episode:
         stream.write_text(out, encoding="utf-8", newline="")
         stream.with_suffix(".stderr").write_text(err, encoding="utf-8", newline="")
         self.streams.append((stream, row))
-        fin = r5.r3.last_result(out)
+        fin = lead_result(out)
         row.update(telemetry(out))
         row["session_match"] = fin.get("session_id") == self.sid
         row.update(self.lead_cost.observe(fin, row["session_match"]))
@@ -1101,7 +1134,7 @@ def recompute_rows(rows: list[dict], artifacts: Path | None = None) -> list[dict
             root = artifacts.resolve()
             stream = (root / row.get("streams", {}).get("dir", "") / "streams" / "lead.jsonl").resolve()
             if stream.is_relative_to(root) and stream.is_file():
-                fin = r5.r3.last_result(stream.read_text(encoding="utf-8"))
+                fin = lead_result(stream.read_text(encoding="utf-8"))
         elif "lead_cumulative_usd" in row:
             # New rows contain all four normalized counters, so replay needs no streams.
             usage = row.get("lead_model_usage") or {}
