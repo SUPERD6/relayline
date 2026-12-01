@@ -36,7 +36,7 @@ from .runners import BUILDERS, Outcome, execute, usage_dict, wall_now, without_l
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
 from .ledger import write_record as _write_record  # noqa: F401
 from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _within_budget, other  # noqa: F401
-from .prompts import (CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
+from .prompts import (READ_GIT_NOTE, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       with_project_notes,
@@ -807,6 +807,13 @@ def run(req: Request, p: Paths) -> dict:
         # the CLI the reviewer runs on (a provider agent runs on another one's): its tools decide the wording
         pv = provider_of(cfg, req.provider or req.to)
         mode_text = review_permission(pv.get("agent", "claude") if pv else req.to)
+    # on whenever the config switch `read_guard` is on, on purpose not whether the hook runs: with the hook off for an
+    # old Claude Code, the model writing the options itself is the only protection left. Built once, from the first
+    # target: a fall back from Codex to Claude later does not get it (the hook then refuses once and says why)
+    if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True):
+        _pv = provider_of(cfg, req.provider or req.to)
+        if (_pv.get("agent", "claude") if _pv else req.to) == "claude":
+            mode_text += READ_GIT_NOTE       # #682: how to write the git commands ccx's read-mode check lets through
     if not req.allow_subagents:
         # codex-cli 0.164 offers its multi_agent v2 tools (spawn_agent ...) even with both features disabled and
         # --ignore-user-config (checked 2026-10-24), so the rule has to be said; the spend watchdog stays as backstop
@@ -1092,6 +1099,7 @@ def run(req: Request, p: Paths) -> dict:
             kw["memories"] = False             # [subagent] codex_memories = false: every Codex rung
         if cli == "claude" and clean_claude:
             kw["clean"] = True                 # not in a fork run (see clean_claude)
+        git_env_on = False
         if cli == "claude" and req.mode == "read":
             if (cfg.get("claude_subagent") or {}).get("read_deny_write_tools", True):
                 # #734: permissions.allow from every settings layer merges (your ~/.claude/settings.json too); deny
@@ -1110,6 +1118,10 @@ def run(req: Request, p: Paths) -> dict:
                 record["read_deny_write_tools"] = "off: [claude_subagent] read_deny_write_tools = false"
             guard_state = read_guard_state(cfg, perm)
             record["read_guard"] = guard_state
+            # #682 / #747: the repo's own git config can name programs that status/diff/log/blame would run; the same
+            # switch as the hook turns off the environment entries that outrank it (ccx/readguard.py git_guard_env)
+            git_env_on = bool((cfg.get("claude_subagent") or {}).get("read_guard", True))
+            record["read_git_env"] = "on" if git_env_on else "off: [claude_subagent] read_guard = false"
             if guard_state == "on":
                 kw["read_guard"] = True        # #706: the parsed-argument check, on top of the deny list
                 if req.check:
@@ -1149,7 +1161,21 @@ def run(req: Request, p: Paths) -> dict:
                            prompt=deadline_prompt(user_words.attach(sent, words), cfg, timeout),
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
         env = {**extra, **(run_env(req.mode) if run_env else {})}
+        if git_env_on:
+            from .readguard import git_guard_env, parse_config_parameters
+            base = {**os.environ, **env}
+            env.update(git_guard_env(base, run_dir))
+            # the caller's `git -c` settings became entries ahead of ours; what could not be read is dropped, said here
+            lost = parse_config_parameters(next((v for k, v in base.items() if k.upper() == "GIT_CONFIG_PARAMETERS"),
+                                                ""))[1]
+            if lost:
+                record["read_git_env"] = f"on; dropped {lost} unreadable `git -c` setting(s) of the caller"
         child_env = _child_env(cli, run_id, env, provider=bool(extra), clean_home=chome)
+        if git_env_on:
+            # `git -c` writes GIT_CONFIG_PARAMETERS, which outranks the GIT_CONFIG_COUNT entries above; git_guard_env
+            # has turned the caller's settings into entries ahead of ours, so the variable itself must not stay
+            for k in [k for k in child_env if k.upper() == "GIT_CONFIG_PARAMETERS"]:
+                child_env.pop(k)
         from .credential_guard import protect, record_guard
         try:
             guard = protect(cli, inv, cfg, req.cwd, child_env)
