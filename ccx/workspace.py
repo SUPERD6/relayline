@@ -454,17 +454,20 @@ def _cwd_exe_hint(ran: str, cwd: Path, env: dict[str, str]) -> str:
     word = m.group(0).strip("\"'") if m else ""
     if not word or any(c in word for c in "\\/:"):
         return ""
-    exts = [""] if "." in word else [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    pathext = next((v for k, v in env.items() if k.upper() == "PATHEXT"), ".COM;.EXE;.BAT;.CMD")
+    exts = [""] if "." in word else [e for e in pathext.split(";") if e]
     from .runners import which
     if which(word, path=env.get("PATH") or env.get("Path")):
         return ""
+    try:
+        names = {f.name.lower(): f.name for f in Path(cwd).iterdir() if f.is_file()}     # the name as it is on disk
+    except OSError:
+        return ""
     for ext in exts:
-        try:
-            if (cwd / (word + ext)).is_file():
-                return (f"ccx: [check] no_cwd_exe is on, so cmd.exe does not look for {word!r} in the task directory "
-                        f"({cwd}); if it was not found, write .\\{word + ext} in --check to run that file")
-        except OSError:
-            pass
+        real = names.get((word + ext).lower())
+        if real:
+            return (f"ccx: [check] no_cwd_exe is on, so cmd.exe does not look for {word!r} in the task directory "
+                    f"({cwd}); if it was not found, write .\\{real} in --check to run that file")
     return ""
 
 

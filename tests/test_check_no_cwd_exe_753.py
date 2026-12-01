@@ -73,6 +73,19 @@ def test_not_found_hint_names_the_dot_slash_form(tmp_path, monkeypatch):
     assert not out["passed"] and ".\\mytool.bat" in out["tail"].lower() and "no_cwd_exe" in out["tail"]
 
 
+def test_hint_shows_the_file_name_as_it_is_on_disk_and_reads_pathext_from_the_check_env(tmp_path, monkeypatch):
+    run = fake_windows(monkeypatch, True)
+    (tmp_path / "MyTool.bat").write_text("@echo off\n")
+    (tmp_path / "other.xyz").write_text("")
+    run.return_value = subprocess.CompletedProcess([], 1, "", "not recognized")
+    out = workspace.run_check("mytool", tmp_path, env={"PATH": "p", "PATHEXT": ".BAT"})
+    assert ".\\MyTool.bat" in out["tail"]                                   # not .\mytool.BAT
+    out = workspace.run_check("other", tmp_path, env={"PATH": "p", "PATHEXT": ".BAT"})
+    assert "no_cwd_exe" not in out["tail"]                                   # ccx's own PATHEXT is not consulted
+    out = workspace.run_check("other", tmp_path, env={"PATH": "p", "pathext": ".XYZ"})
+    assert ".\\other.xyz" in out["tail"]                                     # a key in any case
+
+
 def test_no_hint_when_nothing_in_the_directory_or_found_on_path(tmp_path, monkeypatch):
     run = fake_windows(monkeypatch, True)
     run.return_value = subprocess.CompletedProcess([], 1, "", "not recognized")
