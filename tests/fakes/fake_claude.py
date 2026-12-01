@@ -31,7 +31,7 @@ if log:
                             "host_auth": [k for k in ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH")
                                           if k in os.environ]}) + "\n")
 if argv[:1] == ["--version"]:
-    print("2.1.309 (Claude Code, fake)"); sys.exit(0)
+    print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.316") + " (Claude Code, fake)"); sys.exit(0)
 if argv[:2] == ["auth", "status"]:
     out = os.environ.get("FAKE_CLAUDE_AUTH")
     print(out if out else json.dumps({"loggedIn": True, "authMethod": "claude.ai"})); sys.exit(0)

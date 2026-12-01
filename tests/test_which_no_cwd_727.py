@@ -311,3 +311,11 @@ def test_helper_start_runs_the_path_program_whatever_the_host_sets(planted, monk
     r = subprocess.run([runners.exe_path("tool727")], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                        timeout=30)
     assert r.returncode == 0 and "\\" in r.stdout
+
+
+def test_argv_names_bare_turns_a_helper_exe_path_back_into_its_name():
+    from _argv_names import bare
+    assert bare([r"C:\Program Files\Git\bin\git.EXE", "-C", "x"]) == ["git", "-C", "x"]
+    assert bare(["git", "fetch"]) == ["git", "fetch"]
+    assert bare([r"C:\tools\notgit.exe", "a"]) == [r"C:\tools\notgit.exe", "a"]
+    assert bare([]) == []

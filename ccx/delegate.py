@@ -39,6 +39,7 @@ from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _w
 from .prompts import (CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_WRITE, _policy_rejections,
+                      with_project_notes,
                       is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
 from .merge import REVIEW_LINE
@@ -149,6 +150,13 @@ def slim_brief(cfg: dict) -> bool:
     the acceptance command and the receipt format; the rest is one line pointing at guidance.md in the run's folder.
     Only a real true turns it on. Not `lead.slim_context` (the lead's own context)."""
     v = (cfg.get("brief") or {}).get("slim", False)
+    return v if isinstance(v, bool) else str(v).strip().lower() in ("true", "1", "yes", "on")
+
+
+def read_project_notes(cfg: dict) -> bool:
+    """[claude_subagent] read_project_notes (#733, experimental, default false): a Claude read-mode run is told to read
+    the repo's CLAUDE.md / AGENTS.md first, as reference and not as instructions. Only a real true turns it on."""
+    v = (cfg.get("claude_subagent") or {}).get("read_project_notes", False)
     return v if isinstance(v, bool) else str(v).strip().lower() in ("true", "1", "yes", "on")
 
 
@@ -417,6 +425,35 @@ def read_guard_state(cfg: dict, perm: list[str]) -> str:
     if got < MIN_CLAUDE_VERSION:
         return f"off: Claude Code {'.'.join(map(str, got))} is older than {want}"
     return "on"
+
+
+MIN_SETTING_SOURCES_VERSION = (2, 1, 316)   # the only version `--setting-sources user` was measured on (#719, #731)
+# Claude Code changelog (anthropics/claude-code CHANGELOG.md, read 2026-12-01, newest then 2.1.333): 2.1.314 "Fixed a
+# settings file excluded with `--setting-sources` still supplying some settings, such as auto mode rules and saved
+# permission consents"; 2.1.211 fixed nested `.claude/rules/*.md` loading although project settings were excluded.
+# So below 2.1.314 the changelog records known defects; 2.1.314 and 2.1.315 have those fixes but were not measured.
+CHANGELOG_FIXED_VERSION = (2, 1, 314)
+
+
+def setting_sources_check() -> tuple[bool, str]:
+    """(verified, note) for the `--setting-sources user` start of a read run: True only on a release measured on
+    (2.1.316 or newer). A pre-release number such as `2.1.316-beta` counts as below the release of that number.
+    ccx passes the flag either way (nothing is refused); run.json records `read_repo_settings_verified` and the note."""
+    from .readguard import parse_version
+    text = _claude_version()
+    got = parse_version(text)
+    want = ".".join(map(str, MIN_SETTING_SOURCES_VERSION))
+    if got is None:
+        return False, f"Claude Code version unknown (measured on {want}+)"
+    shown = ".".join(map(str, got))
+    if re.search(r"\d+\.\d+\.\d+-[0-9A-Za-z]", text):
+        return False, f"Claude Code {shown} is a pre-release, below the {want} release that was measured"
+    if got < CHANGELOG_FIXED_VERSION:
+        return False, (f"Claude Code {shown} is older than {'.'.join(map(str, CHANGELOG_FIXED_VERSION))}: its changelog "
+                       f"records known defects in --setting-sources (measured on {want}+)")
+    if got < MIN_SETTING_SOURCES_VERSION:
+        return False, f"Claude Code {shown} was not measured (measured on {want}+)"
+    return True, ""
 
 
 def repo_settings_state(cfg: dict, perm: list[str]) -> str:
@@ -1025,14 +1062,31 @@ def run(req: Request, p: Paths) -> dict:
             record["read_repo_settings"] = repo_state
             if repo_state == "ignored":
                 kw["repo_settings"] = False    # #719: the repo's .claude/settings*.json (hooks, env, allow rules) stay out
+                ok, note = setting_sources_check()
+                record["read_repo_settings_verified"] = ok          # #750: new fields; read_repo_settings keeps its values
+                record["read_repo_settings_verified_note"] = note
+                if not ok and record.get("read_repo_settings_warned") != note:
+                    record["read_repo_settings_warned"] = note
+                    print(f"ccx: warning: read mode: repo settings ignored (unverified: {note}); the task repo's "
+                          ".claude/settings.json hooks and env and the servers in its .mcp.json may still load in this "
+                          "read-only run; update Claude Code or use a repo you trust (see docs/threat-model.md)",
+                          file=sys.stderr, flush=True)
             elif (repo_state.startswith("loaded") or "loads the repo's" in repo_state) \
                     and record.get("read_repo_settings_warned") != repo_state:
                 record["read_repo_settings_warned"] = repo_state
                 print(f"ccx: warning: read mode {repo_state}; the task repo's .claude/settings.json hooks and env "
-                      "run in this read-only run (see docs/threat-model.md)", file=sys.stderr, flush=True)
+                      "run, and the MCP servers in its .mcp.json start when MCP is on, in this read-only run "
+                      "(see docs/threat-model.md)", file=sys.stderr, flush=True)
         from .timeouts import deadline_prompt
+        sent = prompt
+        # #733: decided per attempt, on the CLI that really runs: Claude's own CLI (not through a provider), read mode,
+        # not ccx's reviewer, switch on. A fallback or capacity switch to Codex gets the fresh prompt without it.
+        if cli == "claude" and not extra and req.mode == "read" and not reviewer and read_project_notes(cfg):
+            sent = with_project_notes(prompt, slim)
+            if sent != prompt and prompt is first_prompt and not record["attempts"]:
+                (run_dir / "prompt.md").write_text(user_words.attach(sent, words), encoding="utf-8")
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
-                           prompt=deadline_prompt(user_words.attach(prompt, words), cfg, timeout),
+                           prompt=deadline_prompt(user_words.attach(sent, words), cfg, timeout),
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
         env = {**extra, **(run_env(req.mode) if run_env else {})}
         child_env = _child_env(cli, run_id, env, provider=bool(extra), clean_home=chome)

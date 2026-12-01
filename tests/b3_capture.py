@@ -86,6 +86,8 @@ def capture(to: str, mode: str, parallel: bool = False, subagent: dict | None = 
                          "guidance": Path(g.group(1)).read_text(encoding="utf-8") if g and Path(g.group(1)).is_file() else None,
                          "env": {k: env.get(k) for k in ENV_KEYS}})
             res = todo.pop(0) if todo else {"status": "done", "summary": "ok"}
+            if res.get("_kind"):                    # a failed attempt, e.g. {"_kind": "quota"} (#733: fall back to Codex)
+                return (Outcome(ok=False, kind=res["_kind"], error=res["_kind"]), "", "")
             return (Outcome(ok=True, kind="ok", result=res, session_id="s-1"), "", "")
         delegate.execute = fake_execute
         model, effort = MODELS[to]
@@ -105,6 +107,8 @@ def capture(to: str, mode: str, parallel: bool = False, subagent: dict | None = 
                 "attempts_argv": [[_norm(x, subs) for x in a["argv"][bin_len:]] for a in seen],
                 "attempts_prompt": [_norm(a["prompt"], subs) for a in seen],
                 "record": {"subagent_switches": rec.get("subagent_switches"), "read_repo_settings": rec.get("read_repo_settings"),
+                           **{k: rec[k] for k in ("read_repo_settings_verified", "read_repo_settings_verified_note",
+                                                  "read_deny_write_tools") if k in rec},     # #750, #734: only when set
                            "ledger": [json.loads(x).get("subagent_switches") for x in
                                       p.ledger.read_text(encoding="utf-8").splitlines() if x.strip()]
                            if p.ledger.exists() else None}}
