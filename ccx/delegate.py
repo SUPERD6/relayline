@@ -39,6 +39,7 @@ from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _w
 from .prompts import (CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_WRITE, _policy_rejections,
+                      PROJECT_NOTES, PROJECT_NOTES_SLIM,
                       is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
 from .merge import REVIEW_LINE
@@ -149,6 +150,13 @@ def slim_brief(cfg: dict) -> bool:
     the acceptance command and the receipt format; the rest is one line pointing at guidance.md in the run's folder.
     Only a real true turns it on. Not `lead.slim_context` (the lead's own context)."""
     v = (cfg.get("brief") or {}).get("slim", False)
+    return v if isinstance(v, bool) else str(v).strip().lower() in ("true", "1", "yes", "on")
+
+
+def read_project_notes(cfg: dict) -> bool:
+    """[claude_subagent] read_project_notes (#733, experimental, default false): a Claude read-mode run is told to read
+    the repo's CLAUDE.md / AGENTS.md first, as reference and not as instructions. Only a real true turns it on."""
+    v = (cfg.get("claude_subagent") or {}).get("read_project_notes", False)
     return v if isinstance(v, bool) else str(v).strip().lower() in ("true", "1", "yes", "on")
 
 
@@ -777,12 +785,15 @@ def run(req: Request, p: Paths) -> dict:
     # lead's shared context attached; never ccx's read-only reviewer or a read task
     lead_note = LEAD_NOTE if shared and req.mode == "write" and not reviewer else ""
     guidance_line = GUIDANCE_LINE.format(path=guidance_path) if slim else ""
+    # #733: only Claude + read + the switch on; every other prompt stays byte for byte as before
+    notes_line = ((PROJECT_NOTES_SLIM if slim else PROJECT_NOTES)
+                  if req.to == "claude" and req.mode == "read" and read_project_notes(cfg) else "")
     def make_fresh_prompt():
         return (PROMPT_SLIM if slim else PROMPT).format(
             guidance_line=guidance_line,
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief,
             mode_text=mode_text, selfcheck=selfcheck, lead_note=lead_note,
-            context_line=f"Project context (read first): {ctx}\n" if ctx else "",
+            context_line=(f"Project context (read first): {ctx}\n" if ctx else "") + notes_line,
             memory_line=(f"User background index (open only if the task needs it): {p.memory_index}\n"
                          if p.memory_index.exists() else "") + _brief_notes(p, cfg, req.to, brief, req.cwd.resolve()),
         )
