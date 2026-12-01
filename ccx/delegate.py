@@ -1040,7 +1040,8 @@ def run(req: Request, p: Paths) -> dict:
                     and record.get("read_repo_settings_warned") != repo_state:
                 record["read_repo_settings_warned"] = repo_state
                 print(f"ccx: warning: read mode {repo_state}; the task repo's .claude/settings.json hooks and env "
-                      "run in this read-only run (see docs/threat-model.md)", file=sys.stderr, flush=True)
+                      "run, and the MCP servers in its .mcp.json start when MCP is on, in this read-only run "
+                      "(see docs/threat-model.md)", file=sys.stderr, flush=True)
         from .timeouts import deadline_prompt
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
                            prompt=deadline_prompt(user_words.attach(prompt, words), cfg, timeout),
