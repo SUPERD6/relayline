@@ -10,6 +10,7 @@ from test_worktree_fetch import UpstreamRepo
 
 from ccx import workspace
 from ccx.config import load_config, worktree_base
+from _argv_names import bare
 
 BEHIND = ("ccx: warning: main is 2 commit(s) behind origin/main; the worktree starts from the local HEAD "
           "(git pull first if you want the newer base)")
@@ -93,7 +94,7 @@ class TestWorktreeBase(UpstreamRepo):
         real = workspace.subprocess.run
 
         def run(args, *a, **kw):
-            if args[:3] == ["git", "worktree", "add"]:
+            if bare(args)[:3] == ["git", "worktree", "add"]:
                 order.append(("add", args))
             return real(args, *a, **kw)
 

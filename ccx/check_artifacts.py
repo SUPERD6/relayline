@@ -6,9 +6,10 @@ import json
 import os
 from pathlib import Path
 import shlex
-import shutil
 import subprocess
 import tempfile
+
+from .runners import which
 
 
 def save(env, cmd, ran, cwd, code, stdout, stderr):
@@ -25,7 +26,7 @@ def save(env, cmd, ran, cwd, code, stdout, stderr):
         for name, body in outputs.items():
             (dest/name).write_text(body, encoding="utf-8", newline="")
         token = shlex.split(ran, posix=os.name != "nt")[0].strip('"')
-        resolved = shutil.which(token, path=env.get("PATH"))
+        resolved = which(token, path=env.get("PATH"))
         observed = None
         if resolved and Path(resolved).name.lower().startswith("python"):
             probe = dest/"probe.py"

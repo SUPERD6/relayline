@@ -40,6 +40,7 @@ from pathlib import Path
 from . import accuracy, learn, ledger, usage
 from .config import Paths, load_config
 from .readscope import once
+from .runners import exe_path
 
 STREAMS = [("claude", "lead"), ("claude", "sub"), ("codex", "lead"), ("codex", "sub"), ("gemini", "sub"),
            ("claude", "builtin"), ("codex", "builtin"), ("deepseek", "sub"), ("other", "sub")]
@@ -719,7 +720,7 @@ def publish(p: Paths, report_dir: Path) -> dict:
     dest.mkdir(parents=True, exist_ok=True)
     for name in ("index.html", "summary.json"):
         shutil.copy2(report_dir / name, dest / name)
-    git = lambda *a: subprocess.run(["git", *a], cwd=repo, capture_output=True, text=True,  # noqa: E731
+    git = lambda *a: subprocess.run([exe_path("git"), *a], cwd=repo, capture_output=True, text=True,  # noqa: E731
                                     encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     git("add", "usage/index.html", "usage/summary.json")
     c = git("commit", "-m", f"usage report {time.strftime('%Y-%m-%d %H:%M')}")

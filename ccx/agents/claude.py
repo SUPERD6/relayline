@@ -71,12 +71,21 @@ SETTINGS_INLINE_MAX = 6000
 SETTINGS_FILE_NAME = "claude-settings.json"
 
 
+def _fits_shim_line(argv: list[str], i: int, encoded: str) -> bool:
+    """False when `encoded` at argv[i] would push a command line that goes through a .cmd shim past cmd.exe's limit
+    (about 8100 characters, #728); the settings then go to a file. Always True when claude is started directly."""
+    from ..semantic_cli import CMD_LINE_MAX, cmd_line_len, through_shim
+    if not through_shim(argv):
+        return True
+    return cmd_line_len([*argv[:i], encoded, *argv[i + 1:]]) <= CMD_LINE_MAX
+
+
 def put_settings(inv: Invocation, data: dict) -> None:
     """Set the value after `--settings` in inv.argv: inline JSON when short (or there is nowhere to write a file),
     else the path of a file written next to the run's other files."""
     i = inv.argv.index("--settings") + 1
     encoded = json.dumps(data)
-    if len(encoded) <= SETTINGS_INLINE_MAX or inv.spill_dir is None:
+    if len(encoded) <= SETTINGS_INLINE_MAX and _fits_shim_line(inv.argv, i, encoded) or inv.spill_dir is None:
         inv.argv[i], inv.settings_file = encoded, None
         if inv.spill_dir is not None:
             (inv.spill_dir / SETTINGS_FILE_NAME).unlink(missing_ok=True)      # an earlier attempt's, now unused

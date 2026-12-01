@@ -23,12 +23,12 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
 
+from .runners import which
 from .transcript import _plan_update, _user_text, redact
 
 MAX_CHARS = 5000                 # ~1.2k tokens in English; 5000 Chinese chars ~2.2-3k tokens
@@ -231,10 +231,14 @@ _DECODE_JS = ("const z=require('zlib'),fs=require('fs');const b=fs.readFileSync(
 
 def _node() -> tuple[list[str], dict] | None:
     """A Node with zlib zstd: $CCX_NODE, `node` on PATH, or the Electron that ships dsh (its launcher names it)."""
-    if os.environ.get("CCX_NODE"):
-        return [os.environ["CCX_NODE"]], {}
-    if shutil.which("node"):
-        return [shutil.which("node")], {}
+    override = os.environ.get("CCX_NODE")
+    if override:
+        if os.name == "nt" and not os.path.isabs(override) and not any(c in override for c in "/\\:"):
+            override = which(override)        # a bare name: PATH decides, never the current directory (#727)
+        return ([override], {}) if override else None
+    node = which("node")
+    if node:
+        return [node], {}
     from .runners import find_bin
     launcher = find_bin("dsh")
     if launcher and Path(launcher).suffix.lower() == ".cmd" and Path(launcher).exists():

@@ -113,7 +113,7 @@ def test_posix_keeps_native_shell(tmp_path, monkeypatch):
 
 def test_find_bash_on_path(monkeypatch):
     which = Mock(return_value="fixture/bash.exe")
-    monkeypatch.setattr(check_shell.shutil, "which", which)
+    monkeypatch.setattr(check_shell, "which", which)
     assert check_shell.find_bash({"Path": "fixture"}) == "fixture/bash.exe"
     which.assert_called_once_with("bash", path="fixture")
 
@@ -123,13 +123,13 @@ def test_find_git_bash_in_standard_layout(tmp_path, monkeypatch):
     bash = root / "bin" / "bash.exe"
     bash.parent.mkdir(parents=True)
     bash.write_bytes(b"fake")
-    monkeypatch.setattr(check_shell.shutil, "which", lambda name, **kw:
+    monkeypatch.setattr(check_shell, "which", lambda name, **kw:
                         str(root / "cmd" / "git.exe") if name == "git" else None)
     assert check_shell.find_bash({"PATH": "fixture"}) == str(bash)
 
 
 def test_wsl_launcher_is_not_git_bash(monkeypatch):
-    monkeypatch.setattr(check_shell.shutil, "which", lambda name, **kw:
+    monkeypatch.setattr(check_shell, "which", lambda name, **kw:
                         r"C:\Windows\System32\bash.exe" if name == "bash" else None)
     assert check_shell.find_bash({"PATH": "fixture"}) is None
 
@@ -224,7 +224,7 @@ def test_preexisting_os_errors_propagate(tmp_path, monkeypatch, platform, cmd, e
     r"C:\Program Files\WindowsApps\Package\bash.exe",
 ])
 def test_other_wsl_launchers_are_excluded(monkeypatch, launcher):
-    monkeypatch.setattr(check_shell.shutil, "which", lambda name, **kw: launcher if name == "bash" else None)
+    monkeypatch.setattr(check_shell, "which", lambda name, **kw: launcher if name == "bash" else None)
     assert check_shell.find_bash({"PATH": "fixture"}) is None
 
 
@@ -235,5 +235,5 @@ def test_git_bash_discovery_from_nested_git_and_scoop(tmp_path, monkeypatch, lay
     bash = root / "usr/bin/bash.exe"
     bash.parent.mkdir(parents=True)
     bash.write_bytes(b"fake")
-    monkeypatch.setattr(check_shell.shutil, "which", lambda name, **kw: str(git) if name == "git" else None)
+    monkeypatch.setattr(check_shell, "which", lambda name, **kw: str(git) if name == "git" else None)
     assert check_shell.find_bash({"PATH": "fixture"}) == str(bash)

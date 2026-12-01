@@ -11,6 +11,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+from .runners import exe_path
 
 LOG_BYTES = 256 * 1024                 # per stream, per check
 BASELINE_FAILED = "check_baseline_failed"
@@ -66,7 +67,7 @@ def save_logs(out: dict, stdout: str, stderr: str, directory: Path, name: str) -
 
 
 def _git(root: Path, *args: str) -> str:
-    result = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
+    result = subprocess.run([exe_path("git"), *args], cwd=root, capture_output=True, text=True,
                             encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=60,
                             env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
     if result.returncode:

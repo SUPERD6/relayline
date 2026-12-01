@@ -30,7 +30,7 @@ from pathlib import Path
 
 from . import ledger
 from .config import Paths, claude_home, load_config
-from .runners import bin_argv, find_bin, group_flags, kill_tree
+from .runners import bin_argv, exe_path, find_bin, group_flags, kill_tree
 from .sessionguard import guarded, running_sessions
 
 COMMAND_TIMEOUT_S = 30
@@ -121,7 +121,7 @@ def dsh_desktop_open() -> bool:
         return forced == "open"
     try:
         if os.name == "nt":
-            r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq DeepSeek Harness.exe", "/NH"], capture_output=True,
+            r = subprocess.run([exe_path("tasklist"), "/FI", "IMAGENAME eq DeepSeek Harness.exe", "/NH"], capture_output=True,
                                text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=20)
             return "deepseek harness" in r.stdout.lower()
         r = subprocess.run(["pgrep", "-f", "DeepSeek Harness"], capture_output=True, stdin=subprocess.DEVNULL,

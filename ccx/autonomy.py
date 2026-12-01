@@ -24,6 +24,7 @@ from pathlib import Path
 
 from . import ledger, projects
 from .config import Paths, load_config, paths
+from .runners import exe_path
 
 LEVELS = ("L0", "L1", "L2")
 DEFAULTS = {"level": "L1", "max_lines": 80, "max_files": 5, "protected": ["main", "master", "trunk", "release/*"]}
@@ -150,7 +151,7 @@ def gate(info: dict, mode: str, approved: bool, plan: dict) -> dict | None:
 
 # ---------------------------------------------------------------- the L2 merge
 def _git(cwd, *args, env=None) -> tuple[int, str]:
-    r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
+    r = subprocess.run([exe_path("git"), *args], cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
                        errors="replace", stdin=subprocess.DEVNULL, env=env)
     return r.returncode, (r.stdout if r.returncode == 0 else r.stdout + r.stderr).strip()
 

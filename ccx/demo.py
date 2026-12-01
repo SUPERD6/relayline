@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 
 from .config import Paths, load_config, set_setting, worktree_location
+from .runners import exe_path
 
 DEMO_MARK = "ccx-demo.json"
 DEMO_DIRS = ("hub", "projects", "homes")          # all build() writes under its folder
@@ -58,7 +59,7 @@ def new_base() -> Path:
 # ------------------------------------------------------------------ git, inside the demo projects only
 def _git(cwd: Path, *args: str) -> bool:
     try:
-        r = subprocess.run(["git", "-c", "user.name=ccx demo", "-c", "user.email=demo@example.invalid",
+        r = subprocess.run([exe_path("git"), "-c", "user.name=ccx demo", "-c", "user.email=demo@example.invalid",
                             "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + os.devnull, "-c", "core.autocrlf=false",
                             *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            stdin=subprocess.DEVNULL, timeout=30)
