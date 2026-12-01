@@ -738,7 +738,7 @@ def run(req: Request, p: Paths) -> dict:
     selfcheck = (REVIEW_FINISH if reviewer
                  else req.finish_note if req.finish_note
                  else (SELFCHECK_CMD_READ_SLIM if slim else SELFCHECK_CMD_READ).format(check=req.check)
-                 if req.check and req.mode == "read"            # #735: a read run cannot run it; ccx does
+                 if req.check and req.mode == "read"            # #735: ccx runs it and decides by it; skipping it is not partial
                  else (SELFCHECK_CMD_SLIM if slim else SELFCHECK_CMD).format(check=req.check) if req.check
                  else SELFCHECK_SLIM if slim
                  else SELFCHECK_WRITE if (req.mode == "write" and req.mode_why == "--mode given"   # the lead said so
