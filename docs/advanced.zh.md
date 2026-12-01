@@ -185,6 +185,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `review.skip_when_clean`（`false`）、`review.skip_max_files`（3）、`review.skip_max_lines`（49） | 运行干净时跳过自动审查 | 实验性（效果 Unknown，#427，见[功能详解](features.zh.md)） |
 | `escalate.on_self_checked`（`review`） | `--check` 只在子智能体自己写的测试上通过时：`review`、`rung` 或 `off` | 普通功能。默认 `review` 的理由是 pg1 里 check 在全部 18 个隐藏测试失败里都通过；之后 pg3b 回放显示 review 没抓住这些（见[实测](measured.zh.md)），所以不能证明默认值有效 |
 | `check.baseline`（`off`）、`check.sensitivity`（`off`） | 在干净的派活树上重跑失败的检查（`on_fail`）；也比较通过的检查（`warn`、`escalate`）（[check baseline](check-baseline.zh.md)） | 实验性 |
+| `check.no_cwd_exe`（`false`） | 只在 Windows：cmd.exe 运行的 `--check` 不再先从任务目录取裸程序名（`git`、`ruff`）；不可信仓库上打开，仓库根目录里的程序要写成 `.\名字`（[check shell](check-shell.zh.md)、[威胁模型](threat-model.zh.md)） | 实验性（engineering check，用假程序测过；没有实测效果；默认关；对验收下面的整棵子进程树生效） |
 | `defaults.namecheck`（`warn`；只能改文件） | `--namecheck` 的 `warn`、`fail`、`off` | `warn` 默认：实测（0 误报，见上面的 `namecheck`）；`fail`：没测（等 r5 前后对比） |
 | `git.auto_stage_resolved`（`false`） | 主机暂存没有冲突标记的已解决路径；从不提交（[git-pending](git-pending.zh.md)） | 实验性 |
 | `security.credential_guard`（`false`）、`security.credential_dirs`（`[]`） | 不让子智能体访问凭据目录（[凭据防护](credential-guard.zh.md)） | 实验性（Claude 是工具拒绝，不是系统级隔离；Codex 是 beta） |

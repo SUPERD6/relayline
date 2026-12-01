@@ -24,5 +24,37 @@ failure retains the existing verdict. Linux/macOS keep their existing shell path
 Checks selected for Bash that contain backslash paths add a `shell_warning` field:
 use forward slashes or quote Windows paths carefully because Bash interprets escapes.
 
+## Bare program names in the task directory (Windows, off by default)
+
+cmd.exe looks for a bare program name (`git`, `ruff`) in the current directory, which for a check is the task repo or
+worktree, before PATH. So a `git.bat` the repo carries runs instead of the real `git`. With `[check] no_cwd_exe = true`
+(`ccx config set check.no_cwd_exe true`) ccx starts the check with `NoDefaultCurrentDirectoryInExePath=1` in its
+environment (the one handed to cmd.exe; ccx's own is not read for this) and cmd.exe no longer searches the directory.
+Turn it on for repos you do not trust. Experimental: engineering checks only, no measured effect.
+
+The variable is inherited by the **whole process tree** under the check, not just the first program: anything the check
+runs that starts a program by its bare name (`subprocess.run([...])`, `shell=True`, a batch file) now looks on PATH
+only. Measured by the independent review: any value of the variable turns this on, `=0` included, so it cannot be
+switched back off further down. Cost, so what breaks when it is on:
+
+- a bare name for a script or program in the repo root: `gradlew build`, `mvnw test`, `make html` (Sphinx's
+  `make.bat`), `build.bat`, `test.cmd`; write `.\gradlew build` and so on;
+- `cd sub && tool`: the first word is `cd`, so the hint below does not appear;
+- test code that starts a program in the repo root by its bare name;
+- an npm script that calls a `.cmd` in the package root by its bare name (`node_modules/.bin` is on PATH, so
+  programs there are not affected).
+
+When such a check fails and its first word is a file in the directory that is not on PATH, ccx adds a line to the
+check's stderr naming the file as it is on disk (`.\MyTool.bat`) and using the PATHEXT of the environment given to the
+check. That is the only case it explains: a built-in command as the first word, or a program started further down
+the tree, gets no hint. Most checks (`pytest`, `npm test`) run the repo's code anyway, so the switch matters mostly for
+`git diff --check`, `ruff check` and similar. Linux, macOS and the Bash path (`export ...` checks, found by absolute
+path) are unchanged.
+
+Default off, and why: no README or `docs/` line promised that a check is immune to a same-named program in the repo,
+and the cost above is real and not measured. The same hole also lets the **sub-agent itself** pass `--check` by
+planting a same-named program (an `exit 0` `ruff.cmd`) in its worktree; that is tracked in
+[#774](https://github.com/SUPERD6/relayline/issues/774) (see [DECISIONS](DECISIONS.md)).
+
 Evidence: **engineering check** with isolated tests and fake agent CLIs; real-agent
 evaluation: **not run**.
