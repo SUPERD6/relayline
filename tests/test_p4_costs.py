@@ -438,7 +438,36 @@ def test_crash_cleared_result_stays_unknown_when_replayed_from_the_row(tmp_path)
 def test_crash_cleared_result_in_a_later_turn_poisons_the_session():
     state = P.LeadCost()
     assert state.observe(receipt(1))["lead_usd"] == pytest.approx(COSTS[0])
-    assert state.observe(crash_zero_result(total_cost_usd=0))["lead_usd"] is None and state.failed
+    row = state.observe(crash_zero_result(total_cost_usd=0))
+    assert row["lead_usd"] is None and state.failed
+    # the crash reason itself is recorded (the old code only noticed "cumulative cost decreased")
+    assert CRASH_ERR in " ".join(row["cost_errors"])
+
+
+def test_crash_cleared_first_turn_is_unknown_and_poisons_the_next_turn():
+    """The case #769 is about: the session's very first receipt is crash-cleared (cumulative 0 = 0, no decrease)."""
+    state = P.LeadCost()
+    first = state.observe(crash_zero_result())
+    assert first["lead_usd"] is None and CRASH_ERR in " ".join(first["cost_errors"]) and state.failed
+    assert state.observe(receipt(1))["lead_usd"] is None
+
+
+def test_row_only_replay_catches_a_pre_769_row_through_its_subtype(tmp_path):
+    """A v2 row written before #769 has no lead_result_error; its stored subtype is still enough. The row keeps no
+    is_error, so a success-subtype crash is the documented blind spot."""
+    row = v2_row(P.lead_result(stream_of(crash_zero_result()), 0), subtype="error_during_execution")
+    row.update(lead_result_error=None, lead_usd=0.0, cost_errors=[])
+    out = replay(tmp_path, [row])[0]
+    assert out["lead_usd"] is None and any(CRASH_ERR in e for e in out["cost_errors"])
+    blind = dict(row, subtype="success")
+    assert replay(tmp_path, [blind], "blind.jsonl")[0]["lead_usd"] == 0
+
+
+def test_crash_blind_spots_stay_known_zero_dollars():
+    """Not caught on purpose: no subtype/is_error at all, or is_error the string "true"."""
+    bare = {k: v for k, v in crash_zero_result().items() if k not in ("subtype", "is_error")}
+    assert P.LeadCost().observe(bare)["lead_usd"] == 0
+    assert P.LeadCost().observe(crash_zero_result(subtype=None, is_error="true"))["lead_usd"] == 0
 
 
 def test_error_results_that_did_spend_keep_the_normal_checks():

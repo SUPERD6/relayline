@@ -34,7 +34,9 @@ python /path/to/repo/scripts/eval/p4_long_session.py --recompute /path/to/p4dev-
 
 附注（2026-12-01，#769）：`result` 的 `subtype` 不是 `success`（或 `is_error` 为 true），且四个 `usage` 计数和
 `total_cost_usd` 全为 0，是崩溃清零的收据，判成本未知，不再算已知 $0（`lead_result_error` 会写明）。
-`success` 且计数为 0 的 result 不在此列。已发布的行不变。
+规则的代价：在任何 API 调用前就报错（确实没花钱）的 result 也会判未知，该会话后面都变未知。没抓到、仍判已知 $0 的：没有
+`subtype`/`is_error` 的全零 result、`is_error` 是字符串 "true" 的、`success` 且计数为 0 的。只凭行重放时用行里存的 `subtype`
+（行里没有 `is_error`）。已发布的行不变。
 
 保留的开发数据重算结果如下，全部行和干净行口径一致：
 

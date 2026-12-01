@@ -111,7 +111,8 @@ def lead_result(stdout: str, rc: int | None = None) -> dict:
         last `result`. A killed turn prints no `result`, so a run cut in turn 3 would otherwise show two results
         whose sum equals the turn-2 cumulative and hide turn 3's spend;
       - any result has counters that are not non-negative ints, or a different session id.
-    The equality with `modelUsage` stays exact. One result: unchanged, no extra keys."""
+    The equality with `modelUsage` stays exact. One result: unchanged, no extra keys, except that a crash-cleared
+    one (`crash_zero`, #769) gets `lead_result_error`."""
     last = r5.r3.last_result(stdout)
     events = []
     for line in stdout.splitlines():
@@ -1204,6 +1205,9 @@ def recompute_rows(rows: list[dict], artifacts: Path | None = None) -> list[dict
             usage = row.get("lead_model_usage") or {}
             fin = {"total_cost_usd": row.get("lead_cumulative_usd"),
                    "usage": row.get("lead_result_usage"), "session_id": row.get("session_id"),
+                   # #769: the row keeps `subtype` but not `is_error`, so a row-only replay catches the crash shape only
+                   # through a non-success subtype (rows written before #769 have no `lead_result_error` for it).
+                   "subtype": row.get("subtype"),
                    "modelUsage": {"all": {v: usage.get(k) for k, v in USAGE_COUNTERS.items()}}}
             if "lead_summed_usage" in row:
                 # Rule v2 rows keep the summed counters apart from the last result's raw usage.
