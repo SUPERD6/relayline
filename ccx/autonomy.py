@@ -24,6 +24,7 @@ from pathlib import Path
 
 from . import ledger, projects
 from .config import Paths, load_config, paths
+from .gitenv import env_for
 from .runners import exe_path
 
 LEVELS = ("L0", "L1", "L2")
@@ -150,9 +151,9 @@ def gate(info: dict, mode: str, approved: bool, plan: dict) -> dict | None:
 
 
 # ---------------------------------------------------------------- the L2 merge
-def _git(cwd, *args, env=None) -> tuple[int, str]:
+def _git(cwd, *args, env=None, read=None) -> tuple[int, str]:
     r = subprocess.run([exe_path("git"), *args], cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", stdin=subprocess.DEVNULL, env=env)
+                       errors="replace", stdin=subprocess.DEVNULL, env=env_for(args, cwd, base=env, read=read))
     return r.returncode, (r.stdout if r.returncode == 0 else r.stdout + r.stderr).strip()
 
 
@@ -173,9 +174,10 @@ def _numstat(wt: Path, base: str) -> tuple[int, list[str]]:
     its index: a throwaway index file."""
     with tempfile.TemporaryDirectory() as d:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(d) / "index")}
-        _git(wt, "read-tree", "HEAD", env=env)
-        _git(wt, "add", "-A", env=env)
-        rc, out = _git(wt, "diff", "--cached", "--numstat", base, env=env)
+        # a throwaway index: nothing of the user's changes, so read-only for the guard (#766)
+        _git(wt, "read-tree", "HEAD", env=env, read=True)
+        _git(wt, "add", "-A", env=env, read=True)
+        rc, out = _git(wt, "diff", "--cached", "--numstat", "--no-ext-diff", "--no-textconv", base, env=env)
     if rc != 0:
         return 0, []
     lines, files = 0, []

@@ -85,6 +85,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import agents, board, leadview
 from . import queue as wq
 from .config import Paths, claude_home, codex_home, load_config
+from .gitenv import env_for
 from .ledger import is_eval
 from .usage import _ts
 from .workspace import _unquote
@@ -2122,7 +2123,8 @@ def _git_read(repo: str, args: list[str], cap: int) -> tuple[bytes, bool, bool]:
     stopped. No pager, no prompt, no optional locks (git diff takes no lock on the index then), no window."""
     import subprocess
     from .winproc import CREATE_NO_WINDOW
-    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "PAGER": "cat"}
+    env = env_for(args, repo, base={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0",
+                                    "GIT_PAGER": "cat", "PAGER": "cat"})
     flags = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
         proc = subprocess.Popen([exe_path("git"), "-C", repo, "-c", "core.quotepath=off", "--no-pager", *args],

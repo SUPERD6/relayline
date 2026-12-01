@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from .gitenv import env_for
 from .runners import exe_path
 
 MESSAGE_CHARS = 4000
@@ -66,7 +67,7 @@ def changed_paths(snap: dict) -> list[str]:
         result = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", *args], cwd=Path(snap["repo"]),
                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                                 stdin=subprocess.DEVNULL, timeout=30,
-                                env=without_launcher_vars(os.environ))
+                                env=env_for(args, Path(snap["repo"]), base=without_launcher_vars(os.environ)))
         result.check_returncode()
         return [name for name in result.stdout.split("\0") if name and not name.startswith(".ccx/")]
 

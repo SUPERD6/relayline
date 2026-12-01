@@ -17,6 +17,7 @@ import subprocess
 from pathlib import Path
 
 from .review import edited_tests, is_test_file
+from .gitenv import env_for
 from .runners import exe_path
 
 SHOWN = 20                                # file names kept in the record; n_files has the full count
@@ -218,7 +219,7 @@ def _folder_tests(d: Path, pattern: str | None = None) -> tuple[list[Path], bool
     skip_dirs = _SKIP_DIRS | {SIBLING_WORKTREE_DIR}
     try:
         r = subprocess.run([exe_path("git"), "-C", str(d), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-                           capture_output=True, timeout=20)
+                           capture_output=True, timeout=20, env=env_for(["ls-files"], d))
         if r.returncode == 0:
             names = [n for n in r.stdout.decode("utf-8", "replace").split("\0") if n]
             return [d / n for n in sorted(names) if _wanted(n.rsplit("/", 1)[-1], pattern)

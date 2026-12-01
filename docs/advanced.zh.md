@@ -187,6 +187,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `check.baseline`（`off`）、`check.sensitivity`（`off`） | 在干净的派活树上重跑失败的检查（`on_fail`）；也比较通过的检查（`warn`、`escalate`）（[check baseline](check-baseline.zh.md)） | 实验性 |
 | `check.no_cwd_exe`（`false`） | 只在 Windows：cmd.exe 运行的 `--check` 不再先从任务目录取裸程序名（`git`、`ruff`）；不可信仓库上打开，仓库根目录里的程序要写成 `.\名字`（[check shell](check-shell.zh.md)、[威胁模型](threat-model.zh.md)） | 实验性（engineering check，用假程序测过；没有实测效果；默认关；对验收下面的整棵子进程树生效） |
 | `defaults.namecheck`（`warn`；只能改文件） | `--namecheck` 的 `warn`、`fail`、`off` | `warn` 默认：实测（0 误报，见上面的 `namecheck`）；`fail`：没测（等 r5 前后对比） |
+| `git.guard_own_calls`（`true`） | ccx 自己在任务目录里的 git 调用不运行仓库配置或钩子指定的程序：只读调用拿到 read 模式那一套，其余只设 `core.fsmonitor=false`；`false` 恢复旧行为（你的 `core.fsmonitor` 是 Watchman 钩子、ccx 的 git 调用变慢时用）（[威胁模型](threat-model.zh.md)） | 安全修复，默认开（真 git、标记脚本；Windows 11、git 2.54；Linux/macOS 在 CI 上） |
 | `git.auto_stage_resolved`（`false`） | 主机暂存没有冲突标记的已解决路径；从不提交（[git-pending](git-pending.zh.md)） | 实验性 |
 | `security.credential_guard`（`false`）、`security.credential_dirs`（`[]`） | 不让子智能体访问凭据目录（[凭据防护](credential-guard.zh.md)） | 实验性（Claude 是工具拒绝，不是系统级隔离；Codex 是 beta） |
 

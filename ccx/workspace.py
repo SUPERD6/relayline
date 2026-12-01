@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import ledger
 from .config import Paths, check_no_cwd_exe, load_config, worktree_location
+from .gitenv import env_for
 from .verdicts import _hard_verdict, verify
 from .runners import exe_path
 
@@ -105,7 +106,8 @@ def _upstream_state(root: Path, cfg: dict) -> dict | None:
             proc = subprocess.Popen([exe_path("git"), "fetch", "--", remote, remote_branch], cwd=root,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                     encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
-                                    env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, **group_flags())
+                                    env=env_for(["fetch"], root, base={**os.environ, "GIT_TERMINAL_PROMPT": "0"}),
+                                    **group_flags())
             try:
                 _, stderr = proc.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -225,7 +227,8 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
     from .config import WORKTREE_BASES, worktree_base
     cwd = canonical(cwd)
     top = subprocess.run([exe_path("git"), "rev-parse", "--show-toplevel"], cwd=cwd,
-                         capture_output=True, text=True, encoding="utf-8", errors="replace")
+                         capture_output=True, text=True, encoding="utf-8", errors="replace",
+                         env=env_for(["rev-parse"], cwd))
     if top.returncode != 0:
         raise RuntimeError("--worktree needs a git repository")
     root = canonical(top.stdout.strip())
@@ -251,7 +254,8 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
         args = ["--no-track", "-b", branch, str(wt), start] if start else ["-b", branch, str(wt)]
         for n in range(tries):
             r = subprocess.run([exe_path("git"), "worktree", "add", *args], cwd=root,
-                               capture_output=True, text=True, encoding="utf-8", errors="replace")
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               env=env_for(["worktree", "add"], root))
             if r.returncode == 0:
                 return wt
             if n + 1 == tries or not _WT_RACE.search(r.stderr or ""):
@@ -560,7 +564,7 @@ def _check_doubt(cmd: str, cwd: Path) -> dict:
 
 def _git(cwd: Path, *args: str) -> tuple[int, str]:
     r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       stdin=subprocess.DEVNULL)
+                       stdin=subprocess.DEVNULL, env=env_for(args, cwd))
     return r.returncode, r.stdout.strip()
 
 
@@ -570,7 +574,8 @@ def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
     Decoded as UTF-8 (git on Windows and macOS always emits UTF-8). A POSIX name that is not valid UTF-8 still
     cannot be restored; it failed before too (it was quoted), so this is a known limit, not a regression."""
     r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd, capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+                       text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                       env=env_for(args, cwd))
     return r.returncode, [x for x in r.stdout.split("\0") if x]
 
 
@@ -626,7 +631,8 @@ def full_tree(cwd: Path) -> str | None:
             src = Path(real) if Path(real).is_absolute() else Path(top) / real
             if src.is_file():
                 shutil.copyfile(src, idx)          # its stat cache: only changed files are hashed again
-        env = {**os.environ, "GIT_INDEX_FILE": str(idx)}
+        # a temporary index, so `add -A` here changes nothing of the user's: read-only for the guard (#766)
+        env = env_for(["add"], top, base={**os.environ, "GIT_INDEX_FILE": str(idx)}, read=True)
 
         def g(*args: str) -> tuple[int, str]:
             r = subprocess.run([exe_path("git"), *args], cwd=top, capture_output=True, text=True, encoding="utf-8",
@@ -667,9 +673,12 @@ def fix_delta(p: Paths, prev_id: str | None, cwd: Path) -> str | None:
         return None
     rc, top = _git(cwd, "rev-parse", "--show-toplevel")
     try:
-        r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", "diff", end["tree"], now],
-                           cwd=top if rc == 0 and top else cwd, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", stdin=subprocess.DEVNULL)
+        where = top if rc == 0 and top else cwd
+        # the guard cannot switch diff.external / textconv off from the environment: the options do (#766)
+        r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", "diff", "--no-ext-diff", "--no-textconv",
+                            end["tree"], now],
+                           cwd=where, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", stdin=subprocess.DEVNULL, env=env_for(["diff"], where))
     except OSError:
         return None
     return r.stdout if r.returncode == 0 else None
@@ -785,8 +794,9 @@ def unchanged(snap: dict | None, since: float | None = None) -> bool | None:
             return None
         if snap.get("head") and head != snap["head"]:
             return False
-        r = subprocess.run([exe_path("git"), "diff", "--quiet", snap["base"], "--", ".", ":(exclude).ccx"], cwd=repo,
-                           capture_output=True, stdin=subprocess.DEVNULL)
+        r = subprocess.run([exe_path("git"), "diff", "--quiet", "--no-ext-diff", "--no-textconv", snap["base"], "--", ".",
+                            ":(exclude).ccx"], cwd=repo, capture_output=True, stdin=subprocess.DEVNULL,
+                           env=env_for(["diff"], repo))
         if r.returncode == 1:
             return False
         if r.returncode != 0:

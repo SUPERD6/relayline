@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import memory
+from .gitenv import env_for
 from .runners import exe_path
 
 CONTEXT_TEMPLATE = """# 项目上下文 / Project context
@@ -74,7 +75,7 @@ def find_root(start: Path | None = None) -> Path | None:
     try:
         r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           stdin=subprocess.DEVNULL, timeout=20)
+                           stdin=subprocess.DEVNULL, timeout=20, env=env_for(["rev-parse"], cwd))
         common = Path(r.stdout.strip()) if r.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
         common = None
@@ -97,7 +98,7 @@ def _git_ignores(root: Path, pattern: str) -> bool:
     probe = pattern.replace("*", "x") + ("x" if pattern.endswith("/") else "")
     try:
         r = subprocess.run([exe_path("git"), "check-ignore", "-q", probe], cwd=root, capture_output=True,
-                           stdin=subprocess.DEVNULL, timeout=20)
+                           stdin=subprocess.DEVNULL, timeout=20, env=env_for(["check-ignore"], root))
     except (OSError, subprocess.TimeoutExpired):
         return False
     return r.returncode == 0

@@ -18,6 +18,7 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .gitenv import env_for
 from .runners import without_launcher_vars
 from .runners import exe_path
 
@@ -110,7 +111,7 @@ def _git(cwd: Path, *args: str) -> str:
     try:
         r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, timeout=30,
                            stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
-                           env=without_launcher_vars(os.environ))
+                           env=env_for(args, cwd, base=without_launcher_vars(os.environ)))
         return r.stdout if r.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
         return ""
@@ -125,7 +126,8 @@ def changes(cwd: Path, snap: dict | None) -> tuple[list[str], str]:
     # on (git's default) a non-ASCII name came back as "sub/ä..." and matched no file
     q = ("-c", "core.quotepath=off")
     names = [n for n in _git(cwd, *q, "diff", "--name-only", base).splitlines() if n and not n.startswith(".ccx/")]
-    diff = _git(cwd, *q, "diff", base, "--", ".", ":(exclude).ccx")
+    # diff.external / textconv programs the folder names do not run (#766): the guard cannot switch them off, the options do
+    diff = _git(cwd, *q, "diff", "--no-ext-diff", "--no-textconv", base, "--", ".", ":(exclude).ccx")
     before = set(snap.get("untracked") or [])
     for n in _git(cwd, *q, "ls-files", "--others", "--exclude-standard", "--full-name").splitlines():
         if n and n not in before and not n.startswith(".ccx/"):

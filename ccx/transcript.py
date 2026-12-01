@@ -19,6 +19,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
+from .gitenv import env_for
 from .runners import exe_path
 
 MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to change
@@ -311,7 +312,7 @@ def find_session(agent: str, root: Path, exclude: set[str], session: str | None 
 def _git(root: Path, *args: str) -> str:
     try:
         r = subprocess.run([exe_path("git"), *args], cwd=root, capture_output=True, text=True, timeout=20,
-                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", env=env_for(args, root))
         return r.stdout.rstrip().lstrip("\n") if r.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
         return ""
@@ -355,7 +356,7 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
     earlier = users[1:-3] if len(users) > 4 else []
     files = list(dict.fromkeys(d["files"]))
     status = _git(root, "status", "--short")
-    stat = _git(root, "diff", "--stat")
+    stat = _git(root, "diff", "--no-ext-diff", "--no-textconv", "--stat")
     parts = [
         f"_Auto-assembled from the {d['agent']} session file by `ccx handoff --from-transcript` "
         f"({time.strftime('%Y-%m-%d %H:%M')}); the agent did not write it. Check before trusting: the files exist, "

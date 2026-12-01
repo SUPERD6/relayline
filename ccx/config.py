@@ -348,6 +348,9 @@ SETTINGS = {   # key -> (type, help). Only these can be set with `ccx config set
     "check.no_cwd_exe": (_bool, "true | false: Windows only, for untrusted repos: a --check run by cmd.exe no longer "
                                 "finds a bare program name (git, ruff) in the task directory before PATH; a program "
                                 "in the repo root then needs .\\name (default false)"),
+    "git.guard_own_calls": (_bool, "true (default) | false: ccx's own git calls in the task folder (snapshots, diffs, "
+                                   "status) no longer run the program the repo's core.fsmonitor or its "
+                                   "post-index-change hook names; false restores the old behavior (#766)"),
     "review.mode": (str, "read (default) | tests (experimental task-derived tests); legacy auto/on/off remain valid"),
     "review.tests_model": (str, "test reviewer model or vendor:model[:effort]; empty keeps the cross-vendor candidate"),
     "review.tests_effort": (str, "task-derived test reviewer effort; empty keeps the selected candidate's effort"),

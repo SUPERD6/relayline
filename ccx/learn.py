@@ -20,6 +20,7 @@ from pathlib import Path
 
 from .config import Paths, data_dir
 from .runners import cli_version
+from .gitenv import env_for
 from .runners import exe_path
 
 REPO_SKILLS = data_dir("skills")
@@ -542,7 +543,8 @@ def checkpoint(p: Paths, cwd: Path, *args: str) -> None:
 def cp_root(cwd: Path) -> Path:
     import subprocess
     r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                       env=env_for(["rev-parse"], cwd))
     if r.returncode == 0 and r.stdout.strip():
         return Path(r.stdout.strip()).parent
     return cwd

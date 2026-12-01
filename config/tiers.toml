@@ -50,6 +50,11 @@ no_cwd_exe = false       # experimental, Windows: true = a --check never takes a
 
 [git]
 auto_stage_resolved = false # experimental: parent stages marker-free resolved conflicts; never commits
+guard_own_calls = true      # ccx's own git calls in the task folder run no program the repo's config or hooks name (#766):
+# read-only calls (status, diff, rev-parse, ls-files, log...) get the read-mode set (core.fsmonitor=false, an empty hooks
+# folder, no gpg program, no automatic fetch of a missing object, no index lock); the others (worktree add, commit...) only
+# core.fsmonitor=false, so your own hooks keep running. core.fsmonitor=true (git's built-in daemon) is kept. false = the
+# old behavior (use it if your core.fsmonitor is a Watchman hook and ccx's git calls got slow). Not covered: see docs/threat-model.md
 
 [worktree]
 location = "sibling"      # sibling = <repo parent>/.ccx-worktrees/<repo>/<run_id> (unchanged default)

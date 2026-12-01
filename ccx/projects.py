@@ -21,6 +21,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
+from .gitenv import env_for
 from .runners import exe_path
 
 RULE_FILES = ("AGENTS.md", "CLAUDE.md")
@@ -145,7 +146,7 @@ def title_and_summary(text: str) -> tuple[str, str]:
 def _git(d: Path, *args: str) -> str:
     try:
         r = subprocess.run([exe_path("git"), "-C", str(d), *args], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=10, stdin=subprocess.DEVNULL)
+                           errors="replace", timeout=10, stdin=subprocess.DEVNULL, env=env_for(args, d))
     except (OSError, subprocess.SubprocessError):
         return ""
     return r.stdout if r.returncode == 0 else ""

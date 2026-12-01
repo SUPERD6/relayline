@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import subprocess
 from pathlib import Path
+from .gitenv import env_for
 from .runners import exe_path
 
 
@@ -22,7 +23,7 @@ def own_remotes(root: Path) -> set[str]:
     """owner/repo of every remote of the project itself: a private channel must never go there."""
     try:
         r = subprocess.run([exe_path("git"), "remote", "-v"], cwd=root, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", stdin=subprocess.DEVNULL, timeout=20)
+                           errors="replace", stdin=subprocess.DEVNULL, timeout=20, env=env_for(["remote", "-v"], root))
     except (OSError, subprocess.TimeoutExpired):
         return set()
     out = set()
