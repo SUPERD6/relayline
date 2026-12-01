@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from . import ledger
-from .config import Paths, load_config, worktree_location
+from .config import Paths, check_no_cwd_exe, load_config, worktree_location
 from .verdicts import _hard_verdict, verify
 from .runners import exe_path
 
@@ -434,6 +434,43 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, **kwargs
     return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
 
 
+NO_CWD_EXE_VAR = "NoDefaultCurrentDirectoryInExePath"
+
+
+def _no_cwd_exe_env(env: dict[str, str]) -> dict[str, str]:
+    """`[check] no_cwd_exe` (#753): a copy of `env` that makes cmd.exe skip the current directory (the task repo)
+    when it looks up a bare program name. cmd.exe reads the variable from the environment it was started with
+    (the `env=` we pass), not from ccx's own."""
+    out = {k: v for k, v in env.items() if k.upper() != NO_CWD_EXE_VAR.upper()}
+    out[NO_CWD_EXE_VAR] = "1"
+    return out
+
+
+def _cwd_exe_hint(ran: str, cwd: Path, env: dict[str, str]) -> str:
+    """With `[check] no_cwd_exe` on, a failed check whose first word is a program that sits in the task directory
+    and is not on PATH was probably not found: say it needs `.\\name`. cmd.exe's exit code for "not found" is 1
+    through subprocess, the same as any failure, so the missing PATH entry is the evidence. "" if there is none."""
+    m = _TOKEN.match(ran.strip())
+    word = m.group(0).strip("\"'") if m else ""
+    if not word or any(c in word for c in "\\/:"):
+        return ""
+    pathext = next((v for k, v in env.items() if k.upper() == "PATHEXT"), ".COM;.EXE;.BAT;.CMD")
+    exts = [""] if "." in word else [e for e in pathext.split(";") if e]
+    from .runners import which
+    if which(word, path=env.get("PATH") or env.get("Path")):
+        return ""
+    try:
+        names = {f.name.lower(): f.name for f in Path(cwd).iterdir() if f.is_file()}     # the name as it is on disk
+    except OSError:
+        return ""
+    for ext in exts:
+        real = names.get((word + ext).lower())
+        if real:
+            return (f"ccx: [check] no_cwd_exe is on, so cmd.exe does not look for {word!r} in the task directory "
+                    f"({cwd}); if it was not found, write .\\{real} in --check to run that file")
+    return ""
+
+
 def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
               log_dir: Path | None = None, log_name: str = "check", env: dict | None = None) -> dict:
     """The lead's acceptance command, run by ccx after the sub-agent says it is done (not trusting its report).
@@ -445,6 +482,9 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     t0 = time.perf_counter()        # a duration: monotonic, unmoved by wall-clock changes (#392)
     ran = quote_k_expr(cmd)
     check_env = without_launcher_vars(os.environ if env is None else env)
+    no_cwd_exe = os.name == "nt" and check_no_cwd_exe(load_config())
+    if no_cwd_exe:
+        check_env = _no_cwd_exe_env(check_env)
     bash_required = os.name == "nt" and needs_bash(ran)
     bash = find_bash(check_env) if bash_required else None
     # Bash must see the original quotes/globs, rather than cmd.exe's rewrites.
@@ -462,7 +502,12 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
             r = _run_tree(invocation, shell=not bool(bash), cwd=cwd, capture_output=True, text=True, timeout=timeout,
                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", env=check_env)
             stdout, stderr = r.stdout, r.stderr
-            code, tail = r.returncode, (stdout + stderr)[-tail_chars:]
+            code = r.returncode
+            if no_cwd_exe and not bash and code != 0:
+                hint = _cwd_exe_hint(ran, cwd, check_env)
+                if hint:
+                    stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
+            tail = (stdout + stderr)[-tail_chars:]
     except subprocess.TimeoutExpired as e:
         stdout = e.stdout or b""
         stderr = e.stderr or b""

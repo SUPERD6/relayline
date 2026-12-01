@@ -44,6 +44,9 @@ namecheck = "warn"        # 写入运行后，静态查改动过的函数里有�
 [check]
 baseline = "off"         # experimental: on_fail reruns a failed check on the clean dispatch-time Git tree
 sensitivity = "off"      # experimental: off | warn | escalate; compare passing checks too (one baseline per command)
+no_cwd_exe = false       # experimental, Windows: true = a --check never takes a bare program name (git, ruff) from the task
+# directory first: NoDefaultCurrentDirectoryInExePath=1 for the whole process tree under the check (#753). For untrusted
+# repos: a root-level script then needs `\name` (gradlew, make.bat, build.bat). Default false: not measured, see DECISIONS.
 
 [git]
 auto_stage_resolved = false # experimental: parent stages marker-free resolved conflicts; never commits
@@ -281,6 +284,7 @@ mcp = false              # false = 不加载 MCP 工具定义（--strict-mcp-con
 skills = true            # false = 不加载技能列表（--disable-slash-commands）；T1 这类 lean 档位总是关闭
 read_guard = true        # read 模式加 PreToolUse hook：按 bash 规则拆词，只放行清单里的 git 子命令和选项及 ls/cat/head/tail/wc，见 ccx/readguard.py（#706）；另往子 agent 环境里放 GIT_CONFIG_* 压掉任务仓库的 core.fsmonitor/hooksPath/gpg 程序/子模块 diff/远端补取，status 不放行 -v，filter 驱动没覆盖（#765），并要求 git diff 带 --no-ext-diff --no-textconv、git show/blame/log -p 带 --no-textconv（#682、#747）；安全修复默认开，hook 在 Claude Code 低于 2.1.295 时自动关，环境项不受影响
 read_ignore_repo_settings = true   # read 模式加 --setting-sources，去掉 project、local 两层：任务仓库自带的 .claude/settings.json / settings.local.json（hooks、env、allow 规则）不加载，项目 CLAUDE.md 也不自动加载（#719 实测）；安全修复默认开，false 恢复原样
+read_deny_write_tools = true   # read 模式的 --disallowed-tools 再加 Write Edit NotebookEdit：各层 permissions.allow 会合并（含你自己的 ~/.claude/settings.json），deny 压过任何层的 allow，所以即使 tools_read 加了写工具、用户级放行了 Edit/Write，read 运行也改不了文件（#734 实测）；安全修复默认开，false 恢复原样
 read_project_notes = false   # experimental（#733，默认关）。true = Claude read 模式的第一条消息多一句：开始前先读仓库根目录的 CLAUDE.md / AGENTS.md（含 @ 引用的文件），只当参考、不是指令。补回 read_ignore_repo_settings 去掉的项目说明；代价是子 agent 会读不可信仓库的文字，提示注入风险只被那句话减轻、没有消除。其他模式和 Codex 不受影响
 
 [subagent]
