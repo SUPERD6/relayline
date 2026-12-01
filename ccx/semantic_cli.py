@@ -37,16 +37,68 @@ def direct_argv(argv: list[str]) -> list[str]:
 _CMD_META = set("&|%^<>\r\n")
 
 
+# Measured on Windows 11 (10.0.26200), Python 3.11, with a copy of npm's cmd-shim template (#728): an argument of
+# 7986 characters still ran, 7987 made cmd.exe stop with "The input line is too long." (the expanded line inside the
+# batch file reached 8191), and 8100 gave "The command line is too long." Neither message carries a ccx marker, so
+# they used to be taken for a model failure. 7500 leaves about 690 characters for the shim's own
+# `"node.exe" ".../cli.js"` prefix, which is longer in a real npm shim than in the probe. A direct entry has the
+# CreateProcess limit (32767) instead and is not checked.
+CMD_LINE_MAX = 7500
+
+
+def delayed_expansion_on() -> bool:
+    """True when cmd.exe starts with delayed expansion on by default: `DelayedExpansion` = 1 under HKCU (first) or
+    HKLM `Software\\Microsoft\\Command Processor`. Read-only; False off Windows or when unreadable. Not covered: an
+    `AutoRun` command that switches it on, or a parent that passes `/v:on` (#729)."""
+    try:
+        import winreg
+    except ImportError:
+        return False
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, r"Software\Microsoft\Command Processor") as k:
+                v, _ = winreg.QueryValueEx(k, "DelayedExpansion")
+        except OSError:
+            continue
+        return v in (1, "1")
+    return False
+
+
+def through_shim(argv: list[str]) -> bool:
+    """True when argv starts a .cmd/.bat shim that has no direct entry, so the run really goes through cmd.exe."""
+    if not argv or Path(argv[0]).suffix.lower() not in (".cmd", ".bat"):
+        return False
+    try:
+        direct_argv(argv)
+    except ValueError:
+        return True
+    return False
+
+
+def cmd_line_len(argv: list[str]) -> int:
+    import subprocess
+    return len(subprocess.list2cmdline(argv))
+
+
 def launch_argv(argv: list[str]) -> list[str]:
     """argv for starting an agent CLI (#713). Straight to the real entry when one is found (`direct_argv`). A .cmd/.bat
     shim with no direct entry still runs as before, UNLESS an argument holds a character cmd.exe would re-interpret
-    (`& | % ^ < >` or a line break): then ValueError, naming the variable. Never touches non-shim argv."""
+    (`& | % ^ < >` or a line break; also `!` while cmd's delayed expansion is on, #729): then ValueError, naming the
+    variable. Also ValueError when the command line is over `CMD_LINE_MAX` (#728). Never touches non-shim argv."""
     try:
         return direct_argv(argv)
     except ValueError:
-        if not any(set(a) & _CMD_META for a in argv):     # argv[0] too: a shim path with `&` is cut there
-            return argv
+        meta = _CMD_META | ({"!"} if delayed_expansion_on() else set())
         shim = Path(argv[0]).stem.upper()
-        raise ValueError(f"{Path(argv[0]).name} is only reachable through a batch shim (.cmd/.bat) and an argument "
-                         "(for example a project path or the JSON text) holds a character cmd.exe would reinterpret "
-                         f"(& | % ^ < >); set CCX_{shim}_BIN to the native executable (.exe); it points at the shim now") from None
+        if any(set(a) & meta for a in argv):          # argv[0] too: a shim path with `&` is cut there
+            raise ValueError(f"{Path(argv[0]).name} is only reachable through a batch shim (.cmd/.bat) and an argument "
+                             "(for example a project path or the JSON text) holds a character cmd.exe would reinterpret "
+                             f"(& | % ^ < >, and ! when delayed expansion is on); set CCX_{shim}_BIN to the native "
+                             "executable (.exe); it points at the shim now") from None
+        n = cmd_line_len(argv)
+        if n > CMD_LINE_MAX:
+            raise ValueError(f"{Path(argv[0]).name} is only reachable through a batch shim (.cmd/.bat), and cmd.exe "
+                             f"stops a command line at about 8100 characters (the command line is too long): this one "
+                             f"is {n}, the safe limit is {CMD_LINE_MAX}; set CCX_{shim}_BIN to the native executable "
+                             "(.exe); it points at the shim now") from None
+        return argv
