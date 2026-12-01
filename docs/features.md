@@ -142,7 +142,7 @@ comments. Provider names resolve to their configured vendor, so DeepSeek through
 Cold start shows `ccx/data/ability-seed.json` as **separate, sourced workflow measurements**, never synthetic local
 runs or pooled model rates. All 16 entries come from [Measured](measured.md): hc1's self/builtin/ccx2 rows (right,
 cost per success and median wall); r5 self, builtin, r5d builtin2, r5f builtin and r5e/r5f/r5g/r5h ccx2 rows (same
-three columns, r5g cost/wall unknown); pg1's all-30 self/ccx2/direct rows (same columns); and r4's two published
+three columns, r5g cost/wall left empty: measured.md gives them only in a note, not in a table); pg1's all-30 self/ccx2/direct rows (same columns); and r4's two published
 cost-per-success numbers, $0.595 ccx2 / $0.567 self. r4's sample count, accuracy, wall and model are unknown;
 built-in model identities are also unknown. These are workflow costs (ccx2 includes a lead), from different task
 sets and versions; `code` is only a coarse benchmark family. They do not establish a vendor's strength at a
@@ -253,7 +253,7 @@ only; a verdict or a handoff is written into the demo folder, which is removed w
 empty folder, or an earlier demo folder.
 Evaluations and tests (eval-* labels, `--no-ab`, ccx's probes, runs in the temporary folder or a project's `.ccx`
 folder) stay hidden until you press "show evaluations and tests"; `ccx verify RUN --dismiss --note why` clears a
-leftover from "waits for you" without counting it right or wrong, and routing never learns from it.
+leftover from "waits for you" without counting it right or wrong, and routing never learns from it afterwards (what it taught routing when the run ended stays).
 
 Screenshots: `ccx demo`'s data, taken by `python scripts/make_shots.py`.
 
@@ -389,7 +389,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      merge: you decide. It is checked between steps, so a running step finishes and the total can go over by one
      step (an attempt, or one review with its reviewers). Only `ccx run` / `ccx resume` read it (`batch`, `q run`,
      `way` and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
-6. **Learn and report.** Every run goes into a ledger; routing does not learn from it (see "does not steer routing" above), so a past run does not change the next pick.
+6. **Learn and report.** Every run goes into a ledger. The ledger itself, and the `ccx ability` evidence (see "does not steer routing" above), do not steer routing. What does: a run that has a difficulty (`--b`, rubric flags or `--minutes`) and ends in a definite failure, or a success that was checked, also updates `ccx/routing-state.json` (`learn.record_outcomes`), and `ccx verify` corrects it. A success nobody checked is recorded by a probable verdict about 12 hours later (`verdicts._soft_verdict`) unless you judge it first. Later picks by task-routing read that file, so such a past run can change the next pick. Runs without a difficulty, `--dismiss`ed ones (from the dismissal on; what it taught routing when it ended stays) and runs ccx judges unrelated to the model's ability or untrustworthy (such as quota, capacity, auth, timeout, env, a broken check, no changes, no answer) do not teach routing.
    `ccx report` builds a dashboard: who spent how many tokens of which kind, quota use and spend; a saving only once `ccx trial` has measured one.
 
 The other way round, run the same command inside Codex with `--to claude`: Codex leads, Claude Code is the sub-agent.
@@ -423,7 +423,7 @@ Everything personal lives in **your hub** folder. `ccx init --hub <path>` sets i
 | MCP servers | `mcp/servers.json` | `ccx sync` registers them with `claude mcp add-json` / `codex mcp add` |
 | project background | `<project>/.ccx/context.md` | every brief points to it; the sub-agent reads it itself |
 | runs / ledger | `ccx/runs/`, `ccx/ledger.jsonl` | `ccx show` / `ccx stats` / `ccx report` |
-| learned estimates | `ccx/routing-state.json`, `ccx/split-state.json` | shared by both agents, updated after each verified run |
+| learned estimates | `ccx/routing-state.json`, `ccx/split-state.json` | shared by both agents; updated after a run that has a difficulty (`--b`, rubric flags or `--minutes`) and a definite or checked result, by `ccx verify`, and by a probable verdict |
 | settings | `ccx/settings.toml` | `ccx config set ...` |
 | work queue | `<project>/.ccx/queue/` | `ccx q tree`; open work is shown at session start |
 

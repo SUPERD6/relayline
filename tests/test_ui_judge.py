@@ -12,6 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+from _argv_names import bare
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -217,7 +218,7 @@ class TestJudge(RepoEnv):
             ui.judge(self.p, "r1")
         self.assertTrue(calls)
         for argv in calls:
-            self.assertEqual(argv[:2] + argv[3:7], ["git", "-C", "-c", "core.quotepath=off", "--no-pager", "diff"], argv)
+            self.assertEqual(bare(argv)[:2] + bare(argv)[3:7], ["git", "-C", "-c", "core.quotepath=off", "--no-pager", "diff"], argv)
             self.assertFalse(any(x.startswith("--output") for x in argv))
         after = (git(self.work, "rev-parse", "HEAD"), index.read_bytes(), git(self.work, "status", "--porcelain"),
                  {f.name: f.read_bytes() for f in run_dir.iterdir()})

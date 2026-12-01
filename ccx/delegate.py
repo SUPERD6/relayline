@@ -419,6 +419,35 @@ def read_guard_state(cfg: dict, perm: list[str]) -> str:
     return "on"
 
 
+MIN_SETTING_SOURCES_VERSION = (2, 1, 316)   # the only version `--setting-sources user` was measured on (#719, #731)
+# Claude Code changelog (anthropics/claude-code CHANGELOG.md, read 2026-12-01, newest then 2.1.333): 2.1.314 "Fixed a
+# settings file excluded with `--setting-sources` still supplying some settings, such as auto mode rules and saved
+# permission consents"; 2.1.211 fixed nested `.claude/rules/*.md` loading although project settings were excluded.
+# So below 2.1.314 the changelog records known defects; 2.1.314 and 2.1.315 have those fixes but were not measured.
+CHANGELOG_FIXED_VERSION = (2, 1, 314)
+
+
+def setting_sources_check() -> tuple[bool, str]:
+    """(verified, note) for the `--setting-sources user` start of a read run: True only on a release measured on
+    (2.1.316 or newer). A pre-release number such as `2.1.316-beta` counts as below the release of that number.
+    ccx passes the flag either way (nothing is refused); run.json records `read_repo_settings_verified` and the note."""
+    from .readguard import parse_version
+    text = _claude_version()
+    got = parse_version(text)
+    want = ".".join(map(str, MIN_SETTING_SOURCES_VERSION))
+    if got is None:
+        return False, f"Claude Code version unknown (measured on {want}+)"
+    shown = ".".join(map(str, got))
+    if re.search(r"\d+\.\d+\.\d+-[0-9A-Za-z]", text):
+        return False, f"Claude Code {shown} is a pre-release, below the {want} release that was measured"
+    if got < CHANGELOG_FIXED_VERSION:
+        return False, (f"Claude Code {shown} is older than {'.'.join(map(str, CHANGELOG_FIXED_VERSION))}: its changelog "
+                       f"records known defects in --setting-sources (measured on {want}+)")
+    if got < MIN_SETTING_SOURCES_VERSION:
+        return False, f"Claude Code {shown} was not measured (measured on {want}+)"
+    return True, ""
+
+
 def repo_settings_state(cfg: dict, perm: list[str]) -> str:
     """Whether a read-mode Claude run leaves out the task repo's own .claude/settings.json and settings.local.json
     (#719), and if not, why. Recorded in run.json as `read_repo_settings`."""
@@ -1025,11 +1054,21 @@ def run(req: Request, p: Paths) -> dict:
             record["read_repo_settings"] = repo_state
             if repo_state == "ignored":
                 kw["repo_settings"] = False    # #719: the repo's .claude/settings*.json (hooks, env, allow rules) stay out
+                ok, note = setting_sources_check()
+                record["read_repo_settings_verified"] = ok          # #750: new fields; read_repo_settings keeps its values
+                record["read_repo_settings_verified_note"] = note
+                if not ok and record.get("read_repo_settings_warned") != note:
+                    record["read_repo_settings_warned"] = note
+                    print(f"ccx: warning: read mode: repo settings ignored (unverified: {note}); the task repo's "
+                          ".claude/settings.json hooks and env and the servers in its .mcp.json may still load in this "
+                          "read-only run; update Claude Code or use a repo you trust (see docs/threat-model.md)",
+                          file=sys.stderr, flush=True)
             elif (repo_state.startswith("loaded") or "loads the repo's" in repo_state) \
                     and record.get("read_repo_settings_warned") != repo_state:
                 record["read_repo_settings_warned"] = repo_state
                 print(f"ccx: warning: read mode {repo_state}; the task repo's .claude/settings.json hooks and env "
-                      "run in this read-only run (see docs/threat-model.md)", file=sys.stderr, flush=True)
+                      "run, and the MCP servers in its .mcp.json start when MCP is on, in this read-only run "
+                      "(see docs/threat-model.md)", file=sys.stderr, flush=True)
         from .timeouts import deadline_prompt
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
                            prompt=deadline_prompt(user_words.attach(prompt, words), cfg, timeout),
