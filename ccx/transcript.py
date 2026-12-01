@@ -19,6 +19,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
+from .runners import exe_path
 
 MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to change
 _SECRET = re.compile(
@@ -309,7 +310,7 @@ def find_session(agent: str, root: Path, exclude: set[str], session: str | None 
 
 def _git(root: Path, *args: str) -> str:
     try:
-        r = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=20,
+        r = subprocess.run([exe_path("git"), *args], cwd=root, capture_output=True, text=True, timeout=20,
                            stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
         return r.stdout.rstrip().lstrip("\n") if r.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import subprocess
 from pathlib import Path
+from .runners import exe_path
 
 
 def gh(args: list[str], timeout: int = 30) -> subprocess.CompletedProcess:
@@ -20,7 +21,7 @@ def failed(what: str, r: subprocess.CompletedProcess) -> RuntimeError:
 def own_remotes(root: Path) -> set[str]:
     """owner/repo of every remote of the project itself: a private channel must never go there."""
     try:
-        r = subprocess.run(["git", "remote", "-v"], cwd=root, capture_output=True, text=True, encoding="utf-8",
+        r = subprocess.run([exe_path("git"), "remote", "-v"], cwd=root, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
         return set()

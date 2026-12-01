@@ -17,6 +17,7 @@ import subprocess
 from pathlib import Path
 
 from .review import edited_tests, is_test_file
+from .runners import exe_path
 
 SHOWN = 20                                # file names kept in the record; n_files has the full count
 WALK_CAP = 5000                           # files looked at when a folder is not in git (then the count is a floor)
@@ -216,7 +217,7 @@ def _folder_tests(d: Path, pattern: str | None = None) -> tuple[list[Path], bool
     from .workspace import SIBLING_WORKTREE_DIR
     skip_dirs = _SKIP_DIRS | {SIBLING_WORKTREE_DIR}
     try:
-        r = subprocess.run(["git", "-C", str(d), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        r = subprocess.run([exe_path("git"), "-C", str(d), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                            capture_output=True, timeout=20)
         if r.returncode == 0:
             names = [n for n in r.stdout.decode("utf-8", "replace").split("\0") if n]

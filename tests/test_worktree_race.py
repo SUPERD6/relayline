@@ -8,6 +8,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+from _argv_names import bare
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -42,7 +43,7 @@ class TestWorktreeRace(unittest.TestCase):
         guard = threading.Lock()
 
         def run(args, *a, **kw):
-            add = args[:3] == ["git", "worktree", "add"]
+            add = bare(args)[:3] == ["git", "worktree", "add"]
             if add:
                 with guard:
                     inside[0] += 1
@@ -77,7 +78,7 @@ class TestWorktreeRace(unittest.TestCase):
         calls = []
 
         def run(args, *a, **kw):
-            if args[:3] == ["git", "worktree", "add"]:
+            if bare(args)[:3] == ["git", "worktree", "add"]:
                 calls.append(args)
                 if len(calls) == 1:           # as git leaves it: the branch made, then the fatal
                     git(self.repo, "branch", args[4])
@@ -104,7 +105,7 @@ class TestWorktreeRace(unittest.TestCase):
         calls = []
 
         def run(args, *a, **kw):
-            if args[:3] == ["git", "worktree", "add"]:
+            if bare(args)[:3] == ["git", "worktree", "add"]:
                 calls.append(args)
             return REAL_RUN(args, *a, **kw)
         with mock.patch.object(workspace.subprocess, "run", run):

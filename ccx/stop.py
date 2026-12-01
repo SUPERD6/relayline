@@ -16,7 +16,7 @@ import time
 
 from . import ledger, recover
 from .config import Paths
-from .runners import kill_tree, pid_alive
+from .runners import exe_path, kill_tree, pid_alive
 
 
 def _same_image(pid: int, child: str | None) -> bool:
@@ -30,7 +30,7 @@ def _same_image(pid: int, child: str | None) -> bool:
     elif "." not in want:
         want += ".exe"
     try:
-        r = subprocess.run(["tasklist", "/FI", f"PID eq {int(pid)}", "/FO", "CSV", "/NH"], capture_output=True,
+        r = subprocess.run([exe_path("tasklist"), "/FI", f"PID eq {int(pid)}", "/FO", "CSV", "/NH"], capture_output=True,
                            text=True, stdin=subprocess.DEVNULL, timeout=20, encoding="utf-8", errors="replace")
     except (OSError, subprocess.SubprocessError):
         return False

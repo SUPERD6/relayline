@@ -39,6 +39,7 @@ from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _w
 from .prompts import (CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_WRITE, _policy_rejections,
+                      with_project_notes,
                       is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
 from .merge import REVIEW_LINE
@@ -149,6 +150,13 @@ def slim_brief(cfg: dict) -> bool:
     the acceptance command and the receipt format; the rest is one line pointing at guidance.md in the run's folder.
     Only a real true turns it on. Not `lead.slim_context` (the lead's own context)."""
     v = (cfg.get("brief") or {}).get("slim", False)
+    return v if isinstance(v, bool) else str(v).strip().lower() in ("true", "1", "yes", "on")
+
+
+def read_project_notes(cfg: dict) -> bool:
+    """[claude_subagent] read_project_notes (#733, experimental, default false): a Claude read-mode run is told to read
+    the repo's CLAUDE.md / AGENTS.md first, as reference and not as instructions. Only a real true turns it on."""
+    v = (cfg.get("claude_subagent") or {}).get("read_project_notes", False)
     return v if isinstance(v, bool) else str(v).strip().lower() in ("true", "1", "yes", "on")
 
 
@@ -1130,8 +1138,15 @@ def run(req: Request, p: Paths) -> dict:
                       "run, and the MCP servers in its .mcp.json start when MCP is on, in this read-only run "
                       "(see docs/threat-model.md)", file=sys.stderr, flush=True)
         from .timeouts import deadline_prompt
+        sent = prompt
+        # #733: decided per attempt, on the CLI that really runs: Claude's own CLI (not through a provider), read mode,
+        # not ccx's reviewer, switch on. A fallback or capacity switch to Codex gets the fresh prompt without it.
+        if cli == "claude" and not extra and req.mode == "read" and not reviewer and read_project_notes(cfg):
+            sent = with_project_notes(prompt, slim)
+            if sent != prompt and prompt is first_prompt and not record["attempts"]:
+                (run_dir / "prompt.md").write_text(user_words.attach(sent, words), encoding="utf-8")
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
-                           prompt=deadline_prompt(user_words.attach(prompt, words), cfg, timeout),
+                           prompt=deadline_prompt(user_words.attach(sent, words), cfg, timeout),
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
         env = {**extra, **(run_env(req.mode) if run_env else {})}
         child_env = _child_env(cli, run_id, env, provider=bool(extra), clean_home=chome)
@@ -1666,7 +1681,7 @@ def run(req: Request, p: Paths) -> dict:
 ENV_MARKERS = ("shellexecuteexw", "createprocesswithlogonw", "orchestrator_helper_launch",
                "failed to launch setup helper",
                "ccx launch failed",      # runners.execute: the agent's own process could not be started (#585: WinError 206)
-               "ccx launch refused")     # runners.execute: a .cmd shim would hand cmd.exe text it re-interprets (#713)
+               "ccx launch refused")     # runners.execute: a .cmd shim would hand cmd.exe text it re-interprets (#713, `!` #729) or a line past its length limit (#728)
 
 
 def env_failure(status: str | None, ok: bool, kind: str | None, *texts: str | None) -> str | None:
@@ -1724,6 +1739,11 @@ def env_hint(record: dict) -> str:
         fix = ("the current (elevated) Windows sandbox mode needs one UAC approval: run `codex` once yourself in this "
                "folder and allow the prompt, or switch Codex to `[windows] sandbox = \"unelevated\"`; keep CODEX_HOME "
                "outside a temp folder")
+    elif "ccx launch refused" in why and "command line is too long" in why:
+        var = f"CCX_{agent.upper()}_BIN"
+        fix = (f"ccx did not start `{agent}` because it is only reachable through a `.cmd` shim and the command line "
+               f"is over what cmd.exe allows (about 8100 characters), nothing ran: set `{var}` to the native "
+               "executable (.exe), or shorten the arguments")
     elif "ccx launch refused" in why:
         var = f"CCX_{agent.upper()}_BIN"
         fix = (f"ccx did not start `{agent}` because it is only reachable through a `.cmd` shim and an argument holds a "

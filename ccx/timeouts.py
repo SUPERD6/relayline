@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from .runners import exe_path
 
 MESSAGE_CHARS = 4000
 
@@ -62,7 +63,7 @@ def changed_paths(snap: dict) -> list[str]:
     from .workspace import _unquote
 
     def git(*args: str) -> list[str]:
-        result = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=Path(snap["repo"]),
+        result = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", *args], cwd=Path(snap["repo"]),
                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                                 stdin=subprocess.DEVNULL, timeout=30,
                                 env=without_launcher_vars(os.environ))
