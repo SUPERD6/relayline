@@ -1010,9 +1010,14 @@ def run(req: Request, p: Paths) -> dict:
             kw["memories"] = False             # [subagent] codex_memories = false: every Codex rung
         if cli == "claude" and clean_claude:
             kw["clean"] = True                 # not in a fork run (see clean_claude)
+        git_env_on = False
         if cli == "claude" and req.mode == "read":
             guard_state = read_guard_state(cfg, perm)
             record["read_guard"] = guard_state
+            # #682 / #747: the repo's own git config can name programs that status/diff/log/blame would run; the same
+            # switch as the hook turns off the environment entries that outrank it (ccx/readguard.py git_guard_env)
+            git_env_on = bool((cfg.get("claude_subagent") or {}).get("read_guard", True))
+            record["read_git_env"] = "on" if git_env_on else "off: [claude_subagent] read_guard = false"
             if guard_state == "on":
                 kw["read_guard"] = True        # #706: the parsed-argument check, on top of the deny list
                 if req.check:
@@ -1036,6 +1041,9 @@ def run(req: Request, p: Paths) -> dict:
                            prompt=deadline_prompt(user_words.attach(prompt, words), cfg, timeout),
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
         env = {**extra, **(run_env(req.mode) if run_env else {})}
+        if git_env_on:
+            from .readguard import git_guard_env
+            env.update(git_guard_env({**os.environ, **env}, run_dir))
         child_env = _child_env(cli, run_id, env, provider=bool(extra), clean_home=chome)
         from .credential_guard import protect, record_guard
         try:

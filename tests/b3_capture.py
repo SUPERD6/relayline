@@ -84,7 +84,7 @@ def capture(to: str, mode: str, parallel: bool = False, subagent: dict | None = 
             g = re.search(r"`([^`\n]*guidance\.md)`", inv.stdin or "")   # [brief] slim: the file its line names
             seen.append({"argv": list(inv.argv), "prompt": inv.stdin,
                          "guidance": Path(g.group(1)).read_text(encoding="utf-8") if g and Path(g.group(1)).is_file() else None,
-                         "env": {k: env.get(k) for k in ENV_KEYS}})
+                         "env": {k: env.get(k) for k in ENV_KEYS}, "child_env": dict(env)})
             res = todo.pop(0) if todo else {"status": "done", "summary": "ok"}
             return (Outcome(ok=True, kind="ok", result=res, session_id="s-1"), "", "")
         delegate.execute = fake_execute
@@ -102,9 +102,10 @@ def capture(to: str, mode: str, parallel: bool = False, subagent: dict | None = 
         return {"argv": argv, "prompt": _norm(prompt, subs), "guidance": first.get("guidance"),
                 "brief": {k: rec[k] for k in ("brief_slim", "brief_guidance", "brief_guidance_error") if k in rec},
                 "env": {k: (_norm(v, subs) if isinstance(v, str) else v) for k, v in first["env"].items()},
+                "child_env": first["child_env"],     # the whole environment, not normalized (not in the golden)
                 "attempts_argv": [[_norm(x, subs) for x in a["argv"][bin_len:]] for a in seen],
                 "attempts_prompt": [_norm(a["prompt"], subs) for a in seen],
-                "record": {"subagent_switches": rec.get("subagent_switches"), "read_repo_settings": rec.get("read_repo_settings"),
+                "record": {"subagent_switches": rec.get("subagent_switches"), "read_repo_settings": rec.get("read_repo_settings"), "read_git_env": rec.get("read_git_env"),
                            "ledger": [json.loads(x).get("subagent_switches") for x in
                                       p.ledger.read_text(encoding="utf-8").splitlines() if x.strip()]
                            if p.ledger.exists() else None}}
@@ -116,7 +117,7 @@ def capture(to: str, mode: str, parallel: bool = False, subagent: dict | None = 
 
 
 def golden() -> dict:
-    return {name: {k: v for k, v in capture(to, mode, parallel).items() if k not in ("record", "guidance", "brief")}
+    return {name: {k: v for k, v in capture(to, mode, parallel).items() if k not in ("record", "guidance", "brief", "child_env")}
             for name, to, mode, parallel in CASES}
 
 

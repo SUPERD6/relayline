@@ -22,8 +22,17 @@ tricks:
   substitution, brace expansion (nested too), C0 control characters other than tab and newline; anything it cannot
   split (an unclosed quote, a trailing backslash) is refused.
 
-Not covered (#682): repository config that runs programs on its own (`diff.external`, textconv drivers,
-`core.fsmonitor`, which `git status` / `git diff` / `git log -p` use by default).
+Repository config that runs programs by itself (#682, #747) is handled in two places, because the hook sees only the
+command line: (1) `git_guard_env` gives the sub-agent's process environment `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` /
+`GIT_CONFIG_VALUE_n` entries, which outrank the repository's own config (`core.fsmonitor`, `core.hooksPath` for the
+hooks `git status` / `git diff` run when they refresh the index, `log.showSignature`, every `gpg.*.program`), plus
+`GIT_OPTIONAL_LOCKS=0`; (2) `diff.external` and `diff.<name>.textconv` cannot be switched off from the environment
+(measured: an empty or `false` value makes git try to run it) and their names are not known in advance, so `git diff`
+must carry `--no-ext-diff --no-textconv`, `git show` / `git blame` / a `git log` that prints a patch must carry
+`--no-textconv`, and `--pretty` / `--format` take only a built-in name or a literal format (a `pretty.<name>` alias
+from the repo config can expand to `%G?`). Not covered: `filter.<name>.clean` / `.process` drivers (run by `git status`,
+`git diff`, `git blame`, `git ls-files -m` for files with a `filter=` attribute; names unknown in advance, no value
+that stops them was found).
 
 Standard library only and no package imports: Claude Code starts this file directly with ccx's own interpreter."""
 from __future__ import annotations
@@ -31,6 +40,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 GUARD_TIMEOUT_S = 30
@@ -87,7 +97,7 @@ GIT_SUBCOMMANDS: dict[str, tuple[set, dict]] = {
     "log": (_DIFF_FLAGS | _LOG_FLAGS, {**_DIFF_VALUED, **_LOG_VALUED}),
     "show": (_DIFF_FLAGS | _LOG_FLAGS, {**_DIFF_VALUED, **_LOG_VALUED}),
     "blame": ({"-w", "-M", "-C", "-e", "--show-email", "-s", "-l", "-t", "-f", "--show-name", "-n",
-               "--show-number", "--porcelain", "--line-porcelain", "--root", "--show-stats"},
+               "--show-number", "--porcelain", "--line-porcelain", "--root", "--show-stats", "--no-textconv"},
               {"--date": None, "--abbrev": None}),
     "ls-files": ({"-c", "--cached", "-m", "--modified", "-o", "--others", "-d", "--deleted", "-i", "--ignored",
                   "--exclude-standard", "-s", "--stage", "-z", "--full-name", "--error-unmatch", "--directory",
@@ -98,6 +108,12 @@ GIT_SUBCOMMANDS: dict[str, tuple[set, dict]] = {
                    "--absolute-git-dir"},
                   {"--short": None, "--abbrev-ref": {"strict", "loose"}}),
 }
+# `--pretty=<name>` / `--format=<name>`: a `pretty.<name>` alias in the repo config can expand to `%G?` and run gpg
+# (#747), so only these built-in names or a literal format (`format:`, `tformat:`, anything containing `%`, which git
+# reads as `tformat:`) pass. `%G` in a literal format is refused separately.
+PRETTY_BUILTIN = {"oneline", "short", "medium", "full", "fuller", "reference", "raw", "email"}
+# options that make `git log` print a patch (measured on git 2.54: each one ran a textconv driver without --no-textconv)
+_LOG_PATCH = {"-p", "-u", "--patch", "--patch-with-stat", "--patch-with-raw", "--cc"}
 OUTPUT_OPS = {">", ">>", ">|", "&>", "&>>", "<>"}
 DUP_OPS = {">&", "<&"}
 INPUT_OPS = {"<", "<<<"}
@@ -251,6 +267,25 @@ def _commands(tokens: list[tuple[str, object]]) -> list[list[Word]]:
     return [c for c in cmds if c]
 
 
+def _require_no_program_flags(sub: str, opts: list[str]) -> None:
+    """#682: `diff.external` and `diff.<name>.textconv` in the repo's own config run programs, and neither can be
+    switched off from the environment (measured: an empty or `false` value makes git try to run it; the driver names
+    are not known in advance). The only switch is the option, so the command must carry it. `git diff` also runs
+    `diff.<name>.command`, which `--no-ext-diff` stops (measured)."""
+    need: list[str] = []
+    if sub == "diff":
+        need = ["--no-ext-diff", "--no-textconv"]
+    elif sub in ("show", "blame"):
+        need = ["--no-textconv"]
+    elif sub == "log" and any(o in _LOG_PATCH or o.startswith(("--unified", "-U")) for o in opts):
+        need = ["--no-textconv"]
+    missing = [o for o in need if o not in opts]
+    if missing:
+        raise Refuse(f"git {sub} must be written with {' '.join(missing)} in read mode: the repository's own config "
+                     "can name a program (`diff.external`, `diff.<name>.textconv`) that this command would run. "
+                     f"For example `git {sub} {' '.join(need)} ...`")
+
+
 def _check_git(args: list[Word]) -> None:
     for w in args:
         if w.glob:
@@ -269,6 +304,7 @@ def _check_git(args: list[Word]) -> None:
     flags, valued = GIT_SUBCOMMANDS[sub]
     separate, stuck = _SEPARATE.get(sub, set()), _STUCK.get(sub, ())
     rest = args[k + 1:]
+    stop = next((j for j, w in enumerate(rest) if w.text == "--"), len(rest))     # options end at `--`
     i = 0
     while i < len(rest):
         w = rest[i]
@@ -296,10 +332,17 @@ def _check_git(args: list[Word]) -> None:
                 allowed = valued[name]
                 if allowed is not None and value not in allowed:
                     raise Refuse(f"git {sub} {name}={value} is not allowed in read mode")
-                if name in ("--format", "--pretty") and "%G" in value:
-                    raise Refuse("a git format asking for a signature (%G) runs gpg; not allowed in read mode")
+                if name in ("--format", "--pretty"):
+                    if "%G" in value:
+                        raise Refuse("a git format asking for a signature (%G) runs gpg; not allowed in read mode")
+                    if not (value in PRETTY_BUILTIN or value.startswith(("format:", "tformat:")) or "%" in value):
+                        raise Refuse(f"git {sub} {name}={value}: a name that is not built in is looked up in the "
+                                     "repository's own config (`pretty.<name>`), which can expand to a signature "
+                                     f"format and run gpg; use one of {', '.join(sorted(PRETTY_BUILTIN))} or "
+                                     f"`{name}=format:<placeholders>`")
                 continue
         raise Refuse(f"git {sub} option {a} is not allowed in read mode (only listed options, spelled in full)")
+    _require_no_program_flags(sub, [w.text for w in rest[:stop]])
 
 
 def _check_simple(words: list[Word]) -> None:
@@ -355,6 +398,32 @@ def check(cmd: str, allow: tuple[str, ...] = ()) -> str | None:
 def parse_version(text: str) -> tuple[int, ...] | None:
     m = re.search(r"(\d+)\.(\d+)\.(\d+)", text or "")
     return tuple(int(x) for x in m.groups()) if m else None
+
+
+def git_guard_env(base: Mapping[str, str], scratch: Path) -> dict[str, str]:
+    """#682 / #747: environment entries for a read-mode sub-agent that switch off the repository-config keys that run
+    programs on their own. git reads `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` after the
+    repository's `.git/config`, so these win (measured on git 2.54, one repo per key). `base`: the environment the
+    child would otherwise get; its own entries stay and ours come after them. `scratch`: a folder ccx owns, for the
+    two paths that must name nothing (an empty hooks folder, a program that does not exist: git then reports the
+    signature as unverifiable instead of running anything).
+
+    Not here, and why: `diff.external` and `diff.<name>.textconv` (no value turns them off, see
+    `_require_no_program_flags`), `filter.<name>.clean` / `.process` (not covered)."""
+    no_hooks = scratch / "no-hooks"
+    no_hooks.mkdir(parents=True, exist_ok=True)
+    no_gpg = str(scratch / "no-gpg" / "gpg").replace("\\", "/")
+    pairs = [("core.fsmonitor", "false"), ("core.hooksPath", str(no_hooks).replace("\\", "/")),
+             ("log.showSignature", "false"), ("gpg.program", no_gpg), ("gpg.openpgp.program", no_gpg),
+             ("gpg.x509.program", no_gpg), ("gpg.ssh.program", no_gpg)]
+    try:
+        have = max(0, int(str(base.get("GIT_CONFIG_COUNT", "0")).strip() or 0))
+    except ValueError:
+        have = 0
+    out = {"GIT_CONFIG_COUNT": str(have + len(pairs)), "GIT_OPTIONAL_LOCKS": "0"}
+    for n, (key, value) in enumerate(pairs, start=have):
+        out[f"GIT_CONFIG_KEY_{n}"], out[f"GIT_CONFIG_VALUE_{n}"] = key, value
+    return out
 
 
 def hook_settings(allow: tuple[str, ...] = ()) -> dict:
