@@ -76,18 +76,21 @@ def lead_result(stdout: str, rc: int | None = None) -> dict:
     """The receipt to hand to LeadCost: the last `result` event, with its four usage counters summed over every
     `result` event of the invocation (#662).
 
-    `claude -p` takes another turn when a background command (or a Monitor watch) finishes after the lead's turn
-    and prints a second `result` for it. `total_cost_usd` and `modelUsage` are session-cumulative, so the last
-    result already covers every turn, but `usage` is per turn: comparing the last turn's `usage` alone to
-    `modelUsage` dropped the whole first turn and made a correct receipt look inconsistent.
+    `claude -p` takes another turn when background work (a background command; by the docs also a Monitor watch)
+    finishes after the lead's turn, and prints a second `result` for it (inferred from the headless docs and
+    consistent with the data: 2 of 27 pilot streams). `total_cost_usd` and `modelUsage` are session-cumulative, so
+    the last result already covers every turn, but `usage` is per turn in the data (the docs call a result's usage
+    cumulative; the data is what counts, and if the CLI ever made it cumulative the sum would not match and the
+    row would be unknown, never a wrong amount): comparing the last turn's `usage` alone to `modelUsage` dropped
+    the whole first turn and made a correct receipt look inconsistent.
 
-    The last result is returned untouched (`usage` stays that turn's raw usage). With two or more results two
-    extra keys are added: `lead_summed_usage` (the four counters summed over all results) and `lead_result_count`.
+    The last result is returned (`usage` stays that turn's raw usage). With two or more results two extra keys are
+    added: `lead_summed_usage` (the four counters summed over all results) and `lead_result_count`.
     Fail closed: with two or more results the sum is replaced by None (so the check is unknown) when
-      - the process did not exit 0 (`rc`; None = not known) or the run was cut off: a main-conversation
-        `assistant` event or a `system/init` comes after the last `result` (a killed turn prints no `result`, so a
-        run cut in turn 3 would otherwise show two results whose sum equals the turn-2 cumulative and hide turn 3's
-        spend);
+      - the process did not exit 0 (`rc`; None = not known), or the run was cut off: any main-conversation event
+        (`parent_tool_use_id` empty: `assistant`, `user`, `system/init`, a task notification...) comes after the
+        last `result`. A killed turn prints no `result`, so a run cut in turn 3 would otherwise show two results
+        whose sum equals the turn-2 cumulative and hide turn 3's spend;
       - any result has counters that are not non-negative ints, or a different session id.
     The equality with `modelUsage` stays exact. One result: unchanged, no extra keys."""
     last = r5.r3.last_result(stdout)
@@ -101,16 +104,15 @@ def lead_result(stdout: str, rc: int | None = None) -> dict:
             if isinstance(event, dict):
                 events.append(event)
     indexes = [i for i, e in enumerate(events) if e.get("type") == "result"]
-    if len(indexes) < 2 or not isinstance(last.get("usage"), dict):
+    if len(indexes) < 2:
         return last
     results = [events[i] for i in indexes]
-    merged = dict(last)
+    merged = dict(results[-1])
     summed = {}
     for key in USAGE_COUNTERS:
         values = [(r.get("usage") or {}).get(key) if isinstance(r.get("usage"), dict) else None for r in results]
         summed[key] = sum(values) if all(type(v) is int and v >= 0 for v in values) else None
-    cut = any((e.get("type") == "assistant" and e.get("parent_tool_use_id") is None)
-              or (e.get("type") == "system" and e.get("subtype") == "init") for e in events[indexes[-1] + 1:])
+    cut = any(e.get("parent_tool_use_id") is None for e in events[indexes[-1] + 1:])
     if rc != 0 or cut:
         summed = dict.fromkeys(USAGE_COUNTERS)
         merged["lead_result_error"] = ("several results but the process did not exit 0 or the stream continues "
@@ -146,12 +148,14 @@ class LeadCost:
         expected = ({k: self.usage[k] + counted[k] for k in USAGE_COUNTERS}
                     if totals is not None else None)
         check = not self.failed and totals is not None and totals == expected
-        # Optional hardening: when every model reports costUSD, their sum must equal the cumulative total.
+        # Optional hardening: when any model reports costUSD, every model must, and their sum must equal the
+        # cumulative total. The verdict is stored in the row (`lead_cost_usd_ok`) because a replay from the row
+        # alone no longer sees costUSD; a stored False stays False.
         costs = [m.get("costUSD") for m in models.values()] if isinstance(models, dict) and models else []
-        cost_sum_ok = True
+        cost_sum_ok = result.get("lead_cost_usd_ok") is not False
         if costs and all(isinstance(m, dict) for m in models.values()) and any("costUSD" in m for m in models.values()):
-            cost_sum_ok = (cumulative is not None and all(finite_cost(c) is not None for c in costs)
-                           and math.isclose(sum(costs), cumulative, rel_tol=1e-9, abs_tol=1e-12))
+            cost_sum_ok = cost_sum_ok and (cumulative is not None and all(finite_cost(c) is not None for c in costs)
+                                           and math.isclose(sum(costs), cumulative, rel_tol=1e-9, abs_tol=1e-12))
         errors = []
         if result.get("lead_result_error"):
             errors.append(result["lead_result_error"])
@@ -171,7 +175,8 @@ class LeadCost:
                "lead_reported_usd": result.get("total_cost_usd"), "cost_basis": COST_BASIS,
                "lead_result_usage": invocation, "lead_model_usage": totals,
                "lead_summed_usage": ({k: counted.get(k) for k in USAGE_COUNTERS} if isinstance(counted, dict) else None),
-               "lead_result_count": count,
+               "lead_result_count": count, "lead_cost_usd_ok": cost_sum_ok,
+               "lead_result_error": result.get("lead_result_error"),
                "cost_cumulative_check": check, "cost_errors": errors,
                "lead_usd": None if errors else cumulative - self.cumulative}
         if errors:
@@ -1180,11 +1185,13 @@ def recompute_rows(rows: list[dict], artifacts: Path | None = None) -> list[dict
                 # Rule v2 rows keep the summed counters apart from the last result's raw usage.
                 fin["lead_summed_usage"] = row["lead_summed_usage"]
                 fin["lead_result_count"] = row.get("lead_result_count", 1)
+                fin["lead_cost_usd_ok"] = row.get("lead_cost_usd_ok")
+                fin["lead_result_error"] = row.get("lead_result_error")
         old_row_replay = artifacts is None and "lead_summed_usage" not in row
         row.update(state.observe(fin, bool(row.get("session_id")) and fin.get("session_id") == row.get("session_id")))
         if old_row_replay:
             # An old row replayed without its streams was judged by the old rule: keep its label, add no v2 fields.
-            for k in ("lead_summed_usage", "lead_result_count"):
+            for k in ("lead_summed_usage", "lead_result_count", "lead_cost_usd_ok", "lead_result_error"):
                 row.pop(k, None)
             row["cost_basis"] = original.get("cost_basis", row["cost_basis"])
         child = finite_cost(row.get("ccx_usd"))
