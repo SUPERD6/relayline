@@ -14,8 +14,9 @@ from ccx import semantic_cli
 from ccx.agents.claude import claude_invocation
 from ccx.delegate import env_failure, env_hint
 from ccx.runners import Invocation, execute
-_ORIGINAL = semantic_cli.delayed_expansion_on
 from ccx.semantic_cli import CMD_LINE_MAX, cmd_line_len, launch_argv, through_shim
+
+_ORIGINAL = semantic_cli.delayed_expansion_on      # the autouse fixture patches the module attribute
 
 FAKES = Path(__file__).parent / "fakes"
 
@@ -57,7 +58,7 @@ def test_long_line_through_shim_is_refused_as_env(tmp_path):
     assert "8100" in hint and "nothing ran" in hint
 
 
-def test_line_just_under_the_limit_still_runs(tmp_path):
+def test_line_exactly_at_the_limit_still_runs(tmp_path):
     shim = _shim(tmp_path)
     base = cmd_line_len([str(shim), "-p", "x"]) - 1
     argv = [str(shim), "-p", "x" * (CMD_LINE_MAX - base)]
@@ -83,6 +84,17 @@ def test_through_shim_needs_a_missing_direct_entry(tmp_path):
     assert through_shim([str(shim)])
     (tmp_path / "claude.exe").touch()
     assert not through_shim([str(shim)])
+
+
+def test_length_counts_utf16_units_not_code_points():
+    argv = ["x.cmd", "😀" * 10]      # 10 code points, 20 UTF-16 units
+    assert cmd_line_len(argv) == len("x.cmd") + 1 + 20
+    assert cmd_line_len(["x.cmd", "😀" * 4000]) > CMD_LINE_MAX      # 4000 code points, 8000 units
+
+
+def test_the_limit_stays_under_the_measured_one():
+    # measured 2026-12-01, Windows 11 10.0.26200: an argument of 7987 characters already failed through an npm-style shim
+    assert CMD_LINE_MAX < 7900
 
 
 # ---- #728: settings go to a file earlier when the line goes through a shim ---------------------------------------
@@ -162,7 +174,8 @@ def test_registry_reader_follows_hkcu_then_hklm():
             return False
 
     def run(values):
-        def opener(hive, path):
+        def opener(hive, path, reserved=0, access=0):
+            assert access & winreg.KEY_WOW64_64KEY      # the 64-bit view, also from a 32-bit Python
             if hive not in values:
                 raise OSError
             return Key(hive)

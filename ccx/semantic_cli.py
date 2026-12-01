@@ -56,7 +56,8 @@ def delayed_expansion_on() -> bool:
         return False
     for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         try:
-            with winreg.OpenKey(hive, r"Software\Microsoft\Command Processor") as k:
+            with winreg.OpenKey(hive, r"Software\Microsoft\Command Processor", 0,
+                                winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
                 v, _ = winreg.QueryValueEx(k, "DelayedExpansion")
         except OSError:
             continue
@@ -77,7 +78,8 @@ def through_shim(argv: list[str]) -> bool:
 
 def cmd_line_len(argv: list[str]) -> int:
     import subprocess
-    return len(subprocess.list2cmdline(argv))
+    # cmd.exe counts UTF-16 units: a character outside the BMP (an emoji) is 2, not 1
+    return len(subprocess.list2cmdline(argv).encode("utf-16-le")) // 2
 
 
 def launch_argv(argv: list[str]) -> list[str]:
