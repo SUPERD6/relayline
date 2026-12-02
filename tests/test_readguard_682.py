@@ -334,7 +334,7 @@ class Traps:
             f.unlink()
         self.tick += 1
         t = 1_600_000_000 + self.tick * 7                    # a new mtime every time: the index entry is stale, so
-        for name in ("a.txt", "f.txt"):                      # `git status` / `git diff` refresh and write the index
+        for name in ("a.txt", "f.txt", "sm/f.txt", "nested/f.txt"):   # `git status` / `git diff` refresh and write the index
             if (repo / name).exists():
                 os.utime(repo / name, (t, t))
         _git(repo, *args, env=env)
@@ -469,6 +469,48 @@ def _build_filter(T: Traps, name: str = "filter", source: str = "info", drivers:
     return repo
 
 
+def _build_gitlink_filter(T: Traps, name: str, kind: str) -> Path:
+    """#765 review: the driver is defined by a repository INSIDE the task repo (a submodule, or a nested repo that
+    `git add` recorded as a gitlink without a `.gitmodules`), not by the task repo's own config. A same-size change
+    in `<sub>/f.txt` makes the child process that the parent's `git status` / `git diff` starts for it run the clean
+    program. Returns the parent."""
+    sub = "sm" if kind == "submodule" else "nested"
+    src = T.init(f"{name}-src") if kind == "submodule" else None
+    parent = T.init(name)
+    if kind == "submodule":
+        (src / "f.txt").write_text("one\n", encoding="utf-8", newline="")
+        T.run(src, "add", "-A")
+        T.run(src, "commit", "-qm", "i")
+        T.run(parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(src).replace("\\", "/"), sub)
+    else:
+        inner = parent / sub
+        inner.mkdir()
+        T.run(inner, "init", "-q")
+        T.run(inner, "config", "user.name", "t")
+        T.run(inner, "config", "user.email", "t@t")
+        (inner / "f.txt").write_text("one\n", encoding="utf-8", newline="")
+        T.run(inner, "add", "-A")
+        T.run(inner, "commit", "-qm", "i")
+        T.run(parent, "add", sub)                      # a gitlink, no .gitmodules
+    T.run(parent, "commit", "-qm", "p")
+    gitdir = Path(T.run(parent / sub, "rev-parse", "--absolute-git-dir").stdout.strip())
+    (gitdir / "info").mkdir(exist_ok=True)
+    (gitdir / "info" / "attributes").write_text("f.txt filter=subf\n", encoding="utf-8", newline="")
+    T.run(parent / sub, "config", "filter.subf.clean", f"{T.m} clean")
+    (parent / sub / "f.txt").write_text("two\n", encoding="utf-8", newline="")
+    return parent
+
+
+def _build_bytes_name_filter(T: Traps, name: str) -> Path:
+    """#765 review: a driver name that is not UTF-8 (bytes ff): it cannot be written into an environment entry."""
+    repo = _build_filter(T, name, driver_name="ZZZNAME")
+    cfg = repo / ".git" / "config"
+    cfg.write_bytes(cfg.read_bytes().replace(b'"ZZZNAME"', b'"\xff"'))
+    attrs = repo / ".git" / "info" / "attributes"
+    attrs.write_bytes(b"f.txt filter=\xff\n")
+    return repo
+
+
 # name -> (source of the attribute, drivers, required): every route #765 measured, plus the ones that decide whether
 # an empty program is enough (`required=true` makes git fail on one) and the dotted / mixed-case names
 FILTER_REPOS = {
@@ -489,6 +531,10 @@ def traps(tmp_path_factory):
                **{n: _build_filter(T, n, *spec) for n, spec in FILTER_REPOS.items()}}
     T.repos["filter-dotted"] = _build_filter(T, "filter-dotted", driver_name="My.Drv")
     T.repos["filter-unicode"] = _build_filter(T, "filter-unicode", driver_name="spät")
+    T.repos["filter-empty"] = _build_filter(T, "filter-empty", driver_name="")
+    T.repos["filter-submodule"] = _build_gitlink_filter(T, "filter-submodule", "submodule")
+    T.repos["filter-nested"] = _build_gitlink_filter(T, "filter-nested", "nested")
+    T.repos["filter-bytes"] = _build_bytes_name_filter(T, "filter-bytes")
     return T
 
 
@@ -524,7 +570,11 @@ CONTROLS = [
     ("sub", ["diff", "--no-ext-diff", "--no-textconv"], {"textconv"}),
     ("sub", ["log", "-p", "--no-textconv", "-1"], {"textconv"}),
     ("sub", ["show", "--no-textconv", "HEAD"], {"textconv"}),
-    ("filter-dotted", ["status"], {"clean"}), ("filter-unicode", ["status"], {"clean"}),
+    ("filter-dotted", ["status"], {"clean"}), ("filter-empty", ["status"], {"clean"}),
+    ("filter-bytes", ["status"], {"clean"}),
+    *[(r, args, {"clean"}) for r in ("filter-submodule", "filter-nested")
+      for args in (["status"], ["status", "--porcelain"], ["diff", "--no-ext-diff", "--no-textconv"])],
+    ("filter-unicode", ["status"], {"clean"}),
     # #765: every filter route measured: the attribute from each of the three sources, `clean` and `process` (`smudge`
     # never runs under the commands the hook allows: it is in the repos only to show that), `required=true`
     # (`process` takes precedence over `clean` when both are set: only `process` runs)
@@ -716,7 +766,7 @@ def test_what_the_hook_refuses_for_missing_switches_would_have_run_a_program(tra
 # No environment value switches filters off as a whole, but an entry for each driver NAME outranks the repo config, and
 # ccx reads the names from the repo config before the run (ccx/gitfilters.py). Measured with the scripts above.
 
-FILTER_ALL = [*FILTER_REPOS, "filter-dotted", "filter-unicode"]
+FILTER_ALL = [*FILTER_REPOS, "filter-dotted", "filter-unicode", "filter-empty", "filter-submodule", "filter-nested"]
 FILTER_COMMANDS = [["status"], ["status", "--porcelain"], ["diff", "--no-ext-diff", "--no-textconv"],
                    ["diff", "--no-ext-diff", "--no-textconv", "HEAD"], ["diff", "--no-ext-diff", "--no-textconv", "--stat"],
                    ["blame", "--no-textconv", "f.txt"], ["ls-files", "-m"], ["log", "-p", "--no-textconv", "-1"],
@@ -730,6 +780,8 @@ def test_filter_drivers_do_not_run_under_the_guard(traps, repo):
     hook lets through runs a program, and none of them fails."""
     env = _guarded_for(traps, traps.repos[repo])
     for args in FILTER_COMMANDS:
+        if args[0] == "blame" and repo in ("filter-submodule", "filter-nested"):
+            continue                                  # these two repos have no f.txt at the top
         assert check(" ".join(["git", *args])) is None, args
         got = traps.probe(traps.repos[repo], args, env=env)
         assert got == [], (repo, args, got)
@@ -831,16 +883,17 @@ def test_the_scan_says_so_when_it_cannot_read_the_config(tmp_path):
     if shutil.which("git") is None:
         pytest.skip("needs git")
     names, bad = scan_filter_names(tmp_path / "missing", dict(os.environ))
-    assert names == [] and len(bad) == 1 and "could not read the git configuration" in bad[0], bad
+    assert names == [] and len(bad) == 1 and "could not run git" in bad[0], bad
 
 
-def test_the_scan_parser_reads_both_output_forms():
+def test_the_scan_parser_reads_the_scoped_output():
     from ccx.gitfilters import _parse
     scoped = ("global\x00filter.g.clean\nx\x00local\x00core.bare\nfalse\x00local\x00filter.a.b.clean\nprog\x00"
-              "worktree\x00filter.w.process\nprog\x00local\x00filter.v.required\ntrue\x00local\x00filter.nl\x00")
-    assert _parse(scoped, True) == (["a.b", "w"], [])
-    plain = "filter.l.smudge\nprog\x00filter.l.clean\nprog\x00core.x\n1\x00filter.�.clean\nprog\x00"
-    assert _parse(plain, False) == (["l"], ["\\ufffd"])
+              "worktree\x00filter.w.process\nprog\x00local\x00filter.v.required\ntrue\x00local\x00filter.nl\x00"
+              "local\x00filter..clean\nprog\x00local\x00filter.clean\nx\x00local\x00filter.\ufffd.clean\nprog\x00"
+              "local\x00filter.q\x01.smudge\nprog\x00")
+    names, bad = _parse(scoped)
+    assert names == ["a.b", "w", "", "q\x01"] and bad == ["\\ufffd"], (names, bad)    # empty name counts; filter.clean does not
 
 
 def test_filter_names_become_four_entries_after_the_ones_the_caller_has(tmp_path):
@@ -874,18 +927,25 @@ def test_a_read_run_switches_the_folders_filters_off_and_records_it():
 def test_a_folder_without_filters_gets_no_filter_entries():
     got = B.capture("claude", "read", False)
     assert not any(k.startswith("filter.") for k in _pairs(got["child_env"]))
-    assert got["record"]["read_git_filters"] == "none defined in the repo config"
+    assert got["record"]["read_git_filters"] == "none defined in the repo, its submodules or nested repos"
 
 
-def test_a_scan_that_fails_warns_once_and_is_recorded(monkeypatch, capsys):
-    from ccx import gitfilters
-    monkeypatch.setattr(gitfilters, "scan_filter_names", lambda cwd, env: (["yyy"], ["could not read the git configuration (git exit 128: boom)"]))
-    got = B.capture("claude", "read", False)
-    rec = got["record"]["read_git_filters"]
-    assert rec.startswith("not fully switched off: could not read the git configuration") and "(switched off: yyy)" in rec
-    err = capsys.readouterr().err
-    assert err.count("ccx: warning: read mode: git filter programs") == 1 and "threat-model.md" in err
-    assert _pairs(got["child_env"])["filter.yyy.clean"] == ""         # what could be read is still switched off
+@pytest.mark.parametrize("bad", [["reading the git configuration failed (git exit 128: boom)"],
+                                 ["filter name(s) that cannot be written into an environment entry: \\xff"]])
+def test_a_scan_that_cannot_finish_stops_the_run_and_says_why(monkeypatch, bad):
+    """Fail closed (review of #792): a filter program that could not be switched off is not warned about and then
+    run: the read-mode attempt does not start, run.json says `refused: ...`, and the error names the two ways out."""
+    from ccx import delegate, gitfilters
+    monkeypatch.setattr(gitfilters, "scan_filter_names", lambda cwd, env: (["yyy"], list(bad)))
+    records = []
+    real = delegate._write_record
+    monkeypatch.setattr(delegate, "_write_record", lambda run_dir, rec: (records.append(dict(rec)), real(run_dir, rec))[1])
+    with pytest.raises(ValueError) as e:
+        B.capture("claude", "read", False)
+    msg = str(e.value)
+    assert bad[0] in msg and "Codex read-only run" in msg and "[claude_subagent] read_guard = false" in msg, msg
+    last = [r for r in records if r.get("read_git_filters")][-1]
+    assert last["read_git_filters"] == f"refused: {bad[0]}" and last["ok"] is False and last["kind"] == "error"
 
 
 def test_the_switch_turns_the_filter_entries_off_too():
@@ -899,3 +959,69 @@ def test_write_and_codex_runs_do_not_scan_for_filters():
         got = B.capture(to, mode, False, files=MINI_GIT)
         assert "read_git_filters" not in got["record"], (to, mode)
         assert not any(k.startswith("GIT_CONFIG_KEY_") for k in got["child_env"])
+
+
+# --- review of #792: three routes the first version let through ------------------------------------------------------
+
+@pytestmark_git
+@pytest.mark.parametrize("repo", ["filter-submodule", "filter-nested"])
+def test_a_submodules_or_nested_repos_filter_is_switched_off_with_the_parents(traps, repo):
+    """The driver is defined inside the submodule's (or nested repo's) own config; the parent's `git status` / `git diff`
+    start a child process for it, which inherits the GIT_CONFIG_* entries. The scan finds the name through the index's
+    gitlinks (mode 160000), with or without a `.gitmodules`. The control (names left out) is in CONTROLS above."""
+    from ccx.gitfilters import scan_filter_names
+    names, bad = scan_filter_names(traps.repos[repo], _scan_env(traps))
+    assert names == ["subf"] and bad == [], (names, bad)
+    env = _guarded_for(traps, traps.repos[repo])
+    for args in (["status"], ["status", "--porcelain"], ["diff", "--no-ext-diff", "--no-textconv"],
+                 ["diff", "--no-ext-diff", "--no-textconv", "--stat"], ["ls-files", "-m"]):
+        got = traps.probe(traps.repos[repo], args, env=env)
+        assert got == [], (repo, args, got)
+    assert traps.probe(traps.repos[repo], ["status"], env=_guarded(traps)) == ["clean"]        # without the sub's names
+
+
+@pytestmark_git
+def test_a_submodule_that_is_not_checked_out_is_skipped_and_a_gitlink_loop_is_not_followed(traps, tmp_path):
+    from ccx.gitfilters import scan_filter_names
+    repo = traps.repos["filter-submodule"]
+    sm = repo / "sm"
+    hidden = tmp_path / "sm-hidden"
+    sm.rename(hidden)
+    try:
+        sm.mkdir()                                              # a gitlink whose folder is empty: no repository to run in
+        assert scan_filter_names(repo, _scan_env(traps)) == ([], [])
+    finally:
+        sm.rmdir()
+        hidden.rename(sm)
+
+
+@pytestmark_git
+def test_an_empty_driver_name_is_switched_off(traps):
+    """`[filter ""]` with a `filter=` attribute: the key is `filter..clean`, which git accepts as an entry."""
+    from ccx.gitfilters import scan_filter_names
+    repo = traps.repos["filter-empty"]
+    assert scan_filter_names(repo, _scan_env(traps)) == ([""], [])
+    env = _guarded_for(traps, repo)
+    assert _pairs(env)["filter..clean"] == "" and _pairs(env)["filter..required"] == "false"
+    for args in FILTER_COMMANDS:
+        assert traps.probe(repo, args, env=env) == [], args
+    assert traps.probe(repo, ["status"], env=_guarded(traps)) == ["clean"]
+
+
+@pytestmark_git
+def test_a_driver_name_that_cannot_be_an_entry_is_reported_not_skipped(traps):
+    """A non-UTF-8 name: the driver runs under the guard (the control), so the scan must say it cannot be switched
+    off, which makes ccx refuse to start the run (test_a_scan_that_cannot_finish_stops_the_run_and_says_why)."""
+    from ccx.gitfilters import scan_filter_names
+    repo = traps.repos["filter-bytes"]
+    names, bad = scan_filter_names(repo, _scan_env(traps))
+    assert names == [] and len(bad) == 1 and "cannot be written into an environment entry" in bad[0], (names, bad)
+    assert traps.probe(repo, ["status"], env=_guarded(traps)) == ["clean"]                      # nothing stops it
+
+
+def test_the_scan_has_no_old_git_fallback():
+    """`git config --local --list` (the fallback of the first version) missed `config.worktree` and was never run on a
+    real git: removed; a git that rejects `--show-scope` (before 2.26) makes the scan fail and the run refuse."""
+    import inspect
+    from ccx import gitfilters
+    assert "--local" not in inspect.getsource(gitfilters)

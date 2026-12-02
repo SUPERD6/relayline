@@ -50,9 +50,9 @@ from the repo config can expand to `%G?`); `git status` takes no `-v` / `--verbo
 textconv and takes no `--no-textconv`). `filter.<name>.clean` / `.process` drivers (#765) are run by `git status`,
 `git diff`, `git blame`, `git ls-files -m` for any file with a `filter=` attribute (from `.gitattributes`,
 `.git/info/attributes` or `core.attributesFile`) whose stat does not match the index. Their names are not known when
-the hook runs, so ccx reads them from the folder's repository-level git config before the run (ccx/gitfilters.py)
-and `git_guard_env` switches each one off by name; when the config cannot be read, run.json `read_git_filters` and a
-warning on stderr say so.
+the hook runs, so ccx reads them from the repository-level git config of the folder and of its submodules and nested
+repositories before the run (ccx/gitfilters.py) and `git_guard_env` switches each one off by name; when they cannot be
+read or written into an entry, the run does not start (run.json `read_git_filters` says why).
 
 Standard library only and no package imports: Claude Code starts this file directly with ccx's own interpreter."""
 from __future__ import annotations
