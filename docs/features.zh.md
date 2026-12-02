@@ -124,7 +124,7 @@ review = "prefer"
 冷启动读取 `ccx/data/ability-seed.json`，以**带来源的独立工作流测量**显示，不伪造本地样本，也不混成一个模型胜率。
 全部 16 条来自[实测页](measured.zh.md)，每条的 `source` 指向对应英文段落：hc1 的 self/builtin/ccx2 三行
 （做对数、每成功总成本、墙钟中位数）；r5 的 self、builtin、r5d builtin2、r5f builtin 和
-r5e/r5f/r5g/r5h ccx2 八行（同样三列，r5g 成本和时长留空：measured 里只在说明里有，没有表格）；pg1 全部 30 题的 self/ccx2/direct 三行；
+r5e/r5f/r5g/r5h ccx2 八行（同样三列；r5g 的成本和时长在表里，由已公开的结果行算出，见表下说明）；pg1 全部 30 题的 self/ccx2/direct 三行；
 r4 只收录已公开的每成功成本 $0.595（ccx2）和 $0.567（self）。r4 的样本数、正确数、时长、模型，以及
 builtin 的模型身份留空。这些数字测的是工作流（ccx2 含主导），任务集和版本不同；`code` 只是粗分类，
 不能据此断言某厂商擅长某一类任务。冷启动本地 n 仍为零，本地中位数仍为空。

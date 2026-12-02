@@ -274,8 +274,8 @@ The README's dev-set rows, from the [round-5 report](research/2026-10-26-r5.md) 
 |---|---|---|---|
 | Runs counted | r5 (one run, older ccx) | r5 builtin, r5d builtin2 (lean recipe), r5f builtin | r5e, r5f, r5g, r5h (after the fixes) |
 | Right | 19/20 | 19, 17, 17 of 20 | 19, 20, 18, 19 of 20 |
-| Cost per success | $0.211 | $0.155, **$0.114**, $0.202 | $0.131, $0.116, –, **$0.135** |
-| Wall time, median | 94 s | 278, 276, 316 s | 251, 267, –, 236 s |
+| Cost per success | $0.211 | $0.155, **$0.114**, $0.202 | $0.131, $0.116, $0.131, **$0.135** |
+| Wall time, median | 94 s | 278, 276, 316 s | 251, 267, 265, 236 s |
 
 The lean built-in arm (builtin2, $0.114) beat r5h ($0.135) on cost per success; the first ccx run, before the
 round-5 fixes, was 17/20 at $0.248 and 460 s. Wall time on smaller tasks: round 1 self 10.9 s vs ccx 33.7 s, round 3
@@ -283,10 +283,12 @@ self 14 s vs ccx 63 s. Total spend against the lead doing it itself: about even 
 ($0.595 vs $0.567 per success), higher in round 3 ($0.071 vs $0.045, fresh short leads; the same as the built-in
 sub-agent there, ratio 1.02), lower in round 5 (above).
 
-r5g's cost and wall are – above because the r5 report's §7 table stops at r5f and no table published them (the
-ability seed keeps them empty for the same reason). The published rows
-([bench/results/r5-dev.jsonl](../bench/results/r5-dev.jsonl)) give, with the same definitions as the r5h row, 18/20
-right, $0.131 per success and a median wall of 265 s; these figures are only in this note. r6a is a different experiment (per-arm
+r5g's cost and wall (third ccx → Codex value, $0.131 and 265 s) are not in the r5 report: its §7 table stops at r5f. They come from
+the published result rows ([bench/results/r5-dev.jsonl](../bench/results/r5-dev.jsonl), the 20 rows with `"tag": "r5g"`, lines
+221–240), with the definition every cost and wall cell in this table uses: cost per success = the sum of `usd` over all 20 rows,
+including the failed ones, divided by the rows with `ok` true (2.350 / 18 = 0.1306); median wall = the median of `wall_s` over all 20
+rows (265.05 s). The same script reproduces the other published cells of this table
+(`scripts/eval/r5_table_check.py`; `tests/test_r5_table.py` checks it). Nothing was measured again. r6a is a different experiment (per-arm
 n = 10; arms in [Other experimental options](#other-experimental)) and is not counted among the four runs, because the
 [data notes](../bench/README.md) draw no conclusion from it.
 
