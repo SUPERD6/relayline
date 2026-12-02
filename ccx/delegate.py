@@ -1234,6 +1234,8 @@ def run(req: Request, p: Paths) -> dict:
             raise
         finally:
             hb.close()
+        record["pid"] = None          # #828: the child is gone; a late `ccx stop` must not kill a pid the OS has reused
+        _write_record(run_dir, record)
         dt = round(time.time() - t0, 1)
         from .credential_guard import note_denials, observed_denials
         # counts go on `guard` (appended below) and the run totals; an exception before that append leaves totals
@@ -1585,9 +1587,16 @@ def run(req: Request, p: Paths) -> dict:
         if not check_passed:
             record["kind"] = ("check_broken" if record["check"].get("broken") else
                               BASELINE_FAILED if only_baseline(record["check"]) else "check_failed")
+    if stop_file.exists() and record.get("check") and oc.kind != "user_stopped":
+        # #828: `ccx stop` came while the check ran (it is not interrupted: the result stays in the record). Start
+        # nothing more: no review, no fix round; the run ends as stopped, like a stop between attempts
+        oc = Outcome(**{**oc.__dict__, "ok": False, "kind": "user_stopped", "error": "stopped by `ccx stop`"})
+        record.update(ok=False, kind="user_stopped", state="stopped", error=oc.error, stop_requested=True)
+        check_passed = None
+    no_review = ("check_failed", "check_broken", BASELINE_FAILED, "user_stopped")
     if bg_review is not None:
-        _finish_review(bg_review, record, p, keep=record.get("kind") not in ("check_failed", "check_broken", BASELINE_FAILED))
-    elif want_review and record.get("kind") not in ("check_failed", "check_broken", BASELINE_FAILED):
+        _finish_review(bg_review, record, p, keep=record.get("kind") not in no_review)
+    elif want_review and record.get("kind") not in no_review:
         _timed_review(req, p, cfg, record, cwd, run_dir)
     res_now = oc.result or {}
     if (req.mode == "read" and oc.ok and status in ("done", "partial") and record.get("kind") in (None, "ok")
@@ -1674,6 +1683,8 @@ def run(req: Request, p: Paths) -> dict:
                 record["edited_tests"] = ed
     beat.set()
     record.pop("current", None)
+    if stop_file.exists():
+        record["stop_requested"] = True       # also when it came during the review (#828)
     if not ledger.claim_final(run_dir, "run"):
         # `ccx stop` found this process gone and closed the run already: its record and ledger row stand.
         # Do not inspect/mutate Git or overwrite git_pending after another finalizer owns this receipt.
@@ -1694,6 +1705,9 @@ def run(req: Request, p: Paths) -> dict:
         record["archived"] = bool(archive.after_run(p, record))
     except Exception:  # noqa: BLE001 — housekeeping never fails the work
         pass
+    if record.get("kind") == "review_issues" and record.get("stop_requested"):
+        _write_record(run_dir, record)     # #828: stopped by the person: the issues go to the lead, no fix round
+        return record
     if (record.get("kind") == "review_issues" and record.get("session_id")
             and _capped(req, record, "fix round")):
         _write_record(run_dir, record)     # --max-usd: the issues go to the lead instead of a fix round

@@ -1,0 +1,162 @@
+"""#828: `ccx stop` while ccx runs the acceptance check or the review. The check is not interrupted and its result
+stays; nothing more starts (no fix round, no later review); the run ends as user_stopped. Fake CLIs and a real shell
+only; the check and the reviewer wait on files, not on long sleeps."""
+import json
+import os
+import subprocess
+import sys
+import time
+from unittest import mock
+
+from test_stop import StopEnv, wait_for
+
+from ccx import ledger, stop as stop_mod
+from ccx.config import Paths
+
+GATE_SCRIPT = (
+    "import os, sys, time\n"
+    "open(sys.argv[1] + '.started', 'w').close()\n"
+    "end = time.time() + 20\n"
+    "while not os.path.exists(sys.argv[1]) and time.time() < end:\n"
+    "    time.sleep(0.05)\n")
+
+
+class TestStopDuringCheck(StopEnv):
+    def setUp(self):
+        super().setUp()
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
+        (self.work / "a.py").write_text("x = 1\n", encoding="utf-8")
+        (self.work / "chk.py").write_text(GATE_SCRIPT, encoding="utf-8")
+        subprocess.run([*g, "add", "a.py", "chk.py"], cwd=self.work, check=True)
+        subprocess.run([*g, "commit", "-qm", "init"], cwd=self.work, check=True)
+        self.gate = self.work.parent / "gate-828"
+        self.review_gate = self.work.parent / "review-gate-828"
+
+    def start(self, check, review_seq="issues,pass", final=False, **env):
+        env = {"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n", "FAKE_REVIEW": review_seq, **env}
+        r = self.ccx("run", "--to", "codex", *(("--model", "gpt-6.2-astra", "--effort", "high") if final else
+                                           ("--model", "gpt-6-luna", "--effort", "low")), "--mode", "write",
+                     "--no-fallback", "--no-ab", "--review", "on", "--check", check, "--bg",
+                     "change x to 2 in a.py", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        run_id = json.loads(r.stdout)["run_id"]
+        self._bg = [*getattr(self, "_bg", []), run_id]
+        return run_id
+
+    def gate_check(self):
+        return f'"{sys.executable}" chk.py "{self.gate}"'
+
+    def finished(self, run_id, timeout=30):
+        return wait_for(lambda: (r := self.record(run_id)).get("state") not in (None, "running") and r, timeout)
+
+    def runs(self):
+        return sorted(p.name for p in (self.hub / "ccx" / "runs").iterdir() if p.is_dir())
+
+    def reviews(self):
+        return [c for c in self.calls() if c["agent"] == "claude" and "[ccx review" in c["prompt"]]
+
+    def codex_calls(self):
+        return [c for c in self.calls() if c["agent"] == "codex"]
+
+    def test_stop_during_the_in_loop_check_keeps_the_result_and_starts_nothing(self):
+        run_id = self.start(self.gate_check())
+        self.assertTrue(wait_for(lambda: (self.work.parent / "gate-828.started").exists()), "the check never started")
+        t0 = time.time()
+        r = self.ccx("stop", run_id)
+        self.assertLess(time.time() - t0, 10, "stop blocked for the whole check")
+        out = json.loads(r.stdout)
+        self.assertEqual(r.returncode, 0, r.stdout)              # the request is in: not a failure
+        self.assertEqual((out["stopped"], out["requested"], out["state"]), (False, True, "running"))
+        self.assertIn("past the sub-agent", out["why"])
+        self.assertNotIn("within a second", out["why"])
+        self.assertEqual(self.record(run_id)["state"], "running")  # honest: the check is still going
+        self.gate.write_text("go", encoding="utf-8")             # the check ends, and passes
+        rec = self.finished(run_id)
+        self.assertTrue(rec, "the run never ended")
+        self.assertEqual((rec["state"], rec["kind"], rec["ok"], rec["stop_requested"]),
+                         ("stopped", "user_stopped", False, True))
+        self.assertTrue(rec["check"]["passed"])                  # the check ran to the end and is kept
+        self.assertEqual(rec["check"]["exit"], 0)
+        self.assertNotIn("review", rec)                          # a review beside the check is dropped, none later
+        self.assertEqual(len(self.reviews()), 1)                 # only the one that started with the check
+        self.assertEqual(len(self.codex_calls()), 1)             # no fix round
+        self.assertEqual(len(self.runs()) - len(self.reviews()), 1)   # one run (plus that review's own)
+        self.assertIsNone(rec["resumed_from"])
+        rows = self.ledger_rows(run_id)
+        self.assertEqual([x["kind"] for x in rows], ["user_stopped"])
+        self.assertEqual(rec.get("pid"), None)
+
+    def test_stop_during_the_final_check_of_the_last_rung(self):
+        # the one rung is the top of its ladder: the check runs after the attempt loop (the final path in delegate.run);
+        # the other tests use a first rung with another above it, whose check runs inside the loop
+        run_id = self.start(self.gate_check(), final=True)
+        self.assertTrue(wait_for(lambda: (self.work.parent / "gate-828.started").exists()), "the check never started")
+        self.assertEqual(json.loads(self.ccx("stop", run_id).stdout)["requested"], True)
+        self.gate.write_text("go", encoding="utf-8")
+        rec = self.finished(run_id)
+        self.assertTrue(rec, "the run never ended")
+        self.assertEqual((rec["state"], rec["kind"], rec["stop_requested"]), ("stopped", "user_stopped", True))
+        self.assertTrue(rec["check"]["passed"])
+        self.assertNotIn("review", rec)
+        self.assertEqual(len(self.codex_calls()), 1)
+        self.assertEqual(len(self.reviews()), 1)
+
+    def test_without_a_stop_the_review_and_fix_round_run_as_before(self):
+        self.gate.write_text("go", encoding="utf-8")
+        run_id = self.start(self.gate_check())
+        rec = self.finished(run_id, 60)
+        self.assertTrue(rec)
+        self.assertEqual((rec["state"], rec["kind"], rec["ok"]), ("finished", "review_issues", True))
+        self.assertNotIn("stop_requested", rec)
+        self.assertTrue(rec["check"]["passed"])
+        self.assertIsNone(rec["pid"])
+        self.assertTrue(wait_for(lambda: len(self.codex_calls()) == 2, 30), "the fix round never started")
+        self.assertTrue(wait_for(lambda: len(self.reviews()) == 2, 30))
+
+    def test_stop_during_the_review_ends_with_its_verdict_and_no_fix_round(self):
+        # pinned (#828): the review is its own nested run with its own stop file, so a stop on the parent run does not
+        # reach it: it finishes and is recorded. Only the fix round (more spending) is not started
+        run_id = self.start("python -c pass", FAKE_REVIEW_GATE=str(self.review_gate))
+        self.assertTrue(wait_for(lambda: (self.work.parent / "review-gate-828.started").exists()), "no review began")
+        r = self.ccx("stop", run_id)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["stopped"], out["requested"]), (False, True))
+        self.review_gate.write_text("go", encoding="utf-8")
+        rec = self.finished(run_id)
+        self.assertTrue(rec, "the run never ended")
+        self.assertEqual((rec["state"], rec["kind"], rec["stop_requested"]), ("finished", "review_issues", True))
+        self.assertEqual(rec["review"]["verdict"], "issues")
+        time.sleep(1.5)
+        self.assertEqual(len(self.codex_calls()), 1, "a fix round started after the stop")
+        self.assertEqual(len(self.reviews()), 1)
+
+
+class TestStopPastTheSubAgent(StopEnv):
+    def test_no_pid_means_nothing_to_kill_and_a_short_wait(self):
+        run_id = "20261202-000000-828a"
+        d = self.run_dir(run_id)
+        d.mkdir(parents=True)
+        ledger.write_record(d, {"run_id": run_id, "to": "codex", "state": "running", "attempts": [], "pid": None,
+                                "ccx_pid": os.getpid(), "child": "codex", "ts": time.time()})
+        with mock.patch.object(stop_mod, "kill_tree") as kt:
+            t0 = time.time()
+            out = stop_mod.stop(Paths(self.hub), run_id, wait=15)
+        kt.assert_not_called()                                   # a pid the OS may have reused is never killed
+        self.assertLess(time.time() - t0, 6)
+        self.assertEqual((out["stopped"], out["requested"], out["killed"]), (False, True, False))
+        self.assertTrue((d / "stop.request").exists())
+
+    def test_with_a_pid_it_is_killed_as_before(self):
+        run_id = "20261202-000000-828b"
+        d = self.run_dir(run_id)
+        d.mkdir(parents=True)
+        ledger.write_record(d, {"run_id": run_id, "to": "codex", "state": "running", "attempts": [], "pid": 424242,
+                                "ccx_pid": os.getpid(), "child": "codex", "ts": time.time()})
+        with mock.patch.object(stop_mod, "kill_tree", return_value=True) as kt:
+            out = stop_mod.stop(Paths(self.hub), run_id, wait=1)
+        kt.assert_called_once_with(424242)
+        self.assertEqual((out["stopped"], out["killed"]), (False, True))
+        self.assertNotIn("requested", out)                       # unchanged: still the old answer
+        self.assertIn("within a second", out["why"])

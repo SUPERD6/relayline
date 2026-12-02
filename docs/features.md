@@ -381,6 +381,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      keeping the run's label, acceptance check and review setting (`ccx resume` takes `--check` / `--review` to
      change them; `ccx task resume` always keeps them).
    - You want it to stop: `ccx stop <run_id>` ends the sub-agent and everything it started; `ccx resume` goes on.
+     Once the sub-agent is done and ccx is running the `--check` or the review (#828), the check is not interrupted
+     (its result stays in the record): `ccx stop` answers at once with `requested: true` (exit 0, `stopped: false`),
+     nothing more starts (no review after it, no fix round), and the run ends as `user_stopped` when that step ends.
+     A stop that arrives during the review ends the run with the review's own verdict plus `stop_requested: true`,
+     and no fix round starts.
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
      limit) stops the whole delegation once its attempts, review and fix round together have spent that much
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,
