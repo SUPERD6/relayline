@@ -182,7 +182,9 @@ class TestStopDuringCheck(StopEnv):
             return real_append(p, record)
         env = {**self.env, "FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n", "FAKE_REVIEW": "issues,pass",
                "FAKE_LOG": str(self.log)}
-        with mock.patch.dict(os.environ, env), mock.patch.object(git_pending, "finish", finish),                 mock.patch.object(ledger, "append", append):
+        with (mock.patch.dict(os.environ, env),
+              mock.patch.object(git_pending, "finish", finish),
+              mock.patch.object(ledger, "append", append)):
             rec = delegate.run(delegate.Request(to="codex", caller="claude", brief="change x to 2 in a.py",
                                                 cwd=self.work, tier="T1", mode="write", review="on", fallback=False,
                                                 escalate=False, check="python -c pass"), Paths(self.hub))
