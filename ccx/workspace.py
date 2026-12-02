@@ -501,6 +501,77 @@ def _program_from_task_dir(ran: str, cwd: Path, env: dict[str, str], log_dir: Pa
         return ""
 
 
+# #827: words a shell runs itself, so "not on PATH" says nothing about them. cmd.exe: the internal commands listed
+# by `cmd /?` (the file that holds them is cmd.exe). POSIX sh/bash: the reserved words and builtins of the bash manual.
+_CMD_INTERNAL = frozenset("""assoc break call cd chdir cls color copy date del dir echo endlocal erase exit for ftype goto
+    if md mkdir mklink move path pause popd prompt pushd rd ren rename rmdir rem set setlocal shift start time title
+    type ver verify vol""".split())
+_SH_BUILTIN = frozenset("""alias bg bind break builtin caller case cd command compgen complete continue declare dirs
+    disown do done echo elif else enable esac eval exec exit export false fc fg fi for function getopts hash help
+    history if in jobs kill let local logout mapfile popd printf pushd pwd read readarray readonly return select set
+    shift shopt source suspend test then time times trap true type typeset ulimit umask unalias unset until wait while
+    """.split())
+_PLAIN_WORD = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*\Z")
+
+
+def _env_get(env: dict[str, str], name: str) -> str | None:
+    return next((v for k, v in env.items() if k.upper() == name), None)
+
+
+def _relative_path_entry(path: str, posix_shell: bool) -> bool:
+    """A PATH entry the shell resolves against the task directory, which `runners.which` (absolute entries only on
+    Windows, the ccx process's own directory on POSIX) cannot see: a relative entry such as `.`, `C:sub` or a
+    directory name with a backslash, for cmd.exe; an empty entry, `.`, `node_modules/.bin`, `~/x` for a POSIX shell. cmd.exe skips an empty entry and an unexpanded
+    `%VAR%` one, so those are no reason to hold back."""
+    for entry in path.split(";" if not posix_shell else ":"):
+        entry = entry.strip().strip('"')
+        if posix_shell:
+            if not entry.startswith("/"):
+                return True
+        elif entry and not entry.startswith("%") and not re.match(r"[A-Za-z]:[\\/]|\\\\", entry):
+            return True
+    return False
+
+
+def _task_dir_file(word: str, cwd: Path, env: dict[str, str]) -> str:
+    """The file in the task directory cmd.exe would run for the bare name `word` (PATHEXT of `env`), as named on disk."""
+    exts = [""] if "." in word else [e for e in (_env_get(env, "PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    try:
+        names = {f.name.lower(): f.name for f in Path(cwd).iterdir() if f.is_file()}
+    except OSError:
+        return ""
+    return next((names[(word + e).lower()] for e in exts if (word + e).lower() in names), "")
+
+
+def _unresolved_program(ran: str, cwd: Path, env: dict[str, str], posix_shell: bool) -> str:
+    """#827: the check's first word when it is a bare program name that neither PATH nor (cmd.exe, current directory
+    not skipped) the task directory can supply, else "". Judged before the run; the caller marks the check broken
+    only if it then also failed. Anything that is not plainly "one program, then arguments" gives "" (never a
+    verdict): a path, a quoted word, `VAR=x prog`, a shell builtin (cmd.exe: by its letters, so `cd..` and `echo.`
+    too), a `|`, `&` or `;` after the first word, and a PATH entry the shell would resolve against the task directory.
+    Not used for Git Bash on Windows: it adds its own `/usr/bin` to PATH, which this lookup cannot see."""
+    m = _TOKEN.match(ran.strip())
+    word = m.group(0) if m else ""
+    rest = ran.strip()[len(word):].replace("&&", " ")
+    if not _PLAIN_WORD.match(word) or any(c in rest for c in "|&;\n`") or "$(" in rest:
+        return ""
+    if posix_shell:
+        if word in _SH_BUILTIN:
+            return ""
+    elif re.match(r"[A-Za-z]+", word).group(0).lower() in _CMD_INTERNAL:
+        return ""
+    path = _env_get(env, "PATH") or ""
+    if _relative_path_entry(path, posix_shell):
+        return ""
+    from .runners import which
+    pathext = _env_get(env, "PATHEXT") or ".COM;.EXE;.BAT;.CMD"
+    if which(word, path=path, exts=None if posix_shell else tuple(e for e in pathext.split(";") if e)):
+        return ""
+    if not posix_shell and not any(k.upper() == NO_CWD_EXE_VAR.upper() for k in env) and _task_dir_file(word, cwd, env):
+        return ""                                                   # cmd.exe looks in "." too
+    return word
+
+
 def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
               log_dir: Path | None = None, log_name: str = "check", env: dict | None = None) -> dict:
     """The lead's acceptance command, run by ccx after the sub-agent says it is done (not trusting its report).
@@ -521,6 +592,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     ran = _expand_globs(ran, cwd) if os.name == "nt" and not bash_required else ran
     # before the run: a program that deletes itself while the check runs must still be seen (#774)
     planted = _program_from_task_dir(ran, cwd, check_env, log_dir) if os.name == "nt" and not bash_required else ""
+    unresolved = "" if bash else _unresolved_program(ran, cwd, check_env, os.name != "nt")
     broken = ""
     missing_bash = ("check requires Bash syntax, but Git Bash/bash was not found. "
                     "Install Git Bash or rewrite --check for cmd.exe")
@@ -571,6 +643,15 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         out["program_from_task_dir"] = planted
     if broken:
         out.update(status="check_broken", broken=broken)
+    elif unresolved and code != 0 and (code == 127 or os.name == "nt"):
+        # cmd.exe says "not found" with exit 1 in the system's language, so there the unresolved word is the evidence;
+        # a POSIX shell says it with 127, which a builtin or a found program does not give
+        real = _task_dir_file(unresolved, cwd, check_env) if os.name == "nt" else ""
+        where = (f"it is in the task directory as {real}, but cmd.exe does not search the current directory here "
+                 f"(NoDefaultCurrentDirectoryInExePath), write .\\{real} in --check" if real
+                 else "not on PATH, fix the check or PATH, not the code")
+        out.update(status="check_broken", broken=f"check program not found: {unresolved} ({where}; "
+                   f"ccx resume <run_id> --check \"...\")")
     elif code in PYTEST_BROKEN and "pytest" in cmd:
         out.update(status="check_broken", broken=PYTEST_BROKEN[code] + "; fix the check (ccx resume <run_id> "
                    "--check \"...\"), not the code")
