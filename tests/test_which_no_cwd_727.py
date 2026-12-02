@@ -187,7 +187,8 @@ def test_helper_programs_are_started_by_absolute_path(planted, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     gitstate._git(repo, "status")
-    assert [nc(s) for s in seen] == [nc(real)]
+    # status itself, plus ccx/gitenv.py's one `git config --get core.fsmonitor` query (#766): both by absolute path
+    assert seen and {nc(s) for s in seen} == {nc(real)}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Linux/macOS behaviour is unchanged")

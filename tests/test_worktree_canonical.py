@@ -44,7 +44,8 @@ def test_git_worktree_arguments_have_no_extended_length_prefix(tmp_path, monkeyp
         elif argv[1:] == ["rev-parse", "--path-format=absolute", "--git-common-dir"]:
             out = str(root / ".git")
         else:
-            assert argv[1:3] in (["check-ignore", "-q"], ["worktree", "add"])
+            # `config --get core.fsmonitor` is ccx/gitenv.py's query (#766)
+            assert argv[1:3] in (["check-ignore", "-q"], ["worktree", "add"], ["config", "--get"])
             out = ""
         return subprocess.CompletedProcess(argv, 0, out, "")
 
