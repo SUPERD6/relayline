@@ -47,6 +47,12 @@ python /path/to/repo/scripts/eval/p4_long_session.py --recompute /path/to/p4dev-
 `recompute_rows` 从不改写已存的 `subtype` / `lead_cap_hit`。已发布的 22 行（`p4dev` 6、`p4final` 16）都是单个 result 且全为
 `success`，所以没有任何一行变化。
 
+附注（2026-12-01，#779）：运行时因 `result` 的 `session_id` 不是 lead 的而判成本未知的行，只有当时那一行保持未知；
+只凭行重放时，`recompute_rows` 拿行自己的 `session_id` 跟自己比，`lead_usd` 变成已知、`side_cost_status` 变成 `Pass`
+（`usd` 仍为 null，因为原行 `cost_complete` 为 false）。这个判定已经以 `session_match` 存在行里，所以重放现在多要求
+`session_match is not False`；不加字段、不加规则。没有 `session_match` 的行照旧。带流重放本来就判未知（流里的 id 和行里的不同）。
+已公开的 22 行（`p4dev` 6、`p4final` 16）都存了 `session_match: true`，没有变化。
+
 保留的开发数据重算结果如下，全部行和干净行口径一致：
 
 | 指标 | self | ccxlong | ccxlong / self |
