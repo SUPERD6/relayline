@@ -195,6 +195,7 @@ ccx run "任务" --check "pytest -q" --review on                        # ccx �
 ccx verify <run_id> --ok 1|0 [--note "说明"]  # 主导验收结论：校准选模型/拆分，并关掉 checkpoint 这一步
 ccx resume <run_id> "追问"          # 在同一个子会话里继续；中断后也用它接着做
 ccx stop <run_id>                   # 停掉正在跑的委派（连同它开的所有进程）；resume 能接上
+                                    # （验收或审查期间：不再启动后续步骤，这一步结束后收尾）
 ccx task status | resume <任务>     # 长任务：一条命令接着做中断的那一步（额度用完时自动换另一边）
 ccx handoff --by claude --to codex "做完了什么/定了什么/接下来做什么" [--next "任务5" ...]   # 换主导接力
 ccx lead                                     # 主会话每一轮要重读多少 token、花多少钱

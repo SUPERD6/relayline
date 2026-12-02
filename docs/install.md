@@ -263,6 +263,7 @@ ccx run "task" ... --bg --wait 540     # detached, then waits in the same call: 
                                       # then) exactly the --bg output; the id goes to stderr at once.
                                       # `ccx resume ... --bg [--wait N]` likewise
 ccx stop <run_id>                     # stop a running delegation (its whole process tree); resume continues it
+                                      # (during the check or review it starts nothing more and ends when that step ends)
 ccx task status | resume <task>       # long tasks: one command continues the interrupted step (hands off on quota)
 ccx handoff --by claude --to codex "what's done / decided / next" [--next "task 5" ...]   # switch leads
 ccx lead                                     # what each turn of your lead conversations re-reads and costs

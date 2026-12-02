@@ -5,6 +5,8 @@ ccx process sees its child end with the request present and writes the final sta
 kind=user_stopped), with everything it parsed so far. Only when that process is gone (killed, crashed, closed
 window) does stop close the record and write the ledger row in its place. ledger.claim_final makes sure only one
 of the two ever does.
+Past the sub-agent (the run is running its check or the review) there is no process to kill: stop answers
+`requested` after a moment, and the run ends as user_stopped when that step ends (#828).
 """
 from __future__ import annotations
 
@@ -47,13 +49,17 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
     (run_dir / "stop.request").write_text(json.dumps({"ts": time.time(), "pid": os.getpid(), "host": host}),
                                           encoding="utf-8")
     if rec.get("host") and rec["host"] != host:
-        # the run's own ccx sees the request within a second and stops its sub-agent itself
+        # the run's own ccx sees the request: within a second while the sub-agent runs, else when the step ends
         return {"run_id": run_id, "requested": True, "host": rec["host"],
-                "why": "runs on another machine: its own ccx stops it within a second", "check": f"ccx show {run_id}"}
+                "why": "runs on another machine: its own ccx stops the sub-agent within a second; if it is already "
+                       "running the check or the review, it starts nothing more and ends as user_stopped when that "
+                       "step ends", "check": f"ccx show {run_id}"}
     parent = pid_alive(rec.get("ccx_pid"))
     killed = bool(rec.get("pid")) and (parent or _same_image(rec["pid"], rec.get("child"))) and kill_tree(rec["pid"])
     if parent:
-        end = time.time() + wait
+        # no sub-agent pid: past it (running the check or the review, #828), or not started yet. Nothing here can end
+        # that step sooner, so wait only the moment a between-attempts stop needs, then answer
+        end = time.time() + (wait if rec.get("pid") else min(wait, 2.0))
         while time.time() < end:              # its own ccx writes the final state
             rec = ledger.load_run(p, run_id)
             if rec.get("state") != "running":
@@ -62,7 +68,13 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
         out = {"run_id": run_id, "stopped": rec.get("state") != "running", "state": rec.get("state"),
                "kind": rec.get("kind"), "killed": killed, "closed_by": "its own ccx process"}
         if rec.get("state") == "running":
-            out["why"] = "stop requested; its ccx process has not closed the run yet (it will within a second)"
+            if rec.get("pid"):
+                out["why"] = "stop requested; its ccx process has not closed the run yet (it will within a second)"
+            else:       # the request is in and will be honoured; the run is not stopped yet (exit 0, like another machine)
+                out.update(requested=True, why=(
+                    "stop requested. The run is past the sub-agent (it is running the check or the review): it starts "
+                    "nothing more and ends as user_stopped when that step ends (a check can take up to "
+                    f"check_timeout_sec). See `ccx show {run_id}`."))
     else:
         closed = recover.close_dead(p, run_id, "user_stopped", "stopped",
                                     "stopped by `ccx stop` (its ccx process was already gone)", "ccx stop")

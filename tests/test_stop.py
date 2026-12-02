@@ -129,10 +129,18 @@ class TestStop(StopEnv):
         # the stop request lands just as the sub-agent finished: its finished work is kept, nothing is lost
         r = self.ccx("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "x",
                      env={"FAKE_STOP_AT_END": "1"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = json.loads(r.stdout)
         self.assertEqual(out["status"], "done", out)
         rec = self.record(out["run_id"])
         self.assertEqual((rec["state"], rec["kind"], rec["stop_requested"]), ("finished", "ok", True))
+        # #828: no check and no review yet: the run stands as it was, but no review starts and auto-merge refuses
+        self.assertNotIn("review", rec)
+        self.assertIn("stop", rec["review_skip"]["stopped"])
+        self.assertEqual([c for c in self.calls() if c["agent"] == "claude"], [])
+        from ccx import autonomy
+        m = autonomy.merge(Paths(self.hub), out["run_id"], {"level": "L2", "auto_merge": True}, {})
+        self.assertTrue(any("stop was requested" in w for w in m["why_not"]), m["why_not"])
         self.assertEqual(len(self.ledger_rows(out["run_id"])), 1)
 
     def test_stop_and_the_run_closing_at_once_write_one_ledger_row(self):

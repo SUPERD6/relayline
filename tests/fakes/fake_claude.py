@@ -125,6 +125,12 @@ if "Actual test execution" in prompt and os.environ.get("FAKE_TEST_CONFIRM_BUDGE
     sys.exit(1)
 if "[ccx review" in prompt:   # F1 reviewer: FAKE_REVIEW="issues,pass" = the answers of successive reviews
     seq = (os.environ.get("FAKE_REVIEW") or "pass").split(",")
+    gate = os.environ.get("FAKE_REVIEW_GATE")   # #828: write <gate>.started, then wait (at most 20 s) for file <gate>
+    if gate:
+        open(gate + ".started", "w").close()
+        _end = time.time() + 20
+        while not os.path.exists(gate) and time.time() < _end:
+            time.sleep(0.05)
     cf = os.path.join(os.path.dirname(log or "."), "fake-review-count")
     n = int(open(cf).read()) if os.path.exists(cf) else 0
     open(cf, "w").write(str(n + 1))

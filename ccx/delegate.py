@@ -174,6 +174,12 @@ def _capped(req: Request, record: dict, before: str) -> bool:
     return True
 
 
+def _mark_stopped(oc: Outcome, record: dict) -> Outcome:
+    """#828: the run ends as stopped by `ccx stop` after the sub-agent: the check and review results stay in the record."""
+    record.update(ok=False, kind="user_stopped", state="stopped", error="stopped by `ccx stop`", stop_requested=True)
+    return Outcome(**{**oc.__dict__, "ok": False, "kind": "user_stopped", "error": record["error"]})
+
+
 def _start_review(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, result: dict | None) -> dict:
     """Start the independent review in a thread while ccx runs the check. It works on a copy of the record whose
     check is the command as if it passed (what the review is told when its verdict counts at all), so the check's
@@ -1234,6 +1240,8 @@ def run(req: Request, p: Paths) -> dict:
             raise
         finally:
             hb.close()
+        record["pid"] = None          # #828: the child is gone; a late `ccx stop` must not kill a pid the OS has reused
+        _write_record(run_dir, record)
         dt = round(time.time() - t0, 1)
         from .credential_guard import note_denials, observed_denials
         # counts go on `guard` (appended below) and the run totals; an exception before that append leaves totals
@@ -1434,7 +1442,7 @@ def run(req: Request, p: Paths) -> dict:
             # "done" but ccx's own run of the check fails: that is a failure too, so climb while a rung is left.
             # Before, only blocked/failed escalated, and a cheap model that wrongly said done stopped there
             # (needed once tradeoff = save picks cheap models first, 2026-10-25)
-            if want_review and not defer_review:
+            if want_review and not defer_review and not stop_file.exists():
                 bg_review = _start_review(req, p, cfg, record, cwd, run_dir, oc.result)
             # did this attempt change anything: told before the check runs, so files the check writes don't count
             left = _left_unchanged(p, record) if req.mode == "write" else None
@@ -1566,7 +1574,7 @@ def run(req: Request, p: Paths) -> dict:
         record["check"], record["kind"], check_passed = nc_fail, "check_failed", False
     elif req.check and oc.ok and status in ("done", "partial"):
         reuse = early_check and early_check[0] == len(record["attempts"])    # already run on this very attempt
-        if not reuse and want_review and bg_review is None and not defer_review:
+        if not reuse and want_review and bg_review is None and not defer_review and not stop_file.exists():
             # the review runs while ccx runs the check (it needs only the command, not its result); it counts
             # only if the check passes, and is stopped otherwise
             bg_review = _start_review(req, p, cfg, record, cwd, run_dir, oc.result)
@@ -1590,10 +1598,27 @@ def run(req: Request, p: Paths) -> dict:
         if not check_passed:
             record["kind"] = ("check_broken" if record["check"].get("broken") else
                               BASELINE_FAILED if only_baseline(record["check"]) else "check_failed")
+    if stop_file.exists() and oc.kind != "user_stopped" and record.get("check"):
+        # #828: `ccx stop` came after the sub-agent ended, while the check ran (not interrupted: its result stays in
+        # the record). Start nothing more: no review, no fix round; the run ends as stopped
+        oc, check_passed = _mark_stopped(oc, record), None
+    no_review = ("check_failed", "check_broken", BASELINE_FAILED, "user_stopped")
     if bg_review is not None:
-        _finish_review(bg_review, record, p, keep=record.get("kind") not in ("check_failed", "check_broken", BASELINE_FAILED))
-    elif want_review and record.get("kind") not in ("check_failed", "check_broken", BASELINE_FAILED):
-        _timed_review(req, p, cfg, record, cwd, run_dir)
+        _finish_review(bg_review, record, p, keep=record.get("kind") not in no_review)
+    elif want_review and record.get("kind") not in no_review:
+        if stop_file.exists():
+            # #828: no check ran and the review has not begun: the finished work stands (ok, as before) and no
+            # review starts; stop_requested (set below) keeps auto-merge away
+            record["review_skip"] = {"stopped": "not run: `ccx stop` was requested before it began"}  # no verdict: status stays
+        else:
+            _timed_review(req, p, cfg, record, cwd, run_dir)
+    if (stop_file.exists() and oc.kind != "user_stopped" and (record.get("check") or
+                                                              (record.get("review") or {}).get("verdict") not in
+                                                              (None, "not-run", "skipped"))):
+        # #828: the stop came during the review (its own nested run: not interrupted, its verdict stays in the
+        # record), or a check had run. The run is the person's to take back, not a success: no auto-merge, no fix
+        # round. A review that did not run at all (no verdict) leaves the run as it was: ok plus stop_requested
+        oc, check_passed = _mark_stopped(oc, record), None
     res_now = oc.result or {}
     if (req.mode == "read" and oc.ok and status in ("done", "partial") and record.get("kind") in (None, "ok")
             and not str(req.label or "").startswith("discuss") and no_answer(res_now)):
@@ -1679,6 +1704,8 @@ def run(req: Request, p: Paths) -> dict:
                 record["edited_tests"] = ed
     beat.set()
     record.pop("current", None)
+    if stop_file.exists():
+        record["stop_requested"] = True       # also when it came during the review (#828)
     if not ledger.claim_final(run_dir, "run"):
         # `ccx stop` found this process gone and closed the run already: its record and ledger row stand.
         # Do not inspect/mutate Git or overwrite git_pending after another finalizer owns this receipt.
@@ -1699,6 +1726,10 @@ def run(req: Request, p: Paths) -> dict:
         record["archived"] = bool(archive.after_run(p, record))
     except Exception:  # noqa: BLE001 — housekeeping never fails the work
         pass
+    if record.get("kind") == "review_issues" and stop_file.exists():
+        record["stop_requested"] = True    # #828: a stop in the last moment before the fix round: the issues go to the lead
+        _write_record(run_dir, record)
+        return record
     if (record.get("kind") == "review_issues" and record.get("session_id")
             and _capped(req, record, "fix round")):
         _write_record(run_dir, record)     # --max-usd: the issues go to the lead instead of a fix round
