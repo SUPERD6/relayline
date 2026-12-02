@@ -88,6 +88,15 @@ read the diff; the JSON result carries the run id and the `check`, plus a `revie
 in its last field, `recap` (`... check=passed review=pass cost=~$0.0026`, an API-equivalent estimate; when the CLI reported its own cost and it shows differently, `recap` appends it as `(cli $0.52)`, see [where the cost figure comes from](https://github.com/SUPERD6/relayline/blob/main/docs/features.md#where-a-runs-cost-figure-comes-from-759)). A run that may
 edit files and has no `--check` gets a one-line reminder on stderr.
 
+**Quote the task text, or put it in a file.** The text you type after `ccx run` / `ccx resume` is handled by your shell first, so ccx only sees the result. In Bash, double quotes still run a backtick or `$(...)` and expand `$NAME`; in PowerShell, double quotes expand `$name` and `$(...)`, and a backtick is its escape character (`` `n `` becomes a newline). A task that contains backticks, `$` or nested quotes should go in a file: `--brief-file task.md` (also accepted by `ccx resume <run_id>`). Single quotes keep the text as typed in both shells.
+
+```bash
+printf '%s
+' 'Run `git pull` is NOT wanted; fix $HOME handling in setup.py' > task.md   # single quotes: nothing is run
+ccx run --to codex --brief-file task.md
+ccx resume <run_id> --brief-file next-step.md
+```
+
 `ccx -h` lists the everyday commands (run, resume, show, verify, q, undo, ui, mem, ...); `ccx advanced` (same as `ccx -h --all`) lists every group: the ones agents call to each other (board, say, reply, peek), the advanced ones (hub, several projects, install), maintenance, and the developer ones (trial, ab, bench) last, which also run as `ccx dev <command>`. Nothing was removed: old command lines work as before ([commands](https://github.com/SUPERD6/relayline/blob/main/docs/features.md#commands-everyday-first-nothing-removed)).
 
 
