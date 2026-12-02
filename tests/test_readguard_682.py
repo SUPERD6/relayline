@@ -660,3 +660,28 @@ def test_known_gap_a_filter_driver_does_not_run_under_the_guard(traps):
     strict). When #765 is fixed this XPASSes and the run fails: then remove the xfail mark and update the docs
     (docs/threat-model.md and .zh.md, changes/768.md, the decision row) to say the gap is closed."""
     assert traps.probe(traps.repos["filter"], ["status"], env=_guarded(traps)) == []
+
+
+# --- #805: Claude Code's own start-up `git status` -----------------------------------------------------------------
+NO_SNAPSHOT = "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"
+
+
+def test_805_a_claude_read_run_turns_off_the_startup_git_snapshot():
+    assert B.capture("claude", "read", False)["child_env"][NO_SNAPSHOT] == "1"
+
+
+def test_805_the_callers_own_value_does_not_loosen_it(monkeypatch):
+    monkeypatch.setenv(NO_SNAPSHOT, "0")
+    assert B.capture("claude", "read", False)["child_env"][NO_SNAPSHOT] == "1"
+
+
+def test_805_other_runs_and_the_switch_off_do_not_set_it(monkeypatch):
+    monkeypatch.delenv(NO_SNAPSHOT, raising=False)
+    for to, mode, extra in (("claude", "write", ""), ("codex", "read", ""), ("codex", "write", ""),
+                            ("claude", "read", "[claude_subagent]\nread_guard = false\n")):
+        assert NO_SNAPSHOT not in B.capture(to, mode, False, tiers_extra=extra)["child_env"], (to, mode, extra)
+
+
+def test_805_a_provider_run_through_bare_gets_it():
+    got = B.capture("claude", "read", False, req_kw={"provider": "deepseek", "model": "deepseek-flash"}, env_extra={"DEEPSEEK_API_KEY": "k"})
+    assert "--bare" in got["argv"] and got["child_env"][NO_SNAPSHOT] == "1"
