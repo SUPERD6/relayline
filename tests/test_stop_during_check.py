@@ -186,3 +186,30 @@ class TestStopPastTheSubAgent(StopEnv):
         self.assertEqual((out["stopped"], out["killed"]), (False, True))
         self.assertNotIn("requested", out)                       # unchanged: still the old answer
         self.assertIn("within a second", out["why"])
+
+
+class TestStopFileAndNoReview(StopEnv):
+    def test_merge_refuses_on_the_stop_file_alone(self):
+        # the stop can land after the record was written: the file is looked at too
+        run_id = "20261202-000000-828c"
+        d = self.run_dir(run_id)
+        d.mkdir(parents=True)
+        ledger.write_record(d, {"run_id": run_id, "to": "codex", "state": "finished", "kind": "ok", "ok": True,
+                                "attempts": [], "check": {"passed": True}, "review": {"verdict": "pass"},
+                                "ts": time.time()})
+        info = {"level": "L2", "auto_merge": True}
+        before = autonomy.merge(Paths(self.hub), run_id, info, {})
+        self.assertFalse(any("stop was requested" in w for w in before["why_not"]), before["why_not"])
+        (d / "stop.request").write_text("{}", encoding="utf-8")
+        after = autonomy.merge(Paths(self.hub), run_id, info, {})
+        self.assertFalse(after["can_merge"])
+        self.assertTrue(any("stop was requested" in w for w in after["why_not"]), after["why_not"])
+
+    def test_stop_at_the_end_with_review_off_is_the_same_class_as_review_not_begun(self):
+        # no review record at all (the review was never going to run): finished/ok plus stop_requested, exit 0
+        r = self.ccx("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",
+                     "--review", "off", "x", env={"FAKE_STOP_AT_END": "1"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rec = self.record(json.loads(r.stdout)["run_id"])
+        self.assertEqual((rec["state"], rec["kind"], rec["stop_requested"]), ("finished", "ok", True))
+        self.assertNotIn("review", rec)

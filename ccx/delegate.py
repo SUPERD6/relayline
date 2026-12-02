@@ -1593,18 +1593,26 @@ def run(req: Request, p: Paths) -> dict:
         if not check_passed:
             record["kind"] = ("check_broken" if record["check"].get("broken") else
                               BASELINE_FAILED if only_baseline(record["check"]) else "check_failed")
-    if stop_file.exists() and oc.kind != "user_stopped" and (record.get("check") or want_review):
-        # #828: `ccx stop` came after the sub-agent ended (during the check, which is not interrupted: its result
-        # stays in the record). Start nothing more: no review, no fix round; the run ends as stopped
+    if stop_file.exists() and oc.kind != "user_stopped" and record.get("check"):
+        # #828: `ccx stop` came after the sub-agent ended, while the check ran (not interrupted: its result stays in
+        # the record). Start nothing more: no review, no fix round; the run ends as stopped
         oc, check_passed = _mark_stopped(oc, record), None
     no_review = ("check_failed", "check_broken", BASELINE_FAILED, "user_stopped")
     if bg_review is not None:
         _finish_review(bg_review, record, p, keep=record.get("kind") not in no_review)
     elif want_review and record.get("kind") not in no_review:
-        _timed_review(req, p, cfg, record, cwd, run_dir)
-    if stop_file.exists() and oc.kind != "user_stopped" and (record.get("check") or record.get("review")):
+        if stop_file.exists():
+            # #828: no check ran and the review has not begun: the finished work stands (ok, as before) and no
+            # review starts; stop_requested (set below) keeps auto-merge away
+            record["review_skip"] = {"stopped": "not run: `ccx stop` was requested before it began"}  # no verdict: status stays
+        else:
+            _timed_review(req, p, cfg, record, cwd, run_dir)
+    if (stop_file.exists() and oc.kind != "user_stopped" and (record.get("check") or
+                                                              (record.get("review") or {}).get("verdict") not in
+                                                              (None, "not-run", "skipped"))):
         # #828: the stop came during the review (its own nested run: not interrupted, its verdict stays in the
-        # record). The run is the person's to take back, not a success: no auto-merge, no fix round
+        # record), or a check had run. The run is the person's to take back, not a success: no auto-merge, no fix
+        # round. A review that did not run at all (no verdict) leaves the run as it was: ok plus stop_requested
         oc, check_passed = _mark_stopped(oc, record), None
     res_now = oc.result or {}
     if (req.mode == "read" and oc.ok and status in ("done", "partial") and record.get("kind") in (None, "ok")
