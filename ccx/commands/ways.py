@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .. import ways
 from ..config import load_config, paths
-from .common import _caller, _out
+from .common import _caller, _out, read_user_text
 
 
 def _candidates(cfg: dict, caller: str, wanted: str | None) -> list[str]:
@@ -27,7 +27,7 @@ def cmd_way(a) -> int:
         return 0
     brief = " ".join(a.brief).strip()
     if a.brief_file:
-        brief = Path(a.brief_file).read_text(encoding="utf-8").strip()
+        brief = read_user_text(a.brief_file).strip()
     if not brief:
         raise ValueError("give the task: ccx way \"...\" (or --brief-file)")
     from ..learn import task_kind

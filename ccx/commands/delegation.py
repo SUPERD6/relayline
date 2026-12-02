@@ -17,7 +17,7 @@ from ..delegate import Request, compact, exit_ok, human_summary, recap, run, ver
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import find_bin
 from ..workspace import missing_test_paths
-from .common import (SIZE_SIGNALS, _brief, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable,
+from .common import (SIZE_SIGNALS, _brief, read_user_text, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable,
     apply_mode, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to, picked_tier,
     provider_agents, resolve, tier_policy)
 from .install import tier_spec_safe
@@ -459,7 +459,7 @@ def _cmd_run(a) -> int:
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
                               base=_bg_base_preview(a))
     text = _brief(a)
-    user_task = (Path(a.user_task_file).read_text(encoding="utf-8")
+    user_task = (read_user_text(a.user_task_file)
                  if getattr(a, "user_task_file", None) else text)
     caller = _caller(a.caller)
     spec = _run_spec(a, text)
@@ -911,7 +911,7 @@ def _cmd_resume(a) -> int:
         return _bg_maybe_wait(sys.argv[1:], p, a.wait)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id,
-                  user_task=Path(a.user_task_file).read_text(encoding="utf-8") if getattr(a, "user_task_file", None) else None,
+                  user_task=read_user_text(a.user_task_file) if getattr(a, "user_task_file", None) else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
                   model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, check=a.check,
                   max_usd=max_usd(a, load_config(p)),

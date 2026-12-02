@@ -126,9 +126,15 @@ def _caller(explicit: str | None) -> str:
     return explicit or lead_identity()
 
 
+def read_user_text(path) -> str:
+    """Text from a file the person wrote by hand. Only a BOM at the very start is dropped (Windows PowerShell 5.1
+    adds one with `Set-Content -Encoding utf8` and `>`); everything else is read as before."""
+    return Path(path).read_text(encoding="utf-8-sig")
+
+
 def _brief(args) -> str:
     if getattr(args, "brief_file", None):
-        return Path(args.brief_file).read_text(encoding="utf-8")
+        return read_user_text(args.brief_file)
     if args.brief and args.brief != ["-"]:
         return " ".join(args.brief)
     if not sys.stdin.isatty():

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .. import discuss
 from ..config import load_config, paths
-from .common import _caller, _out, detach
+from .common import _caller, _out, detach, read_user_text
 
 
 def started_by_agent() -> str | None:
@@ -31,12 +31,12 @@ def cmd_discuss(a) -> int:
         return 0
     question = " ".join(a.question).strip()
     if a.question_file:
-        question = Path(a.question_file).read_text(encoding="utf-8").strip()
+        question = read_user_text(a.question_file).strip()
     if not question:
         raise ValueError("give the question: ccx discuss \"...\" (or --question-file)")
     cfg = load_config(p)
     names = discuss.participants(cfg, a.with_.split(",") if a.with_ else None)
-    context = Path(a.context_file).read_text(encoding="utf-8") if a.context_file else ""
+    context = read_user_text(a.context_file) if a.context_file else ""
     tiers, why = discuss.tiers(p, names, a.tier)
     est = discuss.estimate(p, names, a.rounds, tier=tiers, cfg=cfg, question=question, context=context)
     if why:
