@@ -17,10 +17,10 @@ def test_add_disallowed_knows_the_alias_and_the_equals_form():
     """A second flag with the same name is of unverified effect (#650): every spelling merges into one value."""
     alias = ["--disallowedTools", "Bash(rm *)"]
     add_disallowed(alias, READ_DENIED_TOOLS)
-    assert alias == ["--disallowedTools", "Bash(rm *) Write Edit NotebookEdit"]
+    assert alias == ["--disallowedTools", "Bash(rm *) Write Edit NotebookEdit PowerShell"]
     joined = ["--disallowed-tools=Edit,Bash(rm *)"]
     add_disallowed(joined, READ_DENIED_TOOLS)
-    assert joined == ["--disallowed-tools=Edit,Bash(rm *) Write NotebookEdit"]
+    assert joined == ["--disallowed-tools=Edit,Bash(rm *) Write NotebookEdit PowerShell"]
     alias_joined = ["--disallowedTools=Agent"]
     add_disallowed(alias_joined, ("Agent", "Write"))
     assert alias_joined == ["--disallowedTools=Agent Write"]
@@ -31,7 +31,7 @@ def test_the_users_alias_flag_in_the_permissions_stays_the_only_deny_flag():
             ' "--disallowedTools", "Bash(rm *)"]\n')
     argv = B.capture("claude", "read", tiers_extra=perm)["argv"]
     assert argv.count("--disallowedTools") == 1 and "--disallowed-tools" not in argv
-    assert {"Write", "Edit", "NotebookEdit"} <= set(argv[argv.index("--disallowedTools") + 1].split())
+    assert {"Write", "Edit", "NotebookEdit", "PowerShell"} <= set(argv[argv.index("--disallowedTools") + 1].split())
 
 
 def test_named_write_tools_reads_every_spelling():
@@ -74,3 +74,12 @@ def test_guard_off_warning_mentions_the_bash_allow(capsys):
 
 def test_write_run_records_nothing():
     assert "read_deny_write_tools" not in B.capture("claude", "write")["record"]
+
+
+def test_a_named_powershell_is_recorded_and_warned_once_777(capsys):
+    assert named_write_tools(["--tools", "Read,Bash,PowerShell"]) == ["PowerShell"]
+    assert named_write_tools(["--allowed-tools", "Read PowerShell(Get-ChildItem *)"]) == ["PowerShell"]
+    tiers = '[claude_subagent]\ntools_read = "Read,Grep,Glob,Bash,PowerShell"\n'
+    rec = B.capture("claude", "read", tiers_extra=tiers)["record"]
+    assert rec["read_deny_write_tools"].startswith("on: denied although you named PowerShell")
+    assert capsys.readouterr().err.count("read mode refuses PowerShell") == 1
