@@ -55,6 +55,14 @@ this note hold the last turn's `subtype`, so a first-turn error among several re
 `recompute_rows` never rewrites a stored `subtype` / `lead_cap_hit`. The 22 published rows (`p4dev` 6, `p4final` 16)
 are single-result, all `success`, so none changes.
 
+Note (2026-12-01, #779): a row judged cost unknown at run time because the `result`'s `session_id` was not the lead's
+stayed unknown only in the live row. Replayed from the row alone, `recompute_rows` compared the row's own `session_id`
+with itself, so `lead_usd` became known and `side_cost_status` became `Pass` (`usd` stayed null because the original
+`cost_complete` was false). The verdict is already in the row as `session_match`, so the replay now also requires
+`session_match is not False`; no field or rule is added. A row without `session_match` replays as before. A replay with
+the stream was already unknown (the stream's id differs from the row's). The 22 published rows (`p4dev` 6, `p4final` 16)
+all store `session_match: true`, so none changes.
+
 Retained development replay (same values for all rows and clean rows):
 
 | Metric | self | ccxlong | ccxlong / self |
