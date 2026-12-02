@@ -1,0 +1,168 @@
+"""#839: an automatic continue whose session another run is using starts a new session instead of failing or sharing
+it; an explicit resume (`ccx resume`, --seat) keeps failing when busy. Fake CLIs only; no fixed sleeps decide a test
+(waits poll for a state, with a deadline)."""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from test_ccx import FAKES, Env
+
+LUNA = ["--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low"]
+LEAD = {"CCX_LEAD_SESSION": "lead-pr839", "CCX_NO_AUTO_ARCHIVE": "1"}
+
+
+class BusyEnv(Env):
+    def start(self, *args, env=None):
+        return subprocess.Popen([sys.executable, str(self.ccx_entrypoint), *args], cwd=self.work, text=True,
+                                env={**self.env, **LEAD, **(env or {})}, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, encoding="utf-8")
+
+    def go(self, *args, env=None, code=0):
+        r = self.ccx(*args, env={**LEAD, **(env or {})})
+        if code is not None:
+            self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return r
+
+    def run_ok(self, *args, env=None):
+        return json.loads(self.go("run", *LUNA, *args, env=env).stdout)
+
+    def rec(self, run_id):
+        return json.loads((self.hub / "ccx" / "runs" / run_id / "run.json").read_text(encoding="utf-8"))
+
+    def wait_running(self, n=1, deadline=60):
+        """Poll until n run records say running with a live ccx process (the child is up), not a sleep."""
+        end = time.monotonic() + deadline
+        while time.monotonic() < end:
+            runs = []
+            for f in (self.hub / "ccx" / "runs").glob("*/run.json"):
+                try:
+                    r = json.loads(f.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if r.get("state") == "running" and r.get("ccx_pid"):
+                    runs.append(r["run_id"])
+            if len(runs) >= n:
+                return runs
+            time.sleep(0.05)
+        self.fail("no running run appeared")
+
+    def finish(self, p):
+        out, err = p.communicate(timeout=120)
+        return p.returncode, out, err
+
+    def claims(self):
+        d = self.hub / "ccx" / "session-claims"
+        return sorted(d.glob("*")) if d.exists() else []
+
+
+SLOW = {"FAKE_STATUS": "hang", "FAKE_HANG_S": "8"}
+
+
+class TestBusyContinue(BusyEnv):
+    def test_idle_session_is_still_continued_and_the_claim_is_let_go(self):
+        a = self.run_ok("x")
+        b = self.run_ok("y")
+        self.assertEqual(b.get("continued_from"), a["run_id"])
+        self.assertEqual(self.rec(b["run_id"])["session_id"], self.rec(a["run_id"])["session_id"])
+        self.assertNotIn("continue_skipped_session_busy", json.dumps(b))
+        self.assertEqual(self.claims(), [])           # each process removed its own claim when it ended
+
+    def test_new_is_unchanged(self):
+        a = self.run_ok("x")
+        b = self.run_ok("--new", "y")
+        self.assertNotIn("continued_from", b)
+        self.assertNotEqual(self.rec(b["run_id"])["session_id"], self.rec(a["run_id"])["session_id"])
+
+    def test_busy_session_gets_a_new_session_not_an_error(self):
+        a = self.run_ok("x")
+        slow = self.start("run", *LUNA, "slow", env=SLOW)
+        try:
+            [slow_id] = self.wait_running()
+            r = self.go("run", *LUNA, "third")                 # exit code 0, not 3
+            c = json.loads(r.stdout)
+            self.assertNotIn("continued_from", c)
+            self.assertNotEqual(self.rec(c["run_id"])["session_id"], self.rec(slow_id)["session_id"])
+            self.assertIsNone(self.rec(c["run_id"])["resumed_from"])
+            self.assertIn("starts a new session and does not continue it", r.stderr)
+            self.assertIn(slow_id, r.stderr)
+            self.assertEqual([w["code"] for w in c["brief_warnings"]], ["continue_skipped_session_busy"])
+            self.assertEqual([w["code"] for w in self.rec(c["run_id"])["brief_warnings"]],
+                             ["continue_skipped_session_busy"])
+        finally:
+            code, _, _ = self.finish(slow)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.rec(slow_id)["resumed_from"], a["run_id"])      # the first took the idle session
+
+    def test_three_started_together_get_three_different_sessions(self):
+        self.run_ok("first")
+        procs = [self.start("run", *LUNA, f"par{i}", env=SLOW) for i in range(3)]
+        outs = [self.finish(p) for p in procs]
+        self.assertEqual([o[0] for o in outs], [0, 0, 0], [o[2] for o in outs])
+        sessions = {self.rec(json.loads(o[1])["run_id"])["session_id"] for o in outs}
+        self.assertEqual(len(sessions), 3)
+        self.assertEqual(self.claims(), [])
+
+    def test_explicit_resume_of_a_busy_session_still_exits_3(self):
+        self.run_ok("first")
+        slow = self.start("run", *LUNA, "slow", env=SLOW)
+        try:
+            [slow_id] = self.wait_running()
+            r = self.go("resume", slow_id, "more", code=3)
+            self.assertIn("is still working in that session", r.stdout + r.stderr)
+        finally:
+            self.finish(slow)
+
+    def test_busy_seat_still_exits_3(self):
+        self.run_ok("--seat", "reviewer", "first")
+        slow = self.start("run", *LUNA, "--seat", "reviewer", "slow", env=SLOW)
+        try:
+            self.wait_running()
+            r = self.go("run", *LUNA, "--seat", "reviewer", "again", code=3)
+            self.assertIn("is still working in that session", r.stdout + r.stderr)
+        finally:
+            self.finish(slow)
+
+
+class TestClaim(BusyEnv):
+    def put_claim(self, run_id, pid, ts, raw=None):
+        sid = self.rec(run_id)["session_id"]
+        d = self.hub / "ccx" / "session-claims"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / sid).write_text(raw if raw is not None else json.dumps({"pid": pid, "ts": ts}), encoding="utf-8")
+
+    def second(self, a, expect_continued):
+        r = self.go("run", *LUNA, "y")
+        b = json.loads(r.stdout)
+        if expect_continued:
+            self.assertEqual(b.get("continued_from"), a["run_id"], r.stderr)
+        else:
+            self.assertNotIn("continued_from", b)
+            self.assertIn("does not continue it", r.stderr)
+            self.assertIn(f"process {os.getpid()}", r.stderr)
+        return b
+
+    def test_a_fresh_claim_of_a_live_process_means_busy(self):
+        a = self.run_ok("x")
+        self.put_claim(a["run_id"], os.getpid(), time.time())
+        self.second(a, False)
+
+    def test_an_old_claim_is_ignored(self):
+        a = self.run_ok("x")
+        self.put_claim(a["run_id"], os.getpid(), time.time() - 3600)
+        self.second(a, True)
+
+    def test_a_claim_of_a_dead_process_is_ignored(self):
+        a = self.run_ok("x")
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        self.put_claim(a["run_id"], dead.pid, time.time())
+        self.second(a, True)
+
+    def test_a_broken_claim_is_ignored(self):
+        a = self.run_ok("x")
+        for raw in ("", "{not json", "[]", '{"pid": "x"}'):
+            self.put_claim(a["run_id"], 0, 0, raw=raw)
+            a = self.second(a, True)                                    # the latest run, for the next round

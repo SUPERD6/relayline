@@ -410,7 +410,9 @@ docs but **not yet checked on a real run**: keep `workspace-write` and let only 
 sub-agent would be expensive, and Claude and Codex can't share a context window anyway. The sub-agent gets the
 brief (the lead's distilled summary), the project background, shared memory and the files themselves. What gives
 continuity is the **sub-session**: the next task from the same conversation, folder and agent within an hour
-continues the same sub-session automatically, so it remembers what it already read and did (`--new` for a fresh one).
+continues the same sub-session automatically, so it remembers what it already read and did (`--new` for a fresh one). If another run is working in that
+sub-session right then (tasks started in parallel), the new task gets a new session instead, with a note on stderr
+and in `brief_warnings` (`continue_skipped_session_busy`); `ccx resume` and `--seat` still fail when their session is busy.
 From Claude Code to a Claude sub-agent, `--fork` can start it from a copy of your whole conversation.
 
 ## Where shared things live

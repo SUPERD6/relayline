@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import sys
 import time
 import uuid
@@ -217,7 +218,60 @@ def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None =
     return None
 
 
-SEAT_WINDOW_SEC = 7 * 86400     # a named seat keeps its session a week (re-reading after the cache expires is
+CLAIM_TTL_SEC = 60      # a claim covers run()'s set-up (until its run.json says running); after that _busy() sees it
+
+
+def _claim_file(p, session_id: str) -> Path:
+    return p.state / "session-claims" / (re.sub(r"[^\w.-]", "_", session_id)[:120] or "_")
+
+
+def claim_session(p, run_id: str) -> str | None:
+    """#839: the session an automatic continue picked must not be in use. Under archive.lock (the one lock the run
+    start-up already takes): a run alive in that session (delegate._busy), or a fresh claim by another live ccx
+    process, means busy -> the reason as text, and the caller starts a new session. Otherwise this process claims it
+    (state/session-claims/<session>: pid + time) and None comes back. Anything unreadable or unwritable (lock timeout,
+    broken claim, no such run) means "no claim": the old behaviour, and never a failed run. Not for `ccx resume` or
+    --seat: a person's explicit choice of a session keeps failing when it is busy."""
+    from ..runners import pid_alive
+    try:
+        prev = ledger.load_run(p, run_id)
+        sid = prev.get("session_id")
+        from ..delegate import _busy
+        from ..sessionguard import lock
+        with lock(p, timeout=5):
+            busy = _busy(p, prev)
+            if busy:
+                return f"run {busy} is working in it"
+            if not sid:
+                return None
+            f = _claim_file(p, sid)
+            try:
+                c = json.loads(f.read_text(encoding="utf-8"))
+                other, ts = int(c["pid"]), float(c["ts"])
+            except (OSError, ValueError, KeyError, TypeError):
+                other, ts = 0, 0.0                      # none, or broken: as none
+            if other and other != os.getpid() and time.time() - ts < CLAIM_TTL_SEC and pid_alive(other):
+                return f"process {other} has just taken it for another run"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps({"pid": os.getpid(), "ts": time.time()}), encoding="utf-8")
+            import atexit
+            atexit.register(release_claim, p, sid)      # the run ended or failed: this process lets go
+    except Exception:  # noqa: BLE001 — a claim that cannot be made never fails the run
+        return None
+    return None
+
+
+def release_claim(p, session_id: str) -> None:
+    """Remove this process's own claim on the session (never another process's); silent when it cannot."""
+    try:
+        f = _claim_file(p, session_id)
+        if int(json.loads(f.read_text(encoding="utf-8")).get("pid", -1)) == os.getpid():
+            f.unlink()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+SEAT_WINDOW_SEC = 7 * 86400    # a named seat keeps its session a week (re-reading after the cache expires is
 SEAT_MAX_DEPTH = 30             # still cheaper than starting over); after 30 tasks it starts fresh
 
 
