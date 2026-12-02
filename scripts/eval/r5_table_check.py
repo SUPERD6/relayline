@@ -32,7 +32,10 @@ def cells(path: Path = ROWS) -> dict[tuple[str, str], dict]:
     for no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if line.strip():
             row = json.loads(line)
-            groups.setdefault((row["tag"], row["arm"]), []).append((no, row))
+            # r6a writes `ccx2` as the arm of two groups (plain, and lead_pick "auto" = the summary's `ccx2@auto-medium`):
+            # `lead_pick` tells them apart (#788). No other tag has the field, so no other group changes.
+            arm = row["arm"] + ("@auto" if row.get("lead_pick") == "auto" else "")
+            groups.setdefault((row["tag"], arm), []).append((no, row))
     out = {}
     for key, rows in groups.items():
         ok = sum(1 for _, r in rows if r["ok"])
