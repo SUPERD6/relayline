@@ -5,8 +5,6 @@ ccx process sees its child end with the request present and writes the final sta
 kind=user_stopped), with everything it parsed so far. Only when that process is gone (killed, crashed, closed
 window) does stop close the record and write the ledger row in its place. ledger.claim_final makes sure only one
 of the two ever does.
-A run that ended with review issues has its fix round running as a run of its own: stop on the first run's id goes to
-that fix round, and says so (#847).
 Past the sub-agent (the run is running its check or the review) there is no process to kill: stop answers
 `requested` after a moment, and the run ends as user_stopped when that step ends (#828).
 """
