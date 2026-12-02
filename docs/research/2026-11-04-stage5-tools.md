@@ -53,7 +53,7 @@ Every new result line retains compact `side_ledger` evidence (including review r
 | `claude_side_usd` | Native Claude lead, including native sub-agents, plus Anthropic-model ledger costs |
 | `codex_side_usd` | OpenAI-model ledger costs |
 | `unknown_side_usd` | Known child amounts without sufficient vendor/model attribution |
-| `side_cost_status` | Pass only when monetary inputs and attribution are complete; otherwise Unknown |
+| `side_cost_status` | Pass only when monetary inputs and attribution are complete; otherwise Unknown. Pass does not mean every row is `cost_complete` and cannot stand in for `cost_unknown`: read both; each verdict path blocks unknown rows row by row, and the P5 gate also requires Pass |
 
 Classify explicit vendor/model, or model names in ledger `rungs`; never guess from a CLI/provider name.
 A multi-vendor ledger row without per-attempt costs is Unknown. Missing or mismatched ledgers keep the entire

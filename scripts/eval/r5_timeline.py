@@ -58,6 +58,9 @@ def lead_stream(text: str) -> dict:
     """What a Claude lead's stream-json says about the lead itself: its requests (assistant messages of its own,
     built-in sub-agent messages left out, each message id once), its tokens per class, the API seconds, total
     seconds and $ of its result event, and the skills it loaded with the Skill tool."""
+    # `usage` and `tokens` are sums of per-message counts; a streamed message's output_tokens is mostly a placeholder,
+    # so output is systematically low (#771). For exact counts use the result event's usage (this turn; modelUsage
+    # is session-cumulative). Not changed: r5 timeline recomputes and published rows depend on these values.
     msgs: dict = {}
     worker: dict = {}
     skills: list[str] = []
