@@ -88,6 +88,9 @@ maintainer checks main's run (`gh run list --branch main --workflow tests -L 3`)
 request reverted, before anything else is merged. A change to platform-specific code (paths, processes, signals,
 worktrees, encodings) runs the full matrix before it is merged: `gh workflow run tests --ref <branch>`.
 
+If the `website` run on main fails, start a new run (push, or `gh workflow run website`) instead of using Re-run failed
+jobs: the same run then holds two `github-pages` artifacts and `deploy-pages` stops with "Multiple artifacts named".
+
 Describe what changed and why, how you tested it, and anything you could not test. The template asks for exactly
 that. By contributing you agree that your work is released under the [MIT license](LICENSE) and that you follow the
 [code of conduct](CODE_OF_CONDUCT.md).
