@@ -400,7 +400,7 @@ def _claude_version() -> str:
     return _CLAUDE_VERSIONS[argv]
 
 
-READ_DENIED_TOOLS = ("Write", "Edit", "NotebookEdit")   # Claude Code's file-writing tools (#734)
+READ_DENIED_TOOLS = ("Write", "Edit", "NotebookEdit", "PowerShell")   # tools that can write files (#734); PowerShell is a shell (#777)
 
 
 _DISALLOWED_FLAGS = ("--disallowed-tools", "--disallowedTools")   # the CLI's two spellings (claude --help)
