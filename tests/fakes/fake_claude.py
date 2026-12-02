@@ -131,7 +131,7 @@ if "[ccx review" in prompt:   # F1 reviewer: FAKE_REVIEW="issues,pass" = the ans
         _end = time.time() + 20
         while not os.path.exists(gate) and time.time() < _end:
             time.sleep(0.05)
-    cf =os.path.join(os.path.dirname(log or "."), "fake-review-count")
+    cf = os.path.join(os.path.dirname(log or "."), "fake-review-count")
     n = int(open(cf).read()) if os.path.exists(cf) else 0
     open(cf, "w").write(str(n + 1))
     v = seq[min(n, len(seq) - 1)]

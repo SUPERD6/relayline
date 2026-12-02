@@ -203,6 +203,8 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
         no.append("this project does not allow merging: `ccx autonomy set L2 --project NAME --auto-merge on`")
     if rules:
         no.append("the project has approval rules: the person merges")
+    if rec.get("stop_requested"):
+        no.append("a stop was requested (`ccx stop`): the person decides")
     if not rec.get("ok") or (rec.get("kind") not in (None, "ok")):
         no.append(f"the run did not end ok ({rec.get('kind') or rec.get('state')})")
     c = rec.get("check") or {}

@@ -126,13 +126,16 @@ class TestStop(StopEnv):
                 child.kill()
 
     def test_stop_as_it_finishes_keeps_the_result(self):
-        # the stop request lands just as the sub-agent finished: its finished work is kept, nothing is lost
+        # the stop request lands just as the sub-agent finished: its finished work is kept, nothing is lost. A review
+        # was still to come (write mode, review auto), so since #828 the run ends as stopped and starts none
         r = self.ccx("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "x",
                      env={"FAKE_STOP_AT_END": "1"})
         out = json.loads(r.stdout)
         self.assertEqual(out["status"], "done", out)
         rec = self.record(out["run_id"])
-        self.assertEqual((rec["state"], rec["kind"], rec["stop_requested"]), ("finished", "ok", True))
+        self.assertEqual((rec["state"], rec["kind"], rec["stop_requested"]), ("stopped", "user_stopped", True))
+        self.assertEqual(rec["result"]["status"], "done")
+        self.assertNotIn("review", rec)
         self.assertEqual(len(self.ledger_rows(out["run_id"])), 1)
 
     def test_stop_and_the_run_closing_at_once_write_one_ledger_row(self):

@@ -10,8 +10,9 @@ from unittest import mock
 
 from test_stop import StopEnv, wait_for
 
-from ccx import ledger, stop as stop_mod
+from ccx import autonomy, ledger, stop as stop_mod
 from ccx.config import Paths
+from ccx.runners import pid_alive
 
 GATE_SCRIPT = (
     "import os, sys, time\n"
@@ -37,7 +38,7 @@ class TestStopDuringCheck(StopEnv):
         env = {"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n", "FAKE_REVIEW": review_seq, **env}
         r = self.ccx("run", "--to", "codex", *(("--model", "gpt-6.2-astra", "--effort", "high") if final else
                                            ("--model", "gpt-6-luna", "--effort", "low")), "--mode", "write",
-                     "--no-fallback", "--no-ab", "--review", "on", "--check", check, "--bg",
+                     "--no-fallback", "--no-ab", "--review", "on", *(("--check", check) if check else ()), "--bg",
                      "change x to 2 in a.py", env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         run_id = json.loads(r.stdout)["run_id"]
@@ -114,10 +115,9 @@ class TestStopDuringCheck(StopEnv):
         self.assertTrue(wait_for(lambda: len(self.codex_calls()) == 2, 30), "the fix round never started")
         self.assertTrue(wait_for(lambda: len(self.reviews()) == 2, 30))
 
-    def test_stop_during_the_review_ends_with_its_verdict_and_no_fix_round(self):
-        # pinned (#828): the review is its own nested run with its own stop file, so a stop on the parent run does not
-        # reach it: it finishes and is recorded. Only the fix round (more spending) is not started
-        run_id = self.start("python -c pass", FAKE_REVIEW_GATE=str(self.review_gate))
+    def stop_in_review(self, review_seq, check="python -c pass"):
+        """A stop while the review runs (it waits on a file). Returns the finished record."""
+        run_id = self.start(check, review_seq=review_seq, FAKE_REVIEW_GATE=str(self.review_gate))
         self.assertTrue(wait_for(lambda: (self.work.parent / "review-gate-828.started").exists()), "no review began")
         r = self.ccx("stop", run_id)
         self.assertEqual(r.returncode, 0, r.stdout)
@@ -126,11 +126,37 @@ class TestStopDuringCheck(StopEnv):
         self.review_gate.write_text("go", encoding="utf-8")
         rec = self.finished(run_id)
         self.assertTrue(rec, "the run never ended")
-        self.assertEqual((rec["state"], rec["kind"], rec["stop_requested"]), ("finished", "review_issues", True))
-        self.assertEqual(rec["review"]["verdict"], "issues")
-        time.sleep(1.5)
+        # wait for the background ccx to exit: only then is "no fix round" settled
+        ccx_pid = rec["ccx_pid"]
+        self.assertTrue(wait_for(lambda: not pid_alive(ccx_pid), 20), "the run's ccx did not exit")
+        return run_id, self.record(run_id)
+
+    def check_stopped_in_review(self, run_id, rec, verdict):
+        # #828: the review is its own nested run, so it is not interrupted and its verdict stays in the record, but
+        # the run ends as stopped (not ok, so no auto-merge) and no fix round starts
+        self.assertEqual((rec["state"], rec["kind"], rec["ok"], rec["stop_requested"]),
+                         ("stopped", "user_stopped", False, True))
+        self.assertEqual(rec["review"]["verdict"], verdict)
         self.assertEqual(len(self.codex_calls()), 1, "a fix round started after the stop")
         self.assertEqual(len(self.reviews()), 1)
+        self.assertEqual([x["kind"] for x in self.ledger_rows(run_id)], ["user_stopped"])
+        m = autonomy.merge(Paths(self.hub), run_id, {"level": "L2", "auto_merge": True}, {})
+        self.assertFalse(m["can_merge"])
+        self.assertTrue(any("stop was requested" in w for w in m["why_not"]), m["why_not"])
+
+    def test_stop_during_the_review_pass_ends_stopped_and_not_ok(self):
+        run_id, rec = self.stop_in_review("pass")
+        self.check_stopped_in_review(run_id, rec, "pass")
+
+    def test_stop_during_the_review_issues_ends_stopped_and_no_fix_round(self):
+        run_id, rec = self.stop_in_review("issues,pass")
+        self.check_stopped_in_review(run_id, rec, "issues")
+
+    def test_stop_during_the_review_of_a_run_without_a_check(self):
+        run_id, rec = self.stop_in_review("pass", check=None)
+        self.assertEqual((rec["state"], rec["kind"], rec["ok"]), ("stopped", "user_stopped", False))
+        self.assertEqual(rec["review"]["verdict"], "pass")
+        self.assertNotIn("check", rec)
 
 
 class TestStopPastTheSubAgent(StopEnv):
