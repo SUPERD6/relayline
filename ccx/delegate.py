@@ -1495,7 +1495,10 @@ def run(req: Request, p: Paths) -> dict:
                     record["attempts"][-1]["check_reason"] = chk["reason"]
                 _write_record(run_dir, record)
                 retry_tail = chk.get("retry_tail", chk["tail"])
-                summary = f"you said done, but `{chk['cmd']}` failed (exit {chk['exit']}):\n{retry_tail[-400:]}"
+                # #856: the retry shows the check in the spelling the first prompt used (shown_check is req.check unless a
+                # Claude write run on Windows was shown the slash form); Codex and a check that is not req.check keep theirs
+                shown = shown_check if (cli == "claude" and chk["cmd"] == req.check) else chk["cmd"]
+                summary = f"you said done, but `{shown}` failed (exit {chk['exit']}):\n{retry_tail[-400:]}"
                 nxt = plan[i + 1]
                 if insensitive_retry and only_baseline(chk):
                     summary = dispatch.sensitivity_prompt(chk)
@@ -1507,7 +1510,7 @@ def run(req: Request, p: Paths) -> dict:
                     # [defaults] focused_retry: the same session, told what failed (~2000 characters of the check's
                     # output) and to fix only that; the ladder itself is unchanged (still the next rung)
                     same = (nxt["model"], nxt["effort"]) == (spec["model"], spec["effort"])
-                    prompt = CHECK_RETRY.format(run_id=run_id, cmd=chk["cmd"], exit=chk["exit"],
+                    prompt = CHECK_RETRY.format(run_id=run_id, cmd=shown, exit=chk["exit"],
                                                 tail=str(retry_tail or "")[-CHECK_TAIL_CHARS:],
                                                 model_line=CHECK_RETRY_SAME if same else CHECK_RETRY_STRONGER)
                     record["attempts"][-1]["retry"] = "focused"
