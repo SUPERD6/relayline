@@ -592,8 +592,8 @@ def telemetry(stream: str) -> dict:
     return {"context_tokens": contexts, "context_first": contexts[0] if contexts else None,
             "context_last": contexts[-1] if contexts else None,
             "cache_read_tokens": sum(int(u.get("cache_read_input_tokens") or 0) for u in messages.values()),
-            # per-message placeholder sums: output_tokens is systematically low (#771); nothing in p4 reads this field.
-            # Use lead_summed_usage / lead_model_usage for exact numbers.
+            # per-message placeholder sums, output_tokens systematically low (#771); nothing in p4 reads this field.
+            # Exact: lead_result_usage (this turn), lead_summed_usage (newer rows); lead_model_usage is cumulative.
             "lead_usage": r5.TL.lead_stream(stream)["usage"]}
 
 
