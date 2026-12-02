@@ -7,6 +7,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -966,6 +967,126 @@ def unchanged(snap: dict | None, since: float | None = None) -> bool | None:
     return True
 
 
+UNDO_NAMES_MAX = 8
+
+
+def _names(names: list[str]) -> str:
+    """At most UNDO_NAMES_MAX file names, then how many more and the total."""
+    shown = ", ".join(names[:UNDO_NAMES_MAX])
+    return shown + (f" (+{len(names) - UNDO_NAMES_MAX} more, {len(names)} in all)" if len(names) > UNDO_NAMES_MAX else "")
+
+
+def _undo_foreign(p: Paths, run_id: str, snap: dict, repo: Path, restore: list[str], new_files: list[str],
+                  piece: str | None) -> dict:
+    """#833: what the preview can say about the files undo would touch. `late_new` / `late_tracked`: new or changed
+    since the run ended (undo.json's `after`, written for every write run): proof they are not this run's work;
+    `late_tracked` is None when that cannot be told (an older run without `after`, or git cannot say). `unnamed`: not
+    among the files the agent said it changed and not already in a list above (only a hint: the agent may
+    under-report). What another session wrote *during* the run looks like the run's own work and cannot be told apart,
+    which is why every tracked file put back is copied first (`copyable`). `deleted`: tracked files gone now, which
+    undo just restores. `dirs`: tracked paths that are folders now (#870): undo cannot handle those."""
+    import stat
+    after = snap.get("after") if isinstance(snap.get("after"), dict) else {}
+    kind: dict[str, str] = {}
+    for rel in restore:
+        try:
+            mode = os.lstat(repo / rel).st_mode
+            kind[rel] = "file" if stat.S_ISREG(mode) else "dir" if stat.S_ISDIR(mode) else "other"
+        except OSError:
+            kind[rel] = "gone"
+    dirs = [r for r in restore if kind[r] == "dir"]
+
+    def inside(n: str) -> bool:
+        return any(n == d or n.startswith(d.rstrip("/") + "/") for d in dirs)
+    late_new: list[str] = []
+    late_tracked: list[str] | None = None
+    if isinstance(after.get("untracked"), list):
+        ended = {_unquote(n) for n in after["untracked"]}
+        late_new = [n for n in new_files if n not in ended and not inside(n)]
+    if after.get("tree"):
+        rc, changed = _git_z(repo, "diff", "--name-only", str(after["tree"]))
+        if rc == 0:
+            now = set(changed)
+            late_tracked = [n for n in restore if n in now and kind[n] == "file"]
+    unnamed: list[str] = []
+    if piece is None and not snap.get("chain_from"):
+        try:
+            said = ledger.load_run(p, run_id).get("result", {}).get("files_changed") or []
+        except (OSError, ValueError, KeyError, AttributeError):
+            said = []
+        if said:
+            from .merge import _norm, _under
+            names = []
+            for x in said:
+                x = str(x).strip()
+                if os.path.isabs(x):              # the agent may name a file by its full path
+                    try:
+                        x = Path(x).resolve().relative_to(repo.resolve()).as_posix()
+                    except (OSError, ValueError):
+                        pass
+                if x:
+                    names.append(x)
+            declared = {_norm(x) for x in names}
+            listed = set(late_new) | set(late_tracked or [])
+            unnamed = [n for n in [*restore, *new_files] if n not in listed and not inside(n)
+                       and not _under(_norm(n), declared)]
+    return {"late_new": late_new, "late_tracked": late_tracked, "unnamed": unnamed, "dirs": dirs,
+            "copyable": [r for r in restore if kind[r] == "file"], "deleted": [r for r in restore if kind[r] == "gone"]}
+
+
+def _foreign_warning(run_id: str, f: dict, restore: list[str]) -> str:
+    """The sentences for the preview's `warning` (#833): which files are not this run's work, and what --apply does
+    to the tracked files it puts back. Empty when there is nothing to say."""
+    trash = f".ccx/undo/{run_id}/"
+    out = []
+    if f["late_new"]:
+        out.append(f"new since the run ended, --apply moves them aside into {trash}: {_names(f['late_new'])}")
+    if f["late_tracked"]:
+        out.append(f"tracked files changed since the run ended (not this run's work): {_names(f['late_tracked'])}")
+    if f["late_tracked"] is None and restore:
+        out.append("this run has no end-of-run record, so what changed after it cannot be told")
+    if f["unnamed"]:
+        out.append("not in the files the agent said it changed (may be another session's, or unreported): "
+                   f"{_names(f['unnamed'])}")
+    if f["copyable"]:
+        out.append(f"--apply first copies the {len(f['copyable'])} tracked file(s) it puts back that exist now into "
+                   f"{trash} (a file whose copy fails is not put back), then puts them back to their content from "
+                   f"before the run (edits made since, by anyone, are gone from the folder): {_names(f['copyable'])}")
+    if f["deleted"]:
+        out.append(f"tracked files that are gone now, --apply restores them: {_names(f['deleted'])}")
+    if f["dirs"]:
+        out.append(f"tracked paths that are folders now: {_names(f['dirs'])}; --apply would delete the folder with "
+                   "everything in it and cannot copy or move aside what is inside (#870): put those back by hand")
+    return "; ".join(out)
+
+
+def _free_root(trash: Path, rels: list[str]) -> Path:
+    """Where this apply's copies and moved-aside files go: `.ccx/undo/<run>/` as always, unless any of the paths is
+    taken there already (an earlier apply of the same run): then `apply-2/`, `apply-3/`, ... inside it. Nothing that
+    is already there is ever overwritten."""
+    root, n = trash, 1
+    while any(os.path.lexists(root / r) for r in rels) or (root != trash and os.path.lexists(root)):
+        n += 1
+        root = trash / f"apply-{n}"
+    return root
+
+
+def _copy_aside(src: Path, dst: Path) -> None:
+    """Copy src to dst (which does not exist): to a temporary name first, so a failure leaves neither a partial nor
+    an empty file under the final name."""
+    tmp = dst.with_name(dst.name + ".ccx-tmp")
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None) -> dict:
     """Put back the files a write run changed. Dry run unless apply. New files are moved aside, not deleted.
     Undoing is not a verdict by itself (people undo to try again, or to split the work); `wrong` says it was.
@@ -1006,6 +1127,10 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
                           "these files after the run")
         if wrong:
             out["wrong_scope"] = f"only {run_id} is recorded as wrong; `ccx verify` the earlier runs yourself"
+    foreign = _undo_foreign(p, run_id, snap, repo, restore, new_files, piece) if not git_failed else None
+    note = _foreign_warning(run_id, foreign, restore) if foreign else ""
+    if note and "warning" in out:
+        out["warning"] += ". " + note
     if git_failed:
         # git could not list them (base commit gone after a gc or rebase, repo moved): say so, never "nothing to undo"
         out["git_error"] = (f"git could not list the run's files (diff exit {rc_d}, ls-files exit {rc_u}; base "
@@ -1015,17 +1140,39 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         del out["warning"]
         out["nothing_to_undo"] = "this run left no changed or new files: there is nothing to undo"
     if apply:
-        if restore:
-            rc, msg = _git(repo, "--literal-pathspecs", "checkout", base, "--", *restore)
+        backed_up: list[str] = []
+        not_restored: list[str] = []
+        if foreign is not None:
+            copyable = foreign["copyable"]
+        else:                                # git could not list the run's files: copy whatever regular file is there
+            copyable = [x for x in restore if (repo / x).is_file() and not (repo / x).is_symlink()]
+        # #833: a tracked file put back loses what is in it now, and nothing tells which of that is the run's own
+        # work (another session may have written there during the run): every such file is copied first, next to
+        # the files moved aside. A file whose copy fails is not put back.
+        trash = _free_root(repo / ".ccx" / "undo" / run_id, [*copyable, *new_files])
+        for rel in copyable:
+            try:
+                _copy_aside(repo / rel, trash / rel)
+                backed_up.append(rel)
+            except OSError:
+                not_restored.append(rel)
+        todo = [x for x in restore if x not in not_restored]
+        if todo:
+            rc, msg = _git(repo, "--literal-pathspecs", "checkout", base, "--", *todo)
             if rc != 0:
                 raise RuntimeError("git checkout failed: " + msg)
-        trash = repo / ".ccx" / "undo" / run_id
         for rel in new_files:
             src = repo / rel
             dst = trash / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             os.replace(src, dst)
-        out.update(applied=True, moved_to=str(trash) if new_files else None)
+        out.update(applied=True, moved_to=str(trash) if new_files or backed_up else None)
+        if backed_up:
+            out["backed_up"] = backed_up
+        if not_restored:
+            out["not_restored"] = not_restored
+            out["warning"] = (out.get("warning", "") + ". " if out.get("warning") else "") + (
+                f"NOT put back, because a copy of what is there now could not be made first: {_names(not_restored)}")
         if piece is not None:            # one piece of a merged run: the run itself stands, no verdict
             ledger.append_event(p, {"type": "undo", "run_id": run_id, "piece": piece, "reason": "undone",
                                     "wrong": False, "ts": time.time()})

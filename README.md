@@ -114,7 +114,10 @@ ccx run --to codex --brief-file task.md
 - `ccx stop <run>` stops a running delegation and its whole process tree; `ccx resume <run>` continues it later
   (when the record has the agent's session).
 - `ccx undo <run>` shows what it would put back from ccx's own snapshot of the folder; `--apply` puts it back (new
-  files are moved aside, not deleted; in a git repository, and your own later edits to those files go back too).
+  files are moved aside, not deleted; in a git repository, and edits made to those files after the run, by you or by
+  another session, go back too: the preview names the files that changed since the run ended and what `--apply` does to
+  them, and every tracked file it puts back is first copied to `.ccx/undo/<run>/`, nothing there is overwritten (a
+  second `--apply` of the same run uses `apply-2/` inside it), and big files take disk space twice, #833).
 - `--worktree` runs a piece on its own branch: nothing touches yours until it is merged.
 - Autonomy, per project (`ccx autonomy set`; it gates a project's dispatches, `ccx run --project` / `--autonomy`, not a
   plain `ccx run`): **L0** only proposes; **L1** (the default) runs read-only work and stops
