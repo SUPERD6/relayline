@@ -1178,6 +1178,9 @@ def run(req: Request, p: Paths) -> dict:
             from .readguard import git_guard_env, parse_config_parameters
             base = {**os.environ, **env}
             env.update(git_guard_env(base, run_dir))
+            # #805: Claude Code's own start-up `git status` (the prompt's git snapshot) is not a Bash call, so neither the
+            # hook nor the entries above reach it. Forced to "1" even when the caller set another value: only tightens
+            env["CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"] = "1"
             # the caller's `git -c` settings became entries ahead of ours; what could not be read is dropped, said here
             lost = parse_config_parameters(next((v for k, v in base.items() if k.upper() == "GIT_CONFIG_PARAMETERS"),
                                                 ""))[1]
