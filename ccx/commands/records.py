@@ -68,7 +68,10 @@ def cmd_archive(a) -> int:
 
 
 def cmd_undo(a) -> int:
-    _out(undo(paths(), a.run_id, a.apply, wrong=a.wrong, piece=getattr(a, "piece", None)))
+    out = undo(paths(), a.run_id, a.apply, wrong=a.wrong, piece=getattr(a, "piece", None))
+    _out(out)
+    if out.get("refused"):                  # #870: asked to apply, nothing was done: exit 2, as "not done" elsewhere
+        return 2
     if a.apply and a.wrong:
         from ..ability import after_verdict
         after_verdict(paths())
