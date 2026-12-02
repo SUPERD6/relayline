@@ -71,7 +71,7 @@ ccx undo <run_id>            # 不想要：先显示会还原什么；加 --appl
 ```
 
 只有 ccx 自己跑你的 `--check` 通过了，这次运行才算过；`--review on` 让另一家的模型读改动；JSON 结果里有运行 id 和 `check`，跑过审查时还有 `review` 结论；花费在
-最后一个字段 `recap` 里（`... check=passed review=pass cost=~$0.0026`，API 等价估算）。可能改文件、却没给 `--check` 的运行，会在 stderr 提醒一行。
+最后一个字段 `recap` 里（`... check=passed review=pass cost=~$0.0026`，API 等价估算；CLI 自己报了金额且显示不同时，`recap` 会附上 `(cli $0.52)`，见[花费数字从哪来](docs/features.zh.md#一次运行的花费数字从哪来759)）。可能改文件、却没给 `--check` 的运行，会在 stderr 提醒一行。
 
 `ccx -h` 只列日常命令（run、resume、show、verify、q、undo、ui、mem 等）；`ccx advanced`（等于 `ccx -h --all`）列出所有分组：智能体之间互相调用的（board、say、reply、peek）、进阶（hub、多个项目、安装）、维护，开发者用的（trial、ab、bench 等）放在最后，也可以写成 `ccx dev <命令>`。一个命令都没删，旧写法照常能用（[命令](docs/features.zh.md#命令日常的在前一个不删)）。
 
