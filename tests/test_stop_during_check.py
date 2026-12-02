@@ -89,7 +89,8 @@ class TestStopDuringCheck(StopEnv):
         self.assertEqual(rec.get("pid"), None)
         shown = json.loads(self.ccx("show", run_id).stdout)      # #848: stopped, not failed; the hint says what passed
         self.assertEqual((shown["headline"], shown["ok"], shown["kind"]), ("STOPPED", False, "user_stopped"))
-        self.assertIn("had passed", shown["hint"])
+        self.assertIn("acceptance check passed, but not independent evidence", shown["hint"])   # a non-pytest check
+        self.assertIn("what it covers is unknown", shown["hint"])                             # said as the headline reads it
         self.assertNotIn("ccx resume", shown["hint"])
 
     def test_stop_during_the_final_check_of_the_last_rung(self):

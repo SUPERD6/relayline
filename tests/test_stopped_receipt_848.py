@@ -66,6 +66,27 @@ def test_hint_after_a_passed_check_says_look_first_and_does_not_send_to_resume()
     assert "continue later" not in res["hint"]
 
 
+@pytest.mark.parametrize(("check", "expect"), [
+    ({"cmd": "x", "passed": True, "exit": 0, "covers_unknown": True}, "what it covers is unknown"),
+    ({"cmd": "x", "passed": True, "exit": 0, "weak": True, "note": "no assert"}, "weak"),
+    ({"cmd": "x", "passed": True, "exit": 0, "unchanged_tree": True}, "unchanged"),
+    ({"cmd": "x", "passed": True, "exit": 0, "covers": {"self_authored": True}}, "only tests the sub-agent wrote"),
+    ({"cmd": "x", "passed": True, "exit": 0, "basis_changed": True}, "its basis changed"),
+])
+def test_a_weak_pass_is_not_called_plain_passed(check, expect):
+    hint = compact(stopped(check))["hint"]
+    assert expect in hint and "had passed" not in hint
+    assert "look at the result first" in hint and "ccx resume" not in hint
+    assert expect in human_summary(stopped(check), compact(stopped(check)))[0]
+
+
+def test_a_check_with_no_verdict_is_not_failed_exit_none():
+    for chk in ({"cmd": "x", "passed": None, "exit": None}, {"cmd": "x", "passed": None, "exit": 0}):
+        hint = compact(stopped(chk))["hint"]
+        assert "no result" in hint and "None" not in hint and "failed" not in hint
+        assert "ccx resume" in hint
+
+
 def test_hint_after_a_failed_check_and_with_no_check_still_points_to_resume():
     failed = compact(stopped({"cmd": "x", "passed": False, "exit": 3}))["hint"]
     assert "check failed (exit 3)" in failed and "ccx resume 20261202-000000-848a" in failed
