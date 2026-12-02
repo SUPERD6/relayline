@@ -35,12 +35,14 @@ started ccx (`ccx resume <run_id> --check "..."`).
 How it is decided: before the run, ccx looks the first word up on the check's PATH (on Windows with cmd.exe also in
 the task directory, unless `NoDefaultCurrentDirectoryInExePath` is set, as `[check] no_cwd_exe` does). The check is
 marked broken only if it then also failed with a nonzero exit, and cmd.exe's own "not recognized" has exit 1 in the
-system's language, so there the unfound word is the evidence. POSIX sh and Git Bash must also exit 127.
+system's language, so there the unfound word is the evidence. A POSIX shell must also exit 127. Git Bash on Windows
+is never judged: it adds its own `usr/bin` (`sh`, `env`, ...) to PATH, which a Windows PATH lookup cannot see.
 
 Deliberately **not** judged (stays `check_failed`; a miss is cheaper than calling a real test failure "broken"):
 a program found on PATH whose tests fail (any exit code); a path (`./tool`, `.\tool`, `C:\...`, `dir/tool`); a quoted
-first word; `NAME=value prog`; shell commands (cmd.exe's internal commands from `cmd /?`, such as `echo`, `dir`,
-`cd`, `set`, `if`, `for`, `call`, `type`, `rem`; the builtins and reserved words of POSIX sh/bash, such as `cd`,
+first word; a PATH entry that is not absolute (`.`, `node_modules/.bin`, `C:sub`, an empty entry on POSIX),
+because the shell resolves it in the task directory and ccx cannot; `NAME=value prog`; shell commands (cmd.exe's internal commands from `cmd /?`, such as `echo`, `dir`,
+`cd`, `set`, `if`, `for`, `call`, `type`, `rem`, also written without a space such as `cd..` or `echo.`; the builtins and reserved words of POSIX sh/bash, such as `cd`,
 `export`, `exit`, `test`); a command with `|`, `||`, `&`, `;` or a newline after the first word (`a && b` is judged by
 `a` only); `python -m missing_module` and a missing script (`ModuleNotFoundError` may be what the sub-agent's change
 did); a program that is missing only later in the command.

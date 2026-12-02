@@ -29,12 +29,13 @@ PATH（`ccx resume <run_id> --check "..."`）。
 
 判断方式：跑之前先在验收的 PATH 上查第一个词（Windows 的 cmd.exe 另外查任务目录，除非设了
 `NoDefaultCurrentDirectoryInExePath`，`[check] no_cwd_exe` 就是这么做的）。查不到、而且验收确实失败（退出码非 0）才标
-broken；cmd.exe 的“不是内部或外部命令”退出码是 1、文字随系统语言变，所以那里靠“找不到这个词”作证据。POSIX sh 和
-Git Bash 还要求退出码是 127。
+broken；cmd.exe 的“不是内部或外部命令”退出码是 1、文字随系统语言变，所以那里靠“找不到这个词”作证据。POSIX sh 还要求退出码是 127。Windows 上走 Git Bash 的命令一律不判：Git Bash 会自己把 `usr/bin`（`sh`、`env` 等）加进 PATH，
+Windows 的 PATH 查找看不到它们。
 
 故意**不判**（仍是 `check_failed`；漏判比把真实的测试失败说成“跑不起来”代价小）：PATH 上找得到的程序测试失败
-（任何退出码）；带路径的写法（`./tool`、`.\tool`、`C:\...`、`dir/tool`）；带引号的第一个词；`NAME=value prog`；shell 自己的命令
-（cmd.exe 的内部命令，见 `cmd /?`，如 `echo`、`dir`、`cd`、`set`、`if`、`for`、`call`、`type`、`rem`；POSIX sh/bash 的内建命令和保留字，
+（任何退出码）；带路径的写法（`./tool`、`.\tool`、`C:\...`、`dir/tool`）；带引号的第一个词；PATH 里有不是绝对路径的项（`.`、`node_modules/.bin`、`C:sub`，POSIX 上还有空项），
+因为 shell 会在任务目录里解析它，ccx 看不到；`NAME=value prog`；shell 自己的命令
+（cmd.exe 的内部命令，见 `cmd /?`，如 `echo`、`dir`、`cd`、`set`、`if`、`for`、`call`、`type`、`rem`，连写如 `cd..`、`echo.` 也算；POSIX sh/bash 的内建命令和保留字，
 如 `cd`、`export`、`exit`、`test`）；第一个词之后带 `|`、`||`、`&`、`;` 或换行的命令（`a && b` 只看 `a`）；
 `python -m 缺的模块` 和缺脚本（`ModuleNotFoundError` 可能就是子 agent 的改动造成的）；程序只是命令后半段才找不到。
 

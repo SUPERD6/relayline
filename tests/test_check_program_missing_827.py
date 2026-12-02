@@ -150,26 +150,40 @@ def test_semicolon_lists_are_not_judged(tmp_path):
     assert not out["passed"] and "status" not in out
 
 
+def git_cmd_only_env(nd):
+    """What a person's terminal usually has: Git's `cmd` directory on PATH, not `usr\\bin` (Git Bash adds that itself),
+    so `sh` and `env` are invisible to a Windows PATH lookup. Built explicitly: the session PATH may carry usr\\bin."""
+    gitdir = next((Path(d) for d in os.environ["PATH"].split(os.pathsep)
+                   if d and Path(d).name.lower() == "cmd" and (Path(d) / "git.exe").is_file()), None)
+    if gitdir is None:
+        pytest.skip("no Git\\cmd on PATH")
+    env = make_env(nd)
+    env["PATH"] = os.pathsep.join([str(gitdir), os.path.join(os.environ["SystemRoot"], "System32")])
+    assert find_bash(env), "Git Bash must be found from Git\\cmd alone"
+    return env
+
+
 @pytest.mark.skipif(not NT or not find_bash(os.environ), reason="needs Git Bash on Windows")
 @pytest.mark.parametrize("nd", NOT_FOUND)
-def test_git_bash_unknown_program_127_is_broken_and_found_program_is_not(tmp_path, nd):
-    out = check("nosuchprog827 $HOME", tmp_path, nd)               # $HOME: bash syntax, so Git Bash runs it
-    assert out["exit"] == 127 and is_broken(out)
-    tool(tmp_path / "bin", "tool827", 1)                            # a .cmd: Windows PATH finds it, bash does not (127)
-    out = check("tool827 $HOME", tmp_path, nd, [tmp_path / "bin"])
-    assert out["exit"] == 127 and "status" not in out               # resolved, so not judged
-    (tmp_path / "bin" / "script827").write_text("#!/bin/sh\nexit 1\n")   # bash runs it; the Windows lookup cannot see it
-    out = check("script827 $HOME", tmp_path, nd, [tmp_path / "bin"])
-    assert out["exit"] == 1 and "status" not in out                 # unresolved but exit 1, not 127: not judged
-    out = check("grep -q nosuchword827 $HOME/nosuchfile827", tmp_path, nd)     # a /usr/bin program, not on PATH
-    assert "program not found" not in out.get("broken", "")
+@pytest.mark.parametrize("cmd", [
+    "nosuchprog827 \"$HOME\"",                       # Git Bash says 127; on Windows the lookup is not trusted there
+    "sh -c 'exit 127' \"$HOME\"",                    # `sh` is Git Bash's own (usr/bin), not on the Windows PATH
+    "env FOO=1 ./build/test_bin827 \"$HOME\"",       # the missing thing is the product, not `env`
+    "FOO=1 nosuchprog827", "export FOO=1 && nosuchprog827", "export FOO=1 && cd nosuchdir827",
+])
+def test_git_bash_checks_are_never_judged(tmp_path, nd, cmd):
+    work = tmp_path / "work"
+    work.mkdir()
+    out = workspace.run_check(cmd, work, env=git_cmd_only_env(nd), timeout=60)
+    assert not out["passed"] and out["exit"] != 0
+    assert "status" not in out, out                                  # check_failed, as before this change
 
 
 @pytest.mark.skipif(not NT or not find_bash(os.environ), reason="needs Git Bash on Windows")
-def test_bash_syntax_prefix_and_export_are_not_judged(tmp_path):
-    for cmd in ("FOO=1 nosuchprog827", "export FOO=1 && nosuchprog827", "export FOO=1 && cd nosuchdir827"):
-        out = check(cmd, tmp_path)
-        assert not out["passed"] and "program not found" not in out.get("broken", ""), cmd
+def test_git_bash_program_on_the_session_path_is_never_judged(tmp_path):
+    tool(tmp_path / "bin", "tool827", 1)                             # a .cmd: bash does not run it (127)
+    out = check("tool827 \"$HOME\"", tmp_path, None, [tmp_path / "bin"])
+    assert out["exit"] == 127 and "status" not in out
 
 
 @posix
@@ -182,6 +196,49 @@ def test_posix_env_prefix_is_not_judged(tmp_path):
 def test_posix_missing_program_is_broken_only_on_127(tmp_path):
     out = check("nosuchprog827", tmp_path)
     assert out["exit"] == 127 and is_broken(out)
+
+
+@win
+@pytest.mark.parametrize("nd", NOT_FOUND)
+@pytest.mark.parametrize("entry", ["nm827\\.bin", "."])
+def test_program_found_through_a_relative_path_entry_is_not_judged(tmp_path, nd, entry):
+    work = tmp_path / "work"
+    (work / entry).mkdir(parents=True, exist_ok=True)
+    (work / entry / "jest830.cmd").write_text("@echo off\r\necho x>\"%~dp0ran830.marker\"\r\nexit /b 1\r\n")
+    out = check("jest830 --ci", tmp_path, nd, [entry])               # cmd.exe resolves the entry in the task directory
+    assert (work / entry / "ran830.marker").exists()                 # the program ran, and its tests failed
+    assert out["exit"] == 1 and not out["passed"] and "status" not in out
+
+
+@posix
+@pytest.mark.parametrize("entry", ["bin827", "", "."])
+def test_posix_program_found_through_a_relative_path_entry_is_not_judged(tmp_path, entry):
+    work = tmp_path / "work"
+    (work / (entry or ".")).mkdir(parents=True, exist_ok=True)
+    tool(work / (entry or "."), "tool827", 127)                      # found by sh in the task directory, exits 127 itself
+    out = check("tool827", tmp_path, None, [entry])
+    assert out["exit"] == 127 and "status" not in out
+
+
+@win
+@pytest.mark.parametrize("nd", NOT_FOUND)
+@pytest.mark.parametrize("head", ["cd..", "cd.", "echo.", "echo:", "echo,", "dir.", "dir/b", "cd\\", "echo(", "set/a x=1",
+                                  "type nul"])
+def test_cmd_internal_commands_written_without_a_space_are_not_judged(tmp_path, nd, head):
+    py = Path(sys.executable).name
+    out = check(f'{head} && {py} -c "raise SystemExit(1)"', tmp_path, nd)
+    assert out["exit"] == 1 and "status" not in out, out
+
+
+@win
+def test_pathext_of_the_check_env_decides_what_is_found(tmp_path):
+    tool(tmp_path / "bin", "tool827", 1)
+    env = make_env(None, [tmp_path / "bin"])
+    env["PATHEXT"] = ".EXE;.BAT"                                     # no .CMD: cmd.exe cannot run tool827.cmd either
+    work = tmp_path / "work"
+    work.mkdir()
+    out = workspace.run_check("tool827", work, env=env, timeout=60)
+    assert is_broken(out)
 
 
 @win
@@ -200,6 +257,7 @@ def test_cmd_does_not_look_in_the_task_directory_when_the_variable_is_set(tmp_pa
     (work / "tool827.cmd").write_text("@echo off\r\nexit /b 1\r\n")
     out = check("tool827", tmp_path, "1")                          # not found: the check could not run
     assert is_broken(out) and "tool827" in out["broken"]
+    assert ".\\tool827.cmd" in out["broken"] and "not on PATH" not in out["broken"]   # the way out, not a PATH hunt
 
 
 @win
@@ -214,17 +272,35 @@ def test_no_cwd_exe_switch_makes_a_task_directory_program_not_found(tmp_path):
     assert ".\\tool827.cmd" in out["tail"].lower()                  # the #760 hint is still there
 
 
-def test_first_word_rules_without_a_shell(tmp_path, monkeypatch):
+def test_first_word_rules_without_a_shell(tmp_path):
     f = workspace._unresolved_program
-    env = {"PATH": str(tmp_path)}
-    assert f("nosuch827 --x", tmp_path, env, True) == "nosuch827"
-    assert f("nosuch827", tmp_path, env, True) == "nosuch827"
+    env = {"PATH": str(tmp_path)}                                    # one absolute entry, on either platform
+    sh = not NT
+    assert f("nosuch827 --x", tmp_path, env, sh) == "nosuch827"
+    assert f("nosuch827", tmp_path, env, sh) == "nosuch827"
+    assert f("nosuch827 && x", tmp_path, env, sh) == "nosuch827"
     for same in ('"nosuch827" x', "'nosuch827' x", "./nosuch827", "FOO=1 nosuch827", "$X nosuch827", "%X% y", "-x",
                  "nosuch827 | y", "nosuch827 || y", "nosuch827 & y", "nosuch827; y", "nosuch827\ny", "nosuch827 `y`",
-                 "nosuch827 $(y)", "cd x", "echo x", "export X=1", "exit 1", "if x", ""):
-        assert f(same, tmp_path, env, True) == "", same
-    assert f("dir x", tmp_path, env, False) == "" and f("echo x", tmp_path, env, False) == ""
-    assert f("nosuch827 && x", tmp_path, env, False) == "nosuch827"
+                 "nosuch827 $(y)", "cd x", "echo x", "exit 1", "if x", ""):
+        assert f(same, tmp_path, env, sh) == "", same
+    assert f("export X=1", tmp_path, env, True) == ""
+
+
+def test_relative_path_entries_are_recognised():
+    r = workspace._relative_path_entry
+    assert r("/usr/bin:/bin", True) is False
+    assert all(r(p, True) for p in ("/usr/bin:", ":/usr/bin", "/usr/bin:.", "/usr/bin:node_modules/.bin", "~/bin"))
+    assert r("C:\\Windows;C:/bin;\\\\srv\\share;;%X%\\bin;\"D:\\x y\"", False) is False   # empty and %VAR% too
+    assert all(r("C:\\Windows;" + p, False) for p in ("nm\\.bin", ".", "C:sub", "\\sub", "bin", "..\\x"))
+
+
+@win
+def test_cmd_internal_commands_are_recognised_by_their_letters(tmp_path):
+    f = workspace._unresolved_program
+    env = {"PATH": str(tmp_path)}
+    for w in ("cd..", "cd.", "echo.", "echo:", "echo,", "dir.", "rem.", "type.", "ECHO.", "set/a"):
+        assert f(w + " && x", tmp_path, env, False) == "", w
+    assert f("echoes x", tmp_path, env, False) == "echoes"            # only the letters before a dot or digit count
 
 
 class TestCheckMissingProgramCli(Env):
