@@ -2097,7 +2097,8 @@ def compact(record: dict) -> dict:
                         **({"weak": c["weak"], "note": c["note"]} if c.get("weak") else {}),
                         **({"status": "check_broken"} if c.get("broken") else {})}
         for key in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
-                    "baseline_comparison", "new_failures", "sensitivity", "fixed_cases", "sensitivity_seconds"):
+                    "baseline_comparison", "new_failures", "sensitivity", "fixed_cases", "sensitivity_seconds",
+                    "program_from_task_dir"):
             if key in c:
                 out["check"][key] = c[key]
         if c.get("sensitivity") == "insensitive":
