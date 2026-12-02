@@ -127,6 +127,11 @@ def claude_request_usages(lines) -> list[dict]:
     """One usage_dict per request of the main conversation (same selection and de-duplication by message.id as
     `claude_inputs`; a message repeated per content block keeps its last line). Used to price a request by its own
     prompt length (learn.price_usd `requests=`, #759); [] when the stream has none."""
+    return list(_usages_by_id(lines).values())
+
+
+def _usages_by_id(lines) -> dict:
+    """`claude_request_usages` keyed by message id (a message without an id gets its position), in order."""
     from .runners import usage_dict
     by_id: dict = {}
     order: list = []
@@ -150,7 +155,7 @@ def claude_request_usages(lines) -> list[dict]:
         by_id[key] = usage_dict(fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
                                 write_1h=cc.get("ephemeral_1h_input_tokens", 0) or 0,
                                 cached=u.get("cache_read_input_tokens", 0) or 0, out=u.get("output_tokens", 0) or 0)
-    return [by_id[k] for k in order]
+    return {k: by_id[k] for k in order}
 
 
 def attempt_lines(stdout: str, sid: str | None, cwd: Path | str | None, since: float = 0.0,
@@ -212,7 +217,11 @@ def priced_requests(stdout: str, sid: str | None, cwd: Path | str | None, since:
     The stream-json `output_tokens` of an assistant message is a placeholder written when the message starts (264 /
     309 / 364 against 65,852 / 54,227 / 66,769 in `modelUsage`, three Haiku streams of the #811 review), so a long
     request's output surcharge was nearly all missed. The transcript's rows hold the final numbers, so the requests
-    are taken from the attempt's window of the transcript (`attempt_lines`).
+    are taken from the attempt's window of the transcript (`attempt_lines`), merged by message id with the stream's:
+    a message in both is taken from the transcript (same input, final output), one only in the stream is kept as the
+    stream has it. The transcript can lack the last rows (a process killed hard, a late flush); without the merge the
+    request they held, and its input surcharge, would drop out and the estimate could fall BELOW the old one. With
+    it every field of every request is at least what the stream had, so the estimate never goes down.
 
     One check guards it: the window's main-conversation requests must not add up to more than `base`, the attempt's
     own totals (`modelUsage`, or its growth over the earlier total, #817), field by field. More than the total means
@@ -224,7 +233,9 @@ def priced_requests(stdout: str, sid: str | None, cwd: Path | str | None, since:
     try:
         if not base:
             return stream
-        reqs = claude_request_usages(attempt_lines(stdout, sid, cwd, since, home))
+        merged = _usages_by_id(stdout.splitlines())
+        merged.update(_usages_by_id(attempt_lines(stdout, sid, cwd, since, home)))
+        reqs = list(merged.values())
         for k in _SUM_KEYS:
             if sum(r.get(k, 0) or 0 for r in reqs) > (base.get(k, 0) or 0):
                 return stream

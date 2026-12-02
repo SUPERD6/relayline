@@ -371,14 +371,17 @@ long_prompt_mult`）。运行内部子智能体的请求没有逐条记录，仍
 输出平均分给各请求的估计）。transcript 里的行是最终值（906 份会话、59,338 条消息：同一消息 id 从没出现两个不同的
 输出；78 次单次尝试的运行与 `modelUsage` 逐字一致），所以每次尝试一结束，ccx 就从会话 transcript 读这次尝试的请求，
 只取时间戳不早于该次尝试开始的行（`reqstats.attempt_lines`，与 #813 同一个窗口，续用会话时以前的请求不算进来），
-长请求按真实输出加价。读取发生在 `sessions.archive=after_run` 移走文件之前。另有一道检查：窗口里主对话各请求的
+长请求按真实输出加价。transcript 的请求按消息 id 与 stream 的合并：两边都有的取 transcript 的，只在 stream 里有的
+（transcript 最后一行还没写进去）保留 stream 的，这样不会丢掉任何请求和它的输入加价，估算不会比这次改动之前更低。读取发生在 `sessions.archive=after_run` 移走文件之前。另有一道检查：窗口里主对话各请求的
 用量之和，每一项都不能超过本次尝试自己的总数（`modelUsage`，或它减去上一次累计的差值，#817）；超过了说明两边口径
 对不上，就改用 stream 里的请求，与这次改动之前完全一样。检查通过时，加价不会超过本次总数统一价的 4 倍，估算仍在
 「统一价」与「每个请求都按长档」之间。只有带有超过 10 万 token 请求的 Haiku 5.5 尝试会变，而且只会变大。不变的有：
 没有 transcript 可读（`ephemeral` 运行如 `ccx ask`、独立审查、配额探测，它们带 `--no-session-persistence`；文件
 不存在、读不开或窗口里没有行；Windows 路径太长、普通 `open` 打不开的，现在经 `usage._scan_path` 打开）、走 provider
 的运行、Codex 和 DeepSeek、其他 Claude 模型，以及 10 万 token 以下的 Haiku 请求。仍有的限制：内置子 agent 的请求不
-逐条加价（它们在别的文件里，按统一价算）；进程被硬杀时 transcript 最后几行是否已写盘无法验证；核对过的 Claude Code
+逐条加价（它们在别的文件里，按统一价算；Haiku 请求全是子 agent 的运行，如上面那三条流，不会因这次改动而变，#814）；
+因 `over_budget` 被停的尝试，底数读自 stream 的占位值（#818），检查会不通过而改用 stream 的请求（预期行为，不是
+错误）；进程被硬杀时 transcript 最后几行是否已写盘无法验证；核对过的 Claude Code
 版本是 2.1.308 到 2.1.316；长 Haiku 请求的真实输出没有对着留存的 transcript 核过（没留下）。
 
 哪些路径按请求分档计价（#794）：正常结束的运行的各次尝试（包括在 ccx 进程还活着时被停掉的）、ccx 进程已经没了、

@@ -124,6 +124,53 @@ class TestPricedRequests(Base):
             got = self.get(stream(*rs), total(*rs))
             self.assertEqual([r["output_tokens"] for r in got], [4, 4], key)       # one over: the stream's
 
+    def test_a_transcript_missing_its_last_long_request_is_not_cheaper_than_the_stream(self):
+        # the process died before the last row was written, and that row is the long request: the merge by message
+        # id keeps the stream's copy of it, so its input surcharge stays (without the merge the estimate fell lower)
+        self.put([row("m1", 1000, 20000, 0, 1500, T0 + 1)])
+        base = total(R1, R2)
+        got = self.get(stream(R1, R2), base)
+        self.assertEqual([r["output_tokens"] for r in got], [1500, 4])        # m1 final, m2 as the stream has it
+        old = reqstats.claude_request_usages(stream(R1, R2).splitlines())
+        self.assertGreaterEqual(self.price(base, got), self.price(base, old))
+        self.assertAlmostEqual(self.price(base, got), HAND_STREAM, places=6)
+
+    def test_random_cases_never_go_below_the_old_estimate_or_above_every_request_long(self):
+        import random
+        rnd = random.Random(int(os.environ.get("SEED_811", "811")))
+        n_cases = int(os.environ.get("CASES_811", "300"))
+        low = over = 0
+        for i in range(n_cases):
+            rs = [{"id": f"r{j}", "fresh": rnd.randint(1, 3000), "write": rnd.choice([0, 0, 1000, 20000]),
+                   "read": rnd.choice([0, 3000, 30000, 99000, 99999, 100001, 119500, 250000]),
+                   "out": rnd.randint(1, 70000)} for j in range(rnd.randint(1, 5))]
+            extra = rnd.choice([None, {"fresh": 5, "write": 0, "read": 150000, "out": 900}])      # a built-in helper
+            base = total(*rs, *([extra] if extra else []))
+            rows = [row(r["id"], r["fresh"], r["write"], r["read"], r["out"], T0 + 1 + j) for j, r in enumerate(rs)]
+            mode = rnd.choice(["full", "drop_last", "drop_random", "none", "old_rows"])
+            if mode == "drop_last":
+                rows = rows[:-1]
+            elif mode == "drop_random":
+                rows = [x for x in rows if rnd.random() < 0.5]
+            elif mode == "old_rows":
+                rows = [row("old", 1, 0, 200000, 5, T0 - 99)] + rows
+            proj = self.home_claude / "projects" / _slug(self.work)
+            proj.mkdir(parents=True, exist_ok=True)
+            f = proj / f"{SID}.jsonl"
+            if mode == "none":
+                f.unlink(missing_ok=True)
+            else:
+                f.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="")
+            so = stream(*rs)
+            old = self.price(base, reqstats.claude_request_usages(so.splitlines()))
+            new = self.price(base, self.get(so, base))
+            flat = self.price(base)
+            low += new < old - 1e-12
+            over += new > flat * 5 + 1e-12
+            self.assertGreaterEqual(new, flat - 1e-12)
+        print(f"random cases {n_cases}: new below old {low}, above every-request-long {over}")
+        self.assertEqual((low, over), (0, 0))
+
     def test_the_total_may_be_bigger_than_the_requests(self):
         # built-in sub-agents' requests are in `modelUsage` but not in the main conversation's rows
         self.put([row("m1", 1000, 20000, 0, 1500, T0 + 1), row("m2", 500, 0, 119500, 64352, T0 + 2)])
