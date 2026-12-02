@@ -9,6 +9,7 @@ Like Claude Code it appends a `cost-state` line (the running totals after this c
   garbage  write a broken one
   any other value: that raw text is written as the line
 FAKE_CUM_BLOCK_FIRST=1: a call that does not resume answers "blocked", so ccx retries on the same session.
+FAKE_CUM_NO_MODELUSAGE=1: the result has no `modelUsage` (only `usage`, this call's request alone).
 Hand-built shapes only; no real CLI is run.
 """
 import json
@@ -71,4 +72,4 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "se
                             "cache_read_input_tokens": step["read"], "output_tokens": step["out"],
                             "cache_creation": {"ephemeral_1h_input_tokens": step["write"],
                                                "ephemeral_5m_input_tokens": 0}},
-                  "modelUsage": sess["models"]}), flush=True)
+                  **({} if os.environ.get("FAKE_CUM_NO_MODELUSAGE") else {"modelUsage": sess["models"]})}), flush=True)

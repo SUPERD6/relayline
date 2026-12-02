@@ -549,11 +549,18 @@ as the CLI reported them (the running total, as before this change) whenever the
   interface; it matched the CLI's result in 8 of 8 attempts of three chains on Claude Code 2.1.309 and 2.1.316);
 - any token count or the cost in the CLI's report is **smaller** than the earlier total (not one session's running
   count): nothing is clamped to zero, the whole difference is dropped;
+- the CLI's report has no `modelUsage` (then its `usage` can be one round alone, and subtracting a session total from
+  that gives too little), or the reported total is smaller than the earlier total plus the report's own last request
+  (field by field);
 - the run is a `--fork` (the copied session's counting is not known), or the CLI answers with another session id.
 
-Not handled, so the numbers stay as before: `--fork`, a built-in sub-agent inside a resumed session, the fix round,
-merge fix and `discuss` second round (their resumed numbers were not checked on a real run), and a session that
-another process (e.g. an interactive `claude --resume`) resumes at the same time: the total is read once, just before
+Only `--fork` is left out. Every other path that resumes a Claude session subtracts in the same way, because it
+resumes the same session file: the fix round, merge fix, the `discuss` second round, and a session whose built-in
+sub-agents ran (their use is in `modelUsage` and in `cost-state` alike). Those paths have **not been checked on a real
+run**; the mechanism is the same and the guards above apply to them. Not verified either: a session id that has a
+file in two project folders (the one under the working folder is taken first), Windows paths too long to open (the
+numbers stay as reported), and any Claude Code version other than 2.1.309 and 2.1.316. A session that another process
+(e.g. an interactive `claude --resume`) resumes at the same time is not handled: the total is read once, just before
 the CLI starts, so spend written in between is counted for this attempt. Ledger rows written before this change are
 not rewritten: a resumed attempt in an old row still shows the running total. When the earlier total could not be read,
 the number is the session's running total, and there is no marker saying so.

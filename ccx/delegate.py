@@ -1277,9 +1277,10 @@ def run(req: Request, p: Paths) -> dict:
             if oc.session_id:
                 seen[oc.session_id] = codex_total
                 oc.usage = _add_children(oc.usage, oc.session_id, t0, kids)
-        if prior_total and cli == "claude" and oc.usage and not recovered and oc.session_id == resume_id:
+        if (prior_total and cli == "claude" and oc.usage and oc.cumulative_from and not recovered
+                and oc.session_id == resume_id):
             from .agents.claude import claude_growth
-            grown = claude_growth(oc.usage, oc.cost_usd, prior_total)
+            grown = claude_growth(oc.usage, oc.cost_usd, prior_total, oc.cumulative_from)
             if grown:                  # #817: this attempt's own part of the session's running totals
                 oc.usage, oc.cost_usd = grown
         req_usages = None

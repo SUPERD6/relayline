@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import learn, reqstats  # noqa: E402
-from ccx.agents.claude import claude_growth, parse_claude  # noqa: E402
+from ccx.agents.claude import claude_growth as _growth, parse_claude  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import FAKES, Env  # noqa: E402
 
@@ -26,6 +26,11 @@ def u(fresh=0, write=0, w1h=None, cached=0, out=0):
     return {"input_tokens": fresh, "cache_write_tokens": write,
             "cache_write_1h_tokens": write if w1h is None else w1h, "cached_input_tokens": cached,
             "output_tokens": out}
+
+
+def claude_growth(usage, cost, prior, last=None):
+    """claude_growth with a last request that fits any total used below (zeros: nothing to hold)."""
+    return _growth(usage, cost, prior, u() if last is None else last)
 
 
 def cost_state(sid, cost, **models):
@@ -156,6 +161,31 @@ class TestClaudeGrowth(unittest.TestCase):
         got = claude_growth(u(25, 1600, w1h=900, cached=2000, out=100), 0.03, self.prior())[0]
         self.assertEqual(got["cache_write_1h_tokens"], 600)
 
+    def test_without_the_last_request_nothing_is_subtracted(self):
+        # Outcome.cumulative_from is None when `usage` did not come from modelUsage (a round alone may be all it is)
+        self.assertIsNone(_growth(u(25, 1600, cached=5000, out=350), 0.034, self.prior(), None))
+        self.assertIsNone(_growth(u(25, 1600, cached=5000, out=350), 0.034, self.prior(), {}))
+
+    def test_a_total_that_cannot_hold_earlier_plus_last_is_not_subtracted(self):
+        # the review's example: earlier total 800 output, this round alone 900, reported 900 (a round, not a total)
+        prior = {"usage": u(out=800), "cost_usd": 0.01}
+        self.assertIsNone(_growth(u(out=900), 0.02, prior, u(out=900)))              # 900 < 800 + 900
+        self.assertEqual(_growth(u(out=1700), 0.02, prior, u(out=900))[0]["output_tokens"], 900)     # a real total
+        for key in ("input_tokens", "cache_write_tokens", "cached_input_tokens"):
+            usage, last = u(25, 1600, cached=5000, out=350), u()
+            last[key] = usage[key] - self.prior()["usage"][key] + 1                 # one more than the growth
+            self.assertIsNone(_growth(usage, 0.034, self.prior(), last), key)
+
+    def test_parse_claude_marks_a_total_taken_from_model_usage(self):
+        res = {"type": "result", "is_error": False, "session_id": "s", "structured_output": {"status": "done"},
+               "usage": {"input_tokens": 3, "output_tokens": 678}}
+        self.assertIsNone(parse_claude(json.dumps(res), "", 0).cumulative_from)        # no modelUsage: not a total
+        res["modelUsage"] = {"claude-haiku-5-5": {"inputTokens": 30, "outputTokens": 1823}}
+        oc = parse_claude(json.dumps(res), "", 0)
+        self.assertEqual((oc.usage["output_tokens"], oc.cumulative_from["output_tokens"]), (1823, 678))
+        res["modelUsage"] = {"claude-haiku-5-5": {"inputTokens": 1, "outputTokens": 5}}   # smaller than usage: not used
+        self.assertIsNone(parse_claude(json.dumps(res), "", 0).cumulative_from)
+
     def test_parse_claude_numbers_are_unchanged(self):
         # a stream with a result whose usage is the last request and modelUsage the session: parse_claude is as before
         res = {"type": "result", "is_error": False, "session_id": "s", "structured_output": {"status": "done"},
@@ -221,6 +251,14 @@ class TestResumedChain(Cum):
     def test_a_first_attempt_is_untouched(self):
         a = self.go()["attempts"][0]
         self.assertEqual(a["usage"]["output_tokens"], 1145)
+
+    def test_a_report_without_model_usage_is_not_subtracted(self):
+        # the review's example: earlier total 800 output, then a round of 900 reported alone (no modelUsage)
+        steps = [{"fresh": 10, "write": 1000, "read": 2000, "out": 800, "cost": 0.002},
+                 {"fresh": 10, "write": 1000, "read": 2000, "out": 900, "cost": 0.002}]
+        self.go(steps=steps)
+        a = self.go(steps=steps, env={"FAKE_CUM_NO_MODELUSAGE": "1"})["attempts"][0]
+        self.assertEqual(a["usage"]["output_tokens"], 900)                          # not 900 - 800 = 100
 
 
 class TestFallsBackToTheReportedNumbers(Cum):

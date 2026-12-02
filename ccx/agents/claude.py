@@ -211,6 +211,7 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
             tot = lambda k: sum(int((v or {}).get(k, 0) or 0) for v in mu.values())  # noqa: E731
             if tot("cacheCreationInputTokens") + tot("cacheReadInputTokens") + tot("inputTokens") \
                     >= fresh + write + cached:
+                out.cumulative_from = usage_dict(fresh=fresh, write=write, write_1h=w1h, cached=cached, out=outp)
                 extra_w = max(0, tot("cacheCreationInputTokens") - write)
                 fresh, cached, outp = tot("inputTokens"), tot("cacheReadInputTokens"), tot("outputTokens")
                 w1h += extra_w if w1h == write else 0       # Claude Code writes the 1-hour cache throughout
@@ -239,14 +240,18 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
     return out
 
 
-def claude_growth(usage: dict, cost, prior: dict | None) -> tuple[dict, float | None] | None:
+def claude_growth(usage: dict, cost, prior: dict | None,
+                  last: dict | None = None) -> tuple[dict, float | None] | None:
     """A resumed Claude session reports its whole-session totals (`modelUsage`, `total_cost_usd`; #817): this
     attempt's own part is those minus what the session had counted when it started (`reqstats.session_total`).
     Returns (usage, cost_usd) of the attempt, or None to keep the numbers as reported: no earlier total, a field that
     is missing / negative / not a number, or any field smaller than the earlier total (not the same session's
     running count). Never clamps to zero: a doubtful difference is left alone, so an error can only make a number
-    too high, not too low."""
-    if not prior or not usage or not isinstance(prior.get("usage"), dict):
+    too high, not too low. Two more guards: `last` is `Outcome.cumulative_from`, the last request's own usage, set only
+    when `usage` really is the session's `modelUsage` totals (without it `usage` may be one round alone, and
+    subtracting the session's total from that gives too little); and the reported total must be at least the earlier
+    total plus that last request, field by field."""
+    if not prior or not usage or not last or not isinstance(prior.get("usage"), dict):
         return None
     keys = ("input_tokens", "cache_write_tokens", "cached_input_tokens", "output_tokens")
     try:
@@ -261,6 +266,9 @@ def claude_growth(usage: dict, cost, prior: dict | None) -> tuple[dict, float | 
             d["cache_write_1h_tokens"] = min(int(usage.get("cache_write_1h_tokens", 0) or 0), d["cache_write_tokens"])
         if min(d.values()) < 0:
             return None
+        for k in keys:                       # the session's total has to hold the earlier total and the last request
+            if int(usage[k]) < int(prior["usage"][k]) + int(last[k]):
+                return None
         new_cost = None
         if cost is not None:
             if isinstance(cost, bool) or not isinstance(cost, (int, float)):
