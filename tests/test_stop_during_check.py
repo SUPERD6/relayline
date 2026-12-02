@@ -158,6 +158,48 @@ class TestStopDuringCheck(StopEnv):
         self.assertEqual(rec["review"]["verdict"], "pass")
         self.assertNotIn("check", rec)
 
+    def test_a_stop_during_git_pending_is_in_the_record_and_the_ledger_write_849(self):
+        # #849: the stop lands while ccx looks at git, after the last stop check used to be made and before the record
+        # and the ledger row are written. The ledger row never carries stop_requested (its field list is fixed); the
+        # record the row is built from, and run.json, both do. No fix round starts.
+        from ccx import delegate, git_pending
+        real, seen, at_append = git_pending.finish, {}, []
+
+        def finish(*a, **k):
+            out = real(*a, **k)
+            runs = self.hub / "ccx" / "runs"
+            live = [d for d in runs.iterdir() if (d / "run.json").exists()
+                    and ledger.read_record(d / "run.json").get("state") == "running"]
+            if len(live) == 1 and not seen:       # the top run's own finish: the review's run has ended by now
+                seen["run_id"] = live[0].name
+                (live[0] / "stop.request").write_text("{}", encoding="utf-8")
+            return out
+
+        real_append = ledger.append
+
+        def append(p, record):
+            at_append.append((record.get("run_id"), record.get("kind"), record.get("stop_requested")))
+            return real_append(p, record)
+        env = {**self.env, "FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n", "FAKE_REVIEW": "issues,pass",
+               "FAKE_LOG": str(self.log)}
+        with (mock.patch.dict(os.environ, env),
+              mock.patch.object(git_pending, "finish", finish),
+              mock.patch.object(ledger, "append", append)):
+            rec = delegate.run(delegate.Request(to="codex", caller="claude", brief="change x to 2 in a.py",
+                                                cwd=self.work, tier="T1", mode="write", review="on", fallback=False,
+                                                escalate=False, check="python -c pass"), Paths(self.hub))
+        run_id = seen["run_id"]
+        self.assertEqual((rec["run_id"], rec["kind"], rec["stop_requested"]), (run_id, "review_issues", True))
+        self.assertIn((run_id, "review_issues", True), at_append)         # the ledger row is written from a record that has it
+        stored = self.record(run_id)
+        self.assertEqual((stored["state"], stored["kind"], stored["ok"], stored["stop_requested"]),
+                         ("finished", "review_issues", True, True))       # unchanged: no new kind, ok as before
+        self.assertEqual([x["kind"] for x in self.ledger_rows(run_id)], ["review_issues"])
+        self.assertNotIn("stop_requested", self.ledger_rows(run_id)[0])   # the row's fields are as they always were
+        self.assertEqual(len(self.codex_calls()), 1)                      # no fix round
+        m = autonomy.merge(Paths(self.hub), run_id, {"level": "L2", "auto_merge": True}, {})
+        self.assertFalse(m["can_merge"])
+
 
 class TestStopPastTheSubAgent(StopEnv):
     def test_no_pid_means_nothing_to_kill_and_a_short_wait(self):

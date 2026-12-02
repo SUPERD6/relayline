@@ -6,7 +6,8 @@ kind=user_stopped), with everything it parsed so far. Only when that process is 
 window) does stop close the record and write the ledger row in its place. ledger.claim_final makes sure only one
 of the two ever does.
 Past the sub-agent (the run is running its check or the review) there is no process to kill: stop answers
-`requested` after a moment, and the run ends as user_stopped when that step ends (#828).
+`requested` after a moment, and the run ends as user_stopped when that step ends (#828); when nothing was left to run it
+ends finished with stop_requested set instead (#849).
 """
 from __future__ import annotations
 
@@ -52,8 +53,9 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
         # the run's own ccx sees the request: within a second while the sub-agent runs, else when the step ends
         return {"run_id": run_id, "requested": True, "host": rec["host"],
                 "why": "runs on another machine: its own ccx stops the sub-agent within a second; if it is already "
-                       "running the check or the review, it starts nothing more and ends as user_stopped when that "
-                       "step ends", "check": f"ccx show {run_id}"}
+                       "running the check or the review, it starts nothing more (no review, no fix round) and ends "
+                       "as user_stopped when that step ends, or, when nothing was left to run, finished with "
+                       "stop_requested set (no auto-merge)", "check": f"ccx show {run_id}"}
     parent = pid_alive(rec.get("ccx_pid"))
     killed = bool(rec.get("pid")) and (parent or _same_image(rec["pid"], rec.get("child"))) and kill_tree(rec["pid"])
     if parent:
@@ -73,8 +75,9 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
             else:       # the request is in and will be honoured; the run is not stopped yet (exit 0, like another machine)
                 out.update(requested=True, why=(
                     "stop requested. The run is past the sub-agent (it is running the check or the review): it starts "
-                    "nothing more and ends as user_stopped when that step ends (a check can take up to "
-                    f"check_timeout_sec). See `ccx show {run_id}`."))
+                    "nothing more (no review, no fix round) and ends as user_stopped when that step ends, or, when "
+                    "nothing was left to run, finished with stop_requested set (no auto-merge); a check can take up "
+                    f"to check_timeout_sec. See `ccx show {run_id}`."))
     else:
         closed = recover.close_dead(p, run_id, "user_stopped", "stopped",
                                     "stopped by `ccx stop` (its ccx process was already gone)", "ccx stop")
