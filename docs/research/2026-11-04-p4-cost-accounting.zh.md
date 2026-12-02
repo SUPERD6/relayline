@@ -71,6 +71,15 @@ r5 时间线报告里 lead 的 `tokens` 用同一个函数（`usd` 取自 result
 重算共用，改它会让重新生成的已发布 r5 数字变化，且已有 JSON 字段保持原含义（engineering-standards 第 4 节）。代码里只加了注释。
 修法放到下一轮预登记再定（新 p4 行不再写 `lead_usage`；r5 从 `result.usage` / `modelUsage` 取数，并把旧文件的 `lead_usage` 只当占位）。
 
+附注（2026-12-02，#776）：用了原生子 agent 的单元，在「`usage` 四个计数必须等于 `modelUsage` 计数」的规则下会判 `cost_unknown`
+（`LeadCost`，`p4_long_session.py:174` 起；相等检查报「modelUsage counters missing/invalid or differ from summed result.usage」）。
+手工夹具里 `modelUsage` 比 `usage` 多 40 个 haiku 输出 token 时，`lead_usd = None`，花费按预留记：这是有意的、偏安全的结果，
+不是数据损坏。只有 fat-context 诊断里的 `fatnative` 臂会碰到：默认臂没有 `Agent` 工具（`r3.py:271` 只给 `builtin` 加；
+`fat_arms.py` 的 `with_native_tools` 给 `fatnative` 加）。本机留存的 22 条 p4 lead 流都没有子 agent 消息，所以已发布的行不受影响。
+发布前不改：没有真实带子 agent 的流可以拿来验证规则（流里子 agent 消息的输出计数同样是占位值，见 #771），不新增未验证的规则。
+下一轮预登记如果让 `fatnative` 进正式评测，必须先取一个真实小单元，量出 `usage` 与 `modelUsage` 的差值，以及它是否等于子 agent 的用量；
+再在「按差值对账」和「照旧判未知」之间选。在此之前 `fatnative` 的花费一律按预留计。
+
 保留的开发数据重算结果如下，全部行和干净行口径一致：
 
 | 指标 | self | ccxlong | ccxlong / self |

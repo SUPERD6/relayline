@@ -87,6 +87,19 @@ change republished r5 numbers, and an existing JSON field keeps its meaning (eng
 comments are added in the code. The next preregistration decides the fix (new p4 rows stop writing `lead_usage`; r5
 takes its numbers from `result.usage` / `modelUsage` and treats old files' `lead_usage` as a placeholder).
 
+Note (2026-12-02, #776): a unit that used a native sub-agent is judged `cost_unknown` under the rule that the four
+`usage` counters must equal the `modelUsage` counters (`LeadCost`, `p4_long_session.py:174` on; the equality check
+reports "modelUsage counters missing/invalid or differ from summed result.usage"). A hand-made case where `modelUsage`
+holds 40 more haiku output tokens than `usage` gives `lead_usd = None`, so the cost is booked at the reserve: a
+deliberate, safe result, not damaged data. Only the `fatnative` arm of the fat-context diagnostic can meet it: the
+default arms get no `Agent` tool (`r3.py:271` adds it for `builtin` only; `fat_arms.py` `with_native_tools` adds it for
+`fatnative`). None of the 22 retained p4 lead streams has a sub-agent message, so no published row is affected. Not
+changed before release: there is no real stream with a sub-agent to check a rule against (sub-agent messages in the
+stream have placeholder output counts too, see #771), and a new unverified rule is not added. The next preregistration,
+if `fatnative` enters a formal run, must first take one real unit and measure the difference between `usage` and
+`modelUsage`, and whether it equals the sub-agent's usage; then it chooses between reconciling by that difference and
+keeping unknown. Until then `fatnative` cost is booked at the reserve.
+
 Retained development replay (same values for all rows and clean rows):
 
 | Metric | self | ccxlong | ccxlong / self |
