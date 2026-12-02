@@ -1023,6 +1023,7 @@ def run(req: Request, p: Paths) -> dict:
         threading.Thread(target=_progress, args=(record, beat), daemon=True).start()
 
     mcp_warned = False                            # #778: the MCP warning once per run, not per attempt
+    filter_scan = None                            # #765: the scan of the folder's git filters, once per run
     while i < len(plan):
         if stop_file.exists():                    # stopped between attempts: start nothing more
             oc = Outcome(ok=False, kind="user_stopped", error="stopped by `ccx stop`") if not (oc and oc.ok) else oc
@@ -1180,7 +1181,9 @@ def run(req: Request, p: Paths) -> dict:
             base = {**os.environ, **env}
             # #765: the folder's own `filter.<name>.clean` / `.process` programs run under plain git status / diff /
             # blame; their names are in the repo config, so read them (runs no program) and switch each off by name
-            filters, filter_bad = scan_filter_names(cwd, base)
+            if filter_scan is None:             # a retry or a fallback rung does not scan (and wait) again
+                filter_scan = scan_filter_names(cwd, base, run_dir)
+            filters, filter_bad = filter_scan
             if filter_bad:
                 # fail closed: a filter program that could not be switched off would run under a plain `git status`
                 reason = "; ".join(filter_bad)

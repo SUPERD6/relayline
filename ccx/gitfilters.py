@@ -13,32 +13,42 @@ outranks the repository config, and the names are readable before the run starts
 The drivers of a submodule or of a nested repository recorded in the index (a gitlink, mode 160000) run too, in the
 child process git starts for them under `git status` / `git diff` of the parent, and the child inherits the
 `GIT_CONFIG_*` entries; so the names are collected from the folder's repository and, recursively, from every checked
-out gitlink, and switched off together.
+out gitlink, and switched off together. The configuration and the index are read in the folder git itself starts in
+(the task folder, or the gitlink's folder `nest/`), not in what `--show-toplevel` says: a repository whose
+`core.worktree` names another folder is read by git through `nest/.git`, and its own `filter.*` keys apply there.
 
-Reading the configuration runs no program (`git config --list` does not look at the index or hooks; measured with a
-`core.fsmonitor` trap). Only drivers defined at the repository level (scope `local`, or `worktree`) are listed: a
-driver your own global git config defines (git-lfs, for example) is a program you chose and stays as it is, unless the
-repository config redefines the same name.
+The scan is a process of ccx's own, so it must not run what the repository names either: `git ls-files` refreshes the
+index and runs `core.fsmonitor` (measured), so every git call of the scan carries the entries of `git_guard_env`
+(`core.fsmonitor=false`, an empty `core.hooksPath`, no lazy fetch, no protocol); `rev-parse` and `config --list` ran no
+program in the same measurement. Only drivers defined at the repository level (scope `local`, or `worktree`) are
+listed: a driver your own global git config defines (git-lfs, for example) is a program you chose and stays as it is,
+unless the repository config redefines the same name.
 
-Fail closed: when the names cannot be read (git exits non-zero, times out) or cannot be written into an environment
-entry (a name with a newline, a NUL or bytes that are not UTF-8), the second item of the result says why and the
-caller refuses to start the run."""
+Fail closed: when the names cannot be read (git exits non-zero, a git before 2.26 without `--show-scope`, the scan
+takes longer than SCAN_TOTAL_S) or cannot be written into an environment entry (a name with a newline, a NUL or bytes
+that are not UTF-8), the second item of the result says why and the caller refuses to start the run."""
 from __future__ import annotations
 
 import subprocess
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
+from .readguard import git_guard_env
 from .runners import exe_path
 
-SCAN_TIMEOUT_S = 30
+SCAN_TOTAL_S = 60.0                        # the whole scan, every git call and every submodule; longer is refused
 PROGRAM_VARS = ("clean", "smudge", "process")
 REPO_SCOPES = ("local", "worktree")
 MAX_DEPTH = 8                              # gitlinks inside gitlinks; a deeper tree is refused, not skipped
 # a name has to be written into a GIT_CONFIG_KEY_n value and be read back by git unchanged
-_UNUSABLE = ("\n", "\x00", "�")
+_UNUSABLE = ("\n", "\x00", chr(0xFFFD))
 # git's messages (the scan runs with LC_ALL=C) for a folder in which git itself will not run: nothing to switch off
 _NO_REPO = ("not a git repository", "dubious ownership", "must be run in a work tree")
+
+
+class _TooLong(Exception):
+    pass
 
 
 def _parse(out: str) -> tuple[list[str], list[str]]:
@@ -63,74 +73,103 @@ def _parse(out: str) -> tuple[list[str], list[str]]:
     return names, bad
 
 
-def _run(git: str, argv: list[str], cwd: Path, env: Mapping[str, str]) -> subprocess.CompletedProcess:
-    return subprocess.run([git, *argv], cwd=str(cwd), env=dict(env), capture_output=True, timeout=SCAN_TIMEOUT_S)
+class _Scan:
+    def __init__(self, git: str, env: Mapping[str, str]):
+        self.git, self.env = git, dict(env)
+        self.deadline = time.monotonic() + SCAN_TOTAL_S
+        self.names: list[str] = []
+        self.bad: list[str] = []
+        self.seen: set[str] = set()
 
-
-def _fail(what: str, r: subprocess.CompletedProcess) -> str:
-    tail = (r.stderr.decode("utf-8", "replace").strip().splitlines() or [""])[-1][:120]
-    return f"{what} failed (git exit {r.returncode}: {tail})"
-
-
-def _scan_repo(git: str, cwd: Path, env: Mapping[str, str], names: list[str], bad: list[str], seen: set[str],
-               depth: int) -> None:
-    top_r = _run(git, ["rev-parse", "--show-toplevel"], cwd, env)
-    if top_r.returncode != 0:
-        if any(m in top_r.stderr.decode("utf-8", "replace") for m in _NO_REPO):
-            return                          # git itself will not run commands here
-        bad.append(_fail("reading the repository location", top_r))
-        return
-    top = Path(top_r.stdout.decode("utf-8", "replace").strip())
-    key = str(top.resolve())
-    if key in seen:
-        return
-    seen.add(key)
-    cfg = _run(git, ["config", "--list", "-z", "--show-scope", "--includes"], top, env)
-    if cfg.returncode != 0:
-        bad.append(_fail("reading the git configuration", cfg))
-        return
-    found, unusable = _parse(cfg.stdout.decode("utf-8", "replace"))
-    for n in found:
-        if n not in names:
-            names.append(n)
-    if unusable:
-        bad.append(f"filter name(s) that cannot be written into an environment entry: {', '.join(unusable)}")
-    ls = _run(git, ["ls-files", "-s", "-z"], top, env)
-    if ls.returncode != 0:
-        bad.append(_fail("listing the index", ls))
-        return
-    for entry in ls.stdout.decode("utf-8", "surrogateescape").split("\x00"):
-        meta, _, path = entry.partition("\t")
-        if not meta.startswith("160000 "):
-            continue
+    def run(self, argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise _TooLong
         try:
-            sub = top / path
-            if not (sub / ".git").exists():
-                continue                    # a gitlink that is not checked out: git has no repository to run in
-            if depth >= MAX_DEPTH:
-                bad.append(f"more than {MAX_DEPTH} levels of submodules or nested repositories under {top.name}")
-                return
-            _scan_repo(git, sub, env, names, bad, seen, depth + 1)
-        except (UnicodeError, ValueError):
-            bad.append("a submodule path that cannot be passed to git")
+            return subprocess.run([self.git, *argv], cwd=str(cwd), env=self.env, capture_output=True, timeout=left)
+        except subprocess.TimeoutExpired:
+            raise _TooLong from None
+
+    @staticmethod
+    def fail(what: str, r: subprocess.CompletedProcess) -> str:
+        tail = (r.stderr.decode("utf-8", "replace").strip().splitlines() or [""])[-1][:120]
+        return f"{what} failed (git exit {r.returncode}: {tail})"
+
+    def repo(self, start: Path, depth: int) -> None:
+        """`start` is the folder git itself starts in: the task folder, or a gitlink's folder. The configuration and the
+        index are read there; `--show-toplevel` only says where the gitlink paths of that index begin."""
+        loc = self.run(["rev-parse", "--show-toplevel", "--absolute-git-dir"], start)
+        if loc.returncode != 0:
+            if any(m in loc.stderr.decode("utf-8", "replace") for m in _NO_REPO):
+                return                      # git itself will not run commands here
+            self.bad.append(self.fail("reading the repository location", loc))
+            return
+        lines = loc.stdout.decode("utf-8", "replace").splitlines()
+        if len(lines) < 2:
+            self.bad.append("reading the repository location gave no answer")
+            return
+        top, gitdir = Path(lines[0].strip()), lines[1].strip()
+        key = str(Path(gitdir).resolve())
+        if key in self.seen:
+            return
+        self.seen.add(key)
+        cfg = self.run(["config", "--list", "-z", "--show-scope", "--includes"], start)
+        if cfg.returncode == 129:
+            self.bad.append("git older than 2.26 (no --show-scope)")
+            return
+        if cfg.returncode != 0:
+            self.bad.append(self.fail("reading the git configuration", cfg))
+            return
+        found, unusable = _parse(cfg.stdout.decode("utf-8", "replace"))
+        for n in found:
+            if n not in self.names:
+                self.names.append(n)
+        if unusable:
+            self.bad.append(f"filter name(s) that cannot be written into an environment entry: {', '.join(unusable)}")
+        ls = self.run(["ls-files", "-s", "-z", "--full-name", "--", ":/"], start)
+        if ls.returncode != 0:
+            self.bad.append(self.fail("listing the index", ls))
+            return
+        for entry in ls.stdout.decode("utf-8", "surrogateescape").split("\x00"):
+            meta, _, path = entry.partition("\t")
+            if not meta.startswith("160000 "):
+                continue
+            try:
+                sub = top / path
+                if not (sub / ".git").exists():
+                    continue                # a gitlink that is not checked out: git has no repository to run in
+                if depth >= MAX_DEPTH:
+                    self.bad.append(f"more than {MAX_DEPTH} levels of submodules or nested repositories under "
+                                    f"{top.name}")
+                    return
+                self.repo(sub, depth + 1)
+            except (UnicodeError, ValueError):
+                self.bad.append("a submodule path that cannot be passed to git")
 
 
-def scan_filter_names(cwd: Path, env: Mapping[str, str]) -> tuple[list[str], list[str]]:
+def scan_filter_names(cwd: Path, env: Mapping[str, str], scratch: Path) -> tuple[list[str], list[str]]:
     """(driver names to switch off, reasons the run must not start). Both empty: no filter program is defined by the
     folder's repository, its submodules and nested repositories, or git will not run in the folder at all. `env`: the
-    environment the sub-agent's git would get."""
+    environment the sub-agent's git would get. `scratch`: a folder ccx owns, for the empty hooks folder of the guard
+    entries every git call of the scan carries."""
     try:
         git = exe_path("git")
     except FileNotFoundError:
         return [], []                      # no git for the sub-agent to run either
     base = {k: v for k, v in env.items() if not k.upper().startswith(("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_",
-                                                                      "GIT_CONFIG_VALUE_"))}
+                                                                      "GIT_CONFIG_VALUE_", "GIT_CONFIG_PARAMETERS"))}
     base["GIT_OPTIONAL_LOCKS"] = "0"
     base["LC_ALL"] = "C"
-    names: list[str] = []
-    bad: list[str] = []
+    base.update(git_guard_env(base, Path(scratch)))
+    scan = _Scan(git, base)
     try:
-        _scan_repo(git, Path(cwd), base, names, bad, set(), 0)
+        scan.repo(Path(cwd), 0)
+    except _TooLong:
+        scan.bad.append(f"the scan took longer than {SCAN_TOTAL_S:.0f} seconds")
+    except FileNotFoundError:
+        if Path(cwd).is_dir():
+            return [], []                  # no `git` on the PATH the sub-agent gets (a POSIX launch does not look first)
+        scan.bad.append("could not run git (the task folder does not exist)")
     except (OSError, subprocess.SubprocessError) as e:
-        bad.append(f"could not run git ({type(e).__name__})")
-    return names, bad
+        scan.bad.append(f"could not run git ({type(e).__name__})")
+    return scan.names, scan.bad
