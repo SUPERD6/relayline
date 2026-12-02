@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
+import statistics
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +21,28 @@ ARM = {"ccx": "ccx2"}  # measured.json calls the ccx -> Codex column "ccx"; the 
 def test_r5g_cells_come_from_the_twenty_published_rows():
     c = CELLS[("r5g", "ccx2")]
     assert (c["ok"], c["n"], c["usd_per_success"], c["wall_median_s"]) == (18, 20, 0.131, 265)
-    assert c["lines"] == (221, 240)  # the line range quoted in the note under the table in docs/measured*.md
+    assert c["lines"][1] - c["lines"][0] + 1 == c["n"]  # the 20 rows are one contiguous block
+
+
+def test_note_under_the_table_quotes_the_rows_it_is_computed_from():
+    """Both docs state the row range, the sum / count of the cost, the median wall and the two table cells."""
+    c = CELLS[("r5g", "ccx2")]
+    rows = [json.loads(x) for x in (ROOT / "bench" / "results" / "r5-dev.jsonl").read_text(
+        encoding="utf-8").splitlines() if x.strip()]
+    r5g = [r for r in rows if r["tag"] == "r5g"]
+    spend = round(sum(r["usd"] for r in r5g), 3)
+    wall = statistics.median(r["wall_s"] for r in r5g)
+    for name, start in (("measured.md", "r5g's cost and wall ("), ("measured.zh.md", "r5g 的成本和用时（")):
+        text = (ROOT / "docs" / name).read_text(encoding="utf-8")
+        note = text[text.index(start):]
+        note = note[:note.index("r6a ")]
+        lo, hi = re.search(r"(\d+)–(\d+)", note).groups()  # "221–240"
+        assert (int(lo), int(hi)) == c["lines"], name
+        total, count, quotient = re.search(r"(\d+\.\d+) / (\d+) = (\d+\.\d+)", note).groups()
+        assert (float(total), int(count)) == (spend, c["ok"]), name
+        assert float(quotient) == round(spend / c["ok"], 4), name
+        assert float(re.search(r"(\d+\.\d+) (?:s|秒)[)）]", note).group(1)) == wall, name
+        assert f"${c['usd_per_success']}" in note and f"{c['wall_median_s']} " in note, name
 
 
 def test_seed_cells_match_result_rows():

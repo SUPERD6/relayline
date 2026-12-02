@@ -267,7 +267,7 @@ pg3 $0.148 + pg3b $1.462 + hc2 $2.411 = **$4.02 rounded**.
 
 ### Round 5, dev set
 
-The README's dev-set rows, from the [round-5 report](research/2026-10-26-r5.md) §1 and §7 and the r5h row below.
+The README's dev-set rows, from the [round-5 report](research/2026-10-26-r5.md) §1 and §7 and the r5h row below; r5g's cost and wall come from the result rows, see the note under the table.
 **Dev set**: the tasks were also used while fixing ccx; the hold-out run above did not change these rows.
 
 | | Lead does it itself | Claude Code built-in sub-agent | ccx → Codex (luna low) |
@@ -286,7 +286,7 @@ sub-agent there, ratio 1.02), lower in round 5 (above).
 r5g's cost and wall (third ccx → Codex value, $0.131 and 265 s) are not in the r5 report: its §7 table stops at r5f. They come from
 the published result rows ([bench/results/r5-dev.jsonl](../bench/results/r5-dev.jsonl), the 20 rows with `"tag": "r5g"`, lines
 221–240), with the definition every cost and wall cell in this table uses: cost per success = the sum of `usd` over all 20 rows,
-including the failed ones, divided by the rows with `ok` true (2.350 / 18 = 0.1306); median wall = the median of `wall_s` over all 20
+including the failed ones (`usd` = lead spend + ccx spend, sub-agent and review calls included), divided by the rows with `ok` true (2.350 / 18 = 0.1306); median wall = the median of `wall_s` over all 20
 rows (265.05 s). The same script reproduces the other published cells of this table
 (`scripts/eval/r5_table_check.py`; `tests/test_r5_table.py` checks it). Nothing was measured again. r6a is a different experiment (per-arm
 n = 10; arms in [Other experimental options](#other-experimental)) and is not counted among the four runs, because the
