@@ -20,6 +20,24 @@ Linux/macOS 沿用原有 shell 路径。
 选择 Bash 的命令含反斜杠路径时，检查结果新增 `shell_warning`，提醒使用正斜杠或谨慎引用
 Windows 路径，因为 Bash 会解释转义符。
 
+## 验收命令的程序找不到
+
+`--check` 的第一个词是裸程序名（`node`、`ruff`）而且找不到时，验收根本没跑起来，失败说明不了代码好坏。
+ccx 这时报 `check_broken`（“check program not found: node (not on PATH); fix the check or PATH, not the code”），
+不记 `check_failed`，也不升档、不启动审查：多花钱变不出 PATH 里的程序。要改的是验收命令，或启动 ccx 的那个 shell 的
+PATH（`ccx resume <run_id> --check "..."`）。
+
+判断方式：跑之前先在验收的 PATH 上查第一个词（Windows 的 cmd.exe 另外查任务目录，除非设了
+`NoDefaultCurrentDirectoryInExePath`，`[check] no_cwd_exe` 就是这么做的）。查不到、而且验收确实失败（退出码非 0）才标
+broken；cmd.exe 的“不是内部或外部命令”退出码是 1、文字随系统语言变，所以那里靠“找不到这个词”作证据。POSIX sh 和
+Git Bash 还要求退出码是 127。
+
+故意**不判**（仍是 `check_failed`；漏判比把真实的测试失败说成“跑不起来”代价小）：PATH 上找得到的程序测试失败
+（任何退出码）；带路径的写法（`./tool`、`.\tool`、`C:\...`、`dir/tool`）；带引号的第一个词；`NAME=value prog`；shell 自己的命令
+（cmd.exe 的内部命令，见 `cmd /?`，如 `echo`、`dir`、`cd`、`set`、`if`、`for`、`call`、`type`、`rem`；POSIX sh/bash 的内建命令和保留字，
+如 `cd`、`export`、`exit`、`test`）；第一个词之后带 `|`、`||`、`&`、`;` 或换行的命令（`a && b` 只看 `a`）；
+`python -m 缺的模块` 和缺脚本（`ModuleNotFoundError` 可能就是子 agent 的改动造成的）；程序只是命令后半段才找不到。
+
 ## 任务目录里的裸程序名（Windows，默认关）
 
 cmd.exe 对不带目录的程序名（`git`、`ruff`）会先在当前目录找，验收的当前目录就是任务仓库或 worktree，之后才查 PATH。

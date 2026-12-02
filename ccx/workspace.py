@@ -501,6 +501,46 @@ def _program_from_task_dir(ran: str, cwd: Path, env: dict[str, str], log_dir: Pa
         return ""
 
 
+# #827: words a shell runs itself, so "not on PATH" says nothing about them. cmd.exe: the internal commands listed
+# by `cmd /?` (the file that holds them is cmd.exe). POSIX sh/bash: the reserved words and builtins of the bash manual.
+_CMD_INTERNAL = frozenset("""assoc break call cd chdir cls color copy date del dir echo endlocal erase exit for ftype goto
+    if md mkdir mklink move path pause popd prompt pushd rd ren rename rmdir rem set setlocal shift start time title
+    type ver verify vol""".split())
+_SH_BUILTIN = frozenset("""alias bg bind break builtin caller case cd command compgen complete continue declare dirs
+    disown do done echo elif else enable esac eval exec exit export false fc fg fi for function getopts hash help
+    history if in jobs kill let local logout mapfile popd printf pushd pwd read readarray readonly return select set
+    shift shopt source suspend test then time times trap true type typeset ulimit umask unalias unset until wait while
+    """.split())
+_PLAIN_WORD = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*\Z")
+
+
+def _unresolved_program(ran: str, cwd: Path, env: dict[str, str], posix_shell: bool) -> str:
+    """#827: the check's first word when it is a bare program name that neither PATH nor (cmd.exe, current directory
+    not skipped) the task directory can supply, else "". Judged before the run; the caller marks the check broken
+    only if it then also failed. Anything that is not plainly "one program, then arguments" gives "" (never a
+    verdict): a path, a quoted word, `VAR=x prog`, a shell builtin, and a `|`, `&` or `;` after the first word."""
+    m = _TOKEN.match(ran.strip())
+    word = m.group(0) if m else ""
+    rest = ran.strip()[len(word):].replace("&&", " ")
+    if not _PLAIN_WORD.match(word) or any(c in rest for c in "|&;\n`") or "$(" in rest:
+        return ""
+    if word.lower() in (_SH_BUILTIN if posix_shell else _CMD_INTERNAL):
+        return ""
+    from .runners import which
+    if which(word, path=next((v for k, v in env.items() if k.upper() == "PATH"), None)):
+        return ""
+    if not posix_shell and not any(k.upper() == NO_CWD_EXE_VAR.upper() for k in env):    # cmd.exe looks in "." too
+        pathext = next((v for k, v in env.items() if k.upper() == "PATHEXT"), ".COM;.EXE;.BAT;.CMD")
+        exts = [""] if "." in word else [e for e in pathext.split(";") if e]
+        try:
+            names = {f.name.lower() for f in Path(cwd).iterdir() if f.is_file()}
+        except OSError:
+            return ""
+        if any((word + e).lower() in names for e in exts):
+            return ""
+    return word
+
+
 def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
               log_dir: Path | None = None, log_name: str = "check", env: dict | None = None) -> dict:
     """The lead's acceptance command, run by ccx after the sub-agent says it is done (not trusting its report).
@@ -521,6 +561,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     ran = _expand_globs(ran, cwd) if os.name == "nt" and not bash_required else ran
     # before the run: a program that deletes itself while the check runs must still be seen (#774)
     planted = _program_from_task_dir(ran, cwd, check_env, log_dir) if os.name == "nt" and not bash_required else ""
+    unresolved = _unresolved_program(ran, cwd, check_env, bool(bash) or os.name != "nt")
     broken = ""
     missing_bash = ("check requires Bash syntax, but Git Bash/bash was not found. "
                     "Install Git Bash or rewrite --check for cmd.exe")
@@ -571,6 +612,11 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         out["program_from_task_dir"] = planted
     if broken:
         out.update(status="check_broken", broken=broken)
+    elif unresolved and code != 0 and (code == 127 or (os.name == "nt" and not bash)):
+        # cmd.exe says "not found" with exit 1 in the system's language, so there the unresolved word is the evidence;
+        # a POSIX shell (and Git Bash) says it with 127, which a builtin or a found program does not give
+        out.update(status="check_broken", broken=f"check program not found: {unresolved} (not on PATH); fix the check "
+                   f"or PATH, not the code (ccx resume <run_id> --check \"...\")")
     elif code in PYTEST_BROKEN and "pytest" in cmd:
         out.update(status="check_broken", broken=PYTEST_BROKEN[code] + "; fix the check (ccx resume <run_id> "
                    "--check \"...\"), not the code")

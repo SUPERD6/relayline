@@ -24,6 +24,27 @@ failure retains the existing verdict. Linux/macOS keep their existing shell path
 Checks selected for Bash that contain backslash paths add a `shell_warning` field:
 use forward slashes or quote Windows paths carefully because Bash interprets escapes.
 
+## Check program not found
+
+If the first word of `--check` is a bare program name (`node`, `ruff`) that cannot be found, the check never ran, so
+its failure says nothing about the work. ccx then reports `check_broken` ("check program not found: node (not on
+PATH); fix the check or PATH, not the code") instead of `check_failed`, and does not climb to a stronger rung or
+start a review: more spending cannot put a program on PATH. The fix is the check command or the PATH of the shell that
+started ccx (`ccx resume <run_id> --check "..."`).
+
+How it is decided: before the run, ccx looks the first word up on the check's PATH (on Windows with cmd.exe also in
+the task directory, unless `NoDefaultCurrentDirectoryInExePath` is set, as `[check] no_cwd_exe` does). The check is
+marked broken only if it then also failed with a nonzero exit, and cmd.exe's own "not recognized" has exit 1 in the
+system's language, so there the unfound word is the evidence. POSIX sh and Git Bash must also exit 127.
+
+Deliberately **not** judged (stays `check_failed`; a miss is cheaper than calling a real test failure "broken"):
+a program found on PATH whose tests fail (any exit code); a path (`./tool`, `.\tool`, `C:\...`, `dir/tool`); a quoted
+first word; `NAME=value prog`; shell commands (cmd.exe's internal commands from `cmd /?`, such as `echo`, `dir`,
+`cd`, `set`, `if`, `for`, `call`, `type`, `rem`; the builtins and reserved words of POSIX sh/bash, such as `cd`,
+`export`, `exit`, `test`); a command with `|`, `||`, `&`, `;` or a newline after the first word (`a && b` is judged by
+`a` only); `python -m missing_module` and a missing script (`ModuleNotFoundError` may be what the sub-agent's change
+did); a program that is missing only later in the command.
+
 ## Bare program names in the task directory (Windows, off by default)
 
 cmd.exe looks for a bare program name (`git`, `ruff`) in the current directory, which for a check is the task repo or
