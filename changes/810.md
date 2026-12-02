@@ -1,0 +1,2 @@
+- `scripts/eval/r5_table_check.py` groups by `arm` plus `lead_pick`, so r6a's `ccx2` and `ccx2@auto-medium` groups (both written `arm: "ccx2"` in the result rows) count 10 + 10 instead of 20; no other group changes (#788).
+- `docs/measured.md` / `.zh.md` say the two r6a groups share a name in the rows and are told apart by `lead_pick`, and that the quoted 201.1 s is the summary's upper median (ordinary median 187.2 s, #809). No published number changed.
