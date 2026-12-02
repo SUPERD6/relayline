@@ -1116,6 +1116,20 @@ def run(req: Request, p: Paths) -> dict:
                           "(see docs/threat-model.md)", file=sys.stderr, flush=True)
             else:
                 record["read_deny_write_tools"] = "off: [claude_subagent] read_deny_write_tools = false"
+            # #778: MCP tools are not covered by the deny above; only the user's own list (default empty) adds rules
+            from . import readmcp
+            if readmcp.mcp_loaded(perm) and readmcp.deny_rules(cfg):
+                add_disallowed(perm, tuple(readmcp.deny_rules(cfg)))
+            mcp_state, mcp_warn = readmcp.state(perm, cfg)
+            record["read_mcp_tools"] = mcp_state
+            for bad in readmcp.bad_entries(cfg):
+                if bad not in record.setdefault("read_mcp_bad_entries", []):
+                    record["read_mcp_bad_entries"].append(bad)
+                    print(f"ccx: warning: read_deny_mcp_tools entry {bad!r} does not start with mcp__ and is ignored",
+                          file=sys.stderr, flush=True)
+            if mcp_warn and record.get("read_mcp_warned") != mcp_state:
+                record["read_mcp_warned"] = mcp_state
+                print(f"ccx: warning: {mcp_warn}", file=sys.stderr, flush=True)
             guard_state = read_guard_state(cfg, perm)
             record["read_guard"] = guard_state
             # #682 / #747: the repo's own git config can name programs that status/diff/log/blame would run; the same

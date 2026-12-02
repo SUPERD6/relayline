@@ -109,7 +109,7 @@ def capture(to: str, mode: str, parallel: bool = False, subagent: dict | None = 
                 "attempts_prompt": [_norm(a["prompt"], subs) for a in seen],
                 "record": {"subagent_switches": rec.get("subagent_switches"), "read_repo_settings": rec.get("read_repo_settings"), "read_git_env": rec.get("read_git_env"),
                            **{k: rec[k] for k in ("read_repo_settings_verified", "read_repo_settings_verified_note",
-                                                  "read_deny_write_tools") if k in rec},     # #750, #734: only when set
+                                                  "read_deny_write_tools", "read_mcp_tools") if k in rec},     # #750, #734: only when set
                            "ledger": [json.loads(x).get("subagent_switches") for x in
                                       p.ledger.read_text(encoding="utf-8").splitlines() if x.strip()]
                            if p.ledger.exists() else None}}
