@@ -1056,7 +1056,9 @@ def _foreign_warning(run_id: str, f: dict, restore: list[str]) -> str:
         out.append(f"tracked files that are gone now, --apply restores them: {_names(f['deleted'])}")
     if f["dirs"]:
         out.append(f"tracked paths that are folders now: {_names(f['dirs'])}; --apply refuses to run until you move "
-                   "the folder away, because putting the file back would delete the folder with everything in it (#870)")
+                   "the folder out of the repository (or copy it away), because putting the file back would delete "
+                   "the folder with everything in it; left inside the repository it would be moved aside as a new "
+                   "file (#870)")
     return "; ".join(out)
 
 
@@ -1144,7 +1146,8 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         # the files inside could not be moved aside afterwards. Touch nothing, record nothing; the person moves it away
         out["refused"] = ("not applied, nothing was changed: these tracked paths are folders now: "
                           f"{_names(foreign['dirs'])}. Putting the file back would delete the folder with everything "
-                          f"in it. Move the folder away (rename it), then run `ccx undo {run_id} --apply` again")
+                          f"in it. Move the folder out of the repository (or copy it away; left inside, it would be moved into "
+                          f".ccx/undo/{run_id}/ as a new file), then run `ccx undo {run_id} --apply` again")
         return out
     if apply:
         backed_up: list[str] = []
