@@ -1846,6 +1846,45 @@ def env_cause(err: str | None, agent: str | None = "codex") -> str:
     return "sub-agent environment problem: sandbox authorization was cancelled (Windows error 1223)"
 
 
+def stop_check_state(record: dict) -> str:
+    """#848: what the acceptance check had come to when `ccx stop` ended the run (from the record's own check)."""
+    chk = dict(record.get("check") or {})
+    if not chk:
+        return "not run"
+    if chk.get("broken"):
+        return "tested nothing"
+    passed = chk.get("passed")
+    if passed is None:
+        return "no result"                    # the check did not finish with a verdict
+    if not passed:
+        return f"failed (exit {chk.get('exit')})"
+    # a pass is called plain "passed" only when the headline would too (leadview.record_headline's reading of the check)
+    if chk.get("unchanged_tree"):
+        return "passed, but on a tree the run left unchanged (no evidence of the work)"
+    covers = chk.get("covers") if isinstance(chk.get("covers"), dict) else {}
+    notes = [text for key, text in (("basis", "only tests the sub-agent wrote or changed"),
+                                    ("basis_changed", "its basis changed"), ("covers_unknown", "what it covers is unknown"),
+                                    ("weak", "weak"), ("status", "flagged"), ("note", "flagged")) if chk.get(key)]
+    notes += [text for key, text in (("self_authored", "only tests the sub-agent wrote or changed"),
+                                     ("basis_changed", "its basis changed"), ("unknown", "what it covers is unknown"))
+              if covers.get(key) and text not in notes]
+    return f"passed, but not independent evidence ({'; '.join(notes)})" if notes else "passed"
+
+
+def stopped_hint(record: dict) -> str:
+    """#848: the receipt's hint for a run `ccx stop` ended: the check's result as it stood, and what to do next. A
+    passed check is not redone: the person looks at the work first (the stop only kept the review and fix round away)."""
+    rid, state = record["run_id"], stop_check_state(record)
+    verdict = (record.get("review") or {}).get("verdict")
+    seen = f"; the review said {verdict}" if verdict else ""
+    if state.startswith("passed"):
+        said = "had passed" if state == "passed" else state
+        return (f"stopped by ccx stop; the acceptance check {said} and nothing more was started after the stop"
+                f"{seen}: look at the result first (`ccx show {rid} --full`), then decide")
+    what = "no acceptance check had run" if state == "not run" else f"the acceptance check {state}"
+    return f"stopped by ccx stop; {what}{seen}; continue later with `ccx resume {rid}`"
+
+
 def env_hint(record: dict) -> str:
     agent, rid = record.get("to") or "the agent", record["run_id"]
     why = record.get("env_error") or "a process could not be started"
@@ -2128,7 +2167,8 @@ def compact(record: dict) -> dict:
         if record["kind"] in ("quota", "capacity", "timeout", "user_stopped", "interrupted"):
             why = ("ccx stop" if record["kind"] == "user_stopped" else
                    "stall detection (no event for run.stall_minutes)" if record.get("stalled") else record["kind"])
-            out["hint"] = f"stopped by {why}; continue later with `ccx resume {record['run_id']}`"
+            out["hint"] = (stopped_hint(record) if record["kind"] == "user_stopped" else
+                           f"stopped by {why}; continue later with `ccx resume {record['run_id']}`")
             ra = last.get("retry_after")
             if ra:
                 out["retry_after"] = ra
@@ -2331,7 +2371,9 @@ def human_summary(record: dict, res: dict) -> list[str]:
     notes, outcome = receipt_notes(res), receipt_outcome(res)
     said = " ".join(str(res.get("summary") or "").split())
     said = said if len(said) <= 160 else said[:157] + "..."
-    if not res.get("ok"):
+    if res.get("kind") == "user_stopped":     # #848: a stop the person asked for, not a failure
+        head = f"stopped by ccx stop (acceptance check: {stop_check_state(record)})"
+    elif not res.get("ok"):
         head = f"not done (status {status}" + (f", {res['kind']}" if res.get("kind") else "") + ")"
     elif status in ("stopped", "partial") or res.get("kind") in ("check_failed", "check_broken", BASELINE_FAILED):
         head = f"{status} ({outcome})"

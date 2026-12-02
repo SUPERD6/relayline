@@ -134,6 +134,8 @@ def receipt_headline(res: dict) -> str:
         return "CHECK_BROKEN"
     if res.get("kind") == "check_failed" or check.get("passed") is False:
         return "CHECK_FAILED"
+    if res.get("kind") == "user_stopped":          # #848: the person stopped it; a failed check above still shows
+        return "STOPPED"
     if (res.get("review") or {}).get("verdict") in ("issues", "fail"):
         return "REVIEW_ISSUES"
     status = receipt_status(res)
