@@ -17,7 +17,7 @@ from ..delegate import Request, compact, exit_ok, human_summary, recap, run, ver
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import find_bin
 from ..workspace import missing_test_paths
-from .common import (SIZE_SIGNALS, _brief, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable,
+from .common import (SIZE_SIGNALS, _brief, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to, picked_tier,
     provider_agents, resolve, tier_policy)
 from .install import tier_spec_safe
@@ -547,6 +547,13 @@ def _cmd_run(a) -> int:
         prev = None if (a.new or a.fork or a.worktree) else find_seat(p, a.seat, cwd, kw["to"])
     else:
         prev = None if (a.new or a.fork or a.worktree) else find_continuable(p, lead, cwd, kw["to"], mode["mode"])
+        busy = claim_session(p, prev) if prev and not dry_run else None
+        if busy:      # #839: the picked session is in use: this task gets a new one (an explicit resume still fails)
+            msg = (f"the sub-session of {prev} is not continued ({busy}): this run starts a new "
+                   "session and does not continue it (it re-reads the repo, like --new)")
+            print(f"ccx: note: {msg}", file=sys.stderr, flush=True)
+            brief_warnings = [*(brief_warnings or []), {"code": "continue_skipped_session_busy", "message": msg}]
+            prev = None
     if proj:
         text = f"{proj['header']}\n\n{text}"
     req = Request(brief=text, user_task=user_task, mode=mode["mode"], mode_source=mode["source"], mode_why=mode["why"], cwd=cwd, caller=caller,
