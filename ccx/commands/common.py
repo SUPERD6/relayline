@@ -129,7 +129,7 @@ def _caller(explicit: str | None) -> str:
 
 def read_user_text(path) -> str:
     """Text from a file the person wrote by hand. Only a BOM at the very start is dropped (Windows PowerShell 5.1
-    adds one with `Set-Content -Encoding utf8` and `>`); everything else is read as before."""
+    adds one with `Set-Content -Encoding utf8` and `Out-File -Encoding utf8`); everything else is read as before."""
     return Path(path).read_text(encoding="utf-8-sig")
 
 
