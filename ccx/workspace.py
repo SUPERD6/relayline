@@ -303,7 +303,7 @@ def bash_form(check: str, windows: bool | None = None) -> str:
     """#834: the `--check` as a Git Bash sub-agent can write it. ccx runs the check under cmd.exe, so a Windows check
     spells paths with backslashes; Bash reads a backslash as an escape, so the sub-agent writes slashes, and a
     `Bash(<check>)` allow rule only matches the exact text. Returns the check with the backslashes of its plain file
-    path tokens (`.venv\\Scripts\\python.exe`, `C:\\py\\python.exe`) turned into `/`, only on Windows. Whenever
+    path tokens (`.venv\\Scripts\\python.exe`, `tests\\test_a.py`, or one with a drive letter) turned into `/`, only on Windows. Whenever
     anything is uncertain the check comes back unchanged and the caller adds no rule: any quote, escape or `\\\\`,
     a UNC path, a trailing backslash, a glob, an operator, `$`, a backslash outside a path token, a token that
     could be a regex (`a\\d`), or a path with no drive, leading dot or file extension (`tests\\sub`)."""
