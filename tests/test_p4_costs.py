@@ -492,3 +492,49 @@ def test_clean_success_with_zero_counters_is_still_known_zero_dollars():
     assert row["lead_usd"] == 0 and row["lead_result_error"] is None
     bare = {k: v for k, v in clean.items() if k not in ("subtype", "is_error")}
     assert P.LeadCost().observe(bare)["lead_usd"] == 0
+
+
+# ---- #779: a session_id mismatch judged at run time stays unknown when the row is replayed ----------------------------
+
+def mismatch_row(**extra):
+    """A row as step() stores it after a result whose session_id is not the lead's: judged unknown at run time."""
+    lc = P.LeadCost()
+    row = lc.observe(P.lead_result(stream_of(*TWO_TURN), 0), False)
+    assert row["lead_usd"] is None and row["cost_errors"] == ["session_id mismatch"]
+    row.update({"tag": "t", "round": 1, "episode": 1, "turn": 1, "arm": "self", "session_id": "SID", "rc": 0,
+                "session_match": False, "cost_complete": False, "ccx_usd": 0, "usd": None}, **extra)
+    return row
+
+
+def test_session_mismatch_stays_unknown_when_replayed_from_the_row(tmp_path):
+    out = replay(tmp_path, [mismatch_row()])[0]
+    assert out["lead_usd"] is None and "session_id mismatch" in out["cost_errors"]
+    assert out["cost_complete"] is False and out["usd"] is None and out["side_cost_status"] == "Unknown"
+
+
+def test_session_mismatch_makes_the_rest_of_the_session_unknown_on_replay(tmp_path):
+    second = {**mismatch_row(turn=2), "session_match": True}
+    rows = replay(tmp_path, [mismatch_row(), second])
+    assert [r["lead_usd"] for r in rows] == [None, None]
+
+
+def test_session_mismatch_is_unknown_with_the_stream_and_from_the_row_alike(tmp_path):
+    """Streams replay: the stream's own id (s) is not the row's (SID). Row alone: the stored session_match."""
+    row = mismatch_row()
+    row["streams"] = {"dir": "u1"}
+    from_stream = P.recompute_rows([row], artifacts_with(tmp_path, stream_of(*TWO_TURN)))
+    from_row = P.recompute_rows([row])
+    keys = ("lead_usd", "cost_complete", "usd", "side_cost_status")
+    assert [{k: r[k] for k in keys} for r in from_stream] == [{k: r[k] for k in keys} for r in from_row]
+    assert from_row[0]["lead_usd"] is None
+
+
+@pytest.mark.parametrize("stored", [True, "absent"])
+def test_matching_or_unrecorded_session_match_replays_as_before(tmp_path, stored):
+    """session_match True, or a row without the field (an older row): still known, as before the change."""
+    row = v2_row(P.lead_result(stream_of(*TWO_TURN), 0))
+    row.pop("session_match", None)
+    if stored is True:
+        row["session_match"] = True
+    out = replay(tmp_path, [row])[0]
+    assert out["lead_usd"] == pytest.approx(0.1193798) and out["cost_errors"] == []

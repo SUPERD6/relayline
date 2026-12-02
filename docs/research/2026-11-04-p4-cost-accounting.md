@@ -55,6 +55,64 @@ this note hold the last turn's `subtype`, so a first-turn error among several re
 `recompute_rows` never rewrites a stored `subtype` / `lead_cap_hit`. The 22 published rows (`p4dev` 6, `p4final` 16)
 are single-result, all `success`, so none changes.
 
+Note (2026-12-01, #779): a row judged cost unknown at run time because the `result`'s `session_id` was not the lead's
+stayed unknown only in the live row. Replayed from the row alone, `recompute_rows` compared the row's own `session_id`
+with itself, so `lead_usd` became known and `side_cost_status` became `Pass` (`usd` stayed null because the original
+`cost_complete` was false). The verdict is already in the row as `session_match`, so the replay now also requires
+`session_match is not False`; no field or rule is added. A row without `session_match` replays as before. A replay with
+the stream was already unknown (the stream's id differs from the row's). The 22 published rows (`p4dev` 6, `p4final` 16)
+all store `session_match: true`, so none changes.
+
+Note (2026-12-02, #775): an arm summary can show `side_cost_status = Pass` together with `cost_unknown > 0`. This is
+accepted, not a bug. `costs()` in `scripts/eval/p5_costs.py` requires `lead_usd` and `ccx_usd` to be known and the ledger
+attribution to be consistent (`:37`, `:40`, `:59`); it does not read the row's `cost_complete`. `cost_complete` is set after
+`costs()` runs and can be false for reasons `costs()` does not see (for example the `session_match` check,
+`p4_long_session.py:1007-1008`; a replay from the row alone keeps the original row's value, `:1268`), so Pass and
+`cost_unknown` can coexist. `aggregate` then rolls the rows' Pass up (`p5_costs.py:62-66`). Pass cannot stand in for
+`cost_unknown`. Each verdict path blocks unknown rows row by row on its own: the P4 summary's `complete` needs
+`cost_unknown == 0` (`p4_long_session.py:1174`, counted at `:1090`); the preregistration marks `cost_unknown > 0` Unknown
+(`docs/research/prereg/2026-11-07-unified.md:70`, `:85`); `unknown_cost_units` in `unified_summary.py:532-533` counts
+unknown rows and goes to `BS.baseline_verdict`; the P5 gate needs `cost_complete is True` and a known `usd` on every row
+and, in addition, `side_cost_status == "Pass"` (`p5_costs.py:97-99`); the paired analysis needs `valid()`, which needs a
+known `usd` (`unified_summary.py:137-143`), with unknown rows counted at the reserve in the all-rows analysis. Some
+paths also require Pass on top (`p5_costs.py:99` and `:104`, `unified_summary.py:282`, `handover_overhead.py:170`).
+`cost_known_usd` is the known part by name. So read `cost_unknown` next to `side_cost_status`. No code, field or rule
+changes. Of the 22 published rows (`p4dev` 6, `p4final` 16), all have `cost_complete: true` (counted from the local,
+uncommitted `.ccx/eval/p4dev-results.jsonl` and `p4final-results.jsonl`), so none is affected.
+
+Note (2026-12-02, #771): a row's `lead_usage.output_tokens` is the sum of per-message counts from the lead's stream
+(`r5_timeline.lead_stream`, called from `telemetry` in `p4_long_session.py`), and a streamed message's `output_tokens`
+is mostly a placeholder, so it is systematically low. Numbers below were counted from the local, uncommitted
+`.ccx/eval/p4final-results.jsonl` (16 rows), field by field: `lead_usage.output_tokens` is 23 to 718; the same row's
+`lead_result_usage.output_tokens` (this turn's own `result.usage`) is 472 to 12142. `lead_model_usage` is the
+`modelUsage` counter of the whole session so far (`p4_long_session.py:94-104`, `LeadCost.observe` `:225`), so it can only
+be compared directly on turn 1; on turn 2 and later it includes the earlier turns. The four turn-1 rows, `lead_usage`
+against `lead_model_usage` (equal to `lead_result_usage` on turn 1): 642/4815, 23/713, 26/591, 574/4337. Which field
+holds exact numbers: for the 16 `p4final` rows, `lead_result_usage` (this turn); the 6 `p4dev` rows store no result
+usage field at all and cannot be compared; none of the 22 published rows has `lead_summed_usage` (only rows written
+after rule v2 do). Who reads `lead_usage`: nothing in p4; `r5.lead_mix` (on r5 result files) uses it to estimate the
+token mix for a `--dry-run` price ratio of another lead model, and falls back to `LEAD_MIX_ASSUMED` without data; the
+r5 timeline report shows lead `tokens` from the same function (its `usd` comes from the result and is unaffected). No
+verdict reads it. Why it is not changed: `lead_stream` is shared with the r5 timeline recompute, so changing it would
+change republished r5 numbers, and an existing JSON field keeps its meaning (engineering-standards section 4). Only
+comments are added in the code. The next preregistration decides the fix (new p4 rows stop writing `lead_usage`; r5
+takes its numbers from `result.usage` / `modelUsage` and treats old files' `lead_usage` as a placeholder).
+
+Note (2026-12-02, #776): a unit that used a native sub-agent is judged `cost_unknown` under the rule that the four
+`usage` counters must equal the `modelUsage` counters (`LeadCost`, `p4_long_session.py:174` on): by the code, in
+`LeadCost.observe` any difference between `totals` and `expected` (`:194-196`) makes the check fail, adds the error
+"modelUsage counters missing/invalid or differ from summed result.usage", and leaves `lead_usd` as None, so the cost is
+booked at the reserve. This is safe by design, not damaged data. Only the `fatnative` arm of the fat-context diagnostic
+can meet it: the default arms get no `Agent` tool (`r3.py:271` adds it for `builtin` only; `fat_arms.py`
+`with_native_tools` adds it for `fatnative`). None of the 22 published rows (the local, uncommitted
+`.ccx/eval/p4dev-results.jsonl` and `p4final-results.jsonl`) mentions a `parent_tool_use_id`, so none used a sub-agent;
+the raw lead streams in the local `.ccx/eval/*-artifacts` directories were not rescanned for this note. Not changed
+before release: there is no real stream with a sub-agent to check a rule against (sub-agent messages in the stream
+probably have placeholder output counts too, as in #771; a guess, not verified on a real stream), and a new unverified
+rule is not added. The next preregistration, if `fatnative` enters a formal run, must first take one real unit and
+measure the difference between `usage` and `modelUsage`, and whether it equals the sub-agent's usage; then it chooses
+between reconciling by that difference and keeping unknown. Until then `fatnative` cost is booked at the reserve.
+
 Retained development replay (same values for all rows and clean rows):
 
 | Metric | self | ccxlong | ccxlong / self |

@@ -36,6 +36,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,10 +45,27 @@ STALE_SECONDS = int(os.environ.get("CHECKPOINT_STALE_SECONDS", "600"))
 
 
 # ------------------------------------------------------------------ paths
+def _git_env() -> dict:
+    """Environment for every git call here (#782): the task folder may carry its own `.git/config` and hooks, and
+    `core.fsmonitor` (a program) and the `post-index-change` hook run on their own during `stash create` and
+    `check-ignore`. Two more `GIT_CONFIG_*` entries after the caller's own switch both off (git >= 2.31; an older git
+    ignores the variables and runs them). The hooks folder is a name that does not exist, so no hook is found."""
+    env = dict(os.environ)
+    try:
+        n = max(0, int(env.get("GIT_CONFIG_COUNT", "0").strip() or 0))
+    except ValueError:
+        n = 0
+    no_hooks = os.path.join(tempfile.gettempdir(), "checkpoint-no-hooks-" + os.urandom(8).hex()).replace("\\", "/")
+    for i, (k, v) in enumerate((("core.fsmonitor", "false"), ("core.hooksPath", no_hooks)), start=n):
+        env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = k, v
+    env["GIT_CONFIG_COUNT"] = str(n + 2)
+    return env
+
+
 def _git(*args, cwd: Path) -> tuple[int, str]:
     try:
         r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           stdin=subprocess.DEVNULL, timeout=60)
+                           stdin=subprocess.DEVNULL, timeout=60, env=_git_env())
         return r.returncode, r.stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
@@ -236,7 +254,7 @@ def cmd_init(a) -> int:
     try:
         txt = gi.read_text(encoding="utf-8") if gi.exists() else ""
         ignored = subprocess.run(["git", "check-ignore", "-q", ".ccx/tasks/x"], cwd=r, capture_output=True,
-                                 stdin=subprocess.DEVNULL).returncode == 0     # e.g. the whole .ccx/ already is
+                                 stdin=subprocess.DEVNULL, env=_git_env()).returncode == 0   # e.g. .ccx/ already is
         if ".ccx/tasks/" not in txt and not ignored:
             with open(gi, "a", encoding="utf-8") as f:
                 f.write(("" if txt.endswith("\n") or not txt else "\n") + ".ccx/tasks/\n")
@@ -373,6 +391,10 @@ def cmd_brief(a) -> int:
 
 
 def main(argv=None) -> int:
+    if os.name == "nt":
+        # A bare "git" is looked for in this process's current directory first, and that is usually the task folder:
+        # a git.exe it carries would run instead of the real one. Any value of this variable stops that search (#796).
+        os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
     ap = argparse.ArgumentParser(prog="checkpoint")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("init"); p.add_argument("--title", required=True)

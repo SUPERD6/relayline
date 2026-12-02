@@ -1,0 +1,3 @@
+- Docs (eval): `side_cost_status = Pass` together with row-level `cost_unknown > 0` is accepted because every verdict path blocks unknown rows on its own; noted in the stage5 tools table and the P4 cost-accounting note (#775).
+- Docs (eval): comments and a dated note say `lead_usage.output_tokens` is a sum of placeholder counts and systematically low, who reads it, and that the exact numbers are `lead_summed_usage` / `lead_model_usage`; no value changes (#771).
+- Docs (eval): a dated note records that units using a native sub-agent (`fatnative`) are judged `cost_unknown` by design, to be measured on one real unit in the next preregistration (#776).

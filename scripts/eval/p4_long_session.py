@@ -592,6 +592,8 @@ def telemetry(stream: str) -> dict:
     return {"context_tokens": contexts, "context_first": contexts[0] if contexts else None,
             "context_last": contexts[-1] if contexts else None,
             "cache_read_tokens": sum(int(u.get("cache_read_input_tokens") or 0) for u in messages.values()),
+            # per-message placeholder sums, output_tokens systematically low (#771); nothing in p4 reads this field.
+            # Exact: lead_result_usage (this turn), lead_summed_usage (newer rows); lead_model_usage is cumulative.
             "lead_usage": r5.TL.lead_stream(stream)["usage"]}
 
 
@@ -1251,7 +1253,10 @@ def recompute_rows(rows: list[dict], artifacts: Path | None = None) -> list[dict
         elif "lead_cumulative_usd" in row:
             fin = fin_from_row(row)
         old_row_replay = artifacts is None and "lead_summed_usage" not in row
-        row.update(state.observe(fin, bool(row.get("session_id")) and fin.get("session_id") == row.get("session_id")))
+        # #779: a row replayed from itself compares its own session id with itself, so the runtime verdict is the
+        # stored `session_match` (written by step(); only an explicit False counts, a row without it is as before).
+        row.update(state.observe(fin, bool(row.get("session_id")) and fin.get("session_id") == row.get("session_id")
+                                 and row.get("session_match") is not False))
         if old_row_replay:
             # An old row replayed without its streams was judged by the old rule: keep its label, add no v2 fields.
             for k in ("lead_summed_usage", "lead_result_count", "lead_cost_usd_ok", "lead_result_error"):

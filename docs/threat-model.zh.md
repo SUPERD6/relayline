@@ -46,6 +46,18 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
 | 任务仓库里放的同名可执行文件 | Windows 上先搜当前目录再搜 PATH，仓库自带的 `node.exe`、`claude.cmd`、`git.exe` 可能顶替真程序被启动（#727） | 查找统一走 `ccx/runners.py::which`：不搜当前目录，跳过相对条目和没展开的 `%VAR%` 条目；ccx 按名字启动的辅助程序（`git`、`taskkill`、`tasklist`）用 `ccx/runners.py::exe_path` 给出的绝对 `.exe` 路径启动（不会选 `.cmd`/`.bat`）；agent CLI 和 `node` 来自 `find_bin` / `which`（`tests/test_which_no_cwd_727.py`）；`ccx sum -- <cmd>` 对不带目录的程序名只在 PATH 上找，找不到就明确报错；在 PATH 上找到的 `.cmd`/`.bat` 走 `launch_argv`，带 cmd.exe 会重新解释的字符的参数会被拒绝（`ccx/summarize.py::start_argv`，#754，`tests/test_sum_ccxcmd_bare_names_754.py`）；`bin/ccx.cmd` 用 `%~$PATH:` 写法（只搜 PATH）找 `python.exe`，并拒绝位于当前目录的那个：空 PATH 条目（开头的 `;`、中间的 `;;`）或 `.` 会解析到当前目录（#754）；验收命令（`--check`，由 cmd.exe 在仓库里运行）：`[check] no_cwd_exe = true` 时给它们设 `NoDefaultCurrentDirectoryInExePath=1`，cmd.exe 就不再搜仓库（`ccx/workspace.py::run_check`，#753，`tests/test_check_no_cwd_exe_753.py`） | 未覆盖：`[check] no_cwd_exe` **默认关**，所以用裸名字写的验收命令（`git diff --check`、`ruff check`）仍会先找到仓库里的同名文件；不可信仓库请打开它（仓库根目录里的程序要写成 `.\名字`）；多数验收（`pytest`、`npm test`）本来就要执行仓库代码。同样未覆盖：`ccx sum --shell`（那里由 cmd.exe 决定）和你自己写的显式路径（`.\tool`，原样使用）；`sub` 这样的相对 PATH 条目在 `bin/ccx.cmd` 里仍会按当前目录解析；`ccx sum` 现在会拒绝参数含 cmd.exe 会重新解释的字符的垫片命令（例如带 `100%` 的 npm 命令），这类命令以前能跑。在 Claude Code 桌面会话的 shell 进程里观察到 `NoDefaultCurrentDirectoryInExePath`（用户级和机器级都没有，是谁设的未查证），而 CreateProcess 读的是父进程的环境，所以在它里面可能复现不了裸名启动的问题：启动侧是在测试进程里去掉该变量后测的 | 不要把 `.` 或仓库目录放进 PATH |
 | cmd.exe 延迟展开与 `.cmd` 垫片的超长命令行 | 只有 `.cmd` 垫片时参数要经 cmd.exe。若用户打开了**延迟展开**（注册表 `DelayedExpansion` = 1），参数里的 `!NAME!` 会被换成变量值；另外 cmd.exe 在约 8100 字符处截断命令行，报错信息 ccx 此前没有标记（#728、#729） | `ccx/semantic_cli.py::launch_argv`：经垫片的命令行超过 `CMD_LINE_MAX`（7500，实测得出）就拒绝启动；只有当 `delayed_expansion_on()` 读到 HKCU 或 HKLM 的 `DelayedExpansion` = 1（只读）时，参数含 `!` 也拒绝；两者都按 `kind: env` 结束（不升档、不换别家 agent）。`ccx/agents/claude.py::put_settings` 在命令行经垫片时更早把 settings 写成文件（`tests/test_cmd_shim_limits_728_729.py`） | `!` 在普通文本（任务描述、提交信息）里很常见，所以延迟展开没开时不拒绝：Python 启动垫片不带 `/v:on`，实测 `!PATH!` 原样到达。未覆盖：`AutoRun`（ccx 自己不传 `/v:on`，父进程的 `/v:on` 不会继承：已测，Windows 11 10.0.26200）；注册表为 1 的情形本身没有复现（没有写注册表） | 把 `CCX_CLAUDE_BIN` / `CCX_CODEX_BIN` 设成原生 `.exe`；不要全局打开延迟展开 |
 
+**`--check` 里的程序来自任务目录（#774）。** Windows 上 ccx 自己重跑 `--check` 时，不带目录的程序名（`ruff check`）
+由 cmd.exe 启动，它先找任务目录，所以子 agent 可以在那里放一个退出码 0 的 `ruff.cmd`。ccx 默认不拦（`[check] no_cwd_exe`
+默认关：打开会弄坏 `gradlew build`、`make html` 这类合法验收），只让它看得见。验收的第一个词在任务目录里有同名文件
+（含 PATHEXT 扩展名变体），并且这个文件是未跟踪、被 git 忽略或相对运行开始时被改过的，收据的 `check` 里就带
+`program_from_task_dir`（该文件；通过和失败都标），recap 也会写一句；`passed` 和 `exit` 不变。未跟踪的文件一律标，
+哪怕运行前就在。已提交且没改的文件（仓库自带的 `gradlew.bat`，按 git 的方式比较，换行转换不算改动）不标。程序在验收
+运行前就查好，所以跑完自己删掉的也看得到。看不到的：只看第一个词，所以 `cmd /c tool`、`python -m x`、
+`set X=1 && tool`、`cd sub && tool` 和验收自己再启动的程序都看不到；Bash 语法的验收（Git Bash 不搜当前目录）；
+没有开始快照的运行（read 模式、`ccx accept`、`ccx relay`）与 `HEAD` 比较，子 agent 自己提交的假程序在那里会漏报。
+传给 cmd.exe 的环境里有 `NoDefaultCurrentDirectoryInExePath` 时不标。带标注的通过，读过那个文件之前先当没验证
+（`tests/test_check_program_from_task_dir_774.py`）。
+
 ## 3. 你能做的
 
 - **自主度档位**：L0 只给建议，L1（默认）让主导在写入前停下等你批准，L2 自己派并可能合并小的、检查过的分支。这些约束的是

@@ -44,6 +44,9 @@ For a listed task, read **only** `cp brief <task>` (a few hundred tokens). Then:
 - Step status + who/when + session id → `plan.json`, append-only `progress.jsonl` (fsync'd).
 - Code state at each `done` → `git stash create` snapshot kept under `refs/checkpoints/...`
   (does not touch your branch, index or files).
+- Its git calls switch off `core.fsmonitor` and the repo's hooks (`GIT_CONFIG_*` entries, #782), so a task folder
+  that brings its own `.git/config` or hooks cannot make `init` / `done` / `snap` run a program. git older than 2.31
+  ignores those variables and would still run them. Not covered: `filter.<name>.clean` drivers (#765).
 - Heartbeat in `lock.json`; a `doing` step whose heartbeat is > 10 min old is reported `interrupted`.
 - Lost on a crash: at most the current step's unsaved reasoning — everything before the last
   `done` is safe.
