@@ -88,3 +88,16 @@ command text. When every backslash of the check sits in a plain file path (`.ven
 the same command spelled with slashes and shows the sub-agent that spelling; any quote, escape, UNC path, glob or
 operator leaves the check as written and adds no rule. Not run against a real Claude; rule matching read from the docs
 (Claude Code 2.1.316).
+
+**Compound checks and the Claude write sub-agent (#852).** A `--check` with `&&`, `||`, `;` or a pipe is split into
+sub-commands, each matched on its own; ccx adds no rule per part, only the one `Bash(<check>)` rule for the whole text
+(and, for a Windows check, no slash spelling). A single command with a quoted path is not split, but likewise gets only
+that one whole-text rule, with no extra slash-spelling rule. The Claude Code permissions page (Claude Code 2.1.316, read 2026-12-02) says it splits a compound command at
+`&&`, `||`, `;`, `|`, `|&`, `&` and newlines, and that every part must be allowed before the command runs without a
+prompt. So a write sub-agent may be blocked when it tries to run such a check itself, for any part its own allow list
+(`git`, `python`, `pytest`, `npm`, `node` prefixes) does not already cover, such as a full `python.exe` path or `make`.
+ccx still runs the check itself afterwards, so the verdict does not depend on this. Not verified against a real Claude:
+whether the whole-text rule matches a compound command at all, and how the parts are matched when they contain quotes,
+backslashes or redirects. If you want the sub-agent to be able to self-check, put the steps in a script and pass one
+command: `--check "python scripts/check.py"`. Tracked in #852; no code change is planned until that matching is checked
+with a real Claude.

@@ -71,3 +71,13 @@ Bash 路径（`export ...` 类验收，用绝对路径找 bash）不变。
 Claude Code 用整条命令的原文去对 `Bash(<check>)` 放行规则。当 check 里每个反斜杠都在普通文件路径里（`.venv\Scripts\python.exe`），
 ccx 会多放行同一条命令的正斜杠写法，并把这个写法给子 agent 看；含引号、转义、UNC 路径、通配符或运算符时按原样处理、不加规则。
 没有对着真实 Claude 跑过；规则匹配只对照了官方文档（Claude Code 2.1.316）。
+
+**复合 check 与 Claude 的 write 子 agent（#852）。** 含 `&&`、`||`、`;` 或管道的 `--check` 会被拆成子命令逐个匹配；ccx 不会为各部分单独加规则，只有整条文本的
+一条 `Bash(<check>)` 规则（Windows 上也不加正斜杠写法）。带引号路径的单条 check 不会被拆分，同样只有整串那一条规则，
+不会多加正斜杠规则。Claude Code 权限文档
+（Claude Code 2.1.316，2026-12-02 读取）写明：它按 `&&`、`||`、`;`、`|`、`|&`、`&` 和换行把复合命令拆开，每一部分都被放行，
+命令才不会弹确认。所以 write 子 agent 自己跑这样的 check 时可能被拦住：只要某一部分不在它本来的放行范围
+（`git`、`python`、`pytest`、`npm`、`node` 前缀）内，比如完整路径的 `python.exe` 或 `make`。ccx 事后仍会自己再跑一遍 check，
+所以验收结论不依赖这一点。**未对着真实 Claude 核实**：整条文本的规则是否能匹配复合命令；各部分含引号、反斜杠或重定向时
+怎么匹配。想让子 agent 能自测，就把多步写进脚本，`--check` 只传一条命令：`--check "python scripts/check.py"`。
+记在 #852；在用真实 Claude 核对匹配方式之前不计划改代码。
