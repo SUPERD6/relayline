@@ -149,6 +149,21 @@ class TestClaim(BusyEnv):
         self.put_claim(a["run_id"], os.getpid(), time.time())
         self.second(a, False)
 
+    def test_a_claim_over_a_minute_old_still_holds_while_the_run_has_no_ccx_pid(self):
+        a = self.run_ok("x")
+        self.put_claim(a["run_id"], os.getpid(), time.time() - 120)       # a slow set-up: no fixed 60 s window
+        self.second(a, False)
+
+    def test_a_claim_is_no_longer_read_once_a_run_record_has_the_pid(self):
+        a = self.run_ok("x")
+        rec = self.rec(a["run_id"])
+        rec.update(ccx_pid=os.getpid(), state="done")
+        d = self.hub / "ccx" / "runs" / "99991231-000000-pr839"
+        d.mkdir()
+        (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        self.put_claim(a["run_id"], os.getpid(), time.time())
+        self.second(a, True)
+
     def test_an_old_claim_is_ignored(self):
         a = self.run_ok("x")
         self.put_claim(a["run_id"], os.getpid(), time.time() - 3600)
@@ -160,6 +175,37 @@ class TestClaim(BusyEnv):
         dead.wait()
         self.put_claim(a["run_id"], dead.pid, time.time())
         self.second(a, True)
+
+    def test_no_lock_means_a_new_session_and_never_a_failed_run(self):
+        a = self.run_ok("x")
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import sys, time; sys.path.insert(0, sys.argv[1]); from pathlib import Path\n"
+             "from ccx.config import Paths; from ccx.sessionguard import lock\n"
+             "with lock(Paths(Path(sys.argv[2])), timeout=5):\n"
+             "    print('held', flush=True); time.sleep(9)",
+             str(Path(__file__).resolve().parents[1]), str(self.hub)],
+            stdout=subprocess.PIPE, text=True, env=self.env)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")      # held for sure before the run starts
+            r = self.go("run", *LUNA, "y")
+            b = json.loads(r.stdout)
+            self.assertNotIn("continued_from", b)
+            self.assertIn("cannot tell whether it is in use", r.stderr)
+            self.assertEqual([w["code"] for w in b["brief_warnings"]], ["continue_skipped_session_busy"])
+            self.assertNotEqual(self.rec(b["run_id"])["session_id"], self.rec(a["run_id"])["session_id"])
+        finally:
+            holder.wait(timeout=60)
+
+    def test_an_error_in_the_claim_means_a_reason_not_an_exception(self):
+        from unittest import mock
+
+        from ccx.commands.common import claim_session
+        from ccx.config import paths
+        a = self.run_ok("x")
+        with mock.patch("ccx.sessionguard.lock", side_effect=TimeoutError("busy")):
+            self.assertIn("cannot tell whether it is in use", claim_session(paths(), a["run_id"]))
+        self.assertIn("cannot tell", claim_session(paths(), "no-such-run"))
 
     def test_a_broken_claim_is_ignored(self):
         a = self.run_ok("x")

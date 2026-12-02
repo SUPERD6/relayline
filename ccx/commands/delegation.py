@@ -549,8 +549,8 @@ def _cmd_run(a) -> int:
         prev = None if (a.new or a.fork or a.worktree) else find_continuable(p, lead, cwd, kw["to"], mode["mode"])
         busy = claim_session(p, prev) if prev and not dry_run else None
         if busy:      # #839: the picked session is in use: this task gets a new one (an explicit resume still fails)
-            msg = (f"the sub-session of {prev} is being used by another run ({busy}): "
-                   "this run starts a new session and does not continue it")
+            msg = (f"the sub-session of {prev} is not continued ({busy}): this run starts a new "
+                   "session and does not continue it (it re-reads the repo, like --new)")
             print(f"ccx: note: {msg}", file=sys.stderr, flush=True)
             brief_warnings = [*(brief_warnings or []), {"code": "continue_skipped_session_busy", "message": msg}]
             prev = None
