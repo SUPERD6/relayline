@@ -293,38 +293,45 @@ _BOOL_WORDS = ("or", "and", "not")
 _CMD_SEP = ("&&", "||", "|", ";", "&")
 
 
-# #834: a token that is plainly a Windows file path: an optional drive or leading dot, then names joined by single
-# backslashes. Nothing else (quote, escape, glob, operator, regex class) is ever rewritten.
+# #834: a token that is plainly a Windows file path: an optional drive, then names joined by single backslashes.
+# Nothing else (quote, escape, glob, operator, regex) is ever rewritten.
 _WIN_PATH_TOKEN = re.compile(r"[A-Za-z]:(?:\\[\w.\-]+)+|[\w.\-]+(?:\\[\w.\-]+)+")
-_NOT_PLAIN = set("\"'`$*?[]{}()<>|&;!#~%^\0\r\n\t")
+_NOT_PLAIN = set("\"'`$*?[]{}()<>|&;!#~%^=\0\r\n\t")
 
 
 def bash_form(check: str, windows: bool | None = None) -> str:
-    """#834: the `--check` as a Git Bash sub-agent can write it. ccx runs the check under cmd.exe, so a Windows check
+    r"""#834: the `--check` as a Git Bash sub-agent can write it. ccx runs the check under cmd.exe, so a Windows check
     spells paths with backslashes; Bash reads a backslash as an escape, so the sub-agent writes slashes, and a
-    `Bash(<check>)` allow rule only matches the exact text. Returns the check with the backslashes of its plain file
-    path tokens (`.venv\\Scripts\\python.exe`, `tests\\test_a.py`, or one with a drive letter) turned into `/`, only on Windows. Whenever
-    anything is uncertain the check comes back unchanged and the caller adds no rule: any quote, escape or `\\\\`,
-    a UNC path, a trailing backslash, a glob, an operator, `$`, a backslash outside a path token, a token that
-    could be a regex (`a\\d`), or a path with no drive, leading dot or file extension (`tests\\sub`)."""
+    `Bash(<check>)` allow rule only matches the exact text. Returns the check with the backslashes of its file path
+    words (`.venv\Scripts\python.exe`, `tests\test_a.py`, `C:\...\x.py`) turned into `/`, only on Windows. A word
+    counts as a path only if it ends in a file extension and its last segment does not start with a dot (a folder
+    like `.venv` in the middle is fine; `a\.b`, a regex, is not); anything
+    else, and anything uncertain, returns the check unchanged and the caller adds no rule: a check ccx itself runs
+    under Bash (`needs_bash`), any whitespace other than a plain space, any quote, escape or `\\`, a UNC path, a
+    trailing backslash, a glob, an operator, `$`, `=`, and a backslash word that is no such path (`a\.b`, `a\d`)."""
     if not (os.name == "nt" if windows is None else windows) or "\\" not in check:
+        return check
+    from .check_shell import needs_bash
+    if needs_bash(check):                       # ccx runs this one under Git Bash as written: the same command
+        return check
+    if any(c.isspace() and c != " " for c in check):      # bash splits words on blank/tab/newline only
         return check
     if _NOT_PLAIN & set(check) or "\\\\" in check or check.rstrip().endswith("\\"):
         return check
-    parts = re.split(r"(\s+)", check)
+    parts = check.split(" ")
     for i, tok in enumerate(parts):
         if "\\" not in tok:
             continue
         if not _WIN_PATH_TOKEN.fullmatch(tok):
             return check
         segs = tok.split("\\")
-        anchored = bool(re.match(r"[A-Za-z]:|\.", tok))
-        if not anchored and (not re.search(r"\.\w", tok) or any(len(x) == 1 for x in segs[1:])):
+        if not re.search(r"\.\w+$", segs[-1]) or any(not x or x.startswith(".") for x in segs[1:][-1:]) \
+                or any(not x or x == "." for x in segs[1:]):
             return check
-        if any(not x or x == "." for x in segs[1:]):
+        if not re.match(r"[A-Za-z]:", tok) and any(len(x) == 1 for x in segs[1:]):
             return check
         parts[i] = tok.replace("\\", "/")
-    return "".join(parts)
+    return " ".join(parts)
 
 
 def quote_k_expr(cmd: str) -> str:

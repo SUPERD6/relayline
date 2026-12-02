@@ -48,6 +48,15 @@ class TestBashForm(unittest.TestCase):
             r"python -m pytest tests\sub",                             # no drive, dot or extension
             r"python x.py a\.\b.txt",                                  # empty or dot segment
             r"grep a\|b f.txt",                                        # escaped operator
+            r"grep a\.b f.txt",                                        # a regex, not a path
+            r"findstr x\.y f.txt",
+            r"python x.py a\.b",
+            r"X=1 C:\py\python.exe x.py",                              # ccx runs it under Git Bash as written
+            r"export A=1 && C:\py\python.exe x.py",
+            "python x.py\u00a0tests\\a.py",                            # a space bash does not split on
+            "python x.py\u3000tests\\a.py",
+            "python x.py\x0btests\\a.py",
+            "python\x0c.venv\\Scripts\\python.exe",
             r".venv\Scripts\python.exe x.py && C:\py\b.exe",           # compound is left to #852
             r".venv\Scripts\python.exe x.py | tail -3",
             r".venv\Scripts\python.exe x.py $HOME\a.txt",
