@@ -156,6 +156,8 @@ def test_apply_refuses_before_touching_anything_when_a_tracked_path_is_a_folder(
     out = undo(p, RID, apply=True, wrong=True)
     assert out["applied"] is False and "not applied, nothing was changed" in out["refused"]
     assert "other.txt" in out["refused"] and f"ccx undo {RID} --apply" in out["refused"]
+    assert "out of the repository" in out["refused"] and "as a new file" in out["refused"]
+    assert "out of the repository" in dry["warning"] and "moved aside as a new file" in dry["warning"]
     assert (repo / "other.txt" / "inner.txt").read_text(encoding="utf-8") == "untracked inside\n"   # folder intact
     assert (repo / "mine.py").read_text(encoding="utf-8") == "by agent\n"          # no other file touched
     assert (repo / "new.txt").read_text(encoding="utf-8") == "a new file\n"
@@ -176,6 +178,19 @@ def test_after_moving_the_folder_away_apply_goes_through(env):
     assert (repo / "other.txt").read_text(encoding="utf-8") == "orig\n"
     moved = repo / ".ccx" / "undo" / RID / "other_folder" / "inner.txt"        # a new file: moved aside as usual
     assert moved.read_text(encoding="utf-8") == "untracked inside\n" and (run_dir / "undone.json").exists()
+
+
+def test_after_moving_the_folder_out_of_the_repository_apply_goes_through_and_keeps_it_outside(env):
+    repo, p, run_dir = env
+    folder_run(repo, p, run_dir)
+    assert "refused" in undo(p, RID, apply=True)
+    outside = repo.parent / "kept_folder"
+    shutil.move(str(repo / "other.txt"), str(outside))
+    out = undo(p, RID, apply=True)
+    assert "refused" not in out and out["applied"] is True
+    assert (repo / "other.txt").read_text(encoding="utf-8") == "orig\n"
+    assert (outside / "inner.txt").read_text(encoding="utf-8") == "untracked inside\n"   # untouched, outside
+    assert not list((repo / ".ccx" / "undo" / RID).rglob("inner.txt"))                   # nothing of it moved aside
 
 
 def test_a_failed_backup_leaves_that_file_alone_and_no_partial_copy(env, monkeypatch):
