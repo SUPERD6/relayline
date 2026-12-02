@@ -395,6 +395,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      - No review was going to run at all (`--review off`, or it decided not to): the same as the line above.
      `stop_requested: true` (or a `stop.request` file in the run's folder) makes L2 auto-merge refuse the run in
      every case; the person decides.
+     If the run already ended because its review found problems and ccx is running the fix round (a run of its own,
+     with a new id), `ccx stop` on the first run's id stops that fix round (exit 0) and its answer says which run id it
+     stopped; when no fix round is running it still answers `not running` (exit 2) (#847).
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
      limit) stops the whole delegation once its attempts, review and fix round together have spent that much
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,

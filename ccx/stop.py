@@ -5,6 +5,8 @@ ccx process sees its child end with the request present and writes the final sta
 kind=user_stopped), with everything it parsed so far. Only when that process is gone (killed, crashed, closed
 window) does stop close the record and write the ledger row in its place. ledger.claim_final makes sure only one
 of the two ever does.
+A run that ended with review issues has its fix round running as a run of its own: stop on the first run's id goes to
+that fix round, and says so (#847).
 Past the sub-agent (the run is running its check or the review) there is no process to kill: stop answers
 `requested` after a moment, and the run ends as user_stopped when that step ends (#828).
 """
@@ -39,10 +41,28 @@ def _same_image(pid: int, child: str | None) -> bool:
     return r.stdout.strip().strip('"').split('","')[0].lower() == want
 
 
+def _running_fix_round(p: Paths, rec: dict) -> dict | None:
+    """#847: the review fix round of this finished run (its own: review_round >= 1 and pointing back at it), when it is
+    running now, else None. A `ccx resume` the person started later is no fix round and is not followed."""
+    from .commands.records import _fix_round
+    try:
+        fix = _fix_round(p, rec)
+    except (OSError, ValueError, KeyError):
+        return None
+    return fix if fix and fix.get("state") == "running" else None
+
+
 def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
     run_dir = p.runs / run_id
     rec = ledger.load_run(p, run_id)
     if rec.get("state") != "running":
+        fix = _running_fix_round(p, rec)
+        if fix:
+            # the run itself ended when its review found problems; ccx is now running the fix round as a run of its own
+            out = stop(p, fix["run_id"], wait)
+            out["why"] = (f"{run_id} had already ended; its review fix round {fix['run_id']} was running, so the stop "
+                          f"went to {fix['run_id']}" + (f": {out['why']}" if out.get("why") else ""))
+            return out
         return {"run_id": run_id, "stopped": False, "state": rec.get("state"), "kind": rec.get("kind"),
                 "why": "not running: nothing to stop"}
     host = socket.gethostname()
