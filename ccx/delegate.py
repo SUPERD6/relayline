@@ -1254,7 +1254,14 @@ def run(req: Request, p: Paths) -> dict:
             if oc.session_id:
                 seen[oc.session_id] = codex_total
                 oc.usage = _add_children(oc.usage, oc.session_id, t0, kids)
-        ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0) if oc.usage else None
+        req_usages = None
+        if cli == "claude" and not extra and oc.usage:
+            try:                       # a request over the model's long-prompt threshold is priced higher (#759)
+                from . import reqstats
+                req_usages = reqstats.claude_request_usages(so.splitlines())
+            except Exception:  # noqa: BLE001 — only refines the estimate
+                req_usages = None
+        ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0, requests=req_usages) if oc.usage else None
         record["attempts"].append({
             **({"credential_guard": guard} if guard is not None else {}),
             **({"dispatch_phase": dispatch_phase} if cheap_dispatch else {}),
@@ -2164,6 +2171,21 @@ def _fix_progress(record: dict) -> str:
     return "fix completed" if status == "done" else f"fix attempted (status={status})"
 
 
+def _cli_cost_suffix(record: dict) -> str:
+    """` (cli $0.5215)` when the CLI reported its own `total_cost_usd` (`cost_usd`) and it shows differently from ccx's
+    estimate (`ae_usd`) over the attempts that have both (#759); "" when they show the same, or no CLI figure exists
+    (Codex and DeepSeek print none; a run through a provider keeps it empty). After a fix round the chain total has
+    no matching CLI sum, so nothing is added."""
+    if (record.get("cost_chain") or {}).get("ae_usd") is not None:
+        return ""
+    est = cli = 0.0
+    for a in record.get("attempts") or []:
+        if a.get("ae_usd") is not None and a.get("cost_usd") is not None:
+            est += float(a["ae_usd"])
+            cli += float(a["cost_usd"])
+    return f" (cli ${cli:.4f})" if cli > 0 and f"{cli:.4f}" != f"{est:.4f}" else ""
+
+
 def recap(record: dict, res: dict) -> str:
     """One line for the end of `ccx run`'s output (its last key), so a lead that pipes it through `tail` still has
     the run_id: status, check, review, API-equivalent cost and what to run next."""
@@ -2189,7 +2211,7 @@ def recap(record: dict, res: dict) -> str:
     if receipt.get("kind") == BASELINE_FAILED:
         notes.append("baseline already fails; no check repair or escalation")
     return (f"ccx run {record['run_id']}: status={receipt_status(receipt)} {receipt_outcome(receipt)} "
-            f"check={check} review={review}{lead} cost=~${usd:.4f}"
+            f"check={check} review={review}{lead} cost=~${usd:.4f}{_cli_cost_suffix(record)}"
             + (f" ({len(cc['runs'])} runs + {cc.get('reviews', 0)} reviews)" if cc.get("ae_usd") is not None else "")
             + ("; " + "; ".join(notes) if notes else "")
             + f"; next: {_next(record)}")
