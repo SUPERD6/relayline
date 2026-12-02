@@ -206,7 +206,8 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
         if mu:
             # `usage` is the last request of the main conversation only; `modelUsage` is the whole session, its
             # own sub-agents (Agent tool) included (checked 2026-10-24, Claude Code 2.1.309: usage 11.6k cache
-            # writes, modelUsage 19.9k with one sub-agent; total_cost_usd matches modelUsage)
+            # writes, modelUsage 19.9k with one sub-agent; total_cost_usd matches modelUsage). On a resumed session
+            # both are the session's running totals; delegate subtracts the earlier part (claude_growth, #817)
             tot = lambda k: sum(int((v or {}).get(k, 0) or 0) for v in mu.values())  # noqa: E731
             if tot("cacheCreationInputTokens") + tot("cacheReadInputTokens") + tot("inputTokens") \
                     >= fresh + write + cached:
@@ -236,6 +237,42 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
     if out.ok:
         out.kind = "ok"
     return out
+
+
+def claude_growth(usage: dict, cost, prior: dict | None) -> tuple[dict, float | None] | None:
+    """A resumed Claude session reports its whole-session totals (`modelUsage`, `total_cost_usd`; #817): this
+    attempt's own part is those minus what the session had counted when it started (`reqstats.session_total`).
+    Returns (usage, cost_usd) of the attempt, or None to keep the numbers as reported: no earlier total, a field that
+    is missing / negative / not a number, or any field smaller than the earlier total (not the same session's
+    running count). Never clamps to zero: a doubtful difference is left alone, so an error can only make a number
+    too high, not too low."""
+    if not prior or not usage or not isinstance(prior.get("usage"), dict):
+        return None
+    keys = ("input_tokens", "cache_write_tokens", "cached_input_tokens", "output_tokens")
+    try:
+        d = {k: int(usage[k]) - int(prior["usage"][k]) for k in keys}
+        for k, v in list(usage.items()) + list(prior["usage"].items()):
+            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                return None
+        w = int(usage["cache_write_tokens"])
+        if int(usage.get("cache_write_1h_tokens", 0) or 0) >= w:       # all writes 1-hour (parse_claude's reading)
+            d["cache_write_1h_tokens"] = d["cache_write_tokens"]
+        else:
+            d["cache_write_1h_tokens"] = min(int(usage.get("cache_write_1h_tokens", 0) or 0), d["cache_write_tokens"])
+        if min(d.values()) < 0:
+            return None
+        new_cost = None
+        if cost is not None:
+            if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+                return None
+            p_cost = prior.get("cost_usd")
+            if isinstance(p_cost, bool) or not isinstance(p_cost, (int, float)) or cost < p_cost:
+                return None
+            new_cost = round(cost - p_cost, 10)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return usage_dict(fresh=d["input_tokens"], write=d["cache_write_tokens"], write_1h=d["cache_write_1h_tokens"],
+                      cached=d["cached_input_tokens"], out=d["output_tokens"]), new_cost
 
 
 ADAPTER = Adapter(

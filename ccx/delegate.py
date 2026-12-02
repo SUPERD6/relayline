@@ -1197,6 +1197,13 @@ def run(req: Request, p: Paths) -> dict:
             record.update(state="finished", ok=False, kind="error", error=f"credential guard configuration: {e}")
             _write_record(run_dir, record)
             raise ValueError(record["error"]) from e
+        prior_total = None
+        if cli == "claude" and resume_id and not forking:
+            # #817: a resumed Claude session reports its whole-session totals; what it had counted before this
+            # attempt is read now (never raises, None = keep the reported numbers)
+            from . import reqstats
+            ch = child_env.get("CLAUDE_CONFIG_DIR")
+            prior_total = reqstats.session_total(resume_id, inv.cwd or cwd, Path(ch).expanduser() if ch else None)
         t0 = time.time()
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "cli": cli, "tier": spec.get("tier"),
@@ -1267,6 +1274,11 @@ def run(req: Request, p: Paths) -> dict:
             if oc.session_id:
                 seen[oc.session_id] = codex_total
                 oc.usage = _add_children(oc.usage, oc.session_id, t0, kids)
+        if prior_total and cli == "claude" and oc.usage and not recovered and oc.session_id == resume_id:
+            from .agents.claude import claude_growth
+            grown = claude_growth(oc.usage, oc.cost_usd, prior_total)
+            if grown:                  # #817: this attempt's own part of the session's running totals
+                oc.usage, oc.cost_usd = grown
         req_usages = None
         if cli == "claude" and not extra and oc.usage:
             try:                       # a request over the model's long-prompt threshold is priced higher (#759)

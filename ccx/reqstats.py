@@ -227,3 +227,70 @@ def run_fields(attempts: list[dict]) -> dict:
     if not reqs:
         return {}
     return {"requests": reqs, "prefix_tokens": int(total / reqs) if total else None, "first_input": first}
+
+
+_COST_STATE_SCAN = 16 * 1024 * 1024      # how far back from the end of a session file to look for its last cost-state
+
+
+def _last_line_with(f: Path, marker: bytes, limit: int = _COST_STATE_SCAN) -> bytes | None:
+    """The last line of `f` that contains `marker`, read from the end in blocks; None when none is within `limit`
+    bytes of the end (a session file can be hundreds of MB, so it is never read whole)."""
+    with open(f, "rb") as fh:
+        fh.seek(0, 2)
+        pos = fh.tell()
+        floor = max(0, pos - limit)
+        tail = b""
+        while pos > floor:
+            step = min(1 << 20, pos - floor)
+            pos -= step
+            fh.seek(pos)
+            tail = fh.read(step) + tail
+            parts = tail.split(b"\n")
+            # parts[0] may be cut at the block's start: only trust it once the file's start is reached
+            for line in reversed(parts[1:] if pos > 0 else parts):
+                if marker in line:
+                    return line
+            tail = parts[0]
+        return tail if marker in tail and pos == 0 else None
+
+
+def session_total(sid: str | None, cwd: Path | str | None, home: Path | None = None) -> dict | None:
+    """What a Claude session had counted when its last call ended (#817): the last `cost-state` line of its
+    transcript, `{"usage": <usage_dict summed over models>, "cost_usd": totalCostUSD}`. `cost-state` is Claude
+    Code's own bookkeeping (not a documented interface): it is what the CLI restores on `--resume`, and its n-th line
+    matched the n-th call's cumulative `result` in all 8 attempts of 3 session chains checked (Claude Code 2.1.309 and
+    2.1.316). None when anything is missing or odd (no id, no file, unreadable, no such line, a broken line, a
+    non-number): the caller then keeps the numbers it has."""
+    if not sid or not isinstance(sid, str):
+        return None
+    try:
+        from .config import claude_home
+        from .transcript import claude_project_dirs, claude_session_file
+        h = home or claude_home()
+        f = next((d / f"{sid}.jsonl" for d in (claude_project_dirs(Path(cwd), h) if cwd else [])
+                  if (d / f"{sid}.jsonl").is_file()), None) or claude_session_file(sid, h)
+        if f is None or not f.is_file():
+            return None
+        line = _last_line_with(f, b'"cost-state"')
+        e = json.loads(line) if line else None
+        if not isinstance(e, dict) or e.get("type") != "cost-state":
+            return None
+        cost, mu = e.get("totalCostUSD"), e.get("modelUsage")
+        if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not isinstance(mu, dict) or not mu:
+            return None
+
+        def tot(k: str) -> int:
+            n = 0
+            for v in mu.values():
+                x = (v or {}).get(k, 0) or 0
+                if isinstance(x, bool) or not isinstance(x, int):
+                    raise ValueError(k)
+                n += x
+            return n
+        from .runners import usage_dict
+        return {"usage": usage_dict(fresh=tot("inputTokens"), write=tot("cacheCreationInputTokens"),
+                                    write_1h=tot("cacheCreationEphemeral1hInputTokens"),
+                                    cached=tot("cacheReadInputTokens"), out=tot("outputTokens")),
+                "cost_usd": float(cost)}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
