@@ -13,22 +13,37 @@ from .runners import exe_path
 MAX_FILE_BYTES = 4 * 1024 * 1024
 
 
-def _git(cwd: Path, *args: str, input_data: bytes | None = None) -> str:
+def guard_env(scratch: Path | None) -> dict[str, str] | None:
+    """#766: the environment for these git calls during a read-mode run. The task folder's own `core.fsmonitor` and
+    `post-index-change` hook would otherwise run when ccx asks git for its status, before and after the sub-agent.
+    The same entries the read-mode sub-agent gets (`readguard.git_guard_env`; `scratch` is a folder ccx owns).
+    None = the caller's environment, unchanged (write mode, or `[claude_subagent] read_guard = false`)."""
+    if scratch is None:
+        return None
+    from .readguard import git_guard_env
+    env = dict(os.environ)
+    env.update(git_guard_env(env, scratch))
+    for k in [k for k in env if k.upper() == "GIT_CONFIG_PARAMETERS"]:
+        env.pop(k)           # it outranks the entries; git_guard_env has turned its settings into entries
+    return env
+
+
+def _git(cwd: Path, *args: str, input_data: bytes | None = None, env: dict[str, str] | None = None) -> str:
     r = subprocess.run([exe_path("git"), "--literal-pathspecs", *args], cwd=cwd, capture_output=True,
                        input=input_data, **({"stdin": subprocess.DEVNULL} if input_data is None else {}),
-                       timeout=15)
+                       timeout=15, env=env)
     if r.returncode:
         raise OSError("git " + args[0] + " failed (exit " + str(r.returncode) + ")")
     return os.fsdecode(r.stdout)
 
 
-def _paths(cwd: Path, *args: str, only: str | None = None) -> set[str]:
-    return set(filter(None, _git(cwd, *args, "-z", *(["--", only] if only else [])).split("\0")))
+def _paths(cwd: Path, *args: str, only: str | None = None, env: dict[str, str] | None = None) -> set[str]:
+    return set(filter(None, _git(cwd, *args, "-z", *(["--", only] if only else []), env=env).split("\0")))
 
 
-def _types(root: Path, only: str | None = None) -> dict[str, str]:
+def _types(root: Path, only: str | None = None, env: dict[str, str] | None = None) -> dict[str, str]:
     fields = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=no",
-                  *(["--", only] if only else [])).split("\0")
+                  *(["--", only] if only else []), env=env).split("\0")
     out, index = {}, 0
     while index < len(fields):
         entry = fields[index]
@@ -68,17 +83,18 @@ def _file(root: Path, name: str, size: int) -> dict:
             "unsafe": b"\0" in data}
 
 
-def inspect(cwd: Path, before: dict | None = None, *, only: str | None = None) -> dict:
+def inspect(cwd: Path, before: dict | None = None, *, only: str | None = None, scratch: Path | None = None) -> dict:
     """Inspect conflict paths only; targeted rechecks receive the already resolved root as cwd."""
     out = {"status": "Unknown", "operations": [], "unmerged": [], "conflict_markers": [],
            "resolved_unstaged": [], "unsafe_paths": [], "unknown_paths": {}, "steps": [],
            "fingerprints": {}, "conflict_types": {}, "known_conflicts": [], "manual_paths": []}
     before = before or {}
     try:
-        root = cwd if only is not None else Path(_git(cwd, "rev-parse", "--show-toplevel").strip())
-        unmerged = _paths(root, "diff", "--name-only", "--diff-filter=U", only=only)
-        unstaged = _paths(root, "diff", "--name-only", only=only)
-        types = _types(root, only)
+        env = guard_env(scratch)
+        root = cwd if only is not None else Path(_git(cwd, "rev-parse", "--show-toplevel", env=env).strip())
+        unmerged = _paths(root, "diff", "--name-only", "--diff-filter=U", only=only, env=env)
+        unstaged = _paths(root, "diff", "--name-only", only=only, env=env)
+        types = _types(root, only, env)
         known = set(before.get("unmerged") or [])
         scan = unmerged | known
         if only:
@@ -86,7 +102,8 @@ def inspect(cwd: Path, before: dict | None = None, *, only: str | None = None) -
         sizes = {}
         if scan:
             attrs = _git(root, "check-attr", "-z", "--stdin", "conflict-marker-size",
-                         input_data=b"".join(os.fsencode(name) + b"\0" for name in sorted(scan))).split("\0")
+                         input_data=b"".join(os.fsencode(name) + b"\0" for name in sorted(scan)),
+                         env=env).split("\0")
             for name, _, value in zip(attrs[0::3], attrs[1::3], attrs[2::3]):
                 sizes[name] = int(value) if value.isdigit() and 0 < int(value) < 10000 else 7
         markers, unsafe, fingerprints, unknown = set(), set(), {}, {}
@@ -114,7 +131,7 @@ def inspect(cwd: Path, before: dict | None = None, *, only: str | None = None) -
             for op, names in (("merge", ("MERGE_HEAD",)), ("rebase", ("rebase-merge", "rebase-apply")),
                               ("cherry-pick", ("CHERRY_PICK_HEAD",))):
                 for name in names:
-                    location = Path(_git(root, "rev-parse", "--git-path", name).strip())
+                    location = Path(_git(root, "rev-parse", "--git-path", name, env=env).strip())
                     if not location.is_absolute():
                         location = root / location
                     if location.exists():
@@ -139,9 +156,10 @@ def inspect(cwd: Path, before: dict | None = None, *, only: str | None = None) -
     return out
 
 
-def finish(cwd: Path, cfg: dict, before: dict | None = None, *, write: bool = False) -> dict:
+def finish(cwd: Path, cfg: dict, before: dict | None = None, *, write: bool = False,
+           scratch: Path | None = None) -> dict:
     """Stage only changed UU/AA conflicts established by the dispatch-time content snapshot."""
-    pending = inspect(cwd, before)
+    pending = inspect(cwd, before, scratch=scratch)
     reason = None
     try:
         enabled = git_auto_stage(cfg) and write
