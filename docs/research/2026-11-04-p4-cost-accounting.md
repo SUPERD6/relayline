@@ -36,6 +36,13 @@ The command prints corrected rows and the normal all/env_clean summaries to stdo
 source results or calls preflight/models. New rows contain normalized counters and can be replayed without
 `--artifacts-root`. Missing streams, gaps and mismatches stay unknown rather than using old inflated totals.
 
+Note (2026-12-01, #769): a `result` whose `subtype` is not `success` (or `is_error` is true) and whose four `usage`
+counters and `total_cost_usd` are all 0 is a crash-cleared receipt and is cost unknown, not a known $0
+(`lead_result_error` says so). Cost of the rule: an error result that failed before any API call (really $0) is also
+unknown, and the rest of that session becomes unknown. Not caught, still a known $0: a zero result without `subtype`/`is_error`,
+with `is_error` as the string "true", or `success` with zero counters. A replay from a row alone uses the stored `subtype`
+(the row has no `is_error`). Rows already published are unchanged.
+
 Retained development replay (same values for all rows and clean rows):
 
 | Metric | self | ccxlong | ccxlong / self |
