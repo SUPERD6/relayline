@@ -49,6 +49,11 @@ def environment(base: Path) -> dict[str, str]:
                 "FAKE_LOG": str(base / "calls.jsonl")})
     # Only our shims may resolve as agent tools, even on machines with real CLIs.
     env["PATH"] = os.pathsep.join([str(base / "bin"), str(base / "venv" / ("Scripts" if os.name == "nt" else "bin"))])
+    # git is a real tool a newcomer has (a Claude read run refuses to start without it on ccx's PATH, #765); its
+    # folder goes after our shims, as in scripts/ci/walkthrough.py
+    git = shutil.which("git")
+    if git:
+        env["PATH"] = os.pathsep.join([env["PATH"], str(Path(git).parent)])
     return env
 
 

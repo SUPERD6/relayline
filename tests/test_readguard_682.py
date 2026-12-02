@@ -1143,10 +1143,10 @@ def test_a_git_before_2_26_is_named_in_the_reason(monkeypatch, tmp_path):
         def __init__(self, rc, out=b"", err=b""):
             self.returncode, self.stdout, self.stderr = rc, out, err
 
-    def fake(self, argv, cwd):
+    def fake(self, argv, cwd, child=False):
         return R(0, f"{tmp_path}\n{tmp_path / '.git'}\n".encode()) if argv[0] == "rev-parse" else R(129, b"", b"unknown option")
     monkeypatch.setattr(gitfilters._Scan, "run", fake)
-    monkeypatch.setattr(gitfilters, "exe_path", lambda name: "git")
+    monkeypatch.setattr(gitfilters, "find_git", lambda env: "git")
     names, bad = gitfilters.scan_filter_names(tmp_path, {}, tmp_path / "scratch")
     assert names == [] and bad == ["git older than 2.26 (no --show-scope)"], bad
 
@@ -1159,16 +1159,190 @@ def test_the_scan_runs_once_per_run_not_once_per_attempt(monkeypatch):
     assert len(got["attempts_argv"]) == 2 and len(calls) == 1, (len(got["attempts_argv"]), calls)   # two Claude attempts, one scan
 
 
-def test_a_missing_git_is_not_a_refusal(monkeypatch, tmp_path):
-    """The walkthrough CI (Linux, PATH = the shims and the venv only, no git) failed on this: a POSIX launch of a name
-    that is not on the PATH raises FileNotFoundError, which the first version turned into a refusal. No git for ccx
-    means none for the sub-agent either (same environment): nothing to switch off, as on Windows, where `exe_path`
-    already says so."""
+# --- third review of #792: where the scan and the sub-agent's git saw different things ------------------------------
+# Each test: the scan must find the name (it found none before the fix), and the control shows that the sub-agent's
+# git, in the environment ccx gives it WITHOUT that name, runs the filter.
+
+GIT_BASH = Path(r"C:\Program Files\Git\bin\bash.exe")
+
+
+def _sub_agent_env(T: Traps, caller: dict, names=()) -> dict:
+    """What ccx/delegate.py gives a read-mode sub-agent whose caller's environment has `caller` on top of the
+    fixture's git environment: the guard entries (after the caller's own, `git -c` turned into entries), without
+    GIT_CONFIG_PARAMETERS."""
+    base = {**_scan_env(T), **caller}
+    env = {k: v for k, v in base.items() if k != "GIT_CONFIG_PARAMETERS"}
+    env.update(git_guard_env(base, T.root / "scratch", names))
+    return env
+
+
+def _probe_exact(T: Traps, repo: Path, args: list[str], env: dict) -> list[str]:
+    """Like Traps.probe, but `env` is the whole environment (Traps.probe drops every GIT_CONFIG_* of its own)."""
+    for f in T.marks.iterdir():
+        f.unlink()
+    T.tick += 1
+    t = 1_600_000_000 + T.tick * 7
+    for name in ("f.txt", "sm/f.txt", "nested/f.txt"):
+        if (repo / name).exists():
+            os.utime(repo / name, (t, t))
+    subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True, timeout=120)
+    return sorted(f.name for f in T.marks.iterdir())
+
+
+@pytestmark_git
+@pytest.mark.parametrize("no_default", [None, "1"], ids=["cwd-searched", "NoDefaultCurrentDirectoryInExePath"])
+def test_no_git_on_ccxs_path_refuses_although_the_sub_agents_shell_finds_one(traps, monkeypatch, no_default):
+    """Must-fix 1: with git only in Git Bash ("Use Git from Git Bash only"), ccx's PATH has no git while the
+    sub-agent's Bash finds /mingw64/bin/git, so "no git for ccx" is not "no git for the sub-agent". The scan refuses
+    (it said `([], [])` before). The Claude session sets NoDefaultCurrentDirectoryInExePath, a user's terminal does not:
+    both, since the lookup must not depend on it."""
     from ccx import gitfilters
-    monkeypatch.setattr(gitfilters, "exe_path", lambda name: "no-such-git-765")
-    assert gitfilters.scan_filter_names(tmp_path, {"PATH": ""}, tmp_path / "scratch") == ([], [])
+    repo = traps.repos["filter"]
+    if no_default is None:
+        monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+    else:
+        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", no_default)
+    nogit = os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep)
+                            if p and shutil.which("git", path=p) is None)
+    monkeypatch.setenv("PATH", nogit)
+    env = {**_scan_env(traps), "PATH": nogit}
+    assert gitfilters.find_git(env) is None
+    assert gitfilters.scan_filter_names(repo, env, traps.root / "scratch") == ([], [gitfilters.NO_GIT])
+    if os.name == "nt" and GIT_BASH.exists():
+        # the control: the same PATH, through Git Bash as Claude Code starts it, still finds git and runs the filter
+        for f in traps.marks.iterdir():
+            f.unlink()
+        t = 1_600_000_000 + 99_991
+        os.utime(repo / "f.txt", (t, t))
+        r = subprocess.run([str(GIT_BASH), "-c", "command -v git && git status --porcelain"], cwd=repo, env=env,
+                           capture_output=True, text=True, timeout=120)
+        assert "git" in r.stdout and "clean" in [f.name for f in traps.marks.iterdir()], (r.stdout, r.stderr)
 
 
-def test_a_read_run_whose_path_has_no_git_still_starts(tmp_path):
-    got = B.capture("claude", "read", False, env_extra={"PATH": str(tmp_path)})
-    assert got["record"]["read_git_filters"] == "none defined in the repo, its submodules or nested repos"
+def test_a_launch_failure_after_git_was_found_refuses_and_keeps_nothing_silent(monkeypatch, tmp_path):
+    """Must-fix 1, second half: once git was found, a FileNotFoundError (the folder or git went away) is a failure,
+    not "no git": the names gathered so far are not dropped either."""
+    from ccx import gitfilters
+
+    class R:
+        def __init__(self, rc, out=b"", err=b""):
+            self.returncode, self.stdout, self.stderr = rc, out, err
+
+    def fake(self, argv, cwd, child=False):
+        if argv[0] == "rev-parse":
+            return R(0, f"{tmp_path}\n{tmp_path / '.git'}\n".encode())
+        if argv[0] == "config":
+            return R(0, b"local\x00filter.yyy.clean\nprog\x00")
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(gitfilters._Scan, "run", fake)
+    monkeypatch.setattr(gitfilters, "find_git", lambda env: "git")
+    names, bad = gitfilters.scan_filter_names(tmp_path, {}, tmp_path / "scratch")
+    assert names == ["yyy"] and bad == ["could not run git (the task folder or git is gone)"], (names, bad)
+
+
+def test_a_read_run_whose_path_has_no_git_is_refused(tmp_path, monkeypatch):
+    from ccx import gitfilters
+    monkeypatch.setattr(gitfilters, "find_git", lambda env: None)
+    with pytest.raises(ValueError) as e:
+        B.capture("claude", "read", False)
+    assert "ccx's PATH has no git" in str(e.value) and "read_guard = false" in str(e.value), str(e.value)
+
+
+@pytestmark_git
+def test_a_callers_git_dir_does_not_hide_a_submodules_filter(traps):
+    """Must-fix 2: ccx started from a git hook has GIT_DIR / GIT_WORK_TREE set. git's own process for a submodule drops
+    them (local_repo_env) and sets GIT_DIR=.git; the scan of the submodule kept them and read the parent again."""
+    from ccx.gitfilters import scan_filter_names
+    repo = traps.repos["filter-submodule"]
+    caller = {"GIT_DIR": str(repo / ".git"), "GIT_WORK_TREE": str(repo), "GIT_INDEX_FILE": str(repo / ".git" / "index")}
+    names, bad = scan_filter_names(repo, {**_scan_env(traps), **caller}, traps.root / "scratch")
+    assert names == ["subf"] and bad == [], (names, bad)
+    assert _probe_exact(traps, repo, ["status"], _sub_agent_env(traps, caller)) == ["clean"]          # the control
+    assert _probe_exact(traps, repo, ["status"], _sub_agent_env(traps, caller, names)) == []
+
+
+@pytestmark_git
+def test_a_callers_git_config_variable_does_not_hide_the_repos_filter(traps, tmp_path):
+    """GIT_CONFIG is read by `git config` only ("no effect on other Git commands", git-config docs): with it set, the
+    scan's `git config --list` read that file instead of the repository's, while `git status` reads the repository."""
+    from ccx.gitfilters import scan_filter_names
+    repo = traps.repos["filter"]
+    other = tmp_path / "other.cfg"
+    other.write_text("", encoding="utf-8")
+    caller = {"GIT_CONFIG": str(other)}
+    names, bad = scan_filter_names(repo, {**_scan_env(traps), **caller}, traps.root / "scratch")
+    assert names == ["yyy"] and bad == [], (names, bad)
+    assert _probe_exact(traps, repo, ["status"], _sub_agent_env(traps, caller)) == ["clean"]
+    assert _probe_exact(traps, repo, ["status"], _sub_agent_env(traps, caller, names)) == []
+
+
+@pytestmark_git
+def test_a_callers_pathspec_switch_does_not_hide_a_submodules_filter(traps):
+    """GIT_LITERAL_PATHSPECS=1 turns the scan's `:/` into a file name that matches nothing, so no gitlink was listed;
+    the sub-agent's `git status` goes into the submodule all the same."""
+    from ccx.gitfilters import scan_filter_names
+    repo = traps.repos["filter-submodule"]
+    caller = {"GIT_LITERAL_PATHSPECS": "1"}
+    names, bad = scan_filter_names(repo, {**_scan_env(traps), **caller}, traps.root / "scratch")
+    assert names == ["subf"] and bad == [], (names, bad)
+    assert _probe_exact(traps, repo, ["status"], _sub_agent_env(traps, caller)) == ["clean"]
+    assert _probe_exact(traps, repo, ["status"], _sub_agent_env(traps, caller, names)) == []
+
+
+def _ownership_test_supported(T: Traps) -> bool:
+    """GIT_TEST_ASSUME_DIFFERENT_OWNER makes git treat every repository as someone else's (git's own test switch);
+    a git that ignores it cannot run the two tests below."""
+    r = _git(T.repos["filter"], "rev-parse", "--show-toplevel", env={"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"})
+    return r.returncode != 0 and "dubious ownership" in r.stderr
+
+
+@pytestmark_git
+@pytest.mark.parametrize("form", ["git -c", "entries"])
+def test_the_callers_safe_directory_reaches_the_scan_as_it_reaches_the_sub_agent(traps, form):
+    """The scan dropped the caller's `git -c` settings and GIT_CONFIG_COUNT entries; the sub-agent keeps them (as
+    entries). `safe.directory` is honoured from them (command scope is protected config), so the sub-agent's git ran
+    in a repository the scan called "dubious ownership" and skipped."""
+    from ccx.gitfilters import scan_filter_names
+    if not _ownership_test_supported(traps):
+        pytest.skip("this git ignores GIT_TEST_ASSUME_DIFFERENT_OWNER")
+    repo = traps.repos["filter"]
+    caller = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1",
+              **({"GIT_CONFIG_PARAMETERS": "'safe.directory=*'"} if form == "git -c" else
+                 {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"})}
+    names, bad = scan_filter_names(repo, {**_scan_env(traps), **caller}, traps.root / "scratch")
+    assert names == ["yyy"] and bad == [], (names, bad)
+    assert _probe_exact(traps, repo, ["status"], _sub_agent_env(traps, caller)) == ["clean"]
+    assert _probe_exact(traps, repo, ["status"], _sub_agent_env(traps, caller, names)) == []
+
+
+@pytestmark_git
+def test_a_submodule_is_scanned_the_way_git_starts_its_process_there(traps):
+    """git starts the submodule's process with GIT_DIR=.git, which skips the ownership check; the scan discovered the
+    repository instead, got "dubious ownership" for a submodule the caller had not listed in safe.directory (only the
+    parent), and skipped it while the parent's `git status` ran its filter."""
+    from ccx.gitfilters import scan_filter_names
+    if not _ownership_test_supported(traps):
+        pytest.skip("this git ignores GIT_TEST_ASSUME_DIFFERENT_OWNER")
+    repo = traps.repos["filter-submodule"]
+    top = _git(repo, "rev-parse", "--show-toplevel").stdout.strip()
+    caller = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory",
+              "GIT_CONFIG_VALUE_0": top}
+    sub = _git(repo / "sm", "rev-parse", "--show-toplevel", env=caller)
+    assert sub.returncode != 0 and "dubious ownership" in sub.stderr        # discovery there is refused
+    names, bad = scan_filter_names(repo, {**_scan_env(traps), **caller}, traps.root / "scratch")
+    assert names == ["subf"] and bad == [], (names, bad)
+    assert _probe_exact(traps, repo, ["status"], _sub_agent_env(traps, caller)) == ["clean"]
+    assert _probe_exact(traps, repo, ["status"], _sub_agent_env(traps, caller, names)) == []
+
+
+def test_a_read_run_keeps_claude_codes_own_start_up_git_status_out():
+    """Claude Code runs `git status` itself at start-up (its prompt's git snapshot), outside the Bash tool and with its
+    own GIT_CONFIG_* in place of ours: the filter ran there with the entries set (Claude Code 2.1.316, Windows,
+    measured by hand on 2026-12-02; no test here starts the real CLI). CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 kept it
+    from running in the same measurement."""
+    got = B.capture("claude", "read", False, files=MINI_GIT)
+    assert got["child_env"].get("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS") == "1"
+    off = B.capture("claude", "read", False, files=MINI_GIT, tiers_extra="[claude_subagent]\nread_guard = false\n")
+    assert "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS" not in off["child_env"]
+    for to, mode in (("claude", "write"), ("codex", "read")):
+        assert "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS" not in B.capture(to, mode, False)["child_env"], (to, mode)

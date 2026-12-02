@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -23,7 +24,12 @@ def test_environment_drops_credentials_and_real_tools(tmp_path, monkeypatch):
     assert "must-not-forward" not in env.values()
     for key in ("HOME", "USERPROFILE", "CCX_HUB", "CCX_CONFIG", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "DSH_HOME"):
         assert Path(env[key]).is_relative_to(tmp_path)
-    assert all(Path(item).is_relative_to(tmp_path) for item in env["PATH"].split(os.pathsep))
+    items = env["PATH"].split(os.pathsep)
+    git = shutil.which("git")
+    if git:                                      # #765: git's own folder, after the shims (a read run needs git)
+        assert items[-1] == str(Path(git).parent)
+        items = items[:-1]
+    assert all(Path(item).is_relative_to(tmp_path) for item in items)
     assert env["PIP_CONFIG_FILE"] == os.devnull
 
 

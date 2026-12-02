@@ -24,11 +24,24 @@ program in the same measurement. Only drivers defined at the repository level (s
 listed: a driver your own global git config defines (git-lfs, for example) is a program you chose and stays as it is,
 unless the repository config redefines the same name.
 
-Fail closed: when the names cannot be read (git exits non-zero, a git before 2.26 without `--show-scope`, the scan
-takes longer than SCAN_TOTAL_S) or cannot be written into an environment entry (a name with a newline, a NUL or bytes
-that are not UTF-8), the second item of the result says why and the caller refuses to start the run."""
+The scan has to see what the sub-agent's git will see (third review of #792: every route found so far was a place where
+the two differed). So: the same environment, config entries included (the caller's `git -c` settings become entries as
+for the sub-agent: a `safe.directory` there lets git run in a repository the scan would otherwise call "dubious");
+minus only what the scan's own commands read and the sub-agent's status/diff do not (`GIT_CONFIG`, which only
+`git config` reads, and the pathspec switches, which would make the scan's `:/` match nothing). A gitlink is scanned
+the way git starts its child process there (run-command.c `prepare_other_repo_env`): the repository variables of
+`local_repo_env` removed and `GIT_DIR=.git`, so a caller's `GIT_DIR` / `GIT_WORK_TREE` (ccx run from a git hook) does
+not point the scan back at the parent, and an explicit `GIT_DIR` skips the ownership check there as it does for git.
+
+Fail closed: when there is no git on ccx's PATH (the sub-agent's shell may still find one: Git Bash adds its own, a
+login shell its PATH), when the names cannot be read (git exits non-zero or cannot be started, a git before 2.26
+without `--show-scope`, the scan takes longer than SCAN_TOTAL_S) or cannot be written into an environment entry (a
+name with a newline, a NUL or bytes that are not UTF-8), the second item of the result says why and the caller
+refuses to start the run."""
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 import time
 from collections.abc import Mapping
@@ -36,6 +49,19 @@ from pathlib import Path
 
 from .readguard import git_guard_env
 from .runners import exe_path
+
+# git's `local_repo_env` (environment.c) less the two `sanitize_repo_env` keeps (GIT_CONFIG_PARAMETERS and
+# GIT_CONFIG_COUNT, run-command.c): what git removes from the environment of the process it starts in a submodule
+# (`prepare_submodule_repo_env`), which then gets GIT_DIR=.git. Checked against git master, 2026-12-02.
+LOCAL_REPO_ENV = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE",
+                  "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS",
+                  "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR")
+# read by the scan's own commands only: `git config` takes its file from GIT_CONFIG (no other command reads it), and
+# the pathspec switches turn the scan's `:/` into a literal name
+SCAN_ONLY_ENV = ("GIT_CONFIG", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+                 "GIT_ICASE_PATHSPECS")
+NO_GIT = ("ccx's PATH has no git, but the sub-agent's shell may still find one (Git Bash adds its own, a login shell "
+          "its PATH) and run the folder's filters; put git's folder on the PATH ccx runs with")
 
 SCAN_TOTAL_S = 60.0                        # the whole scan, every git call and every submodule; longer is refused
 PROGRAM_VARS = ("clean", "smudge", "process")
@@ -76,17 +102,21 @@ def _parse(out: str) -> tuple[list[str], list[str]]:
 class _Scan:
     def __init__(self, git: str, env: Mapping[str, str]):
         self.git, self.env = git, dict(env)
+        # a gitlink's process, as git starts it (see LOCAL_REPO_ENV)
+        self.child_env = {k: v for k, v in self.env.items() if k.upper() not in LOCAL_REPO_ENV}
+        self.child_env["GIT_DIR"] = ".git"
         self.deadline = time.monotonic() + SCAN_TOTAL_S
         self.names: list[str] = []
         self.bad: list[str] = []
         self.seen: set[str] = set()
 
-    def run(self, argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
+    def run(self, argv: list[str], cwd: Path, child: bool = False) -> subprocess.CompletedProcess:
         left = self.deadline - time.monotonic()
         if left <= 0:
             raise _TooLong
         try:
-            return subprocess.run([self.git, *argv], cwd=str(cwd), env=self.env, capture_output=True, timeout=left)
+            return subprocess.run([self.git, *argv], cwd=str(cwd), env=self.child_env if child else self.env,
+                                  capture_output=True, timeout=left)
         except subprocess.TimeoutExpired:
             raise _TooLong from None
 
@@ -98,7 +128,7 @@ class _Scan:
     def repo(self, start: Path, depth: int) -> None:
         """`start` is the folder git itself starts in: the task folder, or a gitlink's folder. The configuration and the
         index are read there; `--show-toplevel` only says where the gitlink paths of that index begin."""
-        loc = self.run(["rev-parse", "--show-toplevel", "--absolute-git-dir"], start)
+        loc = self.run(["rev-parse", "--show-toplevel", "--absolute-git-dir"], start, depth > 0)
         if loc.returncode != 0:
             if any(m in loc.stderr.decode("utf-8", "replace") for m in _NO_REPO):
                 return                      # git itself will not run commands here
@@ -113,7 +143,7 @@ class _Scan:
         if key in self.seen:
             return
         self.seen.add(key)
-        cfg = self.run(["config", "--list", "-z", "--show-scope", "--includes"], start)
+        cfg = self.run(["config", "--list", "-z", "--show-scope", "--includes"], start, depth > 0)
         if cfg.returncode == 129:
             self.bad.append("git older than 2.26 (no --show-scope)")
             return
@@ -126,7 +156,7 @@ class _Scan:
                 self.names.append(n)
         if unusable:
             self.bad.append(f"filter name(s) that cannot be written into an environment entry: {', '.join(unusable)}")
-        ls = self.run(["ls-files", "-s", "-z", "--full-name", "--", ":/"], start)
+        ls = self.run(["ls-files", "-s", "-z", "--full-name", "--", ":/"], start, depth > 0)
         if ls.returncode != 0:
             self.bad.append(self.fail("listing the index", ls))
             return
@@ -147,29 +177,38 @@ class _Scan:
                 self.bad.append("a submodule path that cannot be passed to git")
 
 
+def find_git(env: Mapping[str, str]) -> str | None:
+    """The git the scan runs: on Windows the `.exe` on ccx's PATH (`exe_path`, never the current folder), elsewhere
+    the one `env`'s PATH gives (what a POSIX launch with that environment would start). None when there is none."""
+    if os.name == "nt":
+        try:
+            return exe_path("git")
+        except FileNotFoundError:
+            return None
+    return shutil.which("git", path=env.get("PATH", os.defpath))
+
+
 def scan_filter_names(cwd: Path, env: Mapping[str, str], scratch: Path) -> tuple[list[str], list[str]]:
     """(driver names to switch off, reasons the run must not start). Both empty: no filter program is defined by the
     folder's repository, its submodules and nested repositories, or git will not run in the folder at all. `env`: the
-    environment the sub-agent's git would get. `scratch`: a folder ccx owns, for the empty hooks folder of the guard
-    entries every git call of the scan carries."""
-    try:
-        git = exe_path("git")
-    except FileNotFoundError:
-        return [], []                      # no git for the sub-agent to run either
-    base = {k: v for k, v in env.items() if not k.upper().startswith(("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_",
-                                                                      "GIT_CONFIG_VALUE_", "GIT_CONFIG_PARAMETERS"))}
-    base["GIT_OPTIONAL_LOCKS"] = "0"
-    base["LC_ALL"] = "C"
-    base.update(git_guard_env(base, Path(scratch)))
+    environment the sub-agent would get before the guard entries (ccx/delegate.py `base`). `scratch`: a folder ccx
+    owns, for the empty hooks folder of the guard entries."""
+    git = find_git(env)                   # once, here: a FileNotFoundError later is a failure like any other
+    if not git:
+        return [], [NO_GIT]
+    # what the sub-agent's git gets: the caller's `git -c` settings turned into entries, then the guard's (no filter
+    # names yet: the scan lists repository-level keys whatever outranks them)
+    base = {k: v for k, v in env.items() if k.upper() != "GIT_CONFIG_PARAMETERS"}
+    base.update(git_guard_env(env, Path(scratch)))
+    base = {k: v for k, v in base.items() if k.upper() not in SCAN_ONLY_ENV}
+    base["LC_ALL"] = "C"                  # git's messages in English, for _NO_REPO
     scan = _Scan(git, base)
     try:
         scan.repo(Path(cwd), 0)
     except _TooLong:
         scan.bad.append(f"the scan took longer than {SCAN_TOTAL_S:.0f} seconds")
     except FileNotFoundError:
-        if Path(cwd).is_dir():
-            return [], []                  # no `git` on the PATH the sub-agent gets (a POSIX launch does not look first)
-        scan.bad.append("could not run git (the task folder does not exist)")
+        scan.bad.append("could not run git (the task folder or git is gone)")
     except (OSError, subprocess.SubprocessError) as e:
         scan.bad.append(f"could not run git ({type(e).__name__})")
     return scan.names, scan.bad

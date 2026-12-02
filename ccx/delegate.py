@@ -1196,6 +1196,11 @@ def run(req: Request, p: Paths) -> dict:
                 _write_record(run_dir, record)
                 raise ValueError(record["error"])
             env.update(git_guard_env(base, run_dir, filters))
+            # Claude Code's own start-up `git status` (the git snapshot in its system prompt) is not a Bash tool call,
+            # so the hook never sees it, and Claude Code replaces GIT_CONFIG_COUNT / GIT_CONFIG_PARAMETERS with its own
+            # entries for it: a filter ran there with the entries above set (Claude Code 2.1.316, Windows, measured
+            # 2026-12-02). This variable keeps that snapshot out; the Bash tool's git still gets the entries (measured).
+            env["CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"] = "1"
             shown = ", ".join(filters[:10]) + (f", ... ({len(filters)} in all)" if len(filters) > 10 else "")
             record["read_git_filters"] = (f"switched off: {shown}" if filters
                                           else "none defined in the repo, its submodules or nested repos")
