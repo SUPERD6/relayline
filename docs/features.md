@@ -582,6 +582,28 @@ prices each request of the run's own conversation by its own prompt length (`lea
 `[prices.haiku] long_prompt_tokens / long_prompt_mult`). Sub-agent requests inside a run are not itemised and stay at
 the flat rate, so the estimate can still be low for a run with long-prompt helpers; the note above shows it.
 
+Where the per-request numbers are read from (#811). The stream-json stdout gives each assistant message's input
+fields correctly but its `output_tokens` is a placeholder written when the message starts (three Haiku streams: 264 /
+309 / 364 output in the stream against 65,852 / 54,227 / 66,769 in `modelUsage`), so a long request's output surcharge
+was almost entirely missed and the estimate came out low (about 17% on the first of them; about 23% median over the
+Haiku runs that had a request over 100k, an estimate that assumes the output is spread evenly over the requests). The
+transcript's rows hold the final numbers (906 sessions, 59,338 messages: a message id never has two different outputs;
+78 of 78 single-attempt runs matched `modelUsage` exactly), so right after an attempt ends, ccx reads that attempt's
+requests from the session transcript, only the rows stamped at or after the attempt's start (`reqstats.attempt_lines`,
+the same window as #813, so a resumed session's earlier requests do not count), and prices the long ones with their
+real output. This happens before `sessions.archive=after_run` moves the file. One check guards it: the window's
+main-conversation requests must not add up to more than the attempt's own totals (`modelUsage`, or its growth over the
+earlier total, #817), on every field; if they do, the two sides do not count the same thing and the stream's requests
+are used instead, exactly as before this change. With the check held, the surcharge cannot exceed 4x the flat price of
+the attempt's totals, so the estimate stays between the flat price and "every request long". Only Haiku 5.5 attempts
+with a request over 100k can change, and only upward. Unchanged: no transcript to read (an `ephemeral` run such as
+`ccx ask`, an independent review or the quota probe, `--no-session-persistence`; a file that is missing, unreadable or
+has nothing in the window; a Windows path too long for plain `open` is now opened through `usage._scan_path`), runs
+through a provider, Codex and DeepSeek, other Claude models, and Haiku requests under 100k. Still limited: a built-in
+sub-agent's requests are not itemised (they live in other files and are priced at the flat rate), a process killed
+hard may not have flushed the transcript's last rows, the Claude Code versions checked are 2.1.308 to 2.1.316, and the
+real output of a long Haiku request was never checked against a retained transcript (none was kept).
+
 Which paths price by request (#794): a finished run's attempts (including one stopped inside a live ccx process), a run
 closed after its ccx process died (closed by `stats`/sweep or `ccx stop`; usage read back from the session transcript),
 and the lead and built-in sub-agent events in `ccx report`/`stats` (each event is one request). Still at the flat rate,
