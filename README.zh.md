@@ -10,8 +10,8 @@
 
 # relayline
 
-**让 Claude Code 和 Codex 互相接力，并在你信它之前先由 ccx 检查：** 目标和项目便签随任务带过去，ccx 自己重跑你的验收，
-另一家的模型读改动，一本账记两家的用量（金额是 API 等价估算，订阅实际消耗额度）。命令是 `ccx`，只用 Python 标准库。
+**让 Claude Code 和 Codex 互相接力，并在你信它之前先由 ccx 检查：** 目标和项目便签随任务带过去，ccx 自己重跑你的验收（Windows 上验收里的裸程序名仍可能指到子 agent 留在任务目录里的同名文件，收据会标出，
+见[威胁模型](docs/threat-model.zh.md)），另一家的模型读改动，一本账记两家的用量（金额是 API 等价估算，订阅实际消耗额度）。命令是 `ccx`，只用 Python 标准库。
 
 <!-- 演示占位：真实事件的 60 秒录屏是 #553，还没做。在那之前保留下面的动画，并标明是替身 CLI、编的花费。 -->
 <p align="center"><img alt="15 秒演示动画：ccx route 选出 Codex gpt-6-luna low；ccx run 把活从 Claude Code 交给 Codex，一次做完；收据写着 ccx 自己重跑的验收（通过）、另一家的审查（通过）和花费；ccx ui 在页面上显示同一张收据（替身 CLI，花费是编的，不是真实录屏）" src="docs/assets/demo.svg" width="100%"></p>

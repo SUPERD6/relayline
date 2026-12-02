@@ -11,8 +11,10 @@
 # relayline
 
 **Let Claude Code and Codex hand work to each other, and have ccx check it before you trust it:** the goal and project
-notes travel with the task, ccx re-runs your check itself, another vendor reads the diff, and one ledger counts the
-usage of both (costs are API-equivalent estimates; a subscription spends quota). The command is `ccx`; Python standard library only.
+notes travel with the task, ccx re-runs your check itself (on Windows a bare program name in it can still resolve to a same-named file the
+sub-agent left in the task directory; the receipt labels that, see the
+[threat model](https://github.com/SUPERD6/relayline/blob/main/docs/threat-model.md)), another vendor reads the diff,
+and one ledger counts the usage of both (costs are API-equivalent estimates; a subscription spends quota). The command is `ccx`; Python standard library only.
 
 <!-- Demo placeholder: the real 60-second recording of a real event is #553 and is not made yet. Until then the
      animation below stays, labelled as stand-in CLIs and made-up costs. -->

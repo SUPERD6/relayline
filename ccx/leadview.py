@@ -98,6 +98,10 @@ def receipt_notes(res: dict) -> list[str]:
         why = " ".join(str(review.get("error") or review.get("reason") or "all reviewers failed").split())
         why = why if len(why) <= 80 else why[:77] + "..."
         notes.append(f"review not run ({why})")
+    planted = (res.get("check") or {}).get("program_from_task_dir")
+    if planted:                                     # #774: a label only; passed/failed is unchanged
+        notes.append(f"check ran {planted} from the task directory (new or changed in this run): look at it "
+                     "before trusting the pass")
     return notes
 
 

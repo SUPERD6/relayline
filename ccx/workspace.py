@@ -471,6 +471,34 @@ def _cwd_exe_hint(ran: str, cwd: Path, env: dict[str, str]) -> str:
     return ""
 
 
+def _program_from_task_dir(ran: str, cwd: Path, env: dict[str, str], log_dir: Path | None) -> str:
+    """#774: the check's first word is a bare name and cmd.exe found a same-named file in the task directory that is
+    new, changed or git-ignored since the run began: that file may have been put there to make the check pass.
+    Only a label on the receipt, never a verdict. The start is undo.json's `base` in the run directory (what the work
+    tree held when the run began, so a program the sub-agent committed is still new); without one, `HEAD` (then a
+    committed fake is missed). A committed, unchanged `gradlew.bat` gives "". Not a git repo: flagged."""
+    m = _TOKEN.match(ran.strip())
+    word = m.group(0).strip("\"'") if m else ""
+    if not word or any(c in word for c in "\\/:") or any(k.upper() == NO_CWD_EXE_VAR.upper() for k in env):
+        return ""                                   # a path, or cmd.exe was told to skip the current directory
+    pathext = next((v for k, v in env.items() if k.upper() == "PATHEXT"), ".COM;.EXE;.BAT;.CMD")
+    exts = [""] if "." in word else [e for e in pathext.split(";") if e]
+    try:
+        names = {f.name.lower(): f.name for f in Path(cwd).iterdir() if f.is_file()}
+        real = next((names[(word + e).lower()] for e in exts if (word + e).lower() in names), "")
+        if not real:
+            return ""
+        try:
+            base = json.loads((Path(log_dir) / "undo.json").read_text(encoding="utf-8")).get("base") if log_dir else None
+        except (OSError, ValueError, AttributeError):
+            base = None
+        _, now = _git(cwd, "hash-object", "--", real)
+        rc, then = _git(cwd, "rev-parse", "--verify", "-q", f"{base or 'HEAD'}:./{real}")
+    except OSError:                                 # a note, never a reason for the check to fail
+        return ""
+    return "" if rc == 0 and now and now == then else real
+
+
 def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
               log_dir: Path | None = None, log_name: str = "check", env: dict | None = None) -> dict:
     """The lead's acceptance command, run by ccx after the sub-agent says it is done (not trusting its report).
@@ -535,6 +563,10 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         out["artifacts"] = save(check_env, cmd, ran, cwd, code, stdout, stderr)
     if ran != cmd:
         out["ran"] = ran
+    if os.name == "nt" and not bash_required and not broken:
+        planted = _program_from_task_dir(ran, cwd, check_env, log_dir)
+        if planted:
+            out["program_from_task_dir"] = planted
     if broken:
         out.update(status="check_broken", broken=broken)
     elif code in PYTEST_BROKEN and "pytest" in cmd:
