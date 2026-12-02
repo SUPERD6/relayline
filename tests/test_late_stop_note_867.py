@@ -66,6 +66,18 @@ def test_a_run_without_a_stop_and_a_user_stopped_run_keep_their_text():
     assert compact(stopped)["hint"] == stopped_hint(stopped)      # not repeated
 
 
+def test_other_finished_failures_do_not_get_the_note():
+    # timeout / quota / check_failed / blocked end with state finished too; their own hint stands, a "the work had
+    # finished" sentence would contradict it
+    for kind in ("timeout", "quota", "check_failed", "blocked"):
+        rec = finished(CHECK_OK, ok=False, kind=kind)
+        assert stop_note(rec) == "", kind
+        assert "stop was requested near the end" not in (compact(rec).get("hint") or ""), kind
+    blocked = finished(ok=False)
+    blocked["result"]["status"] = "blocked"
+    assert stop_note(blocked) == ""
+
+
 class TestStopAfterAPassedCheck(StopEnv):
     def dead_run(self, check, session="sess-1"):
         d = self.run_dir(RID)

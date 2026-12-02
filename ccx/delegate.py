@@ -1890,7 +1890,8 @@ def stop_note(record: dict) -> str:
     user_stopped): one sentence for the receipt's hint and Next line, so the person sees it was stopped and what was
     skipped. Display only: ok / kind / state are not touched. Empty for any other run."""
     if (not record.get("stop_requested") or record.get("state") != "finished"
-            or record.get("kind") == "user_stopped"):
+            or record.get("kind") == "user_stopped"
+            or not (record.get("ok") or record.get("kind") == "review_issues")):
         return ""
     rid = record["run_id"]
     verdict = (record.get("review") or {}).get("verdict")
