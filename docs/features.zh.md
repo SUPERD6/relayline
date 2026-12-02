@@ -341,6 +341,19 @@ token：按旧的统一价算 490,000 x $0.20 = $0.098，按长提示档算 490,
 long_prompt_mult`）。运行内部子智能体的请求没有逐条记录，仍按统一价算，所以带长提示帮手的运行估算仍可能偏低，
 上面那句提示会指出来。表里没有这种分档的其他模型和厂商，计价和以前完全一样。
 
+哪些路径按请求分档计价（#794）：正常结束的运行的各次尝试（包括在 ccx 进程还活着时被停掉的）、ccx 进程已经没了、
+由 `stats`/sweep 或 `ccx stop` 收尾的运行（从会话 transcript 读回用量），以及 `ccx report`/`stats` 里的 lead 和内置子
+agent 事件（每个事件就是一次请求）。仍按统一价的，一类是拿不到逐请求用量：`[subagents] max_usd` 花费监视（它汇总
+内置帮手的用量，长提示的 Haiku 帮手会比真实价晚被截停，#814），以及两处记真实花费的调用：`ccx/verdicts.py` 的
+`verify_builtin`（从 transcript 读内置子 agent 的花费，喂给路由学习）和 `ccx/commands/delegation.py` 写的 A/B
+selfrun 行（`ae_usd` 写进账本）。另一类本来就是假设性估算：`ccx trial`、`ccx context`、`ccx tokenflow`、`ccx lead`、
+`ccx discuss`（`discuss.py`）、方案里的花费估算（`plan.py`）、`report.py` 里的节省和阶梯数字，以及
+`scripts/eval/j0_baseline.py`。配额探测只是一次远低于 10 万 token 的小请求，不需要分档。这些都不改变通过/不通过的
+判定，只影响美元数字；#794 之前写入的账本行不回写。已知问题（#813）：补记被杀运行时读的是整份会话 transcript，
+续用同一会话时以前的请求也会算进去，其中 Haiku 长提示部分现在按 5 倍计。评测口径的 lead 成本
+（`scripts/eval/p4_long_session.py` 的 `LeadCost`，#791）用的是 CLI 自报的 `total_cost_usd`，不经过 `price_usd`，
+已含分档，不受影响；`ccx/leadcost.py` 是 `ccx lead` 命令的展示，对假设的读写按统一价算。
+
 `--mcp` 会把本机的 MCP 工具定义放进每次请求（#759 那次载入了约 351 个）。装了很多 MCP 服务器的机器上，一次请求
 可能长达几十万 token，每次运行的花费都会明显上升；需要时清空 `tools_write`、用 `--new`，或换更窄的 MCP 配置。
 

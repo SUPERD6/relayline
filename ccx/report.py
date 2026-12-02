@@ -56,8 +56,9 @@ BUCKETS = [("input_tokens", "fresh input"), ("cache_write_tokens", "cache write"
 CREDITS_PER_USD = 25
 
 
-def _ae(p: Paths, agent: str, model: str, u: dict, ts: float | None = None) -> float:
-    v = learn.price_usd(p, agent, model, u, ts=ts)
+def _ae(p: Paths, agent: str, model: str, u: dict, ts: float | None = None,
+        requests: list[dict] | None = None) -> float:
+    v = learn.price_usd(p, agent, model, u, ts=ts, requests=requests)
     return v or 0.0
 
 
@@ -135,7 +136,9 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True) -> dict:
         events.append({"ts": r["ts"], "agent": r["to"], "role": "sub", "model": model, "usage": u, "ae": ae,
                        "quota_units": ledger.row_quota(r), "run": r})
     for e in lead_ev:
-        e["ae"] = _ae(p, e["agent"], e["model"], e["usage"], ts=e.get("ts"))
+        # each lead event is one request (usage.claude_events de-duplicates by message.id), so it can be priced by
+        # its own prompt length (#794); Codex events have no long-prompt tier and come out unchanged
+        e["ae"] = _ae(p, e["agent"], e["model"], e["usage"], ts=e.get("ts"), requests=[e["usage"]])
         events.append(e)
         quota_events.append(e)
     return {"since": since, "days": days, "events": events, "quota_events": quota_events,

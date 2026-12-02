@@ -338,7 +338,11 @@ paired statistics do not support a reliable saving (the report's "The median and
   [2026-10-28 row of DECISIONS](DECISIONS.md) (they only appear there and in [features](features.md)).
 * **Lead model selection** (`ccx2@auto`, `lead.model_by_task`), run r6a: **Unknown**. n = 10 per arm, one round; all three
   arms right 9/10; total cost `ccx2` $1.0126, `ccx2@auto-medium` $1.499 (about 48% more), `ccx2nc` $0.9122; median wall
-  of the auto arm 201.1 s. Only in the raw summary
+  of the auto arm 201.1 s (the summary's upper median; the ordinary median is 187.2 s, see
+  [#809](https://github.com/SUPERD6/relayline/issues/809)). In the result rows the `ccx2` and `ccx2@auto-medium` arms are both
+  written `arm: "ccx2"` and told apart by `lead_pick == "auto"`, 10 rows each (lines 261–290 of
+  `bench/results/r5-dev.jsonl`, interleaved), so counting by `arm` alone gives 20 + 10; `scripts/eval/r5_table_check.py`
+  counts by `arm` plus `lead_pick` (shown as `ccx2@auto` in the script's output). Only in the raw summary
   ([bench/results/r5-dev-summary.json](../bench/results/r5-dev-summary.json), tag r6a); there is no report and no
   preregistered gate, and the [data notes](../bench/README.md) draw no published conclusion from it.
 

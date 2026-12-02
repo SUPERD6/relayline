@@ -65,3 +65,25 @@ def test_measured_json_r5_cells_match_result_rows():
         c = CELLS[(r["run"], ARM.get(r["arm"], r["arm"]))]
         assert (r["right"], float(r["usd_per_success"]), float(r["wall_median_s"])) == \
             (f"{c['ok']}/{c['n']}", c["usd_per_success"], c["wall_median_s"]), r
+
+
+def test_r6a_is_three_groups_of_ten_told_apart_by_lead_pick():
+    """#788: the rows of `ccx2` and `ccx2@auto-medium` both say arm "ccx2"; `lead_pick == "auto"` splits them."""
+    got = {arm: CELLS[("r6a", arm)] for arm in ("ccx2", "ccx2@auto", "ccx2nc")}
+    assert {arm: (c["n"], c["ok"], c["usd_per_success"]) for arm, c in got.items()} == {
+        "ccx2": (10, 9, 0.113), "ccx2@auto": (10, 9, 0.167), "ccx2nc": (10, 9, 0.101)}
+    assert sorted(a for t, a in CELLS if t == "r6a") == ["ccx2", "ccx2@auto", "ccx2nc"]
+    assert (min(c["lines"][0] for c in got.values()), max(c["lines"][1] for c in got.values())) == (261, 290)
+    rows = [json.loads(x) for x in (ROOT / "bench" / "results" / "r5-dev.jsonl").read_text(
+        encoding="utf-8").splitlines() if x.strip()]
+    r6a = [r for r in rows if r["tag"] == "r6a"]
+    assert len(r6a) == 30 and sum(1 for r in r6a if r["arm"] == "ccx2") == 20  # by `arm` alone: 20 + 10
+    assert {r["tag"] for r in rows if "lead_pick" in r} == {"r6a"}  # why no other group changes
+
+
+def test_docs_say_r6a_arms_share_a_name_and_the_median_kind():
+    for name in ("measured.md", "measured.zh.md"):
+        text = (ROOT / "docs" / name).read_text(encoding="utf-8")
+        note = text[text.index("201.1"):]
+        note = note[:note.index("r5-dev-summary.json")]
+        assert "lead_pick" in note and "187.2" in note and "#809" in note, name

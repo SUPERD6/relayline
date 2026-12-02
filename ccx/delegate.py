@@ -400,7 +400,7 @@ def _claude_version() -> str:
     return _CLAUDE_VERSIONS[argv]
 
 
-READ_DENIED_TOOLS = ("Write", "Edit", "NotebookEdit")   # Claude Code's file-writing tools (#734)
+READ_DENIED_TOOLS = ("Write", "Edit", "NotebookEdit", "PowerShell")   # tools that can write files (#734); PowerShell is a shell (#777)
 
 
 _DISALLOWED_FLAGS = ("--disallowed-tools", "--disallowedTools")   # the CLI's two spellings (claude --help)
@@ -795,7 +795,9 @@ def run(req: Request, p: Paths) -> dict:
             stale_base = f"base: {base_info.get('base_ref', 'upstream')}, uncommitted changes not included"
 
     from . import git_pending
-    git_before = git_pending.inspect(cwd)
+    # #766: in a read run ccx's own status checks get the read-mode git guard too (same switch as the sub-agent's)
+    git_scratch = run_dir if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True) else None
+    git_before = git_pending.inspect(cwd, scratch=git_scratch)
     ctx = _project_context(cwd)
     # "read-only" alone made gpt-6-luna/low answer once that it had no tool to read files (E8 run, 2026-10-24)
     mode_text = ("read-only: read files and run commands that change nothing (your shell tool works), but do not "
@@ -1666,7 +1668,7 @@ def run(req: Request, p: Paths) -> dict:
                           + ((run_dir / "final.lock").read_text(encoding="utf-8", errors="replace")[:200]))
         board_run(closed, "finished")
         return closed
-    record["git_pending"] = git_pending.finish(cwd, cfg, git_before, write=req.mode == "write")
+    record["git_pending"] = git_pending.finish(cwd, cfg, git_before, write=req.mode == "write", scratch=git_scratch)
     dispatch.receipt(record)
     _write_record(run_dir, record)
     ledger.append(p, record)
