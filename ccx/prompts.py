@@ -63,6 +63,10 @@ SELFCHECK = (ANSWER + "Before you finish, check your own work: run the relevant 
 SELFCHECK_WRITE = SELFCHECK[len(ANSWER):]
 
 
+# #834: added after SELFCHECK_CMD only when the check is shown with slashes instead of the backslashes the lead wrote
+SELFCHECK_BASH_FORM = (" That is the spelling your Git Bash accepts; run it exactly as written, as one command, without "
+                       "cd, pipes or variable prefixes.")
+
 SELFCHECK_CMD = ("The acceptance check is `{check}`; ccx runs it again afterwards, outside your sandbox, and "
                  "that result counts. While you work, run only the targeted test(s) touching your change (-x, -k NAME "
                  "or one test id), not the whole check; run the full check at most once, at the end. "

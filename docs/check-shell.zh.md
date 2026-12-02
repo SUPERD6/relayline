@@ -66,3 +66,8 @@ Bash 路径（`export ...` 类验收，用绝对路径找 bash）不变。
 [#774](https://github.com/SUPERD6/relayline/issues/774)（见 [DECISIONS](DECISIONS.md)）。
 
 证据等级：使用隔离测试与假 agent CLI 的 **engineering check**；真实 agent 评测：**not run**。
+
+**Windows 上 Claude 的 write 子 agent（#834）。** `--check` 由 cmd.exe 运行，路径写反斜杠；子 agent 的 Git Bash 只能写正斜杠，而
+Claude Code 用整条命令的原文去对 `Bash(<check>)` 放行规则。当 check 里每个反斜杠都在普通文件路径里（`.venv\Scripts\python.exe`），
+ccx 会多放行同一条命令的正斜杠写法，并把这个写法给子 agent 看；含引号、转义、UNC 路径、通配符或运算符时按原样处理、不加规则。
+没有对着真实 Claude 跑过；规则匹配只对照了官方文档（Claude Code 2.1.316）。

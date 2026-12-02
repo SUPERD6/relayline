@@ -38,7 +38,7 @@ from .ledger import write_record as _write_record  # noqa: F401
 from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _within_budget, other  # noqa: F401
 from .prompts import (READ_GIT_NOTE, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
-                      REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_WRITE, _policy_rejections,
+                      REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       with_project_notes,
                       is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
@@ -46,7 +46,7 @@ from .merge import REVIEW_LINE
 from .review import review_run as _review  # noqa: F401
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
-from .workspace import (_git, chain_snapshot, commit_state, diffstat, make_worktree, mark_run_end,  # noqa: F401
+from .workspace import (_git, bash_form, chain_snapshot, commit_state, diffstat, make_worktree, mark_run_end,  # noqa: F401
                         run_check, run_snapshot, undo, undo_snapshot, worktree_repo, write_end_tree)
 
 AGENTS = DELEGATE_AGENTS
@@ -836,11 +836,20 @@ def run(req: Request, p: Paths) -> dict:
             guidance_path.write_text(guidance_text(), encoding="utf-8")
         except OSError as x:
             slim, guidance_path, guidance_err = False, None, str(x)
+    # #834: a Claude write run on Windows is shown the check in the spelling Git Bash can write (same command, slashes);
+    # built once from the first target, like READ_GIT_NOTE. Codex, read mode and every other platform: untouched
+    shown_check, shown_note = req.check, ""
+    if req.check and req.mode != "read" and not reviewer:
+        _pv = provider_of(cfg, req.provider or req.to)
+        if (_pv.get("agent", "claude") if _pv else req.to) == "claude":
+            shown_check = bash_form(req.check)
+            if shown_check != req.check:
+                shown_note = SELFCHECK_BASH_FORM
     selfcheck = (REVIEW_FINISH if reviewer
                  else req.finish_note if req.finish_note
                  else (SELFCHECK_CMD_READ_SLIM if slim else SELFCHECK_CMD_READ).format(check=req.check)
                  if req.check and req.mode == "read"            # #735: ccx runs it and decides by it; skipping it is not partial
-                 else (SELFCHECK_CMD_SLIM if slim else SELFCHECK_CMD).format(check=req.check) if req.check
+                 else (SELFCHECK_CMD_SLIM if slim else SELFCHECK_CMD).format(check=shown_check) + shown_note if req.check
                  else SELFCHECK_SLIM if slim
                  else SELFCHECK_WRITE if (req.mode == "write" and req.mode_why == "--mode given"   # the lead said so
                                           and slim_prompt(cfg))
@@ -1053,6 +1062,9 @@ def run(req: Request, p: Paths) -> dict:
             # covered by Bash(python:*); found in the F1 live trial, 2026-10-24)
             k = perm.index("--allowed-tools") + 1
             perm[k] = f"{perm[k]} Bash({req.check})"
+            slashed = bash_form(req.check)       # #834: the spelling Git Bash can write; the same command, one more rule
+            if slashed != req.check and req.mode != "read":       # read mode is unchanged
+                perm[k] += f" Bash({slashed})"
         resume_id = session
         forking = to == "claude" and req.fork_lead and not session and i == 0
         if forking:

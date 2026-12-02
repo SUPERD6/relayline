@@ -293,6 +293,47 @@ _BOOL_WORDS = ("or", "and", "not")
 _CMD_SEP = ("&&", "||", "|", ";", "&")
 
 
+# #834: a token that is plainly a Windows file path: an optional drive, then names joined by single backslashes.
+# Nothing else (quote, escape, glob, operator, regex) is ever rewritten.
+_WIN_PATH_TOKEN = re.compile(r"[A-Za-z]:(?:\\[\w.\-]+)+|[\w.\-]+(?:\\[\w.\-]+)+")
+_NOT_PLAIN = set("\"'`$*?[]{}()<>|&;!#~%^=\0\r\n\t")
+
+
+def bash_form(check: str, windows: bool | None = None) -> str:
+    r"""#834: the `--check` as a Git Bash sub-agent can write it. ccx runs the check under cmd.exe, so a Windows check
+    spells paths with backslashes; Bash reads a backslash as an escape, so the sub-agent writes slashes, and a
+    `Bash(<check>)` allow rule only matches the exact text. Returns the check with the backslashes of its file path
+    words (`.venv\Scripts\python.exe`, `tests\test_a.py`, `C:\...\x.py`) turned into `/`, only on Windows. A word
+    counts as a path only if it ends in a file extension and its last segment does not start with a dot (a folder
+    like `.venv` in the middle is fine; `a\.b`, a regex, is not); anything
+    else, and anything uncertain, returns the check unchanged and the caller adds no rule: a check ccx itself runs
+    under Bash (`needs_bash`), any whitespace other than a plain space, any quote, escape or `\\`, a UNC path, a
+    trailing backslash, a glob, an operator, `$`, `=`, and a backslash word that is no such path (`a\.b`, `a\d`)."""
+    if not (os.name == "nt" if windows is None else windows) or "\\" not in check:
+        return check
+    from .check_shell import needs_bash
+    if needs_bash(check):                       # ccx runs this one under Git Bash as written: the same command
+        return check
+    if any(c.isspace() and c != " " for c in check):      # bash splits words on blank/tab/newline only
+        return check
+    if _NOT_PLAIN & set(check) or "\\\\" in check or check.rstrip().endswith("\\"):
+        return check
+    parts = check.split(" ")
+    for i, tok in enumerate(parts):
+        if "\\" not in tok:
+            continue
+        if not _WIN_PATH_TOKEN.fullmatch(tok):
+            return check
+        segs = tok.split("\\")
+        if not re.search(r"\.\w+$", segs[-1]) or any(not x or x.startswith(".") for x in segs[1:][-1:]) \
+                or any(not x or x == "." for x in segs[1:]):
+            return check
+        if not re.match(r"[A-Za-z]:", tok) and any(len(x) == 1 for x in segs[1:]):
+            return check
+        parts[i] = tok.replace("\\", "/")
+    return " ".join(parts)
+
+
 def quote_k_expr(cmd: str) -> str:
     """A pytest `-k` / `-m` expression written without quotes (`-k undo or verify or verdict`) reached pytest as
     `-k undo` plus the paths `or`, `verify`, ... (exit 4: two units of the P1-10 audit judged "not ok" for that).

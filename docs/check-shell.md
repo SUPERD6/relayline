@@ -81,3 +81,10 @@ planting a same-named program (an `exit 0` `ruff.cmd`) in its worktree; that is 
 
 Evidence: **engineering check** with isolated tests and fake agent CLIs; real-agent
 evaluation: **not run**.
+
+**Windows, Claude write sub-agent (#834).** `--check` is run by cmd.exe, so it spells paths with backslashes, but the
+sub-agent's Git Bash can only write slashes, and Claude Code matches a `Bash(<check>)` allow rule against the exact
+command text. When every backslash of the check sits in a plain file path (`.venv\Scripts\python.exe`), ccx also allows
+the same command spelled with slashes and shows the sub-agent that spelling; any quote, escape, UNC path, glob or
+operator leaves the check as written and adds no rule. Not run against a real Claude; rule matching read from the docs
+(Claude Code 2.1.316).
