@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import sys
 import time
 import uuid
@@ -223,7 +224,83 @@ def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None =
     return None
 
 
-SEAT_WINDOW_SEC = 7 * 86400     # a named seat keeps its session a week (re-reading after the cache expires is
+CLAIM_MAX_AGE_SEC = 1800    # a claim is read only this long: guards against a reused pid being "alive" for ever
+CLAIM_LOCK_TIMEOUT_SEC = 5
+
+
+def _claim_file(p, session_id: str) -> Path:
+    return p.state / "session-claims" / (re.sub(r"[^\w.-]", "_", session_id)[:120] or "_")
+
+
+def _record_of_pid(p, pid: int, scan: int = 300) -> bool:
+    """Has a run of this ccx process written its ccx_pid into run.json yet (delegate.on_start)? From then on
+    delegate._busy() sees the session while the run works, and the claim is no longer read."""
+    try:
+        dirs = sorted((d for d in p.runs.iterdir() if d.is_dir()), reverse=True)[:scan]
+    except OSError:
+        return False
+    for d in dirs:
+        try:
+            if (ledger.read_record(d / "run.json") or {}).get("ccx_pid") == pid:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def claim_session(p, run_id: str) -> str | None:
+    """#839: the session an automatic continue picked must not be in use. Under archive.lock (the one lock the run
+    start-up already takes): a run alive in that session (delegate._busy), or the claim of another live ccx process
+    whose run has not written its ccx_pid yet (its set-up can take long: archive restore, git snapshot), means busy.
+    The answer is the reason as text and the caller starts a new session. Otherwise this process claims it
+    (state/session-claims/<session>: pid + time) and None comes back. A claim that is broken, owned by a dead pid, taken
+    over by a run record or older than CLAIM_MAX_AGE_SEC counts as none. If the lock cannot be taken or anything else
+    goes wrong, the answer is also a reason (cannot tell whether it is in use: new session), never a failed run. Not
+    for `ccx resume` or --seat: a person's explicit choice of a session keeps failing when it is busy."""
+    from ..runners import pid_alive
+    try:
+        prev = ledger.load_run(p, run_id)
+        sid = prev.get("session_id")
+        from ..delegate import _busy
+        from ..sessionguard import lock
+        with lock(p, timeout=CLAIM_LOCK_TIMEOUT_SEC):
+            busy = _busy(p, prev)
+            if busy:
+                return f"it is in use: run {busy} is working in it"
+            if not sid:
+                return None
+            f = _claim_file(p, sid)
+            try:
+                c = json.loads(f.read_text(encoding="utf-8"))
+                other, ts = int(c["pid"]), float(c["ts"])
+            except (OSError, ValueError, KeyError, TypeError):
+                other, ts = 0, 0.0                      # none, or broken: as none
+            if (other and other != os.getpid() and time.time() - ts < CLAIM_MAX_AGE_SEC and pid_alive(other)
+                    and not _record_of_pid(p, other)):
+                return f"it is in use: process {other} has taken it for another run that is still starting"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps({"pid": os.getpid(), "ts": time.time()}), encoding="utf-8")
+            import atexit
+            atexit.register(release_claim, p, sid)      # the run ended or failed: this process lets go
+    except Exception as e:  # noqa: BLE001 — no lock or an odd state: a new session, never a failed run
+        return f"cannot tell whether it is in use, ccx could not take the session lock or read its state ({type(e).__name__}: {e})"
+    return None
+
+
+def release_claim(p, session_id: str) -> None:
+    """Remove this process's own claim on the session (never another process's), under the lock; when the lock is not
+    free within a second or anything fails, leave it (an old claim is ignored by the next reader)."""
+    try:
+        from ..sessionguard import lock
+        with lock(p, timeout=1):
+            f = _claim_file(p, session_id)
+            if int(json.loads(f.read_text(encoding="utf-8")).get("pid", -1)) == os.getpid():
+                f.unlink()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+SEAT_WINDOW_SEC = 7 * 86400    # a named seat keeps its session a week (re-reading after the cache expires is
 SEAT_MAX_DEPTH = 30             # still cheaper than starting over); after 30 tasks it starts fresh
 
 
