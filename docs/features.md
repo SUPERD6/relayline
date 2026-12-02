@@ -562,8 +562,12 @@ Still at the flat rate because the number is a what-if: the estimates of `ccx tr
 `ccx lead`, `ccx discuss` (`discuss.py`), the plan's cost estimate (`plan.py`), the saving and ladder figures in
 `report.py`, and `scripts/eval/j0_baseline.py`. The quota probe is one small request far below 100k tokens, so it needs
 no tier. None of these changes a pass/fail verdict, only dollar figures; a ledger row written before #794 is not
-rewritten. Known issue (#813): the dead-run close reads the whole session transcript, so when a run continued an
-earlier session, that session's earlier requests are counted too, and their Haiku long-prompt part is now priced 5x.
+rewritten. Since #813 the dead-run close counts only the killed attempt: it reads the session transcript's rows stamped at or
+after that attempt's start (`current.t0`, `time.time()` seconds on this machine), so a run that continued an earlier
+session no longer counts that session's earlier requests (a row with no readable timestamp is kept; no transcript or
+nothing in the window gives no usage). Still limited: a process killed hard may not have flushed the
+transcript's last rows, which cannot be checked; an `ephemeral` run has no transcript; and `sessions.archive=after_run`
+moves the transcript away once a run is final, so only a close right after the kill finds it.
 The evaluation's lead cost (`LeadCost` in `scripts/eval/p4_long_session.py`, #791) is the CLI's own `total_cost_usd`,
 not `price_usd`, so it already includes the tier and is not affected; `ccx/leadcost.py` is the display of `ccx lead`
 and prices hypothetical reads and writes at the flat rate.

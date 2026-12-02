@@ -349,8 +349,11 @@ agent 事件（每个事件就是一次请求）。仍按统一价的，一类�
 selfrun 行（`ae_usd` 写进账本）。另一类本来就是假设性估算：`ccx trial`、`ccx context`、`ccx tokenflow`、`ccx lead`、
 `ccx discuss`（`discuss.py`）、方案里的花费估算（`plan.py`）、`report.py` 里的节省和阶梯数字，以及
 `scripts/eval/j0_baseline.py`。配额探测只是一次远低于 10 万 token 的小请求，不需要分档。这些都不改变通过/不通过的
-判定，只影响美元数字；#794 之前写入的账本行不回写。已知问题（#813）：补记被杀运行时读的是整份会话 transcript，
-续用同一会话时以前的请求也会算进去，其中 Haiku 长提示部分现在按 5 倍计。评测口径的 lead 成本
+判定，只影响美元数字；#794 之前写入的账本行不回写。自 #813 起，补记被杀运行只算被杀的那一次尝试：读会话 transcript 里时间戳
+不早于该次尝试开始时间（`current.t0`，本机 `time.time()` 秒）的行，续用同一会话时以前的请求不再算进来（时间戳缺失或
+读不懂的行保留；没有 transcript、或窗口里没有行时没有用量）。仍有的限制：进程被硬杀时 transcript 最后几行
+是否已写盘无法验证；`ephemeral` 运行没有 transcript；`sessions.archive=after_run` 在运行定稿后会把 transcript 移走，
+所以只有被杀后立即补记才读得到。评测口径的 lead 成本
 （`scripts/eval/p4_long_session.py` 的 `LeadCost`，#791）用的是 CLI 自报的 `total_cost_usd`，不经过 `price_usd`，
 已含分档，不受影响；`ccx/leadcost.py` 是 `ccx lead` 命令的展示，对假设的读写按统一价算。
 
