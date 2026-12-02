@@ -685,3 +685,19 @@ def test_805_other_runs_and_the_switch_off_do_not_set_it(monkeypatch):
 def test_805_a_provider_run_through_bare_gets_it():
     got = B.capture("claude", "read", False, req_kw={"provider": "deepseek", "model": "deepseek-flash"}, env_extra={"DEEPSEEK_API_KEY": "k"})
     assert "--bare" in got["argv"] and got["child_env"][NO_SNAPSHOT] == "1"
+
+
+@pytest.mark.parametrize("case", ["old_claude_code", "reviewer", "fork"])
+def test_805_the_variable_stays_when_the_hook_is_off_or_the_run_is_a_reviewer_or_a_fork(case, monkeypatch):
+    """Claude Code older than 2.1.295 (the hook is off), ccx's reviewer, and a --fork run all keep the variable."""
+    monkeypatch.delenv(NO_SNAPSHOT, raising=False)
+    req_kw = {}
+    if case == "old_claude_code":
+        from ccx import delegate
+        monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.200 (Claude Code)")
+    elif case == "reviewer":
+        from ccx.prompts import REVIEW_CALLER
+        req_kw = {"caller": REVIEW_CALLER}
+    else:
+        req_kw = {"fork_lead": "lead-1", "allow_subagents": False}
+    assert B.capture("claude", "read", False, req_kw=req_kw)["child_env"][NO_SNAPSHOT] == "1"
