@@ -339,7 +339,7 @@ paired statistics do not support a reliable saving (the report's "The median and
 * **Lead model selection** (`ccx2@auto`, `lead.model_by_task`), run r6a: **Unknown**. n = 10 per arm, one round; all three
   arms right 9/10; total cost `ccx2` $1.0126, `ccx2@auto-medium` $1.499 (about 48% more), `ccx2nc` $0.9122; median wall
   of the auto arm 187.2 s (the ordinary median: with an even number of rows, the mean of the two middle values, as in
-  the other cells of this page; until 2026-12-02 this page, the README and the feature list said 201.1 s, which is the
+  the Round 5 dev-set table above; until 2026-12-02 this page, the README and the feature list said 201.1 s, which is the
   upper median the summary's `wall_med` takes, the sorted value at index n // 2; corrected in
   [#809](https://github.com/SUPERD6/relayline/issues/809)). In the result rows the `ccx2` and `ccx2@auto-medium` arms are both
   written `arm: "ccx2"` and told apart by `lead_pick == "auto"`, 10 rows each (lines 261–290 of

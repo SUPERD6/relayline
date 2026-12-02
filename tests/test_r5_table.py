@@ -107,3 +107,22 @@ def test_r6a_auto_wall_median_in_every_doc_is_recomputed_from_the_rows():
         text = (ROOT / name).read_text(encoding="utf-8")
         found = re.findall(pat, text)
         assert found == [str(med)], (name, found)
+
+
+def test_201_1_survives_only_in_the_correction_note_and_the_history():
+    """#809: the upper median must not come back in another form (a parenthesis, a new table): in tracked *.md and
+    ccx/data/*.json, 201.1 as a number is allowed only in the two measured pages (the dated correction), changes/ and bench/."""
+    import subprocess
+    files = subprocess.run(["git", "ls-files", "*.md", "ccx/data/*.json"], cwd=ROOT, capture_output=True, text=True,
+                           check=True).stdout.split()
+    allowed = ("docs/measured.md", "docs/measured.zh.md")
+    hits = []
+    for f in files:
+        if f in allowed or f.startswith(("changes/", "bench/")):
+            continue
+        text = (ROOT / f).read_text(encoding="utf-8")
+        if re.search(r"(?<![\d.])201\.1(?!\d)", text):
+            hits.append(f)
+    assert hits == []
+    for f in allowed:  # and there only once, in the correction sentence
+        assert len(re.findall(r"(?<![\d.])201\.1(?!\d)", (ROOT / f).read_text(encoding="utf-8"))) == 1, f
