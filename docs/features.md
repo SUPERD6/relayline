@@ -392,7 +392,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      - No check ran and the review had not begun: the finished work stands as it was (`finished`, `ok`, exit code 0,
        result as the sub-agent gave it), no review starts, and the record says so (`stop_requested: true`,
        `review_skip.stopped`).
+       The receipt's `hint` (and the `Next:` line of `ccx run`) says a stop was requested near the end and what was
+       skipped (#867); `ok`, `kind`, `state` and the exit code do not change.
      - No review was going to run at all (`--review off`, or it decided not to): the same as the line above.
+     When the run ended `user_stopped` after a passed check, `ccx stop`'s answer adds `why` (the receipt's "look at the
+     result first" sentence) before `resume`, which stays (#867).
      `stop_requested: true` (or a `stop.request` file in the run's folder) makes L2 auto-merge refuse the run in
      every case; the person decides.
      If the run already ended because its review found problems and ccx is running the fix round (a run of its own,

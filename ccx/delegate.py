@@ -1885,6 +1885,25 @@ def stopped_hint(record: dict) -> str:
     return f"stopped by ccx stop; {what}{seen}; continue later with `ccx resume {rid}`"
 
 
+def stop_note(record: dict) -> str:
+    """#867: for a run that ended finished but had a `ccx stop` requested near its end (stop_requested, not
+    user_stopped): one sentence for the receipt's hint and Next line, so the person sees it was stopped and what was
+    skipped. Display only: ok / kind / state are not touched. Empty for any other run."""
+    if (not record.get("stop_requested") or record.get("state") != "finished"
+            or record.get("kind") == "user_stopped"):
+        return ""
+    rid = record["run_id"]
+    verdict = (record.get("review") or {}).get("verdict")
+    if verdict in (None, "not-run", "skipped"):
+        skipped = "no independent review, no fix round"
+    elif record.get("kind") == "review_issues":
+        skipped = f"the review had already said {verdict}; its issues were not sent to a fix round"
+    else:
+        skipped = f"the review had already said {verdict}; no fix round was started"
+    return (f"a ccx stop was requested near the end: the work had finished, but nothing more was started after it "
+            f"({skipped}): look at the result first (`ccx show {rid} --full`)")
+
+
 def env_hint(record: dict) -> str:
     agent, rid = record.get("to") or "the agent", record["run_id"]
     why = record.get("env_error") or "a process could not be started"
@@ -2266,6 +2285,9 @@ def compact(record: dict) -> dict:
                        "check the fix against the original task yourself before accepting it; "
                        f"see `ccx show {record['run_id']} --full` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
+    note = stop_note(record)
+    if note:
+        out["hint"] = ((out["hint"] + "; ") if out.get("hint") else "") + note
     from .leadview import receipt_status
     status = receipt_status(out)
     if status != out["status"]:
@@ -2390,6 +2412,8 @@ def human_summary(record: dict, res: dict) -> list[str]:
     if (res.get("ok") and status == "done" and outcome == "ok=true"
             and (res.get("kind") != SELF_CHECKED or reviewed_ok(record))):
         nxt = f"look at the result, then record your verdict: ccx verify {rid} --ok 1   (wrong: --ok 0)"
+        if stop_note(record):
+            nxt += "; " + stop_note(record)
     elif res.get("hint"):
         nxt = res["hint"]
     else:
