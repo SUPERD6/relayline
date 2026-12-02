@@ -1022,6 +1022,7 @@ def run(req: Request, p: Paths) -> dict:
     if req.progress and _progress_wanted():
         threading.Thread(target=_progress, args=(record, beat), daemon=True).start()
 
+    mcp_warned = False                            # #778: the MCP warning once per run, not per attempt
     while i < len(plan):
         if stop_file.exists():                    # stopped between attempts: start nothing more
             oc = Outcome(ok=False, kind="user_stopped", error="stopped by `ccx stop`") if not (oc and oc.ok) else oc
@@ -1116,20 +1117,10 @@ def run(req: Request, p: Paths) -> dict:
                           "(see docs/threat-model.md)", file=sys.stderr, flush=True)
             else:
                 record["read_deny_write_tools"] = "off: [claude_subagent] read_deny_write_tools = false"
-            # #778: MCP tools are not covered by the deny above; only the user's own list (default empty) adds rules
+            # #778 (experimental): the user's own list of MCP deny rules; no list, no change to the start
             from . import readmcp
-            if readmcp.mcp_loaded(perm) and readmcp.deny_rules(cfg):
-                add_disallowed(perm, tuple(readmcp.deny_rules(cfg)))
-            mcp_state, mcp_warn = readmcp.state(perm, cfg)
-            record["read_mcp_tools"] = mcp_state
-            for bad in readmcp.bad_entries(cfg):
-                if bad not in record.setdefault("read_mcp_bad_entries", []):
-                    record["read_mcp_bad_entries"].append(bad)
-                    print(f"ccx: warning: read_deny_mcp_tools entry {bad!r} does not start with mcp__ and is ignored",
-                          file=sys.stderr, flush=True)
-            if mcp_warn and record.get("read_mcp_warned") != mcp_state:
-                record["read_mcp_warned"] = mcp_state
-                print(f"ccx: warning: {mcp_warn}", file=sys.stderr, flush=True)
+            if readmcp.rules(cfg):
+                add_disallowed(perm, tuple(readmcp.rules(cfg)))
             guard_state = read_guard_state(cfg, perm)
             record["read_guard"] = guard_state
             # #682 / #747: the repo's own git config can name programs that status/diff/log/blame would run; the same
@@ -1174,6 +1165,12 @@ def run(req: Request, p: Paths) -> dict:
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
                            prompt=deadline_prompt(user_words.attach(sent, words), cfg, timeout),
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
+        if cli == "claude" and req.mode == "read":
+            from . import readmcp          # #778: judged on the final argv (lean runs add --strict-mcp-config late)
+            record["read_mcp_tools"], mcp_warn = readmcp.state(inv.argv, cfg)
+            if mcp_warn and not mcp_warned:
+                mcp_warned = True
+                print(f"ccx: warning: {mcp_warn}", file=sys.stderr, flush=True)
         env = {**extra, **(run_env(req.mode) if run_env else {})}
         if git_env_on:
             from .readguard import git_guard_env, parse_config_parameters

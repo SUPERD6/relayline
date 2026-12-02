@@ -87,14 +87,44 @@ REVIEW_715_R2 = [
     # separate values that look like options
     "git log -n --output=x", "git blame -L --output=x a.py",
 ]
+# PR #761: zsh with EXTENDED_GLOB (a user's ~/.zshrc may set it) expands these into the names of the files in the
+# directory, a file named `--output=globhit.txt` among them; each wrote a file on Ubuntu and macOS CI (zsh 5.9) while
+# readguard let it through. `ls ^a.txt` stays allowed on purpose: ls has no option that writes (the same reason
+# globs after readers were never refused).
+ZSH_PATTERNS = ["git log ^a.txt", "git log HEAD ^a.txt", "git diff ^a.txt", "git diff HEAD ^HEAD", "git log ^HEAD",
+                "git show ^b.py", "git blame ^dir", "git diff ^--output=x", "git diff ^-c", "git diff ^-", "git diff ^a.txt~b",
+                "git diff a#--output=globhit.txt", "git diff HEAD~1 ^--ext-diff", "git diff -- ^dir", "git diff HEAD~1 -- ^a.txt",
+                "git log HEAD ^", "git diff ''^a.txt", "git diff a#", "git diff -#-output=x", "git status ^x",
+                "git ls-files ^a.txt", "git rev-parse ^HEAD"]
+# zsh reads a `(` after a word as a glob group, and the `#` after it as an ordinary character, so "comment" text may be a
+# second command (bash: syntax error); the same inputs wrote files / ran `touch` in zsh on CI before #780 was fixed
+ZSH_H1 = ["git diff (#|*)", "git status (#|*) ; touch pwn", "git log (#i)* ; touch pwn", "git diff (ls)# --output=x",
+          "git diff --no-ext-diff --no-textconv (#|*)", "cat (ls)# ; touch pwn", "ls (#|*)", "head -n 1 (a|b)# ; touch pwn",
+          "wc -l (a|b)", "git diff (a|b)", "ls ( a )", "git diff # --output=x", "git status # ; touch pwn",
+          "git status #x", "git log -1 # a\ngit status", "ls #x", "cat a#b", "ls a#", "git diff a#--output=x"]
+# a `^` or `~` inside a word that starts with `-` lets zsh (extendedglob) turn a --format / --pretty value into a file name
+# such as `--format=%G?`, which makes git run gpg; the other characters have no business unquoted in a git word
+ZSH_M1 = ["git log --format=%^y -1", "git log --pretty=format:^y -1", "git show --format=^x", "git log --format=%^G -1",
+          "git log -1 --format=^%G?", "git log --pretty=^x -1", "git log -^1", "git log --max-count=~1",
+          "git log ~-", "git log ~+", "git log ~root", "git log =ls", "git diff HEAD =(ls)", "git log !HEAD",
+          "git diff {-a}-output=globhit.txt", "git diff {-}-output=x", "git diff {-,}-output=x", "git diff -{-}output=x",
+          "git diff {a-c}-output=x", "git diff {--}output=x", "git log HEAD^{a,b}", "git log HEAD^{1..2}", "git log x{y}",
+          "git diff -<1-9>/dev/null", "git diff <-> /dev/null"]
+# PR #761 review: a command left running in the background is one the guard did not see to the end
+BACKGROUND = ["git status &", "git log -1 & git status", "git diff &", "ls & ls", "git status\ngit diff &",
+              "(git status) &", "git status && git log &", "git diff 2>&1 &"]
+# a `(` after a redirection is as much in argument position as one after a word
+REDIRECT_THEN_PAREN = [">/dev/null (ls)#", "2>/dev/null (cat)", "git diff >/dev/null (a|b)", "> /dev/null (ls)", "2>&1 (ls)",
+                       "git status 2>&1 (ls)#"]
 ALLOWED = ["git status", "git status --short", "git status --porcelain", "git diff --no-ext-diff --no-textconv", "git diff --no-ext-diff --no-textconv HEAD~1",
            "git diff --no-ext-diff --no-textconv --stat", "git diff --no-ext-diff --no-textconv --cached", "git log -p --no-textconv", "git log -p --no-textconv -3", "git log --oneline -5",
            "git log --format='%H %s'", "git log --format='%H'", "git log --format='%H' | head",
            "git show --no-textconv HEAD", "git show --no-textconv HEAD:README.md", "git diff --no-ext-diff --no-textconv HEAD~1 -- '*.py'", "git diff --no-ext-diff --no-textconv HEAD~1 -- path", "git log -p --no-textconv --stat -n 5", "git diff --no-ext-diff --no-textconv HEAD~1 -- 'a b/中文.py'",
            "git diff --no-ext-diff --no-textconv -- 'dir with space/文件.txt'", "git log @{u}..HEAD", "git log HEAD@{1}",
            "git diff --no-ext-diff --no-textconv 2>&1 | head -50", "git log --oneline 2>/dev/null", "git diff --no-ext-diff --no-textconv >/dev/null", "git diff --no-ext-diff --no-textconv 1>&2", "ls",
-           "ls -la src", "ls sh", "git diff --no-ext-diff --no-textconv # --output=x", "GIT_PAGER=cat git log", "PAGER=cat git log",
-           "git --no-pager diff --no-ext-diff --no-textconv", "git diff --no-ext-diff --no-textconv", "git diff --no-ext-diff --no-textconv -- a#b", "git diff --no-ext-diff --no-textconv --word-diff",
+           "ls -la src", "ls sh", "git diff --no-ext-diff --no-textconv #", "GIT_PAGER=cat git log", "PAGER=cat git log",
+           "git --no-pager diff --no-ext-diff --no-textconv", "git diff --no-ext-diff --no-textconv", "git diff --no-ext-diff --no-textconv -- 'a#b'", "git log '^HEAD'", "git log HEAD^ HEAD^^",
+           "git diff --no-ext-diff --no-textconv HEAD~2 HEAD^{commit}", "ls ^a.txt", "git diff --no-ext-diff --no-textconv --word-diff",
            "git log --grep='a$b'", "git blame --no-textconv a.py", "git diff --no-ext-diff --no-textconv ~/x", "wc -l a.py && head -20 a.py", "git log --oneline -n 3", "git diff --no-ext-diff --no-textconv --name-only", "ls -la",
            "git diff --no-ext-diff --no-textconv -- --output=x", "git log -n 5 --stat", "git log -5", "git log -n5", "git diff --no-ext-diff --no-textconv -U3",
            "git blame --no-textconv -L 10,20 a.py", "git blame --no-textconv -L10,20 a.py", "git ls-files", "git ls-files -o --exclude-standard",
@@ -122,6 +152,45 @@ def test_review_715_inputs_are_refused(cmd):
 @pytest.mark.parametrize("cmd", REVIEW_715_R2)
 def test_review_715_second_round_inputs_are_refused(cmd):
     assert check(cmd), repr(cmd)
+
+
+@pytest.mark.parametrize("cmd", ZSH_PATTERNS)
+def test_zsh_pattern_characters_in_a_git_word_are_refused(cmd):
+    reason = check(cmd)
+    assert reason and "unquoted" in reason, (cmd, reason)
+
+
+@pytest.mark.parametrize("cmd", BACKGROUND)
+def test_background_runs_are_refused(cmd):
+    reason = check(cmd)
+    assert reason and "background" in reason, (cmd, reason)
+
+
+def test_and_and_redirections_with_ampersands_still_pass():
+    for ok in ("git status && git log", "git diff --no-ext-diff --no-textconv &> /dev/null", "git diff --no-ext-diff --no-textconv 2>&1 | head -3", "git status |& head -2",
+               "git diff --no-ext-diff --no-textconv 1>&2", "wc -l a.py && head -20 a.py"):
+        assert check(ok) is None, ok
+
+
+@pytest.mark.parametrize("cmd", REDIRECT_THEN_PAREN)
+def test_a_paren_after_a_redirection_is_refused(cmd):
+    assert check(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", ZSH_H1)
+def test_zsh_group_and_hash_differences_are_refused(cmd):
+    assert check(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", ZSH_M1)
+def test_characters_zsh_reads_as_patterns_are_refused_in_a_git_word(cmd):
+    assert check(cmd), cmd
+
+
+def test_the_refusal_of_a_leading_caret_says_what_to_write():
+    reason = check("git log ^main feature")
+    assert "'^main'" in reason and "main..feature" in reason
+    assert check("git log '^main' feature") is None and check("git log main..feature") is None
 
 
 @pytest.mark.parametrize("cmd", OTHER_REFUSED)
