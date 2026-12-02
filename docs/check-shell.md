@@ -89,9 +89,10 @@ the same command spelled with slashes and shows the sub-agent that spelling; any
 operator leaves the check as written and adds no rule. Not run against a real Claude; rule matching read from the docs
 (Claude Code 2.1.316).
 
-**Compound checks and the Claude write sub-agent (#852).** A `--check` with `&&`, `||`, `;`, a pipe or a quoted path gets
-only the one `Bash(<check>)` rule for its whole text; ccx adds no rule per part (and, for a Windows check, no slash
-spelling). The Claude Code permissions page (Claude Code 2.1.316, read 2026-12-02) says it splits a compound command at
+**Compound checks and the Claude write sub-agent (#852).** A `--check` with `&&`, `||`, `;` or a pipe is split into
+sub-commands, each matched on its own; ccx adds no rule per part, only the one `Bash(<check>)` rule for the whole text
+(and, for a Windows check, no slash spelling). A single command with a quoted path is not split, but likewise gets only
+that one whole-text rule, with no extra slash-spelling rule. The Claude Code permissions page (Claude Code 2.1.316, read 2026-12-02) says it splits a compound command at
 `&&`, `||`, `;`, `|`, `|&`, `&` and newlines, and that every part must be allowed before the command runs without a
 prompt. So a write sub-agent may be blocked when it tries to run such a check itself, for any part its own allow list
 (`git`, `python`, `pytest`, `npm`, `node` prefixes) does not already cover, such as a full `python.exe` path or `make`.
