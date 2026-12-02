@@ -51,7 +51,7 @@ def end(repo, p, run_dir, said):
                                   "result": {"status": "done", "files_changed": said}})
 
 
-def test_late_files_are_named_with_their_consequence_and_tracked_ones_are_backed_up(env):
+def test_late_files_are_named_and_every_tracked_file_put_back_is_copied_first(env):
     repo, p, run_dir = env
     start(repo, run_dir)
     (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
@@ -67,38 +67,78 @@ def test_late_files_are_named_with_their_consequence_and_tracked_ones_are_backed
     w = dry["warning"]
     assert w.startswith(OLD_WARNING)
     assert "new since the run ended, --apply moves them aside" in w and "after.txt" in w
-    assert "tracked files changed since the run ended, --apply puts them back to their content from before the run" in w
-    assert "later.txt" in w
+    assert "tracked files changed since the run ended (not this run's work): later.txt;" in w
     assert "not in the files the agent said it changed" in w and "during.json" in w and "other.txt" in w
-    assert "cannot be told apart" in w
-    assert "mine.py" not in w and "new_mine.py" not in w                         # the run's own: not flagged
+    assert "--apply first copies the 3 tracked file(s) it puts back that exist now" in w
+    assert "check the lists" not in w and "cannot be told apart" not in w
     out = undo(p, RID, apply=True)
     trash = repo / ".ccx" / "undo" / RID
-    assert out["moved_to"] == str(trash) and out["backed_up"] == ["later.txt"]
+    assert out["moved_to"] == str(trash) and out["backed_up"] == ["later.txt", "mine.py", "other.txt"]
     assert (trash / "later.txt").read_text(encoding="utf-8") == "edit after the run\n"   # what was overwritten
+    assert (trash / "other.txt").read_text(encoding="utf-8") == "another session, during\n"   # a during-run edit too
+    assert (trash / "mine.py").read_text(encoding="utf-8") == "by agent\n"
     assert (repo / "later.txt").read_text(encoding="utf-8") == "orig\n"
     assert (trash / "after.txt").read_text(encoding="utf-8") == "after the run\n"
     assert not (repo / "after.txt").exists() and not (repo / "during.json").exists()
     assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"             # scope and result as before
 
 
-def test_nothing_foreign_means_the_old_preview_and_result(env):
+def test_only_new_files_means_the_old_preview_and_result(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "new_mine.py").write_text("agent new\n", encoding="utf-8")
+    end(repo, p, run_dir, ["new_mine.py"])
+    dry = undo(p, RID)
+    assert dry == {"run_id": RID, "restore": [], "move_aside": ["new_mine.py"], "applied": False, "warning": OLD_WARNING}
+    out = undo(p, RID, apply=True)
+    trash = repo / ".ccx" / "undo" / RID
+    assert out == {"run_id": RID, "restore": [], "move_aside": ["new_mine.py"], "applied": True,
+                   "warning": OLD_WARNING, "moved_to": str(trash), "verdict": out["verdict"]}
+
+
+def test_the_run_s_own_tracked_edit_is_copied_too_and_only_the_warning_and_backed_up_differ(env):
     repo, p, run_dir = env
     start(repo, run_dir)
     (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
-    (repo / "new_mine.py").write_text("agent new\n", encoding="utf-8")
-    end(repo, p, run_dir, ["mine.py", "new_mine.py"])
+    end(repo, p, run_dir, ["mine.py"])
     dry = undo(p, RID)
-    assert dry == {"run_id": RID, "restore": ["mine.py"], "move_aside": ["new_mine.py"], "applied": False,
-                   "warning": OLD_WARNING}
+    assert {k: v for k, v in dry.items() if k != "warning"} == {
+        "run_id": RID, "restore": ["mine.py"], "move_aside": [], "applied": False}      # the preview copies nothing
+    assert dry["warning"].startswith(OLD_WARNING + ". --apply first copies the 1 tracked file(s)")
+    assert not (repo / ".ccx").exists()
     out = undo(p, RID, apply=True)
-    trash = repo / ".ccx" / "undo" / RID
-    assert out == {"run_id": RID, "restore": ["mine.py"], "move_aside": ["new_mine.py"], "applied": True,
-                   "warning": OLD_WARNING, "moved_to": str(trash), "verdict": out["verdict"]}
-    assert sorted(x.name for x in trash.rglob("*") if x.is_file()) == ["new_mine.py"]   # no backup was made
+    assert out["backed_up"] == ["mine.py"] and out["moved_to"] == str(repo / ".ccx" / "undo" / RID)
+    assert {k: v for k, v in out.items() if k not in ("backed_up", "moved_to", "warning", "verdict")} == {
+        "run_id": RID, "restore": ["mine.py"], "move_aside": [], "applied": True}
 
 
-def test_a_failed_backup_leaves_that_file_alone_and_says_so(env, monkeypatch):
+def test_a_deleted_tracked_file_is_restored_not_copied(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    end(repo, p, run_dir, ["mine.py"])
+    (repo / "other.txt").unlink()
+    dry = undo(p, RID)
+    w = dry["warning"]
+    assert "copies the 1 tracked file(s) it puts back that exist now" in w and "mine.py" in w
+    assert "tracked files that are gone now, --apply restores them: other.txt" in w
+    out = undo(p, RID, apply=True)
+    assert out["backed_up"] == ["mine.py"] and (repo / "other.txt").read_text(encoding="utf-8") == "orig\n"
+
+
+def test_a_tracked_path_that_became_a_folder_is_not_promised_a_copy_or_a_move(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "other.txt").unlink()
+    (repo / "other.txt").mkdir()
+    (repo / "other.txt" / "inner.txt").write_text("untracked inside\n", encoding="utf-8")
+    end(repo, p, run_dir, ["other.txt"])
+    w = undo(p, RID)["warning"]
+    assert "tracked paths that are folders now: other.txt" in w and "#870" in w
+    assert "moves them aside" not in w and "inner.txt" not in w and "copies the" not in w
+
+
+def test_a_failed_backup_leaves_that_file_alone_and_no_partial_copy(env, monkeypatch):
     repo, p, run_dir = env
     start(repo, run_dir)
     end(repo, p, run_dir, [])
@@ -108,18 +148,67 @@ def test_a_failed_backup_leaves_that_file_alone_and_says_so(env, monkeypatch):
 
     def flaky(src, dst, **kw):
         if Path(src).name == "later.txt":
+            Path(dst).write_text("half", encoding="utf-8")        # a partial file, then the failure
             raise OSError("disk full")
         return real(src, dst, **kw)
     monkeypatch.setattr(shutil, "copy2", flaky)
     out = undo(p, RID, apply=True)
+    trash = repo / ".ccx" / "undo" / RID
     assert out["not_restored"] == ["later.txt"] and out["backed_up"] == ["other.txt"]
     assert "NOT put back" in out["warning"] and "later.txt" in out["warning"]
     assert (repo / "later.txt").read_text(encoding="utf-8") == "edit after the run\n"   # still there, not lost
     assert (repo / "other.txt").read_text(encoding="utf-8") == "orig\n"
-    assert (repo / ".ccx" / "undo" / RID / "other.txt").read_text(encoding="utf-8") == "another edit\n"
+    assert (trash / "other.txt").read_text(encoding="utf-8") == "another edit\n"
+    assert not (trash / "later.txt").exists() and not list(trash.rglob("*.ccx-tmp"))   # no partial, no leftover
 
 
-def test_a_run_without_an_end_record_backs_up_every_tracked_file_it_puts_back(env):
+def test_a_failed_backup_never_touches_an_earlier_backup(env, monkeypatch):
+    repo, p, run_dir = env
+    (repo / ".git" / "info" / "exclude").write_text(".ccx/\n", encoding="utf-8")   # when not ignored, #871 moves it
+    start(repo, run_dir)
+    end(repo, p, run_dir, [])
+    (repo / "later.txt").write_text("v1\n", encoding="utf-8")
+    undo(p, RID, apply=True)
+    (repo / "later.txt").write_text("v2\n", encoding="utf-8")
+    real = shutil.copy2
+
+    def broken(src, dst, **kw):
+        Path(dst).write_text("", encoding="utf-8")
+        raise OSError("disk full")
+    monkeypatch.setattr(shutil, "copy2", broken)
+    out = undo(p, RID, apply=True)
+    monkeypatch.setattr(shutil, "copy2", real)
+    assert out["not_restored"] == ["later.txt"]
+    assert (repo / ".ccx" / "undo" / RID / "later.txt").read_text(encoding="utf-8") == "v1\n"
+    assert (repo / "later.txt").read_text(encoding="utf-8") == "v2\n"
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+def test_a_second_apply_never_overwrites_the_first_applys_copies(env, ignored):
+    repo, p, run_dir = env
+    if ignored:
+        (repo / ".git" / "info" / "exclude").write_text(".ccx/\n", encoding="utf-8")
+    start(repo, run_dir)
+    end(repo, p, run_dir, [])
+    (repo / "other.txt").write_text("v1\n", encoding="utf-8")
+    (repo / "new.txt").write_text("n1\n", encoding="utf-8")
+    first = undo(p, RID, apply=True)
+    trash = repo / ".ccx" / "undo" / RID
+    assert first["moved_to"] == str(trash)                                      # the first apply: the layout as ever
+    assert (trash / "other.txt").read_text(encoding="utf-8") == "v1\n"
+    (repo / "other.txt").write_text("v2\n", encoding="utf-8")
+    (repo / "new.txt").write_text("n2\n", encoding="utf-8")
+    second = undo(p, RID, apply=True)
+    assert second["moved_to"] != str(trash) and second["moved_to"].startswith(str(trash))
+    got = {}
+    for f in (repo / ".ccx" / "undo").rglob("*"):
+        if f.is_file():
+            got.setdefault(f.name, set()).add(f.read_text(encoding="utf-8"))
+    assert got["other.txt"] == {"v1\n", "v2\n"} and got["new.txt"] == {"n1\n", "n2\n"}   # all four, each right
+    assert (trash / "other.txt").read_text(encoding="utf-8") == "v1\n" if ignored else True
+
+
+def test_a_run_without_an_end_record_says_so_and_copies_all(env):
     repo, p, run_dir = env
     start(repo, run_dir)                                  # no mark_run_end: no `after`
     (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
@@ -139,8 +228,19 @@ def test_long_lists_show_the_first_few_and_the_total(env):
     for i in range(12):
         (repo / f"late{i:02d}.txt").write_text("x", encoding="utf-8")
     w = undo(p, RID)["warning"]
-    assert "late00.txt" in w and "late07.txt" in w and "late08.txt" not in w.split("not in the files")[0]
+    assert "late00.txt" in w and "late07.txt" in w and "late08.txt" not in w
     assert "(+4 more, 12 in all)" in w
+
+
+def test_an_absolute_path_the_agent_named_counts_and_a_listed_file_is_not_repeated(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    end(repo, p, run_dir, [str(repo / "mine.py")])        # named by its full path
+    (repo / "after.txt").write_text("after\n", encoding="utf-8")
+    w = undo(p, RID)["warning"]
+    assert "not in the files the agent said" not in w     # mine.py is named; after.txt is already in the late list
+    assert "new since the run ended, --apply moves them aside into .ccx/undo/r833/: after.txt" in w
 
 
 def test_a_chain_does_not_use_the_agents_file_list(env):

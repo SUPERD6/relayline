@@ -978,23 +978,36 @@ def _names(names: list[str]) -> str:
 
 def _undo_foreign(p: Paths, run_id: str, snap: dict, repo: Path, restore: list[str], new_files: list[str],
                   piece: str | None) -> dict:
-    """#833: which of the files undo would touch are not (or not provably) this run's work, so the preview can say
-    so. `late_new` / `late_tracked`: new or changed since the run ended (undo.json's `after`, written for every write
-    run): proof. `late_tracked` is None when that cannot be told (an older run without `after`, or git cannot say):
-    the caller then backs up every tracked file it puts back. `unnamed`: not among the files the agent said it
-    changed (only a hint: the agent may under-report). What another session wrote *during* the run looks like the
-    run's own work and cannot be told apart."""
+    """#833: what the preview can say about the files undo would touch. `late_new` / `late_tracked`: new or changed
+    since the run ended (undo.json's `after`, written for every write run): proof they are not this run's work;
+    `late_tracked` is None when that cannot be told (an older run without `after`, or git cannot say). `unnamed`: not
+    among the files the agent said it changed and not already in a list above (only a hint: the agent may
+    under-report). What another session wrote *during* the run looks like the run's own work and cannot be told apart,
+    which is why every tracked file put back is copied first (`copyable`). `deleted`: tracked files gone now, which
+    undo just restores. `dirs`: tracked paths that are folders now (#870): undo cannot handle those."""
+    import stat
     after = snap.get("after") if isinstance(snap.get("after"), dict) else {}
+    kind: dict[str, str] = {}
+    for rel in restore:
+        try:
+            mode = os.lstat(repo / rel).st_mode
+            kind[rel] = "file" if stat.S_ISREG(mode) else "dir" if stat.S_ISDIR(mode) else "other"
+        except OSError:
+            kind[rel] = "gone"
+    dirs = [r for r in restore if kind[r] == "dir"]
+
+    def inside(n: str) -> bool:
+        return any(n == d or n.startswith(d.rstrip("/") + "/") for d in dirs)
     late_new: list[str] = []
     late_tracked: list[str] | None = None
     if isinstance(after.get("untracked"), list):
         ended = {_unquote(n) for n in after["untracked"]}
-        late_new = [n for n in new_files if n not in ended]
+        late_new = [n for n in new_files if n not in ended and not inside(n)]
     if after.get("tree"):
         rc, changed = _git_z(repo, "diff", "--name-only", str(after["tree"]))
         if rc == 0:
             now = set(changed)
-            late_tracked = [n for n in restore if n in now]
+            late_tracked = [n for n in restore if n in now and kind[n] == "file"]
     unnamed: list[str] = []
     if piece is None and not snap.get("chain_from"):
         try:
@@ -1003,31 +1016,75 @@ def _undo_foreign(p: Paths, run_id: str, snap: dict, repo: Path, restore: list[s
             said = []
         if said:
             from .merge import _norm, _under
-            declared = {_norm(x) for x in said if str(x).strip()}
-            unnamed = [n for n in [*restore, *new_files] if not _under(_norm(n), declared)]
-    return {"late_new": late_new, "late_tracked": late_tracked, "unnamed": unnamed}
+            names = []
+            for x in said:
+                x = str(x).strip()
+                if os.path.isabs(x):              # the agent may name a file by its full path
+                    try:
+                        x = Path(x).resolve().relative_to(repo.resolve()).as_posix()
+                    except (OSError, ValueError):
+                        pass
+                if x:
+                    names.append(x)
+            declared = {_norm(x) for x in names}
+            listed = set(late_new) | set(late_tracked or [])
+            unnamed = [n for n in [*restore, *new_files] if n not in listed and not inside(n)
+                       and not _under(_norm(n), declared)]
+    return {"late_new": late_new, "late_tracked": late_tracked, "unnamed": unnamed, "dirs": dirs,
+            "copyable": [r for r in restore if kind[r] == "file"], "deleted": [r for r in restore if kind[r] == "gone"]}
 
 
 def _foreign_warning(run_id: str, f: dict, restore: list[str]) -> str:
-    """The sentences for the preview's `warning`: what is not this run's work and what --apply does to it. Empty
-    when there is nothing to say (the warning is then exactly what it was)."""
+    """The sentences for the preview's `warning` (#833): which files are not this run's work, and what --apply does
+    to the tracked files it puts back. Empty when there is nothing to say."""
     trash = f".ccx/undo/{run_id}/"
     out = []
     if f["late_new"]:
         out.append(f"new since the run ended, --apply moves them aside into {trash}: {_names(f['late_new'])}")
     if f["late_tracked"]:
-        out.append("tracked files changed since the run ended, --apply puts them back to their content from before the "
-                   f"run (a copy of what is there now goes to {trash} first): {_names(f['late_tracked'])}")
+        out.append(f"tracked files changed since the run ended (not this run's work): {_names(f['late_tracked'])}")
     if f["late_tracked"] is None and restore:
-        out.append("this run has no end-of-run record, so what changed after it cannot be told: every tracked file "
-                   f"put back is copied to {trash} first")
+        out.append("this run has no end-of-run record, so what changed after it cannot be told")
     if f["unnamed"]:
-        out.append(f"not in the files the agent said it changed (may be another session's, or unreported): "
+        out.append("not in the files the agent said it changed (may be another session's, or unreported): "
                    f"{_names(f['unnamed'])}")
-    if not out:
-        return ""
-    return ("; ".join(out) + ". Files another session wrote during the run cannot be told apart from the run's own: "
-            "this folder may be shared, so check the lists before --apply (to keep a file, copy it away first)")
+    if f["copyable"]:
+        out.append(f"--apply first copies the {len(f['copyable'])} tracked file(s) it puts back that exist now into "
+                   f"{trash} (a file whose copy fails is not put back), then puts them back to their content from "
+                   f"before the run (edits made since, by anyone, are gone from the folder): {_names(f['copyable'])}")
+    if f["deleted"]:
+        out.append(f"tracked files that are gone now, --apply restores them: {_names(f['deleted'])}")
+    if f["dirs"]:
+        out.append(f"tracked paths that are folders now: {_names(f['dirs'])}; --apply would delete the folder with "
+                   "everything in it and cannot copy or move aside what is inside (#870): put those back by hand")
+    return "; ".join(out)
+
+
+def _free_root(trash: Path, rels: list[str]) -> Path:
+    """Where this apply's copies and moved-aside files go: `.ccx/undo/<run>/` as always, unless any of the paths is
+    taken there already (an earlier apply of the same run): then `apply-2/`, `apply-3/`, ... inside it. Nothing that
+    is already there is ever overwritten."""
+    root, n = trash, 1
+    while any(os.path.lexists(root / r) for r in rels) or (root != trash and os.path.lexists(root)):
+        n += 1
+        root = trash / f"apply-{n}"
+    return root
+
+
+def _copy_aside(src: Path, dst: Path) -> None:
+    """Copy src to dst (which does not exist): to a temporary name first, so a failure leaves neither a partial nor
+    an empty file under the final name."""
+    tmp = dst.with_name(dst.name + ".ccx-tmp")
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None) -> dict:
@@ -1083,29 +1140,27 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         del out["warning"]
         out["nothing_to_undo"] = "this run left no changed or new files: there is nothing to undo"
     if apply:
-        trash = repo / ".ccx" / "undo" / run_id
         backed_up: list[str] = []
         not_restored: list[str] = []
-        if restore:
-            # #833: a tracked file put back loses what is in it now. Where that is not the run's own result (changed
-            # since the run ended, or nothing tells), keep a copy next to the files moved aside; a file whose copy
-            # fails is not put back
-            keep = restore if foreign is None or foreign["late_tracked"] is None else foreign["late_tracked"]
-            for rel in keep:
-                src = repo / rel
-                if not src.is_file():
-                    continue                         # deleted since: nothing there to lose
-                try:
-                    (trash / rel).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src, trash / rel)
-                    backed_up.append(rel)
-                except OSError:
-                    not_restored.append(rel)
-            todo = [x for x in restore if x not in not_restored]
-            if todo:
-                rc, msg = _git(repo, "--literal-pathspecs", "checkout", base, "--", *todo)
-                if rc != 0:
-                    raise RuntimeError("git checkout failed: " + msg)
+        if foreign is not None:
+            copyable = foreign["copyable"]
+        else:                                # git could not list the run's files: copy whatever regular file is there
+            copyable = [x for x in restore if (repo / x).is_file() and not (repo / x).is_symlink()]
+        # #833: a tracked file put back loses what is in it now, and nothing tells which of that is the run's own
+        # work (another session may have written there during the run): every such file is copied first, next to
+        # the files moved aside. A file whose copy fails is not put back.
+        trash = _free_root(repo / ".ccx" / "undo" / run_id, [*copyable, *new_files])
+        for rel in copyable:
+            try:
+                _copy_aside(repo / rel, trash / rel)
+                backed_up.append(rel)
+            except OSError:
+                not_restored.append(rel)
+        todo = [x for x in restore if x not in not_restored]
+        if todo:
+            rc, msg = _git(repo, "--literal-pathspecs", "checkout", base, "--", *todo)
+            if rc != 0:
+                raise RuntimeError("git checkout failed: " + msg)
         for rel in new_files:
             src = repo / rel
             dst = trash / rel
