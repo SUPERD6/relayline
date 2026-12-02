@@ -5,11 +5,12 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 
 from test_stop import StopEnv, wait_for
 
-from ccx import ledger
+from ccx import autonomy, ledger
 from ccx.config import Paths
 from ccx.runners import pid_alive
 from ccx.stop import stop
@@ -77,6 +78,7 @@ class TestStopFollowsTheFixRound(StopEnv):
         out = json.loads(r.stdout)
         self.assertEqual(r.returncode, 0, r.stdout)                       # the stop was taken: not "nothing to stop"
         self.assertEqual(out["run_id"], fix["run_id"])                    # what was stopped is the fix round
+        self.assertEqual(out["followed_from"], run_id)                    # machine-readable: the id that was given
         self.assertNotEqual(out["run_id"], run_id)
         self.assertIn(run_id, out["why"])                                 # and the person is told which is which
         self.assertIn(fix["run_id"], out["why"])
@@ -89,11 +91,74 @@ class TestStopFollowsTheFixRound(StopEnv):
         self.assertEqual(len(self.codex_calls()), calls)                  # nothing was started after the stop
         first = self.record(run_id)
         self.assertEqual((first["state"], first["kind"], first["ok"]), ("finished", "review_issues", True))  # as it was
+        for rid in (run_id, fix["run_id"]):                               # no auto-merge of either after the stop
+            m = autonomy.merge(Paths(self.hub), rid, {"level": "L2", "auto_merge": True}, {})
+            self.assertFalse(m["can_merge"], (rid, m["why_not"]))
         # once the whole chain is over, the first id answers exactly as before
         r = self.ccx("stop", run_id)
         self.assertEqual(r.returncode, 2)
         self.assertEqual(json.loads(r.stdout), {"run_id": run_id, "stopped": False, "state": "finished",
                                                 "kind": "review_issues", "why": "not running: nothing to stop"})
+
+    def test_the_fix_round_that_appears_a_moment_later_is_found_and_stopped(self):
+        # the first run is on disk, its fix round's run.json is written a second later (it can take up to
+        # records.FIX_ROUND_GRACE): ccx stop looks for it while it waits
+        rid, fix = "20261202-000000-847k", "20261202-000001-847l"
+        write_run(self, rid, state="finished", kind="review_issues", ok=True, session_id="s1", ccx_pid=os.getpid())
+        timer = threading.Timer(1.0, write_run, (self, fix), dict(
+            state="running", resumed_from=rid, review_round=1, ccx_pid=os.getpid(), pid=None, child="codex"))
+        timer.start()
+        try:
+            t0 = time.time()
+            out = stop(Paths(self.hub), rid, wait=15)
+        finally:
+            timer.join()
+        self.assertLess(time.time() - t0, 10)
+        self.assertGreaterEqual(time.time() - t0, 0.9)                    # it did wait for it
+        self.assertEqual((out["run_id"], out["followed_from"], out["requested"]), (fix, rid, True))
+        self.assertTrue((self.run_dir(fix) / "stop.request").exists())
+        self.assertFalse((self.run_dir(rid) / "stop.request").exists())
+
+    def test_no_fix_round_shows_up_while_it_may_still_start_says_so_and_exits_2(self):
+        rid = "20261202-000000-847m"
+        write_run(self, rid, state="finished", kind="review_issues", ok=True, session_id="s1", ccx_pid=os.getpid())
+        t0 = time.time()
+        r = self.ccx("stop", rid, "--wait", "1")
+        self.assertGreaterEqual(time.time() - t0, 0.9)
+        self.assertEqual(r.returncode, 2, r.stdout)                       # the exit code is what it was
+        out = json.loads(r.stdout)
+        self.assertEqual((out["run_id"], out["stopped"], out["state"], out["kind"]),
+                         (rid, False, "finished", "review_issues"))
+        self.assertNotIn("followed_from", out)
+        self.assertIn("may start any moment", out["why"])
+        self.assertIn(f"ccx show {rid} --wait", out["why"])
+        self.assertFalse((self.run_dir(rid) / "stop.request").exists())
+
+    def test_no_waiting_when_no_fix_round_is_due(self):
+        plain = {"state": "finished", "kind": "review_issues", "ok": True, "session_id": "s1"}
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        cases = {
+            "847n": dict(plain, ccx_pid=dead.pid),                         # its ccx is gone: nothing can start it
+            "847o": dict(plain, ccx_pid=os.getpid(), stop_requested=True),  # a stop was requested: none will start
+            "847p": dict(plain, ccx_pid=os.getpid(), max_usd={"cap": 1}),   # --max-usd kept it back
+            "847q": dict(plain, ccx_pid=os.getpid(), verdict={"ok": True}),  # the lead already gave a verdict
+            "847r": dict(plain, ccx_pid=os.getpid(), session_id=None),      # no session to fix in
+        }
+        for tag, fields in cases.items():
+            rid = f"20261202-000000-{tag}"
+            write_run(self, rid, **fields)
+            t0 = time.time()
+            out = stop(Paths(self.hub), rid, wait=15)
+            self.assertLess(time.time() - t0, 3, tag)
+            self.assertEqual(out["why"], "not running: nothing to stop", tag)
+        old = "20261202-000000-847s"                                       # ended longer ago than the grace
+        d = write_run(self, old, **dict(plain, ccx_pid=os.getpid()))
+        past = time.time() - 120
+        os.utime(d / "run.json", (past, past))
+        t0 = time.time()
+        self.assertEqual(stop(Paths(self.hub), old, wait=15)["why"], "not running: nothing to stop")
+        self.assertLess(time.time() - t0, 3)
 
     def test_only_this_runs_own_fix_round_is_followed(self):
         rid, other = "20261202-000000-847a", "20261202-000001-847b"

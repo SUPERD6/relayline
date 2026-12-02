@@ -50,17 +50,45 @@ def _running_fix_round(p: Paths, rec: dict) -> dict | None:
     return fix if fix and fix.get("state") == "running" else None
 
 
+def _fix_round_pending(p: Paths, rec: dict) -> bool:
+    """#847: the fix round of this finished run may still be about to start: ccx has not written its run.json yet, but
+    the run ended less than records.FIX_ROUND_GRACE ago with issues and a session to fix in, and its ccx is alive. Not
+    when the run says none will start (a stop was requested, or --max-usd kept it back)."""
+    from .commands.records import fix_round_due
+    try:
+        return (not rec.get("stop_requested") and not rec.get("max_usd") and fix_round_due(p, rec)
+                and pid_alive(rec.get("ccx_pid")))
+    except (OSError, ValueError, KeyError):
+        return False
+
+
 def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
     run_dir = p.runs / run_id
     rec = ledger.load_run(p, run_id)
     if rec.get("state") != "running":
         fix = _running_fix_round(p, rec)
+        pending = not fix and _fix_round_pending(p, rec)
+        if pending:
+            # the fix round's run.json appears some time after its parent ends (not a few ms: records.FIX_ROUND_GRACE):
+            # look for it for as long as ccx stop waits anyway
+            end = time.time() + wait
+            while time.time() < end:
+                time.sleep(0.2)
+                fix = _running_fix_round(p, rec)
+                if fix or not _fix_round_pending(p, rec):
+                    break
         if fix:
             # the run itself ended when its review found problems; ccx is now running the fix round as a run of its own
             out = stop(p, fix["run_id"], wait)
+            out["followed_from"] = run_id
             out["why"] = (f"{run_id} had already ended; its review fix round {fix['run_id']} was running, so the stop "
                           f"went to {fix['run_id']}" + (f": {out['why']}" if out.get("why") else ""))
             return out
+        if pending and _fix_round_pending(p, rec):
+            return {"run_id": run_id, "stopped": False, "state": rec.get("state"), "kind": rec.get("kind"),
+                    "why": "not running: nothing to stop yet. Its review fix round did not start while ccx stop waited, "
+                           "but it may start any moment (up to 30 s after the run ended): stop again in a moment, or "
+                           f"watch with `ccx show {run_id} --wait`"}
         return {"run_id": run_id, "stopped": False, "state": rec.get("state"), "kind": rec.get("kind"),
                 "why": "not running: nothing to stop"}
     host = socket.gethostname()
