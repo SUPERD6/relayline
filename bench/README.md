@@ -165,7 +165,7 @@ table's true median; `r5-dev-summary.json` counts every row (the dev runs mostly
   pre-registration, every deviation, the paired intervals and eight limits.
 - Dev set: [results/r5-dev.jsonl](results/r5-dev.jsonl), tags r5 to r6a (before the clean-environment checks, except
   r6a); [docs/measured.md](../docs/measured.md) says which tags each published row uses. The other tags and arms
-  in that file (r5c, r5g, r6a, `direct`, `ccx2nc`) are raw data we have not drawn a published conclusion from.
+  in that file (r5c, r6a, `direct`, `ccx2nc`) are raw data we have not drawn a published conclusion from.
 - To measure the commit hc1 ran on, check out `b473976` (it has no `bench/`) and call r5.py yourself:
   `python scripts/eval/r5.py run --taskset holdout --arms self --rounds 1 --tag mine --out <file>`, then
   `python bench/run.py table <file>` from this checkout.

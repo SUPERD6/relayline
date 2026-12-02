@@ -142,7 +142,7 @@ comments. Provider names resolve to their configured vendor, so DeepSeek through
 Cold start shows `ccx/data/ability-seed.json` as **separate, sourced workflow measurements**, never synthetic local
 runs or pooled model rates. All 16 entries come from [Measured](measured.md): hc1's self/builtin/ccx2 rows (right,
 cost per success and median wall); r5 self, builtin, r5d builtin2, r5f builtin and r5e/r5f/r5g/r5h ccx2 rows (same
-three columns, r5g cost/wall left empty: measured.md gives them only in a note, not in a table); pg1's all-30 self/ccx2/direct rows (same columns); and r4's two published
+three columns; r5g's cost and wall are in the table, computed from the published result rows, see the note under it); pg1's all-30 self/ccx2/direct rows (same columns); and r4's two published
 cost-per-success numbers, $0.595 ccx2 / $0.567 self. r4's sample count, accuracy, wall and model are unknown;
 built-in model identities are also unknown. These are workflow costs (ccx2 includes a lead), from different task
 sets and versions; `code` is only a coarse benchmark family. They do not establish a vendor's strength at a
@@ -520,6 +520,41 @@ and the existing billed `cost_usd`. `ccx stats --summary` includes both bases in
 first, and reports `billing.mode`. `ccx lead --breakdown` similarly orders its per-part estimates: quota units
 per 100 turns first in subscription mode, API-equivalent USD first in API mode. Its advice follows the same
 choice; the original dollar fields and API-mode advice are retained.
+
+### Where a run's cost figure comes from (#759)
+
+Two numbers are kept per attempt and they are not the same thing:
+
+- `ae_usd` is **ccx's own estimate** from its price table (`skills/task-routing/data/priors.toml`): fresh input,
+  cache writes (5-minute 1.25x, 1-hour 2x of the input price), cache reads and output tokens times the model's price.
+  The `cost=~$...` in the `recap` line, `--max-usd`, `ccx report` and `ccx stats` all use it, so every vendor is
+  measured on one yardstick.
+- `cost_usd` is **what the CLI reports itself** (Claude's `total_cost_usd` in the final `result` event; the last
+  `result` of a stream is the one read). Codex and DeepSeek print no dollar figure, so theirs is empty and only the
+  estimate exists. A run through a provider keeps it empty too, since the CLI would price it with its own vendor's
+  table.
+
+The caps and the ledger use the estimate because it exists for every vendor and for runs the CLI never finished (a
+killed run has no `result` event), and because routing and `--max-usd` need one yardstick across vendors. The CLI figure
+is the vendor's own count and is kept as `cost_usd`. When the CLI reported one and it shows differently from the
+estimate, the `recap` appends it after the estimate, e.g. `cost=~$0.10 (cli $0.52)`; when they show the same, or the CLI
+reported none, nothing is appended. (After a fix round the chain total has no matching CLI sum, so nothing is appended.)
+
+Why they once differed five-fold (#759): Claude Haiku 5.5 is priced per request by prompt length; a request whose
+prompt (fresh + cache writes + cache reads) is over 100,000 tokens pays 5x on every line (input $0.50, 5-minute write
+$0.625, 1-hour write $1.00, read $0.05, output $2.50 per MTok; pricing page checked 2026-12-01). A `--mcp` run that
+loads hundreds of MCP tool definitions writes a prompt of about 490k tokens in one request: the flat rate gave
+490,000 x $0.20 = $0.098, the long tier gives 490,000 x $1.00 = $0.49 (the CLI said about $0.52). The exact token mix
+of that run is not known; whenever every request is over 100k tokens the long tier is exactly 5x the flat price, whatever
+the mix. The estimate now
+prices each request of the run's own conversation by its own prompt length (`learn.price_usd(requests=)`;
+`[prices.haiku] long_prompt_tokens / long_prompt_mult`). Sub-agent requests inside a run are not itemised and stay at
+the flat rate, so the estimate can still be low for a run with long-prompt helpers; the note above shows it.
+Other models and vendors have no such tier in the table and are priced exactly as before.
+
+`--mcp` loads the machine's MCP tool definitions into every request (the run in #759 loaded about 351 of them).
+On a machine with many MCP servers one request can become several hundred thousand tokens long and raise the cost of
+every run a lot; clear `tools_write`, use `--new`, or use a narrower MCP config when that matters.
 
 ### Handover timings (#392)
 
