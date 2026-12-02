@@ -534,14 +534,19 @@ Two numbers are kept per attempt and they are not the same thing:
   estimate exists. A run through a provider keeps it empty too, since the CLI would price it with its own vendor's
   table.
 
-When both exist and differ by more than 25 % and 5 cents, the `recap` says so: `cost estimate $0.1043 differs from
-the CLI-reported $0.5215 (estimate may be low; trust the CLI figure ...)`. The CLI figure is the vendor's own count.
+The caps and the ledger use the estimate because it exists for every vendor and for runs the CLI never finished (a
+killed run has no `result` event), and because routing and `--max-usd` need one yardstick across vendors. The CLI figure
+is the vendor's own count and is kept as `cost_usd`. When the CLI reported one and it shows differently from the
+estimate, the `recap` appends it after the estimate, e.g. `cost=~$0.10 (cli $0.52)`; when they show the same, or the CLI
+reported none, nothing is appended. (After a fix round the chain total has no matching CLI sum, so nothing is appended.)
 
 Why they once differed five-fold (#759): Claude Haiku 5.5 is priced per request by prompt length; a request whose
 prompt (fresh + cache writes + cache reads) is over 100,000 tokens pays 5x on every line (input $0.50, 5-minute write
 $0.625, 1-hour write $1.00, read $0.05, output $2.50 per MTok; pricing page checked 2026-12-01). A `--mcp` run that
 loads hundreds of MCP tool definitions writes a prompt of about 490k tokens in one request: the flat rate gave
-490,000 x $0.20 = $0.098, the long tier gives 490,000 x $1.00 = $0.49 (the CLI said about $0.52). The estimate now
+490,000 x $0.20 = $0.098, the long tier gives 490,000 x $1.00 = $0.49 (the CLI said about $0.52). The exact token mix
+of that run is not known; whenever every request is over 100k tokens the long tier is exactly 5x the flat price, whatever
+the mix. The estimate now
 prices each request of the run's own conversation by its own prompt length (`learn.price_usd(requests=)`;
 `[prices.haiku] long_prompt_tokens / long_prompt_mult`). Sub-agent requests inside a run are not itemised and stay at
 the flat rate, so the estimate can still be low for a run with long-prompt helpers; the note above shows it.

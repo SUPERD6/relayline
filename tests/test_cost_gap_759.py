@@ -102,36 +102,52 @@ class TestHaikuLongPrompt(Env):
                              learn.price_usd(p, agent, model, usage, requests=reqs), (agent, model))
 
 
-class TestCostGapNote(unittest.TestCase):
-    def rec(self, *pairs):
-        return {"attempts": [{"ae_usd": a, "cost_usd": c} for a, c in pairs]}
+class TestCliCostSuffix(unittest.TestCase):
+    def rec(self, *pairs, **extra):
+        return {"run_id": "r", "ok": True, "kind": "ok", "attempts": [{"ae_usd": a, "cost_usd": c} for a, c in pairs],
+                **extra}
 
-    def test_the_issue_numbers_raise_the_note(self):
-        note = delegate.cost_gap_note(self.rec((0.1043, 0.5215)))
-        self.assertIn("CLI-reported $0.5215", note)
-        self.assertIn("estimate may be low", note)
+    def test_the_cli_figure_is_appended_when_it_shows_differently(self):
+        self.assertIn("cost=~$0.1043 (cli $0.5215)", delegate.recap(self.rec((0.1043, 0.5215)), {}))
 
-    def test_no_note_when_they_agree_or_one_is_unknown(self):
-        self.assertIsNone(delegate.cost_gap_note(self.rec((0.5198, 0.5215))))
-        self.assertIsNone(delegate.cost_gap_note(self.rec((0.5198, None))))
-        self.assertIsNone(delegate.cost_gap_note(self.rec((None, 0.5))))
-        self.assertIsNone(delegate.cost_gap_note({"attempts": []}))
+    def test_nothing_is_appended_when_they_show_the_same_or_the_cli_reported_none(self):
+        for pairs in (((0.52151, 0.52153),), ((0.5, None),), ((None, 0.5),), ()):
+            line = delegate.recap(self.rec(*pairs), {})
+            self.assertNotIn("(cli", line, pairs)
 
-    def test_a_small_gap_in_cents_is_not_worth_a_note(self):
-        self.assertIsNone(delegate.cost_gap_note(self.rec((0.002, 0.012))))
-
-    def test_codex_reports_no_dollar_figure_so_no_note(self):
+    def test_codex_reports_no_dollar_figure_so_nothing_is_appended(self):
         oc = parse_codex(stream({"type": "turn.completed",
                                  "usage": {"input_tokens": 1000, "cached_input_tokens": 500, "output_tokens": 50}}),
                          "", 0, None)
         self.assertIsNone(oc.cost_usd)
-        self.assertIsNone(delegate.cost_gap_note({"attempts": [{"ae_usd": 0.01, "cost_usd": oc.cost_usd}]}))
+        self.assertNotIn("(cli", delegate.recap(self.rec((0.01, oc.cost_usd)), {}))
 
-    def test_recap_carries_the_note(self):
-        record = {"run_id": "r", "ok": True, "kind": "ok", "attempts": [{"ae_usd": 0.1043, "cost_usd": 0.5215}]}
-        line = delegate.recap(record, {})
-        self.assertIn("cost=~$0.1043", line)
-        self.assertIn("CLI-reported $0.5215", line)
+    def test_a_fix_round_chain_total_gets_no_suffix(self):
+        line = delegate.recap(self.rec((0.1, 0.5), cost_chain={"ae_usd": 0.3, "runs": ["a", "b"]}), {})
+        self.assertNotIn("(cli", line)
+
+
+class TestLongPromptEndToEnd(Env):
+    """The wiring in delegate.py: a Claude attempt's `ae_usd` is priced per request from its own stream."""
+
+    def test_run_json_carries_the_long_prompt_price(self):
+        import subprocess
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
+        (self.work / "a.py").write_text("x = 1\n", encoding="utf-8")
+        subprocess.run([*g, "add", "a.py"], cwd=self.work, check=True)
+        subprocess.run([*g, "commit", "-qm", "init"], cwd=self.work, check=True)
+        r = self.ccx("run", "--to", "claude", "--model", "haiku", "--effort", "low", "--mode", "write",
+                     "--no-fallback", "change x to 2 in a.py",
+                     env={"FAKE_LONG_PROMPT": "1", "FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n"})
+        self.assertIn(r.returncode, (0, 1, 2), r.stderr)
+        res = json.loads(r.stdout)
+        rec = json.loads((Paths(self.hub).runs / res["run_id"] / "run.json").read_text(encoding="utf-8"))
+        att = rec["attempts"][0]
+        # 3,000 fresh + 490,000 1h cache write + 12,000 output, one request of 493,000 tokens: every line at 5x
+        self.assertAlmostEqual(att["ae_usd"], 0.5215, places=4)       # the flat rate would have given 0.1043
+        self.assertEqual(att["cost_usd"], 0.0123)                      # the fake CLI's own number, kept as is
+        self.assertIn("(cli $0.0123)", res["recap"])          # the recap's total also holds the (cheap) review
 
 
 if __name__ == "__main__":

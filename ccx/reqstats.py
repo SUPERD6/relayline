@@ -118,28 +118,8 @@ def activity_event(event: dict, tools: dict | None = None) -> list[dict]:
 
 def claude_inputs(lines) -> list[int]:
     """One entry per request of the main conversation, in order: the request's whole input (prefix)."""
-    seen: set = set()
-    out: list[int] = []
-    for line in lines:
-        if '"assistant"' not in line or '"usage"' not in line:
-            continue
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if e.get("type") != "assistant" or e.get("isSidechain") or e.get("parent_tool_use_id"):
-            continue
-        m = e.get("message") or {}
-        u = m.get("usage")
-        if not u or m.get("model") == "<synthetic>":
-            continue
-        mid = m.get("id")
-        if mid is not None and mid in seen:
-            continue
-        seen.add(mid)
-        out.append(int(u.get("input_tokens", 0) or 0) + int(u.get("cache_creation_input_tokens", 0) or 0)
-                   + int(u.get("cache_read_input_tokens", 0) or 0))
-    return out
+    return [u["input_tokens"] + u["cache_write_tokens"] + u["cached_input_tokens"]
+            for u in claude_request_usages(lines)]
 
 
 def claude_request_usages(lines) -> list[dict]:

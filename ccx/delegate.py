@@ -2171,24 +2171,19 @@ def _fix_progress(record: dict) -> str:
     return "fix completed" if status == "done" else f"fix attempted (status={status})"
 
 
-COST_GAP_RATIO, COST_GAP_MIN_USD = 0.25, 0.05
-
-
-def cost_gap_note(record: dict) -> str | None:
-    """Say so when ccx's estimate (`ae_usd`, from the price table) and the CLI's own `total_cost_usd` (`cost_usd`)
-    disagree by more than 25 % and 5 cents, over the attempts that have both (#759). The recap shows the estimate; the
-    CLI figure is the vendor's own count, so it is the one to trust when they differ. None when they agree, or when
-    either is unknown (Codex and DeepSeek report no dollar figure, so they never get this note)."""
+def _cli_cost_suffix(record: dict) -> str:
+    """` (cli $0.5215)` when the CLI reported its own `total_cost_usd` (`cost_usd`) and it shows differently from ccx's
+    estimate (`ae_usd`) over the attempts that have both (#759); "" when they show the same, or no CLI figure exists
+    (Codex and DeepSeek print none; a run through a provider keeps it empty). After a fix round the chain total has
+    no matching CLI sum, so nothing is added."""
+    if (record.get("cost_chain") or {}).get("ae_usd") is not None:
+        return ""
     est = cli = 0.0
     for a in record.get("attempts") or []:
         if a.get("ae_usd") is not None and a.get("cost_usd") is not None:
             est += float(a["ae_usd"])
             cli += float(a["cost_usd"])
-    if cli > 0 and abs(est - cli) >= COST_GAP_MIN_USD and abs(est - cli) / cli > COST_GAP_RATIO:
-        return (f"cost estimate ${est:.4f} differs from the CLI-reported ${cli:.4f} "
-                f"({'estimate may be low' if est < cli else 'estimate may be high'}; trust the CLI figure, "
-                f"`cost_usd` in run.json)")
-    return None
+    return f" (cli ${cli:.4f})" if cli > 0 and f"{cli:.4f}" != f"{est:.4f}" else ""
 
 
 def recap(record: dict, res: dict) -> str:
@@ -2208,9 +2203,6 @@ def recap(record: dict, res: dict) -> str:
         usd = cc["ae_usd"]
     lead = f" needs_lead={res['needs_lead'].split(':')[0]}" if res.get("needs_lead") else ""
     notes = receipt_notes(res)
-    gap = cost_gap_note(record)
-    if gap:
-        notes.append(gap)
     if record.get("first_review") and review == "unclear":
         notes.append(f"{_fix_progress(record)}; independent re-review=unclear (not independently verified)")
     receipt = {"ok": record.get("ok"), "kind": record.get("kind"), **res}
@@ -2219,7 +2211,7 @@ def recap(record: dict, res: dict) -> str:
     if receipt.get("kind") == BASELINE_FAILED:
         notes.append("baseline already fails; no check repair or escalation")
     return (f"ccx run {record['run_id']}: status={receipt_status(receipt)} {receipt_outcome(receipt)} "
-            f"check={check} review={review}{lead} cost=~${usd:.4f}"
+            f"check={check} review={review}{lead} cost=~${usd:.4f}{_cli_cost_suffix(record)}"
             + (f" ({len(cc['runs'])} runs + {cc.get('reviews', 0)} reviews)" if cc.get("ae_usd") is not None else "")
             + ("; " + "; ".join(notes) if notes else "")
             + f"; next: {_next(record)}")

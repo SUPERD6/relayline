@@ -137,11 +137,19 @@ if stream and os.environ.get("FAKE_TOOL_INPUT"):
     call = json.loads(os.environ["FAKE_TOOL_INPUT"])
     print(json.dumps({"type": "assistant", "session_id": sid, "message": {"id": "msg_tool", "content": [
         {"type": "tool_use", "id": "toolu_fake", "name": call.get("name", "Read"), "input": call.get("input", {})}]}}))
+long_usage = {"input_tokens": 3000, "cache_creation_input_tokens": 490000, "cache_read_input_tokens": 0,
+              "output_tokens": 12000, "cache_creation": {"ephemeral_1h_input_tokens": 490000,
+                                                         "ephemeral_5m_input_tokens": 0}}
+if stream and os.environ.get("FAKE_LONG_PROMPT"):
+    # FAKE_LONG_PROMPT (#759): one haiku request whose prompt is over 100k tokens, as `--mcp` with many tools makes
+    print(json.dumps({"type": "assistant", "session_id": sid, "message": {
+        "id": "msg_long", "model": "claude-haiku-5-5", "usage": long_usage, "content": []}}))
 denials = [{"tool_name": "Bash", "tool_use_id": f"t{i}", "tool_input": {"command": "cat a.py"}}
            for i in range(int(os.environ.get("FAKE_DENIALS") or 0))]     # FAKE_DENIALS: tool calls refused
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": sid,
                   **({"permission_denials": denials} if os.environ.get("FAKE_DENIALS") else {}),
                   "result": json.dumps(res), "structured_output": res,
                   "total_cost_usd": 0.0004 if prompt == "Reply OK. Do not use tools." else 0.0123,
-                  "usage": {"input_tokens": 10, "cache_creation_input_tokens": 900,
-                            "cache_read_input_tokens": 3000, "output_tokens": 200}}))
+                  "usage": long_usage if os.environ.get("FAKE_LONG_PROMPT") else
+                  {"input_tokens": 10, "cache_creation_input_tokens": 900,
+                   "cache_read_input_tokens": 3000, "output_tokens": 200}}))
