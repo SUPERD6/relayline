@@ -301,7 +301,7 @@ aider polyglot 基准的 30 道 Python 题 × 1 轮，Sonnet medium 主导，隐
   `ccx2@auto-medium` $1.499（约高 48%）、`ccx2nc` $0.9122；auto 组墙钟中位 201.1 秒（取自汇总的上中位数，常规中位数是 187.2 秒，见
   [#809](https://github.com/SUPERD6/relayline/issues/809)）。结果行里 `ccx2` 和 `ccx2@auto-medium` 两组的 `arm` 都写成 `"ccx2"`，
   靠 `lead_pick == "auto"` 区分，各 10 行（`bench/results/r5-dev.jsonl` 第 261–290 行，交错排列），所以只按 `arm` 数会得到
-  20 + 10；`scripts/eval/r5_table_check.py` 按 `arm` 加 `lead_pick` 数。只在原始汇总里
+  20 + 10；`scripts/eval/r5_table_check.py` 按 `arm` 加 `lead_pick` 数（在脚本输出里显示为 `ccx2@auto`）。只在原始汇总里
   （[bench/results/r5-dev-summary.json](../bench/results/r5-dev-summary.json)，标签 r6a）；没有报告，也没有预登记门槛，
   [数据说明](../bench/README.zh.md)对它没有下公开结论。
 

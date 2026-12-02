@@ -34,6 +34,8 @@ def cells(path: Path = ROWS) -> dict[tuple[str, str], dict]:
             row = json.loads(line)
             # r6a writes `ccx2` as the arm of two groups (plain, and lead_pick "auto" = the summary's `ccx2@auto-medium`):
             # `lead_pick` tells them apart (#788). No other tag has the field, so no other group changes.
+            # The display name carries only `@auto`, not `lead_effort`; today there is just `auto-medium`. If another
+            # effort ever appears, two groups would be merged here and this key must change.
             arm = row["arm"] + ("@auto" if row.get("lead_pick") == "auto" else "")
             groups.setdefault((row["tag"], arm), []).append((no, row))
     out = {}

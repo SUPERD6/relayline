@@ -342,7 +342,7 @@ paired statistics do not support a reliable saving (the report's "The median and
   [#809](https://github.com/SUPERD6/relayline/issues/809)). In the result rows the `ccx2` and `ccx2@auto-medium` arms are both
   written `arm: "ccx2"` and told apart by `lead_pick == "auto"`, 10 rows each (lines 261–290 of
   `bench/results/r5-dev.jsonl`, interleaved), so counting by `arm` alone gives 20 + 10; `scripts/eval/r5_table_check.py`
-  counts by `arm` plus `lead_pick`. Only in the raw summary
+  counts by `arm` plus `lead_pick` (shown as `ccx2@auto` in the script's output). Only in the raw summary
   ([bench/results/r5-dev-summary.json](../bench/results/r5-dev-summary.json), tag r6a); there is no report and no
   preregistered gate, and the [data notes](../bench/README.md) draw no published conclusion from it.
 
