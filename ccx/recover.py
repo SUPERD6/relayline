@@ -82,6 +82,23 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None) -> tuple[di
     return spent, total
 
 
+def _claude_partial(stdout: str, sid: str | None, cwd: Path | None) -> tuple[dict, list[str]]:
+    """(usage summed from the assistant events, the lines they were read from): the stream if it has any, else the
+    session's transcript. The lines also give each request's own usage (`close_dead` prices them per request)."""
+    lines = stdout.splitlines()
+    u = _claude_usage(lines)
+    if not any(u.values()) and sid and cwd:
+        from .transcript import claude_project_dirs
+        f = next((d / f"{sid}.jsonl" for d in claude_project_dirs(Path(cwd), claude_home())
+                  if (d / f"{sid}.jsonl").exists()), Path(cwd) / f"{sid}.jsonl")
+        try:
+            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            u = _claude_usage(lines)
+        except OSError:
+            pass
+    return u, lines
+
+
 def partial_usage(cli: str, sid: str | None, stdout: str = "", cwd: Path | None = None, since: float = 0.0,
                   before: dict | None = None) -> tuple[dict, dict | None]:
     """What an attempt that ended without its final usage line spent: (usage, Codex's running total to remember
@@ -89,15 +106,7 @@ def partial_usage(cli: str, sid: str | None, stdout: str = "", cwd: Path | None 
     records since the attempt began (`since`); older Codex without them: the growth of its running total over
     `before`, the total already counted for the session."""
     if cli == "claude":
-        u = _claude_usage(stdout.splitlines())
-        if not any(u.values()) and sid and cwd:
-            from .transcript import claude_project_dirs
-            f = next((d / f"{sid}.jsonl" for d in claude_project_dirs(Path(cwd), claude_home())
-                      if (d / f"{sid}.jsonl").exists()), Path(cwd) / f"{sid}.jsonl")
-            try:
-                u = _claude_usage(f.read_text(encoding="utf-8", errors="replace").splitlines())
-            except OSError:
-                pass
+        u, _lines = _claude_partial(stdout, sid, cwd)
         return (u if any(u.values()) else {}), None
     if cli == "codex" and sid:
         from .agents.codex import _codex_growth
@@ -128,7 +137,15 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
         cli, sid = cur.get("cli") or cur.get("agent"), rec.get("session_id")
         u, total = partial_usage(cli, sid, cwd=Path(rec["cwd"]) if rec.get("cwd") else None,
                                  since=float(cur.get("t0") or 0), before=cur.get("before") or _codex_seen(rec).get(sid))
-        ae = learn.price_usd(p, cur["agent"], cur["model"], u, ts=cur.get("t0")) if u else None
+        req_usages = None
+        if cli == "claude" and u:
+            try:           # a request over the model's long-prompt threshold is priced higher (#759, #794)
+                from . import reqstats
+                req_usages = reqstats.claude_request_usages(
+                    _claude_partial("", sid, Path(rec["cwd"]) if rec.get("cwd") else None)[1])
+            except Exception:  # noqa: BLE001 — only refines the estimate; without it the flat price stays
+                req_usages = None
+        ae = learn.price_usd(p, cur["agent"], cur["model"], u, ts=cur.get("t0"), requests=req_usages) if u else None
         rec.setdefault("attempts", []).append({
             "agent": cur["agent"], "tier": cur.get("tier"), "rung": cur.get("rung"), "model": cur.get("model"),
             "effort": cur.get("effort"), "ok": False, "kind": attempt_kind or kind,

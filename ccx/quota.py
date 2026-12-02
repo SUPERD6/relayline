@@ -417,6 +417,8 @@ def _probe_agent(p, agent: str) -> dict:
             row["readings"] = sum(r["ts"] >= row["ts"] for r in _readings(p, "codex"))
             oc = parse_codex(r.stdout, r.stderr, r.returncode, None)
         row.update(exit_code=r.returncode, usage=oc.usage, cost_usd=oc.cost_usd,
+                   # no `requests=` on purpose: the probe is one tiny request (no history, no tools, a prompt of
+                   # tens of thousands of tokens at most), far below Haiku's 100k-token long-prompt tier (#794)
                    ae_usd=learn.price_usd(p, agent, model, oc.usage) if oc.usage else None)
         if not row["readings"]:
             row["error"] = "probe returned no quota windows; reading remains Unknown/stale"
