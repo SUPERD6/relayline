@@ -36,7 +36,7 @@ from .runners import BUILDERS, Outcome, execute, usage_dict, wall_now, without_l
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
 from .ledger import write_record as _write_record  # noqa: F401
 from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _within_budget, other  # noqa: F401
-from .prompts import (CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
+from .prompts import (READ_GIT_NOTE, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       with_project_notes,
@@ -400,6 +400,55 @@ def _claude_version() -> str:
     return _CLAUDE_VERSIONS[argv]
 
 
+READ_DENIED_TOOLS = ("Write", "Edit", "NotebookEdit")   # Claude Code's file-writing tools (#734)
+
+
+_DISALLOWED_FLAGS = ("--disallowed-tools", "--disallowedTools")   # the CLI's two spellings (claude --help)
+
+
+def _flag_at(perm: list[str], names: tuple[str, ...]) -> tuple[int, str, bool] | None:
+    """Where perm sets one of the flags `names`: (index of the value or of the `--flag=value` item, flag, joined)."""
+    for i, a in enumerate(perm):
+        for n in names:
+            if a == n and i + 1 < len(perm):
+                return i + 1, n, False
+            if a.startswith(n + "="):
+                return i, n, True
+    return None
+
+
+def add_disallowed(perm: list[str], tools: tuple[str, ...]) -> None:
+    """Add tools to the one `--disallowed-tools` value in perm (also written `--disallowedTools`, or `--flag=value`),
+    or add the flag; tools already listed are not repeated. Never a second flag: how the CLI treats a repeated flag is
+    unverified (#650)."""
+    hit = _flag_at(perm, _DISALLOWED_FLAGS)
+    if hit is None:
+        perm += ["--disallowed-tools", " ".join(tools)]
+        return
+    i, flag, joined = hit
+    value = perm[i][len(flag) + 1:] if joined else perm[i]
+    have = set(re.split(r"[\s,]+", value))     # entries may hold spaces inside (...): only whole names are compared
+    value = " ".join([value, *(t for t in tools if t not in have)]).strip()
+    perm[i] = f"{flag}={value}" if joined else value
+
+
+def named_write_tools(perm: list[str]) -> list[str]:
+    """The file-writing tools (READ_DENIED_TOOLS) that perm itself names in `--tools` or `--allowed-tools`
+    (`--allowedTools`, `--flag=value` too), which a read run is about to lose to the deny (#734)."""
+    found: list[str] = []
+    for flags in (("--tools",), ("--allowed-tools", "--allowedTools")):
+        hit = _flag_at(perm, flags)
+        if hit is None:
+            continue
+        i, flag, joined = hit
+        value = perm[i][len(flag) + 1:] if joined else perm[i]
+        for item in re.split(r"[\s,]+", value):
+            name = item.split("(", 1)[0]
+            if name in READ_DENIED_TOOLS and name not in found:
+                found.append(name)
+    return found
+
+
 def read_guard_state(cfg: dict, perm: list[str]) -> str:
     """Whether a read-mode Claude run gets ccx's PreToolUse guard (ccx/readguard.py, #706), and if not, why. Recorded
     in run.json as `read_guard`. The `--disallowed-tools` deny list stays either way."""
@@ -758,6 +807,13 @@ def run(req: Request, p: Paths) -> dict:
         # the CLI the reviewer runs on (a provider agent runs on another one's): its tools decide the wording
         pv = provider_of(cfg, req.provider or req.to)
         mode_text = review_permission(pv.get("agent", "claude") if pv else req.to)
+    # on whenever the config switch `read_guard` is on, on purpose not whether the hook runs: with the hook off for an
+    # old Claude Code, the model writing the options itself is the only protection left. Built once, from the first
+    # target: a fall back from Codex to Claude later does not get it (the hook then refuses once and says why)
+    if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True):
+        _pv = provider_of(cfg, req.provider or req.to)
+        if (_pv.get("agent", "claude") if _pv else req.to) == "claude":
+            mode_text += READ_GIT_NOTE       # #682: how to write the git commands ccx's read-mode check lets through
     if not req.allow_subagents:
         # codex-cli 0.164 offers its multi_agent v2 tools (spawn_agent ...) even with both features disabled and
         # --ignore-user-config (checked 2026-10-24), so the rule has to be said; the spend watchdog stays as backstop
@@ -1006,13 +1062,9 @@ def run(req: Request, p: Paths) -> dict:
             if cli == "codex":
                 perm += ["--disable", "multi_agent", "--disable", "multi_agent_v2"]   # v2 tools stay in 0.164: see mode_text
             elif forking:
-                if "--disallowed-tools" in perm:
-                    # one flag with one value: how the CLI treats a repeated flag is unverified (#650), and a
-                    # lost read-mode deny (git --output) would be silent
-                    i = perm.index("--disallowed-tools") + 1
-                    perm[i] = perm[i] + " Agent"
-                else:
-                    perm += ["--disallowed-tools", "Agent"]
+                # one flag with one value: how the CLI treats a repeated flag is unverified (#650), and a
+                # lost read-mode deny (git --output) would be silent
+                add_disallowed(perm, ("Agent",))
         elif cli == "codex" and extra:
             # through a provider, Codex's own sub-agents would ask for OpenAI's models on the provider's server; and
             # apps/plugins send every connector's full tool list there: ~210k extra input tokens per request with
@@ -1047,17 +1099,37 @@ def run(req: Request, p: Paths) -> dict:
             kw["memories"] = False             # [subagent] codex_memories = false: every Codex rung
         if cli == "claude" and clean_claude:
             kw["clean"] = True                 # not in a fork run (see clean_claude)
+        git_env_on = False
         if cli == "claude" and req.mode == "read":
+            if (cfg.get("claude_subagent") or {}).get("read_deny_write_tools", True):
+                # #734: permissions.allow from every settings layer merges (your ~/.claude/settings.json too); deny
+                # outranks allow at any level, so the file-writing tools stay refused however `tools_read` or an allow
+                # rule is set. One flag with one value (a repeated flag is unverified, #650)
+                named = named_write_tools(perm)
+                add_disallowed(perm, READ_DENIED_TOOLS)
+                record["read_deny_write_tools"] = ("on" if not named else
+                                                   f"on: denied although you named {', '.join(named)} (tools_read or the permissions)")
+                if named and record.get("read_deny_write_tools_warned") != named:
+                    record["read_deny_write_tools_warned"] = named
+                    print(f"ccx: warning: read mode refuses {', '.join(named)}, which your tools_read or permissions name; "
+                          "set [claude_subagent] read_deny_write_tools = false to let a read run use them "
+                          "(see docs/threat-model.md)", file=sys.stderr, flush=True)
+            else:
+                record["read_deny_write_tools"] = "off: [claude_subagent] read_deny_write_tools = false"
             guard_state = read_guard_state(cfg, perm)
             record["read_guard"] = guard_state
+            # #682 / #747: the repo's own git config can name programs that status/diff/log/blame would run; the same
+            # switch as the hook turns off the environment entries that outrank it (ccx/readguard.py git_guard_env)
+            git_env_on = bool((cfg.get("claude_subagent") or {}).get("read_guard", True))
+            record["read_git_env"] = "on" if git_env_on else "off: [claude_subagent] read_guard = false"
             if guard_state == "on":
                 kw["read_guard"] = True        # #706: the parsed-argument check, on top of the deny list
                 if req.check:
                     kw["read_guard_allow"] = (req.check,)   # the acceptance command, allowed exactly as above
             elif record.get("read_guard_warned") != guard_state:
                 record["read_guard_warned"] = guard_state
-                print(f"ccx: warning: read-mode guard is {guard_state}; only the deny list stops git --output "
-                      "(see docs/threat-model.md)", file=sys.stderr, flush=True)
+                print(f"ccx: warning: read-mode guard is {guard_state}; only the deny list stops git --output, "
+                      "and a Bash(*)-style allow in your settings lets shell writes through (see docs/threat-model.md)", file=sys.stderr, flush=True)
             repo_state = repo_settings_state(cfg, perm)
             record["read_repo_settings"] = repo_state
             if repo_state == "ignored":
@@ -1089,7 +1161,21 @@ def run(req: Request, p: Paths) -> dict:
                            prompt=deadline_prompt(user_words.attach(sent, words), cfg, timeout),
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
         env = {**extra, **(run_env(req.mode) if run_env else {})}
+        if git_env_on:
+            from .readguard import git_guard_env, parse_config_parameters
+            base = {**os.environ, **env}
+            env.update(git_guard_env(base, run_dir))
+            # the caller's `git -c` settings became entries ahead of ours; what could not be read is dropped, said here
+            lost = parse_config_parameters(next((v for k, v in base.items() if k.upper() == "GIT_CONFIG_PARAMETERS"),
+                                                ""))[1]
+            if lost:
+                record["read_git_env"] = f"on; dropped {lost} unreadable `git -c` setting(s) of the caller"
         child_env = _child_env(cli, run_id, env, provider=bool(extra), clean_home=chome)
+        if git_env_on:
+            # `git -c` writes GIT_CONFIG_PARAMETERS, which outranks the GIT_CONFIG_COUNT entries above; git_guard_env
+            # has turned the caller's settings into entries ahead of ours, so the variable itself must not stay
+            for k in [k for k in child_env if k.upper() == "GIT_CONFIG_PARAMETERS"]:
+                child_env.pop(k)
         from .credential_guard import protect, record_guard
         try:
             guard = protect(cli, inv, cfg, req.cwd, child_env)

@@ -74,4 +74,4 @@ def test_read_fork_without_subagents_keeps_the_deny_in_one_flag():
     argv = got["argv"]
     assert "--fork-session" in argv and argv.count("--disallowed-tools") == 1
     denied = _denied(argv)
-    assert denied.endswith(" Agent") and "Bash(git *--out*)" in denied and 'Bash(git *--o"*)' in denied
+    assert denied.split()[-4:] == ["Agent", "Write", "Edit", "NotebookEdit"] and "Bash(git *--out*)" in denied and 'Bash(git *--o"*)' in denied
