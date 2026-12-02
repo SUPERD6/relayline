@@ -373,6 +373,10 @@ def cmd_brief(a) -> int:
 
 
 def main(argv=None) -> int:
+    if os.name == "nt":
+        # A bare "git" is looked for in this process's current directory first, and that is usually the task folder:
+        # a git.exe it carries would run instead of the real one. Any value of this variable stops that search (#796).
+        os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
     ap = argparse.ArgumentParser(prog="checkpoint")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("init"); p.add_argument("--title", required=True)
