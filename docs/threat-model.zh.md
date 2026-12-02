@@ -49,9 +49,11 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
 **`--check` 里的程序来自任务目录（#774）。** Windows 上 ccx 自己重跑 `--check` 时，不带目录的程序名（`ruff check`）
 由 cmd.exe 启动，它先找任务目录，所以子 agent 可以在那里放一个退出码 0 的 `ruff.cmd`。ccx 默认不拦（`[check] no_cwd_exe`
 默认关：打开会弄坏 `gradlew build`、`make html` 这类合法验收），只让它看得见。验收的第一个词在任务目录里有同名文件
-（含 PATHEXT 扩展名变体），并且这个文件相对运行开始时是新增、被改或被 git 忽略的，收据的 `check` 里就带
-`program_from_task_dir`（该文件），recap 也会写一句；`passed` 和 `exit` 不变。已提交且没改的文件（仓库自带的
-`gradlew.bat`）不标。看不到的：`cd sub && tool` 和验收自己再启动的程序；Bash 语法的验收（Git Bash 不搜当前目录）；
+（含 PATHEXT 扩展名变体），并且这个文件是未跟踪、被 git 忽略或相对运行开始时被改过的，收据的 `check` 里就带
+`program_from_task_dir`（该文件；通过和失败都标），recap 也会写一句；`passed` 和 `exit` 不变。未跟踪的文件一律标，
+哪怕运行前就在。已提交且没改的文件（仓库自带的 `gradlew.bat`，按 git 的方式比较，换行转换不算改动）不标。程序在验收
+运行前就查好，所以跑完自己删掉的也看得到。看不到的：只看第一个词，所以 `cmd /c tool`、`python -m x`、
+`set X=1 && tool`、`cd sub && tool` 和验收自己再启动的程序都看不到；Bash 语法的验收（Git Bash 不搜当前目录）；
 没有开始快照的运行（read 模式、`ccx accept`、`ccx relay`）与 `HEAD` 比较，子 agent 自己提交的假程序在那里会漏报。
 传给 cmd.exe 的环境里有 `NoDefaultCurrentDirectoryInExePath` 时不标。带标注的通过，读过那个文件之前先当没验证
 （`tests/test_check_program_from_task_dir_774.py`）。

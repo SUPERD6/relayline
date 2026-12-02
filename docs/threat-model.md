@@ -54,10 +54,13 @@ repo (`tests/test_repo_hygiene.py`, `.github/workflows/hygiene.yml`).
 name (`ruff check`) through cmd.exe, which looks in the task directory first, so a sub-agent can leave a `ruff.cmd` there
 that exits 0. ccx does not stop this by default (`[check] no_cwd_exe` is off: turning it on breaks legitimate
 `gradlew build` or `make html` checks); it only makes it visible. When the check's first word has a same-named file in the
-task directory (PATHEXT variants included) that is new, changed or git-ignored since the run began, the receipt's `check`
-carries `program_from_task_dir` (the file) and the recap says so; `passed` and `exit` are not changed. A committed,
-unchanged file (a repo's own `gradlew.bat`) is not labelled. Not seen: `cd sub && tool` and programs the check starts
-itself; Bash-syntax checks (Git Bash does not search the directory); a run with no start snapshot (read mode,
+task directory (PATHEXT variants included) that is untracked, git-ignored or changed since the run began, the receipt's
+`check` carries `program_from_task_dir` (the file; passed or failed alike) and the recap says so; `passed` and `exit`
+are not changed. An untracked file is always labelled, even one that was there before the run. A committed, unchanged
+file (a repo's own `gradlew.bat`, compared the way git does, so line-ending conversion does not count) is not
+labelled. The program is looked up before the check runs, so one that deletes itself is still seen. Not seen: only the
+first word is looked at, so `cmd /c tool`, `python -m x`, `set X=1 && tool`, `cd sub && tool` and programs the check
+starts itself are not; Bash-syntax checks (Git Bash does not search the directory); a run with no start snapshot (read mode,
 `ccx accept`, `ccx relay`) compares with `HEAD`, so a fake program the sub-agent committed is missed there. Nothing is
 labelled when the environment handed to cmd.exe has `NoDefaultCurrentDirectoryInExePath`. Treat a labelled pass as
 unverified until you have read that file (`tests/test_check_program_from_task_dir_774.py`).

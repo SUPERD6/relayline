@@ -100,8 +100,8 @@ def receipt_notes(res: dict) -> list[str]:
         notes.append(f"review not run ({why})")
     planted = (res.get("check") or {}).get("program_from_task_dir")
     if planted:                                     # #774: a label only; passed/failed is unchanged
-        notes.append(f"check ran {planted} from the task directory (new or changed in this run): look at it "
-                     "before trusting the pass")
+        notes.append(f"check's program {planted} came from the task directory and is new or changed since the run "
+                     "began (or the folder is not a git repo): read it before trusting the check")
     return notes
 
 

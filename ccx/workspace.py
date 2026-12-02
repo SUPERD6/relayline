@@ -492,11 +492,13 @@ def _program_from_task_dir(ran: str, cwd: Path, env: dict[str, str], log_dir: Pa
             base = json.loads((Path(log_dir) / "undo.json").read_text(encoding="utf-8")).get("base") if log_dir else None
         except (OSError, ValueError, AttributeError):
             base = None
-        _, now = _git(cwd, "hash-object", "--", real)
-        rc, then = _git(cwd, "rev-parse", "--verify", "-q", f"{base or 'HEAD'}:./{real}")
+        ref = base or "HEAD"
+        rc, _ = _git(cwd, "rev-parse", "--verify", "-q", f"{ref}:./{real}")
+        # `git diff` compares as git does (autocrlf, filters): a CRLF `gradlew.bat` committed under
+        # autocrlf=false is unchanged under =true; hash-object would call it changed
+        return real if rc != 0 or _git(cwd, "diff", "--quiet", ref, "--", real)[0] != 0 else ""
     except OSError:                                 # a note, never a reason for the check to fail
         return ""
-    return "" if rc == 0 and now and now == then else real
 
 
 def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
@@ -517,6 +519,8 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     bash = find_bash(check_env) if bash_required else None
     # Bash must see the original quotes/globs, rather than cmd.exe's rewrites.
     ran = _expand_globs(ran, cwd) if os.name == "nt" and not bash_required else ran
+    # before the run: a program that deletes itself while the check runs must still be seen (#774)
+    planted = _program_from_task_dir(ran, cwd, check_env, log_dir) if os.name == "nt" and not bash_required else ""
     broken = ""
     missing_bash = ("check requires Bash syntax, but Git Bash/bash was not found. "
                     "Install Git Bash or rewrite --check for cmd.exe")
@@ -563,10 +567,8 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         out["artifacts"] = save(check_env, cmd, ran, cwd, code, stdout, stderr)
     if ran != cmd:
         out["ran"] = ran
-    if os.name == "nt" and not bash_required and not broken:
-        planted = _program_from_task_dir(ran, cwd, check_env, log_dir)
-        if planted:
-            out["program_from_task_dir"] = planted
+    if planted and not broken:
+        out["program_from_task_dir"] = planted
     if broken:
         out.update(status="check_broken", broken=broken)
     elif code in PYTEST_BROKEN and "pytest" in cmd:

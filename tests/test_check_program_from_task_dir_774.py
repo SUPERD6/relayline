@@ -152,11 +152,36 @@ def test_real_launch_variable_set_the_program_on_path_ran_and_nothing_is_labelle
 
 @win
 @pytest.mark.parametrize("parent_var", [None, "1"])
-def test_real_launch_the_label_changes_no_verdict_field(planted, parent_var):
+def test_real_launch_the_label_changes_no_verdict_field(planted, parent_var, monkeypatch):
     repo, real = planted
-    out, _ = run_in(repo, real, parent_var)
-    out.pop("program_from_task_dir", None)
-    assert {"cmd", "exit", "passed", "seconds", "tail"} <= set(out) and "status" not in out and "broken" not in out
+    with_label, _ = run_in(repo, real, parent_var)
+    for m in repo.glob("*.marker"):
+        m.unlink()
+    monkeypatch.setattr(workspace, "_program_from_task_dir", lambda *a, **k: "")
+    without, _ = run_in(repo, real, parent_var)
+    assert ("program_from_task_dir" in with_label) == (parent_var is None) and "program_from_task_dir" not in without
+    for out in (with_label, without):
+        out.pop("seconds"), out.pop("program_from_task_dir", None)
+    assert with_label == without
+
+
+@win
+def test_real_launch_a_program_that_deletes_itself_is_still_labelled(repo):
+    (repo / "gone774.cmd").write_bytes(b"@echo off\r\n(goto) 2>nul & del \"%~f0\"\r\n")
+    env = {k: v for k, v in os.environ.items() if k.upper() != VAR.upper()}
+    out = workspace.run_check("gone774", repo, env=env)
+    assert out["passed"] and not (repo / "gone774.cmd").exists()
+    assert out["program_from_task_dir"] == "gone774.cmd"
+
+
+def test_crlf_program_committed_under_autocrlf_false_is_unchanged_under_true(repo):
+    (repo / "crlf774.bat").write_bytes(b"@echo off\r\necho hi\r\n")
+    git(repo, "add", "crlf774.bat")
+    git(repo, "commit", "-q", "-m", "crlf")
+    git(repo, "config", "core.autocrlf", "true")           # Git for Windows' default; hash-object would now differ
+    assert label(repo, "crlf774") == ""
+    (repo / "crlf774.bat").write_bytes(b"@echo off\r\necho changed\r\n")
+    assert label(repo, "crlf774") == "crlf774.bat"
 
 
 @win
