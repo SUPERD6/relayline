@@ -287,7 +287,9 @@ needs_lazy_fetch_switch = pytest.mark.skipif(
 def _git(repo: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
     glob = repo.parent / "global682.cfg"
     if not glob.exists():
-        glob.write_text("", encoding="utf-8", newline="")
+        # no background maintenance: `git commit` can start `git maintenance run --auto`, which creates and deletes
+        # .git/objects/maintenance.lock while a later copytree of the repo is listing it (#860, macOS)
+        glob.write_text("[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n", encoding="utf-8", newline="")
     e = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(glob), "GIT_TERMINAL_PROMPT": "0"}
     for k in [k for k in e if k.startswith("GIT_CONFIG_") and k not in ("GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL")]:
         e.pop(k)                                   # the developer's own overrides stay out of the fixture
@@ -418,7 +420,7 @@ def _build_partial(T: Traps, kind: str = "file") -> Path:
     (src / "a.txt").write_text("v2\n", encoding="utf-8", newline="")
     T.run(src, "commit", "-qam", "v2")
     repo = T.root / ("partial" if kind == "file" else f"partial-{kind}")
-    shutil.copytree(src, repo)
+    shutil.copytree(src, repo, ignore=shutil.ignore_patterns("*.lock"))   # belt and braces for #860
     blob = T.run(repo, "rev-parse", "HEAD~1:a.txt").stdout.strip()
     obj = repo / ".git" / "objects" / blob[:2] / blob[2:]
     os.chmod(obj, 0o644)
