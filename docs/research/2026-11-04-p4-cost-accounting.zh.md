@@ -62,6 +62,15 @@ python /path/to/repo/scripts/eval/p4_long_session.py --recompute /path/to/p4dev-
 「全部行」分析把未知行按预留计。`cost_known_usd` 名字上就是已知部分。所以要把 `cost_unknown` 和 `side_cost_status`
 一起读；判决只看 `cost_unknown`。不改代码、字段和规则；已公开的 22 行 `cost_complete` 全是 true，没有影响。
 
+附注（2026-12-02，#771）：行里 `lead_usage.output_tokens` 是主会话流里逐条消息计数之和（`r5_timeline.lead_stream`，由
+`p4_long_session.py` 的 `telemetry` 调用），而流式消息的 `output_tokens` 多是占位值，所以系统性偏低。`p4final` 的 16 行里它是
+23 到 718，同一行 `lead_model_usage.output_tokens`（来自 `modelUsage`，准确）是 713 到 26931，第 1 行是 642 对 4815。`p4dev`
+的 6 行没存 result 的用量，对不了。准确的数在 `lead_summed_usage` 和 `lead_model_usage`。谁在读 `lead_usage`：p4 里没有任何读取方；
+`r5.lead_mix`（读 r5 结果文件）用它估算 token 构成，给 `--dry-run` 估别的 lead 模型的价格比，没数据时回退 `LEAD_MIX_ASSUMED`；
+r5 时间线报告里 lead 的 `tokens` 用同一个函数（`usd` 取自 result，不受影响）。没有任何判决读它。为什么不改：`lead_stream` 与 r5 时间线
+重算共用，改它会让重新生成的已发布 r5 数字变化，且已有 JSON 字段保持原含义（engineering-standards 第 4 节）。代码里只加了注释。
+修法放到下一轮预登记再定（新 p4 行不再写 `lead_usage`；r5 从 `result.usage` / `modelUsage` 取数，并把旧文件的 `lead_usage` 只当占位）。
+
 保留的开发数据重算结果如下，全部行和干净行口径一致：
 
 | 指标 | self | ccxlong | ccxlong / self |

@@ -74,6 +74,19 @@ on every row (`p5_costs.py` `gates`, `:97`, `:105`), and the paired analysis nee
 known part by name. So read `cost_unknown` next to `side_cost_status`; a verdict looks only at `cost_unknown`. No code,
 field or rule changes; the 22 published rows all have `cost_complete: true`, so none is affected.
 
+Note (2026-12-02, #771): a row's `lead_usage.output_tokens` is the sum of per-message counts from the lead's stream
+(`r5_timeline.lead_stream`, called from `telemetry` in `p4_long_session.py`), and a streamed message's `output_tokens`
+is mostly a placeholder, so it is systematically low. In the 16 `p4final` rows it is 23 to 718, while the same row's
+`lead_model_usage.output_tokens` (from `modelUsage`, accurate) is 713 to 26931; row 1 has 642 against 4815. The 6
+`p4dev` rows did not store the result usage, so they cannot be compared. Exact numbers are in `lead_summed_usage` and
+`lead_model_usage`. Who reads `lead_usage`: nothing in p4; `r5.lead_mix` (on r5 result files) uses it to estimate the
+token mix for a `--dry-run` price ratio of another lead model, and falls back to `LEAD_MIX_ASSUMED` without data; the
+r5 timeline report shows lead `tokens` from the same function (its `usd` comes from the result and is unaffected). No
+verdict reads it. Why it is not changed: `lead_stream` is shared with the r5 timeline recompute, so changing it would
+change republished r5 numbers, and an existing JSON field keeps its meaning (engineering-standards section 4). Only
+comments are added in the code. The next preregistration decides the fix (new p4 rows stop writing `lead_usage`; r5
+takes its numbers from `result.usage` / `modelUsage` and treats old files' `lead_usage` as a placeholder).
+
 Retained development replay (same values for all rows and clean rows):
 
 | Metric | self | ccxlong | ccxlong / self |

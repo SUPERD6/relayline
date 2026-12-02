@@ -2075,6 +2075,8 @@ def mix_of(usage: dict, prices: dict) -> dict | None:
 def lead_mix(rows: list[dict]) -> tuple[dict, str]:
     """The token mix of the default (Sonnet) lead's $: the mean of its rows' mixes in this results file (rows with
     `lead_usage`, which r5 records from the lead's stream), else LEAD_MIX_ASSUMED. Returns (mix, where it is from)."""
+    # `lead_usage` sums per-message placeholder counts, so its output share is low (#771); only a --dry-run price
+    # estimate reads it, never a verdict. See docs/research/2026-11-04-p4-cost-accounting.md.
     mixes = [m for r in rows if r.get("lead_usage") and has_lead(r.get("arm") or "")
              and model_family(lead_of(r)[0]) == "sonnet" for m in [mix_of(r["lead_usage"], PRICES["sonnet"])] if m]
     if not mixes:
