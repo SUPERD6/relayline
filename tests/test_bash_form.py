@@ -139,5 +139,80 @@ class TestRuleOnWindows(Env):
         self.assertEqual(self.rules(call).count("Bash("), 5)
 
 
+class RetryEnv(Env):
+    """#856: the prompt that follows a failed acceptance check shows the check as the first prompt did (fake CLIs only)."""
+
+    def setUp(self):
+        super().setUp()
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
+        (self.work / "tests").mkdir()
+        (self.work / "tests" / "fail.py").write_text("import sys; sys.exit(1)\n", encoding="utf-8")
+        (self.work / "a.py").write_text("x = 1\n", encoding="utf-8")
+        subprocess.run([*g, "add", "."], cwd=self.work, check=True)
+        subprocess.run([*g, "commit", "-qm", "init"], cwd=self.work, check=True)
+
+    def retry_prompts(self, check, mode="write", to="claude", focused=False):
+        """(first prompt, prompts of the later attempts) of a run whose check always fails."""
+        if focused:
+            self.assertEqual(self.ccx("config", "set", "defaults.focused_retry", "true").returncode, 0)
+        extra = ["--model", "haiku", "--effort", "low"] if to == "claude" else ["--model", "gpt-6-luna", "--effort", "low"]
+        self.ccx("run", "--to", to, *extra, "--mode", mode, "--review", "off", "--check", check, "change x")
+        mine = [c["prompt"] for c in self.calls() if c["agent"] == to]
+        first = [p for p in mine if "change x" in p and "[ccx escalation" not in p and "[ccx retry" not in p]
+        later = [p for p in mine if "[ccx escalation" in p or "[ccx retry" in p]
+        self.assertTrue(first and later, "expected a first attempt and a retry after the failed check")
+        return first[0], later
+
+    def test_no_backslash_check_retry_is_verbatim(self):            # every platform
+        for focused in (False, True):
+            first, later = self.retry_prompts("python tests/fail.py", focused=focused)
+            self.assertIn("`python tests/fail.py`", first)
+            for p in later:
+                self.assertIn("`python tests/fail.py`", p)
+
+
+@unittest.skipUnless(os.name == "nt", "the slash spelling exists on Windows only")
+class TestRetryOnWindows(RetryEnv):
+    BACK, SLASH = r"python tests\fail.py", "python tests/fail.py"
+
+    def test_default_retry_uses_the_first_prompts_spelling(self):
+        first, later = self.retry_prompts(self.BACK)
+        self.assertIn(f"`{self.SLASH}`", first)
+        for p in later:
+            self.assertIn(f"`{self.SLASH}`", p)
+            self.assertNotIn(self.BACK, p)
+
+    def test_focused_retry_uses_the_first_prompts_spelling(self):
+        first, later = self.retry_prompts(self.BACK, focused=True)
+        self.assertIn(f"`{self.SLASH}`", first)
+        self.assertTrue(any("[ccx retry" in p for p in later), later)
+        for p in later:
+            self.assertIn(f"`{self.SLASH}`", p)
+            self.assertNotIn(self.BACK, p)
+
+    def test_codex_retry_keeps_the_original(self):
+        for focused in (False, True):
+            first, later = self.retry_prompts(self.BACK, to="codex", focused=focused)
+            self.assertIn(self.BACK, first)
+            for p in later:
+                self.assertIn(f"`{self.BACK}`", p)
+                self.assertNotIn(self.SLASH, p)
+
+    def test_read_mode_retry_keeps_the_original(self):
+        first, later = self.retry_prompts(self.BACK, mode="read")
+        self.assertIn(self.BACK, first)
+        for p in later:
+            self.assertNotIn(self.SLASH, p)
+
+    def test_unchangeable_check_retry_is_verbatim(self):
+        chk = r'python "tests\fail.py"'                            # a quote: bash_form leaves it alone
+        first, later = self.retry_prompts(chk)
+        self.assertIn(chk, first)
+        for p in later:
+            self.assertIn(chk, p)
+            self.assertNotIn(self.SLASH, p)
+
+
 if __name__ == "__main__":
     unittest.main()
