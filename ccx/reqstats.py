@@ -28,6 +28,7 @@ start has to lower), `requests`, and the mean input per request; the median is k
 from __future__ import annotations
 
 import json
+import os
 import statistics
 from pathlib import Path
 
@@ -126,6 +127,11 @@ def claude_request_usages(lines) -> list[dict]:
     """One usage_dict per request of the main conversation (same selection and de-duplication by message.id as
     `claude_inputs`; a message repeated per content block keeps its last line). Used to price a request by its own
     prompt length (learn.price_usd `requests=`, #759); [] when the stream has none."""
+    return list(_usages_by_id(lines).values())
+
+
+def _usages_by_id(lines) -> dict:
+    """`claude_request_usages` keyed by message id (a message without an id gets its position), in order."""
     from .runners import usage_dict
     by_id: dict = {}
     order: list = []
@@ -149,10 +155,11 @@ def claude_request_usages(lines) -> list[dict]:
         by_id[key] = usage_dict(fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
                                 write_1h=cc.get("ephemeral_1h_input_tokens", 0) or 0,
                                 cached=u.get("cache_read_input_tokens", 0) or 0, out=u.get("output_tokens", 0) or 0)
-    return [by_id[k] for k in order]
+    return {k: by_id[k] for k in order}
 
 
-def attempt_lines(stdout: str, sid: str | None, cwd: Path | str | None, since: float = 0.0) -> list[str]:
+def attempt_lines(stdout: str, sid: str | None, cwd: Path | str | None, since: float = 0.0,
+                  home: Path | None = None) -> list[str]:
     """The assistant lines of ONE Claude attempt, for `claude_request_usages` / recover's sums (#813): the session's
     transcript rows stamped at or after `since` (the attempt's start, `time.time()` seconds), else `stdout`'s lines.
 
@@ -174,12 +181,15 @@ def attempt_lines(stdout: str, sid: str | None, cwd: Path | str | None, since: f
     try:
         from .config import claude_home
         from .transcript import claude_project_dirs
-        from .usage import _ts
+        from .usage import _scan_path, _ts
         root = Path(cwd)
-        f = next((d / f"{sid}.jsonl" for d in claude_project_dirs(root, claude_home())
-                  if (d / f"{sid}.jsonl").exists()), root / f"{sid}.jsonl")
+        # `_scan_path`: a Windows path near the 260-character limit is opened with the long-path prefix (#820 review)
+        f = next((d / f"{sid}.jsonl" for d in claude_project_dirs(root, home or claude_home())
+                  if os.path.exists(_scan_path(d / f"{sid}.jsonl"))), root / f"{sid}.jsonl")
+        with open(_scan_path(f), "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
         kept = []
-        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in text.splitlines():
             if '"assistant"' not in line or '"usage"' not in line:
                 continue
             try:
@@ -195,6 +205,43 @@ def attempt_lines(stdout: str, sid: str | None, cwd: Path | str | None, since: f
         return kept or fallback
     except Exception:  # noqa: BLE001 — a missing or odd transcript means "no transcript", never an error
         return fallback
+
+
+_SUM_KEYS = ("input_tokens", "cache_write_tokens", "cache_write_1h_tokens", "cached_input_tokens", "output_tokens")
+
+
+def priced_requests(stdout: str, sid: str | None, cwd: Path | str | None, since: float, base: dict | None,
+                    home: Path | None = None) -> list[dict]:
+    """The per-request usages `learn.price_usd(requests=)` surcharges long prompts with (#811), for ONE Claude attempt.
+
+    The stream-json `output_tokens` of an assistant message is a placeholder written when the message starts (264 /
+    309 / 364 against 65,852 / 54,227 / 66,769 in `modelUsage`, three Haiku streams of the #811 review), so a long
+    request's output surcharge was nearly all missed. The transcript's rows hold the final numbers, so the requests
+    are taken from the attempt's window of the transcript (`attempt_lines`), merged by message id with the stream's:
+    a message in both is taken from the transcript (same input, final output), one only in the stream is kept as the
+    stream has it. The transcript can lack the last rows (a process killed hard, a late flush); without the merge the
+    request they held, and its input surcharge, would drop out and the estimate could fall BELOW the old one. With
+    it every field of every request is at least what the stream had, so the estimate never goes down.
+
+    One check guards it: the window's main-conversation requests must not add up to more than `base`, the attempt's
+    own totals (`modelUsage`, or its growth over the earlier total, #817), field by field. More than the total means
+    the window took in rows that are not this attempt's, or the two sides count differently. Then the stream's own
+    requests are used, exactly as before this change. Because the check holds, the surcharge cannot exceed
+    (factor - 1) x the flat price of `base`, so the attempt stays between the flat price and "every request long".
+    With no transcript `attempt_lines` returns the stream's lines and the result is the old one. Never raises."""
+    stream = claude_request_usages(stdout.splitlines())
+    try:
+        if not base:
+            return stream
+        merged = _usages_by_id(stdout.splitlines())
+        merged.update(_usages_by_id(attempt_lines(stdout, sid, cwd, since, home)))
+        reqs = list(merged.values())
+        for k in _SUM_KEYS:
+            if sum(r.get(k, 0) or 0 for r in reqs) > (base.get(k, 0) or 0):
+                return stream
+        return reqs
+    except Exception:  # noqa: BLE001 — only refines an estimate
+        return stream
 
 
 def codex_inputs(sid: str | None, since: float, home: Path | None = None) -> list[int]:

@@ -1287,7 +1287,12 @@ def run(req: Request, p: Paths) -> dict:
         if cli == "claude" and not extra and oc.usage:
             try:                       # a request over the model's long-prompt threshold is priced higher (#759)
                 from . import reqstats
-                req_usages = reqstats.claude_request_usages(so.splitlines())
+                if req.ephemeral and not req.keep_session:       # no transcript is kept: the stream is all there is
+                    req_usages = reqstats.claude_request_usages(so.splitlines())
+                else:                  # #811: the transcript's outputs are final, the stream's are placeholders;
+                    ch2 = child_env.get("CLAUDE_CONFIG_DIR")      # read now, before sessions.archive moves the file
+                    req_usages = reqstats.priced_requests(so, oc.session_id, inv.cwd or cwd, t0, oc.usage,
+                                                          Path(ch2).expanduser() if ch2 else None)
             except Exception:  # noqa: BLE001 — only refines the estimate
                 req_usages = None
         ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0, requests=req_usages) if oc.usage else None
