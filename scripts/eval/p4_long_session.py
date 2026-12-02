@@ -141,9 +141,33 @@ def lead_result(stdout: str, rc: int | None = None) -> dict:
         merged["lead_result_error"] = "; ".join(filter(None, [merged.get("lead_result_error"), CRASH_ZERO_ERROR]))
     merged["lead_summed_usage"] = summed
     merged["lead_result_count"] = len(results)
+    # #770: every turn's verdict, so a first-turn error is not hidden behind the last turn's `success`. In memory
+    # only (the row stores just the worst `subtype`): it feeds `worst_subtype`, `budget_cap_hit` and `env_failure`.
+    merged["lead_turns"] = [{k: r.get(k) for k in ("subtype", "is_error", "result")} for r in results]
     if len({r.get("session_id") for r in results}) != 1:
         merged["session_id"] = None
     return merged
+
+
+def result_subtypes(fin: dict) -> list:
+    """#770: the `subtype` of every `result` of the invocation, in order (one entry for a single result)."""
+    turns = fin.get("lead_turns")
+    return [t.get("subtype") for t in turns] if isinstance(turns, list) and turns else [fin.get("subtype")]
+
+
+def worst_subtype(fin: dict):
+    """#770: the row's `subtype`: the first turn's error subtype if any turn did not end in "success", else the last
+    turn's subtype (as before). A single result is unchanged. A later `success` no longer hides an earlier failure.
+    Reads `subtype` only, never `is_error`; a turn whose subtype is None (or not a string) is skipped, so a later
+    `success` still covers it. Same as the old single-result reading. A replay from a row alone passes this (worst)
+    subtype to the crash check (#769) where the stream passes the last turn's: it can only be more conservative."""
+    subtypes = result_subtypes(fin)
+    return next((s for s in subtypes if isinstance(s, str) and s != "success"), subtypes[-1])
+
+
+def budget_cap_hit(fin: dict) -> bool:
+    """#770: the lead's own --max-budget-usd stopped any turn of the invocation (not only the last)."""
+    return "error_max_budget_usd" in result_subtypes(fin)
 
 
 @dataclass
@@ -533,9 +557,11 @@ def env_failure(fin: dict, err: str, rc: int, records: list[dict]) -> str | None
     or the plan's allowance stopped the work (#509); None otherwise. A normal result is never scanned (the model's
     text may mention 401), only a failed one: is_error, an error subtype, or no result at all with a non-zero rc."""
     texts = []
-    if fin.get("is_error") or str(fin.get("subtype") or "").startswith("error") and fin.get("subtype") != "error_max_budget_usd":
-        texts.append(str(fin.get("result") or ""))
-    if not fin and rc not in (0, -9) or fin.get("is_error"):     # -9: our own timeout kill
+    turns = fin.get("lead_turns") or [fin]       # #770: every result of the invocation, not only the last
+    for turn in turns:
+        if turn.get("is_error") or str(turn.get("subtype") or "").startswith("error") and turn.get("subtype") != "error_max_budget_usd":
+            texts.append(str(turn.get("result") or ""))
+    if not fin and rc not in (0, -9) or any(turn.get("is_error") for turn in turns):     # -9: our own timeout kill
         texts.append(err or "")
     for text in texts:
         if R.match_hint(text, _AUTH_TEXT):
@@ -824,7 +850,7 @@ class Episode:
                     "fill_tolerance": getattr(a, "fill_tolerance", None) or FA.DEFAULT_TOLERANCE,
                     "fill_usd": cost["lead_usd"], "fill_cumulative_usd": cost["lead_cumulative_usd"],
                     "fill_model_usage": cost["lead_model_usage"], "fill_cost_errors": cost["cost_errors"],
-                    "fill_wall_s": wall, "fill_rc": rc, "fill_subtype": fin.get("subtype"),
+                    "fill_wall_s": wall, "fill_rc": rc, "fill_subtype": worst_subtype(fin),
                     "fill_session_match": match, "fat_lead_model": model,
                     "fill_audit": PF.audit(self.iso, out)})
         self.fill_pending = False
@@ -835,7 +861,7 @@ class Episode:
         row["fill_tool_calls"] = used
         if used:
             row["fill_ok"] = False       # the fill turn must make no tool call: it could have touched the repository
-        if rc != 0 or not match or fin.get("subtype") != "success":
+        if rc != 0 or not match or worst_subtype(fin) != "success":
             # Keep what a failed fill printed: it is the only evidence of why (model refused, prompt too long, ...).
             dest = a.artifacts / f"{self.iso.key}-{row['turn']}"
             dest.mkdir(parents=True, exist_ok=True)
@@ -843,7 +869,7 @@ class Episode:
             row["fill_streams"] = ES.keep(dest / "fill-streams", self.iso, stream, self.env)
             (dest / "fill-stderr.txt").write_text(redactor.text(err), encoding="utf-8", newline="")
             stream.unlink(missing_ok=True)
-            raise RuntimeError(f"fat fill turn failed (rc={rc}, subtype={fin.get('subtype')}, session_match={match})")
+            raise RuntimeError(f"fat fill turn failed (rc={rc}, subtype={worst_subtype(fin)}, session_match={match})")
         return {"stream": stream, "stderr": err}
 
     def step(self, u: dict, task: dict, material: dict, a, cap: float) -> dict:
@@ -913,7 +939,7 @@ class Episode:
         row.update(self.lead_cost.observe(fin, row["session_match"]))
         lead = row["lead_usd"]
         child = r5.r2.hub_cost(self.iso.hub)
-        row.update({"rc": rc, "subtype": fin.get("subtype"), "lead_usd": lead,
+        row.update({"rc": rc, "subtype": worst_subtype(fin), "lead_usd": lead,
                     "ccx_usd": round(child["usd"] - self.child_total, 6),
                     "ccx_review_usd": round(child["review_usd"] - self.review_total, 6),
                     "ccx_run_ids": [rid for rid in child["run_ids"] if rid not in self.run_ids]})
@@ -966,7 +992,7 @@ class Episode:
             # Field names unified_summary p4 --paired reads (#347): source stratum, reservation for unknown costs.
             row["source"] = task.get("source")
             row["reserved_usd"] = lead_cap + child_cap
-            row["lead_cap_hit"] = fin.get("subtype") == "error_max_budget_usd"
+            row["lead_cap_hit"] = budget_cap_hit(fin)
             row["cap_hit"] = row["lead_cap_hit"] or bool(row.get("child_cap_hit"))
             row["timed_out"] = rc == -9
         env_kind = env_failure(fin, err, rc, records)
@@ -981,8 +1007,11 @@ class Episode:
         if env_kind:
             # #509: a login/quota failure is an environment error, not an unknown cost. Record what was actually
             # spent (the failed call usually cost nothing), never the reservation, and let the run stop on it.
-            row.update({"env_stop": env_kind, "environment_error": True, "cost_complete": True,
-                        "usd": round(row["known_usd"], 6)})
+            row.update({"env_stop": env_kind, "environment_error": True})
+            if lead is not None or fin.get("lead_result_count", 1) < 2:
+                row.update({"cost_complete": True, "usd": round(row["known_usd"], 6)})
+            # #770: with several results the lead's spend may be unknown (rc != 0, a cut stream): known_usd then leaves
+            # it out, so the row stays cost-incomplete, as the replay judges it, instead of recording a false $0.
         row["episode_usd"] = round(self.lead_total + self.child_total, 6) if row["cost_complete"] else None
         if self.first_context is None:
             self.first_context = row["context_first"]
@@ -1178,6 +1207,25 @@ def summary(rows: list[dict], expected: int, limits: dict | None = None, gates: 
     return result
 
 
+def fin_from_row(row: dict) -> dict:
+    """The receipt `LeadCost.observe` needs, rebuilt from a stored row alone (no stream)."""
+    # New rows contain all four normalized counters, so replay needs no streams.
+    usage = row.get("lead_model_usage") or {}
+    fin = {"total_cost_usd": row.get("lead_cumulative_usd"),
+           "usage": row.get("lead_result_usage"), "session_id": row.get("session_id"),
+           # #769: the row keeps `subtype` but not `is_error`, so a row-only replay catches the crash shape only
+           # through a non-success subtype (rows written before #769 have no `lead_result_error` for it).
+           "subtype": row.get("subtype"),
+           "modelUsage": {"all": {v: usage.get(k) for k, v in USAGE_COUNTERS.items()}}}
+    if "lead_summed_usage" in row:
+        # Rule v2 rows keep the summed counters apart from the last result's raw usage.
+        fin["lead_summed_usage"] = row["lead_summed_usage"]
+        fin["lead_result_count"] = row.get("lead_result_count", 1)
+        fin["lead_cost_usd_ok"] = row.get("lead_cost_usd_ok")
+        fin["lead_result_error"] = row.get("lead_result_error")
+    return fin
+
+
 def recompute_rows(rows: list[dict], artifacts: Path | None = None) -> list[dict]:
     """Read-only replay; legacy receipts require an explicit artifact run directory."""
     states, turns, totals, corrected = {}, {}, {}, []
@@ -1201,20 +1249,7 @@ def recompute_rows(rows: list[dict], artifacts: Path | None = None) -> list[dict
             if stream.is_relative_to(root) and stream.is_file():
                 fin = lead_result(stream.read_text(encoding="utf-8"), row.get("rc"))
         elif "lead_cumulative_usd" in row:
-            # New rows contain all four normalized counters, so replay needs no streams.
-            usage = row.get("lead_model_usage") or {}
-            fin = {"total_cost_usd": row.get("lead_cumulative_usd"),
-                   "usage": row.get("lead_result_usage"), "session_id": row.get("session_id"),
-                   # #769: the row keeps `subtype` but not `is_error`, so a row-only replay catches the crash shape only
-                   # through a non-success subtype (rows written before #769 have no `lead_result_error` for it).
-                   "subtype": row.get("subtype"),
-                   "modelUsage": {"all": {v: usage.get(k) for k, v in USAGE_COUNTERS.items()}}}
-            if "lead_summed_usage" in row:
-                # Rule v2 rows keep the summed counters apart from the last result's raw usage.
-                fin["lead_summed_usage"] = row["lead_summed_usage"]
-                fin["lead_result_count"] = row.get("lead_result_count", 1)
-                fin["lead_cost_usd_ok"] = row.get("lead_cost_usd_ok")
-                fin["lead_result_error"] = row.get("lead_result_error")
+            fin = fin_from_row(row)
         old_row_replay = artifacts is None and "lead_summed_usage" not in row
         row.update(state.observe(fin, bool(row.get("session_id")) and fin.get("session_id") == row.get("session_id")))
         if old_row_replay:

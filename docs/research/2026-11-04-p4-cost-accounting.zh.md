@@ -38,6 +38,15 @@ python /path/to/repo/scripts/eval/p4_long_session.py --recompute /path/to/p4dev-
 `subtype`/`is_error` 的全零 result、`is_error` 是字符串 "true" 的、`success` 且计数为 0 的。只凭行重放时用行里存的 `subtype`
 （行里没有 `is_error`）。已发布的行不变。
 
+附注（2026-12-01，#770）：一次调用打出多个 `result`（规则 v2）时，判定字段不再只读最后一个。行里的 `subtype` 取任一轮第一个
+非 `success` 的 subtype（都成功则取最后一轮的，同以前），不新增行字段。`lead_cap_hit`（以及 `cap_hit`）在任一轮以
+`error_max_budget_usd` 结束时为真。`env_failure` 扫描每个出错的 result 里的登录/额度文字；若它停下的这个单元的多个 result 无法求和
+（`rc` 不为 0，或最后一个 result 之后流还在继续），lead 的花费未知，行保持 `cost_complete` 为 false、`usd` 为空，不记成 $0。
+成本规则（计数求和、累计花费）和崩溃检查（#769）不变。只凭行重放时，崩溃检查拿到的是行里存的（最差）`subtype`，带流重放拿到的是
+最后一轮的，前者只会更保守。本附注之前写的行存的是最后一轮的 `subtype`，多个 result 里第一轮的错误只有流里看得出。
+`recompute_rows` 从不改写已存的 `subtype` / `lead_cap_hit`。已发布的 22 行（`p4dev` 6、`p4final` 16）都是单个 result 且全为
+`success`，所以没有任何一行变化。
+
 保留的开发数据重算结果如下，全部行和干净行口径一致：
 
 | 指标 | self | ccxlong | ccxlong / self |

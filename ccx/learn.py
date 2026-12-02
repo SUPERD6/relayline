@@ -285,9 +285,16 @@ def substitute(p: Paths, agent: str, model: str, effort: str) -> tuple[str, str]
     return None
 
 
-def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = None) -> float | None:
+def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = None,
+              requests: list[dict] | None = None) -> float | None:
     """API-equivalent USD for one attempt from the routing price table (None if the model is unknown); `ts` (when
-    it ran) applies an off-peak discount where the priors have one."""
+    it ran) applies an off-peak discount where the priors have one.
+
+    `requests` (optional) is the usage of each request the attempt's own conversation made. A price entry with
+    `long_prompt_tokens` / `long_prompt_mult` (Haiku 5.5: a request whose prompt is over 100k tokens pays 5x on every
+    line) gets that surcharge on the requests known to be that long; `usage` stays the whole attempt (its
+    sub-agents' requests included, which are not itemised and so priced at the base rate). Without `requests`, or for
+    an entry with no such tier, the result is exactly the flat price (#759)."""
     try:
         tr = module(p, "routing")
         pri = tr.load_priors()
@@ -305,13 +312,25 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
         pr = ((((load_config(p).get("providers") or {}).get(agent) or {}).get("prices") or {}).get(model or ""))
         if not pr:
             return None
-    w = usage.get("cache_write_tokens", 0) or 0
-    w1h = min(w, usage.get("cache_write_1h_tokens", 0) or 0)
-    m5, m1h = pr.get("cache_write_5m_mult", 1.25), pr.get("cache_write_1h_mult", 2.0)
-    return mult * ((usage.get("input_tokens", 0) or 0) * pr["input"]
-            + ((w - w1h) * m5 + w1h * m1h) * pr["input"]
-            + (usage.get("cached_input_tokens", 0) or 0) * pr["cached"]
-            + (usage.get("output_tokens", 0) or 0) * pr["output"]) / 1e6
+
+    def flat(u: dict) -> float:
+        w = u.get("cache_write_tokens", 0) or 0
+        w1h = min(w, u.get("cache_write_1h_tokens", 0) or 0)
+        m5, m1h = pr.get("cache_write_5m_mult", 1.25), pr.get("cache_write_1h_mult", 2.0)
+        return ((u.get("input_tokens", 0) or 0) * pr["input"]
+                + ((w - w1h) * m5 + w1h * m1h) * pr["input"]
+                + (u.get("cached_input_tokens", 0) or 0) * pr["cached"]
+                + (u.get("output_tokens", 0) or 0) * pr["output"])
+
+    total = flat(usage)
+    limit, factor = pr.get("long_prompt_tokens"), pr.get("long_prompt_mult")
+    if requests and limit and factor:
+        for u in requests:
+            prompt = ((u.get("input_tokens", 0) or 0) + (u.get("cache_write_tokens", 0) or 0)
+                      + (u.get("cached_input_tokens", 0) or 0))
+            if prompt > limit:
+                total += flat(u) * (float(factor) - 1.0)
+    return mult * total / 1e6
 
 
 def note_kind(state: dict, rung: str, kind: str | None) -> None:

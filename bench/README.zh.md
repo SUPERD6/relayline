@@ -147,7 +147,7 @@ Right = 隐藏测试通过。Cost per success（每次成功的花费）= 该组
   0.164.0，Sonnet medium 主导。[hc1 报告](../docs/research/2026-10-29-hc1-holdout.zh.md) 里有预注册、每一处偏离、
   配对区间和 8 条限制。
 - 开发集：[results/r5-dev.jsonl](results/r5-dev.jsonl)，tag r5 到 r6a（除 r6a 外都在干净环境检查出现之前）；
-  [docs/measured.zh.md](../docs/measured.zh.md) 写了每个公布数字用的是哪些 tag。文件里其他 tag 和组（r5c、r5g、
+  [docs/measured.zh.md](../docs/measured.zh.md) 写了每个公布数字用的是哪些 tag。文件里其他 tag 和组（r5c、
   r6a、`direct`、`ccx2nc`）是原始数据，我们没有据此发布结论。
 - 想测 hc1 当时用的提交：检出 `b473976`（那里没有 `bench/`），直接调 r5.py：
   `python scripts/eval/r5.py run --taskset holdout --arms self --rounds 1 --tag mine --out <文件>`，再回到这个
