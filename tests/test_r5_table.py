@@ -84,6 +84,45 @@ def test_r6a_is_three_groups_of_ten_told_apart_by_lead_pick():
 def test_docs_say_r6a_arms_share_a_name_and_the_median_kind():
     for name in ("measured.md", "measured.zh.md"):
         text = (ROOT / "docs" / name).read_text(encoding="utf-8")
-        note = text[text.index("201.1"):]
+        note = text[text.index("r6a 运行" if name.endswith("zh.md") else "run r6a"):]
         note = note[:note.index("r5-dev-summary.json")]
         assert "lead_pick" in note and "187.2" in note and "#809" in note, name
+        assert "201.1" in note and "2026-12-02" in note, name  # the old number only as the dated correction
+
+
+def test_r6a_auto_wall_median_in_every_doc_is_recomputed_from_the_rows():
+    """#809: the ordinary median (even n: mean of the two middle values) of the auto arm's 10 `wall_s`, not the
+    summary's upper median (sorted index n // 2). Every doc that quotes it must carry exactly the recomputed number."""
+    rows = [json.loads(x) for x in (ROOT / "bench" / "results" / "r5-dev.jsonl").read_text(
+        encoding="utf-8").splitlines() if x.strip()]
+    auto = [r["wall_s"] for r in rows if r["tag"] == "r6a" and r["arm"] == "ccx2" and r.get("lead_pick") == "auto"]
+    assert len(auto) == 10
+    med = statistics.median(auto)
+    upper = sorted(auto)[len(auto) // 2]
+    assert (med, upper) == (187.2, 201.1)  # they differ, which is why the docs must say which one
+    for name, pat in (("README.md", r"median wall (\d+\.\d+) s"), ("docs/features.md", r"median wall (\d+\.\d+) s"),
+                      ("README.zh.md", r"墙钟中位 (\d+\.\d+) 秒"), ("docs/features.zh.md", r"墙钟中位 (\d+\.\d+) 秒"),
+                      ("docs/measured.md", r"median wall\s+of the auto arm (\d+\.\d+) s"),
+                      ("docs/measured.zh.md", r"auto 组墙钟中位 (\d+\.\d+) 秒")):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        found = re.findall(pat, text)
+        assert found == [str(med)], (name, found)
+
+
+def test_201_1_survives_only_in_the_correction_note_and_the_history():
+    """#809: the upper median must not come back in another form (a parenthesis, a new table): in tracked *.md and
+    ccx/data/*.json, 201.1 as a number is allowed only in the two measured pages (the dated correction), changes/ and bench/."""
+    import subprocess
+    files = subprocess.run(["git", "ls-files", "*.md", "ccx/data/*.json"], cwd=ROOT, capture_output=True, text=True,
+                           check=True).stdout.split()
+    allowed = ("docs/measured.md", "docs/measured.zh.md")
+    hits = []
+    for f in files:
+        if f in allowed or f.startswith(("changes/", "bench/")):
+            continue
+        text = (ROOT / f).read_text(encoding="utf-8")
+        if re.search(r"(?<![\d.])201\.1(?!\d)", text):
+            hits.append(f)
+    assert hits == []
+    for f in allowed:  # and there only once, in the correction sentence
+        assert len(re.findall(r"(?<![\d.])201\.1(?!\d)", (ROOT / f).read_text(encoding="utf-8"))) == 1, f

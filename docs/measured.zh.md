@@ -298,8 +298,9 @@ aider polyglot 基准的 30 道 Python 题 × 1 轮，Sonnet medium 主导，隐
   **Fail**（回放门槛没过）：配对中位只省 2.4 秒，门槛是 10 秒；保住 9/10 次救回；记录的 33 条 must 里 focus 漏 24 条、full 重跑漏 21 条，
   各只回放一次，分不出噪声。没有单独的报告：方法和数字在 [DECISIONS 的 2026-10-28 行](DECISIONS.md)（只出现在那里和[功能说明](features.zh.md)）。
 * **主导选模型**（`ccx2@auto`、`lead.model_by_task`），r6a 运行：**Unknown**。每组 n = 10，一轮；三组都做对 9/10；总费用 `ccx2` $1.0126、
-  `ccx2@auto-medium` $1.499（约高 48%）、`ccx2nc` $0.9122；auto 组墙钟中位 201.1 秒（取自汇总的上中位数，常规中位数是 187.2 秒，见
-  [#809](https://github.com/SUPERD6/relayline/issues/809)）。结果行里 `ccx2` 和 `ccx2@auto-medium` 两组的 `arm` 都写成 `"ccx2"`，
+  `ccx2@auto-medium` $1.499（约高 48%）、`ccx2nc` $0.9122；auto 组墙钟中位 187.2 秒（常规中位数：偶数行时取中间两个数的平均，与上方 Round 5 开发集表一致；
+  2026-12-02 之前本页、README 和功能说明写的是 201.1 秒，那是汇总里 `wall_med` 取的上中位数，即排序后下标 n // 2 的值；已在
+  [#809](https://github.com/SUPERD6/relayline/issues/809) 更正）。结果行里 `ccx2` 和 `ccx2@auto-medium` 两组的 `arm` 都写成 `"ccx2"`，
   靠 `lead_pick == "auto"` 区分，各 10 行（`bench/results/r5-dev.jsonl` 第 261–290 行，交错排列），所以只按 `arm` 数会得到
   20 + 10；`scripts/eval/r5_table_check.py` 按 `arm` 加 `lead_pick` 数（在脚本输出里显示为 `ccx2@auto`）。只在原始汇总里
   （[bench/results/r5-dev-summary.json](../bench/results/r5-dev-summary.json)，标签 r6a）；没有报告，也没有预登记门槛，
