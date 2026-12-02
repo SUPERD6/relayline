@@ -88,6 +88,14 @@ class TestAttemptLines(Env):
                   json.dumps({"type": "cost-state", "sessionId": ""}), line("new", T0 + 1)])
         self.assertEqual(self.ids(self.read(since=0.0)), ["old", "new"])
 
+    def test_a_half_written_last_row_is_skipped_and_the_rest_counted(self):
+        whole = line("new", T0 + 5)
+        half = line("cut", T0 + 6)[:-25]          # the process died mid-write: still has "assistant" and "usage"
+        self.assertIn('"usage"', half)
+        self.put([line("old", T0 - 10), whole, half])
+        out = line("from-stream", T0 + 7)
+        self.assertEqual(self.ids(self.read(stdout=out)), ["new"])      # not the stream, not the old row
+
     def test_no_transcript_means_stdout_lines(self):
         out = line("from-stream", T0) + "\n" + line("two", T0)
         self.assertEqual(self.read(stdout=out), out.splitlines())                     # file missing

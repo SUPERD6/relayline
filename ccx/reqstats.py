@@ -165,6 +165,8 @@ def attempt_lines(stdout: str, sid: str | None, cwd: Path | str | None, since: f
     - `since` of 0 (the default) keeps every row;
     - no transcript (ephemeral run, `sessions.archive=after_run` moved it, file missing, unreadable, a Windows path
       that cannot be opened), or no row left in the window: `stdout.splitlines()`, exactly what callers had before.
+    The window has a lower bound only: it is right for the LATEST attempt of a session. Asking for an earlier attempt
+    with its own start would also return every later attempt's rows.
     Never raises. Only assistant rows with a `usage` are returned, the only ones its callers read."""
     fallback = stdout.splitlines()
     if not (sid and cwd):
