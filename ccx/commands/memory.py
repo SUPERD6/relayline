@@ -9,7 +9,7 @@ from pathlib import Path
 from .. import leadmodel, learn, memory
 from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
 from ..agents import leads
-from .common import _caller, _out, hook_text
+from .common import _caller, _out, hook_text, read_user_text
 
 
 def cmd_handoff(a) -> int:
@@ -22,7 +22,7 @@ def cmd_handoff(a) -> int:
     by = a.by or a.from_transcript or _caller(None)    # from a transcript, the old lead is the one handing off
     if by == "user":
         raise ValueError("say who hands off: --by claude|codex|gemini")
-    text = Path(a.file).read_text(encoding="utf-8") if a.file else (" ".join(a.text) if a.text else "")
+    text = read_user_text(a.file) if a.file else (" ".join(a.text) if a.text else "")
     src = None
     if a.from_transcript:
         src = transcript_handoff(paths(), root, a.from_transcript, a.session, a.max_chars, not a.no_model,

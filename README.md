@@ -102,7 +102,7 @@ ccx resume <run_id> --brief-file next-step.md
 $t = @'
 Don't run `git pull`; fix $HOME handling in "setup.py"
 '@
-[IO.File]::WriteAllText("$PWD\task.md", $t, (New-Object Text.UTF8Encoding($false)))   # no BOM; Set-Content -Encoding utf8 adds one in 5.1
+$t | Set-Content -Encoding utf8 task.md   # 5.1 adds a BOM and ccx drops it; do not use `>` in 5.1, it writes UTF-16
 ccx run --to codex --brief-file task.md
 ```
 

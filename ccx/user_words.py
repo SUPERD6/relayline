@@ -89,7 +89,7 @@ def capture(req, cfg: dict, p, run_dir: Path, previous: dict | None) -> tuple[st
         return "", empty
     try:
         if req.user_words_file:
-            raw = _read(Path(req.user_words_file))
+            raw = _read(Path(req.user_words_file)).removeprefix("\ufeff")
             source = "file"
         elif req.caller == "claude":
             from .context_share import RECENT_SEC, _sub_sessions, find
