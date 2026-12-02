@@ -204,7 +204,7 @@ def test_a_failed_backup_leaves_that_file_alone_and_no_partial_copy(env, monkeyp
 
 def test_a_failed_backup_never_touches_an_earlier_backup(env, monkeypatch):
     repo, p, run_dir = env
-    (repo / ".git" / "info" / "exclude").write_text(".ccx/\n", encoding="utf-8")   # when not ignored, #871 moves it
+    (repo / ".git" / "info" / "exclude").write_text(".ccx/\n", encoding="utf-8")   # as ccx itself advises
     start(repo, run_dir)
     end(repo, p, run_dir, [])
     (repo / "later.txt").write_text("v1\n", encoding="utf-8")
@@ -221,6 +221,40 @@ def test_a_failed_backup_never_touches_an_earlier_backup(env, monkeypatch):
     assert out["not_restored"] == ["later.txt"]
     assert (repo / ".ccx" / "undo" / RID / "later.txt").read_text(encoding="utf-8") == "v1\n"
     assert (repo / "later.txt").read_text(encoding="utf-8") == "v2\n"
+
+
+def test_three_applies_with_ccx_not_ignored_keep_every_copy_where_the_answer_says(env):
+    repo, p, run_dir = env                                 # no .gitignore for .ccx/: ccx's own files show as untracked
+    start(repo, run_dir)
+    end(repo, p, run_dir, [])
+    moved = []
+    for i in (1, 2, 3):
+        (repo / "other.txt").write_text(f"v{i}\n", encoding="utf-8")
+        (repo / "new.txt").write_text(f"n{i}\n", encoding="utf-8")
+        dry = undo(p, RID)
+        assert not [n for n in dry["move_aside"] if n.startswith(".ccx/")], dry["move_aside"]   # only the real new file
+        out = undo(p, RID, apply=True)
+        assert out["move_aside"] == ["new.txt"]
+        moved.append(Path(out["moved_to"]))
+    assert len(set(moved)) == 3 and moved[0] == repo / ".ccx" / "undo" / RID      # the first apply: the layout as ever
+    for i, root in enumerate(moved, 1):                    # each answer's folder holds its own apply's files
+        assert (root / "other.txt").read_text(encoding="utf-8") == f"v{i}\n"
+        assert (root / "new.txt").read_text(encoding="utf-8") == f"n{i}\n"
+    under = [f for f in (repo / ".ccx" / "undo").rglob("*") if f.is_file()]
+    assert len(under) == 6, under                          # nothing nested, nothing else
+    assert not [f for f in under if ".ccx" in f.relative_to(repo / ".ccx").parts or f.name.endswith(".ccx-tmp")]
+
+
+def test_a_file_the_run_left_under_ccx_is_not_something_undo_moves(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / ".ccx").mkdir()
+    (repo / ".ccx" / "handoff.md").write_text("ccx's own notes\n", encoding="utf-8")   # written by ccx during a run
+    (repo / "new.txt").write_text("n\n", encoding="utf-8")
+    end(repo, p, run_dir, ["new.txt"])
+    out = undo(p, RID, apply=True)
+    assert out["move_aside"] == ["new.txt"]
+    assert (repo / ".ccx" / "handoff.md").read_text(encoding="utf-8") == "ccx's own notes\n"
 
 
 @pytest.mark.parametrize("ignored", [True, False])
