@@ -63,6 +63,17 @@ with itself, so `lead_usd` became known and `side_cost_status` became `Pass` (`u
 the stream was already unknown (the stream's id differs from the row's). The 22 published rows (`p4dev` 6, `p4final` 16)
 all store `session_match: true`, so none changes.
 
+Note (2026-12-02, #775): an arm summary can show `side_cost_status = Pass` together with `cost_unknown > 0`. This is
+accepted, not a bug: `costs()` in `scripts/eval/p5_costs.py` checks only that every amount that appears (`lead_usd`,
+`ccx_usd`, each ledger `ae_usd`) is known and attributed, not the row's `cost_complete`, and `aggregate` rolls the rows'
+Pass up. Every verdict path blocks an unknown row on its own: the P4 summary's `complete` needs `cost_unknown == 0`
+(`p4_long_session.py:1172`, counted at `:1088`), the preregistration marks `cost_unknown > 0` Unknown
+(`docs/research/prereg/2026-11-07-unified.md:70`, `:85`), the P5 gate needs `cost_complete is True` and a known `usd`
+on every row (`p5_costs.py` `gates`, `:97`, `:105`), and the paired analysis needs `valid()`, which needs a known `usd`
+(`unified_summary.py:137`), with unknown rows counted at the reserve in the all-rows analysis. `cost_known_usd` is the
+known part by name. So read `cost_unknown` next to `side_cost_status`; a verdict looks only at `cost_unknown`. No code,
+field or rule changes; the 22 published rows all have `cost_complete: true`, so none is affected.
+
 Retained development replay (same values for all rows and clean rows):
 
 | Metric | self | ccxlong | ccxlong / self |

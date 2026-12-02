@@ -48,7 +48,7 @@
 | `claude_side_usd` | 原生 Claude 主导（含原生子智能体）加账本中 Anthropic 模型花费 |
 | `codex_side_usd` | 账本中 OpenAI 模型花费 |
 | `unknown_side_usd` | 已知金额但 vendor/model 归属不明的子任务花费 |
-| `side_cost_status` | 金额和归属完整才为 Pass，否则 Unknown |
+| `side_cost_status` | 金额和归属完整才为 Pass，否则 Unknown。Pass 不等于每行 `cost_complete`：要同时读 `cost_unknown`，判决只看 `cost_unknown` |
 
 按显式 vendor/model 或账本 `rungs` 中的模型名判断，不从 CLI/provider 名猜。
 跨厂商混合账目没有逐次金额时归 Unknown；账本缺失或金额不符时，已知子任务总额全部进入 Unknown。

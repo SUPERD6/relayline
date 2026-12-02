@@ -53,6 +53,15 @@ python /path/to/repo/scripts/eval/p4_long_session.py --recompute /path/to/p4dev-
 `session_match is not False`；不加字段、不加规则。没有 `session_match` 的行照旧。带流重放本来就判未知（流里的 id 和行里的不同）。
 已公开的 22 行（`p4dev` 6、`p4final` 16）都存了 `session_match: true`，没有变化。
 
+附注（2026-12-02，#775）：臂摘要里可以出现 `side_cost_status = Pass` 同时 `cost_unknown > 0`。这是可接受的，不是 bug：
+`scripts/eval/p5_costs.py` 的 `costs()` 只检查出现的每一笔金额（`lead_usd`、`ccx_usd`、账本里每条 `ae_usd`）已知且归属明确，
+不看行的 `cost_complete`，`aggregate` 再把各行的 Pass 汇总。每条判决路径都单独挡住了未知行：P4 总结的 `complete` 要求
+`cost_unknown == 0`（`p4_long_session.py:1172`，统计在 `:1088`），预登记正文把 `cost_unknown > 0` 判 Unknown
+（`docs/research/prereg/2026-11-07-unified.md:70`、`:85`），P5 门要求每行 `cost_complete is True` 且 `usd` 已知
+（`p5_costs.py` 的 `gates`，`:97`、`:105`），配对分析要求 `valid()`，而它要求 `usd` 已知（`unified_summary.py:137`），
+「全部行」分析把未知行按预留计。`cost_known_usd` 名字上就是已知部分。所以要把 `cost_unknown` 和 `side_cost_status`
+一起读；判决只看 `cost_unknown`。不改代码、字段和规则；已公开的 22 行 `cost_complete` 全是 true，没有影响。
+
 保留的开发数据重算结果如下，全部行和干净行口径一致：
 
 | 指标 | self | ccxlong | ccxlong / self |
