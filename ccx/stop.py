@@ -135,5 +135,10 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
             out = {"run_id": run_id, "stopped": True, "state": "stopped", "kind": "user_stopped", "killed": killed,
                    "closed_by": "ccx stop (its ccx process was gone)"}
     if out.get("kind") == "user_stopped" and rec.get("session_id"):
+        from .delegate import stop_check_state, stopped_hint
+        if stop_check_state(rec).startswith("passed"):
+            # #867: the receipt says "look at the result first" after a passed check; say the same here, before the
+            # resume command (which stays: JSON readers may use it)
+            out["why"] = stopped_hint(rec)
         out["resume"] = f"ccx resume {run_id}"
     return out
