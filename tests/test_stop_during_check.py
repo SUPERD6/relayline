@@ -87,6 +87,10 @@ class TestStopDuringCheck(StopEnv):
         rows = self.ledger_rows(run_id)
         self.assertEqual([x["kind"] for x in rows], ["user_stopped"])
         self.assertEqual(rec.get("pid"), None)
+        shown = json.loads(self.ccx("show", run_id).stdout)      # #848: stopped, not failed; the hint says what passed
+        self.assertEqual((shown["headline"], shown["ok"], shown["kind"]), ("STOPPED", False, "user_stopped"))
+        self.assertIn("had passed", shown["hint"])
+        self.assertNotIn("ccx resume", shown["hint"])
 
     def test_stop_during_the_final_check_of_the_last_rung(self):
         # the one rung is the top of its ladder: the check runs after the attempt loop (the final path in delegate.run);
