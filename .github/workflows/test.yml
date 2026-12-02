@@ -29,11 +29,25 @@ jobs:
     outputs:
       test: ${{ steps.p.outputs.test }}
       package: ${{ steps.p.outputs.package }}
+      readguard: ${{ steps.p.outputs.readguard }}
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - id: p
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          echo "readguard=false" >> "$GITHUB_OUTPUT"
           if [ "${{ github.event_name }}" = pull_request ]; then
+            # the read-guard execution job (macOS included) only when the guard, its tests or this workflow changed
+            # (a failed listing runs the job: better one macOS job too many than a skipped check)
+            files=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --paginate --jq '.[].filename') \
+              || files=ccx/readguard.py
+            if grep -E -q '^(ccx/readguard\.py|tests/test_readguard_[^/]*\.py|\.github/workflows/test\.yml)$' <<< "$files"; then
+              echo "readguard=true" >> "$GITHUB_OUTPUT"
+            fi
             echo 'test={"include":[{"os":"windows-latest","python":"3.11"},{"os":"ubuntu-latest","python":"3.13"}]}' >> "$GITHUB_OUTPUT"
             echo 'package={"os":["ubuntu-latest"]}' >> "$GITHUB_OUTPUT"
           else
@@ -97,6 +111,37 @@ jobs:
           cd "$RUNNER_TEMP"
           python "$GITHUB_WORKSPACE/scripts/walkthrough.py" --installed-wheel --wheelhouse "$RUNNER_TEMP/walkthrough-wheels"
 
+  readguard-exec:
+    # #706 / #650: tests/test_readguard_exec.py runs what the read-mode guard allows with a real shell in a throwaway Git
+    # repo and checks nothing changed. A pull request has no macOS job otherwise (the full matrix runs on main), and
+    # the shells differ (macOS: bash 3.2 and zsh; Linux: bash and zsh), so this one file runs on both here. Not in
+    # `ci-ok` requires it to be success or skipped. When it runs it can wait for a macOS runner, which is the price of
+    # not merging a change to the guard before zsh has run it. The same file also runs in the `test` jobs above (Linux,
+    # Windows) and in main's full matrix (macOS too); `-s` prints the per-shell numbers into the log.
+    # Only when a pull request touches ccx/readguard.py, tests/test_readguard_*.py or this file (`plan` decides), so
+    # other pull requests do not wait for a macOS runner.
+    needs: plan
+    if: github.event_name == 'pull_request' && needs.plan.outputs.readguard == 'true'
+    name: readguard-exec (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: zsh (macOS has it; ubuntu may not)
+        shell: bash
+        run: command -v zsh || sudo apt-get install -y zsh
+      - run: python -m pip install pytest
+      - run: python -m pytest -q tests/test_readguard_exec.py -s -o faulthandler_timeout=300
+        env:
+          PYTHONUTF8: "1"
+
   walkthrough-linux:
     name: walkthrough (Linux, installed wheel, fake CLIs)
     runs-on: ubuntu-latest
@@ -115,12 +160,13 @@ jobs:
 
   ci-ok:
     # the one check branch protection needs. `always()` so it reports (and fails) when a job above failed or was
-    # cancelled; a skipped required check would count as passed.
+    # cancelled; a skipped required check would count as passed. `readguard-exec` only runs when a pull request touches
+    # the read guard, its tests or this file: then it must have succeeded, skipped (it did not run) does not block.
     if: always()
-    needs: [plan, test, package, walkthrough-linux]
+    needs: [plan, test, package, walkthrough-linux, readguard-exec]
     runs-on: ubuntu-latest
     steps:
       - shell: bash
         run: |
-          echo "plan=${{ needs.plan.result }} test=${{ needs.test.result }} package=${{ needs.package.result }} walkthrough-linux=${{ needs.walkthrough-linux.result }}"
-          [ "${{ needs.plan.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && [ "${{ needs.package.result }}" = success ] && [ "${{ needs.walkthrough-linux.result }}" = success ]
+          echo "plan=${{ needs.plan.result }} test=${{ needs.test.result }} package=${{ needs.package.result }} walkthrough-linux=${{ needs.walkthrough-linux.result }} readguard-exec=${{ needs.readguard-exec.result }}"
+          [ "${{ needs.plan.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && [ "${{ needs.package.result }}" = success ] && [ "${{ needs.walkthrough-linux.result }}" = success ] && { [ "${{ needs.readguard-exec.result }}" = success ] || [ "${{ needs.readguard-exec.result }}" = skipped ]; }
