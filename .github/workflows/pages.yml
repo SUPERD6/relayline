@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment_retry.outputs.page_url || steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -38,5 +38,16 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
+      # deploy-pages looks the artifact up right after the upload, and GitHub's artifact listing sometimes does not show
+      # it yet ("No artifacts named github-pages were found", #857). So a first failure is retried once after a wait.
+      # continue-on-error: the first step's outcome is failure but its conclusion is success, so the job stays green only
+      # if the retry succeeds; a failing retry fails the job. 60 s is what reports in actions/deploy-pages#451 say
+      # works (the longest lag seen there is about 46 s); we did not measure it.
       - id: deployment
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+      - if: steps.deployment.outcome == 'failure'
+        run: sleep 60
+      - id: deployment_retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v4
