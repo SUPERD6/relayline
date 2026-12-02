@@ -1716,8 +1716,6 @@ def run(req: Request, p: Paths) -> dict:
                 record["edited_tests"] = ed
     beat.set()
     record.pop("current", None)
-    if stop_file.exists():
-        record["stop_requested"] = True       # also when it came during the review (#828)
     if not ledger.claim_final(run_dir, "run"):
         # `ccx stop` found this process gone and closed the run already: its record and ledger row stand.
         # Do not inspect/mutate Git or overwrite git_pending after another finalizer owns this receipt.
@@ -1729,6 +1727,10 @@ def run(req: Request, p: Paths) -> dict:
         board_run(closed, "finished")
         return closed
     record["git_pending"] = git_pending.finish(cwd, cfg, git_before, write=req.mode == "write", scratch=git_scratch)
+    if stop_file.exists():
+        # also when it came during the review (#828), and (#849) as late as possible: git_pending.finish above is the
+        # longest step before the record and the ledger row are written, and a stop landing in it is kept in both
+        record["stop_requested"] = True
     dispatch.receipt(record)
     _write_record(run_dir, record)
     ledger.append(p, record)
