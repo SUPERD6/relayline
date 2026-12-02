@@ -550,6 +550,23 @@ the mix. The estimate now
 prices each request of the run's own conversation by its own prompt length (`learn.price_usd(requests=)`;
 `[prices.haiku] long_prompt_tokens / long_prompt_mult`). Sub-agent requests inside a run are not itemised and stay at
 the flat rate, so the estimate can still be low for a run with long-prompt helpers; the note above shows it.
+
+Which paths price by request (#794): a finished run's attempts (including one stopped inside a live ccx process), a run
+closed after its ccx process died (closed by `stats`/sweep or `ccx stop`; usage read back from the session transcript),
+and the lead and built-in sub-agent events in `ccx report`/`stats` (each event is one request). Still at the flat rate,
+because no per-request usage is at hand: the `[subagents] max_usd` spend watch (it sums the built-in helpers' usage, so
+a long-prompt Haiku helper is cut off later than the real price would; #814), and two calls that record real spend,
+`verify_builtin` in `ccx/verdicts.py` (reads a built-in sub-agent's cost from its transcript and feeds routing
+learning) and the A/B self-run rows written by `ccx/commands/delegation.py` (their `ae_usd` goes into the ledger).
+Still at the flat rate because the number is a what-if: the estimates of `ccx trial`, `ccx context`, `ccx tokenflow`,
+`ccx lead`, `ccx discuss` (`discuss.py`), the plan's cost estimate (`plan.py`), the saving and ladder figures in
+`report.py`, and `scripts/eval/j0_baseline.py`. The quota probe is one small request far below 100k tokens, so it needs
+no tier. None of these changes a pass/fail verdict, only dollar figures; a ledger row written before #794 is not
+rewritten. Known issue (#813): the dead-run close reads the whole session transcript, so when a run continued an
+earlier session, that session's earlier requests are counted too, and their Haiku long-prompt part is now priced 5x.
+The evaluation's lead cost (`LeadCost` in `scripts/eval/p4_long_session.py`, #791) is the CLI's own `total_cost_usd`,
+not `price_usd`, so it already includes the tier and is not affected; `ccx/leadcost.py` is the display of `ccx lead`
+and prices hypothetical reads and writes at the flat rate.
 Other models and vendors have no such tier in the table and are priced exactly as before.
 
 `--mcp` loads the machine's MCP tool definitions into every request (the run in #759 loaded about 351 of them).
