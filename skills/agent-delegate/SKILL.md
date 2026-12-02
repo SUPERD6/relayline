@@ -108,6 +108,9 @@ sub-agent. The extra requests came from the habits below.
   off) reports a check that passes before the change as `insensitive`, but only when the tree the dispatch runs in is
   clean (uncommitted changes there make it `unknown`); with `--worktree` that is the new worktree, not your main
   directory.
+- **Task text with backticks, `$` or quotes: use a file.** Inline text after `ccx run` / `ccx resume` is processed by the
+  shell before ccx sees it (Bash double quotes run `` `cmd` `` and `$(...)`; PowerShell double quotes expand `$var`, and its
+  backtick is an escape). Write the brief to a file and pass `--brief-file FILE` (also on `ccx resume <run_id>`).
 - **Long or multi-file work: one call,** `ccx run ... --bg --wait 540` with your shell tool's timeout at 600000 ms
   (Claude Code's Bash limit is 10 minutes; a Codex or DeepSeek lead sets `--wait` about a minute under its own
   tool-call timeout). It prints the run_id at once (stderr) and the final result in the same call, like a plain

@@ -88,6 +88,24 @@ read the diff; the JSON result carries the run id and the `check`, plus a `revie
 in its last field, `recap` (`... check=passed review=pass cost=~$0.0026`, an API-equivalent estimate; when the CLI reported its own cost and it shows differently, `recap` appends it as `(cli $0.52)`, see [where the cost figure comes from](https://github.com/SUPERD6/relayline/blob/main/docs/features.md#where-a-runs-cost-figure-comes-from-759)). A run that may
 edit files and has no `--check` gets a one-line reminder on stderr.
 
+**Put the task in a file when it has special characters.** The text you type after `ccx run` / `ccx resume` is handled by your shell first, so ccx only sees the result. In Bash, double quotes still run a backtick or `$(...)` and expand `$NAME`; in PowerShell, double quotes expand `$name` and `$(...)`, and a backtick is its escape character (`` `n `` becomes a newline). Single quotes leave `$` and backticks alone in both, but an apostrophe ends the string, and a double quote inside it is dropped when Windows PowerShell 5.1 passes the text to an external program (tested on 5.1.26100; PowerShell 7 not tested). So for text with backticks, `$`, apostrophes or double quotes, write it to a file and pass `--brief-file task.md` (`ccx resume <run_id>` accepts it too). A quoted heredoc in Bash, or a `@'...'@` here-string in PowerShell, keeps every character as typed:
+
+```bash
+cat > task.md <<'EOF'
+Don't run `git pull`; fix $HOME handling in "setup.py"
+EOF
+ccx run --to codex --brief-file task.md
+ccx resume <run_id> --brief-file next-step.md
+```
+
+```powershell
+$t = @'
+Don't run `git pull`; fix $HOME handling in "setup.py"
+'@
+[IO.File]::WriteAllText("$PWD\task.md", $t, (New-Object Text.UTF8Encoding($false)))   # no BOM; Set-Content -Encoding utf8 adds one in 5.1
+ccx run --to codex --brief-file task.md
+```
+
 `ccx -h` lists the everyday commands (run, resume, show, verify, q, undo, ui, mem, ...); `ccx advanced` (same as `ccx -h --all`) lists every group: the ones agents call to each other (board, say, reply, peek), the advanced ones (hub, several projects, install), maintenance, and the developer ones (trial, ab, bench) last, which also run as `ccx dev <command>`. Nothing was removed: old command lines work as before ([commands](https://github.com/SUPERD6/relayline/blob/main/docs/features.md#commands-everyday-first-nothing-removed)).
 
 
