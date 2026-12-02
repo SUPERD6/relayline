@@ -45,13 +45,15 @@ with `is_error` as the string "true", or `success` with zero counters. A replay 
 
 Note (2026-12-01, #770): when one invocation prints several `result` events (rule v2), the verdict fields no longer
 read only the last one. The row's `subtype` is the first non-`success` subtype of any turn (else the last turn's, as
-before); new rows with two or more results also carry `result_subtypes`, the list of every turn's subtype. `lead_cap_hit`
-(and so `cap_hit`) is true if any turn ended in `error_max_budget_usd`. `env_failure` scans every error result for the
-login/quota text. The cost rule (summed counters, cumulative cost) and the crash check (#769, which judges the last
-turn's subtype) are unchanged. Limit: a row written before this note has no `result_subtypes`, so a replay from that row
-alone sees only the stored last-turn `subtype` and cannot show a first-turn error; only the stream can. `recompute_rows`
-never rewrites a stored `subtype` / `lead_cap_hit`. The 22 published rows (`p4dev` 6, `p4final` 16) are single-result,
-all `success`, so none changes.
+before); no new row field is added. `lead_cap_hit` (and so `cap_hit`) is true if any turn ended in
+`error_max_budget_usd`. `env_failure` scans every error result for the login/quota text; when it stops a unit whose
+several results cannot be summed (`rc` not 0, or the stream goes on after the last result) the lead's spend is unknown,
+so the row stays `cost_complete` false with `usd` null instead of recording $0. The cost rule (summed counters,
+cumulative cost) and the crash check (#769) are unchanged. A replay from a row alone passes the stored (worst) `subtype`
+to the crash check where the stream passes the last turn's, which can only be more conservative. Rows written before
+this note hold the last turn's `subtype`, so a first-turn error among several results is visible only in the stream.
+`recompute_rows` never rewrites a stored `subtype` / `lead_cap_hit`. The 22 published rows (`p4dev` 6, `p4final` 16)
+are single-result, all `success`, so none changes.
 
 Retained development replay (same values for all rows and clean rows):
 

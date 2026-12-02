@@ -22,3 +22,6 @@ second = {"type": "result", "session_id": sid, "subtype": "success", "is_error":
                                "cacheCreationInputTokens": 6}}}
 print(json.dumps(first))
 print(json.dumps(second))
+if os.environ.get("P4_FAKE_CUT") == "1":      # the stream goes on after the last result: a turn was cut off
+    print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {"id": "cut", "usage": {}}}))
+sys.exit(int(os.environ.get("P4_FAKE_RC", "0")))

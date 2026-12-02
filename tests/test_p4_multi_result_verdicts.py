@@ -26,13 +26,15 @@ def turns(first_subtype, is_error=False, text=""):
 
 # ---- end to end through step(): the real reproduction (the old code reads only the last result) --------------------
 
-def run_first_row(fake_engine, monkeypatch, tmp_path, subtype, is_error=False, text=""):
+def run_first_row(fake_engine, monkeypatch, tmp_path, subtype, is_error=False, text="", rc=0, cut=False):
     a, ts, _ = _r2_engine(fake_engine, monkeypatch, tmp_path, _ledger())
     fake = ROOT / "tests" / "fakes" / "p4_lead_multi.py"
     monkeypatch.setattr(P.r5.r3, "lead_argv", lambda *x, **k: [sys.executable, str(fake)])
     monkeypatch.setenv("P4_FAKE_FIRST_SUBTYPE", subtype)
     monkeypatch.setenv("P4_FAKE_FIRST_IS_ERROR", "1" if is_error else "0")
     monkeypatch.setenv("P4_FAKE_FIRST_TEXT", text)
+    monkeypatch.setenv("P4_FAKE_RC", str(rc))
+    monkeypatch.setenv("P4_FAKE_CUT", "1" if cut else "0")
     P.run_experiment(a, ts, P.schedule(ts, 1, ("self",), 1))     # may stop on an env failure: the first row is what counts
     return P.read_jsonl(a.out)[0]
 
@@ -41,7 +43,6 @@ def test_row_subtype_shows_a_first_turn_error_behind_a_last_turn_success(fake_en
     row = run_first_row(fake_engine, monkeypatch, tmp_path, "error_max_turns")
     assert row["lead_result_count"] == 2
     assert row["subtype"] == "error_max_turns"
-    assert row["result_subtypes"] == ["error_max_turns", "success"]
     assert row["lead_usd"] is not None       # the cost rule is untouched: both turns still sum and agree
 
 
@@ -56,9 +57,27 @@ def test_env_failure_sees_a_quota_stop_in_the_first_turn(fake_engine, monkeypatc
     assert row["env_stop"] == "quota" and row["environment_error"] is True
 
 
+def test_first_turn_quota_with_a_trusted_sum_is_charged_what_the_lead_spent(fake_engine, monkeypatch, tmp_path):
+    row = run_first_row(fake_engine, monkeypatch, tmp_path, "success", True, "You've hit your usage limit")
+    assert row["lead_usd"] == pytest.approx(0.15)
+    assert row["cost_complete"] is True and row["usd"] == pytest.approx(0.15)
+
+
+@pytest.mark.parametrize("rc, cut", [(1, False), (0, True)])
+def test_env_stop_never_turns_an_unknown_lead_spend_into_a_known_zero(fake_engine, monkeypatch, tmp_path, rc, cut):
+    """The sum of several results is untrusted (rc != 0, or the stream goes on after the last result): the lead's
+    spend is unknown, and a first-turn quota stop must not record usd 0 / cost_complete True for it."""
+    row = run_first_row(fake_engine, monkeypatch, tmp_path, "success", True, "You've hit your usage limit", rc, cut)
+    assert row["env_stop"] == "quota" and row["environment_error"] is True
+    assert row["lead_usd"] is None
+    assert row["cost_complete"] is False and row["usd"] is None and row["episode_usd"] is None
+    replayed = P.recompute_rows([row])[0]       # the stored row and its replay agree
+    assert (replayed["cost_complete"], replayed["usd"], replayed["lead_usd"]) == (False, None, None)
+
+
 def test_clean_two_turn_unit_is_unchanged(fake_engine, monkeypatch, tmp_path):
     row = run_first_row(fake_engine, monkeypatch, tmp_path, "success")
-    assert row["subtype"] == "success" and row["result_subtypes"] == ["success", "success"]
+    assert row["subtype"] == "success"
     assert row["lead_cap_hit"] is False and not row.get("env_stop")
 
 
@@ -99,64 +118,55 @@ def test_budget_stop_is_not_an_environment_failure_in_any_turn():
     (["success", "success"], "success", False),
     ([None, "success"], "success", False)])
 def test_worst_subtype_and_cap_hit_over_turns(subtypes, worst, cap):
-    fin = {"subtype": subtypes[-1], "lead_result_subtypes": subtypes}
+    fin = {"subtype": subtypes[-1], "lead_turns": [{"subtype": x} for x in subtypes]}
     assert P.worst_subtype(fin) == worst and P.budget_cap_hit(fin) is cap
 
 
-def test_a_result_without_a_list_is_judged_on_its_own_subtype():
+def test_a_result_without_turns_is_judged_on_its_own_subtype():
     assert P.worst_subtype({"subtype": "error_max_turns"}) == "error_max_turns"
     assert P.budget_cap_hit({"subtype": "error_max_budget_usd"}) is True
     assert P.worst_subtype({}) is None and P.budget_cap_hit({}) is False
 
 
+def test_worst_subtype_reads_the_subtype_only_not_is_error():
+    fin = {"subtype": "success", "lead_turns": [{"subtype": "success", "is_error": True}, {"subtype": "success"}]}
+    assert P.worst_subtype(fin) == "success"
+
+
 def test_lead_result_keeps_the_last_subtype_for_the_cost_rule():
-    """Rule v2 and #769 read `subtype` of the merged result as the last turn's; only the new list carries the rest."""
+    """Rule v2 and #769 read `subtype` of the merged result as the last turn's; `lead_turns` carries every turn."""
     fin = P.lead_result(stream_of(*turns("error_max_turns")), 0)
-    assert fin["subtype"] == "success" and fin["lead_result_subtypes"] == ["error_max_turns", "success"]
+    assert fin["subtype"] == "success" and [t["subtype"] for t in fin["lead_turns"]] == ["error_max_turns", "success"]
     assert P.LeadCost().observe(fin, True)["lead_usd"] == pytest.approx(0.1193798)
 
 
 def test_single_result_stream_gets_no_new_keys():
-    fin = P.lead_result(stream_of(TWO_TURN[0]))
-    assert "lead_result_subtypes" not in fin and "lead_turns" not in fin
+    assert "lead_turns" not in P.lead_result(stream_of(TWO_TURN[0]))
 
 
-# ---- replay from the row alone must agree with replay from the stream --------------------------------------------
+# ---- replay from the row alone: the row stores only the worst `subtype`; the cost verdict must agree with the stream
 
-def stream_row(subtypes):
+def stream_and_row(subtypes):
     first, second = turns(subtypes[0])
     second["subtype"] = subtypes[1]
     fin = P.lead_result(stream_of(first, second), 0)
     row = v2_row(fin)
-    row.update(subtype=P.worst_subtype(fin), result_subtypes=P.result_subtypes(fin), rc=0)
+    row.update(subtype=P.worst_subtype(fin), rc=0)
     return fin, row
 
 
 @pytest.mark.parametrize("subtypes", [["error_max_budget_usd", "success"], ["success", "error_max_budget_usd"],
-                                      ["error_max_turns", "success"], ["success", "success"]])
-def test_row_replay_reaches_the_same_verdicts_as_the_stream(subtypes):
-    fin, row = stream_row(subtypes)
-    again = P.fin_from_row(row)
-    assert P.budget_cap_hit(again) == P.budget_cap_hit(fin)
-    assert P.worst_subtype(again) == P.worst_subtype(fin)
-    assert again["subtype"] == subtypes[-1]       # the crash check keeps judging the last turn, as the stream does
-
-
-def test_row_replay_cost_verdict_equals_the_stream_replay(tmp_path):
-    fin, row = stream_row(["error_max_turns", "success"])
-    out = replay(tmp_path, [row])[0]
-    assert out["lead_usd"] == pytest.approx(0.1193798) and out["cost_errors"] == []
-    assert out["subtype"] == "error_max_turns"       # recompute leaves the stored verdict fields alone
-
-
-def test_row_written_before_the_fix_cannot_show_a_first_turn_error(tmp_path):
-    """Documented limit: a multi-result row from before #770 stores only the last turn's subtype and no list, so a
-    row-only replay (no stream) sees `success` and no cap hit even when turn 1 hit the budget. The stream shows it."""
-    old = {k: v for k, v in v2_row(P.lead_result(stream_of(*turns("error_max_budget_usd")), 0)).items()
-           if k != "result_subtypes"}
-    old["subtype"] = "success"
-    assert P.budget_cap_hit(P.fin_from_row(old)) is False
-    assert P.budget_cap_hit(P.lead_result(stream_of(*turns("error_max_budget_usd")), 0)) is True
+                                      ["error_max_turns", "success"], ["success", "success"],
+                                      ["error_during_execution", "error_max_turns"]])
+def test_row_replay_and_stream_replay_agree_on_cost(tmp_path, subtypes):
+    from test_p4_costs import artifacts_with
+    fin, row = stream_and_row(subtypes)
+    from_row = replay(tmp_path, [row])[0]
+    artifacts = artifacts_with(tmp_path / "a", stream_of(*turns(subtypes[0])[:1], dict(turns(subtypes[0])[1], subtype=subtypes[1])))
+    from_stream = P.recompute_rows([{**row, "streams": {"dir": "u1"}}], artifacts)[0]
+    for key in ("lead_usd", "cost_errors", "cost_complete", "usd"):
+        assert from_row[key] == from_stream[key], key
+    assert from_row["subtype"] == P.worst_subtype(fin)       # recompute leaves the stored verdict alone
 
 
 def test_recompute_with_streams_does_not_rewrite_stored_verdicts(tmp_path):

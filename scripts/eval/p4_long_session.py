@@ -141,9 +141,8 @@ def lead_result(stdout: str, rc: int | None = None) -> dict:
         merged["lead_result_error"] = "; ".join(filter(None, [merged.get("lead_result_error"), CRASH_ZERO_ERROR]))
     merged["lead_summed_usage"] = summed
     merged["lead_result_count"] = len(results)
-    # #770: every turn's verdict, so a first-turn error is not hidden behind the last turn's `success`. The list goes
-    # into the row (`result_subtypes`); `lead_turns` (with the error text) only feeds `env_failure` and is never stored.
-    merged["lead_result_subtypes"] = [r.get("subtype") for r in results]
+    # #770: every turn's verdict, so a first-turn error is not hidden behind the last turn's `success`. In memory
+    # only (the row stores just the worst `subtype`): it feeds `worst_subtype`, `budget_cap_hit` and `env_failure`.
     merged["lead_turns"] = [{k: r.get(k) for k in ("subtype", "is_error", "result")} for r in results]
     if len({r.get("session_id") for r in results}) != 1:
         merged["session_id"] = None
@@ -152,13 +151,16 @@ def lead_result(stdout: str, rc: int | None = None) -> dict:
 
 def result_subtypes(fin: dict) -> list:
     """#770: the `subtype` of every `result` of the invocation, in order (one entry for a single result)."""
-    listed = fin.get("lead_result_subtypes")
-    return list(listed) if isinstance(listed, list) and listed else [fin.get("subtype")]
+    turns = fin.get("lead_turns")
+    return [t.get("subtype") for t in turns] if isinstance(turns, list) and turns else [fin.get("subtype")]
 
 
 def worst_subtype(fin: dict):
     """#770: the row's `subtype`: the first turn's error subtype if any turn did not end in "success", else the last
-    turn's subtype (as before). A single result is unchanged. A later `success` no longer hides an earlier failure."""
+    turn's subtype (as before). A single result is unchanged. A later `success` no longer hides an earlier failure.
+    Reads `subtype` only, never `is_error`; a turn whose subtype is None (or not a string) is skipped, so a later
+    `success` still covers it. Same as the old single-result reading. A replay from a row alone passes this (worst)
+    subtype to the crash check (#769) where the stream passes the last turn's: it can only be more conservative."""
     subtypes = result_subtypes(fin)
     return next((s for s in subtypes if isinstance(s, str) and s != "success"), subtypes[-1])
 
@@ -937,8 +939,6 @@ class Episode:
         row.update(self.lead_cost.observe(fin, row["session_match"]))
         lead = row["lead_usd"]
         child = r5.r2.hub_cost(self.iso.hub)
-        if fin.get("lead_result_count", 1) > 1:
-            row["result_subtypes"] = result_subtypes(fin)        # #770; single-result rows keep their old shape
         row.update({"rc": rc, "subtype": worst_subtype(fin), "lead_usd": lead,
                     "ccx_usd": round(child["usd"] - self.child_total, 6),
                     "ccx_review_usd": round(child["review_usd"] - self.review_total, 6),
@@ -1007,8 +1007,11 @@ class Episode:
         if env_kind:
             # #509: a login/quota failure is an environment error, not an unknown cost. Record what was actually
             # spent (the failed call usually cost nothing), never the reservation, and let the run stop on it.
-            row.update({"env_stop": env_kind, "environment_error": True, "cost_complete": True,
-                        "usd": round(row["known_usd"], 6)})
+            row.update({"env_stop": env_kind, "environment_error": True})
+            if lead is not None or fin.get("lead_result_count", 1) < 2:
+                row.update({"cost_complete": True, "usd": round(row["known_usd"], 6)})
+            # #770: with several results the lead's spend may be unknown (rc != 0, a cut stream): known_usd then leaves
+            # it out, so the row stays cost-incomplete, as the replay judges it, instead of recording a false $0.
         row["episode_usd"] = round(self.lead_total + self.child_total, 6) if row["cost_complete"] else None
         if self.first_context is None:
             self.first_context = row["context_first"]
@@ -1214,12 +1217,6 @@ def fin_from_row(row: dict) -> dict:
            # through a non-success subtype (rows written before #769 have no `lead_result_error` for it).
            "subtype": row.get("subtype"),
            "modelUsage": {"all": {v: usage.get(k) for k, v in USAGE_COUNTERS.items()}}}
-    if isinstance(row.get("result_subtypes"), list) and row["result_subtypes"]:
-        # #770: `subtype` in the row is the worst turn's, but `usage` above is the last turn's: judge the crash shape
-        # on the last turn's subtype, as the stream replay does. Rows written before #770 carry no list: only the
-        # stored `subtype` (the last turn's then) is known, so a first-turn error among several results is invisible.
-        fin["lead_result_subtypes"] = list(row["result_subtypes"])
-        fin["subtype"] = row["result_subtypes"][-1]
     if "lead_summed_usage" in row:
         # Rule v2 rows keep the summed counters apart from the last result's raw usage.
         fin["lead_summed_usage"] = row["lead_summed_usage"]
