@@ -293,6 +293,40 @@ _BOOL_WORDS = ("or", "and", "not")
 _CMD_SEP = ("&&", "||", "|", ";", "&")
 
 
+# #834: a token that is plainly a Windows file path: an optional drive or leading dot, then names joined by single
+# backslashes. Nothing else (quote, escape, glob, operator, regex class) is ever rewritten.
+_WIN_PATH_TOKEN = re.compile(r"[A-Za-z]:(?:\\[\w.\-]+)+|[\w.\-]+(?:\\[\w.\-]+)+")
+_NOT_PLAIN = set("\"'`$*?[]{}()<>|&;!#~%^\0\r\n\t")
+
+
+def bash_form(check: str, windows: bool | None = None) -> str:
+    """#834: the `--check` as a Git Bash sub-agent can write it. ccx runs the check under cmd.exe, so a Windows check
+    spells paths with backslashes; Bash reads a backslash as an escape, so the sub-agent writes slashes, and a
+    `Bash(<check>)` allow rule only matches the exact text. Returns the check with the backslashes of its plain file
+    path tokens (`.venv\\Scripts\\python.exe`, `C:\\py\\python.exe`) turned into `/`, only on Windows. Whenever
+    anything is uncertain the check comes back unchanged and the caller adds no rule: any quote, escape or `\\\\`,
+    a UNC path, a trailing backslash, a glob, an operator, `$`, a backslash outside a path token, a token that
+    could be a regex (`a\\d`), or a path with no drive, leading dot or file extension (`tests\\sub`)."""
+    if not (os.name == "nt" if windows is None else windows) or "\\" not in check:
+        return check
+    if _NOT_PLAIN & set(check) or "\\\\" in check or check.rstrip().endswith("\\"):
+        return check
+    parts = re.split(r"(\s+)", check)
+    for i, tok in enumerate(parts):
+        if "\\" not in tok:
+            continue
+        if not _WIN_PATH_TOKEN.fullmatch(tok):
+            return check
+        segs = tok.split("\\")
+        anchored = bool(re.match(r"[A-Za-z]:|\.", tok))
+        if not anchored and (not re.search(r"\.\w", tok) or any(len(x) == 1 for x in segs[1:])):
+            return check
+        if any(not x or x == "." for x in segs[1:]):
+            return check
+        parts[i] = tok.replace("\\", "/")
+    return "".join(parts)
+
+
 def quote_k_expr(cmd: str) -> str:
     """A pytest `-k` / `-m` expression written without quotes (`-k undo or verify or verdict`) reached pytest as
     `-k undo` plus the paths `or`, `verify`, ... (exit 4: two units of the P1-10 audit judged "not ok" for that).
