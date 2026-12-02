@@ -118,8 +118,8 @@
           "arm": "ccx",
           "run": "r5g",
           "right": "18/20",
-          "usd_per_success": null,
-          "wall_median_s": null
+          "usd_per_success": "0.131",
+          "wall_median_s": "265"
         },
         {
           "arm": "ccx",
