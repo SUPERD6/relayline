@@ -231,6 +231,10 @@ class Outcome:
     started_at: str | None = None
     first_event_at: str | None = None
     startup_seconds: float | None = None
+    # #817 (Claude only, never written to a record): the last request's own usage (`result.usage`) when `usage` above
+    # is the session's `modelUsage` totals; None when `usage` came from `result.usage` alone (no modelUsage), which a
+    # resumed session must not have an earlier total subtracted from
+    cumulative_from: dict | None = None
 
 
 # Usage is normalized to the same four buckets for every agent (billing differs per bucket):

@@ -532,7 +532,38 @@ Two numbers are kept per attempt and they are not the same thing:
 - `cost_usd` is **what the CLI reports itself** (Claude's `total_cost_usd` in the final `result` event; the last
   `result` of a stream is the one read). Codex and DeepSeek print no dollar figure, so theirs is empty and only the
   estimate exists. A run through a provider keeps it empty too, since the CLI would price it with its own vendor's
-  table.
+  table. When a Claude session is resumed it is the attempt's own part, not the session's running total (below).
+
+**A resumed Claude session (#817).** After `--resume` (a retry or escalation inside a run, `ccx resume`, an automatic
+continue, `--seat`, a `ccx task` queue step) the CLI's `modelUsage` and `total_cost_usd` are the **whole session's**
+running totals, so counting each attempt's numbers as its own added the session's earlier part again on every link
+(three links with running output 1,145 / 1,823 / 2,594 were booked as 5,562; a real chain showed 2.1 to 2.5 times the
+CLI's last total). Before the attempt starts, ccx now reads the session's last `cost-state` line from its transcript
+(`<CLAUDE_CONFIG_DIR>/projects/<folder>/<session>.jsonl`, found by the working folder, else by session id in any project
+folder) and, when the attempt ends, subtracts it from the CLI's totals: `usage`, `cost_usd` and so `ae_usd`, `--max-usd`,
+the receipt, the ledger, `ccx stats` / `ccx report` and routing learning see only this attempt. The numbers stay exactly
+as the CLI reported them (the running total, as before this change) whenever the earlier total is not certain:
+
+- the session file or its `cost-state` line is not found, cannot be read (including a Windows path too long to open),
+  is cut or broken, or has a different shape (`cost-state` is Claude Code's own bookkeeping, not a documented
+  interface; it matched the CLI's result in 8 of 8 attempts of three chains on Claude Code 2.1.309 and 2.1.316);
+- any token count or the cost in the CLI's report is **smaller** than the earlier total (not one session's running
+  count): nothing is clamped to zero, the whole difference is dropped;
+- the CLI's report has no `modelUsage` (then its `usage` can be one round alone, and subtracting a session total from
+  that gives too little), or the reported total is smaller than the earlier total plus the report's own last request
+  (field by field);
+- the run is a `--fork` (the copied session's counting is not known), or the CLI answers with another session id.
+
+Only `--fork` is left out. Every other path that resumes a Claude session subtracts in the same way, because it
+resumes the same session file: the fix round, merge fix, the `discuss` second round, and a session whose built-in
+sub-agents ran (their use is in `modelUsage` and in `cost-state` alike). Those paths have **not been checked on a real
+run**; the mechanism is the same and the guards above apply to them. Not verified either: a session id that has a
+file in two project folders (the one under the working folder is taken first), Windows paths too long to open (the
+numbers stay as reported), and any Claude Code version other than 2.1.309 and 2.1.316. A session that another process
+(e.g. an interactive `claude --resume`) resumes at the same time is not handled: the total is read once, just before
+the CLI starts, so spend written in between is counted for this attempt. Ledger rows written before this change are
+not rewritten: a resumed attempt in an old row still shows the running total. When the earlier total could not be read,
+the number is the session's running total, and there is no marker saying so.
 
 The caps and the ledger use the estimate because it exists for every vendor and for runs the CLI never finished (a
 killed run has no `result` event), and because routing and `--max-usd` need one yardstick across vendors. The CLI figure
