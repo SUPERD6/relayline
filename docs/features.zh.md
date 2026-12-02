@@ -368,8 +368,11 @@ agent 事件（每个事件就是一次请求）。仍按统一价的，一类�
 selfrun 行（`ae_usd` 写进账本）。另一类本来就是假设性估算：`ccx trial`、`ccx context`、`ccx tokenflow`、`ccx lead`、
 `ccx discuss`（`discuss.py`）、方案里的花费估算（`plan.py`）、`report.py` 里的节省和阶梯数字，以及
 `scripts/eval/j0_baseline.py`。配额探测只是一次远低于 10 万 token 的小请求，不需要分档。这些都不改变通过/不通过的
-判定，只影响美元数字；#794 之前写入的账本行不回写。已知问题（#813）：补记被杀运行时读的是整份会话 transcript，
-续用同一会话时以前的请求也会算进去，其中 Haiku 长提示部分现在按 5 倍计。评测口径的 lead 成本
+判定，只影响美元数字；#794 之前写入的账本行不回写。自 #813 起，补记被杀运行只算被杀的那一次尝试：读会话 transcript 里时间戳
+不早于该次尝试开始时间（`current.t0`，本机 `time.time()` 秒）的行，续用同一会话时以前的请求不再算进来（时间戳缺失或
+读不懂的行保留；没有 transcript、或窗口里没有行时没有用量）。仍有的限制：进程被硬杀时 transcript 最后几行
+是否已写盘无法验证；`ephemeral` 运行没有 transcript；`sessions.archive=after_run` 在运行定稿后会把 transcript 移走，
+所以只有被杀后立即补记才读得到。评测口径的 lead 成本
 （`scripts/eval/p4_long_session.py` 的 `LeadCost`，#791）用的是 CLI 自报的 `total_cost_usd`，不经过 `price_usd`，
 已含分档，不受影响；`ccx/leadcost.py` 是 `ccx lead` 命令的展示，对假设的读写按统一价算。
 
@@ -440,7 +443,7 @@ DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / m
 | B3：`[subagent] clean = true` | 干净子智能体对比日常配置，2026-10-31 | **Fail**：30 对，做对 27/30，基线 30/30；输 3 对，最多允许 2 对。prompt 总量比 1.100。[报告](research/2026-10-31-b3-lean-switches.zh.md) · [预登记计划](research/2026-10-30-b3-lean-switches-plan.zh.md) |
 | B3：`[subagent] codex_lean_tools = true` | 少给 Codex 工具对比日常配置，2026-10-31 | 按登记规则 **Fail**：30 对，做对 29/30，基线 30/30；事后解读未定（登记 50 对，只有 30 对干净）。prompt 总量比 0.882，未证明可靠节省。[报告](research/2026-10-31-b3-lean-switches.zh.md) · [预登记计划](research/2026-10-30-b3-lean-switches-plan.zh.md) |
 | 修复轮复审聚焦：`[review] fix_rereview = "focus"` | 全量与聚焦复审回放，40 对，2026-10-28 | **Fail**（回放门槛没过）：配对中位仅省 2.4 秒，低于 10 秒门槛；保住 9/10 次救回。记录的 33 条 must 中 focus 漏 24 条、full 重跑漏 21 条；各只回放一次，分不出噪声。[决定及方法：2026-10-28 行](DECISIONS.md) |
-| 主导选模型：`ccx2@auto` / `--lead-model auto`；`lead.model_by_task = true` | 按任务选主导模型对比固定模型，r6a | **Unknown**：每组 n=10、仅一轮，三组均做对 9/10；总费用 ccx2 $1.0126、ccx2@auto-medium $1.499、ccx2nc $0.9122；auto 比 ccx2 高约 48%，墙钟中位 201.1 秒。[原始汇总及配对对比](../bench/results/r5-dev-summary.json)；[数据说明](../bench/README.zh.md)未对 r6a 下公开结论，未找到预登记门槛。[2026-10-28 决定行](DECISIONS.md)及 [CHANGELOG](../CHANGELOG.md)说明：难度若来自参考答案改动档，只是理想上限（oracle），仅事先估时的任务可用于启用决定。它不同于正常的 `ccx route` 选择。 |
+| 主导选模型：`ccx2@auto` / `--lead-model auto`；`lead.model_by_task = true` | 按任务选主导模型对比固定模型，r6a | **Unknown**：每组 n=10、仅一轮，三组均做对 9/10；总费用 ccx2 $1.0126、ccx2@auto-medium $1.499、ccx2nc $0.9122；auto 比 ccx2 高约 48%，墙钟中位 187.2 秒。[原始汇总及配对对比](../bench/results/r5-dev-summary.json)；[数据说明](../bench/README.zh.md)未对 r6a 下公开结论，未找到预登记门槛。[2026-10-28 决定行](DECISIONS.md)及 [CHANGELOG](../CHANGELOG.md)说明：难度若来自参考答案改动档，只是理想上限（oracle），仅事先估时的任务可用于启用决定。它不同于正常的 `ccx route` 选择。 |
 | 热车道：`ccx batch --lanes N` / `[lanes] default` | 2/3 车道对比十路并行和一次合做，2026-10-25 | **不推荐默认启用**（报告建议，无预登记门槛）：每组 2 轮，均做对 10/10。子智能体费用比十个新运行低约 40%，但为一次合做的 4–5 倍；墙钟 82–101 秒，并行 28–43 秒。仅一类任务的描述性结果，不是正式预登记 Pass/Fail 门槛。[报告](research/2026-10-25-warm-lanes.zh.md) |
 | 测试型审查：`review.mode = "tests"` | 预登记第二轮（最后一轮），回放 pg3b 29 张收据（15 错、14 对），pin `b7f9463`；本行数字来自事后诊断报告 | **Fail**：确认抓错 0/15；即使把错题中 7 个 Unknown 都算抓到，也只有 7/15 = 46.7%，低于 50%。正确题中 5/14 为 Unknown。第一轮 **Unknown**：抓错 0/15、25/29 Unknown。[诊断报告](research/2026-11-05-p2-r2-diagnostics.zh.md)；[未变的预登记门槛及第一轮结果（预登记分支，仅中文）](https://github.com/SUPERD6/relayline/blob/prereg/optimize-20261104/docs/research/prereg/2026-11-04-p2-r2.zh.md) |
 

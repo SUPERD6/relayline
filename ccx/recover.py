@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from . import ledger
-from .config import Paths, claude_home, codex_home
+from .config import Paths, codex_home
 from .runners import pid_alive, usage_dict
 
 STALE_SEC = 600            # no heartbeat for this long, and liveness can't be checked: the run is gone
@@ -82,32 +82,26 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None) -> tuple[di
     return spent, total
 
 
-def _claude_partial(stdout: str, sid: str | None, cwd: Path | None) -> tuple[dict, list[str]]:
+def _claude_partial(stdout: str, sid: str | None, cwd: Path | None, since: float = 0.0) -> tuple[dict, list[str]]:
     """(usage summed from the assistant events, the lines they were read from): the stream if it has any, else the
-    session's transcript. The lines also give each request's own usage (`close_dead` prices them per request)."""
+    session's transcript, only the rows stamped at or after `since` (this attempt's start; a resumed session's
+    transcript also holds the earlier attempts, #813; see reqstats.attempt_lines). The lines also give each request's
+    own usage (`close_dead` prices them per request)."""
     lines = stdout.splitlines()
     u = _claude_usage(lines)
     if not any(u.values()) and sid and cwd:
-        from .transcript import claude_project_dirs
-        f = next((d / f"{sid}.jsonl" for d in claude_project_dirs(Path(cwd), claude_home())
-                  if (d / f"{sid}.jsonl").exists()), Path(cwd) / f"{sid}.jsonl")
-        try:
-            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
-            u = _claude_usage(lines)
-        except OSError:
-            pass
+        from .reqstats import attempt_lines
+        lines = attempt_lines(stdout, sid, cwd, since)
+        u = _claude_usage(lines)
     return u, lines
 
 
-def partial_usage(cli: str, sid: str | None, stdout: str = "", cwd: Path | None = None, since: float = 0.0,
-                  before: dict | None = None) -> tuple[dict, dict | None]:
-    """What an attempt that ended without its final usage line spent: (usage, Codex's running total to remember
-    for the session, or None). Claude: its assistant events (stream, else transcript). Codex: its per-request
-    records since the attempt began (`since`); older Codex without them: the growth of its running total over
-    `before`, the total already counted for the session."""
+def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: float,
+             before: dict | None) -> tuple[dict, dict | None, list[str]]:
+    """`partial_usage`'s result plus, for Claude, the lines the usage was read from (read once, not twice)."""
     if cli == "claude":
-        u, _lines = _claude_partial(stdout, sid, cwd)
-        return (u if any(u.values()) else {}), None
+        u, lines = _claude_partial(stdout, sid, cwd, since)
+        return (u if any(u.values()) else {}), None, lines
     if cli == "codex" and sid:
         from .agents.codex import _codex_growth
         spent, total = _codex_attempt(sid, since)
@@ -115,10 +109,19 @@ def partial_usage(cli: str, sid: str | None, stdout: str = "", cwd: Path | None 
             total = None                   # an older reading than what is counted already: keep the baseline
         if spent:
             return usage_dict(fresh=max(0, spent["input"] - spent["cached"]), cached=spent["cached"],
-                              out=spent["output"]), total or before
+                              out=spent["output"]), total or before, []
         if total:
-            return _codex_growth(total, before or {}), total
-    return {}, None
+            return _codex_growth(total, before or {}), total, []
+    return {}, None, []
+
+
+def partial_usage(cli: str, sid: str | None, stdout: str = "", cwd: Path | None = None, since: float = 0.0,
+                  before: dict | None = None) -> tuple[dict, dict | None]:
+    """What an attempt that ended without its final usage line spent: (usage, Codex's running total to remember
+    for the session, or None). Claude: its assistant events (stream, else the transcript's rows since the attempt
+    began, `since`). Codex: its per-request records since the attempt began (`since`); older Codex without them:
+    the growth of its running total over `before`, the total already counted for the session."""
+    return _partial(cli, sid, stdout, cwd, since, before)[:2]
 
 
 def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
@@ -135,14 +138,14 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     cur = rec.get("current") or {}
     if cur and len(rec.get("attempts") or []) <= int(cur.get("n", 0)):
         cli, sid = cur.get("cli") or cur.get("agent"), rec.get("session_id")
-        u, total = partial_usage(cli, sid, cwd=Path(rec["cwd"]) if rec.get("cwd") else None,
-                                 since=float(cur.get("t0") or 0), before=cur.get("before") or _codex_seen(rec).get(sid))
+        cwd = Path(rec["cwd"]) if rec.get("cwd") else None
+        since = float(cur.get("t0") or 0)         # time.time() when delegate started this attempt (wall clock)
+        u, total, lines = _partial(cli, sid, "", cwd, since, cur.get("before") or _codex_seen(rec).get(sid))
         req_usages = None
         if cli == "claude" and u:
             try:           # a request over the model's long-prompt threshold is priced higher (#759, #794)
                 from . import reqstats
-                req_usages = reqstats.claude_request_usages(
-                    _claude_partial("", sid, Path(rec["cwd"]) if rec.get("cwd") else None)[1])
+                req_usages = reqstats.claude_request_usages(lines)
             except Exception:  # noqa: BLE001 — only refines the estimate; without it the flat price stays
                 req_usages = None
         ae = learn.price_usd(p, cur["agent"], cur["model"], u, ts=cur.get("t0"), requests=req_usages) if u else None

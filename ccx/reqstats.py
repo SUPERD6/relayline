@@ -152,6 +152,51 @@ def claude_request_usages(lines) -> list[dict]:
     return [by_id[k] for k in order]
 
 
+def attempt_lines(stdout: str, sid: str | None, cwd: Path | str | None, since: float = 0.0) -> list[str]:
+    """The assistant lines of ONE Claude attempt, for `claude_request_usages` / recover's sums (#813): the session's
+    transcript rows stamped at or after `since` (the attempt's start, `time.time()` seconds), else `stdout`'s lines.
+
+    The transcript is one file per session and a resumed session appends to it under the same session id, so the id
+    cannot tell this attempt's messages from an earlier one's; the row's `timestamp` can. Rules, each tested:
+    - `timestamp` is ISO 8601 as the CLI writes it (`...Z` or `+hh:mm`; a value with no offset is read as this
+      machine's local time, like usage._ts); a row stamped before `since` is dropped, equal to `since` is kept;
+    - a row with no usable timestamp (missing, not a string, unparseable) is kept: it cannot be shown to be old, and
+      keeping it is what reading the whole file did before;
+    - `since` of 0 (the default) keeps every row;
+    - no transcript (ephemeral run, `sessions.archive=after_run` moved it, file missing, unreadable, a Windows path
+      that cannot be opened), or no row left in the window: `stdout.splitlines()`, exactly what callers had before.
+    The window has a lower bound only: it is right for the LATEST attempt of a session. Asking for an earlier attempt
+    with its own start would also return every later attempt's rows.
+    Never raises. Only assistant rows with a `usage` are returned, the only ones its callers read."""
+    fallback = stdout.splitlines()
+    if not (sid and cwd):
+        return fallback
+    try:
+        from .config import claude_home
+        from .transcript import claude_project_dirs
+        from .usage import _ts
+        root = Path(cwd)
+        f = next((d / f"{sid}.jsonl" for d in claude_project_dirs(root, claude_home())
+                  if (d / f"{sid}.jsonl").exists()), root / f"{sid}.jsonl")
+        kept = []
+        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            if '"assistant"' not in line or '"usage"' not in line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(e, dict) or e.get("type") != "assistant":
+                continue
+            stamp = e.get("timestamp")
+            t = _ts(stamp) if since and isinstance(stamp, str) else None
+            if t is None or t >= since:
+                kept.append(line)
+        return kept or fallback
+    except Exception:  # noqa: BLE001 — a missing or odd transcript means "no transcript", never an error
+        return fallback
+
+
 def codex_inputs(sid: str | None, since: float, home: Path | None = None) -> list[int]:
     """One entry per request the Codex session made since `since` (the attempt's start), from its rollout file."""
     if not sid:
