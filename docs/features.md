@@ -380,6 +380,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      nothing about the work: the result is `check_broken` ("check program not found: <name>"), with no climb; see
      [check-shell.md](check-shell.md#check-program-not-found).
    - Codex is out of quota: Claude takes over (experimental: tested with stand-ins only, no real quota stop seen yet).
+   - The account can't use a model: if the price table rates it, ccx remembers that and moves to the cheapest usable
+     model of the same agent at least as able (the best one left when none is). If the price table does not rate it
+     (a new or mistyped name, from `--model` or your own tiers.toml), ccx cannot tell what is as able, so it swaps
+     nothing: the run fails (exit code 2, kind `model`) and says which model, what the CLI answered and which models
+     of that agent it rates (#841). Tested with stand-ins only.
    - A timeout or crash: `ccx resume <run_id>` continues (as does `ccx task resume` for a checkpointed task),
      keeping the run's label, acceptance check and review setting (`ccx resume` takes `--check` / `--review` to
      change them; `ccx task resume` always keeps them).

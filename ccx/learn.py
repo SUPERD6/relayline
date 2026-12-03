@@ -270,12 +270,15 @@ def is_unavailable(p: Paths, agent: str, model: str) -> bool:
 
 
 def substitute(p: Paths, agent: str, model: str, effort: str) -> tuple[str, str] | None:
-    """Cheapest rung of the same agent, at least as able as agent:model:effort, on a model this account can use."""
+    """Cheapest rung of the same agent, at least as able as agent:model:effort, on a model this account can use.
+    None for a model the price table has no rung for: its ability is unknown, so no rung is "at least as able" (#841)."""
     tr = module(p, "routing")
     pri, st = tr.load_priors(), tr.load_state()
     rows = sorted((r for r in pri["rungs"] if r["agent"] == agent), key=lambda r: r["theta"])
     base = next((r["theta"] for r in rows if r["model"] == model and r["effort"] == effort),
-                next((r["theta"] for r in rows if r["model"] == model), 0))
+                next((r["theta"] for r in rows if r["model"] == model), None))
+    if base is None:
+        return None
     for r in rows:
         if r["model"] != model and r["theta"] >= base and not tr.unavailable(st, agent, r["model"]):
             return r["model"], r["effort"]
@@ -283,6 +286,23 @@ def substitute(p: Paths, agent: str, model: str, effort: str) -> tuple[str, str]
         if r["model"] != model and not tr.unavailable(st, agent, r["model"]):
             return r["model"], r["effort"]
     return None
+
+
+def unrated_refusal(p: Paths, agent: str, model: str) -> str | None:
+    """What to say when this account can't use a model `substitute` knows no ability for; None when it is rated (or
+    the price table can't be read: then nothing is claimed about it)."""
+    try:
+        tr = module(p, "routing")
+        pri, st = tr.load_priors(), tr.load_state()
+        rated = [r["model"] for r in sorted((r for r in pri["rungs"] if r["agent"] == agent), key=lambda r: r["theta"])]
+        if model in rated:
+            return None
+        known = [m for m in dict.fromkeys(rated) if not tr.unavailable(st, agent, m)]
+    except Exception:  # noqa: BLE001
+        return None
+    return (f"{agent}:{model} is not available on this account and has no rating in ccx's price table, so ccx did not "
+            f"swap in another model. Pick one with --model, or fix the tier's model in tiers.toml"
+            + (f"; {agent} models ccx rates: {', '.join(known)}" if known else ""))
 
 
 def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = None,
