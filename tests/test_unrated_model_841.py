@@ -58,8 +58,14 @@ class TestUnratedModel(AdapterEnv):
         self.assertIsNone(learn.unrated_refusal(p, "codex", "gpt-6.1-sol"))
         self.assertEqual(learn.substitute(p, "codex", "gpt-6.1-sol", "medium"), ("gpt-6-astra", "xhigh"))
         self.assertNotEqual(learn.substitute(p, "codex", "gpt-6-luna", "low")[0], "gpt-6-luna")
-        # no rating at all for the agent: nothing to list, still said plainly
-        self.assertNotIn("ccx rates:", learn.unrated_refusal(p, "dsh", "whatever"))
+        # no rung at all under the agent's name (dsh's models are rated as `deepseek`): nothing is claimed
+        for model in ("deepseek-flash", "whatever"):
+            self.assertIsNone(learn.unrated_refusal(p, "dsh", model), model)
+        # the CLI's words: left out when it gave none, cut when long
+        self.assertNotIn("CLI said", learn.unrated_refusal(p, "codex", "typo", None))
+        self.assertNotIn("None", learn.unrated_refusal(p, "codex", "typo", None))
+        long = learn.unrated_refusal(p, "codex", "typo", "e" * 400 + "TAIL")
+        self.assertTrue(long.endswith("CLI said: " + "e" * 400))
 
 
 if __name__ == "__main__":

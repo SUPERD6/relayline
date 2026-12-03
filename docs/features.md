@@ -384,7 +384,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      model of the same agent at least as able (the best one left when none is). If the price table does not rate it
      (a new or mistyped name, from `--model` or your own tiers.toml), ccx cannot tell what is as able, so it swaps
      nothing: the run fails (exit code 2, kind `model`) and says which model, what the CLI answered and which models
-     of that agent it rates (#841). Tested with stand-ins only.
+     of that agent it rates (#841). Where the price table rates no model under the agent's name at all (`dsh`), nothing
+     is swapped either, and the run ends with the CLI's own error. Tested with stand-ins only.
    - A timeout or crash: `ccx resume <run_id>` continues (as does `ccx task resume` for a checkpointed task),
      keeping the run's label, acceptance check and review setting (`ccx resume` takes `--check` / `--review` to
      change them; `ccx task resume` always keeps them).
