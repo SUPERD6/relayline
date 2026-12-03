@@ -90,6 +90,27 @@ class TestHint(Env):
         saved = json.loads((p.state / "context-hints.json").read_text(encoding="utf-8"))
         self.assertEqual(saved, {"a": 90, "b": 90, "#shown": {"a": 3, "b": 3}})
 
+    def test_an_older_ccx_can_share_the_state_file(self):
+        p = Paths(self.hub)
+        f = transcript(self.work / "t.jsonl", 30, 400_000)
+        state = p.state / "context-hints.json"
+        for sid in ("s1", "s2"):
+            for n in (30, 50):
+                transcript(f, n, 400_000)
+                self.assertNotEqual(context.hint(p, "claude", {"session_id": sid, "transcript_path": str(f)}), "")
+        saved = json.loads(state.read_text(encoding="utf-8"))
+        for sid in ("s1", "s2"):                                              # an older ccx does int(state[sid])
+            self.assertIs(type(saved[sid]), int)
+            self.assertEqual(int(saved[sid]), 50)
+        saved["s1"] = 70                                                      # what it does: set its turn, write all back
+        state.write_text(json.dumps(saved), encoding="utf-8")
+        self.assertEqual(json.loads(state.read_text(encoding="utf-8"))["#shown"], {"s1": 2, "s2": 2})
+        hook = {"session_id": "s1", "transcript_path": str(f)}
+        transcript(f, 109, 400_000)                                           # upgraded again: 40 turns from there
+        self.assertEqual(context.hint(p, "claude", hook), "")
+        transcript(f, 110, 400_000)
+        self.assertNotEqual(context.hint(p, "claude", hook), "")
+
     def test_a_damaged_state_never_fails_the_turn(self):
         p = Paths(self.hub)
         f = transcript(self.work / "t.jsonl", 40, 400_000)
