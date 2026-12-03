@@ -494,8 +494,8 @@ class TestTurnDeltaInc(DeltaBase):
 
     def test_known_difference_cursor_after_events_all_older_than_the_first_look(self):
         """Declared: on a first look where every event is older than the window, the cursor stays at the window start;
-        the whole-file read leaves it at the newest (older) event. Nothing shows differently: a log is written in
-        time order, so no event can appear between the two."""
+        the whole-file read leaves it at the newest (older) event. For an event stamped between the two the outputs
+        can differ (see the two-direction test below); a log written in time order has no such event."""
         self.add(self.line("UserMessage", "请用新的做法，不要再用旧的", ts=time.time() - 2 * 3600))
         with mock.patch.object(cs, "_new_events", side_effect=RuntimeError("whole")):
             cs.turn_delta(self.p, self.root, "claude:ref")
