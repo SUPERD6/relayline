@@ -817,8 +817,13 @@ def _cmd_verify(a) -> int:
         from ..verify_list import pending
         counts = {}
         items = pending(paths(), a.days, a.project, a.state, a.include_evals, counts=counts)
-        _out({"pending": items, **counts,
-              **({"note": f"could not read {counts['unreadable']} run record(s)"} if counts["unreadable"] else {})})
+        notes = []
+        if counts.get("older"):
+            notes.append(f"{counts['older']} older unjudged run(s) are not shown (the oldest is {counts['oldest']}); "
+                         f"`ccx verify --list --days 0` lists all")
+        if counts["unreadable"]:
+            notes.append(f"could not read {counts['unreadable']} run record(s)")
+        _out({"pending": items, **counts, **({"note": "; ".join(notes)} if notes else {})})
         return 0
     if a.dismiss:
         if not a.run_id or a.ok is not None:
