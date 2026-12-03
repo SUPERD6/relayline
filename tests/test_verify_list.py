@@ -178,3 +178,131 @@ class TestVerifyList(Env):
         with mock.patch("ccx.ledger.read_record", side_effect=PermissionError("locked")):
             self.assertEqual(pending(p, days=0, counts=counts), [])
             self.assertEqual(counts["unreadable"], 1)
+
+
+class TestOlderCount(TestVerifyList):
+    """Issue #840: the age window stays, but the output says how many matching runs it hid."""
+
+    def record_now(self, rid, age, **extra):
+        # the CLI runs in another process on the real clock, so ages are counted back from now, not from NOW
+        import time
+        rec = self.record(rid, **extra)
+        rec["ts"] = time.time() - age * 86400
+        ledger.write_record(Paths(self.hub).runs / rid, rec)
+
+    def cli(self, *args):
+        result = self.ccx("verify", "--list", *args)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout, json.loads(result.stdout)
+
+    def test_older_count_and_note_when_the_window_hides_runs(self):
+        self.record_now("recent", 2)
+        self.record_now("older", 10)
+        self.record_now("ancient", 40)
+        _, out = self.cli()
+        self.assertEqual([r["run_id"] for r in out["pending"]], ["recent"])
+        self.assertEqual((out["older"], out["unreadable"]), (2, 0))
+        import time
+        self.assertEqual(out["oldest"], time.strftime("%Y-%m-%d", time.localtime(time.time() - 40 * 86400)))
+        self.assertIn("2 older unjudged run(s) are not shown", out["note"])
+        self.assertIn("--days 0", out["note"])
+        _, out30 = self.cli("--days", "30")
+        self.assertEqual(out30["older"], 1)
+
+    def test_nothing_hidden_keeps_the_output_exactly_as_before(self):
+        self.record_now("recent", 2)
+        self.record_now("ancient", 40)
+        text, out = self.cli("--days", "0")                     # all history: no window, so nothing hidden
+        self.assertEqual(set(out), {"pending", "unreadable"})
+        self.assertEqual(text, json.dumps({"pending": out["pending"], "unreadable": 0}, ensure_ascii=False, indent=2) + chr(10))
+        self.record_now("judged", 40, verdict={"ok": True})
+        (Paths(self.hub).runs / "ancient" / "run.json").unlink()
+        (Paths(self.hub).runs / "ancient").rmdir()
+        text, out = self.cli()                                  # only a judged run is old
+        self.assertEqual(set(out), {"pending", "unreadable"})
+        self.assertNotIn("note", out)
+
+    def test_only_runs_that_would_be_listed_are_counted(self):
+        self.record_now("old-done", 20)
+        self.record_now("old-blocked", 20, status="blocked")
+        self.record_now("old-judged", 20, verdict={"ok": False})
+        self.record_now("old-dismissed", 20, dismissed=True)
+        self.record_now("old-running", 20, state="running")
+        self.record_now("old-eval", 20, label="review: x")
+        _, out = self.cli()
+        self.assertEqual(out["older"], 2)
+        _, out = self.cli("--state", "blocked")
+        self.assertEqual(out["older"], 1)
+        _, out = self.cli("--project", str(self.work / "elsewhere"))
+        self.assertNotIn("older", out)
+
+    def test_older_note_and_unreadable_note_both_show(self):
+        self.record_now("old", 20)
+        self.record_now("broken", 1)
+        (Paths(self.hub).runs / "broken" / "run.json").write_text("{", encoding="utf-8")
+        _, out = self.cli()
+        self.assertIn("1 older unjudged run(s)", out["note"])
+        self.assertIn("could not read 1", out["note"])
+
+    def test_pending_returns_the_same_list_and_fills_counts(self):
+        self.record("recent", age=2)
+        self.record("older", age=8)
+        counts = {}
+        with mock.patch("ccx.verify_list.time.time", return_value=self.NOW):
+            self.assertEqual([r["run_id"] for r in pending(Paths(self.hub), counts=counts)], ["recent"])
+        self.assertEqual(counts["older"], 1)
+
+    def test_records_without_a_timestamp_count_but_give_no_oldest_date(self):
+        self.record_now("recent", 1)
+        self.record_now("no-ts", 1)
+        rec = json.loads((Paths(self.hub).runs / "no-ts" / "run.json").read_text(encoding="utf-8"))
+        rec["ts"] = 0
+        ledger.write_record(Paths(self.hub).runs / "no-ts", rec)
+        _, out = self.cli()
+        self.assertEqual(out["older"], 1)
+        self.assertNotIn("oldest", out)
+        self.assertIn("1 older unjudged run(s) are not shown;", out["note"])
+        self.assertNotIn("oldest is", out["note"])
+        self.record_now("dated", 30)
+        _, out = self.cli()
+        self.assertEqual(out["older"], 2)
+        self.assertRegex(out["oldest"], r"^20\d\d-\d\d-\d\d$")
+
+    def test_project_match_is_cached_per_folder_without_changing_the_result(self):
+        other = self.work / "other"
+        other.mkdir()
+        gone = self.work / "gone"                                   # never created: no project matches it
+        for rid, cwd, age in (("a1", self.work, 1), ("a2", self.work, 20), ("a3", self.work, 30),
+                              ("b1", other, 1), ("b2", other, 20), ("g1", gone, 1), ("g2", gone, 20)):
+            self.record(rid, age=age, cwd=cwd)
+        p = Paths(self.hub)
+        calls = []
+        real = matches
+
+        def counting(rec, project, state):
+            if project:
+                calls.append(rec.get("cwd"))
+            return real(rec, project, state)
+        for project in (str(self.work), str(other), str(gone), "nothing"):
+            calls.clear()
+            with mock.patch("ccx.verify_list.time.time", return_value=self.NOW),                     mock.patch("ccx.verify_list.matches", counting):
+                counts = {}
+                got = [r["run_id"] for r in pending(p, project=project, counts=counts)]
+            with mock.patch("ccx.verify_list.time.time", return_value=self.NOW):
+                want_all = [r["run_id"] for r in pending(p, days=0) if real({"cwd": next(
+                    r2 for r2 in [self.read_cwd(r["run_id"])])}, project, None)]
+            self.assertEqual(len(calls), len(set(calls)), "each folder is resolved once")
+            self.assertEqual(got + [None] * counts.get("older", 0), [x for x in want_all if x in got] +
+                             [None] * counts.get("older", 0))
+            self.assertEqual(len(got) + counts.get("older", 0), len(want_all))
+            if project == str(self.work):
+                self.assertEqual((got, counts["older"]), (["a1"], 2))
+            if project == str(other):
+                self.assertEqual((got, counts["older"]), (["b1"], 1))
+            if project == str(gone):                                # a folder that no longer exists still matches itself
+                self.assertEqual((got, counts["older"]), (["g1"], 1))
+            if project == "nothing":
+                self.assertEqual((got, counts.get("older", 0)), ([], 0))
+
+    def read_cwd(self, rid):
+        return json.loads((Paths(self.hub).runs / rid / "run.json").read_text(encoding="utf-8"))["cwd"]

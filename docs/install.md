@@ -354,7 +354,8 @@ ccx sync [--apply] [--only skills,memory,hooks,mcp] ; ccx doctor ; ccx uninstall
 `verify --list` is an engineering-checked, read-only pending list (`{"pending": [...]}`), newest first.
 It excludes running, ephemeral, dismissed, already judged (including probable verdicts), internal and evaluation runs;
 `--include-evals` includes internal/evaluation runs but still excludes dismissed runs. `--days` uses the run's
-timestamp and defaults to 7; 0 includes all history. `--project` matches an exact project folder name or path,
+timestamp and defaults to 7; 0 includes all history. When that window hides matching unjudged runs, the JSON adds
+`older` (how many), `oldest` (the earliest date) and a `note` saying so; without hidden runs the output is unchanged. `--project` matches an exact project folder name or path,
 and `--state` matches the result status (for example `done`, `partial`, `blocked`, `failed`). These filters also
 work with `--sample N`; its existing `sample` JSON and interactive ok/wrong/skip behavior remain unchanged.
 Worktree runs are grouped under their main repository using the same project resolution as the UI.
