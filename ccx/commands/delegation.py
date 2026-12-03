@@ -288,9 +288,9 @@ def _bg_not_delegated(p, a, route: dict, caller: str) -> None:
 def _bg_refused(p, a, caller: str, error: str, cwd: str | None = None, to: str | None = None,
                 next_step: str | None = None) -> None:
     """The detached half of `ccx run --bg` refused before any sub-agent starts (a pre-authorised proposal that is
-    used up, sized smaller, or lapsed), or of `ccx resume --bg` whose session another run is working in: write a
-    finished record so `ccx show <id> --wait` ends at once instead of waiting out its timeout. Only for that
-    detached process; a foreground refusal stays an error."""
+    used up, sized smaller, or lapsed), or of `ccx resume --bg` / `ccx run --bg --seat` whose session another run
+    is working in: write a finished record so `ccx show <id> --wait` ends at once instead of waiting out its
+    timeout. Only for that detached process; a foreground refusal stays an error."""
     rid = os.environ.get("CCX_RUN_ID")
     if not rid or not (p.runs / rid / "bg.log").exists() or (p.runs / rid / "run.json").exists():
         return
@@ -561,6 +561,7 @@ def _cmd_run(a) -> int:
                   label=f"seat:{a.seat}" if a.seat else (a.label or ""),
                   fallback=not a.no_fallback, task=a.task, step=a.step, mcp=True if a.mcp else None,
                   lead_session=lead, resume_run=prev, continued=bool(prev), fork_lead=fork,
+                  explicit_session=bool(a.seat),
                   allow_subagents=not a.no_subagents, check=a.check, review=a.review, risk=a.risk,
                   namecheck=getattr(a, "namecheck", None),
                   brief_warnings=brief_warnings,
@@ -580,7 +581,13 @@ def _cmd_run(a) -> int:
             _bg_refused(p, a, caller, err)
             raise ValueError(err)
         proposals.answer(p, a.proposal, True, source="tier")
-    rec = run(req, p)
+    from ..delegate import SessionBusy
+    try:
+        rec = run(req, p)
+    except SessionBusy as e:            # a busy --seat under --bg: a record, not a silent exit (as `ccx resume`)
+        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to,
+                    next_step="wait for the run or process named in the error, then run this task again")
+        raise
     res = compact(rec)
     role_line = roles.receipt(route) if role else None
     if role_line:
@@ -920,10 +927,10 @@ def _cmd_resume(a) -> int:
         # a session another run is still working in: refuse here, as the child would, instead of detaching a child
         # that exits without a record (plain --bg then printed `started` and `ccx show ID --wait` waited it out)
         from ..delegate import refuse_if_busy
-        refuse_if_busy(p, prev)
+        refuse_if_busy(p, prev, claims=True)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
-    req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id,
+    req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
                   user_task=read_user_text(a.user_task_file) if getattr(a, "user_task_file", None) else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
                   model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, check=a.check,
@@ -938,7 +945,7 @@ def _cmd_resume(a) -> int:
     except SessionBusy as e:            # busy after the parent of a --bg resume checked: a record, not a silent exit
         prev = ledger.load_run(p, a.run_id)
         _bg_refused(p, a, req.caller, str(e), cwd=prev.get("cwd"), to=prev.get("to"),
-                    next_step=f"wait for the run named in the error, then `ccx resume {a.run_id}` again")
+                    next_step=f"wait for the run or process named in the error, then `ccx resume {a.run_id}` again")
         raise
     res = compact(rec)
     if not res["ok"] and _session_gone(rec):     # after compact's hint (check failed, cap...), not instead of it

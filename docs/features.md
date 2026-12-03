@@ -434,7 +434,11 @@ brief (the lead's distilled summary), the project background, shared memory and 
 continuity is the **sub-session**: the next task from the same conversation, folder and agent within an hour
 continues the same sub-session automatically, so it remembers what it already read and did (`--new` for a fresh one). If another run is working in that
 sub-session right then (tasks started in parallel), the new task gets a new session instead (it re-reads the repo, like `--new`), with a note on stderr
-and in `brief_warnings` (`continue_skipped_session_busy`); `ccx resume` and `--seat` still fail when their session is busy.
+and in `brief_warnings` (`continue_skipped_session_busy`); `ccx resume` and `--seat` still fail (exit code 3) when their session is busy,
+also when another run has just taken it and is still starting (an automatic continue marks the session it takes, for
+at most 30 minutes). `ccx resume` and `--seat` write no such mark, so two explicit resumes started at the same moment
+do not see each other. With `--bg`, `resume` itself exits 3, while `run --seat` still prints `started` and exits 0,
+and its run record ends as `refused`.
 From Claude Code to a Claude sub-agent, `--fork` can start it from a copy of your whole conversation.
 
 ## Where shared things live

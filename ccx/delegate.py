@@ -103,6 +103,7 @@ class Request:
     user_words_file: str | None = None  # explicit original wording; otherwise opt-in Claude transcript
     brief_warnings: list[dict[str, str]] | None = None  # additive, advisory dispatch diagnostics
     given: dict | None = None       # what the person named (to/model/effort/tier/provider): rung reasons only (#379)
+    explicit_session: bool = False  # `ccx resume` / --seat: the person named this session, so a claim on it refuses (#855)
 
 
 def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
@@ -131,14 +132,26 @@ class SessionBusy(RuntimeError):
     """Resuming a session in which another run is still working."""
 
 
-def refuse_if_busy(p: Paths, prev: dict) -> None:
-    """Raise SessionBusy when a run is still alive in prev's session (`ccx resume --bg` asks before detaching)."""
+def refuse_if_busy(p: Paths, prev: dict, claims: bool = False) -> None:
+    """Raise SessionBusy when a run is still alive in prev's session (`ccx resume --bg` asks before detaching).
+    claims (#855: `ccx resume` and --seat only): also when another process has claimed the session for a run that is
+    still starting (an automatic continue, commands.common.claim_session). ccx's own follow-ups (review fix round,
+    queue lanes, ...) do not ask."""
+    from .commands.common import CLAIM_MAX_AGE_SEC, foreign_claim   # a function import, as claim_session's: no cycle
+    sid = prev.get("session_id")
+    # the claim is read before the records: a claiming run that writes its record in between is then still seen
+    other = foreign_claim(p, sid) if claims and sid else None
     busy = _busy(p, prev)
     if busy:
         raise SessionBusy(
             f"run {busy} is still working in that session (its check, review or fix round included): wait for it "
             f"with `ccx show {busy} --wait`, or stop it with `ccx stop {busy}`, then resume. Starting another run "
             "in the same session now would fail (Codex: 'thread already has an active writer').")
+    if other:
+        raise SessionBusy(
+            f"process {other} has just taken that session for a run that is still starting: try again shortly "
+            "(once that run has its record, ccx names it here and `ccx show ID --wait` waits for it). If that "
+            f"process hangs, its mark stops counting when it ends, or after {CLAIM_MAX_AGE_SEC // 60} minutes at most.")
 
 
 def slim_prompt(cfg: dict) -> bool:
@@ -742,7 +755,7 @@ def run(req: Request, p: Paths) -> dict:
 
     prev = ledger.load_run(p, req.resume_run) if req.resume_run else None
     if prev:
-        refuse_if_busy(p, prev)
+        refuse_if_busy(p, prev, claims=req.explicit_session)
     cont = bool(prev and req.continued)      # new task, old session: keep the new task's own settings
     if cont:
         req.to = prev["to"]
