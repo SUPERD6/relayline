@@ -15,6 +15,18 @@ def read(path, loader):
     return cache[key]
 
 
+def held(key, loader):
+    """loader()'s result, kept under `key` for the rest of this report call; outside a call (no `once`) it is just
+    loader(), so nothing is ever kept across calls or processes. What comes back is shared by every use in the call:
+    read it, never change it."""
+    cache = _rows.get()
+    if cache is None:
+        return loader()
+    if key not in cache:
+        cache[key] = loader()
+    return cache[key]
+
+
 def once(fn):
     @wraps(fn)
     def wrapped(*args, **kwargs):

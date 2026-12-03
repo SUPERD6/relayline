@@ -18,6 +18,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
+from . import readscope
 from .config import Paths, data_dir
 from .runners import cli_version
 from .runners import exe_path
@@ -296,7 +297,8 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
     an entry with no such tier, the result is exactly the flat price (#759)."""
     try:
         tr = module(p, "routing")
-        pri = tr.load_priors()
+        # a report call reads the price table once (readscope: in memory, that call only); only read below
+        pri = readscope.held(("priors", str(getattr(tr, "PRIORS", ""))), tr.load_priors)
     except Exception:  # noqa: BLE001
         return None
     mult = tr.price_mult(pri, agent, ts) if hasattr(tr, "price_mult") else 1.0
@@ -308,7 +310,8 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
         pr = pri["prices"][key]
     else:                       # a provider can carry its own prices: [providers.<name>] prices."<model>"
         from .config import load_config
-        pr = ((((load_config(p).get("providers") or {}).get(agent) or {}).get("prices") or {}).get(model or ""))
+        cfg = readscope.held(("config", str(p.hub), str(p.settings), str(p.user_tiers)), lambda: load_config(p))
+        pr = ((((cfg.get("providers") or {}).get(agent) or {}).get("prices") or {}).get(model or ""))
         if not pr:
             return None
 
