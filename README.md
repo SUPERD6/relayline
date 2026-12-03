@@ -117,7 +117,9 @@ ccx run --to codex --brief-file task.md
   files are moved aside, not deleted; in a git repository, and edits made to those files after the run, by you or by
   another session, go back too: the preview names the files that changed since the run ended and what `--apply` does to
   them, and every tracked file it puts back is first copied to `.ccx/undo/<run>/`, nothing there is overwritten (a
-  second `--apply` of the same run uses `apply-2/` inside it), and big files take disk space twice, #833).
+  second `--apply` of the same run uses `apply-2/` inside it), and big files take disk space twice, #833). Files under
+  `.ccx/` are ccx's own and are never counted as new files (#871). Do not run `ccx undo --apply` on the same run twice
+  at the same time: both would pick the same folder for their copies.
 - `--worktree` runs a piece on its own branch: nothing touches yours until it is merged.
 - Autonomy, per project (`ccx autonomy set`; it gates a project's dispatches, `ccx run --project` / `--autonomy`, not a
   plain `ccx run`): **L0** only proposes; **L1** (the default) runs read-only work and stops

@@ -1113,7 +1113,8 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     # snapshot names come from undo_snapshot, which still lists them C-quoted; _unquote turns them into real names
     # (and leaves real names alone)
     before_untracked = {_unquote(n) for n in snap["untracked"]}
-    new_files = sorted(set(untracked) - before_untracked)
+    # .ccx/ is ccx's own folder (copies, moved-aside files, notes): never "new files" (#871), as in diffstat / unchanged
+    new_files = sorted(n for n in set(untracked) - before_untracked if not n.startswith(".ccx/"))
     restore = [x for x in changed if x]
     if declared is not None:
         from .merge import restrict
