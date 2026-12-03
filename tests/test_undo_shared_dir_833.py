@@ -408,9 +408,8 @@ def later_link(repo, p, finished=True):
     (repo / "mine.py").write_text("by the fix round\n", encoding="utf-8")
     (repo / "fix_new.py").write_text("fix round new\n", encoding="utf-8")
     if finished:
-        old = (p.runs / RID / "undo.json").stat().st_mtime - 60     # the first run ended well before this one
-        os.utime(p.runs / RID / "undo.json", (old, old))
         mark_run_end(d, repo)
+    os.utime(p.runs / RID / "undo.json")                # a newer file time (sync, restore) does not make it the last
 
 
 @pytest.mark.parametrize("undone", [RID, "r833-fix"])
@@ -530,6 +529,25 @@ def test_a_later_run_that_did_not_join_the_chain_is_undone_first(env):
     assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
 
 
+def test_two_later_runs_are_named_newest_first_and_an_unrelated_one_is_not(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    end(repo, p, run_dir, [])
+    for name, before, text in (("r833-b", RID, "b\n"), ("r833-c", "r833-b", "c\n"), ("r833-z", "other", "z\n")):
+        d = p.runs / name
+        d.mkdir(parents=True)
+        snap = undo_snapshot(repo)
+        snap["chain_broken"] = f"the tree changed after run {before} ended (a commit or an edit)"
+        (d / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
+        (repo / ("other.txt" if name == "r833-z" else "mine.py")).write_text(text, encoding="utf-8")
+        mark_run_end(d, repo)
+    msg = undo(p, RID)["nothing_to_undo"]
+    assert "run(s) r833-b, r833-c went on from this one" in msg and "r833-z" not in msg
+    assert msg.index("ccx undo r833-c --apply") < msg.index("ccx undo r833-b --apply") < msg.index(
+        f"ccx undo {RID} --apply")
+
+
 # ---- end to end, fake codex: another session writes while the run is going and after it ended ----------------
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ccx import Env  # noqa: E402
@@ -565,6 +583,33 @@ class TestSharedFolderEndToEnd(Env):
         assert (trash / "other_session.json").exists()                            # written during the run: as before
         assert (self.work / "mine.py").read_text(encoding="utf-8") == "orig\n"
 
+
+    def test_a_resume_after_a_tool_cache_is_named_with_the_order_that_takes_it_all_back(self):
+        for args in (("init", "-q"), ("config", "user.email", "t@e.invalid"), ("config", "user.name", "t")):
+            _git(self.work, *args)
+        for n in ("mine.py", "helpers.py"):
+            (self.work / n).write_text("orig\n", encoding="utf-8")
+        _git(self.work, "add", "-A")
+        _git(self.work, "commit", "-qm", "init")
+        self.env.pop("PYTHONDONTWRITEBYTECODE", None)       # as on a machine that writes caches
+        r = self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "write", "--review", "off",
+                     "edit", env={"FAKE_WRITE": "mine.py=by agent;new_a.py=first"})
+        first = json.loads(r.stdout)["run_id"]
+        (self.work / "cache.bin").write_text("left by running the tests", encoding="utf-8")    # not ignored
+        r = self.ccx("resume", first, "more", "--review", "off",
+                     env={"FAKE_WRITE": "mine.py=again;helpers.py=by the resume;resume_new.py=x"})
+        second = json.loads(r.stdout)["run_id"]
+        out = json.loads(self.ccx("undo", first, "--apply").stdout)
+        self.assertIn(f"run(s) {second} went on from this one", out["warning"])
+        for n in ("helpers.py", "mine.py", "resume_new.py"):
+            self.assertIn(n, out["warning"].split("changed there: ")[1].split(")")[0])
+        self.assertLess(out["warning"].index(f"ccx undo {second} --apply"),
+                        out["warning"].index(f"ccx undo {first} --apply"))
+        self.ccx("undo", second, "--apply")                 # the order the answer gave
+        self.ccx("undo", first, "--apply")
+        now = {f.name: f.read_text(encoding="utf-8") for f in self.work.iterdir()
+               if f.is_file() and not f.name.startswith(".")}
+        self.assertEqual(now, {"mine.py": "orig\n", "helpers.py": "orig\n", "cache.bin": "left by running the tests"})
 
     def test_apply_exits_2_and_changes_nothing_when_a_tracked_path_is_a_folder(self):
         for args in (("init", "-q"), ("config", "user.email", "t@e.invalid"), ("config", "user.name", "t")):
