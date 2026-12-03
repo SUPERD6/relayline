@@ -667,6 +667,11 @@ def undo_preview(p: Paths, run_id: str) -> dict:
         raise LookupError(dry["git_error"])
     if dry.get("nothing_to_undo"):
         raise LookupError(dry["nothing_to_undo"])
+    left = dry.get("left_alone") or []
+    if left:                                  # #833: the confirm box has no place to say what stays: terminal
+        more = f" and {len(left) - 5} more" if len(left) > 5 else ""
+        raise LookupError(f"undo would leave files that appeared or changed after the run as they are "
+                          f"({', '.join(left[:5])}{more}). `ccx undo {run_id}` in a terminal lists everything first")
     own = judge(p, run_id).get("changed")
     if own is None:
         raise LookupError(f"ccx has no record of the tree this run left, so the page cannot check what undo would "

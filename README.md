@@ -114,10 +114,13 @@ ccx run --to codex --brief-file task.md
 - `ccx stop <run>` stops a running delegation and its whole process tree; `ccx resume <run>` continues it later
   (when the record has the agent's session).
 - `ccx undo <run>` shows what it would put back from ccx's own snapshot of the folder; `--apply` puts it back (new
-  files are moved aside, not deleted; in a git repository, and edits made to those files after the run, by you or by
-  another session, go back too: the preview names the files that changed since the run ended and what `--apply` does to
-  them, and every tracked file it puts back is first copied to `.ccx/undo/<run>/`, nothing there is overwritten (a
-  second `--apply` of the same run uses `apply-2/` inside it), and big files take disk space twice, #833). Files under
+  files are moved aside, not deleted; in a git repository). Tracked files changed and files that appeared **since the
+  run ended** are left as they are, listed under `left_alone`: in a shared folder they may be another session's. That
+  includes a file the run changed and you edited afterwards (take it back yourself with git), while a new file the run
+  made still goes with its later edits. What was written *during* the run, by anyone, cannot be told apart and is
+  undone; every tracked file put back is first copied to `.ccx/undo/<run>/`, nothing there is overwritten (a second
+  `--apply` of the same run uses `apply-2/` inside it), and big files take disk space twice (#833). A run without a
+  usable end record (an older or killed run) is undone whole, and the preview says so. Files under
   `.ccx/` are ccx's own and are never counted as new files (#871). Do not run `ccx undo --apply` on the same run twice
   at the same time: both would pick the same folder for their copies.
 - `--worktree` runs a piece on its own branch: nothing touches yours until it is merged.
