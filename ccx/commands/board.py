@@ -235,34 +235,45 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
     check()
     parts = []
     lead = not int(os.environ.get("CCX_DEPTH", "0") or 0)       # a ccx sub-agent's turn is not the lead's
-    if lead:
-        from ..lead_slim import guidance_for
-        if not minimal and os.environ.get("CCX_ROLE") != "subagent":
-            parts.append(guidance_for(paths()))
+    late: list[str] = []                                         # background runs that finished (ccx/wake.py)
+    shown = False
+    if lead:                                                     # taken first: a small folder, cheap, and what a slow
+        from .. import wake                                      # step below must not make this turn lose; shown
+        late = wake.take(paths(), agent, data.get("session_id"), Path(data.get("cwd") or Path.cwd()))   # where it was
+        hints(late, agent)
+    try:
+        if lead:
+            from ..lead_slim import guidance_for
+            if not minimal and os.environ.get("CCX_ROLE") != "subagent":
+                parts.append(guidance_for(paths()))
+                hints(parts + late, agent)
+            cwd = Path(data.get("cwd") or Path.cwd())
+            root = project.find_root(cwd) or learn.cp_root(cwd)
+            if (root / ".ccx").is_dir():                             # never creates .ccx in a project without one
+                sid = data.get("session_id")
+                reader = f"{agent}:{sid}" if sid else agent
+                if (root / ".ccx" / "board.jsonl").exists() and not str(data.get("prompt") or "").lstrip() \
+                        .startswith(board.MARK):
+                    board.human_turn(root, reader)                   # a person typed this turn
+                if not minimal:
+                    parts.append(board.turn_text(root, reader))
+                    hints(parts + late, agent)
+                if not minimal and context_share.setting(load_config(paths()), "turn", True):
+                    parts.append(context_share.turn_delta(paths(), root, reader))   # what the other tools just did
+                    hints(parts + late, agent)
+                sync_in_background(root)                             # the private GitHub copy, when configured
+                check()
+        parts.extend(late)
+        shown = True
+        hints(parts, agent)
+        if lead and agent == "claude" and not minimal:               # advice, not a completion notification
+            parts.append(context.hint(paths(), agent, data, threshold))
             hints(parts, agent)
-        cwd = Path(data.get("cwd") or Path.cwd())
-        root = project.find_root(cwd) or learn.cp_root(cwd)
-        if (root / ".ccx").is_dir():                             # never creates .ccx in a project without one
-            sid = data.get("session_id")
-            reader = f"{agent}:{sid}" if sid else agent
-            if (root / ".ccx" / "board.jsonl").exists() and not str(data.get("prompt") or "").lstrip() \
-                    .startswith(board.MARK):
-                board.human_turn(root, reader)                   # a person typed this turn
-            if not minimal:
-                parts.append(board.turn_text(root, reader))
-                hints(parts, agent)
-            if not minimal and context_share.setting(load_config(paths()), "turn", True):
-                parts.append(context_share.turn_delta(paths(), root, reader))   # what the other tools just did
-                hints(parts, agent)
-            sync_in_background(root)                             # the private GitHub copy, when configured
-            check()
-    if lead:                                                     # background runs that finished (ccx/wake.py)
-        from .. import wake
-        parts.extend(wake.take(paths(), agent, data.get("session_id"), Path(data.get("cwd") or Path.cwd())))
-        hints(parts, agent)
-    if lead and agent == "claude" and not minimal:               # advice, not a completion notification
-        parts.append(context.hint(paths(), agent, data, threshold))
-        hints(parts, agent)
+    except Exception:  # noqa: BLE001 — a notice already taken from its folder is shown even if a later step fails
+        if not late:
+            raise                  # nothing was taken: as before, the turn gets nothing from ccx
+        if not shown:
+            parts.extend(late)
     return "\n\n".join(x for x in parts if x)
 
 
