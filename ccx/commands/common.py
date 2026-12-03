@@ -248,6 +248,21 @@ def _record_of_pid(p, pid: int, scan: int = 300) -> bool:
     return False
 
 
+def foreign_claim(p, session_id: str) -> int | None:
+    """The pid of another live ccx process whose claim on this session still counts (see claim_session), else None.
+    Reads only: no lock, nothing written, and a missing or broken claim counts as none."""
+    from ..runners import pid_alive
+    try:
+        c = json.loads(_claim_file(p, session_id).read_text(encoding="utf-8"))
+        other, ts = int(c["pid"]), float(c["ts"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None                                     # none, or broken: as none
+    if (other and other != os.getpid() and time.time() - ts < CLAIM_MAX_AGE_SEC and pid_alive(other)
+            and not _record_of_pid(p, other)):
+        return other
+    return None
+
+
 def claim_session(p, run_id: str) -> str | None:
     """#839: the session an automatic continue picked must not be in use. Under archive.lock (the one lock the run
     start-up already takes): a run alive in that session (delegate._busy), or the claim of another live ccx process
@@ -256,8 +271,8 @@ def claim_session(p, run_id: str) -> str | None:
     (state/session-claims/<session>: pid + time) and None comes back. A claim that is broken, owned by a dead pid, taken
     over by a run record or older than CLAIM_MAX_AGE_SEC counts as none. If the lock cannot be taken or anything else
     goes wrong, the answer is also a reason (cannot tell whether it is in use: new session), never a failed run. Not
-    for `ccx resume` or --seat: a person's explicit choice of a session keeps failing when it is busy."""
-    from ..runners import pid_alive
+    for `ccx resume` or --seat: a person's explicit choice of a session keeps failing when it is busy. Those two only
+    read the claim (foreign_claim, through delegate.refuse_if_busy, #855) and write none."""
     try:
         prev = ledger.load_run(p, run_id)
         sid = prev.get("session_id")
@@ -269,15 +284,10 @@ def claim_session(p, run_id: str) -> str | None:
                 return f"it is in use: run {busy} is working in it"
             if not sid:
                 return None
-            f = _claim_file(p, sid)
-            try:
-                c = json.loads(f.read_text(encoding="utf-8"))
-                other, ts = int(c["pid"]), float(c["ts"])
-            except (OSError, ValueError, KeyError, TypeError):
-                other, ts = 0, 0.0                      # none, or broken: as none
-            if (other and other != os.getpid() and time.time() - ts < CLAIM_MAX_AGE_SEC and pid_alive(other)
-                    and not _record_of_pid(p, other)):
+            other = foreign_claim(p, sid)
+            if other:
                 return f"it is in use: process {other} has taken it for another run that is still starting"
+            f = _claim_file(p, sid)
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text(json.dumps({"pid": os.getpid(), "ts": time.time()}), encoding="utf-8")
             import atexit
