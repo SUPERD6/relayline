@@ -138,6 +138,61 @@ def test_a_tracked_path_that_became_a_folder_is_not_promised_a_copy_or_a_move(en
     assert "moves them aside" not in w and "inner.txt" not in w and "copies the" not in w
 
 
+def folder_run(repo, p, run_dir):
+    start(repo, run_dir)
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")            # a file that could be put back fine
+    (repo / "other.txt").unlink()
+    (repo / "other.txt").mkdir()
+    (repo / "other.txt" / "inner.txt").write_text("untracked inside\n", encoding="utf-8")
+    (repo / "new.txt").write_text("a new file\n", encoding="utf-8")
+    end(repo, p, run_dir, ["mine.py", "other.txt", "new.txt"])
+
+
+def test_apply_refuses_before_touching_anything_when_a_tracked_path_is_a_folder(env):
+    repo, p, run_dir = env
+    folder_run(repo, p, run_dir)
+    dry = undo(p, RID)
+    assert "refused" not in dry and dry["applied"] is False                       # the preview is as before
+    out = undo(p, RID, apply=True, wrong=True)
+    assert out["applied"] is False and "not applied, nothing was changed" in out["refused"]
+    assert "other.txt" in out["refused"] and f"ccx undo {RID} --apply" in out["refused"]
+    assert "out of the repository" in out["refused"] and "as a new file" in out["refused"]
+    assert "out of the repository" in dry["warning"] and "moved aside as a new file" in dry["warning"]
+    assert (repo / "other.txt" / "inner.txt").read_text(encoding="utf-8") == "untracked inside\n"   # folder intact
+    assert (repo / "mine.py").read_text(encoding="utf-8") == "by agent\n"          # no other file touched
+    assert (repo / "new.txt").read_text(encoding="utf-8") == "a new file\n"
+    assert not (repo / ".ccx").exists()                                            # no copy, no moved-aside file
+    assert not (run_dir / "undone.json").exists()                                  # not recorded as undone
+    assert "moved_to" not in out and "verdict" not in out and "backed_up" not in out
+    rows = p.ledger.read_text(encoding="utf-8").splitlines() if p.ledger.exists() else []
+    assert not [r for r in rows if '"undo"' in r]                                  # no undo event, no verdict
+
+
+def test_after_moving_the_folder_away_apply_goes_through(env):
+    repo, p, run_dir = env
+    folder_run(repo, p, run_dir)
+    assert "refused" in undo(p, RID, apply=True)
+    (repo / "other.txt").rename(repo / "other_folder")
+    out = undo(p, RID, apply=True)
+    assert "refused" not in out and out["applied"] is True
+    assert (repo / "other.txt").read_text(encoding="utf-8") == "orig\n"
+    moved = repo / ".ccx" / "undo" / RID / "other_folder" / "inner.txt"        # a new file: moved aside as usual
+    assert moved.read_text(encoding="utf-8") == "untracked inside\n" and (run_dir / "undone.json").exists()
+
+
+def test_after_moving_the_folder_out_of_the_repository_apply_goes_through_and_keeps_it_outside(env):
+    repo, p, run_dir = env
+    folder_run(repo, p, run_dir)
+    assert "refused" in undo(p, RID, apply=True)
+    outside = repo.parent / "kept_folder"
+    shutil.move(str(repo / "other.txt"), str(outside))
+    out = undo(p, RID, apply=True)
+    assert "refused" not in out and out["applied"] is True
+    assert (repo / "other.txt").read_text(encoding="utf-8") == "orig\n"
+    assert (outside / "inner.txt").read_text(encoding="utf-8") == "untracked inside\n"   # untouched, outside
+    assert not list((repo / ".ccx" / "undo" / RID).rglob("inner.txt"))                   # nothing of it moved aside
+
+
 def test_a_failed_backup_leaves_that_file_alone_and_no_partial_copy(env, monkeypatch):
     repo, p, run_dir = env
     start(repo, run_dir)
@@ -296,3 +351,25 @@ class TestSharedFolderEndToEnd(Env):
         assert (trash / "other_tracked.txt").read_text(encoding="utf-8") == "another session edit\n"
         assert (trash / "other_session.json").exists()
         assert (self.work / "other_tracked.txt").read_text(encoding="utf-8") == "orig\n"
+
+
+    def test_apply_exits_2_and_changes_nothing_when_a_tracked_path_is_a_folder(self):
+        for args in (("init", "-q"), ("config", "user.email", "t@e.invalid"), ("config", "user.name", "t")):
+            _git(self.work, *args)
+        (self.work / "thing").write_text("orig\n", encoding="utf-8")
+        _git(self.work, "add", "-A")
+        _git(self.work, "commit", "-qm", "init")
+        out = json.loads(self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "write", "edit",
+                                  env={"FAKE_WRITE": "mine.py=by agent"}).stdout)
+        run_id = out["run_id"]
+        (self.work / "thing").unlink()
+        (self.work / "thing").mkdir()
+        (self.work / "thing" / "inner.txt").write_text("untracked inside\n", encoding="utf-8")
+        r = self.ccx("undo", run_id, "--apply")
+        assert r.returncode == 2, r.stdout + r.stderr
+        got = json.loads(r.stdout)
+        assert got["applied"] is False and "thing" in got["refused"]
+        assert (self.work / "thing" / "inner.txt").read_text(encoding="utf-8") == "untracked inside\n"
+        assert (self.work / "mine.py").read_text(encoding="utf-8") == "by agent"
+        assert not (self.hub / "ccx" / "runs" / run_id / "undone.json").exists()
+        assert self.ccx("undo", run_id).returncode == 0                                  # the preview still exits 0

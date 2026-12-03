@@ -984,7 +984,7 @@ def _undo_foreign(p: Paths, run_id: str, snap: dict, repo: Path, restore: list[s
     among the files the agent said it changed and not already in a list above (only a hint: the agent may
     under-report). What another session wrote *during* the run looks like the run's own work and cannot be told apart,
     which is why every tracked file put back is copied first (`copyable`). `deleted`: tracked files gone now, which
-    undo just restores. `dirs`: tracked paths that are folders now (#870): undo cannot handle those."""
+    undo just restores. `dirs`: tracked paths that are folders now (#870): --apply refuses."""
     import stat
     after = snap.get("after") if isinstance(snap.get("after"), dict) else {}
     kind: dict[str, str] = {}
@@ -1055,8 +1055,10 @@ def _foreign_warning(run_id: str, f: dict, restore: list[str]) -> str:
     if f["deleted"]:
         out.append(f"tracked files that are gone now, --apply restores them: {_names(f['deleted'])}")
     if f["dirs"]:
-        out.append(f"tracked paths that are folders now: {_names(f['dirs'])}; --apply would delete the folder with "
-                   "everything in it and cannot copy or move aside what is inside (#870): put those back by hand")
+        out.append(f"tracked paths that are folders now: {_names(f['dirs'])}; --apply refuses to run until you move "
+                   "the folder out of the repository (or copy it away), because putting the file back would delete "
+                   "the folder with everything in it; left inside the repository it would be moved aside as a new "
+                   "file (#870)")
     return "; ".join(out)
 
 
@@ -1139,6 +1141,14 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         # nothing to put back: one line instead of a warning about files that are not there (walkthrough 2026-10-29)
         del out["warning"]
         out["nothing_to_undo"] = "this run left no changed or new files: there is nothing to undo"
+    if apply and foreign and foreign["dirs"]:
+        # #870: a tracked path that is a folder now: `git checkout` would delete the folder and what is in it, and
+        # the files inside could not be moved aside afterwards. Touch nothing, record nothing; the person moves it away
+        out["refused"] = ("not applied, nothing was changed: these tracked paths are folders now: "
+                          f"{_names(foreign['dirs'])}. Putting the file back would delete the folder with everything "
+                          f"in it. Move the folder out of the repository (or copy it away; left inside, it would be moved into "
+                          f".ccx/undo/{run_id}/ as a new file), then run `ccx undo {run_id} --apply` again")
+        return out
     if apply:
         backed_up: list[str] = []
         not_restored: list[str] = []
