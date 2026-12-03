@@ -26,7 +26,7 @@ def transcript(path: Path, turns: int, cached: int) -> Path:
 
 
 class TestHint(Env):
-    def test_quiet_when_short_then_once_per_20_turns(self):
+    def test_quiet_when_short_then_the_gap_doubles(self):
         p = Paths(self.hub)
         f = transcript(self.work / "t.jsonl", 3, 20_000)
         hook = {"session_id": "s1", "transcript_path": str(f)}
@@ -36,9 +36,44 @@ class TestHint(Env):
         self.assertIn("re-reads about 401k tokens every turn", text)
         self.assertIn("30 turns", text)
         self.assertEqual(context.hint(p, "claude", hook), "")                 # just said it
-        transcript(f, 50, 400_000)
-        self.assertNotEqual(context.hint(p, "claude", hook), "")              # 20 turns later, once more
+        shown = [30]
+        for n in range(31, 331):                                              # gaps of 20, 40, 80, 160 turns
+            transcript(f, n, 400_000)
+            if context.hint(p, "claude", hook):
+                shown.append(n)
+        self.assertEqual(shown, [30, 50, 90, 170, 330])
         self.assertEqual(context.hint(p, "codex", hook), "")                  # no per-turn hook for Codex yet
+
+    def test_a_machine_turn_gets_no_hint_and_does_not_count(self):
+        from ccx.board import MARK
+        p = Paths(self.hub)
+        f = transcript(self.work / "t.jsonl", 30, 400_000)
+        hook = {"session_id": "s1", "transcript_path": str(f)}
+        notices = ["<task-notification>\n<task-id>b1</task-id>\n</task-notification>",
+                   f"  {MARK}: the background ccx run r1 you started has finished] ok"]
+        state = p.state / "context-hints.json"
+        for turns, before in ((30, None), (50, '{"s1": [30, 1]}')):           # before the first one, and when one is due
+            transcript(f, turns, 400_000)
+            for prompt in notices:
+                self.assertEqual(context.hint(p, "claude", {**hook, "prompt": prompt}), "")
+            self.assertEqual(state.read_text(encoding="utf-8") if state.exists() else None, before)
+            self.assertNotEqual(context.hint(p, "claude", {**hook, "prompt": "go on"}), "")
+        transcript(f, 90, 400_000)                                            # a mention further in is a person's turn
+        self.assertNotEqual(context.hint(p, "claude", {**hook, "prompt": "why <task-notification> here?"}), "")
+
+    def test_state_saved_before_the_back_off_counts_as_one_hint(self):
+        p = Paths(self.hub)
+        f = transcript(self.work / "t.jsonl", 49, 400_000)
+        hook = {"session_id": "s1", "transcript_path": str(f)}
+        state = p.state / "context-hints.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text('{"s1": 30, "other": 7}', encoding="utf-8")
+        self.assertEqual(context.hint(p, "claude", hook), "")                 # 19 turns after it
+        transcript(f, 50, 400_000)
+        self.assertNotEqual(context.hint(p, "claude", hook), "")
+        self.assertEqual(json.loads(state.read_text(encoding="utf-8")), {"s1": [50, 2], "other": 7})
+        state.write_text('{"s1": "x"}', encoding="utf-8")                     # unreadable entry: as never shown
+        self.assertNotEqual(context.hint(p, "claude", hook), "")
 
     def test_a_sub_agent_gets_no_hint(self):
         from unittest import mock

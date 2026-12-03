@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 THRESHOLD = 150_000         # tokens a turn re-reads before the hint shows (about $0.03–0.60 a turn, by model)
-EVERY = 20                  # then at most once per this many turns, per conversation
+EVERY = 20                  # then again this many turns later, and the gap doubles each time (#838)
 
 
 def turn_tokens(u: dict) -> int:
@@ -200,9 +200,27 @@ def _in_subagent() -> bool:
         return False
 
 
+def _machine_turn(hook_input: dict) -> bool:
+    """True when the prompt is a known machine message, not a person speaking: Claude Code's background-task notice
+    (an observed wrapper, not documented) or a message ccx pushed. The hook has no field for the source, so anything
+    else (scheduled prompts, messages from other sessions) counts as a person's turn."""
+    from .board import MARK
+    return str(hook_input.get("prompt") or "").lstrip().startswith(("<task-notification", MARK))
+
+
+def _last_shown(v) -> tuple[int, int] | None:
+    """(turn of the last hint, hints so far) from a saved entry; a bare number is the form before #838, one hint."""
+    if type(v) is int:
+        return v, 1
+    if isinstance(v, list) and len(v) == 2 and all(type(x) is int for x in v) and v[1] > 0:
+        return v[0], v[1]
+    return None
+
+
 def hint(p, agent: str, hook_input: dict, threshold: int = THRESHOLD, every: int = EVERY) -> str:
-    """One line for the lead's next turn when its conversation is long; '' otherwise, and at most once per
-    `every` turns per conversation (state in the hub). Advice for the lead only: a ccx sub-agent (CCX_DEPTH > 0)
+    """One line for the lead's next turn when its conversation is long; '' otherwise. Per conversation the next one
+    comes `every` turns after the first, then after twice that gap each time (state in the hub). Nothing on a machine
+    turn, which also leaves the schedule as it was. Advice for the lead only: a ccx sub-agent (CCX_DEPTH > 0)
     gets nothing, since handing over to a fresh conversation is not its call."""
     from . import learn
     if agent != "claude" or not hook_input.get("transcript_path") or _in_subagent():
@@ -215,7 +233,7 @@ def hint(p, agent: str, hook_input: dict, threshold: int = THRESHOLD, every: int
     s = {"agent": agent, "turns": turns, "last_turn_tokens": turn_tokens(u),
          "usd_per_turn": learn.price_usd(p, agent, model, read_only) or 0.0}
     text = advice(s, threshold)
-    if not text:
+    if not text or _machine_turn(hook_input):     # after the read: its saved offset moves on every turn
         return ""
     state_f = p.state / "context-hints.json"
     try:
@@ -223,9 +241,10 @@ def hint(p, agent: str, hook_input: dict, threshold: int = THRESHOLD, every: int
     except (OSError, ValueError):
         state = {}
     sid = hook_input.get("session_id") or hook_input["transcript_path"]
-    if sid in state and turns - int(state[sid]) < every:
+    last = _last_shown(state.get(sid))
+    if last and turns - last[0] < every << (last[1] - 1):
         return ""
-    state[sid] = turns
+    state[sid] = [turns, last[1] + 1 if last else 1]
     state_f.parent.mkdir(parents=True, exist_ok=True)
     state_f.write_text(json.dumps(state), encoding="utf-8")
     return text
