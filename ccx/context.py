@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 THRESHOLD = 150_000         # tokens a turn re-reads before the hint shows (about $0.03–0.60 a turn, by model)
-EVERY = 20                  # then at most once per this many turns, per conversation
+EVERY = 20                  # then again this many turns later, and the gap doubles each time (#838)
 
 
 def turn_tokens(u: dict) -> int:
@@ -200,9 +200,42 @@ def _in_subagent() -> bool:
         return False
 
 
+def _machine_turn(hook_input: dict) -> bool:
+    """True when the prompt is a known machine message, not a person speaking: Claude Code's background-task notice
+    (an observed wrapper, not documented) or a message ccx pushed. The hook has no field for the source, so anything
+    else (scheduled prompts, messages from other sessions) counts as a person's turn.
+    The MARK test is the same one `turn_output` in ccx/commands/board.py makes before board.human_turn; keep the two
+    in step (#843 is about that one)."""
+    from .board import MARK
+    return str(hook_input.get("prompt") or "").lstrip().startswith(("<task-notification", MARK))
+
+
+SHOWN = "#shown"            # key in context-hints.json: {conversation: hints so far}
+
+
+def _hint_state(path: Path) -> tuple[dict, dict]:
+    """(context-hints.json, its SHOWN part). A conversation's own entry stays the bare turn number of its last hint:
+    an older ccx does int() on it, and failing there would drop everything its `ccx turn` had to say (#838).
+    A file or part that is not a JSON object counts as empty."""
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    if not isinstance(state, dict):
+        state = {}
+    shown = state.get(SHOWN)
+    return state, shown if isinstance(shown, dict) else {}
+
+
+def _count(v) -> int:
+    """Hints so far from a saved count; missing (written before #838) or unreadable means one."""
+    return v if type(v) is int and v > 0 else 1
+
+
 def hint(p, agent: str, hook_input: dict, threshold: int = THRESHOLD, every: int = EVERY) -> str:
-    """One line for the lead's next turn when its conversation is long; '' otherwise, and at most once per
-    `every` turns per conversation (state in the hub). Advice for the lead only: a ccx sub-agent (CCX_DEPTH > 0)
+    """One line for the lead's next turn when its conversation is long; '' otherwise. Per conversation the next one
+    comes `every` turns after the first, then after twice that gap each time (state in the hub). Nothing on a machine
+    turn, which also leaves the schedule as it was. Advice for the lead only: a ccx sub-agent (CCX_DEPTH > 0)
     gets nothing, since handing over to a fresh conversation is not its call."""
     from . import learn
     if agent != "claude" or not hook_input.get("transcript_path") or _in_subagent():
@@ -215,17 +248,18 @@ def hint(p, agent: str, hook_input: dict, threshold: int = THRESHOLD, every: int
     s = {"agent": agent, "turns": turns, "last_turn_tokens": turn_tokens(u),
          "usd_per_turn": learn.price_usd(p, agent, model, read_only) or 0.0}
     text = advice(s, threshold)
-    if not text:
+    if not text or _machine_turn(hook_input):     # after the read: its saved offset moves on every turn
         return ""
     state_f = p.state / "context-hints.json"
-    try:
-        state = json.loads(state_f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        state = {}
+    state, shown = _hint_state(state_f)
     sid = hook_input.get("session_id") or hook_input["transcript_path"]
-    if sid in state and turns - int(state[sid]) < every:
-        return ""
-    state[sid] = turns
+    last, n = state.get(sid), 0
+    if type(last) is int and last >= 0:                 # anything else: as never shown
+        n = _count(shown.get(sid))
+        if turns - last < every << min(n - 1, 30):      # the cap only keeps a damaged count from a huge number
+            return ""
+    state[sid], shown[sid] = turns, n + 1
+    state[SHOWN] = shown
     state_f.parent.mkdir(parents=True, exist_ok=True)
     state_f.write_text(json.dumps(state), encoding="utf-8")
     return text
