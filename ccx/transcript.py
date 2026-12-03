@@ -280,14 +280,23 @@ def _resolved(cwd) -> str:
 
 
 def find_session(agent: str, root: Path, exclude: set[str], session: str | None = None,
-                 codex_home: Path | None = None, claude_home: Path | None = None) -> Path | None:
-    """The newest main session of `agent` in this project folder (not a ccx sub-run, not a sub-agent)."""
+                 codex_home: Path | None = None, claude_home: Path | None = None,
+                 since_mtime: float | None = None) -> Path | None:
+    """The newest main session of `agent` in this project folder (not a ccx sub-run, not a sub-agent).
+    `since_mtime`: Codex sessions last written before it are not considered (the newest come first, so the search
+    stops there, and the first line of an older file is never read)."""
     from .config import claude_home as ch, codex_home as xh
     from .usage import codex_parent
     from .sessionmeta import header
     here = str(root.resolve()).lower().rstrip("\\/")
     if agent == "codex":
         for f in _codex_sessions(codex_home or xh()):
+            if since_mtime is not None:
+                try:
+                    if f.stat().st_mtime < since_mtime:
+                        break
+                except OSError:                        # gone since the listing: skipped, as reading its first line was
+                    continue
             if session and session not in f.name:
                 continue
             try:
