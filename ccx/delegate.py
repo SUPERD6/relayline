@@ -1461,6 +1461,11 @@ def run(req: Request, p: Paths) -> dict:
                 prompt, session = first_prompt, None
                 i += 1
                 continue
+            why = learn.unrated_refusal(p, to, spec["model"], oc.error)
+            if why:                    # #841: no swap for a model ccx knows nothing about; say so, the CLI's words kept
+                oc = Outcome(**{**oc.__dict__, "error": why})
+                record["attempts"][-1]["error"] = record["model_refusal"] = oc.error
+                _write_record(run_dir, record)
         if (req.check and (oc.ok and status in ("done", "partial") or
                           cheap_dispatch and status in ("blocked", "failed"))
                 and i + 1 < len(plan) and not oc.auth_problem):
@@ -2187,6 +2192,8 @@ def compact(record: dict) -> dict:
                            "hold the change against the task text yourself (each name, signature, return value, error "
                            "and case it states), or give it a check on tests that existed before the run: "
                            f"`ccx resume {record['run_id']} \"...\" --check \"...\"`")
+        if record["kind"] == "model" and record.get("model_refusal"):
+            out["hint"] = record["model_refusal"]
         if record["kind"] == "needs_write":
             out["hint"] = ("read-only run: the sub-agent says it needs to edit files (see summary). If you agree, "
                            f"run it again with --mode write")
