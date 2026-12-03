@@ -285,7 +285,7 @@ class TestHintInc(Env):
         self.assertEqual(self.inc()[2], 30)                                           # the saved state does not see it
 
 
-class TestTurnDeltaInc(Env):
+class DeltaBase(Env):
     def setUp(self):
         super().setUp()
         self.p = paths()
@@ -331,6 +331,8 @@ class TestTurnDeltaInc(Env):
         self.assertEqual(a, b, label)
         return a
 
+
+class TestTurnDeltaInc(DeltaBase):
     def test_codex_session_as_the_other_tool(self):
         self.assertEqual(self.deltas("no events yet"), "")
         self.add(self.line("UserMessage", "请把接口改成新的做法，不要再用旧的") + self.noise(3))
@@ -559,3 +561,191 @@ class TestTurnOutput(Env):
         with mock.patch.dict(os.environ, {"CCX_DEPTH": "1"}):
             self.assertEqual(cboard.turn_output("claude", self.data, 1), "")
         self.assertTrue((self.wd / "n0.json").exists())
+
+
+def within(seconds, fn, *args):
+    """fn(*args) with a hard limit: a loop that never ends fails the test instead of hanging it."""
+    import threading
+    res = {}
+    t = threading.Thread(target=lambda: res.setdefault("v", fn(*args)), daemon=True)
+    t.start()
+    t.join(seconds)
+    if t.is_alive():
+        raise AssertionError(f"still running after {seconds} s")
+    return res["v"]
+
+
+class TestRegionStartLongLines(Env):
+    def lines_for(self, shapes, now):
+        """shapes: a list of (age in seconds, bytes of padding); returns the file's bytes, oldest first."""
+        return "".join(json.dumps({"timestamp": iso(now - age), "pad": "p" * pad}) + "\n" for age, pad in shapes).encode()
+
+    def check(self, data, now, chunk, label):
+        f = self.work / "long.jsonl"
+        f.write_bytes(data)
+        since = now - 1800
+        off = within(10, tailread.region_start, f, len(data), since, chunk)
+        self.assertTrue(off == 0 or data[off - 1:off] == b"\n", f"{label}: {off} is not the start of a line")
+        pos = 0
+        for raw in data.split(b"\n")[:-1]:
+            if json.loads(raw)["timestamp"] > iso(since):
+                self.assertGreaterEqual(pos, off, f"{label}: a line stamped after since starts before {off}")
+            pos += len(raw) + 1
+        return off, len(data)
+
+    def test_a_line_not_shorter_than_the_chunk(self):
+        now = time.time()
+        chunk = 4096
+        old = [(7200 - i, 100) for i in range(60)]
+        for size in (chunk - 100, chunk - 2, chunk, chunk + 1, chunk * 2, chunk * 3 + 7, chunk * 40):
+            for label, shapes in (("alone at the end", old + [(60, size)]),
+                                  ("old lines before and a new one after", old + [(90, size), (30, 50)]),
+                                  ("an old long line, then a new one", old + [(3000, size), (30, 50)]),
+                                  ("two long lines", old + [(500, size), (60, size)]),
+                                  ("only the long line", [(60, size)])):
+                self.check(self.lines_for(shapes, now), now, chunk, f"{label} {size}")
+
+    def test_the_default_chunk_with_a_screenshot_sized_line(self):
+        now = time.time()
+        data = self.lines_for([(7200 - i, 200) for i in range(100)] + [(60, (1 << 20) + 100)], now)
+        off, size = self.check(data, now, 1 << 20, "default chunk")
+        self.assertLess(off, size)
+
+
+class TestLongLineTurn(DeltaBase):
+    def test_a_line_over_the_chunk_on_a_first_look(self):
+        self.add(self.line("UserMessage", "请用新的做法，不要再用旧的"))
+        huge = json.dumps({"timestamp": iso(time.time() + 1), "type": "response_item",
+                           "payload": {"type": "function_call_output", "output": "A" * ((1 << 20) + 500)}}) + "\n"
+        self.add(huge + self.line("AgentMessage", "We decided to use approach Z. Done."))
+        out = within(30, self.deltas, "huge line, first look", "claude:inc", "claude:ref")
+        self.assertIn("settled", out)
+
+
+class TestReviewFixes(DeltaBase):
+    def test_an_interrupted_turn_does_not_move_another_tools_cursor(self):
+        import re
+        slug = re.sub(r"[^A-Za-z0-9]", "-", str(self.root.resolve()))
+        d = self.home_claude / "projects" / slug
+        d.mkdir(parents=True)
+        (d / "sess-1.jsonl").write_text(json.dumps({"type": "user", "sessionId": "sess-1", "timestamp": iso(time.time() + 1),
+                                                    "message": {"role": "user", "content": [{"type": "text", "text": "claude side ask 请只用这个"}]}}) + "\n",
+                                        encoding="utf-8")
+        self.add(self.line("UserMessage", "codex side ask 请只用这个") + self.noise(200, 500))
+        cf = self.root / ".ccx" / "seen" / "others.deepseek_x.json"
+        real = tailread.read_lines
+        calls = []
+
+        def check():
+            calls.append(1)
+            raise hookbudget.Exhausted()
+        with mock.patch.object(tailread, "read_lines", lambda path, off, limit=3000: real(path, off, 3000)), \
+                mock.patch("ccx.hookbudget.check", check):
+            with self.assertRaises(hookbudget.Exhausted):
+                cs.turn_delta(self.p, self.root, "deepseek:x")
+        on_disk = json.loads(cf.read_text(encoding="utf-8"))
+        self.assertNotIn("claude", on_disk)                    # claude was finished this turn, but nothing was shown yet
+        self.assertIn("codex", on_disk)
+        out = cs.turn_delta(self.p, self.root, "deepseek:x")  # the next turn shows both
+        self.assertIn("claude (", out)
+        self.assertIn("codex (", out)
+
+    def test_what_is_kept_between_interrupted_turns_is_the_least_needed(self):
+        secret = "SECRET-REPLY-" + "x" * 500
+        self.add(self.line("UserMessage", "请用新的做法，不要再用旧的 " + "u" * 400) + self.line("AgentMessage", secret)
+                 + self.patch_line("a.py") + self.patch_line("a.py") + self.patch_line("b.py") + self.noise(200, 500))
+        cf = self.root / ".ccx" / "seen" / "others.claude_inc.json"
+        real = tailread.read_lines
+        n = []
+
+        def check():
+            n.append(1)
+            if len(n) == 2:
+                raise hookbudget.Exhausted()
+        with mock.patch.object(tailread, "read_lines", lambda path, off, limit=3000: real(path, off, 3000)), \
+                mock.patch("ccx.hookbudget.check", check):
+            with self.assertRaises(hookbudget.Exhausted):
+                cs.turn_delta(self.p, self.root, "claude:inc")
+        raw = cf.read_text(encoding="utf-8")
+        self.assertNotIn("SECRET-REPLY", raw)                  # a reply is never written down
+        pending = json.loads(raw)["codex"]["pending"]
+        self.assertEqual(sorted(x["kind"] for x in pending), ["ask", "file", "file", "seen"])
+        self.assertTrue(all(len(x["text"]) <= 120 or x["kind"] == "file" for x in pending))
+        with mock.patch.object(tailread, "read_lines", lambda path, off, limit=3000: real(path, off, 3000)):
+            out = cs.turn_delta(self.p, self.root, "claude:inc")
+        with mock.patch.object(cs, "_new_events", side_effect=RuntimeError("whole")):
+            ref = cs.turn_delta(self.p, self.root, "claude:ref")
+        self.assertEqual(out, ref)
+
+    def test_pending_of_the_wrong_shape_is_dropped_not_an_error(self):
+        self.add(self.line("UserMessage", "请用新的做法，不要再用旧的") + self.noise(3))
+        cf = self.root / ".ccx" / "seen" / "others.claude_inc.json"
+        cs.turn_delta(self.p, self.root, "claude:inc")
+        rec = json.loads(cf.read_text(encoding="utf-8"))
+        rec["codex"].update({"rebuild": False, "since": rec["codex"]["ts"], "mtime": 0, "evmax": "x",
+                             "pending": [None, 5, {"kind": "ask"}, {"ts": "no", "kind": "ask", "text": "t"},
+                                         {"ts": 1.0, "kind": 3, "text": "t"}, {"ts": 2.0, "kind": "ask", "text": "kept ask"}]})
+        cf.write_text(json.dumps(rec), encoding="utf-8")
+        self.add(self.noise(2))
+        out = cs.turn_delta(self.p, self.root, "claude:inc")
+        self.assertIn("kept ask", out)
+
+    def test_the_cursor_when_a_file_has_no_events_yet_differs_in_both_directions(self):
+        """Declared: with no event newer than the window the whole-file read leaves the cursor at `now` (no event at all)
+        or at the newest older event; this leaves it at the start of the window. Events stamped earlier than they were
+        written, which an ordinary log does not have, then show in one and not the other."""
+        # a: no event at all; later an event stamped 10 minutes ago (before the first turn's `now`)
+        self.add(self.noise(2))
+        cs.turn_delta(self.p, self.root, "claude:inc")
+        with mock.patch.object(cs, "_new_events", side_effect=RuntimeError("whole")):
+            cs.turn_delta(self.p, self.root, "claude:ref")
+        self.add(self.line("UserMessage", "请用新的做法，不要再用旧的", ts=time.time() - 600))
+        shown = cs.turn_delta(self.p, self.root, "claude:inc")
+        with mock.patch.object(cs, "_new_events", side_effect=RuntimeError("whole")):
+            hidden = cs.turn_delta(self.p, self.root, "claude:ref")
+        self.assertIn("person asked", shown)
+        self.assertEqual(hidden, "")
+        # b: only an old event (2 h); later an event stamped 1 h ago (between it and the window)
+        for r in ("claude_inc", "claude_ref"):
+            (self.root / ".ccx" / "seen" / f"others.{r}.json").unlink()
+        self.rollout.write_text(self.rollout.read_text(encoding="utf-8").splitlines()[0] + "\n"
+                                + self.line("UserMessage", "an old ask 请只用旧的", ts=time.time() - 7200), encoding="utf-8")
+        cs.turn_delta(self.p, self.root, "claude:inc")
+        with mock.patch.object(cs, "_new_events", side_effect=RuntimeError("whole")):
+            cs.turn_delta(self.p, self.root, "claude:ref")
+        self.add(self.line("UserMessage", "请用新的做法，不要再用旧的 later", ts=time.time() - 3600))
+        shown = cs.turn_delta(self.p, self.root, "claude:inc")
+        with mock.patch.object(cs, "_new_events", side_effect=RuntimeError("whole")):
+            other = cs.turn_delta(self.p, self.root, "claude:ref")
+        self.assertEqual(shown, "")
+        self.assertIn("later", other)
+
+    def test_a_session_file_that_vanishes_after_the_listing_is_skipped(self):
+        from ccx import transcript
+        self.add(self.line("UserMessage", "x"))
+        gone = self.rollout.with_name("rollout-2026-12-02T11-00-00-gone.jsonl")
+        real = transcript._codex_sessions
+        with mock.patch.object(transcript, "_codex_sessions", lambda home: [gone, *real(home)]):
+            found = cs.find("codex", self.root, since_mtime=time.time() - cs.RECENT_SEC)
+        self.assertEqual(found, self.rollout)
+
+
+class TestStaleTmp(Env):
+    def test_a_dead_writers_temp_file_is_removed_and_a_live_ones_is_not(self):
+        target = self.work / "seen" / "c.json"
+        target.parent.mkdir()
+        dead = target.with_name("c.json.2147480000.tmp")
+        junk = target.with_name("c.json.notapid.tmp")
+        other = target.with_name("d.json.2147480000.tmp")
+        live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            mine = target.with_name(f"c.json.{live.pid}.tmp")
+            for x in (dead, junk, other, mine):
+                x.write_text("x")
+            tailread.write_json(target, {"a": 1})
+            self.assertFalse(dead.exists())
+            self.assertTrue(junk.exists() and other.exists() and mine.exists())
+            self.assertEqual(json.loads(target.read_text()), {"a": 1})
+        finally:
+            live.kill()
+            live.wait()

@@ -498,6 +498,34 @@ def peek(p, agent: str, root: Path, session: str | None = None, turns: int = 3,
     return {"ok": True, "agent": agent, "session": sid, "file": str(f), "text": text or "(nothing readable yet)"}
 
 
+def _compact(evs: list[dict]) -> list[dict]:
+    """The events that are still waiting to be shown, cut down to what `turn_delta` prints from them: the last ask and
+    the last decision (cut to 120 characters, as printed), the files (each once), and the time of the newest event of any
+    kind. This is what goes to disk when a turn is interrupted; the replies and the rest of the text never do."""
+    ask = next((e for e in reversed(evs) if e["kind"] == "ask"), None)
+    dec = next((e for e in reversed(evs) if e["kind"] == "decision"), None)
+    out = [{"ts": e["ts"], "who": e.get("who", ""), "kind": e["kind"], "text": _short(e["text"], 120)}
+           for e in (ask, dec) if e is not None]
+    first: dict[str, float] = {}
+    for e in evs:                                    # in the order they first appear, as the line prints them
+        if e["kind"] == "file":
+            first.setdefault(e["text"], e["ts"])
+    out += [{"ts": ts, "who": "", "kind": "file", "text": f} for f, ts in first.items()]
+    if evs:
+        out.append({"ts": evs[-1]["ts"], "who": "", "kind": "seen", "text": ""})
+    return out
+
+
+def _valid_events(items) -> list[dict]:
+    """Events read back from a cursor; one of the wrong shape is dropped, never an error."""
+    ok = []
+    for e in items if isinstance(items, list) else []:
+        if isinstance(e, dict) and isinstance(e.get("kind"), str) and isinstance(e.get("text"), str) \
+                and isinstance(e.get("ts"), (int, float)) and not isinstance(e.get("ts"), bool):
+            ok.append({"ts": float(e["ts"]), "who": str(e.get("who") or ""), "kind": e["kind"], "text": e["text"]})
+    return ok
+
+
 def _new_events(agent: str, f: Path, seen: dict, since, now: float, save) -> tuple[list[dict], dict]:
     """(the events newer than `since`, the cursor record) for a Claude or Codex session file, reading only what is new
     (#842) instead of the whole file on every turn the other tool wrote something.
@@ -510,9 +538,12 @@ def _new_events(agent: str, f: Path, seen: dict, since, now: float, save) -> tup
       and the cursor then goes to the newest event in the file, as always.
     A file is taken in pieces; after each one the progress is saved (`save`) together with the events found so far
     and the budget is checked, so a turn that runs out of time moves the next one on instead of starting over.
-    Not the same as reading the whole file in one case: a first look or an old cursor on a file whose events are all
-    older than `since` leaves the cursor at `since`, not at the newest (older) event; since a log is written in time
-    order nothing can later appear between the two.
+    The cursor differs from the whole-file read when the file has no event newer than `since` yet: the whole-file read
+    leaves it at the newest (older) event, or at `now` when the file has no event at all; this leaves it at `since`. An
+    event written later with a time between those and `since` is then shown here and not there (an event stamped before
+    the previous turn's `now` in a file that had none), or the other way round (stamped between the old newest event
+    and `since`). Both need an event stamped earlier than it was written, which a log written in time order does not
+    have; the tests below show each direction.
     A last line still being written is read for this answer; the next read starts before it."""
     import os
     from . import tailread
@@ -524,8 +555,11 @@ def _new_events(agent: str, f: Path, seen: dict, since, now: float, save) -> tup
     if same and tailread.fresh(f, seen):
         off = seen["off"]
         rebuild, evmax = bool(seen.get("rebuild")), seen.get("evmax")
-        pend = [e for e in (seen.get("pending") or []) if isinstance(e, dict)]
-        since = float(seen["since"]) if "since" in seen else since
+        pend = _valid_events(seen.get("pending"))
+        if isinstance(seen.get("evmax"), bool) or not isinstance(seen.get("evmax"), (int, float, type(None))):
+            evmax = None
+        s0 = seen.get("since")
+        since = float(s0) if isinstance(s0, (int, float)) and not isinstance(s0, bool) else since
     elif same and "head" in seen:
         off, rebuild = 0, True
     else:
@@ -536,6 +570,8 @@ def _new_events(agent: str, f: Path, seen: dict, since, now: float, save) -> tup
         text, nxt, more, rest = tailread.read_lines(f, off)
         evs = parse(text if more else text + rest)
         pend += [e for e in evs if e["ts"] > since]
+        if more:
+            pend = _compact(pend)
         if evs:
             top = max(e["ts"] for e in evs)
             evmax = top if evmax is None else max(evmax, top)
@@ -543,7 +579,7 @@ def _new_events(agent: str, f: Path, seen: dict, since, now: float, save) -> tup
         if not more:
             break
         save({"file": str(f), "mtime": 0, "ts": since, "since": since, "rebuild": rebuild, "evmax": evmax,
-              "pending": pend, **tailread.stamp(f, off)})
+              "pending": pend, **tailread.stamp(f, off)})        # `pend` is already cut down (_compact)
         check()
     if rebuild:
         ts = evmax if evmax is not None else now
@@ -564,6 +600,7 @@ def turn_delta(p, root: Path, reader: str, others=("claude", "codex", "deepseek"
         cur = {}
     if not isinstance(cur, dict):
         cur = {}
+    began = dict(cur)                  # what is on disk: a save in the middle of a turn must not move another tool's cursor
     lines, now, subs = [], time.time(), None
     for agent in others:
         if agent == me:
@@ -581,7 +618,7 @@ def turn_delta(p, root: Path, reader: str, others=("claude", "codex", "deepseek"
         got = None
         if agent in ("claude", "codex"):
             try:
-                got = _new_events(agent, f, seen, since, now, lambda part, a=agent: tailread.write_json(cf, {**cur, a: part}))
+                got = _new_events(agent, f, seen, since, now, lambda part, a=agent: tailread.write_json(cf, {**began, a: part}))
             except Exception:  # noqa: BLE001 — a cursor or file that cannot be used: read the whole file, as before
                 got = None
         if got is None:

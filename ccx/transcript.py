@@ -291,8 +291,12 @@ def find_session(agent: str, root: Path, exclude: set[str], session: str | None 
     here = str(root.resolve()).lower().rstrip("\\/")
     if agent == "codex":
         for f in _codex_sessions(codex_home or xh()):
-            if since_mtime is not None and f.stat().st_mtime < since_mtime:
-                break
+            if since_mtime is not None:
+                try:
+                    if f.stat().st_mtime < since_mtime:
+                        break
+                except OSError:                        # gone since the listing: skipped, as reading its first line was
+                    continue
             if session and session not in f.name:
                 continue
             try:

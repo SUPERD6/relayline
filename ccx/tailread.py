@@ -86,11 +86,14 @@ def read_lines(path, off: int, limit: int = CHUNK) -> tuple[str, int, bool, str]
 
 
 def region_start(path, size: int, since: float, chunk: int = 1 << 20) -> int:
-    """The offset to read from to see every line stamped after `since`, found from the end: step back `chunk` bytes at a
-    time until a whole chunk only has older timestamps. Relies on the file being written in time order (an append-only
-    log is). A chunk with no timestamp at all is no evidence and is stepped over; the largest timestamp in a chunk
-    counts, so a timestamp inside some tool output can only make this read more, never less. The unterminated last line
-    is not part of any chunk (it is read, as the rest, by `read_lines`)."""
+    """The offset to read from to see every line stamped after `since`, found from the end: step back about `chunk` bytes
+    at a time until a window whose lines only have older timestamps. Relies on the file being written in time order (an
+    append-only log is). The offset is always the start of a line. A window with no timestamp at all is no evidence and
+    is stepped over; the largest timestamp in a window counts, so a timestamp inside some tool output can only make this
+    read more, never less. The unterminated last line is not part of any window (`read_lines` gives it as the rest).
+    A line longer than the window (a pasted screenshot) widens the window until the line fits. Every round either moves
+    `end` strictly back or widens the window, and if `end` ever fails to move, the answer is 0 (read the file from its
+    start, which is slow but right) rather than looping."""
     end = size
     with open(path, "rb") as fh:
         while end > 0:                       # the end of the complete lines
@@ -101,21 +104,41 @@ def region_start(path, size: int, since: float, chunk: int = 1 << 20) -> int:
                 end = lo + k + 1
                 break
             end = lo
+        span = chunk
         while end > 0:
-            start = max(0, end - chunk)
-            fh.seek(start)
-            b = fh.read(end - start)
-            if start > 0:
-                nl = b.find(b"\n")
-                if nl < 0:                   # inside one very long line: nothing to judge here
-                    end = start
+            before = end
+            lo = max(0, end - span)
+            fh.seek(lo)
+            b = fh.read(end - lo)
+            if lo > 0:
+                k = b.find(b"\n")
+                if k < 0 or k + 1 >= len(b):   # the line before `end` does not fit in this window: widen it
+                    span *= 2
                     continue
-                start, b = start + nl + 1, b[nl + 1:]
+                lo, b = lo + k + 1, b[k + 1:]   # whole lines only; the partial first line is for the next window
             stamps = [_iso(m.group(1)) for m in _TS.finditer(b)]
             if stamps and max(stamps) < since:
                 return end
-            end = start
+            end = lo
+            span = chunk
+            if end >= before:                  # cannot happen; never spin if it does
+                return 0
     return 0
+
+
+def _sweep(path: Path) -> None:
+    """Remove `<name>.<pid>.tmp` files whose writer is dead (a hook killed while writing leaves one behind)."""
+    from .runners import pid_alive
+    for old in path.parent.glob(f"{path.name}.*.tmp"):
+        try:
+            pid = int(old.name[len(path.name) + 1:-4])
+        except ValueError:
+            continue
+        if pid != os.getpid() and not pid_alive(pid):
+            try:
+                old.unlink()
+            except OSError:
+                pass
 
 
 def write_json(path: Path, obj) -> None:
@@ -124,6 +147,7 @@ def write_json(path: Path, obj) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        _sweep(path)
         tmp.write_text(json.dumps(obj), encoding="utf-8")
         os.replace(tmp, path)
     except OSError:
