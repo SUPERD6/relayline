@@ -266,12 +266,71 @@ class TestExplicitResumeAndClaims(BusyEnv):
     def test_without_a_claim_that_counts_resume_runs_as_before(self):
         a = self.run_ok("x")
         a = self.resumes(a["run_id"])                                    # no claim at all
-        dead = subprocess.Popen([sys.executable, "-c", "pass"])
-        dead.wait()
-        for pid, ts, raw in ((dead.pid, time.time(), None), (os.getpid(), time.time() - 3600, None),
-                             (0, 0, "{not json"), (0, 0, "[]")):
+        for pid, ts, raw in self.ignored_claims():
             self.put_claim(a["run_id"], pid, ts, raw=raw)
             a = self.resumes(a["run_id"])
+
+    def ignored_claims(self):
+        """Dead, old, broken, and pids no process can have (huge, negative, infinite), all with a fresh time."""
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        now = time.time()
+        return [(dead.pid, now, None), (os.getpid(), now - 3600, None), (0, 0, "{not json"), (0, 0, "[]"),
+                (10 ** 30, now, None), (-1, now, None), (0, 0, '{"pid": 1e999, "ts": %f}' % now)]
+
+    def test_without_a_claim_that_counts_the_seat_goes_on_as_before(self):
+        a = self.run_ok("--seat", "reviewer", "first")
+        for i, (pid, ts, raw) in enumerate(self.ignored_claims()):
+            self.put_claim(a["run_id"], pid, ts, raw=raw)
+            b = self.run_ok("--seat", "reviewer", f"again {i}")
+            self.assertEqual(b.get("continued_from"), a["run_id"])
+            a = b
+
+    def test_an_impossible_pid_is_no_claim_for_an_automatic_continue_either(self):
+        a = self.run_ok("x")
+        for pid in (10 ** 30, -1):
+            self.put_claim(a["run_id"], pid, time.time())
+            b = self.run_ok("y")
+            self.assertEqual(b.get("continued_from"), a["run_id"])
+            a = b
+
+    def test_run_passes_the_explicit_choice_on_to_the_check(self):
+        from unittest import mock
+
+        from ccx.config import paths
+        from ccx.delegate import Request, run
+        a = self.run_ok("x")
+        for explicit in (False, True):
+            with mock.patch.dict(os.environ, self.env), \
+                    mock.patch("ccx.delegate.refuse_if_busy", side_effect=KeyError("stop here")) as check:
+                with self.assertRaises(KeyError):
+                    run(Request(to="codex", brief="more", resume_run=a["run_id"], explicit_session=explicit), paths())
+            self.assertEqual(check.call_args.kwargs, {"claims": explicit})
+
+    def test_a_record_written_between_the_two_checks_is_not_missed(self):
+        """The claiming run writes its ccx_pid while the records are being scanned: the claim was read before."""
+        from unittest import mock
+
+        from ccx.config import paths
+        from ccx.delegate import SessionBusy, refuse_if_busy
+        a = self.run_ok("x")
+        rec = self.rec(a["run_id"])
+        other = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+
+        def scan_then_record(*_):          # the scan saw nothing; the record appears right after it
+            d = self.hub / "ccx" / "runs" / "99991231-000000-pr855b"
+            d.mkdir()
+            (d / "run.json").write_text(json.dumps({**rec, "ccx_pid": other.pid, "state": "running"}),
+                                        encoding="utf-8")
+
+        try:
+            self.put_claim(a["run_id"], other.pid, time.time())
+            with mock.patch.dict(os.environ, self.env), \
+                    mock.patch("ccx.delegate._busy", side_effect=scan_then_record):
+                with self.assertRaises(SessionBusy):
+                    refuse_if_busy(paths(), rec, claims=True)
+        finally:
+            other.communicate(timeout=60)
 
     def test_resume_is_not_refused_once_a_run_record_has_the_claiming_pid(self):
         a = self.run_ok("x")
@@ -296,7 +355,7 @@ class TestExplicitResumeAndClaims(BusyEnv):
                 prev = self.rec(a["run_id"])
                 self.put_claim(a["run_id"], other.pid, time.time())
                 refuse_if_busy(paths(), prev)
-                with self.assertRaises(SessionBusy):
+                with self.assertRaisesRegex(SessionBusy, "after 30 minutes at most"):
                     refuse_if_busy(paths(), prev, claims=True)
                 self.put_claim(a["run_id"], os.getpid(), time.time())
                 refuse_if_busy(paths(), prev, claims=True)

@@ -288,10 +288,9 @@ def _bg_not_delegated(p, a, route: dict, caller: str) -> None:
 def _bg_refused(p, a, caller: str, error: str, cwd: str | None = None, to: str | None = None,
                 next_step: str | None = None) -> None:
     """The detached half of `ccx run --bg` refused before any sub-agent starts (a pre-authorised proposal that is
-    used up, sized smaller, or lapsed), or of `ccx resume --bg` / `ccx run --bg --seat` whose session another run is working in:
-    write a
-    finished record so `ccx show <id> --wait` ends at once instead of waiting out its timeout. Only for that
-    detached process; a foreground refusal stays an error."""
+    used up, sized smaller, or lapsed), or of `ccx resume --bg` / `ccx run --bg --seat` whose session another run
+    is working in: write a finished record so `ccx show <id> --wait` ends at once instead of waiting out its
+    timeout. Only for that detached process; a foreground refusal stays an error."""
     rid = os.environ.get("CCX_RUN_ID")
     if not rid or not (p.runs / rid / "bg.log").exists() or (p.runs / rid / "run.json").exists():
         return

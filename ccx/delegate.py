@@ -137,20 +137,21 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False) -> None:
     claims (#855: `ccx resume` and --seat only): also when another process has claimed the session for a run that is
     still starting (an automatic continue, commands.common.claim_session). ccx's own follow-ups (review fix round,
     queue lanes, ...) do not ask."""
+    from .commands.common import CLAIM_MAX_AGE_SEC, foreign_claim   # a function import, as claim_session's: no cycle
+    sid = prev.get("session_id")
+    # the claim is read before the records: a claiming run that writes its record in between is then still seen
+    other = foreign_claim(p, sid) if claims and sid else None
     busy = _busy(p, prev)
     if busy:
         raise SessionBusy(
             f"run {busy} is still working in that session (its check, review or fix round included): wait for it "
             f"with `ccx show {busy} --wait`, or stop it with `ccx stop {busy}`, then resume. Starting another run "
             "in the same session now would fail (Codex: 'thread already has an active writer').")
-    sid = prev.get("session_id")
-    if claims and sid:
-        from .commands.common import foreign_claim      # a function import, as claim_session's of _busy: no cycle
-        other = foreign_claim(p, sid)
-        if other:
-            raise SessionBusy(
-                f"process {other} has just taken that session for a run that is still starting: try again shortly "
-                "(once that run has its record, ccx names it here and `ccx show ID --wait` waits for it).")
+    if other:
+        raise SessionBusy(
+            f"process {other} has just taken that session for a run that is still starting: try again shortly "
+            "(once that run has its record, ccx names it here and `ccx show ID --wait` waits for it). If that "
+            f"process hangs, its mark stops counting when it ends, or after {CLAIM_MAX_AGE_SEC // 60} minutes at most.")
 
 
 def slim_prompt(cfg: dict) -> bool:

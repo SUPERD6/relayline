@@ -255,9 +255,10 @@ def foreign_claim(p, session_id: str) -> int | None:
     try:
         c = json.loads(_claim_file(p, session_id).read_text(encoding="utf-8"))
         other, ts = int(c["pid"]), float(c["ts"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
         return None                                     # none, or broken: as none
-    if (other and other != os.getpid() and time.time() - ts < CLAIM_MAX_AGE_SEC and pid_alive(other)
+    # a pid no process can have is broken too: pid_alive raises on a huge one, and POSIX kill(-1, 0) says "alive"
+    if (0 < other < 2 ** 31 and other != os.getpid() and time.time() - ts < CLAIM_MAX_AGE_SEC and pid_alive(other)
             and not _record_of_pid(p, other)):
         return other
     return None
