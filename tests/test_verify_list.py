@@ -251,3 +251,58 @@ class TestOlderCount(TestVerifyList):
         with mock.patch("ccx.verify_list.time.time", return_value=self.NOW):
             self.assertEqual([r["run_id"] for r in pending(Paths(self.hub), counts=counts)], ["recent"])
         self.assertEqual(counts["older"], 1)
+
+    def test_records_without_a_timestamp_count_but_give_no_oldest_date(self):
+        self.record_now("recent", 1)
+        self.record_now("no-ts", 1)
+        rec = json.loads((Paths(self.hub).runs / "no-ts" / "run.json").read_text(encoding="utf-8"))
+        rec["ts"] = 0
+        ledger.write_record(Paths(self.hub).runs / "no-ts", rec)
+        _, out = self.cli()
+        self.assertEqual(out["older"], 1)
+        self.assertNotIn("oldest", out)
+        self.assertIn("1 older unjudged run(s) are not shown;", out["note"])
+        self.assertNotIn("oldest is", out["note"])
+        self.record_now("dated", 30)
+        _, out = self.cli()
+        self.assertEqual(out["older"], 2)
+        self.assertRegex(out["oldest"], r"^20\d\d-\d\d-\d\d$")
+
+    def test_project_match_is_cached_per_folder_without_changing_the_result(self):
+        other = self.work / "other"
+        other.mkdir()
+        gone = self.work / "gone"                                   # never created: no project matches it
+        for rid, cwd, age in (("a1", self.work, 1), ("a2", self.work, 20), ("a3", self.work, 30),
+                              ("b1", other, 1), ("b2", other, 20), ("g1", gone, 1), ("g2", gone, 20)):
+            self.record(rid, age=age, cwd=cwd)
+        p = Paths(self.hub)
+        calls = []
+        real = matches
+
+        def counting(rec, project, state):
+            if project:
+                calls.append(rec.get("cwd"))
+            return real(rec, project, state)
+        for project in (str(self.work), str(other), str(gone), "nothing"):
+            calls.clear()
+            with mock.patch("ccx.verify_list.time.time", return_value=self.NOW),                     mock.patch("ccx.verify_list.matches", counting):
+                counts = {}
+                got = [r["run_id"] for r in pending(p, project=project, counts=counts)]
+            with mock.patch("ccx.verify_list.time.time", return_value=self.NOW):
+                want_all = [r["run_id"] for r in pending(p, days=0) if real({"cwd": next(
+                    r2 for r2 in [self.read_cwd(r["run_id"])])}, project, None)]
+            self.assertEqual(len(calls), len(set(calls)), "each folder is resolved once")
+            self.assertEqual(got + [None] * counts.get("older", 0), [x for x in want_all if x in got] +
+                             [None] * counts.get("older", 0))
+            self.assertEqual(len(got) + counts.get("older", 0), len(want_all))
+            if project == str(self.work):
+                self.assertEqual((got, counts["older"]), (["a1"], 2))
+            if project == str(other):
+                self.assertEqual((got, counts["older"]), (["b1"], 1))
+            if project == str(gone):                                # a folder that no longer exists still matches itself
+                self.assertEqual((got, counts["older"]), (["g1"], 1))
+            if project == "nothing":
+                self.assertEqual((got, counts.get("older", 0)), ([], 0))
+
+    def read_cwd(self, rid):
+        return json.loads((Paths(self.hub).runs / rid / "run.json").read_text(encoding="utf-8"))["cwd"]
