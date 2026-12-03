@@ -120,7 +120,11 @@ ccx run --to codex --brief-file task.md
   made still goes with its later edits. What was written *during* the run, by anyone, cannot be told apart and is
   undone; every tracked file put back is first copied to `.ccx/undo/<run>/`, nothing there is overwritten (a second
   `--apply` of the same run uses `apply-2/` inside it), and big files take disk space twice (#833). A run without a
-  usable end record (an older or killed run) is undone whole, and the preview says so. Files under
+  usable end record (an older or killed run, or one still running) is undone whole, and the preview says so; when git
+  no longer has the tree the run left (garbage-collected), new files since the end are still left, but changed tracked
+  files are all put back (copied first). Files the run changed that are left because they changed again are named as
+  NOT UNDONE. A resume that could not go on in the same chain (the folder changed in between, an untracked tool cache
+  that is not ignored included) is a run of its own: undo it first, then the earlier one. Files under
   `.ccx/` are ccx's own and are never counted as new files (#871). Do not run `ccx undo --apply` on the same run twice
   at the same time: both would pick the same folder for their copies.
 - `--worktree` runs a piece on its own branch: nothing touches yours until it is merged.

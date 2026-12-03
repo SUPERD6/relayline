@@ -2,6 +2,7 @@
 and says which files those are, and keeps a copy of a tracked file's current content before putting it back (what was
 written during the run cannot be told apart). Real git in a temp folder; the end-to-end tests use the fake codex."""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -358,9 +359,10 @@ def test_when_everything_came_after_the_run_nothing_is_done_or_recorded(env):
     end(repo, p, run_dir, [])
     (repo / "after.txt").write_text("another session's\n", encoding="utf-8")
     (repo / "later.txt").write_text("another session's edit\n", encoding="utf-8")
-    out = undo(p, RID, apply=True, wrong=True)
+    out = undo(p, RID, apply=True)
     assert out["applied"] is False and out["left_alone"] == ["after.txt", "later.txt"]
     assert "after.txt, later.txt" in out["nothing_to_undo"] and "ccx verify" in out["nothing_to_undo"]
+    assert "NOT UNDONE" not in out["nothing_to_undo"] and ledger.load_run(p, RID).get("verdict") is None
     assert "warning" not in out and "verdict" not in out and "moved_to" not in out
     assert not (repo / ".ccx").exists() and not (run_dir / "undone.json").exists()
     assert (repo / "after.txt").read_text(encoding="utf-8") == "another session's\n"
@@ -377,6 +379,8 @@ def test_a_file_the_run_changed_and_someone_edited_later_is_left_whole(env):
     (repo / "new_mine.py").write_text("agent new, edited later\n", encoding="utf-8")
     out = undo(p, RID, apply=True)
     assert out["restore"] == [] and out["left_alone"] == ["mine.py"] and out["move_aside"] == ["new_mine.py"]
+    assert "NOT UNDONE: these files were also changed by this run" in out["warning"]
+    assert json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))["not_undone"] == ["mine.py"]
     assert (repo / "mine.py").read_text(encoding="utf-8") == "by agent\nmore, later\n"
     moved = repo / ".ccx" / "undo" / RID / "new_mine.py"       # an untracked file from the run goes with later edits
     assert moved.read_text(encoding="utf-8") == "agent new, edited later\n"
@@ -404,6 +408,8 @@ def later_link(repo, p, finished=True):
     (repo / "mine.py").write_text("by the fix round\n", encoding="utf-8")
     (repo / "fix_new.py").write_text("fix round new\n", encoding="utf-8")
     if finished:
+        old = (p.runs / RID / "undo.json").stat().st_mtime - 60     # the first run ended well before this one
+        os.utime(p.runs / RID / "undo.json", (old, old))
         mark_run_end(d, repo)
 
 
@@ -427,6 +433,101 @@ def test_a_later_link_without_an_end_record_means_nothing_can_be_told(env):
     dry = undo(p, RID)
     assert (dry["restore"], dry["move_aside"]) == (["mine.py"], ["fix_new.py"]) and "left_alone" not in dry
     assert "no usable end-of-run record" in dry["warning"]
+
+
+def test_wrong_is_recorded_even_when_no_file_can_be_undone(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    end(repo, p, run_dir, ["mine.py"])
+    (repo / "mine.py").write_text("by agent, then edited\n", encoding="utf-8")
+    out = undo(p, RID, apply=True, wrong=True)
+    assert out["applied"] is False and out["verdict"] == "recorded as wrong (undo --wrong)"
+    assert "No file was changed, but the run is recorded as wrong" in out["nothing_to_undo"]
+    assert "NOT UNDONE" in out["nothing_to_undo"] and "mine.py" in out["nothing_to_undo"]
+    verdict = ledger.load_run(p, RID)["verdict"]
+    assert verdict["ok"] is False and not verdict.get("soft")
+    assert (repo / "mine.py").read_text(encoding="utf-8") == "by agent, then edited\n"
+    assert not (run_dir / "undone.json").exists() and not (repo / ".ccx").exists()
+    again = undo(p, RID, apply=True, wrong=True)                       # a verdict that is there stays
+    assert "verdict" not in again and "already has a verdict" in again["nothing_to_undo"]
+
+
+def test_when_git_lost_the_end_tree_the_warning_says_what_still_is_told(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    end(repo, p, run_dir, [])
+    snap = json.loads((run_dir / "undo.json").read_text(encoding="utf-8"))
+    snap["after"]["tree"] = "0" * 40                                    # as after a gc
+    (run_dir / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
+    (repo / "later.txt").write_text("edit after the run\n", encoding="utf-8")
+    (repo / "after.txt").write_text("after\n", encoding="utf-8")
+    dry = undo(p, RID)
+    assert (dry["restore"], dry["move_aside"], dry["left_alone"]) == (["later.txt"], [], ["after.txt"])
+    w = dry["warning"]
+    assert "git no longer has the tree the run left" in w and "LEFT AS THEY ARE, new since" in w
+    assert OLD_WARNING not in w and "no usable end-of-run record" not in w
+
+
+def test_a_file_set_back_to_an_earlier_links_content_is_a_later_change(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    end(repo, p, run_dir, [])
+    later_link(repo, p)                                                 # leaves "by the fix round"
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")      # someone sets the first run's content again
+    for undone in (RID, "r833-fix"):
+        assert undo(p, undone)["left_alone"] == ["mine.py"], undone
+
+
+def test_files_renamed_after_the_run_are_left_under_their_new_names(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "new_mine.py").write_text("agent new\n", encoding="utf-8")
+    end(repo, p, run_dir, ["new_mine.py"])
+    (repo / "new_mine.py").rename(repo / "renamed.py")
+    (repo / "later.txt").rename(repo / "moved.txt")
+    out = undo(p, RID, apply=True)
+    assert (out["restore"], out["move_aside"], out["left_alone"]) == (["later.txt"], [], ["moved.txt", "renamed.py"])
+    assert (repo / "renamed.py").exists() and (repo / "moved.txt").exists()
+    assert (repo / "later.txt").read_text(encoding="utf-8") == "orig\n"      # gone after the run: restored
+
+
+def test_piece_undo_leaves_later_files_too(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    (repo / "other.txt").write_text("by agent\n", encoding="utf-8")
+    mark_run_end(run_dir, repo)
+    ledger.write_record(run_dir, {"run_id": RID, "to": "codex", "attempts": [], "ts": time.time(), "state": "finished",
+                                  "pieces": [{"id": "a", "paths": ["mine.py", "later.txt", "other.txt"]}]})
+    (repo / "later.txt").write_text("edit after\n", encoding="utf-8")
+    (repo / "other.txt").write_text("edited again after\n", encoding="utf-8")
+    out = undo(p, RID, apply=True, piece="a")
+    assert out["restore"] == ["mine.py"] and out["left_alone"] == ["later.txt", "other.txt"]
+    assert "that change is still in them" in out["warning"] and not (run_dir / "undone.json").exists()
+    assert (repo / "later.txt").read_text(encoding="utf-8") == "edit after\n"
+    assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
+
+
+def test_a_later_run_that_did_not_join_the_chain_is_undone_first(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    end(repo, p, run_dir, ["mine.py"])
+    (repo / "cache.bin").write_text("left by running the tests\n", encoding="utf-8")  # a resume now starts afresh
+    d = p.runs / "r833-next"
+    d.mkdir(parents=True)
+    start(repo, d)
+    (repo / "mine.py").write_text("by the follow-up\n", encoding="utf-8")
+    mark_run_end(d, repo)
+    ledger.write_record(d, {"run_id": "r833-next", "to": "codex", "attempts": [], "ts": time.time(),
+                            "state": "finished", "result": {"status": "done", "files_changed": ["mine.py"]}})
+    first = undo(p, RID)                                    # the follow-up is a run of its own: its change is later
+    assert first["restore"] == [] and "mine.py" in first["left_alone"] and "NOT UNDONE" in first["nothing_to_undo"]
+    undo(p, "r833-next", apply=True)
+    undo(p, RID, apply=True)
+    assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
 
 
 # ---- end to end, fake codex: another session writes while the run is going and after it ended ----------------

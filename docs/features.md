@@ -224,7 +224,7 @@ Each to-do on the overview (`#/all`) starts with what you need to do (a coloured
 question for you), then the agent's own words, then where it is. A finished write run's card has **Undo this run**
 next to the diff (`ccx undo <id> --apply`: puts back the files from ccx's snapshot, moves new files aside, starts
 nothing, and is not a verdict by itself; the confirm box lists the files, and when `ccx undo`'s dry run would also
-put back files the run did not change, such as a later commit, or would leave files that appeared or changed after the
+put back files the run did not change, such as a file you deleted after the run, or would leave files that appeared or changed after the
 run ended as they are, such as your own later edits, the page refuses and points to `ccx undo <id>` in a terminal), and a run whose independent review still finds problems has **The review is
 wrong: accept** (`ccx verify <id> --ok 1` with a note saying so). A queue piece in a worktree goes in one order, in the
 page and in `ccx q ls` alike: your verdict first (`ccx q done`), then **Merge into the project** (`ccx q accept`, in

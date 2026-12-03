@@ -169,7 +169,10 @@ def score(repo: Path, task: dict) -> dict:
     f = repo / HIDDEN
     f.write_text(task["hidden"], encoding="utf-8")
     try:
+        # the grader leaves nothing in the tree it grades: a __pycache__ left between a run and its follow-up
+        # makes the follow-up start a chain of its own, so `ccx undo` of the first run keeps its changes (#833)
         r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd=repo,
+                           env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     finally:
         f.unlink(missing_ok=True)

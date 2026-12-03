@@ -979,14 +979,19 @@ def _names(names: list[str]) -> str:
 def _run_ends(p: Paths, run_id: str, snap: dict) -> list[dict] | None:
     """The trees runs left (undo.json's `after`) that count as "when the run ended" for this undo: its own, and
     those of the chain it belongs to (a resume, a review fix round: their work is undone with it, so it is not "after
-    the run"). None when a link that went on from the chain's first run has no usable record (still running, killed):
-    then nothing can be said about what came later."""
+    the run"). Of a chain only the link that ended last counts (the newest undo.json: mark_run_end writes it last), so
+    a file someone set back to an earlier link's content is still a later change. None when a link that went on from
+    the chain's first run has no usable record (still running, killed): then nothing can be said about what came
+    later."""
     root = snap.get("chain_from") or run_id
     snaps, links = {run_id: snap}, {run_id: snap} if snap.get("chain_from") else {}
+    written: dict[str, int] = {}
     for d in p.runs.iterdir():
         try:
             text = (d / "undo.json").read_text(encoding="utf-8")
-            other = json.loads(text) if root in text or d.name == root else None
+            other = json.loads(text) if root in text or d.name in (root, run_id) else None
+            if other is not None:
+                written[d.name] = (d / "undo.json").stat().st_mtime_ns
         except (OSError, ValueError):
             continue
         if not isinstance(other, dict) or other.get("repo") != snap.get("repo"):
@@ -1001,7 +1006,9 @@ def _run_ends(p: Paths, run_id: str, snap: dict) -> list[dict] | None:
         return isinstance(after, dict) and bool(after.get("tree")) and isinstance(after.get("untracked"), list)
     if not all(usable(s) for s in (links or snaps).values()):
         return None
-    return [s["after"] for s in snaps.values() if usable(s)]
+    ended = {name: s for name, s in snaps.items() if usable(s)}
+    last = max((written.get(name, 0) for name in ended), default=0)
+    return [s["after"] for name, s in ended.items() if written.get(name, 0) == last]       # (a tie: all of them)
 
 
 def _kinds(repo: Path, rels: list[str]) -> dict[str, str]:
@@ -1021,12 +1028,15 @@ def _inside(n: str, dirs: list[str]) -> bool:
     return any(n == d or n.startswith(d.rstrip("/") + "/") for d in dirs)
 
 
-def _undo_late(repo: Path, ends: list[dict] | None, restore: list[str], new_files: list[str]) -> tuple[list, list, bool]:
-    """#833: what appeared or changed since the run ended: (tracked files, new files, could both be told). undo leaves
-    these as they are, in a shared folder they may be another session's. A tracked file counts when it differs from
-    every end tree; one that is gone now does not (putting it back loses nothing), nor a folder (#870 refuses)."""
+def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str],
+               new_files: list[str]) -> tuple[list, list, str, list]:
+    """#833: what appeared or changed since the run ended: (tracked files, new files, what could be told: "all",
+    "new" files only, or "", and which of those tracked files the run itself had changed: that change stays too).
+    undo leaves these as they are, in a shared folder they may be another session's. A tracked file counts when it
+    differs from the end tree; one that is gone now does not (putting it back loses nothing), nor a folder (#870
+    refuses)."""
     if ends is None:
-        return [], [], False
+        return [], [], "", []
     kind = _kinds(repo, restore)
     dirs = [r for r in restore if kind[r] == "dir"]
     ended = {_unquote(n) for e in ends for n in e["untracked"]}
@@ -1035,11 +1045,15 @@ def _undo_late(repo: Path, ends: list[dict] | None, restore: list[str], new_file
     for e in ends:
         rc, names = _git_z(repo, "diff", "--name-only", str(e["tree"]))
         if rc != 0:                          # that tree is gone (gc): tracked files cannot be told apart
-            return [], new, False
+            return [], new, "new", []
         changed = set(names) if changed is None else changed & set(names)
     # a path in both lists (removed from the index, then made again) is late if either says so: never checked out
     tracked = [n for n in restore if kind[n] in ("file", "other") and (n in (changed or ()) or n in new)]
-    return tracked, new, True
+    ran: set[str] = set()
+    for e in ends:
+        rc, names = _git_z(repo, "diff", "--name-only", base, str(e["tree"]))
+        ran |= set(names) if rc == 0 else set(tracked)            # cannot tell: say it may be so
+    return tracked, new, "all", [n for n in tracked if n in ran]
 
 
 def _undo_foreign(p: Paths, run_id: str, snap: dict, repo: Path, restore: list[str], new_files: list[str],
@@ -1075,21 +1089,26 @@ def _undo_foreign(p: Paths, run_id: str, snap: dict, repo: Path, restore: list[s
             "deleted": [r for r in restore if kind[r] == "gone"]}
 
 
+def _not_undone(carried: list[str]) -> str:
+    return ("NOT UNDONE: these files were also changed by this run, and that change is still in them (they are left "
+            f"as they are because they changed again after it ended): {_names(carried)}")
+
+
 def _foreign_warning(run_id: str, f: dict, base: str, late_tracked: list[str], late_new: list[str],
-                     told: bool, listed: bool) -> str:
+                     carried: list[str], told: str, listed: bool) -> str:
     """The sentences for the preview's `warning` (#833): what is left as it is because it came after the run, and what
     --apply does to the rest. Empty when there is nothing to say."""
     trash = f".ccx/undo/{run_id}/"
-    out = []
+    out = [_not_undone(carried)] if carried else []
     if late_tracked:
-        out.append("LEFT AS THEY ARE, tracked files changed since the run ended (anything this run changed in them "
-                   f"stays too): {_names(late_tracked)}; to take one back yourself: `git diff {base[:12]} -- <file>` "
+        out.append("LEFT AS THEY ARE, tracked files changed since the run ended: "
+                   f"{_names(late_tracked)}; to take one back yourself: `git diff {base[:12]} -- <file>` "
                    f"shows it, `git checkout {base[:12]} -- <file>` overwrites it without a copy")
     if late_new:
         out.append(f"LEFT AS THEY ARE, new since the run ended (delete or move them yourself): {_names(late_new)}")
     if not told and listed:
-        out.append("this run has no usable end-of-run record, so what appeared or changed after it cannot all be told "
-                   "apart: what is listed is put back or moved aside")
+        out.append("this run has no usable end-of-run record (an older run, a killed one, or one still running), so "
+                   "what appeared or changed after it cannot be told apart: what is listed is put back or moved aside")
     if f["unnamed"]:
         out.append("not in the files the agent said it changed (may be another session's, or unreported): "
                    f"{_names(f['unnamed'])}")
@@ -1164,16 +1183,20 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     if declared is not None:
         from .merge import restrict
         restore, new_files = restrict(restore, declared), restrict(new_files, declared)
-    late_tracked, late_new, told = [], [], False
+    late_tracked, late_new, told, carried = [], [], "", []
     if not git_failed:
-        late_tracked, late_new, told = _undo_late(repo, _run_ends(p, run_id, snap), restore, new_files)
+        late_tracked, late_new, told, carried = _undo_late(repo, base, _run_ends(p, run_id, snap), restore, new_files)
     left = sorted({*late_tracked, *late_new})
     restore = [x for x in restore if x not in left]
     new_files = [x for x in new_files if x not in left]
     # what --apply still takes although nobody can say it is the run's own
-    scope = ("files that appeared and tracked files that changed since the run ended are left as they are; what was "
-             "written during the run, by anyone, cannot be told apart and is undone (a new file from the run goes "
-             "with any later edits to it)") if told else "also reverts any edits you made to these files after the run"
+    scope = {"all": "files that appeared and tracked files that changed since the run ended are left as they are; "
+                    "what was written during the run, by anyone, cannot be told apart and is undone (a new file from "
+                    "the run goes with any later edits to it)",
+             "new": "files that appeared since the run ended are left as they are, but which tracked files changed "
+                    "since then cannot be told (git no longer has the tree the run left): every changed tracked file "
+                    "is put back, later edits included (copied first)",
+             "": "also reverts any edits you made to these files after the run"}[told]
     out = {"run_id": run_id, "restore": restore, "move_aside": new_files, "applied": False, "warning": scope}
     if left:
         out["left_alone"] = left
@@ -1186,7 +1209,8 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         if wrong:
             out["wrong_scope"] = f"only {run_id} is recorded as wrong; `ccx verify` the earlier runs yourself"
     foreign = _undo_foreign(p, run_id, snap, repo, restore, new_files, piece) if not git_failed else None
-    note = (_foreign_warning(run_id, foreign, base, late_tracked, late_new, told, bool(restore or new_files))
+    note = (_foreign_warning(run_id, foreign, base, late_tracked, late_new, carried, told,
+                             bool(restore or new_files))
             if foreign else "")
     if note and "warning" in out:
         out["warning"] += ". " + note
@@ -1195,11 +1219,20 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         out["git_error"] = (f"git could not list the run's files (diff exit {rc_d}, ls-files exit {rc_u}; base "
                             f"{base[:12]}): the lists above may be incomplete")
     elif not restore and not new_files and left:
-        # everything that differs came after the run: nothing is done, and the run is not recorded as undone
+        # everything that differs came after the run: no file is touched, and the run is not recorded as undone.
+        # --wrong is about the work, not the files: it is still recorded
         del out["warning"]
-        out["nothing_to_undo"] = ("nothing to put back or move: what differs from before the run appeared or changed "
-                                  f"after it ended and is left as it is: {_names(left)}. Nothing was recorded "
-                                  f"(`ccx verify {run_id} --ok 0` records a verdict)")
+        msg = ("nothing to put back or move: what differs from before the run appeared or changed after it ended and "
+               f"is left as it is: {_names(left)}. " + (_not_undone(carried) + ". " if carried else ""))
+        if not (apply and wrong):
+            msg += f"Nothing was recorded (`ccx verify {run_id} --ok 0` records a verdict)"
+        elif _hard_verdict(ledger.load_run(p, run_id)):
+            msg += "No file was changed; the run already has a verdict, which stays"
+        else:
+            verify(p, run_id, False, note="ccx undo --wrong (no file was changed)", reason="wrong")
+            out["verdict"] = "recorded as wrong (undo --wrong)"
+            msg += "No file was changed, but the run is recorded as wrong"
+        out["nothing_to_undo"] = msg
         return out
     elif not restore and not new_files:
         # nothing to put back: one line instead of a warning about files that are not there (walkthrough 2026-10-29)
@@ -1251,8 +1284,8 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
             ledger.append_event(p, {"type": "undo", "run_id": run_id, "piece": piece, "reason": "undone",
                                     "wrong": False, "ts": time.time()})
             return out
-        (p.runs / run_id / "undone.json").write_text(json.dumps({"ts": time.time(), "wrong": wrong}),
-                                                     encoding="utf-8")
+        done = {"ts": time.time(), "wrong": wrong, **({"not_undone": carried} if carried else {})}
+        (p.runs / run_id / "undone.json").write_text(json.dumps(done), encoding="utf-8")
         ledger.append_event(p, {"type": "undo", "run_id": run_id, "reason": "undone", "wrong": wrong,
                                 "ts": time.time()})
         if wrong and not _hard_verdict(ledger.load_run(p, run_id)):
