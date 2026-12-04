@@ -2,6 +2,24 @@
 
 English · [中文](STATUS-archive.zh.md) · moved out of [STATUS.md](STATUS.md) on 2026-10-24 (proposal J6: STATUS.md is one page now). Older notes, the full confidence table, acceptance checks and the done list, as they stood then; newer items go to CHANGELOG.md.
 
+## STATUS.md as of 2026-12-04, moved here the same day
+
+The results block (summary, existing defaults and evidence table), moved to keep STATUS.md to one page.
+
+**Results (all earlier; they changed no default; the effect of every other switch is Unknown).** Goal ([engineering standards](engineering-standards.md)): no default regression and one reproducible positive scenario.
+- **Unified test, round 1** (2026-11-11 to 11-13, about $5.2, [report](research/2026-11-14-unified.md)): G1 shared context **Pass** (codex gpt-6-luna 4/21 → 20/21; 42 pairs b = 16, c = 0, p = 3.1×10⁻⁵); G2 memory **Pass** (2/18 → 16/18, p = 1.2×10⁻⁴); G3 cheap first round **Fail**; G4 long task **Fail** on both pairs (diagnostic). Correction 2026-11-19 (#468): the dsh arm's `off` units read the answer, so the dsh figures are Unknown; the Pass verdicts stand.
+- **Round 2** (2026-11-27, [report](research/2026-11-27-round2.md)): A1, A2, A1x, A2x **Pass** with Holm (shared context and memory on a Claude `haiku` and a Codex `gpt-6-luna` sub-agent; b/c 41–44 / 0; $1.45); the Claude-lead side is one round. **B (cheap-first vs self) is Unknown**: both runs were stopped by other work on the machine (77 and 9 of 120 rows); no claim about cheap-first delegation. The question moves to the floor comparison.
+- **Floor comparison (#556/#557) is deferred until after launch** ([#705](https://github.com/SUPERD6/relayline/issues/705)); the floor cell and the [map](map.md) say "not tested". A 2026-11-30 pilot ($4.98, 10 repeat pairs, `self` arm only) estimated $50–193 for power 0.80 (rough; needs a new pilot of at least 20 pairs first); the pre-registration #600 stays a draft. New paid evaluation before launch: **$0**; spent about $119 of the $450 cap ([ROADMAP budget](ROADMAP.md#budget)).
+- **Existing defaults:** routing auto, quota awareness/review on; `small_self`, lean switches, memory deduplication, history-free children/batch merging, repro gate, `memory.by_kind`, `run.stall_minutes`, `routing.cold_start`, `review.skip_when_clean`, `brief.slim`, `lead.route_map` off/experimental; worktrees `sibling`, `inside` experimental; budget 0/unlimited, billing `api`.
+
+| Evidence | Result and limit | Source |
+|---|---|---|
+| hc2 receipts | 0/19 ordinary `ok` false positives, 95% upper bound about 15%; only 6 `done`, insufficient for the 2% bar | [hc2](research/2026-11-04-hc2-holdout.md) |
+| pg3b | 15/29 `ok_self_checked` failed hidden tests, review passed all 29 | [pg3b](research/2026-11-03-pg3b-receipts.md) |
+| hc1, historical old code | self 29/30 $0.090 21 s; built-in 27/28 $0.103 123 s; ccx 29/30 $0.063 61 s; pointwise, not non-inferiority | [hc1](research/2026-10-29-hc1-holdout.md) |
+| Polyglot pg1 | self 25/30 vs ccx2 12/30; small strict-interface tasks | [pg1](research/2026-10-31-polyglot-pg1.md) |
+| False "right" after #158, before #223 | 8/209 = 3.8%, above 2%; no sufficient post-#223 retest | [audit](research/2026-10-31-verdict-audit.md) |
+
 ## STATUS.md as of 2026-11-24, moved here on 2026-11-28
 
 The "merged since" list of #472–#507 and the round-2 state paragraph, as they stood in STATUS.md on 2026-11-24.
