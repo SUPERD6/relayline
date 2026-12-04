@@ -1071,6 +1071,30 @@ def _inside(n: str, dirs: list[str]) -> bool:
     return any(n == d or n.startswith(d.rstrip("/") + "/") for d in dirs)
 
 
+def _blocked_parents(repo: Path, rels: list[str]) -> list[str]:
+    """#895: what is in the way above these paths: folders that exist but are not real folders now (a file, a
+    symlink, a Windows junction or other mount point). `git checkout` would delete such a file without a copy, or
+    write through the link, outside the repository. Every level from the repository down, with lstat, so no link
+    is followed; a level that is not there at all is fine (the checkout makes it)."""
+    import stat
+    # os.path.isjunction is 3.12+; on 3.11 the same fact is lstat's st_reparse_tag (Windows only), and a junction
+    # looks like a folder to S_ISDIR
+    junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    blocked: set[str] = set()
+    for rel in rels:
+        parts = rel.split("/")
+        for i in range(1, len(parts)):
+            above = "/".join(parts[:i])
+            try:
+                st = os.lstat(repo / above)
+            except OSError:
+                break
+            if not stat.S_ISDIR(st.st_mode) or (junction and getattr(st, "st_reparse_tag", 0) == junction):
+                blocked.add(above)
+                break
+    return sorted(blocked)
+
+
 def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str],
                new_files: list[str]) -> tuple[list, list, str, list]:
     """#833: what appeared or changed since the run ended: (tracked files, new files, what could be told: "all",
@@ -1261,6 +1285,13 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
             if foreign else "")
     if note and "warning" in out:
         out["warning"] += ". " + note
+    blocked = _blocked_parents(repo, restore)     # also when git_failed: the checkout below would still run
+    in_way = (f"paths above tracked files to put back that are not real folders now: {_names(blocked)}. A file, a "
+              "symlink or a junction is there, and putting the files back would delete it or write outside the "
+              "repository (#895)")
+    if blocked:
+        out["warning"] += (f". {in_way}; --apply refuses to run until you move it out of the repository (for a link "
+                           "or junction, remove only the link, not what it points to)")
     if git_failed:
         # git could not list them (base commit gone after a gc or rebase, repo moved): say so, never "nothing to undo"
         out["git_error"] = (f"git could not list the run's files (diff exit {rc_d}, ls-files exit {rc_u}; base "
@@ -1286,13 +1317,19 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         # nothing to put back: one line instead of a warning about files that are not there (walkthrough 2026-10-29)
         del out["warning"]
         out["nothing_to_undo"] = "this run left no changed or new files: there is nothing to undo"
-    if apply and foreign and foreign["dirs"]:
+    why = []
+    again = f"`ccx undo {run_id} --apply{'' if piece is None else f' --piece {piece}'}` again"
+    if foreign and foreign["dirs"]:
         # #870: a tracked path that is a folder now: `git checkout` would delete the folder and what is in it, and
         # the files inside could not be moved aside afterwards. Touch nothing, record nothing; the person moves it away
-        out["refused"] = ("not applied, nothing was changed: these tracked paths are folders now: "
-                          f"{_names(foreign['dirs'])}. Putting the file back would delete the folder with everything "
-                          "in it. Move the folder out of the repository (or copy it away), then run "
-                          f"`ccx undo {run_id} --apply` again")
+        why.append(f"these tracked paths are folders now: {_names(foreign['dirs'])}. Putting the file back would "
+                   "delete the folder with everything in it. Move the folder out of the repository (or copy it away), "
+                   f"then run `ccx undo {run_id} --apply` again")
+    if blocked:                                    # #895: the same, the other way round
+        why.append(f"{in_way}. Move it out of the repository (for a link or junction, copy what you need and remove "
+                   f"only the link, not what it points to), then run {again}")
+    if apply and why:
+        out["refused"] = "not applied, nothing was changed: " + ". Also: ".join(why)
         return out
     if apply:
         backed_up: list[str] = []

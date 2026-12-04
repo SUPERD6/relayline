@@ -125,7 +125,10 @@ ccx run --to codex --brief-file task.md
   files are all put back (copied first). Files the run changed that are left because they changed again are named as
   NOT UNDONE. A resume that could not go on in the same chain (the folder changed in between, an untracked tool cache
   that is not ignored included) is a run of its own: undo it first, then the earlier one (the answer names those runs and the order). Files under
-  `.ccx/` are ccx's own and are never counted as new files (#871). Do not run `ccx undo --apply` on the same run twice
+  `.ccx/` are ccx's own and are never counted as new files (#871). `--apply` refuses as a whole, changing nothing,
+  when a tracked file to put back is a folder now (#870), or when something above it is not a real folder any more
+  (a file, a symlink or a junction, #895): the answer names the path; move it out of the repository (for a link,
+  remove only the link) and run it again. Do not run `ccx undo --apply` on the same run twice
   at the same time: both would pick the same folder for their copies.
 - `--worktree` runs a piece on its own branch: nothing touches yours until it is merged.
 - Autonomy, per project (`ccx autonomy set`; it gates a project's dispatches, `ccx run --project` / `--autonomy`, not a
