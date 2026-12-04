@@ -711,6 +711,19 @@ def test_undo_this_run_from_the_page_puts_the_files_back(server):
 
 
 @pytest.mark.skipif(not HAS_GIT, reason="the undo snapshot needs git")
+def test_undo_from_the_page_refuses_when_it_would_put_back_a_file_the_run_did_not_change(server):
+    """A tracked file deleted after the run is still put back by `ccx undo` (nothing is lost), but it is not the
+    run's change: the page refuses and names it."""
+    srv, base, p = server
+    shop, t, pc = _review_piece(json.loads(get(srv, "/api/data")[2]))
+    i = next(i for i, b in enumerate(pc["ctl"]) if b["label"] == "b_undo")
+    (Path(shop["path"]) / "README.md").unlink()
+    code, out = post(srv, "/api/act/prepare", {"project": shop["id"], "task": t["id"], "piece": pc["id"], "btn": f"c{i}"})
+    assert code != 200 and "did not leave changed" in json.dumps(out) and "README.md" in json.dumps(out), out
+    assert not (p.runs / "demo-r-review" / "undone.json").exists()
+
+
+@pytest.mark.skipif(not HAS_GIT, reason="the undo snapshot needs git")
 def test_undo_from_the_page_refuses_when_it_would_revert_other_work(server):
     """`ccx undo` puts back every file that differs from the run's base: a later edit of a file the run never
     touched (or a later commit, or another run's work) would be reverted too. The page refuses then, at prepare
@@ -728,6 +741,7 @@ def test_undo_from_the_page_refuses_when_it_would_revert_other_work(server):
     assert code != 200 and "README.md" in json.dumps(out), out
     code, out = post(srv, "/api/act/prepare", want)
     assert code != 200 and "README.md" in json.dumps(out) and "ccx undo demo-r-review" in json.dumps(out), out
+    assert "would leave files that appeared or changed after the run" in json.dumps(out), out          # #833
     assert "apply" in (root / "orders.py").read_text(encoding="utf-8")        # nothing was put back
     assert "an edit of the person's own" in readme.read_text(encoding="utf-8")
     assert not (p.runs / "demo-r-review" / "undone.json").exists()
