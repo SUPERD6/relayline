@@ -1055,10 +1055,16 @@ def _later_runs(p: Paths, run_id: str, snap: dict, repo: Path, broken: dict, lef
 
 
 def _kinds(repo: Path, rels: list[str]) -> dict[str, str]:
-    """What each path is on disk now: file, dir, other (a link, ...) or gone."""
+    """What each path is on disk now: file, dir, other (a link, ...) or gone. Below something that is not a real
+    folder (#895) a path is gone: lstat only leaves the last part unfollowed, so it would show what is behind a link,
+    and such a file would pass for one that changed since the run (left alone, so never checked for what is in the
+    way)."""
     import stat
     kind: dict[str, str] = {}
     for rel in rels:
+        if _blocked_parents(repo, [rel]):
+            kind[rel] = "gone"
+            continue
         try:
             mode = os.lstat(repo / rel).st_mode
             kind[rel] = "file" if stat.S_ISREG(mode) else "dir" if stat.S_ISDIR(mode) else "other"
@@ -1069,6 +1075,42 @@ def _kinds(repo: Path, rels: list[str]) -> dict[str, str]:
 
 def _inside(n: str, dirs: list[str]) -> bool:
     return any(n == d or n.startswith(d.rstrip("/") + "/") for d in dirs)
+
+
+def _blocked_parents(repo: Path, rels: list[str]) -> list[str]:
+    """#895: what is in the way above these paths: folders that exist but are not real folders now (a file, a
+    symlink, a Windows junction or other link-like reparse point). `git checkout` would delete such a file without a
+    copy, or write through the link, outside the repository. Every level from the repository down, with lstat, so no
+    link is followed; a level that is not there at all is fine (the checkout makes it)."""
+    import stat
+    # On Windows a junction (and a container's WCI link, ...) looks like a folder to S_ISDIR. What they share is the
+    # "name surrogate" bit of lstat's st_reparse_tag: the entry stands for another place. A plain folder has tag 0,
+    # a cloud placeholder has a tag without the bit. (os.path.isjunction is 3.12+ and knows junctions only.)
+    name_surrogate = 0x20000000
+    blocked: set[str] = set()
+    for rel in rels:
+        parts = rel.split("/")
+        for i in range(1, len(parts)):
+            above = "/".join(parts[:i])
+            try:
+                st = os.lstat(repo / above)
+            except OSError:
+                break
+            if not stat.S_ISDIR(st.st_mode) or getattr(st, "st_reparse_tag", 0) & name_surrogate:
+                blocked.add(above)
+                break
+    return sorted(blocked)
+
+
+def _in_way(blocked: list[str]) -> str:
+    return (f"paths above tracked files to put back that are not real folders now: {_names(blocked)}. A file, a "
+            "symlink or a junction is there, and putting the files back would delete it or write outside the "
+            "repository (#895)")
+
+
+def _way_out(again: str) -> str:
+    return ("Move it out of the repository (for a link or junction, copy what you need and remove only the link, not "
+            f"what it points to), then run {again}")
 
 
 def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str],
@@ -1256,11 +1298,17 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         if wrong:
             out["wrong_scope"] = f"only {run_id} is recorded as wrong; `ccx verify` the earlier runs yourself"
     foreign = _undo_foreign(p, run_id, snap, repo, restore, new_files, piece) if not git_failed else None
+    blocked = _blocked_parents(repo, restore)     # also when git_failed: the checkout below would still run
+    if foreign and blocked:                       # so the warning does not say these are restored: nothing is
+        foreign["deleted"] = [r for r in foreign["deleted"] if not _inside(r, blocked)]
     note = (_foreign_warning(run_id, foreign, base, late_tracked, late_new, carried, told,
                              bool(restore or new_files), later)
             if foreign else "")
     if note and "warning" in out:
         out["warning"] += ". " + note
+    if blocked:
+        out["warning"] += (f". {_in_way(blocked)}; --apply refuses to run until you move it out of the repository (for "
+                           "a link or junction, remove only the link, not what it points to)")
     if git_failed:
         # git could not list them (base commit gone after a gc or rebase, repo moved): say so, never "nothing to undo"
         out["git_error"] = (f"git could not list the run's files (diff exit {rc_d}, ls-files exit {rc_u}; base "
@@ -1286,13 +1334,18 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         # nothing to put back: one line instead of a warning about files that are not there (walkthrough 2026-10-29)
         del out["warning"]
         out["nothing_to_undo"] = "this run left no changed or new files: there is nothing to undo"
-    if apply and foreign and foreign["dirs"]:
+    why = []
+    again = f"`ccx undo {run_id} --apply{'' if piece is None else f' --piece {piece}'}` again"
+    if foreign and foreign["dirs"]:
         # #870: a tracked path that is a folder now: `git checkout` would delete the folder and what is in it, and
         # the files inside could not be moved aside afterwards. Touch nothing, record nothing; the person moves it away
-        out["refused"] = ("not applied, nothing was changed: these tracked paths are folders now: "
-                          f"{_names(foreign['dirs'])}. Putting the file back would delete the folder with everything "
-                          "in it. Move the folder out of the repository (or copy it away), then run "
-                          f"`ccx undo {run_id} --apply` again")
+        why.append(f"these tracked paths are folders now: {_names(foreign['dirs'])}. Putting the file back would "
+                   "delete the folder with everything in it. Move the folder out of the repository (or copy it away), "
+                   f"then run {again}")
+    if blocked:                                    # #895: the same, the other way round
+        why.append(f"{_in_way(blocked)}. {_way_out(again)}")
+    if apply and why:
+        out["refused"] = "not applied, nothing was changed: " + ". Also: ".join(why)
         return out
     if apply:
         backed_up: list[str] = []
@@ -1311,6 +1364,13 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
                 backed_up.append(rel)
             except OSError:
                 not_restored.append(rel)
+        # #895: the copies can take seconds: look again right before the checkout. All of `restore`, not only what
+        # was copied: a blocker that made a copy fail refuses the whole apply too. Only copies exist so far
+        late = _blocked_parents(repo, restore)
+        if late:
+            out["refused"] = (f"not applied, no file was put back or moved: {_in_way(late)}. {_way_out(again)}"
+                              + (f". The copies already made are in {trash}" if backed_up else ""))
+            return out
         todo = [x for x in restore if x not in not_restored]
         if todo:
             rc, msg = _git(repo, "--literal-pathspecs", "checkout", base, "--", *todo)
