@@ -164,6 +164,23 @@ def test_a_folder_replaced_by_a_link_that_leaves_the_repository(env, outside_has
     assert os.path.samefile(repo / "d", outside)                                  # the link is still there
 
 
+def test_a_file_seen_through_a_link_is_not_taken_for_one_changed_since_the_run(env):
+    """lstat follows the levels above the last one, so the file behind the link looked like a changed tracked file:
+    left alone, dropped from what is put back, and so never checked (Linux CI, the symlink made during the run)."""
+    repo, p, run_dir = env
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    end(repo, run_dir)
+    outside = repo.parent / "outside895"
+    outside.mkdir()
+    (outside / "x.txt").write_text("not part of the repository\n", encoding="utf-8")
+    (repo / "d" / "x.txt").unlink()
+    (repo / "d").rmdir()
+    _link_folder(repo / "d", outside)
+    out = assert_refused(repo, p, run_dir, "d")
+    assert "d/x.txt" in out["restore"] and "d/x.txt" not in out.get("left_alone", [])
+    assert text(outside / "x.txt") == "not part of the repository\n"
+
+
 def test_with_real_folders_above_undo_is_as_before(env):
     repo, p, run_dir = env
     (repo / "d" / "x.txt").write_text("by agent\n", encoding="utf-8")
