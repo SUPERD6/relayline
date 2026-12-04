@@ -225,21 +225,31 @@ def _appears_while_copying(monkeypatch, make, before):
     monkeypatch.setattr(workspace, "_copy_aside", copy)
 
 
-def _assert_late_refusal(repo, p, run_dir, out):
+def _assert_late_refusal(repo, p, run_dir, out, copies=None):
+    copies = copies or repo / ".ccx" / "undo" / RID
     assert out["applied"] is False
-    assert "not applied, nothing was changed" in out["refused"] and "not real folders now: d." in out["refused"]
-    assert f"ccx undo {RID} --apply" in out["refused"] and f".ccx/undo/{RID}/" in out["refused"]
+    assert out["refused"].startswith("not applied, no file was put back or moved: ")
+    assert "nothing was changed" not in out["refused"] and "not real folders now: d." in out["refused"]
+    assert f"ccx undo {RID} --apply" in out["refused"]
+    assert out["refused"].endswith(f"The copies already made are in {copies}")      # the real folder, not a guess
     assert "moved_to" not in out and "verdict" not in out and "backed_up" not in out
     assert text(repo / "mine.py") == "by agent\n"                      # copied, not put back
     assert text(repo / "new.txt") == "a new file\n"                    # not moved aside
     assert not (run_dir / "undone.json").exists()
     rows = p.ledger.read_text(encoding="utf-8").splitlines() if p.ledger.exists() else []
     assert not [r for r in rows if '"undo"' in r]
-    assert text(repo / ".ccx" / "undo" / RID / "mine.py") == "by agent\n"
+    assert text(copies / "mine.py") == "by agent\n"
 
 
-def test_something_that_gets_in_the_way_during_the_copies_refuses_before_the_checkout(env, monkeypatch):
+@pytest.mark.parametrize("applied_before", [False, True], ids=["first-apply", "copies-go-to-apply-2"])
+def test_something_that_gets_in_the_way_during_the_copies_refuses_before_the_checkout(env, monkeypatch,
+                                                                                      applied_before):
     repo, p, run_dir = env
+    copies = repo / ".ccx" / "undo" / RID
+    if applied_before:                          # an earlier apply of this run left its copy under the usual name
+        copies.mkdir(parents=True)
+        (copies / "mine.py").write_text("earlier\n", encoding="utf-8")
+        copies = copies / "apply-2"
     (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
     (repo / "new.txt").write_text("a new file\n", encoding="utf-8")
     (repo / "d" / "x.txt").unlink()
@@ -248,7 +258,7 @@ def test_something_that_gets_in_the_way_during_the_copies_refuses_before_the_che
     _appears_while_copying(monkeypatch, lambda: (repo / "d").write_text("appeared late\n", encoding="utf-8"),
                            before=False)
     out = undo(p, RID, apply=True, wrong=True)
-    _assert_late_refusal(repo, p, run_dir, out)
+    _assert_late_refusal(repo, p, run_dir, out, copies)
     assert text(repo / "d") == "appeared late\n"
 
 

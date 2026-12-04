@@ -1368,8 +1368,8 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         # was copied: a blocker that made a copy fail refuses the whole apply too. Only copies exist so far
         late = _blocked_parents(repo, restore)
         if late:
-            out["refused"] = (f"not applied, nothing was changed: {_in_way(late)}. {_way_out(again)}"
-                              + (f". The copies already made stay in .ccx/undo/{run_id}/" if backed_up else ""))
+            out["refused"] = (f"not applied, no file was put back or moved: {_in_way(late)}. {_way_out(again)}"
+                              + (f". The copies already made are in {trash}" if backed_up else ""))
             return out
         todo = [x for x in restore if x not in not_restored]
         if todo:
