@@ -3,12 +3,14 @@ junction), `git checkout` would delete what is in the way without a copy, or wri
 refuses as a whole: nothing is touched, nothing is recorded. Real git in a temp folder."""
 import json
 import os
+import stat
 import subprocess
 import time
+import types
 
 import pytest
 
-from ccx import ledger
+from ccx import ledger, workspace
 from ccx.config import Paths
 from ccx.workspace import mark_run_end, undo, undo_snapshot
 
@@ -64,6 +66,8 @@ def assert_refused(repo, p, run_dir, blocker, **kw):
     dry = undo(p, RID, **kw)
     assert dry["applied"] is False and "refused" not in dry
     assert said in dry["warning"]
+    for n in ("d/x.txt", "a/b/c.txt"):                 # #899 review: no "--apply restores / copies" for what is blocked
+        assert n not in dry["warning"]
     out = undo(p, RID, apply=True, **kw)
     assert out["applied"] is False
     assert "not applied, nothing was changed" in out["refused"] and said in out["refused"]
@@ -173,3 +177,82 @@ def test_with_real_folders_above_undo_is_as_before(env):
     assert "refused" not in out and out["applied"] is True
     assert out["restore"] == ["a/b/c.txt", "d/x.txt"] and out["backed_up"] == ["d/x.txt"]
     assert text(repo / "d" / "x.txt") == "orig\n" and text(repo / "a" / "b" / "c.txt") == "orig\n"
+
+
+@pytest.mark.parametrize("tag, blocked", [
+    (0xA0000003, ["d"]),     # mount point (junction)
+    (0xA0000027, ["d"]),     # WCI link (containers): another name surrogate on something that looks like a folder
+    (0xA0000019, ["d"]),     # global reparse
+    (0x9000001A, []),        # cloud placeholder: a reparse point, but not one that points elsewhere
+    (0, []),                 # a plain folder
+])
+def test_a_folder_that_points_elsewhere_by_any_name_surrogate_tag_is_in_the_way(tmp_path, monkeypatch, tag, blocked):
+    """Only a junction can be made without admin rights, so the other tags are given by a stand-in lstat."""
+    found = types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o777, st_reparse_tag=tag)
+    with monkeypatch.context() as m:
+        m.setattr(os, "lstat", lambda path: found)
+        got = workspace._blocked_parents(tmp_path, ["d/x.txt"])
+    assert got == blocked
+
+
+def _appears_while_copying(monkeypatch, make, before):
+    """Something gets in the way after the first check, while --apply copies the files it will put back."""
+    real, done = workspace._copy_aside, []
+
+    def copy(src, dst):
+        if before and not done:
+            done.append(make())
+        real(src, dst)
+        if not done:
+            done.append(make())
+    monkeypatch.setattr(workspace, "_copy_aside", copy)
+
+
+def _assert_late_refusal(repo, p, run_dir, out):
+    assert out["applied"] is False
+    assert "not applied, nothing was changed" in out["refused"] and "not real folders now: d." in out["refused"]
+    assert f"ccx undo {RID} --apply" in out["refused"] and f".ccx/undo/{RID}/" in out["refused"]
+    assert "moved_to" not in out and "verdict" not in out and "backed_up" not in out
+    assert text(repo / "mine.py") == "by agent\n"                      # copied, not put back
+    assert text(repo / "new.txt") == "a new file\n"                    # not moved aside
+    assert not (run_dir / "undone.json").exists()
+    rows = p.ledger.read_text(encoding="utf-8").splitlines() if p.ledger.exists() else []
+    assert not [r for r in rows if '"undo"' in r]
+    assert text(repo / ".ccx" / "undo" / RID / "mine.py") == "by agent\n"
+
+
+def test_something_that_gets_in_the_way_during_the_copies_refuses_before_the_checkout(env, monkeypatch):
+    repo, p, run_dir = env
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    (repo / "new.txt").write_text("a new file\n", encoding="utf-8")
+    (repo / "d" / "x.txt").unlink()
+    (repo / "d").rmdir()
+    end(repo, run_dir)
+    _appears_while_copying(monkeypatch, lambda: (repo / "d").write_text("appeared late\n", encoding="utf-8"),
+                           before=False)
+    out = undo(p, RID, apply=True, wrong=True)
+    _assert_late_refusal(repo, p, run_dir, out)
+    assert text(repo / "d") == "appeared late\n"
+
+
+def test_a_blocker_that_makes_a_copy_fail_still_refuses_as_a_whole(env, monkeypatch):
+    repo, p, run_dir = env
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    (repo / "new.txt").write_text("a new file\n", encoding="utf-8")
+    (repo / "d" / "x.txt").write_text("by agent\n", encoding="utf-8")
+    end(repo, run_dir)
+    _appears_while_copying(monkeypatch, lambda: replace_with_file(repo, "d", "appeared late\n"), before=True)
+    out = undo(p, RID, apply=True)
+    _assert_late_refusal(repo, p, run_dir, out)
+    assert text(repo / "d") == "appeared late\n"
+
+
+def test_the_folder_refusal_names_the_piece_in_its_rerun_command(env):
+    repo, p, run_dir = env
+    (repo / "mine.py").unlink()
+    (repo / "mine.py").mkdir()
+    (repo / "mine.py" / "inner.txt").write_text("inside\n", encoding="utf-8")
+    end(repo, run_dir, pieces=[{"id": "one", "paths": ["mine.py"]}])
+    out = undo(p, RID, apply=True, piece="one")
+    assert "folders now" in out["refused"]
+    assert f"`ccx undo {RID} --apply --piece one` again" in out["refused"]
