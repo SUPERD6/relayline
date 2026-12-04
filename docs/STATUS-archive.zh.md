@@ -2,6 +2,24 @@
 
 [English](STATUS-archive.md) · 中文 · 2026-10-24 从 [STATUS.zh.md](STATUS.zh.md) 移出（提案 J6：STATUS 现在只有一页）。以前的记录、完整的把握程度表、验收检查和完成列表，保持当时的样子；之后的新条目写进 CHANGELOG.md。
 
+## 2026-12-04 的 STATUS.zh.md，同日移到这里
+
+结果一段（摘要、现有默认值和证据表），为让 STATUS.zh.md 保持一页移来。
+
+**结果（都是更早的；这些结果没有带来默认值变更；其余每个开关的效果仍是 Unknown）。** 目标（[工程标准](engineering-standards.zh.md)）：默认不退化，且有一个可复现的正向场景。
+- **统一测试，第一轮**（2026-11-11 至 11-13，约 $5.2，[报告](research/2026-11-14-unified.zh.md)）：G1 共享上下文 **Pass**（codex gpt-6-luna 4/21 → 20/21；42 对 b = 16、c = 0，p = 3.1×10⁻⁵）；G2 记忆 **Pass**（2/18 → 16/18，p = 1.2×10⁻⁴）；G3 便宜先行一轮 **Fail**；G4 长任务两对都 **Fail**（诊断性）。2026-11-19 更正（#468）：dsh 臂的 `off` 单元读到了答案，所以 dsh 的数字是 Unknown；Pass 结论不变。
+- **第二轮**（2026-11-27，[报告](research/2026-11-27-round2.zh.md)）：A1、A2、A1x、A2x 经 Holm 校正全部 **Pass**（共享上下文和记忆，Claude `haiku` 与 Codex `gpt-6-luna` 子 agent；b/c 41–44 / 0；$1.45）；Claude 主导这一侧只有一轮。**B（便宜先行对自己做）是 Unknown**：两次运行都被机器上的其他工作打断（120 行里跑了 77 行和 9 行）；对便宜先行委派不下任何结论，问题移到底线对照。
+- **底线对照（#556/#557）推迟到发布后**（[#705](https://github.com/SUPERD6/relayline/issues/705)）；底线格和[地图](map.zh.md)都写「没测」。2026-11-30 的试点（$4.98，10 对重复，只有 `self` 臂）估出功效 0.80 约需 $50–193（粗估；要先做一次至少 20 对的新试点）；预登记 #600 仍是草稿。发布前新增付费评测：**$0**；已花约 $119，上限 $450（[ROADMAP 预算](ROADMAP.zh.md#预算)）。
+- **现有默认值：** 路由 auto，额度感知/审查开；`small_self`、精简开关、记忆去重、无历史子任务/批合并、复现闸门、`memory.by_kind`、`run.stall_minutes`、`routing.cold_start`、`review.skip_when_clean`、`brief.slim`、`lead.route_map` 关/实验性；worktree 用 `sibling`，`inside` 实验性；预算 0/不限，计费 `api`。
+
+| 证据 | 结果与限制 | 来源 |
+|---|---|---|
+| hc2 回执 | 普通 `ok` 假阳性 0/19，95% 上界约 15%；`done` 只有 6 个，不够检验 2% 的线 | [hc2](research/2026-11-04-hc2-holdout.zh.md) |
+| pg3b | 29 个 `ok_self_checked` 里 15 个没过隐藏测试，审查却全放行 | [pg3b](research/2026-11-03-pg3b-receipts.zh.md) |
+| hc1，历史旧代码 | 自己做 29/30 $0.090 21 秒；内置 27/28 $0.103 123 秒；ccx 29/30 $0.063 61 秒；逐点比较，不是非劣效检验 | [hc1](research/2026-10-29-hc1-holdout.zh.md) |
+| Polyglot pg1 | 自己做 25/30 对 ccx2 12/30；小而接口严格的任务 | [pg1](research/2026-10-31-polyglot-pg1.zh.md) |
+| #158 之后、#223 之前的假「对」 | 8/209 = 3.8%，高于 2%；#223 之后没有足够的重测 | [审计](research/2026-10-31-verdict-audit.zh.md) |
+
 ## 2026-11-24 的 STATUS.zh.md，2026-11-28 移到这里
 
 #472–#507 的“此后合入”清单和第二轮现状段，保持 2026-11-24 STATUS.zh.md 里的原样。
