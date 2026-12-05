@@ -152,8 +152,9 @@ def test_hint_suggests_only_gemini_and_provider_keys_and_only_when_not_done(box)
 
 def test_hint_says_nothing_about_logins_alone():
     from ccx import childenv
-    record = {"attempts": [{"agent": "deepseek", "env_withheld": sorted(NEVER_SUGGESTED)}]}
-    assert childenv.hint(record) == ""
+    for agent in ("deepseek", "claude"):                 # a provider run, and Claude under a provider lead
+        record = {"attempts": [{"agent": agent, "env_withheld": sorted(NEVER_SUGGESTED)}]}
+        assert childenv.hint(record) == ""
 
 
 def test_hint_looks_at_the_provider_attempt_a_fallback_followed(box):
@@ -163,7 +164,7 @@ def test_hint_looks_at_the_provider_attempt_a_fallback_followed(box):
     assert "ZAI_API_KEY" in bad["hint"] and "[providers.deepseek.env]" in bad["hint"]
 
 
-@pytest.mark.parametrize("kind", ["quota", "capacity", "timeout", "env", "user_stopped"])
+@pytest.mark.parametrize("kind", ["quota", "capacity", "timeout", "env", "user_stopped", "error"])
 def test_hint_stays_out_of_failures_a_variable_did_not_cause(kind):
     from ccx import childenv
     attempts = [{"agent": "deepseek", "env_withheld": ["ZAI_API_KEY"]}]
@@ -180,11 +181,16 @@ def test_hint_after_a_quota_stop_is_not_added(box):
 
 
 def test_hint_for_claude_under_a_provider_lead(box):
-    r = box.ccx("run", "--from", "deepseek", "--to", "claude", "--tier", "T1", "--mode", "read", "--no-escalate",
-                "--no-fallback", "x", env={**CALLER, "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
-                                           "FAKE_STATUS": "blocked"})
-    hint = json.loads(r.stdout)["hint"]
-    assert "ANTHROPIC_CUSTOM_HEADERS" in named_in(hint) and "security.env_pass" in hint and "#909" in hint
+    argv = ("run", "--from", "deepseek", "--to", "claude", "--tier", "T1", "--mode", "read", "--no-escalate",
+            "--no-fallback", "x")
+    lead = {**CALLER, "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic", "FAKE_STATUS": "blocked"}
+    # logins, addresses, and keys it did not get before #907 either: nothing to say
+    out = json.loads(box.ccx(*argv, env=lead).stdout)
+    assert out["status"] == "blocked" and "did not pass" not in (out.get("hint") or "")
+    # a key a custom provider names, which it did get before #907
+    add_user_config(box, '[providers.mine]\nenv = { ANTHROPIC_API_KEY = "$MYCORP_SECRET" }\n')
+    hint = json.loads(box.ccx(*argv, env={**lead, "MYCORP_SECRET": "fake-MYCORP_SECRET"}).stdout)["hint"]
+    assert named_in(hint) == {"MYCORP_SECRET"} and "security.env_pass" in hint and "#909" in hint
     # no switch that would also drop the provider runs' protection, and no provider env table: this is not one
     assert "env_scrub" not in hint and "[providers." not in hint
 
