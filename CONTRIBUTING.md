@@ -90,6 +90,10 @@ maintainer checks main's run (`gh run list --branch main --workflow tests -L 3`)
 request reverted, before anything else is merged. A change to platform-specific code (paths, processes, signals,
 worktrees, encodings) runs the full matrix before it is merged: `gh workflow run tests --ref <branch>`.
 
+The `closing-keywords` check (in the `hygiene` workflow) fails a PR whose body says `Refs #N` while its title or a commit
+message would close #N on merge. When it is red, look for a closing keyword (close, fix, resolve and their forms) in the
+title and the commit messages first; its log names the place.
+
 If the `website` run on main fails, start a new run (push, or `gh workflow run website`) instead of using Re-run failed
 jobs: the same run then holds two `github-pages` artifacts and `deploy-pages` stops with "Multiple artifacts named".
 
