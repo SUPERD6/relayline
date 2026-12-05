@@ -1,6 +1,6 @@
-"""#828: `ccx stop` while ccx runs the acceptance check or the review. The check is not interrupted and its result
-stays; nothing more starts (no fix round, no later review); the run ends as user_stopped. Fake CLIs and a real shell
-only; the check and the reviewer wait on files, not on long sleeps."""
+"""#828: `ccx stop` while ccx runs the acceptance check or the review. A running check is ended with its process and
+has no verdict; a review is not interrupted and its verdict stays; nothing more starts (no fix round, no later
+review); the run ends as user_stopped. Fake CLIs and a real shell only; the check and the reviewer wait on files."""
 import json
 import os
 import subprocess
@@ -16,8 +16,10 @@ from ccx.runners import pid_alive
 
 GATE_SCRIPT = (
     "import os, sys, time\n"
-    "open(sys.argv[1] + '.started', 'w').close()\n"
-    "end = time.time() + 20\n"
+    "with open(sys.argv[1] + '.tmp', 'w') as f:\n"
+    "    f.write(str(os.getpid()))\n"
+    "os.replace(sys.argv[1] + '.tmp', sys.argv[1] + '.started')\n"
+    "end = time.time() + 40\n"
     "while not os.path.exists(sys.argv[1]) and time.time() < end:\n"
     "    time.sleep(0.05)\n")
 
@@ -60,53 +62,48 @@ class TestStopDuringCheck(StopEnv):
     def codex_calls(self):
         return [c for c in self.calls() if c["agent"] == "codex"]
 
-    def test_stop_during_the_in_loop_check_keeps_the_result_and_starts_nothing(self):
-        run_id = self.start(self.gate_check())
-        self.assertTrue(wait_for(lambda: (self.work.parent / "gate-828.started").exists()), "the check never started")
+    def stop_in_check(self, **start):
+        """A stop while the check runs; nobody lets the check go. Returns the finished record."""
+        run_id = self.start(self.gate_check(), **start)
+        started = self.work.parent / "gate-828.started"
+        self.assertTrue(wait_for(started.exists), "the check never started")
+        check_pid = int(started.read_text())
         t0 = time.time()
         r = self.ccx("stop", run_id)
         self.assertLess(time.time() - t0, 10, "stop blocked for the whole check")
-        out = json.loads(r.stdout)
-        self.assertEqual(r.returncode, 0, r.stdout)              # the request is in: not a failure
-        self.assertEqual((out["stopped"], out["requested"], out["state"]), (False, True, "running"))
-        self.assertIn("past the sub-agent", out["why"])
-        self.assertNotIn("within a second", out["why"])
-        self.assertEqual(self.record(run_id)["state"], "running")  # honest: the check is still going
-        self.gate.write_text("go", encoding="utf-8")             # the check ends, and passes
-        rec = self.finished(run_id)
-        self.assertTrue(rec, "the run never ended")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        rec = self.finished(run_id, 15)                          # the gate stays shut: the check alone runs 40 s
+        self.assertTrue(rec, "the stop did not end the check")
+        self.assertTrue(wait_for(lambda: not pid_alive(check_pid), 10), "the check's process survived the stop")
+        return run_id, rec
+
+    def check_interrupted(self, run_id, rec):
         self.assertEqual((rec["state"], rec["kind"], rec["ok"], rec["stop_requested"]),
                          ("stopped", "user_stopped", False, True))
-        self.assertTrue(rec["check"]["passed"])                  # the check ran to the end and is kept
-        self.assertEqual(rec["check"]["exit"], 0)
+        chk = rec["check"]
+        self.assertEqual((chk["passed"], chk["stopped"], chk["exit"]), (None, True, -1))
         self.assertNotIn("review", rec)                          # a review beside the check is dropped, none later
-        self.assertEqual(len(self.reviews()), 1)                 # only the one that started with the check
-        self.assertEqual(len(self.codex_calls()), 1)             # no fix round
-        self.assertEqual(len(self.runs()) - len(self.reviews()), 1)   # one run (plus that review's own)
+        self.assertLessEqual(len(self.reviews()), 1)
+        self.assertEqual(len(self.codex_calls()), 1)             # no fix round, no next rung
+        self.assertNotEqual(rec["attempts"][-1].get("kind"), "check_failed")
         self.assertIsNone(rec["resumed_from"])
         rows = self.ledger_rows(run_id)
         self.assertEqual([x["kind"] for x in rows], ["user_stopped"])
+        self.assertEqual((rows[0]["check"]["passed"], rows[0]["check"]["stopped"]), (None, True))
         self.assertEqual(rec.get("pid"), None)
-        shown = json.loads(self.ccx("show", run_id).stdout)      # #848: stopped, not failed; the hint says what passed
+        shown = json.loads(self.ccx("show", run_id).stdout)      # #848: stopped, not failed
         self.assertEqual((shown["headline"], shown["ok"], shown["kind"]), ("STOPPED", False, "user_stopped"))
-        self.assertIn("acceptance check passed, but not independent evidence", shown["hint"])   # a non-pytest check
-        self.assertIn("what it covers is unknown", shown["hint"])                             # said as the headline reads it
-        self.assertNotIn("ccx resume", shown["hint"])
+        self.assertIn("acceptance check was interrupted", shown["hint"])
+        self.assertIn("ccx resume", shown["hint"])
+        self.assertIn("check=interrupted (no result)", shown["recap"])
+
+    def test_stop_during_the_in_loop_check_ends_it_and_starts_nothing(self):
+        self.check_interrupted(*self.stop_in_check())
 
     def test_stop_during_the_final_check_of_the_last_rung(self):
         # the one rung is the top of its ladder: the check runs after the attempt loop (the final path in delegate.run);
         # the other tests use a first rung with another above it, whose check runs inside the loop
-        run_id = self.start(self.gate_check(), final=True)
-        self.assertTrue(wait_for(lambda: (self.work.parent / "gate-828.started").exists()), "the check never started")
-        self.assertEqual(json.loads(self.ccx("stop", run_id).stdout)["requested"], True)
-        self.gate.write_text("go", encoding="utf-8")
-        rec = self.finished(run_id)
-        self.assertTrue(rec, "the run never ended")
-        self.assertEqual((rec["state"], rec["kind"], rec["stop_requested"]), ("stopped", "user_stopped", True))
-        self.assertTrue(rec["check"]["passed"])
-        self.assertNotIn("review", rec)
-        self.assertEqual(len(self.codex_calls()), 1)
-        self.assertEqual(len(self.reviews()), 1)
+        self.check_interrupted(*self.stop_in_check(final=True))
 
     def test_without_a_stop_the_review_and_fix_round_run_as_before(self):
         self.gate.write_text("go", encoding="utf-8")
