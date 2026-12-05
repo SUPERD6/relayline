@@ -25,6 +25,8 @@ if log:
                             "env_claudecode": os.environ.get("CLAUDECODE"),
                             "depth": os.environ.get("CCX_DEPTH"),
                             "base_url": os.environ.get("ANTHROPIC_BASE_URL"),
+                            # names only, of the test's own fake values (#907)
+                            "fake_vars": sorted(k for k, v in os.environ.items() if v.startswith("fake-")),
                             "auth_token": bool(os.environ.get("ANTHROPIC_AUTH_TOKEN")),
                             "api_key": os.environ.get("ANTHROPIC_API_KEY"),
                             "credential_vars": [k for k in os.environ if k.endswith(("_API_KEY", "_AUTH_TOKEN", "_BASE_URL"))],
