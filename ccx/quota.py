@@ -344,13 +344,17 @@ def _refresh_state(p) -> dict:
         return {}
 
 
-def subscription_env(env: dict) -> dict:
-    """Use the CLI's own login, without inherited API endpoints or credentials from the lead."""
-    from .delegate import HOST_AUTH
-    drop = {*HOST_AUTH, "CLAUDECODE", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_USE_BEDROCK",
-            "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
-    return {k: v for k, v in env.items() if k not in drop
-            and not k.endswith(("_API_KEY", "_AUTH_TOKEN", "_BASE_URL"))}
+def subscription_env(env: dict, scrub: bool = True, cfg: dict | None = None) -> dict:
+    """Use the CLI's own login, without inherited API endpoints or credentials from the lead: the suffixes and
+    every name on the list (ccx/childenv.py, #907). scrub=False ([security] env_scrub): the set before #907."""
+    from . import childenv
+    if not scrub:
+        return {k: v for k, v in env.items()
+                if k not in childenv.SUBSCRIPTION_OLD and not k.endswith(childenv.SUBSCRIPTION_SUFFIXES)}
+    if cfg is None:
+        from .config import load_config
+        cfg = load_config()
+    return childenv.for_subscription(env, cfg)
 
 
 def _probe_agent(p, agent: str) -> dict:
@@ -360,13 +364,14 @@ def _probe_agent(p, agent: str) -> dict:
     import os
     import subprocess
     import tempfile
-    from . import learn
+    from . import childenv, learn
     from .runners import bin_argv, group_flags, kill_tree
     from .agents.claude import parse_claude
     from .agents.codex import parse_codex
     from .config import load_config
+    cfg = load_config(p)
     try:
-        timeout = float((load_config(p).get("quota") or {}).get("probe_timeout", 15))
+        timeout = float((cfg.get("quota") or {}).get("probe_timeout", 15))
     except (TypeError, ValueError):
         timeout = 15
     if not 0 < timeout < float("inf"):
@@ -387,7 +392,9 @@ def _probe_agent(p, agent: str) -> dict:
                      "--ignore-user-config", "-c", 'model_reasoning_effort="low"',
                      "-c", 'web_search="disabled"', "-c", "features.multi_agent=false",
                      "-c", "features.plugins=false", "-c", "features.apps=false", "-"]
-        env = subscription_env(os.environ)
+        env = subscription_env(os.environ, scrub=childenv.scrub_on(cfg), cfg=cfg)
+        for name in childenv.INBOX:          # a probe never posts into the lead's conversation, switch or not
+            env.pop(name, None)
         with tempfile.TemporaryDirectory(prefix="ccx-quota-") as tmp:
             proc = subprocess.Popen(argv, cwd=tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
