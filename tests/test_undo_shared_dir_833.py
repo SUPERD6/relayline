@@ -870,6 +870,7 @@ def test_when_every_pair_is_late_nothing_is_done_or_recorded(env):
     out = undo(p, RID, apply=True)
     assert out["applied"] is False and out["left_alone"] == ["mine.py"] and "NOT UNDONE" in out["nothing_to_undo"]
     assert out["aliases"] == {"MINE.py": "mine.py"} and text(repo / "MINE.py") == "another session's\n"
+    assert "two spellings" in out["nothing_to_undo"] and "MINE.py = mine.py" in out["nothing_to_undo"]
     assert not (run_dir / "undone.json").exists() and not (repo / ".ccx").exists()
 
 
@@ -907,7 +908,9 @@ def test_a_move_never_overwrites_what_is_already_in_the_copies_folder(env, monke
     trash = repo / ".ccx" / "undo" / RID
     assert text(trash / "mine.py") == "rewritten\n"                              # the copy survived
     assert out["not_moved"] == ["mine.py"] and out["move_aside"] == ["new.txt"] and "left_alone" not in out
-    assert "NOT moved aside" in out["warning"] and "mine.py" in out["warning"].split("NOT moved aside")[1]
+    said = out["warning"].split("NOT moved aside")[1]
+    assert "NOT moved aside" in out["warning"] and "mine.py" in said and "new.txt" not in said
+    assert "put back all the same" in said and "the content it had is in the copy" in said
     assert json.loads(text(run_dir / "undone.json"))["not_moved"] == ["mine.py"]
     assert text(repo / "mine.py") == "orig\n" and text(trash / "new.txt") == "new\n"
     assert out["moved_to"] == str(trash)
@@ -975,6 +978,8 @@ def test_what_is_neither_a_file_nor_a_link_is_not_checked_out(env, monkeypatch):
     real = workspace._kinds
     monkeypatch.setattr(workspace, "_kinds",                          # a socket or a pipe: "other", not a link
                         lambda r, rels: {k: "other" if k == "mine.py" else v for k, v in real(r, rels).items()})
+    said = undo(p, RID)["warning"].split("neither a file nor a link")                    # the preview says so
+    assert len(said) == 2 and "does not put back" in said[1] and "mine.py" in said[1] and "other.txt" not in said[1]
     out = undo(p, RID, apply=True)
     assert out["not_restored"] == ["mine.py"] and out["backed_up"] == ["other.txt"]
     assert text(repo / "mine.py") == "by agent\n" and text(repo / "other.txt") == "orig\n"

@@ -1371,12 +1371,17 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
             if foreign else "")
     if note and "warning" in out:
         out["warning"] += ". " + note
-    if aliases:
-        out["warning"] += (". Git lists one file on disk under two spellings, so it is handled once, as the tracked "
-                           f"file: {_names([f'{n} = {r}' for n, r in aliases.items()])}")
+    one_file = ("Git lists one file on disk under two spellings, so it is handled once, as the tracked file: "
+                f"{_names([f'{n} = {r}' for n, r in aliases.items()])}") if aliases else ""
+    if one_file:
+        out["warning"] += ". " + one_file
     if back:
         out["warning"] += (". --apply's checkout also puts back into the git index what was removed from it (the file "
                            f"is still on disk): {_names(back)}")
+    odd = _copyable(repo, restore)[1]             # also when git_failed
+    if odd:
+        out["warning"] += (". There is something at these tracked paths that is neither a file nor a link, so it cannot "
+                           f"be copied first and --apply does not put back: {_names(odd)}")
     if blocked:
         out["warning"] += (f". {_in_way(blocked)}; --apply refuses to run until you move it out of the repository (for "
                            "a link or junction, remove only the link, not what it points to)")
@@ -1390,7 +1395,7 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         del out["warning"]
         msg = ("nothing to put back or move: what differs from before the run appeared or changed after it ended and "
                f"is left as it is: {_names(left)}. " + (_not_undone(carried) + ". " if carried else "")
-               + (later + ". " if later else ""))
+               + (later + ". " if later else "") + (one_file + ". " if one_file else ""))
         if not (apply and wrong):
             msg += f"Nothing was recorded (`ccx verify {run_id} --ok 0` records a verdict)"
         elif _hard_verdict(ledger.load_run(p, run_id)):
@@ -1461,6 +1466,10 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
             out["warning"] = (out.get("warning", "") + ". " if out.get("warning") else "") + (
                 f"NOT moved aside, because something is already where it would go under {trash} (nothing there is "
                 f"overwritten): {_names(not_moved)}")
+            put = [x for x in not_moved if x in backed_up]         # in both lists: checked out above, only not moved
+            if put:
+                out["warning"] += (f". Of these, put back all the same: {_names(put)} (what is there now is from before "
+                                   "the run; the content it had is in the copy)")
         if backed_up:
             out["backed_up"] = backed_up
         if not_restored:
