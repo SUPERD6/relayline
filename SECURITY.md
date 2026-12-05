@@ -21,8 +21,13 @@ left to you, see the [threat model](docs/threat-model.md).
 
 ## What ccx does not do
 
-- It never logs in for you and never reads, copies or sends credentials. Provider keys (e.g. `DEEPSEEK_API_KEY`)
-  stay in your environment and are passed only to the agent CLI that needs them.
+- It never logs in for you and never reads, copies or sends credentials. A provider run (e.g. DeepSeek) is started
+  without the other vendors' login variables on a fixed list (`ccx/childenv.py`: Anthropic/Claude, OpenAI/Codex,
+  Gemini/Google, and the keys your `[providers.*]` entries name); it gets that provider's key, plus what its own
+  config entry names. A Claude sub-agent started from a lead that runs on a provider gets none of them, provided ccx
+  recognises the lead's address as a configured provider's. This is a list, not a guarantee: every other variable is still inherited, the sub-agent can read files you can, and your
+  `--check` command runs with your full environment. `security.env_scrub = false` restores the old inheritance.
+  Native sub-agents (Claude, Codex, dsh, Gemini) still inherit your environment: see #909, not implemented yet.
 - It sends nothing anywhere itself. The agent CLIs talk to their own services as they always do.
 - It keeps your personal data (memory, ledger, learned parameters) in your hub folder, never in this repository.
 

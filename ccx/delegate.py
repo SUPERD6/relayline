@@ -28,8 +28,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import agents, context_share, dispatch, learn, ledger, quota, recover, subagents
+from . import agents, childenv, context_share, dispatch, learn, ledger, quota, recover, subagents
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
+from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
 from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
                      subagent_switches)
 from .runners import BUILDERS, Outcome, execute, usage_dict, wall_now, without_launcher_vars
@@ -570,13 +571,6 @@ class _Heartbeat:
             self.stop.set()
 
 
-# Credentials the child would otherwise inherit from the caller (a Claude Code / desktop session hands its own
-# login down). A provider run must send ONLY the provider's key to the provider's server.
-HOST_AUTH = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
-             "CLAUDE_CODE_OAUTH_SCOPES", "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH", "CLAUDE_CODE_MESSAGING_TOKEN",
-             "USE_LOCAL_OAUTH", "USE_STAGING_OAUTH", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY")
-
-
 def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since: float,
                  budget: float | None = None, cwd: Path | None = None):
     """While a sub-agent runs, what its own sub-agents have spent; a reason to stop once over the cap: this
@@ -632,13 +626,18 @@ CLEAN_HOME_PINS = (("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo"), ("PYTHO
 
 
 def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool = False,
-               clean_home: Path | None = None) -> dict:
+               clean_home: Path | None = None, cfg: dict | None = None, agent: str | None = None,
+               report: dict | None = None) -> dict:
     """clean_home ([subagent] clean): the HOME a Codex / dsh sub-agent gets instead of CCX_AGENT_HOME or the
-    person's own; their logins stay where they were (CODEX_HOME, DSH_HOME and the git config pinned first)."""
+    person's own; their logins stay where they were (CODEX_HOME, DSH_HOME and the git config pinned first).
+    A provider run (`agent` names the provider) must send ONLY the provider's key to the provider's server: which
+    variables it loses is in ccx/childenv.py. `report` gets the attempt's env_withheld / env_scrub fields."""
+    cfg = load_config() if cfg is None else cfg
     env = dict(os.environ)
+    scrubbed = None                      # (before, after) of the credential scrub this child got, if any
     if provider:
-        for k in HOST_AUTH:
-            env.pop(k, None)
+        before, env = env, childenv.for_provider(env, cfg, agent)
+        scrubbed = before, dict(env)
     env.update(extra or {})
     env = without_launcher_vars(env)
     for k in ("CCX_LEAD", "DSH_SESSION_ID"):    # who the lead is must not pass for the sub-agent's identity
@@ -650,7 +649,8 @@ def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool =
         # the lead is Claude Code on a provider's model (DeepSeek): a Claude sub-agent must reach Anthropic, not
         # inherit the lead's endpoint and key
         from .quota import subscription_env
-        env = subscription_env(env)
+        before, env = env, subscription_env(env, scrub=childenv.scrub_on(cfg), cfg=cfg)
+        scrubbed = before, dict(env)
     if to == "claude" and not provider:
         # a `claude --bare` lead (how Claude Code runs on a provider) passes CLAUDE_CODE_SIMPLE on to its commands; a
         # Claude sub-agent started with it is bare too, ignores the person's login and fails "Not logged in"
@@ -687,6 +687,11 @@ def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool =
         for k in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT",
                   "CLAUDE_EFFORT", "CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID"):
             env.pop(k, None)
+    if report is not None:
+        if not childenv.scrub_on(cfg):
+            report["env_scrub"] = "off"
+        elif scrubbed:
+            report["env_withheld"] = childenv.withheld(*scrubbed, env)
     return env
 
 
@@ -698,6 +703,7 @@ def max_escalations(req: Request, cfg: dict) -> int:
 def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[dict], dict, bool, dict, list[dict]]:
     """(rungs to try, routing's first rung, cheap-first dispatch on, provider envs, rungs before the budget): the steps run() takes before
     anything starts, shared with `ccx run --dry-run` so both name the same first rung (#379)."""
+    childenv.check(cfg)
     if req.provider:
         req.to = req.provider                  # a provider is its own agent: own rungs, prices and learning
     elif provider_of(cfg, req.to):
@@ -1217,7 +1223,9 @@ def run(req: Request, p: Paths) -> dict:
                                                 ""))[1]
             if lost:
                 record["read_git_env"] = f"on; dropped {lost} unreadable `git -c` setting(s) of the caller"
-        child_env = _child_env(cli, run_id, env, provider=bool(extra), clean_home=chome)
+        env_report: dict = {}             # #907: env_withheld (names only) or env_scrub, for this attempt
+        child_env = _child_env(cli, run_id, env, provider=bool(extra), clean_home=chome, cfg=cfg, agent=to,
+                               report=env_report)
         if git_env_on:
             # `git -c` writes GIT_CONFIG_PARAMETERS, which outranks the GIT_CONFIG_COUNT entries above; git_guard_env
             # has turned the caller's settings into entries ahead of ours, so the variable itself must not stay
@@ -1242,7 +1250,7 @@ def run(req: Request, p: Paths) -> dict:
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "cli": cli, "tier": spec.get("tier"),
                              "rung": spec["rung"], "model": spec["model"], "effort": spec["effort"], "t0": t0,
-                             "before": seen.get(resume_id) if cli == "codex" else None}
+                             "before": seen.get(resume_id) if cli == "codex" else None, **env_report}
         record_guard(record, record["current"], guard)
         hb = _Heartbeat(p, cwd, req.task if req.step else None, cli)
         try:
@@ -1330,7 +1338,7 @@ def run(req: Request, p: Paths) -> dict:
                 req_usages = None
         ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0, requests=req_usages) if oc.usage else None
         record["attempts"].append({
-            **({"credential_guard": guard} if guard is not None else {}),
+            **({"credential_guard": guard} if guard is not None else {}), **env_report,
             **({"dispatch_phase": dispatch_phase} if cheap_dispatch else {}),
             "agent": to, "tier": spec.get("tier"), "rung": spec["rung"], "model": spec["model"],
             "effort": spec["effort"], "ok": oc.ok, "kind": oc.kind, "seconds": dt, "usage": oc.usage,
@@ -2306,6 +2314,10 @@ def compact(record: dict) -> dict:
                        "check the fix against the original task yourself before accepting it; "
                        f"see `ccx show {record['run_id']} --full` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
+    if not out["ok"] and record.get("state") != "running":
+        said = childenv.hint(record)    # #907: a variable this run no longer gets may be why it did not finish
+        if said:
+            out["hint"] = ((out["hint"] + "; ") if out.get("hint") else "") + said
     note = stop_note(record)
     if note:
         out["hint"] = ((out["hint"] + "; ") if out.get("hint") else "") + note

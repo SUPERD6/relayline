@@ -10,6 +10,20 @@ import pytest
 
 os.environ["CCX_NO_LOCATE"] = "1"
 
+# the login variables ccx/childenv.py lists (#907), the five built-in provider keys aside (the suffix loop below has
+# them); spelled out because the eval scripts copy this file alone into a task's repo
+LOGIN_VARS = (
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_AWS_API_KEY",
+    "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_SCOPES", "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH",
+    "USE_LOCAL_OAUTH", "USE_STAGING_OAUTH", "AWS_BEARER_TOKEN_BEDROCK",
+    "ANTHROPIC_BASE_URL", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+    "ANTHROPIC_AWS_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL",
+    "ANTHROPIC_GOOGLE_CLOUD_BASE_URL", "ANTHROPIC_FOUNDRY_RESOURCE", "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL", "GEMINI_API_KEY", "GOOGLE_API_KEY")
+
 try:    # the eval scripts copy this file alone into a task's repo (scripts/eval/r5.py CONFTEST): it then runs without
     from _ccx_repo_outputs import _repo_ccx_to_tmp, pytest_sessionfinish, pytest_sessionstart  # noqa: F401
 except ModuleNotFoundError as e:
@@ -33,7 +47,9 @@ def _own_hub(tmp_path, monkeypatch):
     monkeypatch.setenv("CCX_HOOK_TIMEOUT_S", "0")
     for var in ("CCX_DEPTH", "CCX_ROLE", "CCX_RUN_ID", "CCX_PARENT_RUN"):     # never inherit a live ccx run
         monkeypatch.delenv(var, raising=False)
-    for var in ("CCX_LEAD", "DSH_SESSION_ID", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_SIMPLE",   # nor a lead's identity
+    for var in LOGIN_VARS:                             # nor its logins and the addresses they go to
+        monkeypatch.delenv(var, raising=False)
+    for var in ("CCX_LEAD", "DSH_SESSION_ID", "CLAUDE_CODE_SIMPLE",   # nor a lead's identity
                 "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"):   # nor its inbox (ccx/wake.py)
         monkeypatch.delenv(var, raising=False)
     for var in [k for k in os.environ if k.endswith(("_API_KEY", "_AUTH_TOKEN"))]:
