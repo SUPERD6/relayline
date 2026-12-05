@@ -66,6 +66,8 @@ def test_refs_spellings_in_the_body(body):
 
 @pytest.mark.parametrize("body", [
     "", None, "Fixes #12", "see #12", "#12", "Refs other/project#12", "Refs #120", "Refs #3. See #12", "xrefs #12",
+    # the number must be on the same line as "Refs"
+    "改了 git refs\n#12 另说", "Refs\r\n#12", "Refs:\n#12", "Refs\n: #12", "Ref.\n#12", "Refs\n\n#12",
 ])
 def test_body_without_refs_to_12(body):
     assert conflicts(title="Fixes #12", body=body) == []
