@@ -116,7 +116,9 @@ def test_record_names_what_was_withheld_and_no_value(box, name):
     out = provider_run(box, name)
     rec = record(box, out["run_id"])
     withheld = rec["attempts"][0]["env_withheld"]
-    assert set(withheld) == set(LISTED) - set(PROVIDERS[name][1])
+    # not the ones the provider's own env table gives back (deepseek-through-Claude has its own address too)
+    given = set(PROVIDERS[name][1]) | ({"ANTHROPIC_BASE_URL"} if name == "deepseek" else set())
+    assert set(withheld) == set(LISTED) - given
     assert withheld == sorted(withheld)
     assert not [n for n in CALLER if "fake-" + n in json.dumps(rec)]
     assert "env_scrub" not in rec["attempts"][0]
@@ -125,7 +127,8 @@ def test_record_names_what_was_withheld_and_no_value(box, name):
 def test_hint_names_newly_withheld_variables_only_when_not_done(box):
     ok = provider_run(box, "deepseek")
     assert "did not pass" not in (ok.get("hint") or "")
-    bad = provider_run(box, "deepseek", "--no-escalate", "--no-fallback", env={"FAKE_STATUS": "blocked"}, code=2)
+    bad = provider_run(box, "deepseek", "--no-escalate", "--no-fallback", env={"FAKE_STATUS": "blocked"})
+    assert (bad["status"], bad["ok"]) == ("blocked", False)
     hint = bad["hint"]
     assert "did not pass" in hint and "[providers.deepseek.env]" in hint
     assert "ZAI_API_KEY" in hint and "ANTHROPIC_CUSTOM_HEADERS" in hint
@@ -150,7 +153,7 @@ def test_interrupted_attempt_keeps_the_withheld_names(tmp_path):
 def test_claude_started_by_a_provider_lead_gets_no_login(box):
     with mock.patch.dict(os.environ, {**CALLER, "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic"}):
         report = {}
-        env = _child_env("claude", "fake-907", report=report)
+        env = _child_env("claude", "r907", report=report)
     assert fake_names(env) == {"GH_TOKEN", "AWS_ACCESS_KEY_ID"}       # the suffix rule stays on this branch
     assert "ANTHROPIC_CUSTOM_HEADERS" in report["env_withheld"]
 
@@ -176,7 +179,7 @@ CORP = ("MYCORP_SECRET", "MYCORP_ORG", "MYCORP_OTHER", "OTHER_CORP_SECRET", "OTH
 def test_keys_named_by_custom_providers(agent, kept):
     cfg = custom_config()
     with mock.patch.dict(os.environ, {n: "fake-" + n for n in CORP + ("OPENAI_API_KEY",)}):
-        env = _child_env("codex", "fake-907", {"MINE_FLAG": "1"}, provider=True, cfg=cfg, agent=agent)
+        env = _child_env("codex", "r907", {"MINE_FLAG": "1"}, provider=True, cfg=cfg, agent=agent)
     # OPENAI_API_KEY was already withheld before #907: naming it in args does not bring it back
     assert fake_names(env) & {*CORP, "OPENAI_API_KEY"} == kept
 
@@ -206,7 +209,7 @@ def test_subscription_env_only_ever_drops_more():
 
 def _child_env_names(caller):
     with mock.patch.dict(os.environ, caller):
-        env = _child_env("claude", "fake-907", {"PLACEHOLDER": "1"}, provider=True, agent="deepseek")
+        env = _child_env("claude", "r907", {"PLACEHOLDER": "1"}, provider=True, agent="deepseek")
     return {k for k in env if k in caller}
 
 

@@ -1093,6 +1093,12 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - Codex's `config.toml` only gets one marked hook block, validated with a TOML parser before writing.
   - MCP servers are added only through each tool's own CLI.
 - ccx never reads or copies account credentials. Provider keys are read from your environment and never stored.
+- A provider run (and a Claude sub-agent of a lead that runs on a provider) starts without other logins: a fixed
+  list of variable names (`ccx/childenv.py`), on by default. Each attempt in run.json lists the names withheld
+  (`env_withheld`), and the receipt of a run that did not finish says which of them are newly withheld. A task
+  that needs one in a provider run: add `NAME = "$NAME"` to that provider's `env` table (it then goes to the
+  provider's server). `ccx config set security.env_scrub false` restores the old inheritance (run.json then says
+  `env_scrub: "off"`). Native sub-agents still inherit your environment (#909). Checked with fake CLIs only.
 
 ## Role table: assign once, delegate in one sentence
 

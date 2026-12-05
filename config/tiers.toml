@@ -252,6 +252,11 @@ dsh    = { model = "deepseek-v4-pro", effort = "max" }
 
 # 权限：read = 只读分析；write = 可以改文件。
 [security]
+# Provider runs (deepseek, kimi, ...) start without anyone's login variables on a fixed list (ccx/childenv.py); the
+# provider's own env table is laid on top. Names only are recorded (run.json env_withheld). A security fix, on by
+# default (#907); false restores the old inheritance. Native sub-agents still inherit everything (#909).
+# 接第三方模型的运行按固定名单去掉各家的登录变量，只叠加该 provider 配置给的那几个；false 恢复原来的继承方式。
+env_scrub = true
 # Experimental. Claude: tool denies, not OS isolation. Codex: a permission profile with filesystem deny (beta;
 # on Windows only the elevated sandbox enforces it, with DENY ACLs that stay). See docs/credential-guard.md.
 credential_guard = false
