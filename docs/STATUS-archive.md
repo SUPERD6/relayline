@@ -2,6 +2,22 @@
 
 English · [中文](STATUS-archive.zh.md) · moved out of [STATUS.md](STATUS.md) on 2026-10-24 (proposal J6: STATUS.md is one page now). Older notes, the full confidence table, acceptance checks and the done list, as they stood then; newer items go to CHANGELOG.md.
 
+## STATUS.md as of 2026-12-04, moved here on 2026-12-05
+
+The read-mode paragraph, the third of "Next three" and the known issues with their one-line notes, as they stood; shortened in STATUS.md to keep it one page.
+
+**Claude read mode is narrower, still not a write barrier:** repo settings not loaded, only listed commands pass a pre-run guard (zsh bypass spellings are refused too, #761), write tools and PowerShell denied by default (#767, #795), repo git hooks and programs off for its git and for ccx's own (#768, #803), Claude Code's start-up git snapshot off (#806). **Open gaps:** `git` filter drivers still run (#765, documented limit only, #815); user-level MCP tools that write are not denied by default (#778; opt-in `read_deny_mcp_tools`, #785); the rest of Claude Code's start-up (#805) and PowerShell (#777) are not verified on real runs; `git --output` (#650, real fix #706). The `[claude_subagent] read_guard` is main only, **not in the published 0.8.2**.
+
+3. **`status=partial` still reads as success (#826)** — *this one is the editing agent's suggestion by impact; the lead decides:* a write run can end `ok=true`, exit 0 while the sub-agent says it did not finish or verify. A default change would need the maintainer's agreement.
+
+- **known issues (open, 2026-12-04):**
+  - undo: #880 data loss; #890 broken chain; #888 the terminal command undoes a running run; #891 slow cold read with many records; #892 a partial undo shows as "undone" in `ccx ui`; #874 `.CCX/` slips past the prefix check.
+  - sessions, routing, hooks: #879, #886 two continue races (read from code, not reproduced); #885 `dsh` models have no rating lookup; #889 a hint error drops the whole turn's output; #887 the hint's cost and benefit are unmeasured; #878, #842 slow hook.
+  - run, check, state: #826, #827, #828 (the check itself is not interrupted), #852 (compound checks), #832, #800, #801, #824, #825, #829, #835, #837, #840, #843.
+  - security: #650, #706, #751, #765, #774, #777, #778, #805, #845.
+  - cost and evaluation: #771, #776, #789, #791, #807, #811, #814, #818, #819, #823, #844; docs and tests: #808, #893.
+  - tracking: #528, #540 (this page), #541, #544, #526; the other roadmap task issues are in [ROADMAP](ROADMAP.md). Limit: the evaluation task sets are Windows-biased and not a sample of all Python projects.
+
 ## STATUS.md as of 2026-12-04, moved here the same day
 
 The results block (summary, existing defaults and evidence table), moved to keep STATUS.md to one page.

@@ -28,10 +28,10 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
 - Before changing defaults, running evaluations, publishing numbers or cleaning files, read [docs/engineering-standards.md](docs/engineering-standards.md).
 - Run `python -m pytest -q tests` before every commit; all must pass (CI: a PR runs Windows 3.11 + Ubuntu 3.13, a push to
   main runs Linux/Windows/macOS × 3.11–3.13; check main's run after a merge, see CONTRIBUTING). Exceptions on a
-  shared machine: while a real evaluation runs on it (marked e.g. by `eval-running.md` in the shared notes), no other
-  session runs any pytest until it ends; with several agents working in parallel on it, run only the related test
-  files locally and take the full result from CI. End only processes you started and whose PID you recorded; never
-  kill by name or keyword.
+  shared machine: when the maintainer or the lead session has announced that a real evaluation is running on this
+  machine, no other session runs any pytest until it ends; with several agents working in parallel on it, run only the
+  related test files locally and take the full result from CI.
+- End only processes you started and whose PID you recorded; never kill by name or keyword.
 - Generic only: no personal paths, names or data in the repo. Personal things live in the user's hub.
 - Links and images in README.md must be absolute URLs: it is also the PyPI page, which resolves no relative link
   (`tests/test_packaging.py` checks it; README.zh.md is not on PyPI and may keep relative links).
@@ -49,7 +49,7 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
 - Every PR made by an agent gets an independent read-only review by a fresh agent that did not write the change;
   the author answers each finding before merging.
 - The maintainer decided on 2026-12-05: agents may push feature branches, open PRs and post plans and replies on
-  issues/PRs without asking each time (not a "publishing externally" stop in engineering-standards section 9). Merging
+  issues/PRs without asking each time. Merging
   keeps the existing rules (independent review and the required checks pass). Pushing to main, pushing tags, releasing
   and force-pushing are still asked for every time.
 - Run evaluations after the features have settled, all in one go. Before starting one, say what it is expected to

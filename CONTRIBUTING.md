@@ -24,6 +24,8 @@ python -m pip install -e . pytest
 python -m pytest -q tests            # must pass before every commit
 ```
 
+Agents sharing one machine have exceptions (an evaluation running, parallel agents): see [AGENTS](AGENTS.md).
+
 The tests never call a real agent: `tests/fakes/` holds stand-in `codex`, `claude` and `gemini` CLIs that speak the
 same event formats. A pull request runs them on Windows 3.11 and Ubuntu 3.13 and checks the wheel on Ubuntu. A push
 to main that changes more than docs, and every version tag, runs Linux, Windows and macOS × Python 3.11–3.13 and
