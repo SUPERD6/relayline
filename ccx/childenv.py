@@ -38,11 +38,11 @@ HOST_AUTH = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", 
              "CLAUDE_CODE_OAUTH_SCOPES", "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH", "CLAUDE_CODE_MESSAGING_TOKEN",
              "USE_LOCAL_OAUTH", "USE_STAGING_OAUTH", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY")
 
-# hint(): a Claude or OpenAI login or address of the caller's is never suggested for a provider's env table
+# hint(): a Claude or OpenAI login or address of the caller's is never named
 NEVER_SUGGESTED = frozenset(CLAUDE_LOGIN + SHARED_LOGIN + CLAUDE_ROUTE + OPENAI_LOGIN + OPENAI_ROUTE)
 # hint(): run kinds a missing variable plainly did not cause
 UNRELATED_KINDS = frozenset(("quota", "capacity", "timeout", "env", "user_stopped", "interrupted", "killed",
-                             "over_budget", "model", "split", "needs_write"))
+                             "over_budget", "model", "split", "needs_write", "error"))
 
 # quota.subscription_env: besides these suffixes and every name above
 SUBSCRIPTION_SUFFIXES = ("_API_KEY", "_AUTH_TOKEN", "_BASE_URL")
@@ -144,21 +144,20 @@ def hint(record: dict) -> str:
     """What the receipt of a run that did not finish says about withheld variables, over all its attempts (after a
     fallback the one that matters is the provider's). "" when there is nothing to say.
 
-    For a provider run only Gemini and provider keys are named: never a Claude or OpenAI login or address of the
-    caller's, which the text would be telling the person to send to a third party (#845). For a Claude sub-agent
-    under a provider lead the names are those it got before #907; nothing passes them back yet."""
+    Only Gemini and provider keys are named: never a Claude or OpenAI login or address of the caller's, which the
+    text would be telling the person to send to a third party (#845). For a Claude sub-agent under a provider lead
+    only those it got before #907 are named (none with the shipped providers); nothing passes them back yet."""
     if record.get("kind") in UNRELATED_KINDS:
         return ""
     providers: dict[str, set] = {}
     claude: set = set()
     for attempt in record.get("attempts") or []:
-        names = attempt.get("env_withheld") or []
+        names = [n for n in attempt.get("env_withheld") or [] if n.upper() not in NEVER_SUGGESTED]
         if attempt.get("agent") == "claude":      # the two scrubbed cases: a provider run, or Claude under its lead
             claude.update(n for n in names
                           if n not in SUBSCRIPTION_OLD and not n.endswith(SUBSCRIPTION_SUFFIXES))
         else:
-            providers.setdefault(attempt.get("agent"), set()).update(
-                n for n in names if n.upper() not in NEVER_SUGGESTED)
+            providers.setdefault(attempt.get("agent"), set()).update(names)
     said = [f"ccx did not pass these variables to the {agent} run: {', '.join(sorted(names))}; if the task needs one, "
             f"add it to [providers.{agent}.env] in your tiers.toml as NAME = \"$NAME\" (what you add there goes to "
             f"that provider's server)" for agent, names in providers.items() if names]

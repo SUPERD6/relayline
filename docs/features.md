@@ -1096,7 +1096,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
 - A provider run (and a Claude sub-agent of a lead that runs on a provider, when ccx recognises that lead's
   address) starts without other logins: a fixed list of variable names (`ccx/childenv.py`), on by default. Each
   attempt in run.json lists the names withheld (`env_withheld`). The receipt of a run that did not finish (quota,
-  timeout and the like aside) names the withheld Gemini and provider keys: if a task in a provider run needs one,
+  timeout and the like aside) names the withheld Gemini and provider keys (for a Claude sub-agent of such a lead only
+  those it got before, so none with the shipped providers): if a task in a provider run needs one,
   add `NAME = "$NAME"` to that provider's `env` table (it then goes to the provider's server; never put your own
   Anthropic or OpenAI login there). `ccx config set security.env_scrub false` restores the old inheritance for
   every run (run.json then says `env_scrub: "off"`). Native sub-agents still inherit your environment (#909).
