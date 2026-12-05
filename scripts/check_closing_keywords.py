@@ -7,8 +7,9 @@ checked: a PR needs no closing keyword at all.
 
 Keywords and spellings follow GitHub's "linking a pull request to an issue" page (read 2026-12-05): close, closes,
 closed, fix, fixes, fixed, resolve, resolves, resolved, in any case, optionally with a colon, before #N or
-owner/repo#N on the same line. A number in another repository does not count (this repository's former name
-included). "GH-N" and full issue URLs are not on that page and are not checked.
+owner/repo#N on the same line; the body's number must be on the same line as "Refs" too. A number in another
+repository does not count (this repository's former name included). "GH-N" and full issue URLs are not on that page
+and are not checked.
 
 Run by .github/workflows/hygiene.yml on pull requests. Everything comes from environment variables, so PR text
 never reaches a shell command: PR_TITLE, PR_BODY, BASE_REF, HEAD_SHA, GITHUB_REPOSITORY. The commit messages are
@@ -30,7 +31,8 @@ CLOSING = re.compile(START + r"(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:" + S
                      + SPACE + "+)(" + REF + ")", re.IGNORECASE)
 # "Refs #1", "Ref. #1", "Ref: #1", and lists such as "Refs #1, #2 / #3; #4" (our own convention, read generously).
 SEPARATOR = r"(?:[ \t]*(?:,|，|、|/|;|；|&|and\b|和)[ \t]*|[ \t]+)"
-REFS = re.compile(START + r"refs?\.?\s*[:：]?\s*(" + REF + "(?:" + SEPARATOR + REF + ")*)", re.IGNORECASE)
+REFS = re.compile(START + r"refs?\.?" + SPACE + "*[:：]?" + SPACE + "*(" + REF + "(?:" + SEPARATOR + REF + ")*)",
+                  re.IGNORECASE)
 
 
 class Conflict(NamedTuple):
