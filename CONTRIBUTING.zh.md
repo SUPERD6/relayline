@@ -55,6 +55,8 @@ python -m pytest -q tests            # 每次提交前都必须全部通过
 
 PR 只跑两格（Windows 3.11、Ubuntu 3.13），全矩阵在合进 main 之后才跑。维护者会看 main 上那次运行（`gh run list --branch main --workflow tests -L 3`）；main 变红时，先修好或者撤回那个 PR，再合别的。改到和平台有关的代码（路径、进程、信号、worktree、编码）的 PR，合并前先跑一次全矩阵：`gh workflow run tests --ref <分支>`。
 
+`closing-keywords` 检查（在 `hygiene` workflow 里）会在这种情况下报红：PR 正文写 `Refs #N`，标题或某条提交说明却会在合并时关掉 #N。红了先看标题和提交说明里的关闭词（close、fix、resolve 及其各种形式），日志会点名是哪一处。
+
 main 上的 `website` 运行失败时，新开一个运行（push，或 `gh workflow run website`），不要用 Re-run failed jobs：同一个运行里会有两份 `github-pages` 产物，`deploy-pages` 会报 "Multiple artifacts named"。
 
 写明改了什么、为什么改、怎么测的，以及没能测到的部分——PR 模板问的就是这些。提交贡献即表示你同意以 [MIT 许可](LICENSE) 发布你的工作，并遵守[行为准则](CODE_OF_CONDUCT.md)。

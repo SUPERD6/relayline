@@ -161,8 +161,9 @@ def _workflow() -> str:
 
 
 def _jobs(text: str) -> dict[str, str]:
-    """Job name -> its lines, for the two-space-indented jobs of a workflow."""
-    parts = re.split(r"^  ([\w-]+):\n", text.split("\njobs:\n", 1)[1], flags=re.M)
+    """Job name -> its lines (whole-line comments dropped), for the two-space-indented jobs of a workflow."""
+    code = re.sub(r"^\s*#.*\n", "", text.split("\njobs:\n", 1)[1], flags=re.M)
+    parts = re.split(r"^  ([\w-]+):\n", code, flags=re.M)
     return dict(zip(parts[1::2], parts[2::2]))
 
 

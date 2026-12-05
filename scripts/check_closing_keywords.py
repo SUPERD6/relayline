@@ -7,8 +7,8 @@ checked: a PR needs no closing keyword at all.
 
 Keywords and spellings follow GitHub's "linking a pull request to an issue" page (read 2026-12-05): close, closes,
 closed, fix, fixes, fixed, resolve, resolves, resolved, in any case, optionally with a colon, before #N or
-owner/repo#N. A number in another repository does not count. "GH-N" and full issue URLs are not on that page and
-are not checked.
+owner/repo#N on the same line. A number in another repository does not count (this repository's former name
+included). "GH-N" and full issue URLs are not on that page and are not checked.
 
 Run by .github/workflows/hygiene.yml on pull requests. Everything comes from environment variables, so PR text
 never reaches a shell command: PR_TITLE, PR_BODY, BASE_REF, HEAD_SHA, GITHUB_REPOSITORY. The commit messages are
@@ -25,10 +25,12 @@ from typing import NamedTuple
 REF = r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+(?![A-Za-z0-9_])"
 # Not preceded by a letter or digit ("prefix #1"), but Chinese text may touch the word.
 START = r"(?<![A-Za-z0-9_])"
-CLOSING = re.compile(START + r"(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:\s*:\s*|\s+)(" + REF + ")", re.IGNORECASE)
-# "Refs #1", "Ref: #1", and lists such as "Refs #1, #2" (our own convention, so lists are read generously).
-REFS = re.compile(START + r"refs?\s*[:：]?\s*(" + REF + r"(?:(?:[ \t]*(?:,|，|、|&|and\b|和)[ \t]*|[ \t]+)" + REF + ")*)",
-                  re.IGNORECASE)
+SPACE = r"[^\S\r\n]"      # white space, but not a line break: "a small fix" on one line, "#1 ..." on the next
+CLOSING = re.compile(START + r"(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:" + SPACE + "*:" + SPACE + "*|"
+                     + SPACE + "+)(" + REF + ")", re.IGNORECASE)
+# "Refs #1", "Ref. #1", "Ref: #1", and lists such as "Refs #1, #2 / #3; #4" (our own convention, read generously).
+SEPARATOR = r"(?:[ \t]*(?:,|，|、|/|;|；|&|and\b|和)[ \t]*|[ \t]+)"
+REFS = re.compile(START + r"refs?\.?\s*[:：]?\s*(" + REF + "(?:" + SEPARATOR + REF + ")*)", re.IGNORECASE)
 
 
 class Conflict(NamedTuple):
