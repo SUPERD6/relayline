@@ -27,13 +27,18 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
 ## Rules
 - Before changing defaults, running evaluations, publishing numbers or cleaning files, read [docs/engineering-standards.md](docs/engineering-standards.md).
 - Run `python -m pytest -q tests` before every commit; all must pass (CI: a PR runs Windows 3.11 + Ubuntu 3.13, a push to
-  main runs Linux/Windows/macOS × 3.11–3.13; check main's run after a merge, see CONTRIBUTING).
+  main runs Linux/Windows/macOS × 3.11–3.13; check main's run after a merge, see CONTRIBUTING). Exceptions on a
+  shared machine: when the maintainer or the lead session has announced that a real evaluation is running on this
+  machine, no other session runs any pytest until it ends; with several agents working in parallel on it, run only the
+  related test files locally and take the full result from CI.
+- End only processes you started and whose PID you recorded; never kill by name or keyword.
 - Generic only: no personal paths, names or data in the repo. Personal things live in the user's hub.
 - Links and images in README.md must be absolute URLs: it is also the PyPI page, which resolves no relative link
   (`tests/test_packaging.py` checks it; README.zh.md is not on PyPI and may keep relative links).
 - Keep the core: no command or option is removed; a PR that changes one says in a line what it kept and how that
   was checked. Paths not run for real are called experimental where they are described.
-- Problems go to GitHub issues first, then get fixed one per PR (`Fixes #N` in the body). A new problem found while
+- Problems go to GitHub issues first, then get fixed one per PR (`Fixes #N` in the PR body, `Refs #N` if it does not
+  fully fix the issue). A new problem found while
   fixing, reviewing, in CI or in an evaluation gets its own issue instead of growing the current PR (unless the
   current change caused it). Cutting something back means a switch, a default-off option or a "not recommended"
   note in the docs, not deleting the feature; a default changes only after a measured result clears its bar
@@ -43,6 +48,12 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
   checks the roadmap once at the end of each phase.
 - Every PR made by an agent gets an independent read-only review by a fresh agent that did not write the change;
   the author answers each finding before merging.
+- The maintainer decided on 2026-12-05: agents may push feature branches, open PRs and post plans and replies on
+  issues/PRs without asking each time. Merging
+  keeps the existing rules (independent review and the required checks pass). Pushing to main, pushing tags, releasing
+  and force-pushing are still asked for every time.
+- Run evaluations after the features have settled, all in one go. Before starting one, say what it is expected to
+  cost; above the spend lines in [docs/STATUS.md](docs/STATUS.md), ask the maintainer first.
 - The lead session keeps a daily digest of the day's changes in `.ccx/reports/daily-digest/<date>.md` (local, not committed).
 - Docs are bilingual: `x.md` (English) + `x.zh.md` (Chinese), linking to each other. For real decisions, update
   `changes/<PR>.decision.md`; it is folded into `docs/DECISIONS.md` when releasing (see `changes/README.md`).

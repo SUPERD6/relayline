@@ -20,6 +20,8 @@ python -m pip install -e . pytest
 python -m pytest -q tests            # 每次提交前都必须全部通过
 ```
 
+多个 agent 共用一台机器时有例外（有评测在跑、并行干活）：见 [AGENTS](AGENTS.md)。
+
 测试从不调用真正的智能体：`tests/fakes/` 里有替身版的 `codex`、`claude` 和 `gemini` 命令行，输出的事件格式和真的一样。PR 在 Windows 3.11 和 Ubuntu 3.13 上跑这些测试，并在 Ubuntu 上检查 wheel。推到 main 且不只改了文档时，以及打版本标签时，跑 Linux、Windows、macOS × Python 3.11–3.13，三个系统都检查 wheel（装好后运行装好的 `ccx`，`tests/smoke_installed.py`）。没开 PR 的分支什么都不跑，可以用 `gh workflow run tests --ref <分支>` 手动跑全矩阵。
 
 ## 规则
@@ -54,6 +56,8 @@ python -m pytest -q tests            # 每次提交前都必须全部通过
 ## 提交 PR
 
 PR 只跑两格（Windows 3.11、Ubuntu 3.13），全矩阵在合进 main 之后才跑。维护者会看 main 上那次运行（`gh run list --branch main --workflow tests -L 3`）；main 变红时，先修好或者撤回那个 PR，再合别的。改到和平台有关的代码（路径、进程、信号、worktree、编码）的 PR，合并前先跑一次全矩阵：`gh workflow run tests --ref <分支>`。
+
+`closing-keywords` 检查（在 `hygiene` workflow 里）会在这种情况下报红：PR 正文写 `Refs #N`，标题或某条提交说明却会在合并时关掉 #N。红了先看标题和提交说明里的关闭词（close、fix、resolve 及其各种形式），日志会点名是哪一处。
 
 main 上的 `website` 运行失败时，新开一个运行（push，或 `gh workflow run website`），不要用 Re-run failed jobs：同一个运行里会有两份 `github-pages` 产物，`deploy-pages` 会报 "Multiple artifacts named"。
 
