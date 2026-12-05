@@ -2314,8 +2314,8 @@ def compact(record: dict) -> dict:
                        "check the fix against the original task yourself before accepting it; "
                        f"see `ccx show {record['run_id']} --full` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
-    if not out["ok"] and record.get("state") != "running" and record.get("kind") != "user_stopped":
-        said = childenv.hint(last)      # #907: a variable this run no longer gets may be why it did not finish
+    if not out["ok"] and record.get("state") != "running":
+        said = childenv.hint(record)    # #907: a variable this run no longer gets may be why it did not finish
         if said:
             out["hint"] = ((out["hint"] + "; ") if out.get("hint") else "") + said
     note = stop_note(record)

@@ -38,6 +38,12 @@ HOST_AUTH = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", 
              "CLAUDE_CODE_OAUTH_SCOPES", "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH", "CLAUDE_CODE_MESSAGING_TOKEN",
              "USE_LOCAL_OAUTH", "USE_STAGING_OAUTH", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY")
 
+# hint(): a Claude or OpenAI login or address of the caller's is never suggested for a provider's env table
+NEVER_SUGGESTED = frozenset(CLAUDE_LOGIN + SHARED_LOGIN + CLAUDE_ROUTE + OPENAI_LOGIN + OPENAI_ROUTE)
+# hint(): run kinds a missing variable plainly did not cause
+UNRELATED_KINDS = frozenset(("quota", "capacity", "timeout", "env", "user_stopped", "interrupted", "killed",
+                             "over_budget", "model", "split", "needs_write"))
+
 # quota.subscription_env: besides these suffixes and every name above
 SUBSCRIPTION_SUFFIXES = ("_API_KEY", "_AUTH_TOKEN", "_BASE_URL")
 SUBSCRIPTION_OLD = (*HOST_AUTH, "CLAUDECODE", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_USE_BEDROCK",
@@ -72,7 +78,8 @@ def _override_names(arg: str) -> set[str]:
         except tomllib.TOMLDecodeError:
             return set()
     names = set()
-    for table in (data.get("model_providers") or {}).values():
+    providers = data.get("model_providers")
+    for table in providers.values() if isinstance(providers, dict) else ():
         if not isinstance(table, dict):
             continue
         headers = table.get("env_http_headers")
@@ -133,24 +140,30 @@ def withheld(before: dict, after: dict, child: dict) -> list[str]:
     return sorted(k for k in before.keys() - after.keys() if k.upper() not in present | quiet)
 
 
-def hint(attempt: dict) -> str:
-    """The sentence added to the receipt of a run that did not finish: the variables this attempt would have got
-    before #907 and did not now. Those withheld before as well are left out, so nobody is told to send a login to
-    a provider that never had it. "" when there are none."""
-    agent = attempt.get("agent")
-    provider = agent != "claude"       # the two scrubbed cases: a provider run, or Claude under a provider lead
+def hint(record: dict) -> str:
+    """What the receipt of a run that did not finish says about withheld variables, over all its attempts (after a
+    fallback the one that matters is the provider's). "" when there is nothing to say.
 
-    def before_907(name: str) -> bool:
-        if provider:
-            return name in HOST_AUTH
-        return name in SUBSCRIPTION_OLD or name.endswith(SUBSCRIPTION_SUFFIXES)
-
-    names = ", ".join(n for n in attempt.get("env_withheld") or [] if not before_907(n))
-    if not names:
+    For a provider run only Gemini and provider keys are named: never a Claude or OpenAI login or address of the
+    caller's, which the text would be telling the person to send to a third party (#845). For a Claude sub-agent
+    under a provider lead the names are those it got before #907; nothing passes them back yet."""
+    if record.get("kind") in UNRELATED_KINDS:
         return ""
-    said = f"ccx did not pass these variables to the sub-agent: {names}"
-    if provider:
-        return (f"{said}; if the task needs one, add it to [providers.{agent}.env] in your tiers.toml as "
-                f"NAME = \"$NAME\" (what you add there goes to that provider's server)")
-    return (f"{said} (its lead runs on a provider); to inherit them as before: "
-            f"`ccx config set security.env_scrub false`")
+    providers: dict[str, set] = {}
+    claude: set = set()
+    for attempt in record.get("attempts") or []:
+        names = attempt.get("env_withheld") or []
+        if attempt.get("agent") == "claude":      # the two scrubbed cases: a provider run, or Claude under its lead
+            claude.update(n for n in names
+                          if n not in SUBSCRIPTION_OLD and not n.endswith(SUBSCRIPTION_SUFFIXES))
+        else:
+            providers.setdefault(attempt.get("agent"), set()).update(
+                n for n in names if n.upper() not in NEVER_SUGGESTED)
+    said = [f"ccx did not pass these variables to the {agent} run: {', '.join(sorted(names))}; if the task needs one, "
+            f"add it to [providers.{agent}.env] in your tiers.toml as NAME = \"$NAME\" (what you add there goes to "
+            f"that provider's server)" for agent, names in providers.items() if names]
+    if claude:
+        said.append(f"ccx did not pass these variables to this Claude sub-agent (its lead runs on a provider): "
+                    f"{', '.join(sorted(claude))}; no setting passes them yet (security.env_pass is planned in #909, "
+                    f"and not for Anthropic or OpenAI logins)")
+    return "; ".join(said)

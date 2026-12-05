@@ -718,7 +718,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 - 子智能体不能再派子智能体（`CCX_DEPTH`）。
 - `ccx sync` 默认只预演。真改时每个被改的文件当天先备份一次。Codex 的 `config.toml` 只追加一个带标记的 hook 块，写入前先用 TOML 解析器检查。MCP 一律通过两边官方 CLI 添加。
 - 不读取、不复制任何账号凭据。
-- 接第三方模型的运行（以及主导跑在第三方模型上时起的 Claude 子智能体）启动时不带别家的登录：按固定的变量名单（`ccx/childenv.py`），默认开。run.json 每次尝试记下扣掉的变量名（`env_withheld`），没做完的运行在回执里点名其中这次新扣掉的。第三方运行里任务确实需要某个变量时，在那个 provider 的 `env` 表里加 `NAME = "$NAME"`（它会发给该 provider 的服务器）。`ccx config set security.env_scrub false` 恢复原来的继承方式（run.json 记 `env_scrub: "off"`）。原生子智能体仍继承你的环境（#909）。只用假 CLI 验过。
+- 接第三方模型的运行（以及主导跑在第三方模型上、且 ccx 认得出它的地址时起的 Claude 子智能体）启动时不带别家的登录：按固定的变量名单（`ccx/childenv.py`），默认开。run.json 每次尝试记下扣掉的变量名（`env_withheld`）。没做完的运行（额度、超时这类除外）在回执里点名扣掉的 Gemini 和各 provider 的 key：第三方运行里任务确实需要时，在那个 provider 的 `env` 表里加 `NAME = "$NAME"`（它会发给该 provider 的服务器；别把你自己的 Anthropic 或 OpenAI 登录写进去）。`ccx config set security.env_scrub false` 对所有运行恢复原来的继承方式（run.json 记 `env_scrub: "off"`）。原生子智能体仍继承你的环境（#909）。只用假 CLI 验过。
 
 ## 角色表：一次指定，一句话派活
 

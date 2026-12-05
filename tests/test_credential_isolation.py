@@ -157,7 +157,7 @@ def test_hint_says_nothing_about_logins_alone():
 
 
 def test_hint_looks_at_the_provider_attempt_a_fallback_followed(box):
-    bad = provider_run(box, "deepseek", env={"FAKE_STATUS": "blocked"})
+    bad = provider_run(box, "deepseek", "--effort", "max", env={"FAKE_STATUS": "blocked"})   # top of its ladder
     attempts = record(box, bad["run_id"])["attempts"]
     assert attempts[-1]["agent"] == "claude" and "env_withheld" not in attempts[-1]
     assert "ZAI_API_KEY" in bad["hint"] and "[providers.deepseek.env]" in bad["hint"]
