@@ -591,7 +591,11 @@ def env_value(value, env=None) -> str:
     value = str(value)
     if not value.startswith("$"):
         return value
-    return (os.environ if env is None else env).get(value[1:]) or ""
+    name, env = value[1:], os.environ if env is None else env
+    if name not in env and os.name == "nt":
+        # names ignore case on Windows, and os.environ follows that; a plain dict of it (a child's env) does not
+        name = next((k for k in env if k.upper() == name.upper()), name)
+    return env.get(name) or ""
 
 
 def provider_has_url(pv: dict, url: str | None, env=None) -> bool:

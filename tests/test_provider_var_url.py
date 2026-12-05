@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import runners  # noqa: E402,F401  (imported first: ccx.agents alone hits an import cycle)
 from ccx.commands.common import lead_identity  # noqa: E402
-from ccx.config import load_config  # noqa: E402
+from ccx.config import load_config, provider_has_url  # noqa: E402
 from ccx.delegate import _child_env  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
@@ -50,6 +50,17 @@ class TestIdentity(unittest.TestCase):
                 self.assertEqual(lead_identity({**env, "ANTHROPIC_BASE_URL": "/"}, load_config()), "claude")
 
 
+class TestNameCase(unittest.TestCase):
+    def test_name_ignores_case_on_windows_only(self):
+        # dict(os.environ) has upper-case names on Windows, while os.environ (what provider_env reads) ignores case
+        pv = {"env": {"ANTHROPIC_BASE_URL": "$fake_Url_908"}}
+        env = {"FAKE_URL_908": URL}
+        for name, found in (("nt", True), ("posix", False)):
+            with self.subTest(os_name=name), mock.patch("os.name", name):
+                self.assertEqual(provider_has_url(pv, URL, env), found)
+                self.assertTrue(provider_has_url(pv, URL, {"fake_Url_908": URL}))     # as written: either way
+
+
 class TestChildEnv(unittest.TestCase):
     def child(self, **env):
         with mock.patch.dict(os.environ, env):
@@ -70,7 +81,7 @@ class TestChildEnv(unittest.TestCase):
 class TestQwenLeadRuns(Env):
     def test_qwen_lead_and_claude_works_on_its_own_login(self):
         r = self.ccx("run", "--to", "claude", "--tier", "T1", "--mode", "read", "--no-ab", "look at a.py",
-                     env={**self.env, **lead_env()})
+                     env={**self.env, **lead_env(DASHSCOPE_API_KEY="fake-qwen-provider-key")})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         run_id = json.loads(r.stdout)["run_id"]
         rows = [json.loads(x) for x in (self.hub / "ccx" / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -78,6 +89,7 @@ class TestQwenLeadRuns(Env):
         call = [c for c in self.calls() if c.get("agent") == "claude"][-1]
         self.assertIsNone(call["base_url"])
         self.assertIsNone(call["api_key"])
+        self.assertEqual(call["credential_vars"], [])     # no key or endpoint variable at all, not just the two above
 
 
 if __name__ == "__main__":
