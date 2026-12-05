@@ -5,6 +5,7 @@ Only made-up strings and a throwaway local git repo: nothing here calls GitHub.
 from __future__ import annotations
 
 import importlib.util
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -35,7 +36,7 @@ def test_every_keyword_in_any_case(word, spell):
 
 
 @pytest.mark.parametrize("phrase", [
-    "Fixes: #12", "CLOSES: #12", "resolves :#12", "Fixes   #12", "Fixes\n#12", "Fixes owner/project#12",
+    "Fixes: #12", "CLOSES: #12", "resolves :#12", "Fixes   #12", "Fixes\t#12", "Fixes owner/project#12",
     "fixes Owner/Project#12", "closes: OWNER/PROJECT#12", "(Fixes #12)", "修复。Fixes #12，其余不动", "Fixes #12.",
     "这次fixes #12了", "hot-fix #12", "this does not fix #12",
 ])
@@ -46,6 +47,8 @@ def test_closing_spellings(phrase):
 @pytest.mark.parametrize("phrase", [
     "Fixes other/project#12", "Fixes owner/elsewhere#12", "Fixes #120", "Fixes #1", "Refs #12", "see #12",
     "prefix #12", "suffixes #12", "fixing #12", "Fixes#12", "Fixes the bug in #12", "Fixes #12abc", "(#12)",
+    # the number must be on the same line as the keyword
+    "Fixes\n#12", "Fixes:\n#12", "Fixes\r\n#12", "Fixes\n\n#12", "a small fix\n#12 is the follow-up",
 ])
 def test_not_a_closing_reference_to_12(phrase):
     assert conflicts(title=phrase, commits=[("abc1234", phrase)]) == []
@@ -55,6 +58,7 @@ def test_not_a_closing_reference_to_12(phrase):
     "Refs #12", "refs #12", "REFS: #12", "Ref #12", "Refs：#12", "Refs owner/project#12", "Refs Owner/Project#12",
     "Refs #12（不关闭：还有一项没实测）", "只修了一部分。\r\nRefs #12\r\n", "Refs #3, #12", "Refs #3、#12",
     "Refs #3 #12", "Refs #3 and #12", "Refs #3，#4 和 #12",
+    "Refs #3 / #12", "Refs #3/#12", "Refs #3; #12", "Refs #3；#12", "Ref. #12", "Refs. #3 / #12",
 ])
 def test_refs_spellings_in_the_body(body):
     assert places(conflicts(title="Fixes #12", body=body)) == [("PR title", 12)]
@@ -152,10 +156,63 @@ def test_main_needs_its_variables(monkeypatch):
     assert ck.main() == 2
 
 
+def _workflow() -> str:
+    return (ROOT / ".github" / "workflows" / "hygiene.yml").read_text(encoding="utf-8")
+
+
+def _jobs(text: str) -> dict[str, str]:
+    """Job name -> its lines, for the two-space-indented jobs of a workflow."""
+    parts = re.split(r"^  ([\w-]+):\n", text.split("\njobs:\n", 1)[1], flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def _run_blocks(text: str) -> list[str]:
+    """The script of every "run:" key: its value and all lines indented deeper than the key (a "run: |" block)."""
+    lines = text.splitlines()
+    blocks = []
+    for i, line in enumerate(lines):
+        m = re.match(r"(\s*(?:- )?)run:(.*)", line)
+        if not m:
+            continue
+        block = [m.group(2)]
+        for follow in lines[i + 1:]:
+            if follow.strip() and len(follow) - len(follow.lstrip()) <= len(m.group(1)):
+                break
+            block.append(follow)
+        blocks.append("\n".join(block))
+    return blocks
+
+
+@pytest.mark.parametrize("yml", [
+    "      - run: echo '${{ github.event.pull_request.title }}'\n",
+    "      - run: |\n          set -e\n\n          echo '${{ github.event.pull_request.body }}'\n",
+    "      - name: x\n        run: >-\n          echo\n          ${{ github.event.pull_request.head.ref }}\n",
+    "      - run:\n          echo ${{ github.event.pull_request.title }}\n",
+])
+def test_run_blocks_see_multi_line_scripts(yml):
+    assert any("${{ github.event.pull_request." in block for block in _run_blocks(yml))
+
+
+def test_run_blocks_stop_at_the_next_key():
+    yml = "      - run: |\n          echo hi\n        env:\n          T: ${{ github.event.pull_request.title }}\n"
+    assert _run_blocks(yml) == [" |\n          echo hi"]
+
+
 def test_workflow_passes_pr_text_through_the_environment():
-    text = (ROOT / ".github" / "workflows" / "hygiene.yml").read_text(encoding="utf-8")
+    text = _workflow()
     assert "PR_TITLE: ${{ github.event.pull_request.title }}" in text
     assert "PR_BODY: ${{ github.event.pull_request.body }}" in text
-    assert "run: python scripts/check_closing_keywords.py" in text
     assert "edited" in text             # editing the title or body runs the check again
-    assert not [line for line in text.splitlines() if "run:" in line and "${{" in line]
+    assert any("scripts/check_closing_keywords.py" in block for block in _run_blocks(text))
+    assert not [block for block in _run_blocks(text) if "${{" in block]
+
+
+def test_the_check_has_its_own_job_apart_from_the_required_one():
+    # "personal-data" is a required status check: this check must not ride in it, nor stop its scan.
+    jobs = _jobs(_workflow())
+    assert set(jobs) == {"personal-data", "closing-keywords"}
+    assert "check_closing_keywords" not in jobs["personal-data"] and "fetch-depth" not in jobs["personal-data"]
+    assert "if: github.event_name == 'pull_request'" in jobs["closing-keywords"]
+    assert "fetch-depth: 0" in jobs["closing-keywords"]
+    assert "run: python scripts/check_closing_keywords.py" in jobs["closing-keywords"]
+    assert "needs:" not in _workflow()
