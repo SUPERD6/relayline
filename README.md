@@ -111,8 +111,9 @@ ccx run --to codex --brief-file task.md
 
 ## You can stop at any point
 
-- `ccx stop <run>` stops a running delegation and its whole process tree; `ccx resume <run>` continues it later
-  (when the record has the agent's session).
+- `ccx stop <run>` stops a running delegation and its whole process tree, including an acceptance check that is
+  running (recorded as no verdict, not as a failure; a review is not interrupted); `ccx resume <run>` continues it
+  later (when the record has the agent's session).
 - `ccx undo <run>` shows what it would put back from ccx's own snapshot of the folder; `--apply` puts it back (new
   files are moved aside, not deleted; in a git repository). Tracked files changed and files that appeared **since the
   run ended** are left as they are, listed under `left_alone`: in a shared folder they may be another session's. That

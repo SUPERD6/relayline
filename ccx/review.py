@@ -622,12 +622,15 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
     ed += _covers_line(covers) if rubric else ""
     ed += SELF_CHECKED_LINE if self_checked else ""
     cut = f"; cut to {max_chars} characters, open the files for the rest" if len(diff) > max_chars else ""
-    ran = (f"ccx ran the acceptance command `{check['cmd']}` after the change: "
+    stopped = bool(check and check.get("stopped"))      # #828: `ccx stop` ended it, so nothing stands in for a run
+    ran = (f"The acceptance command `{check['cmd']}` was stopped (`ccx stop`) before it gave a result."
+           if stopped else
+           f"ccx ran the acceptance command `{check['cmd']}` after the change: "
            f"{'passed' if check.get('passed') else 'FAILED (exit %s)' % check.get('exit')}." if check
            else "No acceptance command was given; nobody ran the tests for you.")
     if check and check.get("passed") and repro:
         ran += REPRO_NOTE
-    if check:
+    if check and not stopped:
         # ccx's own result stands in for running it: the reviewer is given no permission to run tests (r6a)
         ran += " You need not run it yourself."
         tail = str(check.get("tail") or "").strip()

@@ -154,13 +154,17 @@ def _baseline_environment(source: Path, cwd: Path, probe: Path, evidence: Path) 
     return env
 
 
-def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, name: str = "check.baseline") -> dict:
+def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, name: str = "check.baseline",
+                 stop_file: Path | None = None) -> dict:
     """An independent local clone: no source worktree registration, index, branch or checkout is changed."""
     began = time.monotonic()
     out = {"status": "Unknown", "reason": start.get("reason", "baseline unavailable")}
     temporary = None
     try:
         if start.get("status") != "ready":
+            return out
+        if stop_file is not None and stop_file.exists():     # #828: no clone for a command that would not be run
+            out["reason"] = "stopped by ccx stop: not run"
             return out
         # Absolute references into the source would test the modified tree instead of the clone.
         if start["repo"].replace("\\", "/").casefold() in cmd.replace("\\", "/").casefold():
@@ -198,12 +202,15 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
         (probe / "sitecustomize.py").write_text(_IMPORT_PROBE, encoding="utf-8", newline="")
         evidence = temporary / "import-origins"
         env = _baseline_environment(Path(start["repo"]), tree / start["relative_cwd"], probe, evidence)
-        check = runner(cmd, tree / start["relative_cwd"], timeout, log_dir=run_dir, log_name=name, env=env)
+        check = runner(cmd, tree / start["relative_cwd"], timeout, log_dir=run_dir, log_name=name, env=env,
+                       **({} if stop_file is None else {"stop_file": stop_file}))
         out = {"status": "Pass" if check["passed"] else "Fail", "head": start["head"], "check": check}
         origins = sorted({origin for path in temporary.glob("import-origins.*.json")
                           for origin in json.loads(path.read_text(encoding="utf-8"))})
         out["import_origins"] = origins
-        if not check["passed"] and (not origins or any(
+        if check.get("stopped"):             # #828: no verdict is not a failing baseline
+            out.update(status="Unknown", reason="stopped by ccx stop: no verdict")
+        elif not check["passed"] and (not origins or any(
                 Path(p).resolve().is_relative_to(Path(start["repo"]).resolve()) for p in origins)):
             out.update(status="Unknown", reason="baseline import origins unavailable or reference source tree")
     except (OSError, ValueError, subprocess.TimeoutExpired, zipfile.BadZipFile):
@@ -255,7 +262,7 @@ def sensitivity(check: dict, baseline: dict) -> dict:
 class Checks:
     """One baseline per distinct command; each actual attempt retains its own check and log paths."""
     def __init__(self, cfg: dict, cwd: Path, run_dir: Path, record: dict, runner, enabled: bool, *,
-                 start: dict | None = None, mark_attempt: bool = True):
+                 start: dict | None = None, mark_attempt: bool = True, stop_file: Path | None = None):
         self.cwd, self.run_dir, self.record, self.runner = cwd, run_dir, record, runner
         self.timeout = int(cfg["defaults"].get("check_timeout_sec", 900))
         self.sensitivity = (cfg.get("check") or {}).get("sensitivity", "off")
@@ -266,12 +273,15 @@ class Checks:
         if self.sensitivity != "off":
             record.update(check_sensitivity="unknown", check_sensitivity_mode=self.sensitivity)
         self.mark_attempt = mark_attempt
+        self.stop_file = stop_file       # #828: `ccx stop` ends a running check and its baseline run
         self.baselines = {b["cmd"]: b for b in record.get("check_baselines", [])}
         if self.start is not None:
             record["check_baseline_start"] = self.start
 
     def __call__(self, cmd: str, **kwargs) -> dict:
         checks = self.record.setdefault("checks", [])
+        if self.stop_file is not None:
+            kwargs["stop_file"] = self.stop_file
         check = self.runner(cmd, self.cwd, self.timeout, log_dir=self.run_dir,
                             log_name=f"check.{len(checks) + 1}", **kwargs)
         checks.append(check)
@@ -281,13 +291,14 @@ class Checks:
         if self.sensitivity != "off":
             check.update(sensitivity="unknown", sensitivity_seconds=0)
             self.record["check_sensitivity"] = "unknown"
-        if (self.start is None or check.get("broken")
+        if (self.start is None or check.get("broken") or check.get("stopped")
                 or (check["passed"] and self.sensitivity == "off")):
             return check
         extra_seconds = 0
         if cmd not in self.baselines:
             name = "check.baseline" + (f".{len(self.baselines) + 1}" if self.baselines else "")
-            baseline = {"cmd": cmd, **run_baseline(self.start, cmd, self.run_dir, self.timeout, self.runner, name)}
+            baseline = {"cmd": cmd, **run_baseline(self.start, cmd, self.run_dir, self.timeout, self.runner, name,
+                                                   self.stop_file)}
             self.baselines[cmd] = baseline
             self.record.setdefault("check_baseline", baseline)
             self.record["check_baselines"] = list(self.baselines.values())

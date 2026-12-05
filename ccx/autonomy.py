@@ -211,6 +211,8 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     c = rec.get("check") or {}
     if not c:
         no.append("no --check ran")
+    elif c.get("stopped"):
+        no.append("the check was stopped (`ccx stop`): no verdict")
     elif not c.get("passed"):
         no.append("the check failed")
     elif c.get("weak"):

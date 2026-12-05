@@ -321,16 +321,12 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             out["pick"] = {"slot": next(iter(done), None), "why": "only one version finished" if done
                            else "neither version finished"}
         else:
-            def chk(k):
-                c = recs[k].get("check")
-                return f"{k}: " + (("check passed" if c.get("passed") else f"check FAILED (exit {c.get('exit')})")
-                                   if c else "no check command")
             text = PICK.format(wid=wid, task=brief, a=roles["builder"], b=roles["second"],
                                a_sum=(recs["A"]["result"].get("summary") or "")[:600],
                                b_sum=(recs["B"]["result"].get("summary") or "")[:600],
                                a_diff=_diff(p, recs["A"])[: max_diff // 2] or "(empty)",
                                b_diff=_diff(p, recs["B"])[: max_diff // 2] or "(empty)",
-                               checks="; ".join(chk(k) for k in ("A", "B")))
+                               checks="; ".join(f"{k}: {_check_words(recs[k].get('check'))}" for k in ("A", "B")))
             j = step("pick", runner(to=roles["judge"], brief=text, mode="read", review="off", allow_subagents=False,
                                     fallback=False, ephemeral=True, label=f"way:{wid}:pick", **common))
             s = ((j.get("result") or {}).get("summary") or "").strip()
@@ -357,6 +353,15 @@ def _brief_result(rec: dict) -> dict:
     r = rec.get("result") or {}
     return {k: r.get(k) for k in ("status", "summary", "files_changed", "verification", "open_questions")} | \
         {"check": rec.get("check"), "review": rec.get("review")}
+
+
+def _check_words(c: dict | None) -> str:
+    """One version's check, for the judge. A check `ccx stop` ended has no result (#828)."""
+    if not c:
+        return "no check command"
+    if c.get("passed"):
+        return "check passed"
+    return "check stopped (no result)" if c.get("stopped") else f"check FAILED (exit {c.get('exit')})"
 
 
 def _done(p: Paths, out: dict) -> dict:

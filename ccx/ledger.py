@@ -191,7 +191,9 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     if record.get("check"):                         # J7: which acceptance command passed or failed it
         c = record["check"]
         slim["check"] = {"key": check_key(c.get("cmd", ""), record.get("cwd"))[0], "cmd": (c.get("cmd") or "")[:200],
-                         "passed": bool(c.get("passed"))}
+                         "passed": None if c.get("stopped") else bool(c.get("passed"))}
+        if c.get("stopped"):                        # #828: ended by `ccx stop`: no verdict, not a failure
+            slim["check"]["stopped"] = True
         if c.get("unchanged_tree"):                 # the run changed nothing: the check ran on the tree it found
             slim["check"]["unchanged_tree"] = True
         cov = c.get("covers") or {}

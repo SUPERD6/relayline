@@ -1018,8 +1018,10 @@ def run(req: Request, p: Paths) -> dict:
     oc, early_check, bg_review = None, None, None
     if cheap_dispatch:
         record["dispatch"] = {"cheap_first": True, "first_rung": plan[0]["rung"], "requested_rung": requested["rung"]}
+    stop_file = run_dir / "stop.request"         # written by `ccx stop <run_id>`
     checks = Checks(dispatch.check_config(cfg, cheap_dispatch), cwd, run_dir, record, run_check,
-                    enabled=bool(req.check or str(req.label or "").startswith(("merge:", "eval-merge:"))))
+                    enabled=bool(req.check or str(req.label or "").startswith(("merge:", "eval-merge:"))),
+                    stop_file=stop_file)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
     # #427 [review] skip_when_clean (default off): whether the run is clean needs the check's real result and
     # sensitivity, so the review then waits for the check instead of running beside it. A run that cannot be clean
@@ -1031,7 +1033,6 @@ def run(req: Request, p: Paths) -> dict:
     could_skip = (skip_when_clean(rcfg) and checks.sensitivity != "off" and req.review == "auto"
                   and not req.review_round and req.risk not in ("visible", "critical") and trigger(rcfg) == "auto")
     defer_review = checks.defer_review or could_skip
-    stop_file = run_dir / "stop.request"         # written by `ccx stop <run_id>`
 
     def on_start(pid: int) -> None:
         # what `ccx stop` needs: the child's process tree, and whether this ccx process is still there to close it
@@ -1482,6 +1483,8 @@ def run(req: Request, p: Paths) -> dict:
                    or checks(req.check, **({"tail_chars": CHECK_TAIL_CHARS} if focused else {})))
             _time_check(record["attempts"][-1], chk, chk_started)
             early_check = (len(record["attempts"]), chk, left)
+            if chk.get("stopped"):       # #828: `ccx stop` ended the check: no verdict, so no retry, no next rung
+                break
             insensitive_retry = (dispatch.sensitivity_retry(cfg, chk, cheap_dispatch, dispatch_phase)
                                  and spec["rung"] != requested["rung"])
             if (dispatch.unverified(cfg, chk, cheap_dispatch, dispatch_phase) and spec["rung"] != requested["rung"]
@@ -1622,18 +1625,18 @@ def run(req: Request, p: Paths) -> dict:
         if record["check"].get("broken"):
             # the command tested nothing (pytest exit 4/5): no verdict on the work, the lead fixes the check
             record["kind"], check_passed = "check_broken", None
-        elif not check_passed:
+        elif not check_passed and not record["check"].get("stopped"):
             # the sub-agent said it was done; the check says otherwise: that's a failure, and it is learned as one
             record["kind"] = BASELINE_FAILED if only_baseline(record["check"]) else "check_failed"
     elif cheap_dispatch and same:
         record["check"] = early_check[1]
         check_passed = record["check"]["passed"]
-        if not check_passed:
+        if not check_passed and not record["check"].get("stopped"):
             record["kind"] = ("check_broken" if record["check"].get("broken") else
                               BASELINE_FAILED if only_baseline(record["check"]) else "check_failed")
     if stop_file.exists() and oc.kind != "user_stopped" and record.get("check"):
-        # #828: `ccx stop` came after the sub-agent ended, while the check ran (not interrupted: its result stays in
-        # the record). Start nothing more: no review, no fix round; the run ends as stopped
+        # #828: `ccx stop` came after the sub-agent ended. A check still running was ended (no verdict); one that had
+        # finished keeps its result. Start nothing more: no review, no fix round; the run ends as stopped
         oc, check_passed = _mark_stopped(oc, record), None
     no_review = ("check_failed", "check_broken", BASELINE_FAILED, "user_stopped")
     if bg_review is not None:
@@ -1871,6 +1874,8 @@ def stop_check_state(record: dict) -> str:
         return "not run"
     if chk.get("broken"):
         return "tested nothing"
+    if chk.get("stopped"):                    # ended by the stop itself, or never started because of it
+        return "not run" if chk.get("started") is False else "interrupted, no result"
     passed = chk.get("passed")
     if passed is None:
         return "no result"                    # the check did not finish with a verdict
@@ -1899,7 +1904,9 @@ def stopped_hint(record: dict) -> str:
         said = "had passed" if state == "passed" else state
         return (f"stopped by ccx stop; the acceptance check {said} and nothing more was started after the stop"
                 f"{seen}: look at the result first (`ccx show {rid} --full`), then decide")
-    what = "no acceptance check had run" if state == "not run" else f"the acceptance check {state}"
+    what = ("no acceptance check had run" if state == "not run" else
+            "the acceptance check was interrupted (no result)" if state.startswith("interrupted") else
+            f"the acceptance check {state}")
     return f"stopped by ccx stop; {what}{seen}; continue later with `ccx resume {rid}`"
 
 
@@ -2249,7 +2256,7 @@ def compact(record: dict) -> dict:
                         **({"status": "check_broken"} if c.get("broken") else {})}
         for key in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                     "baseline_comparison", "new_failures", "sensitivity", "fixed_cases", "sensitivity_seconds",
-                    "program_from_task_dir"):
+                    "program_from_task_dir", "stopped", "started"):
             if key in c:
                 out["check"][key] = c[key]
         if c.get("sensitivity") == "insensitive":
@@ -2359,6 +2366,9 @@ def recap(record: dict, res: dict) -> str:
     c = res.get("check")
     check = "none" if not c else (NO_CHANGES_NOTE.replace(" ", "-") if c.get("status") == NO_CHANGES_NOTE else
                                   "passed" if c.get("passed") else
+                                  # #828: ended by `ccx stop`, or never started because of it: not a failure
+                                  ("not-run (stopped)" if c.get("started") is False else "interrupted (no result)")
+                                  if c.get("stopped") else
                                   f"{'broken' if record.get('kind') == 'check_broken' else 'failed'} (exit {c.get('exit')})")
     if c and c.get("passed") and c.get("covers") and not c.get("covers_unknown"):
         check += f" ({c['covers']})"                # P1-10: "check passed (covers: ...)"; unknown: the record has it
