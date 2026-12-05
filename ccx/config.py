@@ -586,6 +586,20 @@ def daily_cap(cfg: dict, agent: str) -> float | None:
     return None if cap is None else float(cap)
 
 
+def env_value(value, env=None) -> str:
+    """A [providers] env value at run time: "$NAME" is read from `env` (default: this process's), "" when unset."""
+    value = str(value)
+    if not value.startswith("$"):
+        return value
+    return (os.environ if env is None else env).get(value[1:]) or ""
+
+
+def provider_has_url(pv: dict, url: str | None, env=None) -> bool:
+    """Is `url` this provider's ANTHROPIC_BASE_URL? A "$NAME" one is expanded first; an empty one matches nothing."""
+    have = env_value((pv.get("env") or {}).get("ANTHROPIC_BASE_URL") or "", env).rstrip("/")
+    return bool(have) and have == (url or "").rstrip("/")
+
+
 def provider_env(cfg: dict, name: str) -> tuple[str, dict]:
     """A provider = an agent CLI pointed at another model API (e.g. DeepSeek through Claude Code).
     Values like "$DEEPSEEK_API_KEY" are read from the environment at run time; keys are never stored."""
@@ -595,12 +609,10 @@ def provider_env(cfg: dict, name: str) -> tuple[str, dict]:
     env = {}
     for k, v in (pv.get("env") or {}).items():
         v = str(v)
-        if v.startswith("$"):
-            val = os.environ.get(v[1:])
-            if not val:
-                raise ValueError(f"provider {name} needs the environment variable {v[1:]} (your API key)")
-            v = val
-        env[k] = v
+        val = env_value(v)
+        if v.startswith("$") and not val:
+            raise ValueError(f"provider {name} needs the environment variable {v[1:]} (your API key)")
+        env[k] = val
     return pv.get("agent", "claude"), env
 
 

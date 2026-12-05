@@ -30,7 +30,8 @@ from pathlib import Path
 
 from . import agents, context_share, dispatch, learn, ledger, quota, recover, subagents
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
-from .config import DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_of, subagent_switches  # noqa: F401
+from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
+                     subagent_switches)
 from .runners import BUILDERS, Outcome, execute, usage_dict, wall_now, without_launcher_vars
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
@@ -617,13 +618,12 @@ def _vendor(name: str, cfg: dict) -> str | None:
     return None
 
 
-def _provider_url(url: str | None) -> bool:
-    """Is this ANTHROPIC_BASE_URL one of the configured providers' endpoints?"""
+def _provider_url(url: str | None, env: dict | None = None) -> bool:
+    """Is this ANTHROPIC_BASE_URL one of the configured providers' endpoints? `env` expands "$NAME" addresses."""
     if not url:
         return False
     provs = (load_config().get("providers") or {}).values()
-    return any(str((pv.get("env") or {}).get("ANTHROPIC_BASE_URL") or "").rstrip("/") == url.rstrip("/")
-               for pv in provs)
+    return any(provider_has_url(pv, url, env) for pv in provs)
 
 
 # [subagent] clean: tool locations under HOME pinned to the person's own when they exist (POSIX defaults; on Windows
@@ -646,7 +646,7 @@ def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool =
     # the lead's Claude Code inbox (ccx/wake.py): a sub-agent holding it could post into the lead's conversation
     for k in ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"):
         env.pop(k, None)
-    if to == "claude" and not provider and _provider_url(env.get("ANTHROPIC_BASE_URL")):
+    if to == "claude" and not provider and _provider_url(env.get("ANTHROPIC_BASE_URL"), env):
         # the lead is Claude Code on a provider's model (DeepSeek): a Claude sub-agent must reach Anthropic, not
         # inherit the lead's endpoint and key
         from .quota import subscription_env
