@@ -3,11 +3,14 @@ name: hygiene
 # machine names, one machine's local-state files. The patterns are generic shapes, never a real name or path
 # (tests/test_repo_hygiene.py). Runs on every push, docs-only pushes included (the tests workflow skips those),
 # and on pull requests. One short Linux job, so it costs almost nothing.
+# On pull requests it also fails a PR whose body says "Refs #N" while its title or a commit message would close #N
+# (scripts/check_closing_keywords.py, #903). "edited" runs it again after the title or body changes.
 on:
   push:
     branches: ["**"]
     tags: ["v*"]
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,8 +24,18 @@ jobs:
       PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the closing-keyword check reads the PR's commit messages
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Closing keywords must not contradict "Refs"
+        if: github.event_name == 'pull_request'
+        env:   # PR text goes through the environment, never into the command line
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: origin/${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python scripts/check_closing_keywords.py
       - run: python -m pip install pytest
       - run: python -m pytest -q tests/test_repo_hygiene.py
