@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 from . import ledger
@@ -1113,6 +1114,56 @@ def _way_out(again: str) -> str:
             f"what it points to), then run {again}")
 
 
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _one_file(repo: Path, a: str, b: str) -> bool:
+    """Whether two names that fold alike are one file on disk: both are there, and no folder on the way lists both
+    spellings (two entries are two files). By what the folders list, not st_ino, which not every file system keeps;
+    a folder that cannot be listed counts as one file, so that the doubt leads to moving less."""
+    if not (os.path.lexists(repo / a) and os.path.lexists(repo / b)):
+        return False
+    above = repo
+    for x, y in zip(a.split("/"), b.split("/")):
+        if x != y:
+            try:
+                listed = set(os.listdir(above))
+            except OSError:
+                return True
+            if x in listed and y in listed:
+                return False
+        above = above / x
+    return True
+
+
+def _same_files(repo: Path, restore: list[str], new_files: list[str]) -> dict[str, str]:
+    """#880: which "new files" are also among the tracked files to put back: {name in new_files: name in restore}.
+    git lists one file in both when it left the index and is still on disk (`git rm --cached`, made again, a reset),
+    under two spellings when only case (or Unicode form) differs and the file system takes them for one."""
+    exact, by_fold = set(restore), {}
+    for r in restore:
+        by_fold.setdefault(_folded(r), []).append(r)
+    pairs: dict[str, str] = {}
+    for n in new_files:
+        if n in exact:
+            pairs[n] = n
+            continue
+        for r in by_fold.get(_folded(n), []):
+            if _one_file(repo, n, r):
+                pairs[n] = r
+                break
+    return pairs
+
+
+def _copyable(repo: Path, rels: list[str]) -> tuple[list[str], list[str]]:
+    """Of the tracked paths to put back: (what is copied first: regular files and links, the link itself; what is
+    there but is neither, so it cannot be copied and is not checked out). Folders and gone paths are in neither."""
+    kind = _kinds(repo, rels)
+    copy = [r for r in rels if kind[r] == "file" or (kind[r] == "other" and os.path.islink(repo / r))]
+    return copy, [r for r in rels if kind[r] == "other" and r not in copy]
+
+
 def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str],
                new_files: list[str]) -> tuple[list, list, str, list]:
     """#833: what appeared or changed since the run ended: (tracked files, new files, what could be told: "all",
@@ -1170,7 +1221,7 @@ def _undo_foreign(p: Paths, run_id: str, snap: dict, repo: Path, restore: list[s
                     names.append(x)
             declared = {_norm(x) for x in names}
             unnamed = [n for n in [*restore, *new_files] if not _inside(n, dirs) and not _under(_norm(n), declared)]
-    return {"unnamed": unnamed, "dirs": dirs, "copyable": [r for r in restore if kind[r] == "file"],
+    return {"unnamed": unnamed, "dirs": dirs, "copyable": _copyable(repo, restore)[0],
             "deleted": [r for r in restore if kind[r] == "gone"]}
 
 
@@ -1225,11 +1276,11 @@ def _free_root(trash: Path, rels: list[str]) -> Path:
 
 def _copy_aside(src: Path, dst: Path) -> None:
     """Copy src to dst (which does not exist): to a temporary name first, so a failure leaves neither a partial nor
-    an empty file under the final name."""
+    an empty file under the final name. A link is copied as a link: what would be lost is the text it points with."""
     tmp = dst.with_name(dst.name + ".ccx-tmp")
     try:
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, tmp)
+        shutil.copy2(src, tmp, follow_symlinks=False)
         os.replace(tmp, dst)
     except OSError:
         try:
@@ -1270,14 +1321,26 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     if declared is not None:
         from .merge import restrict
         restore, new_files = restrict(restore, declared), restrict(new_files, declared)
+    # #880: one file in both lists is only a tracked file to put back (copied, checked out, never moved aside after)
+    pairs = _same_files(repo, restore, new_files)
     late_tracked, late_new, told, carried, broken = [], [], "", [], {}
     if not git_failed:
         ends = _run_ends(p, run_id, snap, broken)
         late_tracked, late_new, told, carried = _undo_late(repo, base, ends, restore, new_files)
+    # late on either side: the whole file is left, under its tracked name
+    held = {r for n, r in pairs.items() if r in late_tracked or n in late_new}
+    late_tracked = [r for r in restore if r in held or r in late_tracked]
+    carried = [r for r in restore if r in held or r in carried]
+    late_new = [n for n in late_new if n not in pairs and n not in late_tracked]
+    new_files = [n for n in new_files if n not in pairs]
     left = sorted({*late_tracked, *late_new})
-    later = _later_runs(p, run_id, snap, repo, broken, left) if left else ""
+    # a later run may have changed a left file under its other spelling
+    other_names = [n for n, r in pairs.items() if r in held and n != r]
+    later = _later_runs(p, run_id, snap, repo, broken, sorted([*left, *other_names])) if left else ""
     restore = [x for x in restore if x not in left]
     new_files = [x for x in new_files if x not in left]
+    aliases = {n: r for n, r in pairs.items() if n != r}
+    back = sorted(set(pairs.values()) & set(restore))          # out of the index now: the checkout re-adds them
     # what --apply still takes although nobody can say it is the run's own
     scope = {"all": "files that appeared and tracked files that changed since the run ended are left as they are; "
                     "what was written during the run, by anyone, cannot be told apart and is undone (a new file from "
@@ -1289,6 +1352,8 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     out = {"run_id": run_id, "restore": restore, "move_aside": new_files, "applied": False, "warning": scope}
     if left:
         out["left_alone"] = left
+    if aliases:
+        out["aliases"] = aliases
     if piece is not None:
         out["piece"] = piece
     if snap.get("chain_from"):
@@ -1306,6 +1371,12 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
             if foreign else "")
     if note and "warning" in out:
         out["warning"] += ". " + note
+    if aliases:
+        out["warning"] += (". Git lists one file on disk under two spellings, so it is handled once, as the tracked "
+                           f"file: {_names([f'{n} = {r}' for n, r in aliases.items()])}")
+    if back:
+        out["warning"] += (". --apply's checkout also puts back into the git index what was removed from it (the file "
+                           f"is still on disk): {_names(back)}")
     if blocked:
         out["warning"] += (f". {_in_way(blocked)}; --apply refuses to run until you move it out of the repository (for "
                            "a link or junction, remove only the link, not what it points to)")
@@ -1349,11 +1420,8 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         return out
     if apply:
         backed_up: list[str] = []
-        not_restored: list[str] = []
-        if foreign is not None:
-            copyable = foreign["copyable"]
-        else:                                # git could not list the run's files: copy whatever regular file is there
-            copyable = [x for x in restore if (repo / x).is_file() and not (repo / x).is_symlink()]
+        copyable, odd = _copyable(repo, restore)      # also when git could not list the run's files
+        not_restored: list[str] = list(odd)
         # #833: a tracked file put back loses what is in it now, and nothing tells which of that is the run's own
         # work (another session may have written there during the run): every such file is copied first, next to
         # the files moved aside. A file whose copy fails is not put back.
@@ -1376,12 +1444,23 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
             rc, msg = _git(repo, "--literal-pathspecs", "checkout", base, "--", *todo)
             if rc != 0:
                 raise RuntimeError("git checkout failed: " + msg)
+        moved: list[str] = []
+        not_moved: list[str] = []
         for rel in new_files:
             src = repo / rel
             dst = trash / rel
+            if os.path.lexists(dst):         # #880: a last guard: never over a copy made above or an earlier move
+                not_moved.append(rel)
+                continue
             dst.parent.mkdir(parents=True, exist_ok=True)
             os.replace(src, dst)
-        out.update(applied=True, moved_to=str(trash) if new_files or backed_up else None)
+            moved.append(rel)
+        out.update(applied=True, moved_to=str(trash) if moved or backed_up else None)
+        if not_moved:
+            out.update(move_aside=moved, not_moved=not_moved)
+            out["warning"] = (out.get("warning", "") + ". " if out.get("warning") else "") + (
+                f"NOT moved aside, because something is already where it would go under {trash} (nothing there is "
+                f"overwritten): {_names(not_moved)}")
         if backed_up:
             out["backed_up"] = backed_up
         if not_restored:
@@ -1392,7 +1471,8 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
             ledger.append_event(p, {"type": "undo", "run_id": run_id, "piece": piece, "reason": "undone",
                                     "wrong": False, "ts": time.time()})
             return out
-        done = {"ts": time.time(), "wrong": wrong, **({"not_undone": carried} if carried else {})}
+        done = {"ts": time.time(), "wrong": wrong, **({"not_undone": carried} if carried else {}),
+                **({"not_moved": not_moved} if not_moved else {})}
         (p.runs / run_id / "undone.json").write_text(json.dumps(done), encoding="utf-8")
         ledger.append_event(p, {"type": "undo", "run_id": run_id, "reason": "undone", "wrong": wrong,
                                 "ts": time.time()})
