@@ -165,3 +165,5 @@ does not enter context unless it is read.
 Stop and ask the maintainer before exceeding budget, requiring credentials, publishing externally, changing
 GitHub settings, rewriting history or doing anything irreversible. Also stop for a genuinely ambiguous decision
 rule. Do not choose the interpretation that favors the result.
+
+For pushes, PRs and replies on GitHub, see the maintainer's push permission in [AGENTS](../AGENTS.md).
