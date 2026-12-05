@@ -1,6 +1,7 @@
 """#828: `ccx stop` ends a running acceptance check (and the baseline comparison) with its whole process tree, and the
 stopped check carries no verdict (`passed: null`, `stopped: true`). Python and shell stand-ins only; every process a
 test cleans up is one whose pid it recorded itself."""
+import json
 import os
 import subprocess
 import sys
@@ -12,10 +13,11 @@ import pytest
 
 from test_stopped_receipt_848 import stopped
 
-from ccx import autonomy, check_baseline, ledger, ui
+from ccx import autonomy, check_baseline, ledger, ui, ways
 from ccx.check_shell import find_bash
+from ccx.commands.memory import session_runs
 from ccx.config import Paths
-from ccx.delegate import compact, human_summary, stop_check_state
+from ccx.delegate import compact, human_summary, recap, stop_check_state
 from ccx.runners import pid_alive
 from ccx.workspace import run_check
 
@@ -242,3 +244,109 @@ def test_the_ledger_and_autonomy_do_not_call_a_stopped_check_failed(tmp_path):
     why = autonomy.merge(p, run_id, {"level": "L2", "auto_merge": True}, {})["why_not"]
     assert any("check was stopped" in w for w in why), why
     assert "the check failed" not in why
+
+
+# A process that keeps the check's pipes open and that the tree kill misses: its parent has exited (enough on
+# Windows) and, for POSIX, it is in a session of its own
+HOLDER_LEAF = """\
+import os, time
+with open("leaf-828b.tmp", "w") as f:
+    f.write(str(os.getpid()))
+os.replace("leaf-828b.tmp", "leaf-828b.pid")
+time.sleep(60)
+"""
+HOLDER_MID = """\
+import subprocess, sys
+subprocess.Popen([sys.executable, "leaf.py"], start_new_session=True)   # ignored on Windows
+"""
+HOLDER_CHECK = """\
+import os, subprocess, sys, time
+subprocess.run([sys.executable, "mid.py"], check=True)
+while not os.path.exists("leaf-828b.pid"):
+    time.sleep(0.05)
+with open("pids-828b.tmp", "w") as f:
+    f.write(str(os.getpid()))
+os.replace("pids-828b.tmp", "pids-828b.txt")
+time.sleep(60)
+"""
+# ccx's side in an interpreter of its own: it has to return in time and then exit, a pipe still being read
+CALLER = """\
+import json, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from ccx.workspace import run_check
+stop = Path("stop.request") if sys.argv[2] == "stop" else None
+out = run_check(f'"{sys.executable}" check.py', Path.cwd(), timeout=40 if stop else 10, stop_file=stop)
+Path("result.json").write_text(json.dumps({"out": out, "returned": time.time()}), encoding="utf-8")
+"""
+
+
+@pytest.mark.parametrize("how", ["stop", "timeout"])
+def test_a_process_holding_the_pipes_does_not_delay_the_return(tmp_path, how):
+    for name, body in (("leaf.py", HOLDER_LEAF), ("mid.py", HOLDER_MID), ("check.py", HOLDER_CHECK),
+                       ("caller.py", CALLER)):
+        (tmp_path / name).write_text(body, encoding="utf-8", newline="")
+    ready, leaf = tmp_path / "pids-828b.txt", tmp_path / "leaf-828b.pid"
+    root = str(Path(__file__).resolve().parents[1])
+    started = time.time()
+    caller = subprocess.Popen([sys.executable, "caller.py", root, how], cwd=tmp_path, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        while not ready.exists() and time.time() < started + 30:
+            time.sleep(0.05)
+        assert ready.exists(), "the check never got going"
+        asked = time.time()
+        if how == "stop":
+            (tmp_path / "stop.request").write_text("{}", encoding="utf-8")
+        caller.wait(timeout=40)                  # the leaf holds the pipes for 60 s
+        assert caller.returncode == 0
+        result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+        out = result["out"]
+        if how == "stop":
+            assert result["returned"] - asked < 20, result["returned"] - asked
+            assert (out["passed"], out["stopped"], out["exit"]) == (None, True, -1), out
+            assert "some of its processes may still be running" in out["tail"], out["tail"]
+        else:
+            assert result["returned"] - started < 35, result["returned"] - started
+            assert (out["passed"], out["exit"], out["tail"]) == (False, -1, "timed out after 10s"), out
+    finally:
+        clean_up(recorded(ready) + recorded(leaf))
+        if caller.poll() is None:
+            caller.kill()
+
+
+def test_the_recap_line_says_interrupted_not_failed():
+    for chk, said in ((STOPPED, "check=interrupted (no result)"),
+                      ({**STOPPED, "started": False}, "check=not-run (stopped)")):
+        rec = stopped(dict(chk))
+        line = recap(rec, compact(rec))
+        assert said in line and "check=failed" not in line and "exit -1" not in line, line
+
+
+def test_a_stop_before_the_baseline_starts_makes_no_clone(tmp_path, monkeypatch):
+    (tmp_path / "stop.request").write_text("{}", encoding="utf-8")
+    calls: list = []
+    monkeypatch.setattr(check_baseline, "_git", lambda *a: calls.append(a) or "")
+    start = {"status": "ready", "repo": str(tmp_path / "repo"), "head": "x", "relative_cwd": ".", "git_options": {}}
+    out = check_baseline.run_baseline(start, "cmd", tmp_path, 5, lambda *a, **k: calls.append("run"),
+                                      stop_file=tmp_path / "stop.request")
+    assert out["status"] == "Unknown" and "ccx stop" in out["reason"] and "check" not in out, out
+    assert calls == [] and not list(tmp_path.glob("baseline-tree-*"))
+
+
+def test_memory_and_ways_do_not_call_a_stopped_check_failed(tmp_path):
+    p = Paths(tmp_path)
+    run_id = "20261205-000001-828b"
+    rec = {**stopped(dict(STOPPED)), "run_id": run_id, "ts": time.time(), "cwd": str(tmp_path),
+           "lead_session": "lead-828b"}
+    rec["attempts"] = [{**a, "agent": "codex", "seconds": 1.0} for a in rec["attempts"]]
+    ledger.append(p, rec)
+    d = p.runs / run_id
+    d.mkdir(parents=True)
+    ledger.write_record(d, rec)
+    line = session_runs(p, "lead-828b")
+    assert "check stopped (no result)" in line and "FAILED" not in line, line
+    assert ways._check_words(STOPPED) == "check stopped (no result)"
+    assert ways._check_words({"passed": False, "exit": 3}) == "check FAILED (exit 3)"
+    assert ways._check_words({"passed": True}) == "check passed"
+    assert ways._check_words(None) == "no check command"

@@ -95,6 +95,7 @@ class TestStopDuringCheck(StopEnv):
         self.assertEqual((shown["headline"], shown["ok"], shown["kind"]), ("STOPPED", False, "user_stopped"))
         self.assertIn("acceptance check was interrupted", shown["hint"])
         self.assertIn("ccx resume", shown["hint"])
+        self.assertIn("check=interrupted (no result)", shown["recap"])
 
     def test_stop_during_the_in_loop_check_ends_it_and_starts_nothing(self):
         self.check_interrupted(*self.stop_in_check())
