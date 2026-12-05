@@ -323,7 +323,8 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
         else:
             def chk(k):
                 c = recs[k].get("check")
-                return f"{k}: " + (("check passed" if c.get("passed") else f"check FAILED (exit {c.get('exit')})")
+                return f"{k}: " + (("check passed" if c.get("passed") else "check stopped (no result)"
+                                    if c.get("stopped") else f"check FAILED (exit {c.get('exit')})")
                                    if c else "no check command")
             text = PICK.format(wid=wid, task=brief, a=roles["builder"], b=roles["second"],
                                a_sum=(recs["A"]["result"].get("summary") or "")[:600],

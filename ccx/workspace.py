@@ -447,33 +447,75 @@ def _reap(proc) -> None:
             pass
 
 
-def _run_tree(*popen_args, timeout: float, capture_output: bool = True, **kwargs) -> subprocess.CompletedProcess:
+class _Stopped(Exception):
+    """`ccx stop` ended the command `_run_tree` was running (what it had written), or came before it was started."""
+
+    def __init__(self, stdout=None, stderr=None, started: bool = True):
+        super().__init__("stopped by `ccx stop`")
+        self.stdout, self.stderr, self.started = stdout, stderr, started
+
+
+def _end_tree(proc) -> tuple:
+    """Kill the tree under a process this `Popen` started and collect its output; (None, None) if something outside
+    the tree still holds the pipes."""
+    from .runners import kill_tree
+
+    kill_tree(proc.pid)
+    try:
+        return proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        _reap(proc)
+        return None, None
+
+
+def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_file: Path | None = None,
+              **kwargs) -> subprocess.CompletedProcess:
     """subprocess.run that, on timeout, kills the whole process tree (#571). subprocess.run kills only the child; with
     shell=True on Windows that is cmd.exe, and communicate() then waits for the real command to end by itself.
     The child gets its own process group (runners.group_flags) so kill_tree can stop it and everything under it.
-    Raises TimeoutExpired carrying the output collected so far, like subprocess.run. Known limit: a process that
-    left the tree (on Windows an orphan whose parent already exited; on POSIX one that called setsid) is not killed,
-    and if it holds the pipes the partial output is dropped (None)."""
+    Raises TimeoutExpired carrying the output collected so far, like subprocess.run. With `stop_file` (#828), the file
+    appearing ends the same tree and raises _Stopped; if it is there already, nothing is started. A command that ended
+    by itself keeps its result. Known limit: a process that left the tree (on Windows an orphan whose parent already
+    exited; on POSIX one that called setsid) is not killed, and if it holds the pipes the partial output is dropped
+    (None)."""
     from .runners import group_flags, kill_tree
 
     assert capture_output
+    if stop_file is not None and stop_file.exists():
+        raise _Stopped(started=False)
     proc = subprocess.Popen(*popen_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **group_flags(), **kwargs)
+    stopped = False
     try:
-        out, err = proc.communicate(timeout=timeout)
+        if stop_file is None:
+            out, err = proc.communicate(timeout=timeout)
+        else:
+            end = time.monotonic() + timeout
+            while True:
+                try:
+                    out, err = proc.communicate(timeout=max(0.0, min(STOP_POLL_SEC, end - time.monotonic())))
+                    break
+                except subprocess.TimeoutExpired:
+                    # no poll() / wait() before the kill: until it is reaped, proc.pid is no other process's
+                    if stop_file.exists():
+                        stopped = True
+                        out, err = _end_tree(proc)
+                        break
+                    if time.monotonic() >= end:
+                        raise
     except subprocess.TimeoutExpired:
-        kill_tree(proc.pid)
-        try:
-            out, err = proc.communicate(timeout=5)
-        except subprocess.TimeoutExpired:          # something outside the tree still holds the pipes
-            proc.kill()
-            _reap(proc)
-            out, err = None, None
+        out, err = _end_tree(proc)
         raise subprocess.TimeoutExpired(proc.args, timeout, output=out, stderr=err) from None
     except BaseException:                          # e.g. Ctrl-C: the new group no longer shares our terminal
         kill_tree(proc.pid)
         _reap(proc)
         raise
+    if stopped:
+        raise _Stopped(out, err)
     return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+STOP_POLL_SEC = 0.5       # how often a running check looks for `ccx stop`'s file
 
 
 NO_CWD_EXE_VAR = "NoDefaultCurrentDirectoryInExePath"
@@ -615,10 +657,13 @@ def _unresolved_program(ran: str, cwd: Path, env: dict[str, str], posix_shell: b
 
 
 def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
-              log_dir: Path | None = None, log_name: str = "check", env: dict | None = None) -> dict:
+              log_dir: Path | None = None, log_name: str = "check", env: dict | None = None,
+              stop_file: Path | None = None) -> dict:
     """The lead's acceptance command, run by ccx after the sub-agent says it is done (not trusting its report).
     `broken` (status check_broken) = the command could not test anything, which is not a verdict on the work.
-    `tail_chars`: how much of the end of its output is kept (a focused retry hands the sub-agent ~2000)."""
+    `tail_chars`: how much of the end of its output is kept (a focused retry hands the sub-agent ~2000).
+    `stop_file` (#828): once it is there the command is ended with its process tree, or not started; the result then
+    has no verdict (`passed` None, `stopped` True)."""
     from .runners import without_launcher_vars
     from .check_shell import find_bash, needs_bash
 
@@ -639,6 +684,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     missing_bash = ("check requires Bash syntax, but Git Bash/bash was not found. "
                     "Install Git Bash or rewrite --check for cmd.exe")
     stdout, stderr = "", ""
+    stopped = None
     try:
         if bash_required and not bash:
             broken = missing_bash
@@ -646,7 +692,8 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         else:
             invocation = [bash, "--noprofile", "--norc", "-c", ran] if bash else ran
             r = _run_tree(invocation, shell=not bool(bash), cwd=cwd, capture_output=True, text=True, timeout=timeout,
-                          stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", env=check_env)
+                          stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", env=check_env,
+                          **({} if stop_file is None else {"stop_file": stop_file}))
             stdout, stderr = r.stdout, r.stderr
             code = r.returncode
             if no_cwd_exe and not bash and code != 0:
@@ -660,6 +707,13 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         stdout = stdout.decode("utf-8", errors="replace") if isinstance(stdout, bytes) else stdout
         stderr = stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else stderr
         code, tail = -1, f"timed out after {timeout}s"
+    except _Stopped as e:
+        stopped = e
+        stdout, stderr, code = e.stdout or "", e.stderr or "", -1
+        after = f"after {time.perf_counter() - t0:.0f}s" if e.started else "before the check started"
+        tail = f"stopped by `ccx stop` {after}: no verdict"
+        if e.started and e.stdout is None:       # the pipes stayed open: something outside the tree holds them
+            tail += "; some of its processes may still be running"
     except OSError as e:
         # Only the new missing-Bash case is recoverable, including an executable
         # that disappeared after discovery. All pre-existing OS errors propagate.
@@ -668,7 +722,12 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         broken = missing_bash + f" ({str(e).replace(';', '.')})"
         code, tail = -1, broken[-tail_chars:]
         stderr = broken
-    out = {"cmd": cmd, "exit": code, "passed": code == 0, "seconds": round(time.perf_counter() - t0, 1), "tail": tail}
+    out = {"cmd": cmd, "exit": code, "passed": None if stopped else code == 0,
+           "seconds": round(time.perf_counter() - t0, 1), "tail": tail}
+    if stopped:                         # neither passed nor failed, and none of the judgements below apply
+        out["stopped"] = True
+        if not stopped.started:
+            out["started"] = False
     if bash_required and "\\" in ran:
         out["shell_warning"] = ("Bash treats backslashes as escapes. Use forward slashes or quote Windows paths "
                                 "carefully in --check")
@@ -676,15 +735,17 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         from .check_baseline import failed_cases, save_logs
         out["failed_cases"] = failed_cases(stdout + "\n" + stderr, code)
         save_logs(out, stdout, stderr, log_dir, log_name)
-    if check_env.get("CCX_CHECK_ARTIFACTS"):
+    if check_env.get("CCX_CHECK_ARTIFACTS") and not stopped:
         from .check_artifacts import save
         out["artifacts"] = save(check_env, cmd, ran, cwd, code, stdout, stderr)
     if ran != cmd:
         out["ran"] = ran
-    if planted and not broken:
+    if planted and not broken and not (stopped and not stopped.started):
         out["program_from_task_dir"] = planted
     if broken:
         out.update(status="check_broken", broken=broken)
+    elif stopped:
+        pass
     elif unresolved and code != 0 and (code == 127 or os.name == "nt"):
         # cmd.exe says "not found" with exit 1 in the system's language, so there the unresolved word is the evidence;
         # a POSIX shell says it with 127, which a builtin or a found program does not give

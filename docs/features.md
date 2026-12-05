@@ -391,10 +391,16 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      change them; `ccx task resume` always keeps them).
    - You want it to stop: `ccx stop <run_id>` ends the sub-agent and everything it started; `ccx resume` goes on.
      Once the sub-agent is done, how a stop ends the run depends on how far ccx got (#828):
-     - A check ran, or the review began (the check and the review are not interrupted, their results stay in the
-       record): the run ends as `user_stopped` (`state` stopped, `ok` false, `stop_requested: true`, exit code 2),
-       and no review after the check and no fix round start. After a couple of seconds `ccx stop` itself answers
-       `requested: true` (exit 0, `stopped: false`); the run closes when that step ends.
+     - A check was running or had run, or the review began: the run ends as `user_stopped` (`state` stopped, `ok`
+       false, `stop_requested: true`, exit code 2), and no review after the check and no fix round start. A running
+       check (and the baseline comparison) is ended with its process tree within about a second and has no verdict:
+       `check.passed` is `null` and `check.stopped` is `true` (`check.started: false` when the stop came before it
+       began, so it was never started); what it had printed stays in its logs. A check that had finished keeps its
+       result. A review is not interrupted; its verdict stays in the record. After at most a couple of seconds
+       `ccx stop` itself answers `stopped: true` if the run has closed by then, else `requested: true` (exit 0 both).
+       The kill is a hard one: the check's own cleanup does not run. On Windows a process whose parent had already
+       exited is not found and keeps running (the receipt's check tail says so when it still holds the output pipes);
+       on POSIX one that started a session or process group of its own is not killed.
      - No check ran and the review had not begun: the finished work stands as it was (`finished`, `ok`, exit code 0,
        result as the sub-agent gave it), no review starts, and the record says so (`stop_requested: true`,
        `review_skip.stopped`).

@@ -232,6 +232,7 @@ def test_the_ledger_and_autonomy_do_not_call_a_stopped_check_failed(tmp_path):
     p = Paths(tmp_path)
     run_id = "20261205-000000-828b"
     rec = {**stopped(dict(STOPPED)), "run_id": run_id, "ts": time.time(), "cwd": str(tmp_path)}
+    rec["attempts"] = [{**a, "agent": "codex", "seconds": 1.0} for a in rec["attempts"]]   # what a ledger row reads
     ledger.append(p, rec)
     row = [r for r in ledger.rows(p) if r.get("run_id") == run_id and not r.get("type")][0]
     assert row["check"]["passed"] is None and row["check"]["stopped"] is True

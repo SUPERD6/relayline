@@ -473,7 +473,7 @@
   }
   function checkLine(c) {
     if (!c) return t("map_chk_none");
-    let s = t(c.passed ? "map_chk_ok" : "map_chk_bad", {c: raw(`<code>${esc(c.cmd)}</code>`)});
+    let s = t(c.passed ? "map_chk_ok" : c.stopped ? "map_chk_stopped" : "map_chk_bad", {c: raw(`<code>${esc(c.cmd)}</code>`)});
     if (c.unknown) s += " · " + t("map_cov_unknown");
     else if (c.n != null) s += " · " + t("map_cov", {n: c.n + (c.partial ? "+" : ""), f: (c.files || []).join(", ")}) + (c.filtered ? " · " + t("map_cov_part") : "");
     if ((c.basis_changed || []).length) s += ` · <span class="warn">${t("map_basis", {f: c.basis_changed.join(", ")})}</span>`;
@@ -1115,7 +1115,7 @@
     h += `<dt>${t("d_state")}</dt><dd>${statusHTML(p)}</dd>`;
     if (p.secs) h += `<dt>${t("d_time")}</dt><dd>${dur(p.secs)}${p.rounds > 1 ? " · " + t("rounds", {n: p.rounds}) : ""}</dd>`;
     if (p.usd || p.tokens) h += `<dt>${t("d_cost")}</dt><dd>${usd(p.usd || 0)}${p.tokens ? " · " + tok(p.tokens) + " tokens" : ""}${p.live ? " · " + t("live") : ""}</dd>`;
-    if (p.check) h += `<dt>${t("ev_check")}</dt><dd><span class="${p.check.passed ? "pass" : "fail"}">${t(p.check.passed ? "passed" : "failed")}</span> <span class="mono" style="font-size:12px">${esc(p.check.cmd || "")}</span></dd>`;
+    if (p.check) h += `<dt>${t("ev_check")}</dt><dd><span class="${p.check.passed ? "pass" : p.check.stopped ? "cost" : "fail"}">${t(p.check.passed ? "passed" : p.check.stopped ? "check_stopped" : "failed")}</span> <span class="mono" style="font-size:12px">${esc(p.check.cmd || "")}</span></dd>`;
     /* "skipped" (#427 [review] skip_when_clean): no review ran because the run was clean; neutral, with why */
     if (p.review && p.review.verdict && p.review.verdict !== "not-run") h += `<dt>${t("ev_review")}</dt><dd><span class="${p.review.verdict === "pass" ? "pass" : p.review.verdict === "skipped" ? "" : "fail"}">${t("rv_" + p.review.verdict)}</span>${p.review.verdict === "skipped" && p.review.skipped ? " · " + esc(p.review.skipped) : ""}${p.reviewer ? " · " + esc(p.reviewer) : ""}</dd>`;
     if (p.verdict) h += `<dt>${t("d_verdict")}</dt><dd>${t(p.verdict.ok ? "vd_ok" : "vd_bad")}${p.verdict.soft ? " (" + t("soft") + ")" : ""}</dd>`;
@@ -1180,7 +1180,7 @@
     h += p.verification ? `<div class="k">${t("j_verified")}</div><p class="says">${esc(p.verification)}</p>` : `<p class="cost">${t("j_no_verif")}</p>`;
     h += `</div><div class="jcol"><h3>${t("j_ran")}</h3>`;
     if (c) {
-      const cls = c.passed ? "pass" : c.passed === false ? "fail" : "cost", word = c.passed ? "passed" : c.passed === false ? "failed" : "j_not_judged";
+      const cls = c.passed ? "pass" : c.passed === false ? "fail" : "cost", word = c.passed ? "passed" : c.passed === false ? "failed" : c.stopped ? "check_stopped" : "j_not_judged";
       h += `<p class="says"><span class="${cls}">${t(word)}</span>${c.exit != null ? " · " + t("j_exit", {e: c.exit}) : ""}</p><code class="mono jcmd">${esc(c.cmd || "")}</code>`;
       if (c.broken) h += `<p class="warn">${esc(c.broken)}</p>`;
       if (c.unchanged_tree) h += `<p class="warn">${t("j_unchanged")}</p>`;
