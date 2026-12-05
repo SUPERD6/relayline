@@ -1,6 +1,7 @@
 """#907: a provider run's child process gets only that provider's login, never the caller's other vendors' ones.
-Fake CLIs and fake values only. The fakes record the NAMES of the variables whose value starts with "fake-", so a
-variable of the machine running the tests is never recorded and no value is ever printed."""
+Fake CLIs and fake values only. `fake_vars` records the NAMES of the variables whose value starts with "fake-", so
+a variable of the machine running the tests is never in it. Some older fields of the fakes (api_key, deepseek_key,
+base_url) do record a value; every one the tests set is made up."""
 import json
 import os
 import sys
@@ -44,6 +45,7 @@ PROVIDERS = {
     "glm": ("glm-5.3-flash", {"ANTHROPIC_API_KEY": "fake-ZAI_API_KEY"}),
     "qwen": ("qwen3.7-plus", {"ANTHROPIC_API_KEY": "fake-DASHSCOPE_API_KEY",
                               "ANTHROPIC_BASE_URL": "fake-DASHSCOPE_ANTHROPIC_BASE_URL"}),
+    "openrouter": ("vendor/some-model", {"ANTHROPIC_API_KEY": "fake-OPENROUTER_API_KEY"}),
     "deepseek-codex": ("deepseek-flash", {"DEEPSEEK_API_KEY": "fake-DEEPSEEK_API_KEY"}),
 }
 
@@ -65,9 +67,10 @@ def box():
     e.setUp()
     user = Paths(e.hub).user_tiers
     user.parent.mkdir(parents=True, exist_ok=True)
-    # kimi ships without a price, and a daily cap can't be kept without one
-    user.write_text('[providers.kimi]\nprices."kimi-k3.1-pro" = { input = 1.0, cached = 1.0, output = 1.0 }\n',
-                    encoding="utf-8")
+    # kimi and openrouter ship without a price, and a daily cap can't be kept without one
+    price = "{ input = 1.0, cached = 1.0, output = 1.0 }"
+    user.write_text(f'[providers.kimi]\nprices."kimi-k3.1-pro" = {price}\n'
+                    f'[providers.openrouter]\nprices."vendor/some-model" = {price}\n', encoding="utf-8")
     yield e
     e.tearDown()
 
@@ -124,17 +127,76 @@ def test_record_names_what_was_withheld_and_no_value(box, name):
     assert "env_scrub" not in rec["attempts"][0]
 
 
-def test_hint_names_newly_withheld_variables_only_when_not_done(box):
+# a Claude or OpenAI login or address of the caller's: never suggested for a provider's env table (#845)
+NEVER_SUGGESTED = set(CLAUDE_LOGIN + SHARED + CLAUDE_ROUTE + OPENAI)
+
+
+def named_in(hint: str) -> set:
+    """The variables the withheld-variables sentence lists."""
+    listed = hint.split("did not pass these variables to ", 1)[1].split(": ", 1)[1]
+    return set(listed.split(";")[0].split(", "))
+
+
+def test_hint_suggests_only_gemini_and_provider_keys_and_only_when_not_done(box):
     ok = provider_run(box, "deepseek")
     assert "did not pass" not in (ok.get("hint") or "")
     bad = provider_run(box, "deepseek", "--no-escalate", "--no-fallback", env={"FAKE_STATUS": "blocked"})
     assert (bad["status"], bad["ok"]) == ("blocked", False)
     hint = bad["hint"]
-    assert "did not pass" in hint and "[providers.deepseek.env]" in hint
-    assert "ZAI_API_KEY" in hint and "ANTHROPIC_CUSTOM_HEADERS" in hint
-    # withheld before #907 as well (HOST_AUTH): not suggested, so nobody is told to send their login to a provider
-    assert "ANTHROPIC_AUTH_TOKEN" not in hint and "OPENAI_API_KEY" not in hint
+    assert "[providers.deepseek.env]" in hint
+    assert named_in(hint) == set(GEMINI + PROVIDER_KEYS)
+    assert "CLAUDE_CODE_OAUTH_REFRESH_TOKEN" not in hint            # the caller has it; adding it would send it away
+    assert not named_in(hint) & NEVER_SUGGESTED
     assert "fake-" not in hint
+
+
+def test_hint_says_nothing_about_logins_alone():
+    from ccx import childenv
+    record = {"attempts": [{"agent": "deepseek", "env_withheld": sorted(NEVER_SUGGESTED)}]}
+    assert childenv.hint(record) == ""
+
+
+def test_hint_looks_at_the_provider_attempt_a_fallback_followed(box):
+    bad = provider_run(box, "deepseek", env={"FAKE_STATUS": "blocked"})
+    attempts = record(box, bad["run_id"])["attempts"]
+    assert attempts[-1]["agent"] == "claude" and "env_withheld" not in attempts[-1]
+    assert "ZAI_API_KEY" in bad["hint"] and "[providers.deepseek.env]" in bad["hint"]
+
+
+@pytest.mark.parametrize("kind", ["quota", "capacity", "timeout", "env", "user_stopped"])
+def test_hint_stays_out_of_failures_a_variable_did_not_cause(kind):
+    from ccx import childenv
+    attempts = [{"agent": "deepseek", "env_withheld": ["ZAI_API_KEY"]}]
+    assert "ZAI_API_KEY" in childenv.hint({"kind": "check_failed", "attempts": attempts})
+    assert childenv.hint({"kind": kind, "attempts": attempts}) == ""
+
+
+def test_hint_after_a_quota_stop_is_not_added(box):
+    r = box.ccx("run", "--from", "user", "--provider", "deepseek", "--model", "deepseek-flash", "--mode", "read",
+                "--no-fallback", "x", env={**CALLER, "FAKE_STATUS": "quota"})
+    out = json.loads(r.stdout)
+    assert out["kind"] == "quota"
+    assert "did not pass" not in out["hint"]
+
+
+def test_hint_for_claude_under_a_provider_lead(box):
+    r = box.ccx("run", "--from", "deepseek", "--to", "claude", "--tier", "T1", "--mode", "read", "--no-escalate",
+                "--no-fallback", "x", env={**CALLER, "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
+                                           "FAKE_STATUS": "blocked"})
+    hint = json.loads(r.stdout)["hint"]
+    assert "ANTHROPIC_CUSTOM_HEADERS" in named_in(hint) and "security.env_pass" in hint and "#909" in hint
+    # no switch that would also drop the provider runs' protection, and no provider env table: this is not one
+    assert "env_scrub" not in hint and "[providers." not in hint
+
+
+@pytest.mark.parametrize("arg", ['model_providers="x"', "model_providers=1", 'model_providers.mine="x"'])
+def test_an_odd_model_providers_argument_names_nothing(arg):
+    from ccx import childenv
+    assert childenv.args_key_names({"args": ["-c", arg]}) == set()
+
+
+def test_the_machines_own_logins_are_out_of_the_tests():
+    assert set(LISTED) & set(os.environ) == set()          # tests/conftest.py takes them out
 
 
 def test_interrupted_attempt_keeps_the_withheld_names(tmp_path):
