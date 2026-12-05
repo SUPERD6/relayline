@@ -631,3 +631,385 @@ class TestSharedFolderEndToEnd(Env):
         assert (self.work / "mine.py").read_text(encoding="utf-8") == "by agent"
         assert not (self.hub / "ccx" / "runs" / run_id / "undone.json").exists()
         assert self.ccx("undo", run_id).returncode == 0                                  # the preview still exits 0
+
+
+# ---- #880: one file listed both to put back and to move aside --------------------------------------------------
+def needs_folding(repo):
+    if not (repo / "MINE.py").exists():
+        pytest.skip("needs a case-insensitive file system")
+
+
+def needs_two_spellings(repo):
+    if (repo / "MINE.py").exists():
+        pytest.skip("needs a case-sensitive file system")
+
+
+def text(path):
+    return path.read_text(encoding="utf-8")
+
+
+def put(path, content):
+    path.write_text(content, encoding="utf-8")
+
+
+def recased(repo, content="rewritten\n"):
+    """The run takes mine.py out of the index, renames it to MINE.py and rewrites it."""
+    _git(repo, "rm", "-q", "--cached", "mine.py")
+    (repo / "mine.py").rename(repo / "MINE.py")
+    put(repo / "MINE.py", content)
+
+
+def link_or_skip(target, link):
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError):
+        pytest.skip("cannot create symlinks here")
+
+
+def test_same_files_pairs_only_case_differences_of_one_file(tmp_path):
+    needs = tmp_path / "foo.txt"
+    needs.write_text("x", encoding="utf-8")
+    if not (tmp_path / "FOO.txt").exists():
+        pytest.skip("needs a case-insensitive file system")
+    from ccx.workspace import _same_files
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "dir" / "foo.txt").write_text("x", encoding="utf-8")
+    assert _same_files(tmp_path, ["Foo.txt"], ["foo.txt"]) == {"foo.txt": "Foo.txt"}
+    assert _same_files(tmp_path, ["Dir/foo.txt"], ["dir/foo.txt"]) == {"dir/foo.txt": "Dir/foo.txt"}
+    assert _same_files(tmp_path, ["Dir/Foo.txt"], ["dir/foo.txt"]) == {"dir/foo.txt": "Dir/Foo.txt"}
+
+
+def test_same_files_does_not_pair_what_is_not_there_and_always_pairs_one_name(tmp_path):
+    from ccx.workspace import _same_files
+    (tmp_path / "foo.txt").write_text("x", encoding="utf-8")
+    assert _same_files(tmp_path, ["gone.txt"], ["GONE.txt"]) == {}
+    assert _same_files(tmp_path, ["bar.txt"], ["foo.txt"]) == {}
+    assert _same_files(tmp_path, ["a.txt"], ["a.txt"]) == {"a.txt": "a.txt"}
+
+
+def test_same_files_keeps_two_listed_entries_apart(tmp_path):
+    """Two entries a folder really lists are two files, however alike the names: NFC and NFD spellings (kept apart
+    by NTFS and ext4), and, where the file system tells case apart, `a` and `A`."""
+    from ccx.workspace import _same_files
+    pairs = [("\u00e9", "e\u0301"), ("a880", "A880")]
+    for n, (x, y) in enumerate(pairs):
+        top = tmp_path / str(n)
+        top.mkdir()
+        for name, body in ((x, "1"), (y, "2")):
+            (top / name).write_text(body, encoding="utf-8")
+        if len(os.listdir(top)) != 2:
+            continue                                       # this file system takes the two for one
+        assert _same_files(top, [x], [y]) == {}, ascii((x, y))
+        deeper = tmp_path / f"d{n}"
+        for name in (x, y):
+            (deeper / name).mkdir(parents=True)
+            (deeper / name / "f").write_text(name, encoding="utf-8")
+        assert _same_files(deeper, [x + "/f"], [y + "/f"]) == {}, ascii((x, y))
+
+
+def test_same_files_takes_an_unreadable_folder_for_one_file(tmp_path, monkeypatch):
+    (tmp_path / "foo.txt").write_text("x", encoding="utf-8")
+    if not (tmp_path / "FOO.txt").exists():
+        pytest.skip("needs a case-insensitive file system")
+    from ccx.workspace import _same_files
+
+    def unreadable(_):
+        raise OSError("not allowed")
+    monkeypatch.setattr(os, "listdir", unreadable)
+    assert _same_files(tmp_path, ["Foo.txt"], ["foo.txt"]) == {"foo.txt": "Foo.txt"}      # unsure: move less
+
+
+def test_a_file_removed_committed_and_made_again_is_put_back_and_its_content_kept(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    _git(repo, "rm", "-q", "mine.py")
+    _git(repo, "commit", "-qm", "drop")
+    put(repo / "mine.py", "recreated\n")
+    end(repo, p, run_dir, ["mine.py"])
+    dry = undo(p, RID)
+    assert (dry["restore"], dry["move_aside"]) == (["mine.py"], []) and "aliases" not in dry
+    out = undo(p, RID, apply=True)
+    assert (out["restore"], out["move_aside"], out["backed_up"]) == (["mine.py"], [], ["mine.py"])
+    assert text(repo / "mine.py") == "orig\n"
+    assert text(repo / ".ccx" / "undo" / RID / "mine.py") == "recreated\n"
+    assert "not_moved" not in out and "aliases" not in out
+
+
+def test_a_file_taken_out_of_the_index_without_an_end_record_keeps_its_rewrite_in_the_copy(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    _git(repo, "rm", "-q", "--cached", "mine.py")
+    put(repo / "mine.py", "rewritten\n")
+    dry = undo(p, RID)
+    assert (dry["restore"], dry["move_aside"]) == (["mine.py"], [])
+    assert "back into the git index" in dry["warning"] and "mine.py" in dry["warning"].split("git index")[1]
+    out = undo(p, RID, apply=True)
+    assert text(repo / "mine.py") == "orig\n"
+    assert text(repo / ".ccx" / "undo" / RID / "mine.py") == "rewritten\n"
+    assert out["moved_to"] == str(repo / ".ccx" / "undo" / RID) and out["move_aside"] == []
+
+
+def test_a_case_only_rename_out_of_the_index_keeps_the_rewrite_in_the_copy(env):
+    repo, p, run_dir = env
+    needs_folding(repo)
+    start(repo, run_dir)
+    recased(repo)
+    out = undo(p, RID, apply=True)
+    assert (out["restore"], out["move_aside"]) == (["mine.py"], [])
+    assert text(repo / "mine.py") == "orig\n"
+    assert [text(f) for f in (repo / ".ccx" / "undo" / RID).iterdir()] == ["rewritten\n"]
+
+
+def test_a_case_only_pair_judged_late_is_left_whole(env):
+    repo, p, run_dir = env
+    needs_folding(repo)
+    start(repo, run_dir)
+    recased(repo)
+    end(repo, p, run_dir, ["mine.py"])
+    out = undo(p, RID, apply=True)
+    assert out["left_alone"] == ["mine.py"] and out["move_aside"] == [] and out["restore"] == []
+    assert out["aliases"] == {"MINE.py": "mine.py"} and text(repo / "MINE.py") == "rewritten\n"
+
+
+def test_a_pair_whose_copy_fails_stays_where_it_is(env, monkeypatch):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    _git(repo, "rm", "-q", "--cached", "mine.py")
+    put(repo / "mine.py", "rewritten\n")
+
+    def broken(src, dst, **kw):
+        raise OSError("disk full")
+    monkeypatch.setattr(shutil, "copy2", broken)
+    out = undo(p, RID, apply=True)
+    assert out["not_restored"] == ["mine.py"] and out["move_aside"] == [] and out["moved_to"] is None
+    assert text(repo / "mine.py") == "rewritten\n"
+
+
+def test_a_staged_only_new_file_reset_and_rewritten_keeps_the_rewrite_in_the_copy(env):
+    repo, p, run_dir = env
+    put(repo / "s.txt", "staged\n")
+    _git(repo, "add", "s.txt")
+    start(repo, run_dir)
+    _git(repo, "reset", "-q")
+    put(repo / "s.txt", "by the run\n")
+    end(repo, p, run_dir, ["s.txt"])
+    out = undo(p, RID, apply=True)
+    assert (out["restore"], out["move_aside"]) == (["s.txt"], [])
+    assert text(repo / "s.txt") == "staged\n"
+    assert text(repo / ".ccx" / "undo" / RID / "s.txt") == "by the run\n"
+
+
+def test_a_late_pair_is_named_once_among_the_tracked_files(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    _git(repo, "rm", "-q", "other.txt")
+    put(repo / "mine.py", "by agent\n")
+    end(repo, p, run_dir, ["mine.py", "other.txt"])
+    put(repo / "other.txt", "another session's new file\n")
+    dry = undo(p, RID)
+    assert dry["left_alone"] == ["other.txt"]
+    assert "tracked files changed since the run ended: other.txt" in dry["warning"]
+    assert "new since the run ended" not in dry["warning"]
+
+
+def test_two_files_that_differ_only_in_case_stay_in_both_lists(env):
+    repo, p, run_dir = env
+    needs_two_spellings(repo)
+    start(repo, run_dir)
+    put(repo / "mine.py", "by agent\n")
+    put(repo / "MINE.py", "another file\n")
+    dry = undo(p, RID)
+    assert (dry["restore"], dry["move_aside"]) == (["mine.py"], ["MINE.py"]) and "aliases" not in dry
+
+
+def test_two_spellings_of_one_file_are_listed_as_aliases(env):
+    repo, p, run_dir = env
+    needs_folding(repo)
+    start(repo, run_dir)
+    recased(repo)
+    dry = undo(p, RID)
+    assert dry["aliases"] == {"MINE.py": "mine.py"} and "MINE.py = mine.py" in dry["warning"]
+    out = undo(p, RID, apply=True)
+    assert out["aliases"] == {"MINE.py": "mine.py"} and "left_alone" not in out
+
+
+def test_a_refused_apply_names_the_aliases_too(env):
+    repo, p, run_dir = env
+    needs_folding(repo)
+    start(repo, run_dir)
+    recased(repo)
+    (repo / "other.txt").unlink()
+    (repo / "other.txt").mkdir()
+    out = undo(p, RID, apply=True)
+    assert "refused" in out and out["aliases"] == {"MINE.py": "mine.py"}
+
+
+def made_again_in_another_case_after_the_run(repo, p, run_dir, also=()):
+    start(repo, run_dir)
+    _git(repo, "rm", "-q", "mine.py")
+    for n in also:
+        put(repo / n, "by agent\n")
+    end(repo, p, run_dir, ["mine.py", *also])
+    put(repo / "MINE.py", "another session's\n")
+
+
+def test_a_pair_late_on_the_new_side_only_is_left_on_both_sides(env):
+    repo, p, run_dir = env
+    needs_folding(repo)
+    made_again_in_another_case_after_the_run(repo, p, run_dir, also=("other.txt",))
+    out = undo(p, RID, apply=True)
+    assert (out["restore"], out["move_aside"], out["left_alone"]) == (["other.txt"], [], ["mine.py"])
+    assert text(repo / "MINE.py") == "another session's\n" and text(repo / "other.txt") == "orig\n"
+    assert json.loads(text(run_dir / "undone.json"))["not_undone"] == ["mine.py"]
+
+
+def test_when_every_pair_is_late_nothing_is_done_or_recorded(env):
+    repo, p, run_dir = env
+    needs_folding(repo)
+    made_again_in_another_case_after_the_run(repo, p, run_dir)
+    out = undo(p, RID, apply=True)
+    assert out["applied"] is False and out["left_alone"] == ["mine.py"] and "NOT UNDONE" in out["nothing_to_undo"]
+    assert out["aliases"] == {"MINE.py": "mine.py"} and text(repo / "MINE.py") == "another session's\n"
+    assert not (run_dir / "undone.json").exists() and not (repo / ".ccx").exists()
+
+
+def test_a_later_run_s_change_under_the_other_spelling_is_named(env):
+    repo, p, run_dir = env
+    needs_folding(repo)
+    start(repo, run_dir)
+    _git(repo, "rm", "-q", "mine.py")
+    end(repo, p, run_dir, ["mine.py"])
+    d = p.runs / "r833-next"
+    d.mkdir(parents=True)
+    snap = undo_snapshot(repo)
+    snap["chain_broken"] = f"the tree changed after run {RID} ended (a commit or an edit)"
+    (d / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
+    put(repo / "MINE.py", "by the follow-up\n")
+    mark_run_end(d, repo)
+    msg = undo(p, RID)["nothing_to_undo"]
+    assert "run(s) r833-next went on from this one" in msg and "changed there: MINE.py" in msg
+
+
+def unpaired(monkeypatch):
+    """As if the two lists named one file in a way the pairing does not catch: only the last guard is left."""
+    from ccx import workspace
+    monkeypatch.setattr(workspace, "_same_files", lambda *a: {})
+
+
+def test_a_move_never_overwrites_what_is_already_in_the_copies_folder(env, monkeypatch):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    _git(repo, "rm", "-q", "--cached", "mine.py")
+    put(repo / "mine.py", "rewritten\n")
+    put(repo / "new.txt", "new\n")
+    unpaired(monkeypatch)
+    out = undo(p, RID, apply=True)
+    trash = repo / ".ccx" / "undo" / RID
+    assert text(trash / "mine.py") == "rewritten\n"                              # the copy survived
+    assert out["not_moved"] == ["mine.py"] and out["move_aside"] == ["new.txt"] and "left_alone" not in out
+    assert "NOT moved aside" in out["warning"] and "mine.py" in out["warning"].split("NOT moved aside")[1]
+    assert json.loads(text(run_dir / "undone.json"))["not_moved"] == ["mine.py"]
+    assert text(repo / "mine.py") == "orig\n" and text(trash / "new.txt") == "new\n"
+    assert out["moved_to"] == str(trash)
+
+
+def test_a_second_apply_of_a_pair_uses_its_own_folder(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    trash = repo / ".ccx" / "undo" / RID
+    for content in ("v1\n", "v2\n"):
+        _git(repo, "rm", "-q", "--cached", "mine.py")
+        put(repo / "mine.py", content)
+        out = undo(p, RID, apply=True)
+        assert "not_moved" not in out and out["backed_up"] == ["mine.py"]
+    assert out["moved_to"] == str(trash / "apply-2")
+    assert text(trash / "mine.py") == "v1\n" and text(trash / "apply-2" / "mine.py") == "v2\n"
+
+
+def two_pieces(repo, p, run_dir):
+    start(repo, run_dir)
+    _git(repo, "rm", "-q", "--cached", "mine.py")
+    put(repo / "mine.py", "by piece a\n")
+    put(repo / "other.txt", "by piece b\n")
+    ledger.write_record(run_dir, {"run_id": RID, "to": "codex", "attempts": [], "ts": time.time(), "state": "finished",
+                                  "pieces": [{"id": "a", "paths": ["mine.py"]}, {"id": "b", "paths": ["other.txt"]}]})
+
+
+def test_piece_undo_of_a_pair_puts_it_back_and_keeps_its_content(env):
+    repo, p, run_dir = env
+    two_pieces(repo, p, run_dir)
+    out = undo(p, RID, apply=True, piece="a")
+    assert (out["restore"], out["move_aside"]) == (["mine.py"], [])
+    assert text(repo / ".ccx" / "undo" / RID / "mine.py") == "by piece a\n" and text(repo / "mine.py") == "orig\n"
+    assert text(repo / "other.txt") == "by piece b\n" and not (run_dir / "undone.json").exists()
+
+
+def test_piece_undo_says_what_it_did_not_move_without_recording_the_run_undone(env, monkeypatch):
+    repo, p, run_dir = env
+    two_pieces(repo, p, run_dir)
+    unpaired(monkeypatch)
+    out = undo(p, RID, apply=True, piece="a")
+    assert out["not_moved"] == ["mine.py"] and "NOT moved aside" in out["warning"]
+    assert text(repo / ".ccx" / "undo" / RID / "mine.py") == "by piece a\n" and not (run_dir / "undone.json").exists()
+
+
+def test_pairs_are_found_when_git_reports_a_failure_but_lists_names(env, monkeypatch):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    _git(repo, "rm", "-q", "--cached", "mine.py")
+    from ccx import workspace
+    real = workspace._git_z
+    monkeypatch.setattr(workspace, "_git_z", lambda cwd, *a: (1, real(cwd, *a)[1]))
+    dry = undo(p, RID)
+    assert "git_error" in dry and (dry["restore"], dry["move_aside"]) == (["mine.py"], [])
+    assert "back into the git index" in dry["warning"]
+
+
+def test_what_is_neither_a_file_nor_a_link_is_not_checked_out(env, monkeypatch):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    put(repo / "mine.py", "by agent\n")
+    put(repo / "other.txt", "by agent\n")
+    end(repo, p, run_dir, ["mine.py", "other.txt"])
+    from ccx import workspace
+    real = workspace._kinds
+    monkeypatch.setattr(workspace, "_kinds",                          # a socket or a pipe: "other", not a link
+                        lambda r, rels: {k: "other" if k == "mine.py" else v for k, v in real(r, rels).items()})
+    out = undo(p, RID, apply=True)
+    assert out["not_restored"] == ["mine.py"] and out["backed_up"] == ["other.txt"]
+    assert text(repo / "mine.py") == "by agent\n" and text(repo / "other.txt") == "orig\n"
+
+
+def made_a_link(repo, run_dir, untracked):
+    outside = repo.parent / "outside880.txt"
+    put(outside, "outside\n")
+    start(repo, run_dir)
+    if untracked:
+        _git(repo, "rm", "-q", "--cached", "mine.py")
+    (repo / "mine.py").unlink()
+    link_or_skip(str(outside), repo / "mine.py")
+    return outside
+
+
+@pytest.mark.parametrize("untracked", [True, False])
+def test_a_tracked_file_that_became_a_link_has_the_link_itself_copied(env, untracked):
+    repo, p, run_dir = env
+    outside = made_a_link(repo, run_dir, untracked)
+    wanted = os.readlink(repo / "mine.py")
+    out = undo(p, RID, apply=True)
+    assert (out["restore"], out["move_aside"], out["backed_up"]) == (["mine.py"], [], ["mine.py"])
+    copy = repo / ".ccx" / "undo" / RID / "mine.py"
+    assert copy.is_symlink() and os.readlink(copy) == wanted
+    assert not (repo / "mine.py").is_symlink() and text(repo / "mine.py") == "orig\n"
+    assert text(outside) == "outside\n"
+
+
+def test_a_link_that_cannot_be_copied_stays_as_it_is(env, monkeypatch):
+    repo, p, run_dir = env
+    outside = made_a_link(repo, run_dir, True)
+
+    def no_privilege(src, dst, **kw):
+        raise OSError("cannot make a link here")
+    monkeypatch.setattr(shutil, "copy2", no_privilege)
+    out = undo(p, RID, apply=True)
+    assert out["not_restored"] == ["mine.py"] and (repo / "mine.py").is_symlink() and text(outside) == "outside\n"
