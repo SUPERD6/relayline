@@ -54,10 +54,10 @@ def hook_text(text: str, as_: str | None) -> str:
 
 def _provider_lead(cli: str, env, cfg: dict | None = None) -> str | None:
     """The [providers] entry this Claude Code / Codex lead is pointed at, so a DeepSeek model behind Claude Code
-    counts as DeepSeek. Claude Code: its ANTHROPIC_BASE_URL equals the provider's. Codex: config.toml's top-level
-    model_provider is one a provider selects (`-c model_provider=...` given on Codex's own command line is not
-    visible to the commands it runs; set CCX_LEAD then)."""
-    from ..config import codex_home, load_config
+    counts as DeepSeek. Claude Code: its ANTHROPIC_BASE_URL equals the provider's ("$NAME" read from `env`). Codex:
+    config.toml's top-level model_provider is one a provider selects (`-c model_provider=...` given on Codex's own
+    command line is not visible to the commands it runs; set CCX_LEAD then)."""
+    from ..config import codex_home, load_config, provider_has_url
     want = ""
     if cli == "claude":
         want = (env.get("ANTHROPIC_BASE_URL") or "").rstrip("/")
@@ -79,7 +79,7 @@ def _provider_lead(cli: str, env, cfg: dict | None = None) -> str | None:
     for name, pv in provs.items():
         if (pv.get("agent") or "claude") != cli:
             continue
-        if cli == "claude" and str((pv.get("env") or {}).get("ANTHROPIC_BASE_URL") or "").rstrip("/") == want:
+        if cli == "claude" and provider_has_url(pv, want, env):
             return name
         if cli == "codex" and f'model_provider="{want}"' in [str(x) for x in pv.get("args") or []]:
             return name
