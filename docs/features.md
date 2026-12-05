@@ -399,8 +399,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
        result. A review is not interrupted; its verdict stays in the record. After at most a couple of seconds
        `ccx stop` itself answers `stopped: true` if the run has closed by then, else `requested: true` (exit 0 both).
        The kill is a hard one: the check's own cleanup does not run. On Windows a process whose parent had already
-       exited is not found and keeps running (the receipt's check tail says so when it still holds the output pipes);
-       on POSIX one that started a session or process group of its own is not killed.
+       exited is not found and keeps running (#911); on POSIX one that started a session or process group of its own
+       is not killed. If such a process still holds the check's output pipes, ccx stops waiting about 5 seconds after
+       the kill: everything the check printed is lost (its logs are empty), and the check's `tail` says some of its
+       processes may still be running. A timeout in the same shape also returns after those 5 seconds, with its usual
+       `timed out after Ns`.
      - No check ran and the review had not begun: the finished work stands as it was (`finished`, `ok`, exit code 0,
        result as the sub-agent gave it), no review starts, and the record says so (`stop_requested: true`,
        `review_skip.stopped`).

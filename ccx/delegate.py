@@ -2366,6 +2366,9 @@ def recap(record: dict, res: dict) -> str:
     c = res.get("check")
     check = "none" if not c else (NO_CHANGES_NOTE.replace(" ", "-") if c.get("status") == NO_CHANGES_NOTE else
                                   "passed" if c.get("passed") else
+                                  # #828: ended by `ccx stop`, or never started because of it: not a failure
+                                  ("not-run (stopped)" if c.get("started") is False else "interrupted (no result)")
+                                  if c.get("stopped") else
                                   f"{'broken' if record.get('kind') == 'check_broken' else 'failed'} (exit {c.get('exit')})")
     if c and c.get("passed") and c.get("covers") and not c.get("covers_unknown"):
         check += f" ({c['covers']})"                # P1-10: "check passed (covers: ...)"; unknown: the record has it

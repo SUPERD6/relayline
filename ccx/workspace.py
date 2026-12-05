@@ -440,7 +440,12 @@ def _reap(proc) -> None:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
         pass
-    for pipe in (proc.stdout, proc.stderr):
+    for name in ("stdout", "stderr"):
+        pipe, reader = getattr(proc, name), getattr(proc, name + "_thread", None)
+        # Windows: communicate() reads each pipe in a thread, and close() waits for that read to end, which is when
+        # whatever still holds the pipe exits (#911). Leave such a pipe to its (daemon) thread, which closes it
+        if reader is not None and reader.is_alive():
+            continue
         try:
             pipe and pipe.close()
         except OSError:

@@ -163,6 +163,9 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
     try:
         if start.get("status") != "ready":
             return out
+        if stop_file is not None and stop_file.exists():     # #828: no clone for a command that would not be run
+            out["reason"] = "stopped by ccx stop: not run"
+            return out
         # Absolute references into the source would test the modified tree instead of the clone.
         if start["repo"].replace("\\", "/").casefold() in cmd.replace("\\", "/").casefold():
             out["reason"] = "command references the source tree by absolute path"
