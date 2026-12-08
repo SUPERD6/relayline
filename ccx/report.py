@@ -37,7 +37,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from . import accuracy, learn, ledger, usage
+from . import accuracy, learn, ledger, tiermodels, usage
 from .config import Paths, load_config
 from .readscope import once
 from .runners import exe_path
@@ -258,10 +258,11 @@ def summarize(p: Paths, data: dict) -> dict:
     lead_turns = sorted((turn_tokens(e["usage"]), e["ae"]) for e in data["events"] if e["role"] == "lead")
     mid = lead_turns[len(lead_turns) // 2] if lead_turns else None
     # J5: what the same lead turns would have cost one model rung down (the switch itself is ignored here)
-    from .leadcost import LADDER, _rung_of
+    from .leadcost import _rung_of
+    ladders = tiermodels.ladder(cfg)
     down_saving = 0.0
     for e in (x for x in data["events"] if x["role"] == "lead"):
-        rung, ladder = _rung_of(e["agent"], e.get("model") or ""), LADDER.get(e["agent"], [])
+        rung, ladder = _rung_of(e["agent"], e.get("model") or "", ladders), ladders.get(e["agent"], [])
         if rung and rung != ladder[-1]:
             lower = learn.price_usd(p, e["agent"], ladder[ladder.index(rung) + 1], e["usage"])
             if lower is not None:

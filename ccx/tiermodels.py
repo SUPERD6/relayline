@@ -1,0 +1,57 @@
+"""The model names ccx's own code needs, read from [tiers] (#919 B4): change the table, not the code.
+
+FALLBACK is the only copy of those names in code. It is used for a row that is missing or has the wrong type, never
+as an error; its values are the ones config/tiers.toml ships.
+"""
+from __future__ import annotations
+
+FALLBACK = {"claude": {"T1": "haiku", "T2": "sonnet", "T3": "opus", "T4": "opus"},
+            "codex": {"T1": "gpt-6-luna", "T2": "gpt-6.1-sol", "T3": "gpt-6.1-sol", "T4": "gpt-6-astra"}}
+FALLBACK_CHEAP_EFFORT = "low"
+# The columns of [tiers] that `agent_of` reads. Not dsh: `--model deepseek-flash` without --to is not taken as
+# dsh's today.
+NAMED = ("claude", "codex", "gemini")
+
+
+def load(p) -> dict:
+    """The merged config, or {} (every name falls back) when a file can't be read."""
+    from .config import load_config
+    try:
+        return load_config(p)
+    except (OSError, ValueError):       # a TOML or encoding error is a ValueError
+        return {}
+
+
+def _row(cfg: dict, tier: str, agent: str) -> dict:
+    t = cfg.get("tiers") if isinstance(cfg, dict) else None
+    t = t.get(tier) if isinstance(t, dict) else None
+    row = t.get(agent) if isinstance(t, dict) else None
+    return row if isinstance(row, dict) else {}
+
+
+def _text(row: dict, key: str) -> str:
+    v = row.get(key)
+    return v.strip() if isinstance(v, str) else ""
+
+
+def model(cfg: dict, tier: str, agent: str) -> str:
+    """[tiers.<tier>] <agent>.model, for claude and codex."""
+    return _text(_row(cfg, tier, agent), "model") or FALLBACK[agent][tier]
+
+
+def cheapest(cfg: dict, agent: str) -> tuple[str, str]:
+    """(model, effort) of the T1 row, for claude and codex."""
+    return model(cfg, "T1", agent), _text(_row(cfg, "T1", agent), "effort") or FALLBACK_CHEAP_EFFORT
+
+
+def ladder(cfg: dict) -> dict[str, list[str]]:
+    """Each subscription's models, strongest first: T4 down to T1, a repeated one once."""
+    return {a: list(dict.fromkeys(model(cfg, t, a) for t in ("T4", "T3", "T2", "T1"))) for a in FALLBACK}
+
+
+def agent_of(cfg: dict, name: str) -> str | None:
+    """The one agent whose column has exactly this model; None when none or several do."""
+    want = name.strip().lower()
+    found = [a for a in NAMED if any(_text(_row(cfg, t, a), "model").lower() == want
+                                     for t in ("T1", "T2", "T3", "T4"))]
+    return found[0] if want and len(found) == 1 else None

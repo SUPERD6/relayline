@@ -10,7 +10,17 @@ enabled = false
 #   OpenAI "Using GPT-6" 文档：gpt-6-astra（最强）、gpt-6.1-sol（平衡）、gpt-6-luna（最快最省）
 #   gpt-6.1-sol 支持 reasoning effort：low / medium / high / xhigh / max
 #   Claude Code CLI 2.1.309：--model 接受别名 haiku / sonnet / opus / fable，--effort 接受 low/medium/high/xhigh/max
-# 模型会更新，改这里即可，代码不用动。用户覆盖文件：<hub>/ccx/tiers.toml（同结构，只写要改的键）。
+# 模型会更新：改下面的 [tiers] 即可，按档派活、主导模型梯子（ccx lead --suggest、ccx report、Codex 额度紧时的子智能体模型）、
+# 额度探测用的模型（T1，花费跟着变）、便宜首档判断、--model 认哪一家都从那里读。例外，要另外改：按难度自动选模型用的档位和价格在
+# skills/task-routing/data/priors.toml（没价格的新模型也算不出花费）；Claude Code 内置子智能体能用的名字写在代码里
+# （ccx/leadmodel.py、task_routing.py）；本文件的 [lead]、[lead_by_task]、[review] also、[routing] small_self_overhead_on、
+# [providers.*] 自己写着模型名。用户覆盖文件：<hub>/ccx/tiers.toml（同结构，只写要改的键）。
+# Models change: edit [tiers] below. Tier dispatch, the lead's model ladder (ccx lead --suggest, ccx report, Codex
+# sub-agents on a tight quota), the quota probe's model (T1: its cost follows), the cheap-first-rung check and whose
+# model a --model name is all read it. Not covered: routing by difficulty takes its rungs and prices from
+# skills/task-routing/data/priors.toml (a new model with no price there can't be costed); the names Claude Code's own
+# sub-agents accept are in code (ccx/leadmodel.py, task_routing.py); [lead], [lead_by_task], [review] also, [routing]
+# small_self_overhead_on and [providers.*] in this file name models of their own. Your overrides: <hub>/ccx/tiers.toml.
 
 # Opt-in assignments: [roles] build = "codex:gpt-6.1-sol:auto". Empty keeps existing behaviour.
 # 可选角色表，默认空；项目 .ccx/roles.toml 优先。参考表见 docs/features.md。

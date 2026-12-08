@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from . import learn, ledger
+from . import learn, ledger, tiermodels
 from .config import Paths, daily_cap, next_tier, provider_env, provider_of, tier_spec
 
 if TYPE_CHECKING:
@@ -174,7 +174,7 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
 
 
 def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[dict]:
-    """Opt-in floor: skip the configured T1 rung (or Luna low), never lower a stronger start.
+    """Opt-in floor: skip the configured T1 rung (this agent's or Codex's), never lower a stronger start.
 
     Interface rule is deliberately lexical, not a claim of semantic understanding.
     """
@@ -190,7 +190,7 @@ def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[di
     first = out[0]
     cheap = (cfg.get("tiers", {}).get("T1", {}).get(first["agent"]) or {})
     if not ((first["model"], first["effort"]) == (cheap.get("model"), cheap.get("effort"))
-            or (first["model"] == "gpt-6-luna" and first["effort"] == "low")):
+            or (first["model"], first["effort"]) == tiermodels.cheapest(cfg, "codex")):
         return out
     stronger = out[1:]
     if not stronger:
@@ -651,7 +651,7 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
     model_fallback = None
     if fallback and fixed:
         from .commands.common import _agent_of_model
-        if _agent_of_model(fixed) not in (None, selected["to"]):
+        if _agent_of_model(fixed, cfg) not in (None, selected["to"]):
             model_fallback, fixed = fixed, None
             selected["model"] = None
     # An explicit --to chooses another vendor; do not pass it the role's model for the old vendor.
@@ -661,7 +661,7 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
         fixed = spec.get("model")
     if fixed and selected.get("to", "auto") == "auto":
         from .commands.common import _agent_of_model
-        selected["to"] = _agent_of_model(fixed) or "auto"
+        selected["to"] = _agent_of_model(fixed, cfg) or "auto"
     sized = {**selected, "model": None, "effort": None} if fixed else selected
     if fixed:
         # Naming the model is the person's assignment, as with --model. Force ONLY the sizing lookup;

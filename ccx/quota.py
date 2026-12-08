@@ -364,7 +364,7 @@ def _probe_agent(p, agent: str) -> dict:
     import os
     import subprocess
     import tempfile
-    from . import childenv, learn
+    from . import childenv, learn, tiermodels
     from .runners import bin_argv, group_flags, kill_tree
     from .agents.claude import parse_claude
     from .agents.codex import parse_codex
@@ -379,7 +379,7 @@ def _probe_agent(p, agent: str) -> dict:
 
     row = {"ts": time.time(), "agent": agent, "source": "probe", "readings": 0,
            "cost_usd": None, "ae_usd": None, "target_usd": 0.005}
-    model = "haiku" if agent == "claude" else "gpt-6-luna"
+    model = tiermodels.cheapest(cfg, agent)[0]
     try:
         argv = bin_argv(agent)
         if agent == "claude":

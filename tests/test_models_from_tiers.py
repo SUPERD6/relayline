@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import leadcost, learn, plan, report  # noqa: E402
+from ccx import leadcost, learn, plan, report, tiermodels  # noqa: E402
 from ccx.commands.common import resolve  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from ccx.delegate import Request  # noqa: E402
@@ -149,6 +149,49 @@ class TestChangedTable(Table):
     def test_agent_of_a_model(self):
         self.table('[tiers.T4]\nclaude = { model = "fable" }\n')
         self.assertEqual(self.agent_for("fable", "claude"), "claude")
+
+
+class TestUnusableTable(Table):
+    """A row that can't be used falls back to the shipped name; nothing fails."""
+
+    def test_wrong_types(self):
+        for text in ('tiers = 5\n', '[tiers]\nT1 = "x"\n',
+                     '[tiers.T1]\nclaude = "haiku"\ncodex = { model = 5, effort = [] }\n',
+                     '[tiers.T1]\nclaude = { model = "" }\ncodex = { model = " " }\n'):
+            self.table(text)
+            cfg = load_config(self.p)
+            self.assertEqual(tiermodels.ladder(cfg), leadcost.LADDER, text)
+            self.assertEqual(tiermodels.cheapest(cfg, "codex"), ("gpt-6-luna", "low"), text)
+            self.assertIsNone(tiermodels.agent_of(cfg, "fable"), text)
+
+    def test_missing_rows(self):
+        self.assertEqual(tiermodels.ladder({}), leadcost.LADDER)
+        self.assertEqual(tiermodels.cheapest({"tiers": {"T1": {}}}, "claude"), ("haiku", "low"))
+
+    def test_a_file_that_does_not_parse(self):
+        self.table('[tiers.T1\n')
+        self.assertEqual(tiermodels.load(self.p), {})
+        self.assertEqual(self.suggest()["suggestion"], "sonnet")
+
+
+class TestNamesFromAChangedTable(Table):
+    def test_a_model_without_a_price_gets_no_made_up_saving(self):
+        self.table('[tiers.T2]\nclaude = { model = "my-model" }\n')
+        s = self.suggest()
+        self.assertIsNone(s["suggestion"])
+        self.assertIn("no price for 'my-model'", s["note"])
+        self.assertNotIn("saving_per_100_turns", s)
+        self.assertEqual({r["model"]: r["usd_per_turn"] is None for r in s["models"]},
+                         {"opus": False, "my-model": True, "haiku": False})
+
+    def test_the_longest_name_wins(self):
+        ladders = {"codex": ["m-5", "m-5-mini"]}
+        self.assertEqual(leadcost._rung_of("codex", "m-5-mini", ladders), "m-5-mini")
+        self.assertEqual(leadcost._rung_of("codex", "m-5", ladders), "m-5")
+
+    def test_a_name_in_two_columns_is_left_to_the_guess(self):
+        self.table('[tiers.T4]\nclaude = { model = "shared" }\ncodex = { model = "shared" }\n')
+        self.assertIsNone(tiermodels.agent_of(load_config(self.p), "shared"))
 
 
 if __name__ == "__main__":
