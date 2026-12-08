@@ -233,6 +233,11 @@ def _usd(rec: dict) -> float:
     return sum(a.get("ae_usd") or 0 for a in rec.get("attempts") or [])
 
 
+def _missing(n: int) -> dict:
+    """#922: n attempts have no known cost, so the `usd` beside this is only a floor. Nothing is added when n is 0."""
+    return {"missing_cost_n": n} if n else {}
+
+
 def _diff(p: Paths, rec: dict) -> str:
     from .review import changes
     f = p.runs / rec["run_id"] / "undo.json"
@@ -262,7 +267,8 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
     def step(name: str, rec: dict) -> dict:
         out["steps"].append({"step": name, "run_id": rec.get("run_id"), "agent": rec.get("to"),
                              "ok": rec.get("ok"), "status": (rec.get("result") or {}).get("status"),
-                             "usd": round(_usd(rec), 6)})
+                             "usd": round(_usd(rec), 6),
+                             **_missing(sum(a.get("ae_usd") is None for a in rec.get("attempts") or []))})
         return rec
 
     if way == "solo":
@@ -366,6 +372,7 @@ def _check_words(c: dict | None) -> str:
 
 def _done(p: Paths, out: dict) -> dict:
     out["usd"] = round(sum(s["usd"] for s in out["steps"]), 6)
+    out.update(_missing(sum(s.get("missing_cost_n", 0) for s in out["steps"])))
     d = p.state / "ways"
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{out['id']}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
