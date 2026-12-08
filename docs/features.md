@@ -940,10 +940,11 @@ that reset since its reading has `used: null` and `projected_at_reset: null`. `f
 the refresh attempt. `projected_at_reset` (also `projected`) extrapolates the recent pace only after six hours
 of history; before then it equals current use.
 
-Refresh sends one history-free, tool-free `claude -p` request on haiku low, with a $0.005 CLI budget;
-Codex reads disk for free, and when its readings are missing, stale or already reset sends one read-only
-`codex exec` on gpt-6-luna low
-from an empty temporary directory. Probes target less than $0.005 each; the real startup cost and this bound
+Refresh sends one history-free, tool-free `claude -p` request on your T1 Claude model (haiku by default) at low
+effort, with a $0.005 CLI budget; Codex reads disk for free, and when its readings are missing, stale or already
+reset sends one read-only `codex exec` on your T1 Codex model (gpt-6-luna by default) at low effort
+from an empty temporary directory. The Codex probe has no spend cap, so a costlier T1 model makes it cost more.
+Probes target less than $0.005 each; the real startup cost and this bound
 are **not yet measured**. Claude's reported `cost_usd`, token usage and the API-equivalent estimate `ae_usd`
 are recorded only in `<hub>/ccx/quota-refresh.jsonl` and the latest-attempt state
 `<hub>/ccx/quota-refresh.json`; unavailable cost stays

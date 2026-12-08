@@ -7,7 +7,6 @@ from __future__ import annotations
 
 FALLBACK = {"claude": {"T1": "haiku", "T2": "sonnet", "T3": "opus", "T4": "opus"},
             "codex": {"T1": "gpt-6-luna", "T2": "gpt-6.1-sol", "T3": "gpt-6.1-sol", "T4": "gpt-6-astra"}}
-FALLBACK_CHEAP_EFFORT = "low"
 # The columns of [tiers] that `agent_of` reads. Not dsh: `--model deepseek-flash` without --to is not taken as
 # dsh's today.
 NAMED = ("claude", "codex", "gemini")
@@ -37,11 +36,6 @@ def _text(row: dict, key: str) -> str:
 def model(cfg: dict, tier: str, agent: str) -> str:
     """[tiers.<tier>] <agent>.model, for claude and codex."""
     return _text(_row(cfg, tier, agent), "model") or FALLBACK[agent][tier]
-
-
-def cheapest(cfg: dict, agent: str) -> tuple[str, str]:
-    """(model, effort) of the T1 row, for claude and codex."""
-    return model(cfg, "T1", agent), _text(_row(cfg, "T1", agent), "effort") or FALLBACK_CHEAP_EFFORT
 
 
 def ladder(cfg: dict) -> dict[str, list[str]]:

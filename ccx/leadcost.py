@@ -349,8 +349,8 @@ def suggest(p, agent: str, path: Path, turns: int = RECENT_TURNS) -> dict:
         return res
     down = ladder[ladder.index(cur) + 1]
     missing = [m for m in (cur, down) if m not in priced]
-    if len(missing) == 1:       # only one side has a price: the difference would be that whole price, not a saving
-        res["note"] = f"no price for {missing[0]!r}: can't compare {cur} with {down}"
+    if missing and priced:      # other rungs have prices, so the table was changed: no saving can be worked out
+        res["note"] = f"no price for {' or '.join(map(repr, missing))}: can't compare {cur} with {down}"
         return res
     save = per_turn(cur) - per_turn(down)
     switch = (learn.price_usd(p, agent, down, {"cache_write_tokens": ctx}) or 0.0) \

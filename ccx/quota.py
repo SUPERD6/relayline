@@ -379,7 +379,7 @@ def _probe_agent(p, agent: str) -> dict:
 
     row = {"ts": time.time(), "agent": agent, "source": "probe", "readings": 0,
            "cost_usd": None, "ae_usd": None, "target_usd": 0.005}
-    model = tiermodels.cheapest(cfg, agent)[0]
+    model = tiermodels.model(cfg, "T1", agent)
     try:
         argv = bin_argv(agent)
         if agent == "claude":

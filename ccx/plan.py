@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from . import learn, ledger, tiermodels
+from . import learn, ledger
 from .config import Paths, daily_cap, next_tier, provider_env, provider_of, tier_spec
 
 if TYPE_CHECKING:
@@ -174,7 +174,7 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
 
 
 def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[dict]:
-    """Opt-in floor: skip the configured T1 rung (this agent's or Codex's), never lower a stronger start.
+    """Opt-in floor: skip the configured T1 rung (or Luna low), never lower a stronger start.
 
     Interface rule is deliberately lexical, not a claim of semantic understanding.
     """
@@ -190,7 +190,7 @@ def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[di
     first = out[0]
     cheap = (cfg.get("tiers", {}).get("T1", {}).get(first["agent"]) or {})
     if not ((first["model"], first["effort"]) == (cheap.get("model"), cheap.get("effort"))
-            or (first["model"], first["effort"]) == tiermodels.cheapest(cfg, "codex")):
+            or (first["model"] == "gpt-6-luna" and first["effort"] == "low")):
         return out
     stronger = out[1:]
     if not stronger:

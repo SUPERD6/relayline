@@ -6,14 +6,16 @@ TestChangedTable changes the table and expects the same place to follow it.
 import json
 import sys
 import time
+import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import leadcost, learn, plan, report, tiermodels  # noqa: E402
 from ccx.commands.common import resolve  # noqa: E402
-from ccx.config import Paths, load_config  # noqa: E402
+from ccx.config import DEFAULT_TIERS, Paths, load_config  # noqa: E402
 from ccx.delegate import Request  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
@@ -89,11 +91,34 @@ class Table(Env):
                         caller, self.p, load_config(self.p))
         return kw["to"]
 
+    # ---- the same question for a model a role fixes
+    def role_pick(self, role: str, caller: str) -> tuple[str, str]:
+        """(the vendor asked of routing, the model used) for --role. Routing itself is replaced: it runs the
+        vendor asked for (the caller's other one for auto) on a model called "routed"."""
+        asked = []
+
+        def routed(spec, who, p, cfg):
+            asked.append(spec["to"])
+            to = spec["to"] if spec["to"] != "auto" else ("codex" if who != "codex" else "claude")
+            return {"to": to, "model": "routed", "effort": "medium", "tier": "auto"}, {}
+
+        kw, _ = plan.resolve_role({"role": role, "to": "auto", "brief": "x", "cwd": str(self.work),
+                                   "explicit": set()}, caller, self.p, load_config(self.p), resolve=routed)
+        return asked[-1], kw["model"]
+
 
 class TestShippedTable(Table):
     def test_ladder(self):
         self.assertEqual(leadcost.LADDER, {"claude": ["opus", "sonnet", "haiku"],
                                            "codex": ["gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna"]})
+
+    def test_ladder_in_the_shipped_file(self):
+        with open(DEFAULT_TIERS, "rb") as f:               # the file itself: no fallback can fill in for it
+            tiers = tomllib.load(f)["tiers"]
+        for agent, ladder in (("claude", ["opus", "sonnet", "haiku"]),
+                              ("codex", ["gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna"])):
+            self.assertEqual(list(dict.fromkeys(tiers[t][agent]["model"] for t in ("T4", "T3", "T2", "T1"))),
+                             ladder, agent)
 
     def test_lead_suggestion(self):
         s = self.suggest()
@@ -144,11 +169,20 @@ class TestChangedTable(Table):
     def test_strict_start(self):
         self.table('[tiers.T1]\ncodex = { model = "my-small-model" }\n')
         self.assertEqual(self.strict_first("my-small-model"), "gpt-6-astra")
-        self.assertEqual(self.strict_first("gpt-6-luna"), "gpt-6-luna")         # no longer the cheapest in this table
+        self.assertEqual(self.strict_first("gpt-6-luna"), "gpt-6-astra")        # priors' lowest rung: still skipped
 
     def test_agent_of_a_model(self):
         self.table('[tiers.T4]\nclaude = { model = "fable" }\n')
         self.assertEqual(self.agent_for("fable", "claude"), "claude")
+
+    def test_a_model_a_role_fixes(self):
+        self.table('[roles]\nbuild = "auto:fable:medium"\n[tiers.T4]\nclaude = { model = "fable" }\n')
+        self.assertEqual(self.role_pick("build", "claude"), ("claude", "fable"))
+
+    def test_a_reviewer_role_with_one_vendor_drops_the_other_vendors_model(self):
+        self.table('[roles]\nreview = "other:fable:medium"\n[tiers.T4]\nclaude = { model = "fable" }\n')
+        with mock.patch.object(plan, "quota_candidates", return_value={"eligible": []}):
+            self.assertEqual(self.role_pick("review", "codex"), ("codex", "routed"))
 
 
 class TestUnusableTable(Table):
@@ -161,12 +195,12 @@ class TestUnusableTable(Table):
             self.table(text)
             cfg = load_config(self.p)
             self.assertEqual(tiermodels.ladder(cfg), leadcost.LADDER, text)
-            self.assertEqual(tiermodels.cheapest(cfg, "codex"), ("gpt-6-luna", "low"), text)
+            self.assertEqual(tiermodels.model(cfg, "T1", "codex"), "gpt-6-luna", text)
             self.assertIsNone(tiermodels.agent_of(cfg, "fable"), text)
 
     def test_missing_rows(self):
         self.assertEqual(tiermodels.ladder({}), leadcost.LADDER)
-        self.assertEqual(tiermodels.cheapest({"tiers": {"T1": {}}}, "claude"), ("haiku", "low"))
+        self.assertEqual(tiermodels.model({"tiers": {"T1": {}}}, "T1", "claude"), "haiku")
 
     def test_a_file_that_does_not_parse(self):
         self.table('[tiers.T1\n')
@@ -183,6 +217,14 @@ class TestNamesFromAChangedTable(Table):
         self.assertNotIn("saving_per_100_turns", s)
         self.assertEqual({r["model"]: r["usd_per_turn"] is None for r in s["models"]},
                          {"opus": False, "my-model": True, "haiku": False})
+
+    def test_two_neighbours_without_a_price(self):
+        self.table('[tiers.T4]\nclaude = { model = "my-a" }\n[tiers.T3]\nclaude = { model = "my-a" }\n'
+                   '[tiers.T2]\nclaude = { model = "my-b" }\n')
+        s = self.suggest("my-a")
+        self.assertIsNone(s["suggestion"])
+        self.assertIn("no price for 'my-a' or 'my-b'", s["note"])
+        self.assertNotIn("why", s)
 
     def test_the_longest_name_wins(self):
         ladders = {"codex": ["m-5", "m-5-mini"]}

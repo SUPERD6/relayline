@@ -607,10 +607,11 @@ Fail（做对 29 对 30），事后解读为未定。按配对看，三个都没
 不是刷新尝试距今多久。`projected_at_reset`（兼容原来的 `projected`）在有至少六小时历史后才按最近消耗
 速度外推；不足六小时时等于当前用量。
 
-刷新对 Claude 发一次 haiku low 的最小 `claude -p` 请求，不带会话历史、工具或项目上下文，并传入
+刷新对 Claude 发一次最小的 `claude -p` 请求（用分级表的 T1 模型，默认 haiku，low 强度），不带会话历史、工具或项目上下文，并传入
 $0.005 的 CLI 预算；Codex 优先免费重读磁盘，读数缺失、超过刷新间隔或窗口已经重置时，
 才从空临时目录发一次只读 `codex exec`，
-使用 gpt-6-luna low。探针目标每次低于 $0.005，**真实启动成本和是否达到此目标尚未实测**。
+用 T1 的 Codex 模型（默认 gpt-6-luna，low 强度）。Codex 探测没有花费上限，T1 换成更贵的模型，探测也更贵。
+探针目标每次低于 $0.005，**真实启动成本和是否达到此目标尚未实测**。
 Claude 报告的 `cost_usd`、token 用量及 API 等价估算 `ae_usd` 只写入配额专用日志
 `<hub>/ccx/quota-refresh.jsonl` 和最近一次尝试的状态文件 `<hub>/ccx/quota-refresh.json`；
 未知费用为 null，Codex 的等价估算不等于订阅额外收费。
