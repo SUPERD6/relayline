@@ -558,3 +558,66 @@ def test_native_hint_never_repeats_a_login_already_passed(box):
 def test_a_finished_native_run_gets_no_hint(box):
     _, out = native_run(box, "claude")
     assert out["ok"] and "did not pass" not in (out.get("hint") or "")
+
+
+# ---- review of PR 918: the receipt never depends on the settings being readable
+
+def blocked_native_run(box) -> str:
+    _, out = native_run(box, "claude", env={"FAKE_STATUS": "blocked"})
+    assert "ccx config set security.env_pass" in out["hint"]
+    return out["run_id"]
+
+
+@pytest.mark.parametrize("breakage", ['broken = "\n', '[security]\nenv_pass = "ZAI_API_KEY"\n'])
+def test_show_still_answers_with_broken_settings(box, breakage):
+    run_id = blocked_native_run(box)
+    add_user_config(box, breakage)
+    r = box.ccx("show", run_id)
+    assert r.returncode == 0, r.stdout + r.stderr
+    hint = json.loads(r.stdout)["hint"]
+    assert "ZAI_API_KEY" in named_in(hint)                       # still says what was withheld
+    assert "ccx config set" not in hint and "Z;A;I" not in hint
+
+
+def test_the_receipt_reads_the_settings_only_when_it_has_to(box):
+    from ccx import delegate
+    run_id = blocked_native_run(box)
+    rec = record(box, run_id)
+    cfg = load_config(Paths(box.hub))
+    with mock.patch.object(delegate, "load_config", side_effect=AssertionError("read again")):
+        assert "ccx config set" in delegate.compact(rec, cfg)["hint"]       # the caller's, not read again
+        for attempt in rec["attempts"]:
+            attempt.pop("env_withheld")                                      # nothing withheld: nothing to read
+        assert "did not pass" not in (delegate.compact(rec).get("hint") or "")
+
+
+# ---- review of PR 918: only a config override on the command line is one
+
+@pytest.mark.parametrize("argv", [
+    ["-c", "model_providers.m.env_key=ZAI_API_KEY"], ["--config", "model_providers.m.env_key=ZAI_API_KEY"],
+    ["--config=model_providers.m.env_key=ZAI_API_KEY"], ["-cmodel_providers.m.env_key=ZAI_API_KEY"],
+    ["-c=model_providers.m.env_key=ZAI_API_KEY"],
+])
+def test_every_spelling_of_an_override_counts(monkeypatch, argv):
+    assert codex_env(monkeypatch, argv) == CODEX_BASE | {"ZAI_API_KEY"}
+
+
+def test_an_item_that_is_not_an_override_names_nothing(monkeypatch):
+    argv = ["exec", "-o", "model_providers.m.env_key=ZAI_API_KEY", "model_providers.m.env_key=GEMINI_API_KEY",
+            "model_provider=amazon-bedrock"]
+    assert codex_env(monkeypatch, argv) == CODEX_BASE
+
+
+# ---- review of PR 918: a Bedrock choice in a profile file is not read; env_pass is the way
+
+@pytest.mark.parametrize("passed", [False, True])
+def test_bedrock_chosen_in_a_profile_file_needs_env_pass(monkeypatch, passed):
+    home = codex_config(Path(os.environ["CODEX_HOME"]), "")
+    (home / "b.config.toml").write_text('model_provider = "amazon-bedrock"\n', encoding="utf-8")
+    cfg = load_config()
+    if passed:
+        cfg["security"]["env_pass"] = ["AWS_BEARER_TOKEN_BEDROCK"]
+    for name, value in CALLER.items():
+        monkeypatch.setenv(name, value)
+    got = fake_names(_child_env("codex", "r909", argv=["exec", "--profile", "b"], cfg=cfg))
+    assert got == CODEX_BASE | ({"AWS_BEARER_TOKEN_BEDROCK"} if passed else set())
