@@ -701,7 +701,9 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
 def register(sub) -> None:
     qp = sub.add_parser("q", help="the project's durable work queue: add pieces, see them, run every ready one")
     qs = qp.add_subparsers(dest="q_cmd", required=True)
-    ad = qs.add_parser("add", help="add a piece (or --plan plan.json with ids and deps)")
+    ad = qs.add_parser("add", help="add a piece (or --plan plan.json with ids and deps)",
+                       epilog="See also `ccx batch`: runs a plan file right away with no queue; it ignores `deps`, but "
+                       "reads per-task cwd, tier, model, effort and review, which the queue does not keep.")
     ad.add_argument("title", nargs="?", default="")
     ad.add_argument("--brief")
     ad.add_argument("--dep", action="append", help="id it waits for (repeat)")
@@ -727,8 +729,9 @@ def register(sub) -> None:
     dn.add_argument("id", nargs="+", help="piece id(s), q1 or 1; several with --ok 1 need evidence for each")
     dn.add_argument("--ok", type=int, choices=[0, 1], required=True, help="1 = right, 0 = wrong")
     dn.add_argument("--note", action="append", help='why (repeat; with several ids, one each: "q1: what you checked")')
-    ac = qs.add_parser("accept", help="land finished worktree pieces: merge each branch in dependency order, run "
-                       "the joint check after each merge, roll that merge back if it fails (never pushes)")
+    hlp = ("experimental: land finished worktree pieces: merge each branch in dependency order, run the joint check "
+           "after each merge, roll that merge back if it fails (never pushes)")
+    ac = qs.add_parser("accept", help=hlp, description=hlp)
     ac.add_argument("ids", nargs="*", help="piece ids (q1 or 1)")
     ac.add_argument("--all-ready", action="store_true", help="every finished piece still on a worktree branch")
     ac.add_argument("--check", metavar="CMD", help="the joint check run on the merged tree after each merge "
@@ -736,9 +739,10 @@ def register(sub) -> None:
     ac.add_argument("--dry-run", action="store_true", help="show the order and what would be refused; change nothing")
     ac.add_argument("--into-protected", action="store_true", help="the project is on a protected branch (main and "
                     "the like) and the person said yes to merging into it")
-    for name, hlp in (("run", "route and run every ready item, in parallel, until nothing is ready"),
-                      ("resume", "after a crash or a closed window: items left 'doing' continue, then run")):
-        r = qs.add_parser(name, help=hlp)
+    for name, hlp in (("run", "experimental: route and run every ready item, in parallel, until nothing is ready"),
+                      ("resume", "experimental: after a crash or a closed window: items left 'doing' continue, "
+                                 "then run")):
+        r = qs.add_parser(name, help=hlp, description=hlp)
         r.add_argument("--max", type=int, help="parallel runs (default: defaults.max_parallel)")
         r.add_argument("--once", action="store_true", help="one round only")
         r.add_argument("--lanes", type=int, metavar="N", help="warm lanes: ready items for the same agent share at "

@@ -38,8 +38,11 @@ def test_groups_put_everyday_first_and_developer_last():
     at = [text.index(NL + t + ":" + NL) for t in titles]
     assert at == sorted(at)
     every = NL + _section(text, "Everyday")
-    for n in ("q", "show", "undo", "run", "setup"):
+    for n in ("show", "undo", "run", "setup"):
         assert NL + "  " + n + " " in every, n
+    for n, group in (("q", "Advanced"), ("lead", "Accounting and reports")):      # off the first screen, still listed
+        assert NL + "  " + n + " " not in every, n
+        assert NL + "  " + n + " " in NL + _section(text, group), n
     dev = _section(text, "Developer")
     assert {x.strip() for x in dev.replace(NL, ",").split(",") if x.strip()} == {
         "trial", "ab", "bench", "improve", "namecheck"}

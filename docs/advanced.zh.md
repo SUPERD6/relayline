@@ -44,11 +44,9 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `undo` | 把可写运行改过的文件放回去；不带 `--apply` 只演练；`--wrong` 同时记一个判定；`--piece` 用于合并批次的运行 | 普通功能 |
 | `verify` | 记录你的判定（`--ok 1/0`、`--note`、`--reason`、`--dismiss`）；抽查和扫描选项见下 | 普通功能 |
 | `show` | 查看一次运行：`--full`、`--wait [秒]`、`--any`（多个 id） | 普通功能 |
-| `q` | 项目的工作队列：`add`、`ls`、`tree`、`budget`、`done`、`accept`、`run`、`resume` | 普通功能；跑队列（`run`、`resume`、`accept`）实验性（只有假 CLI，没用真实智能体 CLI 跑过） |
 | `ui` | 实时页面：`--project`、`--no-open`、`--port`、`--days`、`--export FILE`、`--demo`、`--keep` | 普通功能 |
 | `mem` | 共享记忆：`add`、`verify`、`search`、`stale`、`delta`、`show`、`status`、`compact`、`kinds`、`report`、`suggest`、`suggestions`、`accept`、`reject` | 普通功能；“照项目笔记做”的效果有实测（[seven-cores A/B](research/2026-10-24-seven-cores-ab.md) §2.1：9/9 对 0/9，3 个任务；经启动钩子的 hub 记忆未测） |
 | `handoff` | 把接力棒交给另一个主导：`--to`（必填）、`--by`、`--file`、`--next`、`--title`、`--from-transcript`（从旧会话文件拼出来；配 `--session`、`--no-model`、`--max-chars`）、`--cwd`；`--minutes`、`--difficulty`、`--risk` 只在开了 `lead.model_by_task` 时有用 | 普通功能 |
-| `lead` | 主导每一轮重读多少：`--breakdown`、`--cache`、`--suggest`、`--hours`、`--limit`、`--session`；`--hint`、`--threshold`、`--as` 给钩子用 | 普通功能 |
 | `demo` | 用虚构数据看 `ccx ui`，不需要账号：`--no-open`、`--port`、`--export`、`--dir`、`--keep` | 普通功能 |
 
 ### 记忆和上下文
@@ -68,6 +66,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `stats` | 按智能体和档位看 token 与用时：`--summary`、`--days` | 普通功能 |
 | `report` | 静态 HTML 看板；`--days`、`--out`、`--no-lead`、`--publish`、`--include-evals`；`--daily [日期]`（加 `--tz`、`--quota-events`、`--quota-workspace`、`--quota-split`、`--real-use`）写某一天的一页 Markdown | 普通功能；只有 `ccx trial` 量出来了才显示节省 |
 | `quota` | 按节奏看订阅额度：`--probe`、`--refresh`、`--backfill` | 普通功能（探测显示）；按读数路由为实验性（只有假 CLI 和回放样本） |
+| `lead` | 主导每一轮重读多少：`--breakdown`、`--cache`、`--suggest`、`--hours`、`--limit`、`--session`；`--hint`、`--threshold`、`--as` 给钩子用 | 普通功能 |
 
 ### 智能体之间（开着的会话互相调用）
 
@@ -78,10 +77,11 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `say` | 给其他开着的会话留言：`--to`、`--thread`、`--from`、`--now`、`--codex-thread`、`--wait`、`--resume`、`--cwd` | 普通功能；Codex 桌面应用里的 `--now` 实验性（没实际跑过） |
 | `reply` | 回复一条对话板消息：`--from`、`--cwd` | 普通功能 |
 
-### 进阶（hub、多个项目、接线）
+### 进阶（工作队列、hub、多个项目、接线）
 
 | 命令 | 做什么 | 标签 |
 |---|---|---|
+| `q` | 项目的工作队列：`add`、`ls`、`tree`、`budget`、`done`、`accept`、`run`、`resume` | 普通功能；跑队列（`run`、`resume`、`accept`）实验性（只有假 CLI，没用真实智能体 CLI 跑过） |
 | `init` | 创建共享 hub：`--hub`、`--snapshot`、`--external-sync`、`--force` | 普通功能 |
 | `projects` | 你的项目目录：`scan`（`--root`）、`show` | 普通功能 |
 | `where` | 一句话说的是哪个项目：`--limit` | 普通功能 |

@@ -17,14 +17,15 @@ DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand
 # callable under its old name either way. Groups in NAMES_ONLY list names only; Developer (measuring ccx itself)
 # comes last and also runs as `ccx dev <name>`. A name not registered (e.g. `demo` before it lands) is skipped.
 # "Between agents" are the commands open sessions call to talk to each other (the person reads and answers the
-# board in `ccx ui`). Advanced: the hub, several projects, installing and wiring.
+# board in `ccx ui`). Advanced: the work queue, the hub, several projects, installing and wiring.
 GROUPS = (
-    ("Everyday", ("setup", "doctor", "run", "ask", "resume", "stop", "undo", "verify", "show", "q", "ui", "mem",
-                  "handoff", "lead", "demo")),
+    ("Everyday", ("setup", "doctor", "run", "ask", "resume", "stop", "undo", "verify", "show", "ui", "mem",
+                  "handoff", "demo")),
     ("Memory and context", ("ctx", "project", "fresh", "inbox", "skills")),
-    ("Accounting and reports", ("stats", "report", "quota")),
+    ("Accounting and reports", ("stats", "report", "quota", "lead")),
     ("Between agents", ("peek", "board", "say", "reply")),
-    ("Advanced", ("init", "projects", "where", "intake", "sync", "config", "uninstall", "repair", "agents", "ability", "roles", "relay")),
+    ("Advanced", ("q", "init", "projects", "where", "intake", "sync", "config", "uninstall", "repair", "agents",
+                  "ability", "roles", "relay")),
     ("Maintenance", ("task", "send", "plan", "batch", "route", "propose", "way", "discuss", "turn", "sum", "archive",
                      "autonomy", "selftest")),
     ("Developer", ("trial", "ab", "bench", "improve", "namecheck")),

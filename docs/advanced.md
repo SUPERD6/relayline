@@ -46,11 +46,9 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `undo` | put back the files a write run changed; a dry run unless `--apply`; `--wrong` also records a verdict; `--piece` for a merged batch run | Shipped |
 | `verify` | record your verdict (`--ok 1/0`, `--note`, `--reason`, `--dismiss`); the spot-check and sweep options are below | Shipped |
 | `show` | show a run: `--full`, `--wait [SECONDS]`, `--any` for several ids | Shipped |
-| `q` | the project's work queue: `add`, `ls`, `tree`, `budget`, `done`, `accept`, `run`, `resume` | Shipped; running the queue (`run`, `resume`, `accept`) Experimental (stand-ins only, not run with real agent CLIs) |
 | `ui` | live page: `--project`, `--no-open`, `--port`, `--days`, `--export FILE`, `--demo`, `--keep` | Shipped |
 | `mem` | shared memory: `add`, `verify`, `search`, `stale`, `delta`, `show`, `status`, `compact`, `kinds`, `report`, `suggest`, `suggestions`, `accept`, `reject` | Shipped; the note-following effect is Measured ([seven-cores A/B](research/2026-10-24-seven-cores-ab.md) §2.1: 9/9 vs 0/9, 3 tasks; hub memory through start hooks not tested) |
 | `handoff` | pass the baton to the other lead: `--to` (required), `--by`, `--file`, `--next`, `--title`, `--from-transcript` (builds it from the old session file; with `--session`, `--no-model`, `--max-chars`), `--cwd`; `--minutes`, `--difficulty`, `--risk` only with `lead.model_by_task` | Shipped |
-| `lead` | what each turn of your lead re-reads: `--breakdown`, `--cache`, `--suggest`, `--hours`, `--limit`, `--session`; `--hint`, `--threshold`, `--as` are for hooks | Shipped |
 | `demo` | `ccx ui` on made-up data, no account needed: `--no-open`, `--port`, `--export`, `--dir`, `--keep` | Shipped |
 
 ### Memory and context
@@ -70,6 +68,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `stats` | tokens and time per agent and tier: `--summary`, `--days` | Shipped |
 | `report` | static HTML dashboard; `--days`, `--out`, `--no-lead`, `--publish`, `--include-evals`; `--daily [DAY]` (+ `--tz`, `--quota-events`, `--quota-workspace`, `--quota-split`, `--real-use`) writes one Markdown page for a day | Shipped; a saving is shown only after `ccx trial` measured one |
 | `quota` | subscription quota by pace: `--probe`, `--refresh`, `--backfill` | Shipped (probe display); routing on the readings Experimental (fake CLIs and replayed samples only) |
+| `lead` | what each turn of your lead re-reads: `--breakdown`, `--cache`, `--suggest`, `--hours`, `--limit`, `--session`; `--hint`, `--threshold`, `--as` are for hooks | Shipped |
 
 ### Between agents (open sessions call these)
 
@@ -80,10 +79,11 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `say` | write to other open sessions: `--to`, `--thread`, `--from`, `--now`, `--codex-thread`, `--wait`, `--resume`, `--cwd` | Shipped; `--now` in the Codex desktop app Experimental (not run live) |
 | `reply` | answer one board message: `--from`, `--cwd` | Shipped |
 
-### Advanced (hub, several projects, wiring)
+### Advanced (work queue, hub, several projects, wiring)
 
 | Command | What it is for | Label |
 |---|---|---|
+| `q` | the project's work queue: `add`, `ls`, `tree`, `budget`, `done`, `accept`, `run`, `resume` | Shipped; running the queue (`run`, `resume`, `accept`) Experimental (stand-ins only, not run with real agent CLIs) |
 | `init` | create the shared hub: `--hub`, `--snapshot`, `--external-sync`, `--force` | Shipped |
 | `projects` | the catalog of your projects: `scan` (`--root`), `show` | Shipped |
 | `where` | which project a sentence is about: `--limit` | Shipped |

@@ -27,9 +27,10 @@ def cmd_intake(a) -> int:
 
 
 def register(sub) -> None:
-    ik = sub.add_parser("intake", help="tasks you file as issues labelled ccx-task in a PRIVATE GitHub repository of "
-                        "yours (intake.github): pull them, ask for an approval there, report back there. One-off "
-                        "commands, never on a timer by itself")
+    hlp = ("experimental: tasks you file as issues labelled ccx-task in a PRIVATE GitHub repository of yours "
+           "(intake.github): pull them, ask for an approval there, report back there. One-off commands, never on a "
+           "timer by itself")
+    ik = sub.add_parser("intake", help=hlp, description=hlp)
     ik.set_defaults(fn=cmd_intake, intake_cmd=None)
     s = ik.add_subparsers(dest="intake_cmd", metavar="<what>")
     s.add_parser("status", help="what this computer took and has not reported done (default; no network)")

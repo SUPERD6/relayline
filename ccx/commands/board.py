@@ -331,7 +331,9 @@ def register(sub) -> None:
     tu.set_defaults(fn=cmd_turn)
     targets = [*board.VENDORS, "dsh", "all"]
     sy = sub.add_parser("say", help="write to the other open sessions in this project (the board): they see it on "
-                        "their next turn")
+                        "their next turn",
+                        epilog="See also `ccx send`: pushes into one chosen Codex conversation (as --now does) with no "
+                        "board entry; it can list conversations and --force past a busy one.")
     sy.add_argument("message", nargs="*")
     sy.add_argument("--to", required=True, help=f"{' | '.join(targets)}, or one session vendor:SESSION")
     sy.add_argument("--thread", help="a short name (default: a new thread)")
