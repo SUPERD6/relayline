@@ -19,7 +19,7 @@ ccx 在你的电脑上运行 AI 编程智能体，并把它们互相接起来。
 
 ## ccx 不做的事
 
-- 不替你登录，不读取、复制或发送任何账号凭据。接第三方模型（如 DeepSeek）的运行，启动时会按固定名单（`ccx/childenv.py`：Anthropic/Claude、OpenAI/Codex、Gemini/Google，以及你的 `[providers.*]` 引用到的密钥）去掉别家的登录变量，只给它那一家的密钥，加上它自己那条配置点名的变量。主导跑在第三方模型上时起的 Claude 子智能体一个都不拿，前提是 ccx 认得出主导的地址是某个已配置 provider 的。这是一份名单、不是保证：其他变量照样继承，你能读的文件子智能体也能读，`--check` 验收命令用的仍是你的完整环境。`security.env_scrub = false` 恢复原来的继承方式。原生子智能体（Claude、Codex、dsh、Gemini）仍继承你的环境：原生子 agent 见 #909，尚未实现。
+- 不替你登录，不读取、复制或发送任何账号凭据。启动子智能体时，ccx 按固定名单（`ccx/childenv.py`：Anthropic/Claude、OpenAI/Codex、Gemini/Google，以及你的 `[providers.*]` 引用到的密钥）去掉**别家**的登录变量：接第三方模型（如 DeepSeek）的运行只拿到那一家的密钥，加上它自己那条配置点名的变量；原生子智能体（Claude、Codex、dsh、Gemini）保留自家的，Anthropic 和 OpenAI 的地址、路由开关不是密钥，也保留。主导跑在第三方模型上时起的 Claude 子智能体一个登录都不拿，前提是 ccx 认得出主导的地址是某个已配置 provider 的。原生 Codex 子智能体还会拿到你自己的 Codex `config.toml` 里 `env_key` / `env_http_headers` 指到的变量（任务目录里的配置不算），选用 Amazon Bedrock 时拿到 Bedrock token；ccx 从那个文件里只取变量名和选用的 provider。这是一份名单、不是保证：其他变量照样继承，你能读的文件子智能体也能读，`--check` 验收命令用的仍是你的完整环境。`security.env_pass` 可以放行名单上的变量（接第三方模型的运行拿不到这样放行的 Claude / OpenAI 登录和地址）；`security.env_scrub = false` 恢复原来的继承方式。还没覆盖的（#910）：`ccx relay continue`，以及没有 `env` 表的自定义 provider（按原生子智能体处理）。
 - 自己不向任何地方发送数据。智能体命令行照常和它们自己的服务通信。
 - 你的个人数据（记忆、账本、学到的参数）放在你的 hub 文件夹里，永远不进本仓库。
 

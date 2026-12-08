@@ -21,13 +21,19 @@ left to you, see the [threat model](docs/threat-model.md).
 
 ## What ccx does not do
 
-- It never logs in for you and never reads, copies or sends credentials. A provider run (e.g. DeepSeek) is started
-  without the other vendors' login variables on a fixed list (`ccx/childenv.py`: Anthropic/Claude, OpenAI/Codex,
-  Gemini/Google, and the keys your `[providers.*]` entries name); it gets that provider's key, plus what its own
-  config entry names. A Claude sub-agent started from a lead that runs on a provider gets none of them, provided ccx
-  recognises the lead's address as a configured provider's. This is a list, not a guarantee: every other variable is still inherited, the sub-agent can read files you can, and your
-  `--check` command runs with your full environment. `security.env_scrub = false` restores the old inheritance.
-  Native sub-agents (Claude, Codex, dsh, Gemini) still inherit your environment: see #909, not implemented yet.
+- It never logs in for you and never reads, copies or sends credentials. When it starts a sub-agent it removes the
+  other vendors' login variables on a fixed list (`ccx/childenv.py`: Anthropic/Claude, OpenAI/Codex, Gemini/Google,
+  and the keys your `[providers.*]` entries name): a provider run (e.g. DeepSeek) gets that provider's key, plus what
+  its own config entry names; a native sub-agent (Claude, Codex, dsh, Gemini) keeps its own vendor's, and also the
+  Anthropic and OpenAI address and routing variables, which are not keys. A Claude sub-agent started from a lead that
+  runs on a provider gets none of the logins, provided ccx recognises the lead's address as a configured provider's.
+  A native Codex sub-agent also gets the variables that `env_key` / `env_http_headers` in your own Codex
+  `config.toml` point to (never the task directory's), and the Bedrock token when the selected provider is Amazon
+  Bedrock; from that file ccx takes variable names and the selected provider only. This is a list, not a guarantee:
+  every other variable is still inherited, the sub-agent can read files you can, and your `--check` command runs with
+  your full environment. `security.env_pass` passes a listed variable through (never a Claude or OpenAI login or
+  address into a provider run); `security.env_scrub = false` restores the old inheritance. Not covered yet (#910):
+  `ccx relay continue`, and a custom provider with no `env` table, which is treated as a native sub-agent.
 - It sends nothing anywhere itself. The agent CLIs talk to their own services as they always do.
 - It keeps your personal data (memory, ledger, learned parameters) in your hub folder, never in this repository.
 

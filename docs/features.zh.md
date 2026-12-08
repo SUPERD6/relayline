@@ -718,7 +718,10 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 - 子智能体不能再派子智能体（`CCX_DEPTH`）。
 - `ccx sync` 默认只预演。真改时每个被改的文件当天先备份一次。Codex 的 `config.toml` 只追加一个带标记的 hook 块，写入前先用 TOML 解析器检查。MCP 一律通过两边官方 CLI 添加。
 - 不读取、不复制任何账号凭据。
-- 接第三方模型的运行（以及主导跑在第三方模型上、且 ccx 认得出它的地址时起的 Claude 子智能体）启动时不带别家的登录：按固定的变量名单（`ccx/childenv.py`），默认开。run.json 每次尝试记下扣掉的变量名（`env_withheld`）。没做完的运行（额度、超时这类除外）在回执里点名扣掉的 Gemini 和各 provider 的 key（第三方主导起的 Claude 子智能体只点名它以前拿得到的，内置 provider 配置下没有）：第三方运行里任务确实需要时，在那个 provider 的 `env` 表里加 `NAME = "$NAME"`（它会发给该 provider 的服务器；别把你自己的 Anthropic 或 OpenAI 登录写进去）。`ccx config set security.env_scrub false` 对所有运行恢复原来的继承方式（run.json 记 `env_scrub: "off"`）。原生子智能体仍继承你的环境（#909）。只用假 CLI 验过。
+- 子智能体启动时不带别家的登录：按固定的变量名单（`ccx/childenv.py`），默认开。原生 Claude / Codex / dsh / Gemini 子智能体保留自家的；接第三方模型的运行（以及主导跑在第三方模型上、且 ccx 认得出它的地址时起的 Claude 子智能体）一家的都不带。run.json 每次尝试记下用的哪条规则（`env_rule`）和扣掉的变量名（`env_withheld`）。
+- `security.env_pass` 写要照样传下去的变量名：`ccx config set security.env_pass "GEMINI_API_KEY;ZAI_API_KEY"`（整个名单被替换；只写变量名，不支持通配符；对所有子智能体生效）。接第三方模型的运行和第三方主导起的 Claude，拿不到这样放行的 Claude / OpenAI 登录和地址。子智能体里的任务或 MCP 服务器要别家的 key（比如在 Claude 子智能体里跑调 OpenAI 的测试）就写在这里；不写的话，这类测试可能在子智能体里静默跳过，而 ccx 自己的 `--check` 用的是你的完整环境，两边结果会不一致。
+- 原生 Codex 还会拿到你的 Codex `config.toml`（`CODEX_HOME` 下，没设则 `~/.codex`）里任一 provider 的、或它命令行上的 `env_key` / `env_http_headers` 指到的变量；选用 Amazon Bedrock 时拿到 `AWS_BEARER_TOKEN_BEDROCK`。不读：任务目录的 `.codex/config.toml`、相对路径的 `CODEX_HOME`、profile 文件，以及用 `--ignore-user-config` 启动 Codex 的运行（低推理强度）里的用户配置。解析不了的配置什么都不额外放行，并给一行告警。
+- 没做完的运行（额度、超时这类除外）在回执里点名扣掉的 Gemini 和各 provider 的 key，从不点名 Claude / OpenAI 登录：原生子智能体给出 `security.env_pass` 的完整命令；接第三方模型的运行在那个 provider 的 `env` 表里加 `NAME = "$NAME"`（它会发给该 provider 的服务器；别把你自己的 Anthropic 或 OpenAI 登录写进去）。`ccx config set security.env_scrub false` 对所有运行恢复原来的继承方式（run.json 记 `env_scrub: "off"`）。只用假 CLI 验过。
 
 ## 角色表：一次指定，一句话派活
 

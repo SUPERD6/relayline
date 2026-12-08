@@ -627,17 +627,19 @@ CLEAN_HOME_PINS = (("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo"), ("PYTHO
 
 def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool = False,
                clean_home: Path | None = None, cfg: dict | None = None, agent: str | None = None,
-               report: dict | None = None) -> dict:
+               report: dict | None = None, argv: list[str] | None = None) -> dict:
     """clean_home ([subagent] clean): the HOME a Codex / dsh sub-agent gets instead of CCX_AGENT_HOME or the
     person's own; their logins stay where they were (CODEX_HOME, DSH_HOME and the git config pinned first).
-    A provider run (`agent` names the provider) must send ONLY the provider's key to the provider's server: which
-    variables it loses is in ccx/childenv.py. `report` gets the attempt's env_withheld / env_scrub fields."""
+    A provider run (`agent` names the provider) must send ONLY the provider's key to the provider's server, and a
+    native sub-agent gets no other vendor's login: which variables each loses is in ccx/childenv.py. `argv` is the
+    command about to run (Codex's own setup may name variables). `report` gets the attempt's env_rule /
+    env_withheld / env_scrub / env_note fields."""
     cfg = load_config() if cfg is None else cfg
     env = dict(os.environ)
-    scrubbed = None                      # (before, after) of the credential scrub this child got, if any
+    scrubbed = note = None               # (rule, before, after) of the credential scrub this child got, if any
     if provider:
         before, env = env, childenv.for_provider(env, cfg, agent)
-        scrubbed = before, dict(env)
+        scrubbed = "provider", before, dict(env)
     env.update(extra or {})
     env = without_launcher_vars(env)
     for k in ("CCX_LEAD", "DSH_SESSION_ID"):    # who the lead is must not pass for the sub-agent's identity
@@ -650,7 +652,8 @@ def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool =
         # inherit the lead's endpoint and key
         from .quota import subscription_env
         before, env = env, subscription_env(env, scrub=childenv.scrub_on(cfg), cfg=cfg)
-        scrubbed = before, dict(env)
+        env.update(childenv.passed_back(before, cfg))
+        scrubbed = "lead_on_provider", before, dict(env)
     if to == "claude" and not provider:
         # a `claude --bare` lead (how Claude Code runs on a provider) passes CLAUDE_CODE_SIMPLE on to its commands; a
         # Claude sub-agent started with it is bare too, ignores the person's login and fails "Not logged in"
@@ -687,11 +690,18 @@ def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool =
         for k in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT",
                   "CLAUDE_EFFORT", "CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID"):
             env.pop(k, None)
+    if not scrubbed and childenv.scrub_on(cfg):     # last: HOME / CODEX_HOME are the child's own by now
+        before = env
+        env, note = childenv.for_native(env, cfg, to, argv, keep=extra or ())
+        scrubbed = "native", before, env
     if report is not None:
         if not childenv.scrub_on(cfg):
             report["env_scrub"] = "off"
         elif scrubbed:
-            report["env_withheld"] = childenv.withheld(*scrubbed, env)
+            report["env_rule"] = scrubbed[0]
+            report["env_withheld"] = childenv.withheld(*scrubbed[1:], env)
+            if note:
+                report["env_note"] = note
     return env
 
 
@@ -1224,9 +1234,9 @@ def run(req: Request, p: Paths) -> dict:
                                                 ""))[1]
             if lost:
                 record["read_git_env"] = f"on; dropped {lost} unreadable `git -c` setting(s) of the caller"
-        env_report: dict = {}             # #907: env_withheld (names only) or env_scrub, for this attempt
+        env_report: dict = {}             # #907 / #909: env_withheld (names only) or env_scrub, for this attempt
         child_env = _child_env(cli, run_id, env, provider=bool(extra), clean_home=chome, cfg=cfg, agent=to,
-                               report=env_report)
+                               report=env_report, argv=inv.argv)
         if git_env_on:
             # `git -c` writes GIT_CONFIG_PARAMETERS, which outranks the GIT_CONFIG_COUNT entries above; git_guard_env
             # has turned the caller's settings into entries ahead of ours, so the variable itself must not stay
@@ -2322,7 +2332,8 @@ def compact(record: dict) -> dict:
                        f"see `ccx show {record['run_id']} --full` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
     if not out["ok"] and record.get("state") != "running":
-        said = childenv.hint(record)    # #907: a variable this run no longer gets may be why it did not finish
+        # #907 / #909: a variable this run no longer gets may be why it did not finish
+        said = childenv.hint(record, load_config())
         if said:
             out["hint"] = ((out["hint"] + "; ") if out.get("hint") else "") + said
     note = stop_note(record)
