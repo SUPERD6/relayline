@@ -13,7 +13,9 @@ stdin = sys.stdin.read() if "-p" in argv else ""
 log = os.environ.get("FAKE_LOG")
 if log:
     with locked_append(log) as f:
-        f.write(json.dumps({"agent": "gemini", "argv": argv, "prompt": stdin, "depth": os.environ.get("CCX_DEPTH")}) + "\n")
+        f.write(json.dumps({"agent": "gemini", "argv": argv, "prompt": stdin, "depth": os.environ.get("CCX_DEPTH"),
+                            # names only, of the test's own fake values (#909)
+                            "fake_vars": sorted(k for k, v in os.environ.items() if v.startswith("fake-"))}) + "\n")
 if argv[:1] in (["--version"], ["-v"]):
     print("0.65.0"); sys.exit(0)
 
