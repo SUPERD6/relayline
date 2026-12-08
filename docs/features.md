@@ -1107,7 +1107,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   sub-agent of a lead that runs on a provider, when ccx recognises that lead's address) starts without anyone's. Each
   attempt in run.json says which rule applied (`env_rule`) and lists the names withheld (`env_withheld`).
 - `security.env_pass` names variables to pass on anyway: `ccx config set security.env_pass "GEMINI_API_KEY;ZAI_API_KEY"`
-  (the whole list is replaced; names only, no wildcards; it applies to every sub-agent). A provider run, and Claude
+  (the whole list is replaced; names only, no wildcards; it applies to every sub-agent; with `env_scrub = false` it
+  does nothing, since nothing is withheld then beyond what was before). A provider run, and Claude
   under a provider lead, never get a Claude or OpenAI login or address this way. A task or an MCP server inside a
   sub-agent that needs another vendor's key (say, tests that call OpenAI from a Claude sub-agent) needs it here; such
   tests may otherwise skip silently inside the sub-agent while ccx's own `--check` sees your full environment.
@@ -1115,7 +1116,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `CODEX_HOME`, else `~/.codex`) or on its command line point to, and `AWS_BEARER_TOKEN_BEDROCK` when the selected
   provider is Amazon Bedrock. Not read: the task directory's `.codex/config.toml`, a relative `CODEX_HOME`, profile
   files, and the user config in runs that start Codex with `--ignore-user-config` (low effort). A config that cannot
-  be parsed passes nothing extra, with a warning.
+  be parsed passes nothing extra, with a warning. Known cost: if Bedrock is chosen only in a profile file
+  (`<name>.config.toml`, `--profile`), put `AWS_BEARER_TOKEN_BEDROCK` in `security.env_pass` yourself; the receipt
+  does not name it.
 - The receipt of a run that did not finish (quota, timeout and the like aside) names the withheld Gemini and provider
   keys, never a Claude or OpenAI login: for a native sub-agent it prints the `security.env_pass` command; for a
   provider run, add `NAME = "$NAME"` to that provider's `env` table (it then goes to the provider's server; never put

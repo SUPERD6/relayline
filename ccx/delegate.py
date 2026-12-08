@@ -2102,7 +2102,7 @@ def exit_ok(record: dict) -> bool:
                                                               "no_changes", "no_answer")
 
 
-def compact(record: dict) -> dict:
+def compact(record: dict, cfg: dict | None = None) -> dict:
     """What the orchestrator actually reads. Keep it small."""
     r = record.get("result") or {}
     tok = ledger.sum_usage(record["attempts"])
@@ -2333,7 +2333,12 @@ def compact(record: dict) -> dict:
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
     if not out["ok"] and record.get("state") != "running":
         # #907 / #909: a variable this run no longer gets may be why it did not finish
-        said = childenv.hint(record, load_config())
+        if cfg is None and any(a.get("env_withheld") for a in record.get("attempts") or []):
+            try:
+                cfg = load_config()
+            except (OSError, ValueError):      # a broken tiers.toml must not take the receipt with it
+                pass
+        said = childenv.hint(record, cfg)
         if said:
             out["hint"] = ((out["hint"] + "; ") if out.get("hint") else "") + said
     note = stop_note(record)

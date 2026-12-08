@@ -1,8 +1,9 @@
 """Which environment variables are whose login, and what a sub-agent's process does not get.
 
 One table for delegate._child_env (provider runs, #907; native sub-agents, #909) and for quota.subscription_env, so
-they cannot drift apart. Names only: no variable's value is read here, and names are compared ignoring case (Windows
-does). From a Codex config.toml only variable names and which provider is selected are taken.
+they cannot drift apart. It works on names, compared ignoring case (Windows does). The only values it reads are
+CODEX_HOME / USERPROFILE / HOME, to find Codex's config.toml; what it passes on (security.env_pass) keeps its value
+unread. From that file only variable names and which provider is selected are taken.
 """
 from __future__ import annotations
 
@@ -193,19 +194,34 @@ def _codex_user_config(env: dict) -> tuple[dict, str | None]:
         return {}, note
 
 
+def _config_values(argv: list[str]) -> list[str]:
+    """The key=value of every config override on a Codex command line: the item after -c / --config, or glued to it
+    (all five spellings took effect with codex-cli 0.172.0, `features list`, 2026-12-08). Nothing else on the line."""
+    values, items = [], (str(a) for a in argv)
+    for arg in items:
+        if arg in ("-c", "--config"):
+            values.append(next(items, ""))
+        elif arg.startswith("--config="):
+            values.append(arg.removeprefix("--config="))
+        elif arg.startswith("-c"):
+            values.append(arg.removeprefix("-c").removeprefix("="))
+    return values
+
+
 def codex_names(env: dict, argv: list[str]) -> tuple[set[str], str | None]:
     """(names a native Codex run is set up to read, a note): env_key / env_http_headers of every provider in the
     person's config.toml and on the command line, and the Bedrock token when the selected provider is Bedrock.
     With --ignore-user-config in the argv Codex does not use that file, so neither does this."""
     data, note = ({}, None) if "--ignore-user-config" in argv else _codex_user_config(env)
-    names = _table_names(data) | args_key_names({"args": argv})
+    overrides = _config_values(argv)
+    names = _table_names(data) | args_key_names({"args": overrides})
     selected = data.get("model_provider")
     profiles, current = data.get("profiles"), data.get("profile")       # before Codex 0.134
     profile = profiles.get(current) if isinstance(profiles, dict) and isinstance(current, str) else None
     if isinstance(profile, dict):
         selected = profile.get("model_provider", selected)
-    for arg in argv:
-        selected = _override(str(arg), "model_provider").get("model_provider", selected)
+    for value in overrides:
+        selected = _override(value, "model_provider").get("model_provider", selected)
     if selected in CODEX_BEDROCK:
         names |= set(SHARED_LOGIN)
     return names, note
@@ -244,9 +260,14 @@ def withheld(before: dict, after: dict, child: dict) -> list[str]:
     return sorted(k for k in before.keys() - after.keys() if k.upper() not in present | quiet)
 
 
-def _pass_advice(names: set, cfg: dict) -> str:
-    """How to pass `names` on: the whole new list, since `ccx config set` replaces it."""
-    current = [str(n) for n in (cfg.get("security") or {}).get("env_pass") or []]
+def _pass_advice(names: set, cfg: dict | None) -> str:
+    """How to pass `names` on: the whole new list, since `ccx config set` replaces it. No command when the current
+    list is unknown (`cfg` None: unreadable settings) or is not a list of names: it would be a wrong one."""
+    try:
+        current = (cfg.get("security") or {}).get("env_pass", [])
+        check_names(current)
+    except (AttributeError, ValueError):
+        return "security.env_pass could not be read, so no command is suggested"
     if any(n.upper() in NEVER_SUGGESTED for n in current):      # printing the list would name a login
         return ("if the task needs one, add its name to security.env_pass (`ccx config set` replaces the whole list: "
                 "keep what is already there)")
@@ -264,7 +285,6 @@ def hint(record: dict, cfg: dict | None = None) -> str:
     only those it got before #907 are named (none with the shipped providers)."""
     if record.get("kind") in UNRELATED_KINDS:
         return ""
-    cfg = cfg or {}
     providers: dict[str, set] = {}
     native: dict[str, set] = {}
     claude: set = set()

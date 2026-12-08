@@ -1810,11 +1810,11 @@ def run_detail(p: Paths, run_id: str) -> dict:
     from .delegate import compact
     from .ledger import load_run
     rec = load_run(p, run_id)
-    out = compact(rec)
+    cfg = load_config(p)
+    out = compact(rec, cfg)
     out["cwd"], out["mode"], out["ts"] = rec.get("cwd"), rec.get("mode"), rec.get("ts")
     out["logs"] = str(p.runs / run_id)
     from . import ledger
-    cfg = load_config(p)
     out["billing"] = {"mode": ledger.billing_config(cfg)["mode"]}
     booked = next((r for r in ledger.rows(p) if not r.get("type") and r.get("run_id") == run_id), None)
     out["quota_units"] = ledger.row_quota(booked) if booked is not None else _quota_units(rec, cfg)

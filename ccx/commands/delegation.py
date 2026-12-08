@@ -1073,13 +1073,13 @@ def cmd_batch(a) -> int:
             bad.append(not exit_ok(rec))
             if rec.get("kind") == "env":
                 env_hit.append(rec["run_id"])
-            return compact(rec), rec
+            return compact(rec, cfg), rec
         results = lanes.run_lanes(lane_list, step, lanes.limits(cfg), threads)
         _out({"results": results, "do_yourself": skipped, "lanes": len(lane_list), **extra})
         return 0 if not any(bad) else 2
     with ThreadPoolExecutor(max_workers=threads) as ex:
         recs = list(ex.map(lambda r: run(r, p), reqs))
-    results = [compact(rec) for rec in recs]
+    results = [compact(rec, cfg) for rec in recs]
     _out({"results": results, "do_yourself": skipped, **extra})
     return 0 if all(exit_ok(rec) for rec in recs) else 2
 
@@ -1093,7 +1093,7 @@ def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, ex
         try:
             if len(idx) == 1:
                 rec = run(reqs[idx[0]], p)
-                return [(idx[0], compact(rec), exit_ok(rec))]
+                return [(idx[0], compact(rec, cfg), exit_ok(rec))]
             rs, ts = [reqs[i] for i in idx], [tasks[i] for i in idx]
             rec = run(merge.merged_request(rs, ts), p)
             got = merge.finish(rec, rs, ts, p, cfg)

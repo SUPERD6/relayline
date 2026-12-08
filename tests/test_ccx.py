@@ -354,7 +354,7 @@ class TestDelegation(Env):
         fake = {"run_id": "r", "ok": True}
         with mock.patch.dict(os.environ, {"CCX_HUB": str(self.hub)}), \
                 mock.patch.object(delegation, "run", side_effect=lambda r, p: seen.append(r) or fake), \
-                mock.patch.object(delegation, "compact", side_effect=lambda rec: rec), \
+                mock.patch.object(delegation, "compact", side_effect=lambda rec, cfg=None: rec), \
                 mock.patch.object(delegation, "_out"):
             delegation.cmd_batch(argparse.Namespace(plan=str(f), caller="claude"))
         got = {r.label: (r.review, r.risk) for r in seen}

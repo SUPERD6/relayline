@@ -260,8 +260,10 @@ dsh    = { model = "deepseek-v4-pro", effort = "max" }
 # false 恢复原来的继承方式。
 env_scrub = true
 # Names passed on although the list would withhold them, e.g. ["GEMINI_API_KEY"]. Yours replaces this list. A provider
-# run, and Claude under a provider lead, never get a Claude or OpenAI login or address this way.
+# run, and Claude under a provider lead, never get a Claude or OpenAI login or address this way. It does nothing when
+# env_scrub = false.
 # 名单上要照样传给子智能体的变量名；整个替换，不叠加。接第三方模型的运行拿不到这样放行的 Claude / OpenAI 登录和地址。
+# env_scrub = false 时 env_pass 不起作用。
 env_pass = []
 # Experimental. Claude: tool denies, not OS isolation. Codex: a permission profile with filesystem deny (beta;
 # on Windows only the elevated sandbox enforces it, with DENY ACLs that stay). See docs/credential-guard.md.
