@@ -1760,7 +1760,8 @@ def register(sub) -> None:
     b = sub.add_parser("batch", help="run independent tasks in parallel from plan.json",
                        epilog="See also `ccx q add --plan` + `ccx q run` (experimental): a queue kept on disk that "
                        "waits for `deps`, which batch ignores; it does not keep per-task cwd, tier, model, effort or "
-                       "review, and has no --merge.")
+                       "review, and has no --merge (small pieces as one run). Its worktree pieces land with "
+                       "`ccx q accept`.")
     b.add_argument("plan")
     b.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"])
     b.add_argument("--lanes", type=int, metavar="N", help="warm lanes: pieces for the same project and agent share "
@@ -1774,8 +1775,8 @@ def register(sub) -> None:
     b.add_argument("--force", action="store_true", help="delegate even with routing.mode off")
     b.set_defaults(fn=cmd_batch)
     ro = sub.add_parser("route", help="which agent/model/effort for a task (rubric -> task-routing)",
-                        epilog="See also `ccx propose`: the same options and estimate, but it needs --lead, records an "
-                        "offer to delegate and prints that offer instead of the full route.")
+                        epilog="See also `ccx propose`: the same estimate, but it needs --lead and the rubric or "
+                        "--minutes, records an offer to delegate and prints that offer instead of the full route.")
     ro.add_argument("text", nargs="*", help="the task description (used to recommend read or write)")
     ro.add_argument("--role", type=role_name, help="constrain the pick to a configured role")
     ro.add_argument("--cwd", help="project whose role overrides to read")
@@ -1800,8 +1801,8 @@ def register(sub) -> None:
     ro.set_defaults(fn=cmd_route)
     pr = sub.add_parser("propose", help="before offering to delegate a large, checkable task: the estimate, one "
                         "line to say, and a record of the offer (H12)",
-                        epilog="See also `ccx route`: the same options and estimate, the full route, "
-                        "no offer recorded.")
+                        epilog="See also `ccx route` (propose takes route's options plus --no/--stats/--days): the "
+                        "same estimate, the full route, no offer recorded.")
     for act in ro._actions:                    # the same flags as `ccx route`
         if act.dest != "help":
             pr._add_action(act)
