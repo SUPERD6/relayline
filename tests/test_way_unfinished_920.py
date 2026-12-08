@@ -1,5 +1,5 @@
 """#920: `ccx way` starts nothing after a build or fix run that did not finish its work, and does not call the whole
-way done. A fake runner only: no agent CLI, no real hub."""
+way done. A fake runner, and the fake CLIs for the exit code: no agent CLI, no real hub."""
 import json
 import sys
 import types
@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import ways  # noqa: E402
+from test_ways import WayEnv  # noqa: E402
 
 PLAN_BUILD = {"way": "plan_build", "roles": {"planner": "claude", "builder": "codex"}}
 SOLO = {"way": "solo", "roles": {"builder": "codex"}}
@@ -18,6 +19,7 @@ DONE = {"ok": True, "session_id": "s1", "result": {"status": "done", "summary": 
 # (the run record's own fields, the way's state, a word its error must carry)
 UNFINISHED = {
     "failed": ({"ok": True, "session_id": "s1", "result": {"status": "failed"}}, "failed", "status failed"),
+    # on purpose: a partial build is not finished either. Too strict one day? `unfinished` in ccx/ways.py decides
     "partial": ({"ok": True, "session_id": "s1", "result": {"status": "partial"}}, "failed", "status partial"),
     "blocked": ({"ok": True, "session_id": "s1", "result": {"status": "blocked"}}, "failed", "status blocked"),
     "quota": ({"ok": False, "kind": "quota", "session_id": "s1", "result": None}, "failed", "quota"),
@@ -105,3 +107,28 @@ def test_finished_solo_build_is_done_as_before(tmp_path):
     out = run_way(tmp_path, SOLO, [DONE])
     assert (steps(out), out["state"]) == (["build"], "done")
     assert "error" not in out
+
+
+@pytest.mark.parametrize("status, state, ran", [("done", "done", ["plan", "build", "accept"]),
+                                                ("partial", "failed", ["plan", "build"])], ids=["done", "partial"])
+def test_no_changes_label_leaves_it_to_the_status(tmp_path, status, state, ran):
+    """`no_changes` is only a label on a run (delegate puts it on done and on partial): done still goes to acceptance,
+    partial does not."""
+    rec = {**DONE, "kind": "no_changes", "no_changes": True, "result": {"status": status, "summary": "built"}}
+    out = run_way(tmp_path, PLAN_BUILD, [rec], review="pass")
+    assert (steps(out), out["state"]) == (ran, state)
+
+
+class TestWayExitCode(WayEnv):
+    """Through `ccx way` itself (cmd_way), with the fake CLIs."""
+
+    def visible(self, code, env):
+        return self.j("way", "--risk", "visible", "--with", "codex,claude", "change x to 2", env=env, code=code)
+
+    def test_unfinished_build_exits_1(self):
+        out = self.visible(1, {"FAKE_STATUS_CODEX": "blocked"})
+        self.assertEqual((steps(out), out["state"]), (["plan", "build"], "failed"))
+
+    def test_finished_way_exits_0(self):
+        out = self.visible(0, {"FAKE_WRITE": "a.py=x = 2\n"})
+        self.assertEqual((steps(out), out["state"]), (["plan", "build", "accept"], "done"))
