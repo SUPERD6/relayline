@@ -584,10 +584,12 @@ class TestSharedFolderEndToEnd(Env):
         assert (self.work / "mine.py").read_text(encoding="utf-8") == "orig\n"
 
 
-    def test_a_resume_after_a_tool_cache_is_named_with_the_order_that_takes_it_all_back(self):
+    def test_a_resume_after_an_edit_in_between_is_named_with_the_order_that_takes_it_all_back(self):
+        # (#890: a tool cache alone no longer breaks it that way: the resume is undone with the first run, see
+        # test_undo_chain_gap_890.py. An edit of a tracked file in between still does.)
         for args in (("init", "-q"), ("config", "user.email", "t@e.invalid"), ("config", "user.name", "t")):
             _git(self.work, *args)
-        for n in ("mine.py", "helpers.py"):
+        for n in ("mine.py", "helpers.py", "lead.txt"):
             (self.work / n).write_text("orig\n", encoding="utf-8")
         _git(self.work, "add", "-A")
         _git(self.work, "commit", "-qm", "init")
@@ -595,7 +597,7 @@ class TestSharedFolderEndToEnd(Env):
         r = self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "write", "--review", "off",
                      "edit", env={"FAKE_WRITE": "mine.py=by agent;new_a.py=first"})
         first = json.loads(r.stdout)["run_id"]
-        (self.work / "cache.bin").write_text("left by running the tests", encoding="utf-8")    # not ignored
+        (self.work / "lead.txt").write_text("the lead's edit\n", encoding="utf-8")             # a tracked file
         r = self.ccx("resume", first, "more", "--review", "off",
                      env={"FAKE_WRITE": "mine.py=again;helpers.py=by the resume;resume_new.py=x"})
         second = json.loads(r.stdout)["run_id"]
@@ -609,7 +611,7 @@ class TestSharedFolderEndToEnd(Env):
         self.ccx("undo", first, "--apply")
         now = {f.name: f.read_text(encoding="utf-8") for f in self.work.iterdir()
                if f.is_file() and not f.name.startswith(".")}
-        self.assertEqual(now, {"mine.py": "orig\n", "helpers.py": "orig\n", "cache.bin": "left by running the tests"})
+        self.assertEqual(now, {"mine.py": "orig\n", "helpers.py": "orig\n", "lead.txt": "the lead's edit\n"})
 
     def test_apply_exits_2_and_changes_nothing_when_a_tracked_path_is_a_folder(self):
         for args in (("init", "-q"), ("config", "user.email", "t@e.invalid"), ("config", "user.name", "t")):
