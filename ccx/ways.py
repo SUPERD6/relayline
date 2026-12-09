@@ -265,10 +265,26 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                              "usd": round(_usd(rec), 6)})
         return rec
 
+    def unfinished(name: str, rec: dict) -> bool:
+        """#920: did this build or fix run not finish? Then say so on `out`; nothing is started after it. A `ccx stop`
+        counts also when the run still ended ok with only stop_requested set (#849)."""
+        status = (rec.get("result") or {}).get("status")
+        if rec.get("kind") == "user_stopped" or rec.get("stop_requested"):
+            out.update(state="stopped", error=f"stopped by `ccx stop` at the {name} step ({rec.get('to')})")
+        elif rec.get("ok") and status == "done":
+            return False
+        else:
+            words = [f"kind {rec['kind']}"] if rec.get("kind") not in (None, "ok") else []
+            words += [f"status {status}"] if status not in (None, "done") else []
+            out.update(state="failed", error=f"the {name} step ({rec.get('to')}) did not finish: "
+                                             f"{', '.join(words) or 'no result'}")
+        return True
+
     if way == "solo":
         rec = step("build", runner(to=roles["builder"], brief=brief, mode="write", check=check, risk=risk, label=label,
                                    **common))
         out.update(result=_brief_result(rec), run_id=rec["run_id"])
+        unfinished("build", rec)
     elif way == "plan_build":
         plan = step("plan", runner(to=roles["planner"], brief=PLAN.format(wid=wid, task=brief), mode="read",
                                    review="off", allow_subagents=False, fallback=False, label=f"way:{wid}:plan",
@@ -284,6 +300,8 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                                                                              plan=plan_text),
                                      mode="write", check=check, review="off", label=label, **common))
         for rnd in (0, 1):
+            if unfinished(("build", "fix")[rnd], build):
+                break
             diff = _diff(p, build)
             acc_brief = review.brief(build["run_id"], brief + "\n\n## The plan it was given\n" + plan_text,
                                      (build.get("result") or {}).get("summary", ""), diff, max_diff,
@@ -339,7 +357,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             out.update(run_id=recs[slot]["run_id"], result=_brief_result(recs[slot]))
         out["next"] = ("merge the picked branch yourself (nothing is merged automatically); remove the other "
                        "worktree with `git worktree remove`")
-    out["state"] = "done" if out.get("run_id") else "failed"
+    out.setdefault("state", "done" if out.get("run_id") else "failed")
     return _done(p, out)
 
 
