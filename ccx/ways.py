@@ -271,12 +271,20 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                              **_missing(sum(a.get("ae_usd") is None for a in rec.get("attempts") or []))})
         return rec
 
-    def unfinished(name: str, rec: dict) -> bool:
-        """#920: did this build or fix run not finish? Then say so on `out`; nothing is started after it. A `ccx stop`
-        counts also when the run still ended ok with only stop_requested set (#849)."""
-        status = (rec.get("result") or {}).get("status")
+    def stopped(name: str, rec: dict) -> bool:
+        """#923: did `ccx stop` end this step? Then say so on `out`; nothing is started after it. A `ccx stop` counts
+        also when the run still ended ok with only stop_requested set (#849). Every step is looked at, not only the
+        builds (#920)."""
         if rec.get("kind") == "user_stopped" or rec.get("stop_requested"):
             out.update(state="stopped", error=f"stopped by `ccx stop` at the {name} step ({rec.get('to')})")
+            return True
+        return False
+
+    def unfinished(name: str, rec: dict) -> bool:
+        """#920: did this build or fix run not finish? Then say so on `out`; nothing is started after it."""
+        status = (rec.get("result") or {}).get("status")
+        if stopped(name, rec):
+            pass
         elif rec.get("ok") and status == "done":
             return False
         else:
@@ -296,6 +304,8 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                                    review="off", allow_subagents=False, fallback=False, label=f"way:{wid}:plan",
                                    **common))
         res = plan.get("result") or {}
+        if stopped("plan", plan):
+            return _done(p, out)
         if not plan.get("ok") or res.get("status") != "done":
             out.update(state="failed", error=f"the planner ({roles['planner']}) did not finish")
             return _done(p, out)
@@ -321,6 +331,8 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             build["review"] = {**v, "reason": "planner acceptance (plan_build)", "by": roles["planner"],
                                "run_id": acc.get("run_id"), "usd": round(_usd(acc), 6)}
             _save_record(p, build)
+            if stopped("accept", acc):
+                break
             if v["verdict"] != "issues" or rnd == 1 or not build.get("session_id"):
                 break
             # the planner's [must] items whole (review.ISSUE_FULL_CHARS each), as delegate's fix round gets them
@@ -340,8 +352,12 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             recs[slot] = step(f"build {slot}", runner(to=agent, brief=brief, mode="write", check=check,
                                                       worktree=True, review="off", fallback=False,
                                                       label=f"{label}:{slot}" if label else "", **common))
+            if stopped(f"build {slot}", recs[slot]):
+                break
         done = {k: r for k, r in recs.items() if r.get("ok") and (r.get("result") or {}).get("status") == "done"}
-        if len(done) < 2:
+        if out.get("state") == "stopped":   # #923: no second version after a stop, and no comparison
+            out["pick"] = {"slot": None, "why": "stopped by `ccx stop`: no version was picked"}
+        elif len(done) < 2:
             out["pick"] = {"slot": next(iter(done), None), "why": "only one version finished" if done
                            else "neither version finished"}
         else:
@@ -361,7 +377,9 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                                "branch": f"ccx/{r.get('run_id')}"} for k, r in recs.items()}
         if slot:
             out.update(run_id=recs[slot]["run_id"], result=_brief_result(recs[slot]))
-        out["next"] = ("merge the picked branch yourself (nothing is merged automatically); remove the other "
+        out["next"] = ("stopped: nothing is picked or merged; look at the worktrees in `versions`, remove them with "
+                       "`git worktree remove`" if out.get("state") == "stopped" else
+                       "merge the picked branch yourself (nothing is merged automatically); remove the other "
                        "worktree with `git worktree remove`")
     out.setdefault("state", "done" if out.get("run_id") else "failed")
     return _done(p, out)
