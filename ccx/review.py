@@ -599,8 +599,10 @@ def _covers(check: dict | None, cwd: Path, snap: dict | None, edited: list[str],
 def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check: dict | None = None,
           edited: list[str] | None = None, static: str = "", cwd: Path | None = None,
           focus: dict | None = None, covers: dict | None = None, rubric: bool = True,
-          repro: bool = False, self_checked: bool = False) -> str:
-    """The reviewer's brief. `repro` ([review] must_needs_repro on, ccx's check passed): a [must] needs a `repro:`.
+          repro: bool = False, self_checked: bool = False, plan: str = "") -> str:
+    """The reviewer's brief. `plan` (`ccx way` plan_build): its own section after the task, never cut (the task's
+    limit is not shared with it, #921).
+    `repro` ([review] must_needs_repro on, ccx's check passed): a [must] needs a `repro:`.
     `edited` (default: found in `diff`) names pre-existing test files the change edited;
     `static`: what ccx's own static checks found (namecheck), as weak evidence under Checks.
     `covers` (coverage.summarize of the acceptance command): which test files it runs, which the agent wrote.
@@ -609,7 +611,7 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
     `self_checked` (P0-8): the check ran only tests the agent wrote or changed: SELF_CHECKED_LINE under Checks."""
     if focus:
         return _focus_brief(run_id, task, summary, diff, max_chars, check, edited, static, focus, covers, rubric,
-                            repro, self_checked)
+                            repro, self_checked, plan)
     edited = edited_tests(diff) if edited is None else edited
     ed = (f"\nExisting tests edited: {', '.join(edited[:8])} — check the task requires it; an existing assertion "
           f"changed to fit the new code without the task asking for it is a [must] (b)." if edited else "")
@@ -643,20 +645,23 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
             context = code_context(cwd, diff, max_chars - len(shown), (check or {}).get("cmd") or "")
         except (OSError, ValueError, RecursionError, re.error):
             context = ""
-    return BRIEF.format(mark=MARK, run_id=run_id, task=task.strip()[:2000], summary=(summary or "")[:800],
+    task = task.strip()[:2000]
+    if plan:
+        task += "\n\n## The plan it was given\n" + plan.rstrip()
+    return BRIEF.format(mark=MARK, run_id=run_id, task=task, summary=(summary or "")[:800],
                         diff=shown or "(empty)", cut=cut, check=ran, edited=ed + static, context=context,
                         coverage=COVERAGE_RUBRIC if rubric else NO_COVERAGE_RUBRIC)
 
 
 def _focus_brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check: dict | None,
                  edited: list[str] | None, static: str, focus: dict, covers: dict | None = None,
-                 rubric: bool = True, repro: bool = False, self_checked: bool = False) -> str:
+                 rubric: bool = True, repro: bool = False, self_checked: bool = False, plan: str = "") -> str:
     """brief() for a fix round's review with [review] fix_rereview = "focus": the whole change (or, past max_chars,
     a note that only the fix is shown), then the first review's problems and the fix alone, and FOCUS_ANSWER."""
     edited = edited_tests(diff) if edited is None else edited
     too_big = len(diff) > max_chars
     full = brief(run_id, task, summary, FOCUS_TOO_BIG.format(n=max_chars) if too_big else diff, max_chars, check,
-                 edited, static, covers=covers, rubric=rubric, repro=repro, self_checked=self_checked)
+                 edited, static, covers=covers, rubric=rubric, repro=repro, self_checked=self_checked, plan=plan)
     delta = focus.get("delta") or ""
     dmax = max_chars if too_big else max(4000, max_chars - len(diff))
     dcut = f"; cut to {dmax} characters, open the files for the rest" if len(delta) > dmax else ""
