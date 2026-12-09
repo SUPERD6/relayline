@@ -43,8 +43,11 @@ def cmd_way(a) -> int:
         _out({**choice, "kind": kind, "next": "two_versions: ask the person, then run with --yes" if choice["needs_yes"]
               else "run the same command without --dry-run"})
         return 0
+    # same reading as the review of a plain `ccx run` (review.py): [review] max_diff_chars, 12000 when unset;
+    # a value int() cannot read raises ValueError, which main() reports, before anything is run (#934)
+    max_diff = int((cfg.get("review") or {}).get("max_diff_chars", 12000))
     out = ways.run(p, brief, choice, cwd=Path(a.cwd).resolve() if a.cwd else Path.cwd().resolve(), check=a.check,
-                   caller=caller, risk=a.risk, kind=kind, yes=a.yes, label=a.label or "")
+                   caller=caller, risk=a.risk, kind=kind, yes=a.yes, label=a.label or "", max_diff=max_diff)
     _out(out)
     return 0 if out.get("state") == "done" else 1
 
