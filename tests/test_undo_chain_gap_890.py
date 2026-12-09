@@ -405,6 +405,19 @@ def test_a_failing_gap_check_costs_the_resume_nothing_but_the_gap(env, monkeypat
     assert snap["chain_gap_error"].startswith("UnicodeDecodeError: ") and len(snap["chain_gap_error"]) < 300
 
 
+def test_a_resume_that_joins_the_chain_does_not_inherit_chain_gap_error(env, monkeypatch):
+    repo, p = env                                                                # (#948 review)
+    first_run(repo, p)
+    cache(repo)
+    with monkeypatch.context() as m:
+        m.setattr(workspace, "_meets_tracked", lambda *a, **k: 1 / 0)
+        second = resume(repo, p, SECOND, FIRST)
+    assert "chain_gap_error" in second
+    third = resume(repo, p, THIRD, SECOND)                                       # tree unchanged: joins SECOND's chain
+    assert third["chain_from"] == SECOND
+    assert "chain_gap_error" not in third and "chain_gap" not in third
+
+
 def test_a_gap_check_that_works_leaves_no_error_field(env):
     repo, p, snap = after_cache(env)
     assert "chain_gap" in snap and "chain_gap_error" not in snap

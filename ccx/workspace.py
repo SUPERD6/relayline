@@ -931,7 +931,8 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
                 snap["chain_gap"] = gap
         return snap
     # chain_gap is about how *that* run broke away from its predecessor, not about this link
-    snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap")}
+    # chain_gap_error is likewise about how that run broke away (#948), not about this link's own check
+    snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error")}
     snap["chain_from"] = inherited.get("chain_from") or prev_id
     return snap
 
@@ -1177,8 +1178,9 @@ def _gap_ok(snap: dict) -> bool:
 
 
 def _gap_added(snap: dict) -> list[str]:
-    """The names in a run's `chain_gap.added`, or [] when that is missing or not a list of names (a damaged record
-    says nothing; it must not make `ccx undo` fail)."""
+    """The names in a run's `chain_gap.added`: only the string items of it, in order ([] when it is missing or not a
+    list at all). A damaged record must not make `ccx undo` fail; the record as a whole is judged by `_gap_ok`
+    (a list with a non-string item does not pass it, so such a run is not taken along)."""
     g = snap.get("chain_gap")
     added = g.get("added") if isinstance(g, dict) else None
     return [n for n in added if isinstance(n, str)] if isinstance(added, list) else []
