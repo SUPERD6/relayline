@@ -53,3 +53,17 @@ def test_brief_without_a_plan_is_unchanged(task_chars):
         mark=review.MARK, run_id="r1", task="x" * min(task_chars, 2000), summary="did it", diff="+x", cut="",
         check="No acceptance command was given; nobody ran the tests for you.", edited="", context="",
         coverage=review.COVERAGE_RUBRIC)
+    assert review.brief("r1", "  " + "x" * task_chars + "\n", "did it", "+x", 100, plan="") == got
+
+
+def test_focus_brief_carries_the_plan_and_is_unchanged_without_one():
+    focus = {"issues": ["[must] a.py:1 — wrong"], "delta": "+y"}
+    plain = review.brief("r1", "task", "did it", "+x", 100)
+    head = review.FOCUS_HEAD.format(issues="1. [must] a.py:1 — wrong", cut="", delta="+y")
+    without = review.brief("r1", "task", "did it", "+x", 100, focus=focus)
+    assert without == plain.replace("\n## Checks\n", head + "\n## Checks\n").replace(
+        "## Answer\n", "## Answer\n" + review.FOCUS_ANSWER)
+    got = review.brief("r1", "task", "did it", "+x", 100, focus=focus, plan="P")
+    assert got == without.replace("task\n\n## What it says it did\n",
+                                  "task\n\n## The plan it was given\nP\n\n## What it says it did\n", 1)
+    assert got != without
