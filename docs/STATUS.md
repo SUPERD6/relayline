@@ -15,11 +15,11 @@ changes: [CHANGELOG](../CHANGELOG.md) + [per-PR notes](../changes/README.md); pl
 
 - A native sub-agent no longer starts with other vendors' login variables (#918, for #909; **default on**, `security.env_pass` lets names through, `security.env_scrub = false` turns it off). Likewise a provider run (#915) and a Qwen lead's endpoint and key (#914).
 - `ccx way` stops, and no longer reports done, when a build or fix round did not finish (#926, for #920); a step of unknown cost is no longer counted as $0 and the total is marked as a floor (#925, for #922).
-- **Reviewed, waiting for tests, not merged:** with a task over 2000 characters the acceptor still sees the whole plan (#935, for #921).
 - `ccx stop` ends a running check and baseline run (#912); `ccx undo` no longer overwrites its own backup of a file it both restores and moves aside (#913).
 - Model names the code needs are read from `[tiers]`, same result with the shipped table (#929); shorter help: first screen 15 → 13 commands, experimental entries marked, overlapping ones point to each other, no command or option removed or changed (#927).
 - `ccx doctor` says which to use for what when OpenAI's codex-plugin-cc is installed (#931, first step of #930).
 - CI and tests only: a closing-keyword check (#906); a flaky Windows test (#932, for #916).
+- **Not merged yet — reviewed, waiting for tests:** with a task over 2000 characters the acceptor still sees the whole plan (#935, for #921).
 
 **Also on main since 0.8.2:** the 12-03 defaults and read-mode items below, and earlier run, cost, speed and Windows fixes ([list](STATUS-archive.md#statusmd-as-of-2026-12-05-moved-here-on-2026-12-08)).
 
@@ -50,7 +50,7 @@ A feature counts as done when each of these is reported on its own:
 
 1. **Pipeline ([#917](https://github.com/SUPERD6/relayline/issues/917)):** six PRs, not before 12-13 and after #921 is merged; gives way to launch work.
 2. **More slimming that changes no behaviour ([#919](https://github.com/SUPERD6/relayline/issues/919)):** every settable key on the advanced page, a docs index page, an advanced section in the help of `route`, `propose`, `way`, `handoff`, settable keys declared in one place.
-3. **Queued known issues:** #890 (decided above), #923 (`ccx stop` on the other `ccx way` steps), #910 (no credential clean-up in `relay continue` and some custom providers; read from code); then #924, #900, #902, #911.
+3. **Queued known issues:** #890 (decided above), #923 (`ccx stop` on the other `ccx way` steps), #910 (no credential clean-up in `relay continue` and some custom providers; read from code) with #845 (still open; the check it asked for was posted on 12-05 and #910 is the gap left); then #924, #900, #902, #911.
 
 Dated [ROADMAP](ROADMAP.md) items stand: first real quota event (#526, #541; if none by 12-20 the validation post waits), newcomer walkthrough (#555), validation post 12-22 (#554), signal gate 01-09, public launch 2027-01-19.
 

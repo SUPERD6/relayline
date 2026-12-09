@@ -45,6 +45,7 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
   (the one exception: security fixes, [docs/engineering-standards.md](docs/engineering-standards.md) section 4).
 - A newly found security problem that someone else could exploit goes to the lead session first, which asks the
   maintainer before any public issue is opened; ones already public are fixed as usual (maintainer, 2026-12-05).
+  For such a finding this comes before "issues first" above.
 - The plan lives in [docs/ROADMAP.md](docs/ROADMAP.md) (tracker issue #528). Every task and phase hand-off goes through an issue or
   PR; when a result changes the plan, a PR updates `docs/ROADMAP*.md` and adds the reason to its adjustment log; the lead
   checks the roadmap once at the end of each phase.
