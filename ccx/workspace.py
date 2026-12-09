@@ -922,8 +922,11 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
                                     "review and undo count from its own start")
             try:
                 gap = _chain_gap(inherited, snap, state, prev_id) if after else None
-            except Exception:                  # noqa: BLE001 - only a record for undo: the run keeps its snapshot
+            except Exception as e:             # noqa: BLE001 - only a record for undo: the run keeps its snapshot
                 gap = None
+                # leave a trace (the kind of error and a short message only) so a missing chain_gap can be told
+                # from "nothing to record" (#943)
+                snap["chain_gap_error"] = f"{type(e).__name__}: {str(e)[:200]}"
             if gap:
                 snap["chain_gap"] = gap
         return snap
@@ -1169,7 +1172,16 @@ def _gap_ok(snap: dict) -> bool:
     """A usable `chain_gap`: the run it went on from, and the list of files added in between (without it nothing could
     be left alone: when in doubt, nothing joins)."""
     g = snap.get("chain_gap")
-    return isinstance(g, dict) and isinstance(g.get("after"), str) and isinstance(g.get("added"), list)
+    return (isinstance(g, dict) and isinstance(g.get("after"), str) and isinstance(g.get("added"), list)
+            and all(isinstance(n, str) for n in g["added"]))
+
+
+def _gap_added(snap: dict) -> list[str]:
+    """The names in a run's `chain_gap.added`, or [] when that is missing or not a list of names (a damaged record
+    says nothing; it must not make `ccx undo` fail)."""
+    g = snap.get("chain_gap")
+    added = g.get("added") if isinstance(g, dict) else None
+    return [n for n in added if isinstance(n, str)] if isinstance(added, list) else []
 
 
 def _may_join(p: Paths, names: list[str], group: set[str]) -> bool:
@@ -1184,7 +1196,9 @@ def _may_join(p: Paths, names: list[str], group: set[str]) -> bool:
                 done = json.loads((d / "undone.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 return False
-            if not (isinstance(done, dict) and done.get("undone_with") in group):
+            with_run = done.get("undone_with") if isinstance(done, dict) else None
+            # a damaged record (not a run id: a list, a dict, a number) says nothing: the run stays as it is
+            if not (isinstance(with_run, str) and with_run in group):
                 return False
         try:
             if _hard_verdict(ledger.load_run(p, name)):
@@ -1508,7 +1522,7 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         ends = _run_ends(p, run_id, snap, broken, joined if piece is None else None)
     # snapshot names come from undo_snapshot, which still lists them C-quoted; _unquote turns them into real names
     # (and leaves real names alone)
-    between = sorted({_unquote(n) for s in joined.values() for n in (s.get("chain_gap") or {}).get("added") or []})
+    between = sorted({_unquote(n) for s in joined.values() for n in _gap_added(s)})
     if joined and _meets_tracked(repo, base, between):    # a later gap's names may meet what *this* run's base tracks
         broken, joined, between = {}, {}, []
         ends = _run_ends(p, run_id, snap, broken)
@@ -1696,12 +1710,15 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         (p.runs / run_id / "undone.json").write_text(json.dumps(done), encoding="utf-8")
         ledger.append_event(p, {"type": "undo", "run_id": run_id, "reason": "undone", "wrong": wrong,
                                 "ts": time.time()})
-        for other in sorted(joined):             # #890: undone with this one: recorded as undone, never as wrong; what
-            # was left (the files the group changed that are left as they are, what was not moved) is the group's:
-            # the same lists as in this run's own record, so the page and later undos do not take it for clean
+        for other in sorted(joined):             # #890: undone with this one: recorded as undone, never as wrong. What
+            # was left (the files the group changed that are left as they are, what was not moved) is copied from
+            # this run's own record, so the file stays true about it. Only a record: the page reads `ts` only, and
+            # neither the page nor a later undo looks at `not_undone` / `not_moved` (#943). The lists are the whole
+            # group's, not this run's alone: `lists_scope` says so (written only when there is a list)
+            kept = {k: v for k, v in done.items() if k in ("not_undone", "not_moved")}
             (p.runs / other / "undone.json").write_text(
-                json.dumps({"ts": time.time(), "wrong": False, "undone_with": run_id, **{
-                    k: v for k, v in done.items() if k in ("not_undone", "not_moved")}}), encoding="utf-8")
+                json.dumps({"ts": time.time(), "wrong": False, "undone_with": run_id, **kept,
+                            **({"lists_scope": "group"} if kept else {})}), encoding="utf-8")
             ledger.append_event(p, {"type": "undo", "run_id": other, "reason": "undone", "wrong": False,
                                     "with": run_id, "ts": time.time()})
         if wrong and not _hard_verdict(ledger.load_run(p, run_id)):

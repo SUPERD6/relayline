@@ -401,6 +401,13 @@ def test_a_failing_gap_check_costs_the_resume_nothing_but_the_gap(env, monkeypat
     monkeypatch.setattr(workspace, "_meets_tracked", boom)
     snap = resume(repo, p, SECOND, FIRST)
     assert snap["chain_broken"] and snap["base"] and "chain_gap" not in snap     # the snapshot is still there
+    # #943: the failure leaves a trace in undo.json: the kind of error and a short message, nothing else
+    assert snap["chain_gap_error"].startswith("UnicodeDecodeError: ") and len(snap["chain_gap_error"]) < 300
+
+
+def test_a_gap_check_that_works_leaves_no_error_field(env):
+    repo, p, snap = after_cache(env)
+    assert "chain_gap" in snap and "chain_gap_error" not in snap
 
 
 @pytest.mark.parametrize("damage", ["no_added", "added_not_a_list", "after_not_a_name"])
@@ -418,6 +425,67 @@ def test_a_chain_gap_that_is_not_whole_joins_nothing(env, damage):
     dry = undo(p, FIRST)
     assert "also_undone" not in dry
     assert "__pycache__/mine.cpython-311.pyc" in dry["left_alone"] and "went on from this one" in json.dumps(dry)
+
+
+@pytest.mark.parametrize("added", [[1], [None, "__pycache__/mine.cpython-311.pyc"], [["a"]], [{"a": 1}]])
+def test_a_chain_gap_whose_names_are_not_all_strings_joins_nothing_and_does_not_fail(env, added):
+    repo, p, _ = after_cache(env)                                                # (#943)
+    f = p.runs / SECOND / "undo.json"
+    rec = json.loads(f.read_text(encoding="utf-8"))
+    rec["chain_gap"]["added"] = added
+    f.write_text(json.dumps(rec), encoding="utf-8")
+    dry = undo(p, FIRST)
+    assert "also_undone" not in dry and "went on from this one" in json.dumps(dry)
+    assert undo(p, FIRST, apply=True)["applied"] is True                        # undoing the first run still works
+
+
+@pytest.mark.parametrize("with_run", [["20261209-100002-r890b"], {"a": 1}, 5, True, None])
+def test_an_undone_with_that_is_not_a_run_id_keeps_the_run_out_and_does_not_fail(env, with_run):
+    repo, p, _ = after_cache(env)                                                # (#943)
+    (p.runs / SECOND / "undone.json").write_text(
+        json.dumps({"ts": time.time(), "wrong": False, "undone_with": with_run}), encoding="utf-8")
+    dry = undo(p, FIRST)
+    assert "also_undone" not in dry
+    assert undo(p, FIRST, apply=True)["applied"] is True
+
+
+@pytest.mark.parametrize("content", ["{not json", "", "[]", "null", "\"a string\""])
+def test_a_damaged_undone_json_keeps_the_run_out_and_does_not_fail(env, content):
+    repo, p, _ = after_cache(env)                                                # (#943)
+    (p.runs / SECOND / "undone.json").write_text(content, encoding="utf-8")
+    assert "also_undone" not in undo(p, FIRST)
+    assert undo(p, FIRST, apply=True)["applied"] is True
+
+
+def test_the_group_lists_in_a_taken_along_record_say_they_are_the_groups(env):
+    repo, p = env
+    first_run(repo, p)
+    cache(repo)
+    resume(repo, p, SECOND, FIRST)
+    put(repo / "mine.py", "the lead, afterwards\n")                              # left alone: a not_undone list exists
+    undo(p, FIRST, apply=True)
+    first = json.loads((p.runs / FIRST / "undone.json").read_text(encoding="utf-8"))
+    second = json.loads((p.runs / SECOND / "undone.json").read_text(encoding="utf-8"))
+    assert first["not_undone"] == second["not_undone"] == ["mine.py"]
+    assert "lists_scope" not in first and second["lists_scope"] == "group"      # #943: whose list it is
+
+
+def test_after_a_complete_redo_both_records_have_no_not_undone(env):
+    repo, p = env                                                                # (#943)
+    first_run(repo, p)
+    cache(repo)
+    resume(repo, p, SECOND, FIRST)
+    put(repo / "other.txt", "the lead's edit\n")                                # the next resume breaks, no gap
+    resume(repo, p, THIRD, SECOND)
+    undo(p, FIRST, apply=True)
+    for rid in (FIRST, SECOND):                                                  # the first pass left things behind
+        assert "mine.py" in json.loads((p.runs / rid / "undone.json").read_text(encoding="utf-8"))["not_undone"]
+    assert undo(p, THIRD, apply=True)["applied"] is True
+    assert undo(p, FIRST, apply=True)["also_undone"] == [SECOND]
+    for rid in (FIRST, SECOND):                                                  # now everything is back: clean
+        done = json.loads((p.runs / rid / "undone.json").read_text(encoding="utf-8"))
+        assert not done.get("not_undone") and not done.get("not_moved") and "lists_scope" not in done
+    assert text(repo / "mine.py") == "orig\n" and text(repo / "helpers.py") == "orig\n"
 
 
 def test_files_the_resume_said_it_changed_count_as_named(env):
