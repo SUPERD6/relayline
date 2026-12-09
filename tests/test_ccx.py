@@ -72,7 +72,21 @@ class Env(unittest.TestCase):
     def calls(self):
         if not self.log.exists():
             return []
-        return [json.loads(l) for l in self.log.read_text(encoding="utf-8").splitlines()]
+        # #916: a fake may be appending right now (a --bg run). On Windows its lock (fakes/fake_log.py) makes this read
+        # raise PermissionError; a read may also end in a half-written line (every writer ends one with "\n").
+        # Read again for ~1.5 s, then let the last read raise, or parse what is there.
+        import time
+        for _ in range(29):
+            try:
+                text = self.log.read_text(encoding="utf-8")
+                if not text or text.endswith("\n"):
+                    break
+            except PermissionError:
+                pass
+            time.sleep(0.05)
+        else:
+            text = self.log.read_text(encoding="utf-8")
+        return [json.loads(l) for l in text.splitlines()]
 
 
 class TestRouting(unittest.TestCase):
