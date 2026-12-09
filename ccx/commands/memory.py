@@ -560,7 +560,8 @@ def register(sub) -> None:
     m.set_defaults(fn=cmd_mem)
     c = sub.add_parser("ctx", help="per-project context file read by every sub-agent")
     csub = c.add_subparsers(dest="ctx_cmd", required=True)
-    csub.add_parser("init")
+    hlp = "create the project layer (.ccx/); same as `ccx project init`"
+    csub.add_parser("init", help=hlp, description=hlp)
     csub.add_parser("show")
     cadd = csub.add_parser("add")
     cadd.add_argument("text", nargs="+")
@@ -568,7 +569,8 @@ def register(sub) -> None:
     c.set_defaults(fn=cmd_ctx)
     pj = sub.add_parser("project", help="project layer (.ccx/): init, status, compact")
     pjs = pj.add_subparsers(dest="project_cmd", required=True)
-    pjs.add_parser("init")
+    hlp = "create the project layer (.ccx/); same as `ccx ctx init`"
+    pjs.add_parser("init", help=hlp, description=hlp)
     pjs.add_parser("status")
     pjs.add_parser("compact")
     pj.add_argument("--cwd")

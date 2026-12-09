@@ -569,8 +569,12 @@ def register(sub) -> None:
     rp.set_defaults(fn=cmd_report)
     cf = sub.add_parser("config", help="settings, e.g. the save/fast knob: ccx config set defaults.tradeoff 0.3")
     cfs = cf.add_subparsers(dest="config_cmd", required=True)
-    cs = cfs.add_parser("set"); cs.add_argument("key", choices=list(SETTINGS)); cs.add_argument("value")
-    cg = cfs.add_parser("get"); cg.add_argument("key", choices=list(SETTINGS))
+    keys = "all keys: `ccx config list` and the advanced page (docs/advanced.md)"
+    names = "Keys: " + ", ".join(SETTINGS)          # once, wrapped, below the options: `-h` still finds a key
+    cs = cfs.add_parser("set", epilog=names)
+    cs.add_argument("key", choices=list(SETTINGS), metavar="KEY", help=keys); cs.add_argument("value")
+    cg = cfs.add_parser("get", epilog=names)
+    cg.add_argument("key", choices=list(SETTINGS), metavar="KEY", help=keys)
     cfs.add_parser("list")
     cf.set_defaults(fn=cmd_config)
     rpr = sub.add_parser("repair", help="re-count ledger rows written before a counting fix (dry run unless --apply)")

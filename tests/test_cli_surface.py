@@ -108,7 +108,7 @@ def test_advanced_prints_every_group_like_help_all(capsys):
 def test_short_help_is_the_everyday_commands_only():
     short = cli.build_parser().format_help()
     every = short.split(NL + "Everyday:" + NL, 1)[1].split(NL + NL, 1)[0]
-    for n in ("run", "show", "verify", "q", "ui", "mem", "setup", "doctor", "lead"):
+    for n in ("run", "show", "verify", "ui", "mem", "setup", "doctor"):
         assert NL + "  " + n + " " in NL + every, n
     for t, _ in cli.GROUPS[1:]:
         assert NL + t + ":" + NL not in short, t

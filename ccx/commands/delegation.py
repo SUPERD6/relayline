@@ -1547,7 +1547,8 @@ def cmd_propose(a) -> int:
 
 def register(sub) -> None:
     from ..roles import role_name
-    roles = sub.add_parser("roles", help="show or change opt-in role assignments (project overrides global)")
+    hlp = "experimental: show or change opt-in role assignments (project overrides global)"
+    roles = sub.add_parser("roles", help=hlp, description=hlp)
     roles.add_argument("--cwd")
     roles.add_argument("--ability", action="store_true", help="ability evidence grouped by role as a fourth dimension")
     roles.set_defaults(fn=cmd_roles, roles_cmd="show")
@@ -1567,7 +1568,8 @@ def register(sub) -> None:
     # under one "advanced" heading (help layout only: every option parses as before)
     adv = r.add_argument_group("advanced (routing rubric, coordinator and lead-side options; most runs need none of them)")
     r.add_argument("brief", nargs="*", help="task text (or use --brief-file / stdin)")
-    r.add_argument("--role", type=role_name, help="configured role: agent/model/effort and optional run defaults")
+    r.add_argument("--role", type=role_name,
+                   help="experimental: configured role: agent/model/effort and optional run defaults")
     r.add_argument("--brief-file")
     r.add_argument("--strict-brief", action="store_true", help="experimental: refuse dispatch on static brief "
                    "warnings (default: warn on stderr and in the receipt, then continue)")
@@ -1620,20 +1622,21 @@ def register(sub) -> None:
                    help="share of a subscription's quota already used (claude=0.8; default: read by ccx, "
                         "`ccx quota`); the fuller it is, the dearer that quota is priced, so pay-per-token "
                         "providers such as deepseek win more often")
-    adv.add_argument("--seat", metavar="NAME", help="a named long-lived role (e.g. reviewer): its sub-session is "
-                   "kept for a week and reused by the next --seat NAME task here; --new starts it over")
+    adv.add_argument("--seat", metavar="NAME", help="experimental: a named long-lived role (e.g. reviewer): its "
+                   "sub-session is kept for a week and reused by the next --seat NAME task here; --new starts it over")
     r.add_argument("--check", metavar="CMD", help="acceptance command (e.g. 'python -m pytest -q tests/test_x.py'): "
                    "the sub-agent runs it before finishing, then ccx runs it again; a failure counts as a failure. For a "
                    "task that adds or fixes behaviour it should fail before the change: test the new requirement, "
                    "since the existing suite already passes and cannot see it")
-    adv.add_argument("--allow-subagents", action="store_true", help="(the default) the sub-agent may use its own "
-                   "sub-agents: one level, counted, stopped over the budget")
+    adv.add_argument("--allow-subagents", action="store_true", help="experimental: (the default) the sub-agent may "
+                   "use its own sub-agents: one level, counted, stopped over the budget")
     adv.add_argument("--no-subagents", action="store_true", help="the sub-agent may not start its own sub-agents "
                    "(same as --subagents off)")
-    adv.add_argument("--subagents", default="auto", metavar="auto|off|N", help="how many of its own at once: auto = "
-                   "the tool's default, fewer when quota is tight (default); off; or a number")
-    adv.add_argument("--budget", type=float, metavar="USD", help="spending cap for its own sub-agents on this piece "
-                   "(default [subagents] max_usd, $2); over it the run stops and can go on with ccx resume --budget")
+    adv.add_argument("--subagents", default="auto", metavar="auto|off|N", help="experimental: how many of its own at "
+                   "once: auto = the tool's default, fewer when quota is tight (default); off; or a number")
+    adv.add_argument("--budget", type=float, metavar="USD", help="experimental: spending cap for its own sub-agents on "
+                   "this piece (default [subagents] max_usd, $2); over it the run stops and can go on with "
+                   "ccx resume --budget")
     adv.add_argument("--max-usd", type=float, metavar="USD", help="stop this whole delegation (rungs, review, fix "
                      "round) once it has spent USD, API-equivalent; checked between steps, so a running attempt "
                      "finishes (default [run] max_usd, 0 = no limit)")
@@ -1671,7 +1674,9 @@ def register(sub) -> None:
     for x in (tst, trs):
         x.add_argument("--cwd")
     tk.set_defaults(fn=cmd_task)
-    se = sub.add_parser("send", help="send a message into a live Codex desktop/interactive session")
+    se = sub.add_parser("send", help="send a message into a live Codex desktop/interactive session",
+                        epilog="See also `ccx say --to codex --now`: it also keeps the message on the project board "
+                        "and picks this project's newest conversation (no --list or --force there).")
     se.add_argument("message", nargs="*")
     # Codex only: `codex queue` is the one way in from outside. A Claude Code session (terminal or desktop app) has no
     # entrance for another program's message; a Claude sub-agent is followed up with `ccx resume <run_id>`
@@ -1752,7 +1757,11 @@ def register(sub) -> None:
     sp.add_argument("run_id")
     sp.add_argument("--wait", type=float, default=15.0, help="seconds to wait for the run to record the stop (15)")
     sp.set_defaults(fn=cmd_stop)
-    b = sub.add_parser("batch", help="run independent tasks in parallel from plan.json")
+    b = sub.add_parser("batch", help="run independent tasks in parallel from plan.json",
+                       epilog="See also `ccx q add --plan` + `ccx q run` (experimental): a queue kept on disk that "
+                       "waits for `deps`, which batch ignores; it does not keep per-task cwd, tier, model, effort or "
+                       "review, and has no --merge (small pieces as one run). Its worktree pieces land with "
+                       "`ccx q accept`.")
     b.add_argument("plan")
     b.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"])
     b.add_argument("--lanes", type=int, metavar="N", help="warm lanes: pieces for the same project and agent share "
@@ -1765,7 +1774,9 @@ def register(sub) -> None:
     b.add_argument("--no-merge", dest="merge", action="store_const", const=0, help="off, whatever [merge] default says")
     b.add_argument("--force", action="store_true", help="delegate even with routing.mode off")
     b.set_defaults(fn=cmd_batch)
-    ro = sub.add_parser("route", help="which agent/model/effort for a task (rubric -> task-routing)")
+    ro = sub.add_parser("route", help="which agent/model/effort for a task (rubric -> task-routing)",
+                        epilog="See also `ccx propose`: the same estimate, but it needs --lead and the rubric or "
+                        "--minutes, records an offer to delegate and prints that offer instead of the full route.")
     ro.add_argument("text", nargs="*", help="the task description (used to recommend read or write)")
     ro.add_argument("--role", type=role_name, help="constrain the pick to a configured role")
     ro.add_argument("--cwd", help="project whose role overrides to read")
@@ -1789,7 +1800,9 @@ def register(sub) -> None:
                     help="share of an agent's quota already used, e.g. claude=0.4 (Codex's is read automatically)")
     ro.set_defaults(fn=cmd_route)
     pr = sub.add_parser("propose", help="before offering to delegate a large, checkable task: the estimate, one "
-                        "line to say, and a record of the offer (H12)")
+                        "line to say, and a record of the offer (H12)",
+                        epilog="See also `ccx route` (propose takes route's options plus --no/--stats/--days): the "
+                        "same estimate, the full route, no offer recorded.")
     for act in ro._actions:                    # the same flags as `ccx route`
         if act.dest != "help":
             pr._add_action(act)
