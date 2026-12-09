@@ -48,12 +48,12 @@ def env(tmp_path, monkeypatch):
     return repo, Paths(hub=tmp_path / "hub")
 
 
-def run(repo, p, rid, work, prev=None, finish=True, verdict=None):
+def run(repo, p, rid, work, prev=None, finish=True, verdict=None, said=()):
     """One write run as delegate makes it: the snapshot (chain_snapshot for a resume), the work, the end record."""
     d = p.runs / rid
     d.mkdir(parents=True)
     rec = {"run_id": rid, "to": "codex", "attempts": [], "ts": time.time(), "state": "finished",
-           "result": {"status": "done", "files_changed": []}, **({"resumed_from": prev} if prev else {})}
+           "result": {"status": "done", "files_changed": list(said)}, **({"resumed_from": prev} if prev else {})}
     if verdict is not None:
         rec["verdict"] = verdict
     snap = chain_snapshot(p, rec, repo, prev) if prev else undo_snapshot(repo)
@@ -357,6 +357,116 @@ def test_records_without_chain_gap_behave_as_before(env):
     msg = dry["warning"]
     assert f"run(s) {SECOND} went on from this one but count on their own" in msg
     assert msg.index(f"ccx undo {SECOND} --apply") < msg.index(f"ccx undo {FIRST} --apply")
+
+
+# ---- a partial undo, finished in the order the answer gives ---------------------------------------------------------
+def test_a_partial_undo_is_finished_in_the_order_the_answer_gave(env):
+    repo, p = env
+    first_run(repo, p)
+    cache(repo)
+    resume(repo, p, SECOND, FIRST)
+    put(repo / "other.txt", "the lead's edit\n")                           # a tracked file: the next one breaks, no gap
+    third = resume(repo, p, THIRD, SECOND)
+    assert third["chain_broken"] and "chain_gap" not in third
+    out = undo(p, FIRST, apply=True)
+    assert out["also_undone"] == [SECOND] and out["applied"] is True
+    assert "mine.py" in out["left_alone"] and "resume_c.py" in out["left_alone"]
+    warning = out["warning"]
+    assert f"run(s) {THIRD} went on from this one" in warning
+    assert warning.index(f"ccx undo {THIRD} --apply") < warning.index(f"ccx undo {FIRST} --apply")
+    second = json.loads((p.runs / SECOND / "undone.json").read_text(encoding="utf-8"))
+    assert second["undone_with"] == FIRST and "mine.py" in second["not_undone"]         # not clean, and it says so
+    assert undo(p, THIRD, apply=True)["applied"] is True                    # the order the answer gave
+    again = undo(p, FIRST, apply=True)
+    assert again["also_undone"] == [SECOND]                                 # still part of it, though marked undone
+    assert text(repo / "mine.py") == "orig\n" and text(repo / "helpers.py") == "orig\n"
+    assert text(repo / "other.txt") == "the lead's edit\n"                  # the lead's own edit stays
+    assert not (repo / "resume_b.py").exists() and not (repo / "resume_c.py").exists()
+
+
+def test_a_run_undone_by_itself_is_not_taken_along_even_when_it_names_another_run(env):
+    repo, p, _ = after_cache(env)
+    (p.runs / SECOND / "undone.json").write_text(
+        json.dumps({"ts": time.time(), "wrong": False, "undone_with": "some-other-run"}), encoding="utf-8")
+    assert "also_undone" not in undo(p, FIRST)
+
+
+def test_a_failing_gap_check_costs_the_resume_nothing_but_the_gap(env, monkeypatch):
+    repo, p = env
+    first_run(repo, p)
+    cache(repo)
+
+    def boom(*a, **k):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "odd name")
+    monkeypatch.setattr(workspace, "_meets_tracked", boom)
+    snap = resume(repo, p, SECOND, FIRST)
+    assert snap["chain_broken"] and snap["base"] and "chain_gap" not in snap     # the snapshot is still there
+
+
+@pytest.mark.parametrize("damage", ["no_added", "added_not_a_list", "after_not_a_name"])
+def test_a_chain_gap_that_is_not_whole_joins_nothing(env, damage):
+    repo, p, _ = after_cache(env)
+    f = p.runs / SECOND / "undo.json"
+    rec = json.loads(f.read_text(encoding="utf-8"))
+    if damage == "no_added":
+        del rec["chain_gap"]["added"]
+    elif damage == "added_not_a_list":
+        rec["chain_gap"]["added"] = "__pycache__"
+    else:
+        rec["chain_gap"]["after"] = None
+    f.write_text(json.dumps(rec), encoding="utf-8")
+    dry = undo(p, FIRST)
+    assert "also_undone" not in dry
+    assert "__pycache__/mine.cpython-311.pyc" in dry["left_alone"] and "went on from this one" in json.dumps(dry)
+
+
+def test_files_the_resume_said_it_changed_count_as_named(env):
+    repo, p = env
+    run(repo, p, FIRST, lambda: (put(repo / "mine.py", "one\n"), put(repo / "new_a.py", "x\n")),
+        said=["mine.py", "new_a.py"])
+    cache(repo)
+
+    def work():
+        put(repo / "helpers.py", "by the resume\n")
+        put(repo / "resume_b.py", "not said by anyone\n")
+    run(repo, p, SECOND, work, prev=FIRST, said=["helpers.py"])
+    dry = undo(p, FIRST)
+    assert dry["also_undone"] == [SECOND]
+    unnamed = dry["warning"].split("unreported): ")[1].split("; ")[0]
+    assert unnamed == "resume_b.py"                                            # the others were said by one of the runs
+
+
+def test_the_answer_says_what_else_the_undo_reaches(env):
+    repo, p, _ = after_cache(env)
+    assert "another session wrote while they were running" in undo(p, FIRST)["warning"]
+
+
+def folder_in_the_way(repo, p, how):
+    """A tracked file the resume changed is a folder now (#870), or a folder above one is a file (#895)."""
+    put(repo / "pkg" / "mod.py", "orig\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "pkg")
+    run(repo, p, FIRST, lambda: (put(repo / "mine.py", "one\n"), put(repo / "pkg" / "mod.py", "first\n")))
+    cache(repo)
+    resume(repo, p, SECOND, FIRST)
+    if how == "folder":
+        (repo / "helpers.py").unlink()
+        put(repo / "helpers.py" / "inner.txt", "untracked inside\n")
+    else:
+        import shutil
+        shutil.rmtree(repo / "pkg")
+        put(repo / "pkg", "a file where the folder was\n")
+
+
+@pytest.mark.parametrize("how", ["folder", "file_above"])
+def test_a_refused_apply_writes_no_undone_record_for_anyone(env, how):
+    repo, p = env
+    folder_in_the_way(repo, p, how)
+    out = undo(p, FIRST, apply=True)
+    assert out["also_undone"] == [SECOND] and out["applied"] is False and out["refused"]
+    for rid in (FIRST, SECOND):
+        assert not (p.runs / rid / "undone.json").exists()
+    assert text(repo / "mine.py") == "by b\n"                                  # nothing was touched
 
 
 # ---- the page ---------------------------------------------------------------------------------------------------

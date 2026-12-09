@@ -920,7 +920,10 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
         if snap:
             snap["chain_broken"] = (f"the tree changed after run {prev_id} ended (a commit or an edit): this run's "
                                     "review and undo count from its own start")
-            gap = _chain_gap(inherited, snap, state, prev_id) if after else None
+            try:
+                gap = _chain_gap(inherited, snap, state, prev_id) if after else None
+            except Exception:                  # noqa: BLE001 - only a record for undo: the run keeps its snapshot
+                gap = None
             if gap:
                 snap["chain_gap"] = gap
         return snap
@@ -1148,13 +1151,13 @@ def _gap_runs(p: Paths, group: set[str], seen: dict[str, dict]) -> dict[str, dic
     or was merged. {run id: its undo.json}."""
     group = set(group)
     joined: dict[str, dict] = {}
-    gaps = {n: s for n, s in seen.items() if isinstance(s.get("chain_gap"), dict) and not s.get("chain_from")}
+    gaps = {n: s for n, s in seen.items() if _gap_ok(s) and not s.get("chain_from")}
     while True:
         for name in sorted(gaps):           # ids start with the start time: the earlier run first
             if name in group or gaps[name]["chain_gap"].get("after") not in group:
                 continue
             members = {n: s for n, s in seen.items() if n == name or s.get("chain_from") == name}
-            if all(_has_end(s) for s in members.values()) and _may_join(p, list(members)):
+            if all(_has_end(s) for s in members.values()) and _may_join(p, list(members), group):
                 joined.update(members)
                 group |= set(members)
                 break
@@ -1162,11 +1165,27 @@ def _gap_runs(p: Paths, group: set[str], seen: dict[str, dict]) -> dict[str, dic
             return joined
 
 
-def _may_join(p: Paths, names: list[str]) -> bool:
+def _gap_ok(snap: dict) -> bool:
+    """A usable `chain_gap`: the run it went on from, and the list of files added in between (without it nothing could
+    be left alone: when in doubt, nothing joins)."""
+    g = snap.get("chain_gap")
+    return isinstance(g, dict) and isinstance(g.get("after"), str) and isinstance(g.get("added"), list)
+
+
+def _may_join(p: Paths, names: list[str], group: set[str]) -> bool:
     for name in names:
         d = p.runs / name
-        if (d / "undone.json").exists() or (d / "merge.json").exists():
+        if (d / "merge.json").exists():
             return False
+        if (d / "undone.json").exists():
+            # undone by itself: stays as it is. Undone *together with* a run of this group (a first --apply that left
+            # files because later runs changed them): still part of it, or the rest could never be taken back
+            try:
+                done = json.loads((d / "undone.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return False
+            if not (isinstance(done, dict) and done.get("undone_with") in group):
+                return False
         try:
             if _hard_verdict(ledger.load_run(p, name)):
                 return False
@@ -1359,7 +1378,7 @@ def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str
 
 
 def _undo_foreign(p: Paths, run_id: str, snap: dict, repo: Path, restore: list[str], new_files: list[str],
-                  piece: str | None, chained: bool = False) -> dict:
+                  piece: str | None, also: tuple = ()) -> dict:
     """#833: what the preview can say about the files undo does touch. `unnamed`: not among the files the agent said
     it changed (only a hint: the agent may under-report). What another session wrote *during* the run looks like the
     run's own work and cannot be told apart, which is why every tracked file put back is copied first (`copyable`).
@@ -1368,11 +1387,15 @@ def _undo_foreign(p: Paths, run_id: str, snap: dict, repo: Path, restore: list[s
     kind = _kinds(repo, restore)
     dirs = [r for r in restore if kind[r] == "dir"]
     unnamed: list[str] = []
-    if piece is None and not snap.get("chain_from") and not chained:     # (a chain: the files of later runs too)
-        try:
-            said = ledger.load_run(p, run_id).get("result", {}).get("files_changed") or []
-        except (OSError, ValueError, KeyError, AttributeError):
-            said = []
+    if piece is None and not snap.get("chain_from"):
+        def said_by(rid: str) -> list:
+            try:
+                return ledger.load_run(p, rid).get("result", {}).get("files_changed") or []
+            except (OSError, ValueError, KeyError, AttributeError):
+                return []
+        said = said_by(run_id)
+        if said:                                      # #890: with the runs undone together, what they said too
+            said = [*said, *(x for rid in also for x in said_by(rid))]
         if said:
             from .merge import _norm, _under
             names = []
@@ -1541,12 +1564,14 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         kept = [n for n in between if os.path.lexists(repo / n)]
         out["warning"] += (f". Run(s) {', '.join(sorted(joined))} went on from this one and counted on their own only "
                            "because untracked files appeared in between (a tool cache that is not ignored, a file from "
-                           "another session): --apply undoes them together with this run"
+                           "another session): --apply undoes them together with this run. That reaches what another "
+                           "session wrote while they were running too (it cannot be told apart from their own work): "
+                           "new files are moved aside, tracked files are copied first, then put back"
                            + (f"; the files that appeared in between are left as they are: {_names(kept)}" if kept else ""))
         if wrong:
             out["wrong_scope"] = (out.get("wrong_scope") or f"only {run_id} is recorded as wrong") + (
                 "; the runs undone with it are recorded as undone, not as wrong")
-    foreign = (_undo_foreign(p, run_id, snap, repo, restore, new_files, piece, bool(joined))
+    foreign = (_undo_foreign(p, run_id, snap, repo, restore, new_files, piece, tuple(sorted(joined)))
                if not git_failed else None)
     blocked = _blocked_parents(repo, restore)     # also when git_failed: the checkout below would still run
     if foreign and blocked:                       # so the warning does not say these are restored: nothing is
@@ -1671,9 +1696,12 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         (p.runs / run_id / "undone.json").write_text(json.dumps(done), encoding="utf-8")
         ledger.append_event(p, {"type": "undo", "run_id": run_id, "reason": "undone", "wrong": wrong,
                                 "ts": time.time()})
-        for other in sorted(joined):             # #890: undone with this one: recorded as undone, never as wrong
+        for other in sorted(joined):             # #890: undone with this one: recorded as undone, never as wrong; what
+            # was left (the files the group changed that are left as they are, what was not moved) is the group's:
+            # the same lists as in this run's own record, so the page and later undos do not take it for clean
             (p.runs / other / "undone.json").write_text(
-                json.dumps({"ts": time.time(), "wrong": False, "undone_with": run_id}), encoding="utf-8")
+                json.dumps({"ts": time.time(), "wrong": False, "undone_with": run_id, **{
+                    k: v for k, v in done.items() if k in ("not_undone", "not_moved")}}), encoding="utf-8")
             ledger.append_event(p, {"type": "undo", "run_id": other, "reason": "undone", "wrong": False,
                                     "with": run_id, "ts": time.time()})
         if wrong and not _hard_verdict(ledger.load_run(p, run_id)):
