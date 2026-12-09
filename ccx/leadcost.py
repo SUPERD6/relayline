@@ -20,6 +20,8 @@ import json
 import re
 from pathlib import Path
 
+from . import tiermodels
+
 CLAUDE_TTL_MIN = 5          # prompt-cache lifetime when the log doesn't say: 5 min is Claude Code's default
                             # except the main conversation on a subscription within plan usage (1 h); an API
                             # key, usage credits and subagents get 5 min (code.claude.com/docs/en/prompt-caching,
@@ -263,18 +265,18 @@ def _advice(parts: list[dict], subscription: bool = False) -> list[str]:
 
 
 # ---------------------------------------------------------------- J5
-LADDER = {"claude": ["opus", "sonnet", "haiku"], "codex": ["gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna"]}
+LADDER = tiermodels.ladder({})      # the table as shipped; callers with a config use tiermodels.ladder(cfg)
 RECENT_TURNS = 30
 SHELL_WRITES = re.compile(r"sed -i|write_text|open\([^)]*['\"][wa]['\"]|Set-Content|Out-File|tee|>>|[^-=2]> ?[\w./~$\"']|git (commit|apply|am)")
 DOC_EXT = (".md", ".txt", ".rst", ".adoc", ".json", ".toml", ".yml", ".yaml", ".csv", ".html")
 
 
-def _rung_of(agent: str, model: str) -> str | None:
+def _rung_of(agent: str, model: str, ladder: dict | None = None) -> str | None:
     m = (model or "").lower()
-    for r in LADDER.get(agent, []):
-        if r in m or r.replace(".", "-") in m:
-            return r
-    return None
+    # the longest match: names from a changed table may contain one another ("x-5" and "x-5-mini")
+    hits = [r for r in (ladder or LADDER).get(agent, [])
+            if r.lower() in m or r.lower().replace(".", "-") in m]
+    return max(hits, key=len) if hits else None
 
 
 def _claude_turns(evs: list[dict]) -> list[dict]:
@@ -323,7 +325,9 @@ def suggest(p, agent: str, path: Path, turns: int = RECENT_TURNS) -> dict:
     if not ts:
         return {"agent": agent, "suggestion": None, "note": "no turns in this session file"}
     model = ts[-1]["model"]
-    cur = _rung_of(agent, model)
+    ladders = tiermodels.ladder(tiermodels.load(p))
+    ladder = ladders[agent]
+    cur = _rung_of(agent, model, ladders)
     mix: dict[str, int] = {}
     for t in ts:
         mix[t["work"]] = mix.get(t["work"], 0) + 1
@@ -333,16 +337,21 @@ def suggest(p, agent: str, path: Path, turns: int = RECENT_TURNS) -> dict:
     per_turn = lambda m: learn.price_usd(p, agent, m, {"cached_input_tokens": ctx,  # noqa: E731
                                                        "output_tokens": out_tok}) or 0.0
     rows = []
-    for r in LADDER[agent]:
-        rows.append({"model": r, "usd_per_turn": round(per_turn(r), 4), "current": r == cur})
+    priced = {r for r in ladder if learn.price_usd(p, agent, r, {}) is not None}
+    for r in ladder:
+        unknown = priced and r not in priced        # a model from a changed table: no price, which is not $0
+        rows.append({"model": r, "usd_per_turn": None if unknown else round(per_turn(r), 4), "current": r == cur})
     code_share = mix.get("code", 0) / len(ts)
     res = {"agent": agent, "model": model, "recent_turns": len(ts), "work": mix, "context_tokens": ctx,
            "models": rows, "suggestion": None}
-    ladder = LADDER[agent]
     if cur is None or cur == ladder[-1]:
         res["note"] = "already on the cheapest rung" if cur else f"unknown model {model!r}"
         return res
     down = ladder[ladder.index(cur) + 1]
+    missing = [m for m in (cur, down) if m not in priced]
+    if missing and priced:      # other rungs have prices, so the table was changed: no saving can be worked out
+        res["note"] = f"no price for {' or '.join(map(repr, missing))}: can't compare {cur} with {down}"
+        return res
     save = per_turn(cur) - per_turn(down)
     switch = (learn.price_usd(p, agent, down, {"cache_write_tokens": ctx}) or 0.0) \
         - (learn.price_usd(p, agent, down, {"cached_input_tokens": ctx}) or 0.0)

@@ -1126,8 +1126,8 @@ def run(req: Request, p: Paths) -> dict:
             # F10/F13: how many at once and which model stay Codex's own choice; ccx narrows them only when the
             # lead gave a number or quota is tight (config keys from the Codex config reference, read 2026-10-24).
             # Their tokens are added to this attempt and watched against the cap either way.
-            from .leadcost import LADDER
-            sp = subagents.plan("codex", spec["model"], req.subagents, learn.known_quota(None, p), LADDER)
+            from .tiermodels import ladder
+            sp = subagents.plan("codex", spec["model"], req.subagents, learn.known_quota(None, p), ladder(cfg))
             record.setdefault("subagent_plan", sp)
             if sp["threads"]:
                 perm += ["-c", f"agents.max_concurrent_threads_per_session={sp['threads']}"]

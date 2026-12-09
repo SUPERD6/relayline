@@ -651,7 +651,7 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
     model_fallback = None
     if fallback and fixed:
         from .commands.common import _agent_of_model
-        if _agent_of_model(fixed) not in (None, selected["to"]):
+        if _agent_of_model(fixed, cfg) not in (None, selected["to"]):
             model_fallback, fixed = fixed, None
             selected["model"] = None
     # An explicit --to chooses another vendor; do not pass it the role's model for the old vendor.
@@ -661,7 +661,7 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
         fixed = spec.get("model")
     if fixed and selected.get("to", "auto") == "auto":
         from .commands.common import _agent_of_model
-        selected["to"] = _agent_of_model(fixed) or "auto"
+        selected["to"] = _agent_of_model(fixed, cfg) or "auto"
     sized = {**selected, "model": None, "effort": None} if fixed else selected
     if fixed:
         # Naming the model is the person's assignment, as with --model. Force ONLY the sizing lookup;

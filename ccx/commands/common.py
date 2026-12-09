@@ -11,7 +11,7 @@ import uuid
 
 from pathlib import Path
 
-from .. import learn, ledger, quota, router
+from .. import learn, ledger, quota, router, tiermodels
 from ..config import AGENTS, DELEGATE_AGENTS
 from ..runners import find_bin
 
@@ -156,7 +156,11 @@ def _tier(tier: str, text: str, files: int) -> tuple[str, dict | None]:
     return r.tier, r.as_dict()
 
 
-def _agent_of_model(model: str) -> str | None:
+def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
+    """Whose model a bare name is: the [tiers] column that has it, else a guess from how the name starts."""
+    named = tiermodels.agent_of(cfg or {}, model)
+    if named:
+        return named
     m = model.lower()
     if m.startswith(("gpt", "o3", "o4", "codex")):
         return "codex"
@@ -441,7 +445,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         return {"to": spec["provider"], "model": model, "effort": spec.get("effort") or "low",
                 "tier": "auto", "route": route, "provider": spec["provider"]}, route
     if spec.get("model"):
-        agent = to if to != "auto" else (_agent_of_model(spec["model"]) or _target("auto", caller))
+        agent = to if to != "auto" else (_agent_of_model(spec["model"], cfg) or _target("auto", caller))
         route["source"] = "explicit"
         default_effort = "default" if agent == "gemini" else "medium"
         return {"to": agent, "model": spec["model"], "effort": spec.get("effort") or default_effort,

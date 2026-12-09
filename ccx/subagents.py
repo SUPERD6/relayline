@@ -68,7 +68,7 @@ def plan(agent: str, model: str, spec: str, quota: dict, ladder: dict) -> dict:
         return out
     rungs = ladder.get(agent, [])
     from .leadcost import _rung_of
-    cur = _rung_of(agent, model)
+    cur = _rung_of(agent, model, ladder)
     if share >= TIGHT:
         if not spec.isdigit():
             out["threads"] = 1
