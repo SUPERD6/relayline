@@ -120,7 +120,7 @@ ccx run --to codex --brief-file task.md
   includes a file the run changed and you edited afterwards (take it back yourself with git), while a new file the run
   made still goes with its later edits. What was written *during* the run, by anyone, cannot be told apart and is
   undone; every tracked file put back is first copied to `.ccx/undo/<run>/`, nothing there is overwritten (a second
-  `--apply` of the same run uses `apply-2/` inside it), and big files take disk space twice (#833). A run without a
+  `--apply` of the same run uses `apply-2/` inside it), and big files take disk space twice (#833). An existing limit, not new: if you undo a run, then `ccx resume` it, the resume creates a file with the same name as one that was undone before, and you undo again (for example `ccx undo <first run> --apply` takes the earlier resume along again), that same-named file is taken for the run's own and moved to `.ccx/undo/` (moved, never deleted); it only happens in a terminal. A run without a
   usable end record (an older or killed run, or one still running) is undone whole, and the preview says so; when git
   no longer has the tree the run left (garbage-collected), new files since the end are still left, but changed tracked
   files are all put back (copied first). Files the run changed that are left because they changed again are named as
