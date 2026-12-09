@@ -21,6 +21,8 @@ class TestBatchDepsNote(AdapterEnv):
         out = self.batch([self.task("a"), self.task("b", deps=["a"]), self.task("c", depends_on=["a", "b"])])
         self.assertEqual(out["deps_ignored"]["ids"], ["b", "c"])
         self.assertIn("ccx q add --plan", out["deps_ignored"]["why"])
+        for f in ("cwd", "tier", "model", "effort", "review"):    # #941: the queue does not keep these either
+            self.assertIn(f"`{f}`", out["deps_ignored"]["why"])
         self.assertEqual(len(out["results"]), 3)                  # nothing refused, nothing dropped
         self.assertTrue(all(r["ok"] for r in out["results"]), out)
 

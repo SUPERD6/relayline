@@ -178,6 +178,7 @@ ccx run ... --review on|off      # force or skip it; default auto (risk, 50+ cod
 ccx run ... --worktree           # isolate edits on branch ccx/<run_id>
 ccx batch plan.json              # independent tasks in parallel (writers auto-isolated once committed);
                                  # `deps` are not read (see deps_ignored in the output): ordered pieces go to `ccx q add --plan`
+                                 # (which does not keep a task's cwd/tier/model/effort/review: it warns, and routes each piece)
 ccx resume <run_id> "follow-up"  # same sub-session: no re-briefing, cache stays warm
 # the next `ccx run` from this conversation (same folder + agent, < 1 h) continues the sub-session by itself;
 # --new for a fresh one; --fork (Claude -> Claude) starts from a copy of your whole conversation
