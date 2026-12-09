@@ -48,6 +48,25 @@ written from the CLI's `--help` and docs and tested with a stand-in; `dsh` has a
 version's major.minor differs from `tested_version`: for an official one, run the release check before relying on
 it; for a community one it means not verified on that version.
 
+**I have OpenAI's [codex-plugin-cc](https://github.com/openai/codex-plugin-cc). Do I still need ccx, and how do the
+two go together?** Keep both. What is said about the plugin here was checked on 2026-12-08 (plugin v1.0.6) from its
+README and source; we have not installed or run it, so the two together are untested.
+
+- **Use the plugin where it is easier or better:** Codex's native code review (`/codex:review`,
+  `/codex:adversarial-review`), moving the whole conversation into Codex (`/codex:transfer`), and a simple install.
+  `/codex:review`, `/codex:adversarial-review` and `/codex:transfer` can only be typed by a person (their command
+  files say so, read from the source), so a Claude lead can suggest them but not run them.
+- **What it does not do:** it does not run your checks (its optional review gate reads the code); no token or cost
+  record was seen in its source (not read line by line); it has no undo; it goes from Claude Code to Codex only.
+- **Use ccx** when the work should pass your check and leave a receipt and a ledger line
+  (`ccx run --to codex --check "CMD"`), when you want `ccx undo`, and for the other direction and other vendors (some
+  of those are experimental, see *Which tools work?* above).
+- **Know this:** with the plugin, Claude may hand work to Codex by itself (its forwarding agent asks to be used
+  proactively; read from the source, not tried). That work does not go through ccx: no check, receipt or ledger line,
+  and `routing.mode off` does not stop it. `ccx report` may count it as Codex lead usage (an inference, not tested).
+
+`ccx doctor` says which to use for what when it finds the plugin.
+
 **Can two models discuss directly?** Yes, in a few ways: `ccx ask` for a one-off second opinion, `ccx resume` to
 follow up in the same sub-session, `ccx send` into a live Codex session (delivered when it is between turns), and the
 board (`ccx say`) for open sessions in one project. For a costly decision, `ccx discuss` runs up to three rounds

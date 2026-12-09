@@ -177,36 +177,45 @@ def version_drift(version_out: str, tested: str, official: bool) -> tuple[str, s
                     "adapter; flags or output may have changed)")
 
 
-# OpenAI's Claude Code plugin (github.com/openai/codex-plugin-cc v1.0.6, read 2026-10-25): marketplace "openai-codex",
-# plugin "codex"; its hooks.json adds SessionStart, SessionEnd and an optional Stop review gate of its own.
+# Everything ccx relies on to see OpenAI's Claude Code plugin: the id its README installs, and the two Claude Code
+# files (under CLAUDE_CONFIG_DIR, Claude Code's own, not a promised interface) that list it and switch it on.
+# Source: github.com/openai/codex-plugin-cc v1.0.6, checked 2026-12-08 (issue #930).
 CODEX_PLUGIN = "codex@openai-codex"
+CODEX_PLUGIN_LIST = "plugins/installed_plugins.json"      # its "plugins" keys
+CODEX_PLUGIN_SWITCH = "settings.json"                     # its "enabledPlugins"
 
 
 def codex_plugin(home) -> tuple[str, str] | None:
-    """(state, detail) when the official codex-plugin-cc is installed or enabled in Claude Code (J8), else None.
-    Its hooks run commands of its own, next to ccx's; what could go wrong is ccx's own hook being there twice."""
+    """(state, detail) when the official codex-plugin-cc is installed or enabled in Claude Code (J8), else None; an
+    unreadable or differently shaped file counts as not there. The detail says what to use it for and what ccx is
+    for (#930); WARN when ccx's own SessionStart hook is there twice, next to the plugin's hooks."""
     from pathlib import Path
     home = Path(home)
 
     def js(f: Path) -> dict:
         try:
-            d = json.loads(f.read_text(encoding="utf-8"))
-            return d if isinstance(d, dict) else {}
+            return obj(json.loads(f.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             return {}
-    installed = any(str(k).startswith(CODEX_PLUGIN) for k in (js(home / "plugins" / "installed_plugins.json")
-                                                               .get("plugins") or {}))
-    settings = js(home / "settings.json")
-    enabled = (settings.get("enabledPlugins") or {}).get(CODEX_PLUGIN)
+
+    def obj(v) -> dict:
+        return v if isinstance(v, dict) else {}
+    listed = js(home / CODEX_PLUGIN_LIST).get("plugins")       # an object keyed by id; a plain list of ids counts too
+    installed = isinstance(listed, (dict, list)) and any(str(k).startswith(CODEX_PLUGIN) for k in listed)
+    settings = js(home / CODEX_PLUGIN_SWITCH)
+    enabled = obj(settings.get("enabledPlugins")).get(CODEX_PLUGIN)
     if not installed and not enabled:
         return None
-    ours = sum("mem delta" in json.dumps(g) for g in (settings.get("hooks") or {}).get("SessionStart") or [])
-    state = "WARN" if ours > 1 else "info"
-    return state, (f"OpenAI's codex-plugin-cc is {'enabled' if enabled else 'installed (not enabled)'}: its "
-                   "SessionStart/SessionEnd/Stop hooks run beside ccx's, which is there "
-                   f"{'once' if ours == 1 else f'{ours} times (run `ccx sync --apply`)' if ours else 'not at all'}. "
-                   "Using both together is not tested yet; its Stop review gate, if you turn it on, reviews with "
-                   "Codex at every stop on top of ccx's review")
+    start = obj(settings.get("hooks")).get("SessionStart")
+    ours = sum("mem delta" in json.dumps(g) for g in (start if isinstance(start, list) else []))
+    detail = (f"OpenAI's codex-plugin-cc is {'enabled' if enabled else 'installed (not enabled)'}. With it on you can "
+              "type /codex:review to review your current changes, or /codex:transfer to take this whole conversation "
+              "into Codex; for a delegation that runs your --check, gives a receipt and is recorded, use "
+              "`ccx run --to codex`. Claude may also hand work to Codex on its own with it, past ccx: that work is "
+              "not in ccx's ledger. Using both together is not tested yet")
+    if ours > 1:
+        return "WARN", f"{detail}. ccx's SessionStart hook is there {ours} times: run `ccx sync --apply`"
+    return "info", detail
 
 
 def plugin_copy_versions(homes=None) -> dict[str, str]:

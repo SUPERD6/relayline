@@ -20,6 +20,16 @@
 
 **官方还是社区？** *官方*（Claude Code、Codex CLI）：每次发版都在适配器 `tested_version` 写的版本上真跑只读、可写和续接任务（发版检查）。*社区*（Gemini CLI、`dsh`、新加的适配器）：按命令行的 `--help` 和文档写成，用模拟程序测过；`dsh` 还真跑过（只读、可写、续接）。装的版本主次版本号和 `tested_version` 不一样时，`ccx doctor` 会给 WARN：官方的请先跑发版检查再用，社区的表示在这个版本上没验证过。
 
+**我装了 OpenAI 官方的 [codex-plugin-cc](https://github.com/openai/codex-plugin-cc)，还需要 ccx 吗？两者怎么一起用？**
+两个都留着。这里关于插件的说法是 2026-12-08 核对的（插件 v1.0.6），依据是它的 README 和源码；我们没有安装、也没有运行过它，所以两者一起用还没实测。
+
+- **官方更省事或更好的三件事，直接用它：** Codex 原生代码审查（`/codex:review`、`/codex:adversarial-review`）、把整段对话转给 Codex（`/codex:transfer`）、安装简单。`/codex:review`、`/codex:adversarial-review`、`/codex:transfer` 只能人敲（命令文件里这么写，读源码得知），主导是 Claude 时只能建议你敲，自己调不了。
+- **它不做的事：** 不跑你的检查（可选的审查闸门是读代码审查）；源码里没看到记 token 和花费的代码（没逐行读完）；不能撤销；只有 Claude Code → Codex 一个方向。
+- **用 ccx 的时候：** 活要过了你的检查、出回执、记进账本（`ccx run --to codex --check "命令"`），要能 `ccx undo`，要反过来派或派给别家（其中一些还是实验性的，见上面的“支持哪些工具”）。
+- **要知道的一点：** 装了插件后，Claude 可能自己把活派给 Codex（它的转发子智能体说明里要求主动使用；读源码得知，没实测）。这部分不经过 ccx：没有检查、回执和账本记录，`routing.mode off` 也管不到。`ccx report` 可能把它算成 Codex 主导的用量（推断，没实测）。
+
+`ccx doctor` 发现装了插件时会说明什么情况用哪个。
+
 **两个模型能直接讨论吗？** 能，有几种方式：`ccx ask` 问一次第二意见，`ccx resume` 在同一个子会话里追问，`ccx send` 发消息进正在运行的 Codex 会话（在它两轮之间送到），同一项目里开着的会话用留言板（`ccx say`）互相留言。选错代价高的决定可以用 `ccx discuss`：不同厂商的模型最多讨论 3 轮（一家出方案、一家挑错、一家裁判），轮与轮之间只传要点；主导开之前会先问你。
 
 **运行记录 JSON 里的中文显示成 `���`？** 中文 Windows 上，Python 往管道打印时用代码页（cp936/GBK），读管道的工具按 UTF-8 解码就会显示成 `���`；ccx 写的文件本身是 UTF-8，没有坏。用 `ccx show <run>` 读，或者给跑你自己 Python 单行命令的 shell 设 `PYTHONUTF8=1`。ccx 读子智能体 CLI 的输出（stdout、stderr、Codex 的最后一条消息）时先按 UTF-8，不行再按本机代码页，解不开的字节保留成 `\xNN`，不替换掉（#335）。

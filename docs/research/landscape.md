@@ -74,7 +74,17 @@ end of each section.
 - One-line install, and `/codex:setup` helps install and log in to Codex.
 - Far more users, so problems are more likely to be found by someone else first.
 
-### 1.4 Coexistence plan (design, not implemented)
+### 1.4 Coexistence plan (step one, detect and point, is implemented; the rest is design)
+
+**Update 2026-12-08 ([#930](https://github.com/SUPERD6/relayline/issues/930), plugin still v1.0.6):** implemented are the
+pointer in `ccx doctor`, a few lines in the agent-delegate skill and a question in the [FAQ](../faq.md#questions). Below
+is the 10-24 design as written; on these points #930 replaces it:
+
+- Detection does not run `claude plugin list --json`, and `ccx setup` does not detect: `ccx doctor` reads Claude Code's
+  `installed_plugins.json` and `settings.json` (Claude Code's own files; unreadable = not installed).
+- Only a person can type `/codex:review`, `/codex:adversarial-review` and `/codex:transfer` (read from the source), so
+  the skill has the lead **suggest** them.
+- The split is "does it need your check, a receipt and a ledger line", no longer "does it need a model picked by cost".
 
 **Principle:** don't compete with it and don't touch its files. ccx only reads whether it is installed; it never calls its
 internal scripts, changes its config or installs it for the user.
