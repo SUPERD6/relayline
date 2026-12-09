@@ -1,6 +1,6 @@
 # Status
 
-English · [中文](STATUS.zh.md) · updated 2026-12-08 · main is at `63c037b2`; **0.8.2 is on PyPI** (tag `v0.8.2`; `pip index versions relayline` on 2026-12-08 lists 0.8.2 and 0.6.0); main has 91 commits after that tag (`git rev-list --count v0.8.2..63c037b2`), **not published**; the GitHub Release page still stops at 0.7.0
+English · [中文](STATUS.zh.md) · updated 2026-12-08 · main is at `7ff744dd`; **0.8.2 is on PyPI** (tag `v0.8.2`; `pip index versions relayline` on 2026-12-08 lists 0.8.2 and 0.6.0); main has 92 commits after that tag (`git rev-list --count v0.8.2..7ff744dd`), **not published**; the GitHub Release page still stops at 0.7.0
 
 **Last real run (real CLI and model, not fakes) found in the repository: 2026-12-01**, Claude Code 2.1.316 (haiku, Windows), read-mode measurements; in them `ccx run --mode read --mcp` did not start the repo's `.mcp.json` server ([threat model](threat-model.md)). **Furthest end to end: 2026-11-29**, hand-triggered relay, both directions to a receipt with `ccx`'s own check passing ([demo](relay-demo.md)). Searched on 2026-12-05: `docs/`, `changes/`, and commit messages and merged PR bodies since 12-02; issue comments were not searched in full and this machine's ledger was not read. The 12-02 measurements (#792) ran a real Claude Code against a fake API and are not counted. On 2026-12-08 the notes and bodies of the PRs merged since were checked: no newer run with a model.
 
@@ -19,7 +19,7 @@ changes: [CHANGELOG](../CHANGELOG.md) + [per-PR notes](../changes/README.md); pl
 - Model names the code needs are read from `[tiers]`, same result with the shipped table (#929); shorter help: first screen 15 → 13 commands, experimental entries marked, overlapping ones point to each other, no command or option removed or changed (#927).
 - `ccx doctor` says which to use for what when OpenAI's codex-plugin-cc is installed (#931, first step of #930).
 - CI and tests only: a closing-keyword check (#906); a flaky Windows test (#932, for #916).
-- **Not merged yet — reviewed, waiting for tests:** with a task over 2000 characters the acceptor still sees the whole plan (#935, for #921).
+- With a task over 2000 characters the `ccx way` acceptor now sees the whole plan too (#935, for #921; merged last of these).
 
 **Also on main since 0.8.2:** the 12-03 defaults and read-mode items below, and earlier run, cost, speed and Windows fixes ([list](STATUS-archive.md#statusmd-as-of-2026-12-05-moved-here-on-2026-12-08)).
 
@@ -48,7 +48,7 @@ A feature counts as done when each of these is reported on its own:
 
 ## Next three
 
-1. **Pipeline ([#917](https://github.com/SUPERD6/relayline/issues/917)):** six PRs, not before 12-13 and after #921 is merged; gives way to launch work.
+1. **Pipeline ([#917](https://github.com/SUPERD6/relayline/issues/917)):** six PRs, not before 12-13; the three fixes it waited for are merged; gives way to launch work.
 2. **More slimming that changes no behaviour ([#919](https://github.com/SUPERD6/relayline/issues/919)):** every settable key on the advanced page, a docs index page, an advanced section in the help of `route`, `propose`, `way`, `handoff`, settable keys declared in one place.
 3. **Queued known issues:** #890 (decided above), #923 (`ccx stop` on the other `ccx way` steps), #910 (no credential clean-up in `relay continue` and some custom providers; read from code) with #845 (still open; the check it asked for was posted on 12-05 and #910 is the gap left); then #924, #900, #902, #911.
 
@@ -58,12 +58,12 @@ Dated [ROADMAP](ROADMAP.md) items stand: first real quota event (#526, #541; if 
 
 - **real (Windows, logged-in CLIs):** delegation both ways, check/review, stop/resume/accounting, archiving, DeepSeek lead, discuss, board, shared-context A/B and round 2, hc1/pg3b/hc2, batch/worktrees/undo, non-ASCII paths/hidden consoles, Codex hooks, temporary Claude marketplace install, hand-triggered relay both ways. Claude Code 2.1.316 (11-30/12-01): read-mode changes #715, #730, #767; #768 only with real git 2.54, not through a real Claude Code run. Undo, stop and resumed-cost behaviour changed since 12-01 has not been re-run for real.
 - **fake CLI / engineering only:** everything merged 12-05 to 12-08 above, quota ordering and relay, seats, roles, dashboard, receipt display, stall detection, worktree base, routing reasons, evaluation scripts, the Linux/macOS install walkthrough (#624), `no_cwd_exe` (#760), the `#727` PATH lookup (Windows, Python 3.11.9 only). The Codex-side credential guard is partly real (`codex-cli 0.164.0`, fake secret files).
-- **not verified:** the 12-05 to 12-08 changes on a real Claude or Codex run; codex-plugin-cc (conclusions come from reading its README and source, v1.0.6, 2026-12-08; not installed or run); whether #932 cured the flaky test (#916), to be seen in later CI; concurrent real Codex/Claude writes (#854, #882); the 12-03 default changes and #899 on a real run; #853's allow rule on a real Claude; #805 (`--fork`, Linux/macOS, later versions); a real run with an MCP server (#778) or PowerShell allowed (#777); real quota events; Linux/macOS live runs (#706, #650); Claude Code older than 2.1.316 in read mode; Gemini CLI; Codex desktop `say --now`; GitHub Codex plugin install; live quota-stop reassignment; macOS keychain readiness; the benefit of every switch other than shared context and memory, cheap-first (group B) and the floor ([#705](https://github.com/SUPERD6/relayline/issues/705)): **Unknown**; the fat-context cell (smoke only, one dev task, $2.347, diagnostic).
+- **not verified:** the 12-05 to 12-08 changes on a real Claude or Codex run; codex-plugin-cc (conclusions come from reading its README and source, v1.0.6, 2026-12-08; not installed or run); whether #932 cured the flaky test (#916): it failed once more on main at `0ec938e6`, before the fix (same test, windows 3.13), and of the main test runs after the fix `dcae11ee` and `f12cc9f3` passed while `28bb442e`, `63c037b2`, `7ff744dd` had not finished (12-08); concurrent real Codex/Claude writes (#854, #882); the 12-03 default changes and #899 on a real run; #853's allow rule on a real Claude; #805 (`--fork`, Linux/macOS, later versions); a real run with an MCP server (#778) or PowerShell allowed (#777); real quota events; Linux/macOS live runs (#706, #650); Claude Code older than 2.1.316 in read mode; Gemini CLI; Codex desktop `say --now`; GitHub Codex plugin install; live quota-stop reassignment; macOS keychain readiness; the benefit of every switch other than shared context and memory, cheap-first (group B) and the floor ([#705](https://github.com/SUPERD6/relayline/issues/705)): **Unknown**; the fat-context cell (smoke only, one dev task, $2.347, diagnostic).
 - **known cost of #884:** the two-step undo (#890); writes by another session *during* a run cannot be told apart.
 - **known issues (open, 2026-12-08):**
   - undo: #890 broken chain; #888, #891, #892, #874, #896, #897, #898, #900, #901, #902.
   - sessions, routing, hooks: #879, #886 (continue races, not reproduced), #885, #889, #887, #878, #842.
-  - run, check, state: #826, #827, #852, #832, #800, #801, #824, #825, #829, #835, #837, #840, #843, #911, #928; `way` and review: #921 (fix in #935), #923, #924, #933, #934; usage: #904 (compressed Codex sessions not read).
+  - run, check, state: #826, #827, #852, #832, #800, #801, #824, #825, #829, #835, #837, #840, #843, #911, #928; `way` and review: #923, #924, #933, #934; usage: #904 (compressed Codex sessions not read).
   - security: #650, #706, #751, #765, #774, #777, #778, #805, #845, #910.
   - cost and evaluation: #771, #776, #789, #791, #807, #811, #814, #818, #819, #823, #844; docs and tests: #808, #893.
   - tracking: #528, #540 (this page), #541, #544, #526; other roadmap tasks in [ROADMAP](ROADMAP.md). Limit: the evaluation task sets are Windows-biased, not a sample of all Python projects.
