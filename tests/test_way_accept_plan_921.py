@@ -43,14 +43,16 @@ def test_acceptance_sees_the_whole_plan(tmp_path, task_chars, step_chars):
     plan = "## The plan it was given\nplan\n- " + "\n- ".join(items) + "\n\n## What it says it did\n"
     for b in briefs:
         assert plan in b
-        assert "x" * min(task_chars, 2000) + "\n\n" + plan in b      # the task keeps its own limit
+        cut = review._task_cut_note(task_chars) if task_chars > 2000 else ""   # #933: a cut task says so
+        assert "x" * min(task_chars, 2000) + cut + "\n\n" + plan in b      # the task keeps its own limit
 
 
 @pytest.mark.parametrize("task_chars", [100, 2100])
 def test_brief_without_a_plan_is_unchanged(task_chars):
     got = review.brief("r1", "  " + "x" * task_chars + "\n", "did it", "+x", 100)
     assert got == review.BRIEF.format(
-        mark=review.MARK, run_id="r1", task="x" * min(task_chars, 2000), summary="did it", diff="+x", cut="",
+        mark=review.MARK, run_id="r1", task="x" * min(task_chars, 2000) + (        # #933: a cut task says so
+            review._task_cut_note(task_chars) if task_chars > 2000 else ""), summary="did it", diff="+x", cut="",
         check="No acceptance command was given; nobody ran the tests for you.", edited="", context="",
         coverage=review.COVERAGE_RUBRIC)
     assert review.brief("r1", "  " + "x" * task_chars + "\n", "did it", "+x", 100, plan="") == got
