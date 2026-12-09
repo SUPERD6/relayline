@@ -60,6 +60,7 @@ class TestReadingWhileAFakeAppends(unittest.TestCase):
         with self.assertRaises(PermissionError) as caught:
             self.calls(side_effect=denied)
         self.assertIs(caught.exception, denied)
+        self.assertEqual(self.read.call_count, 30)
         waited = sum(c.args[0] for c in self.sleep.call_args_list)
         self.assertTrue(1 <= waited <= 2, waited)
 

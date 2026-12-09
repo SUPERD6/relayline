@@ -75,6 +75,7 @@ class Env(unittest.TestCase):
         # #916: a fake may be appending right now (a --bg run). On Windows its lock (fakes/fake_log.py) makes this read
         # raise PermissionError; a read may also end in a half-written line (every writer ends one with "\n").
         # Read again for ~1.5 s, then let the last read raise, or parse what is there.
+        # Side effect: a new writer that leaves no "\n" at the end makes every call here wait that long, silently.
         import time
         for _ in range(29):
             try:
