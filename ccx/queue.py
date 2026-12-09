@@ -562,8 +562,9 @@ def add_plan(root: Path, plan) -> dict:
     dropped = [f"{k}: {', '.join(fs)}" for k, fs in named.items() if fs]
     if dropped:                               # #941: `ccx batch` reads these per task, the queue does not
         warnings.append("these plan fields are not kept by the queue and were dropped (" + "; ".join(dropped) + "): "
-                        "`ccx q run` picks each piece's tier, model and effort by routing and runs it in the project "
-                        "folder, with no per-piece review; only `ccx batch` reads them per task")
+                        "`ccx q run` picks each piece's tier, model and effort by routing, runs it in the project "
+                        "folder and reviews it by the default (auto), not by the plan's `review`; only `ccx batch` "
+                        "reads them per task")
     ids: dict[str, str] = {}
     for k in order:
         t = tasks[keys.index(k)]

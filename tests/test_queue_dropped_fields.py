@@ -27,10 +27,25 @@ class TestDroppedFields(QEnv):
         out = self.plan({"tasks": [{"id": "a", "brief": "x", "cwd": "", "tier": None}]})
         self.assertNotIn("warnings", out)
 
+    def test_false_and_other_falsy_values_still_warn(self):
+        # only None and "" count as "not named": `review: false` is a setting the queue would drop too
+        out = self.plan({"tasks": [{"id": "a", "brief": "x", "review": False},
+                                   {"id": "b", "brief": "y", "effort": 0}]})
+        self.assertIn("a: review", out["warnings"][0])
+        self.assertIn("b: effort", out["warnings"][0])
+
+    def test_warning_does_not_claim_there_is_no_review(self):
+        # the queue leaves `review` at its default (auto), so a piece can still be reviewed
+        out = self.plan({"tasks": [{"id": "a", "brief": "x", "review": "on"}]})
+        self.assertNotIn("no per-piece review", out["warnings"][0])
+        self.assertIn("auto", out["warnings"][0])
+
     def test_plan_without_those_fields_prints_the_same_keys_as_before(self):
         out = self.plan({"tasks": [{"id": "a", "brief": "x", "minutes": 5},
                                    {"id": "b", "brief": "y", "deps": ["a"], "to": "codex", "mode": "read"}]})
-        self.assertEqual(sorted(out), ["added", "ids"])
+        self.assertEqual(list(out), ["added", "ids"])
+        self.assertEqual(out["added"], ["q1", "q2"])
+        self.assertEqual(out["ids"], {"a": "q1", "b": "q2"})
 
     def test_it_goes_with_the_other_warnings(self):
         out = self.plan({"pieces": [{"id": "a", "title": "t", "tier": "T2"}]})
