@@ -391,7 +391,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     results = []
     for n, (x, t) in enumerate(zip(pieces, tasks)):
         if n in spun:
-            out = compact(spun[n])
+            out = compact(spun[n], cfg)
             # `ccx run` keeps exit 0 for a failed check (its old exit code); a piece whose check failed is not done
             out.update(label=x["id"], merged_run=rec["run_id"], merged_with=ids, spun_off=True,
                        ok=bool(out.get("ok")) and out.get("kind") not in NOT_DONE and

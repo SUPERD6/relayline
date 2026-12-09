@@ -1,4 +1,4 @@
-"""#907: a provider run's child process gets only that provider's login, never the caller's other vendors' ones.
+"""#907 / #909: a sub-agent's process gets its own login, never the caller's other vendors' ones.
 Fake CLIs and fake values only. `fake_vars` records the NAMES of the variables whose value starts with "fake-", so
 a variable of the machine running the tests is never in it. Some older fields of the fakes (api_key, deepseek_key,
 base_url) do record a value; every one the tests set is made up."""
@@ -160,7 +160,7 @@ def test_hint_says_nothing_about_logins_alone():
 def test_hint_looks_at_the_provider_attempt_a_fallback_followed(box):
     bad = provider_run(box, "deepseek", "--effort", "max", env={"FAKE_STATUS": "blocked"})   # top of its ladder
     attempts = record(box, bad["run_id"])["attempts"]
-    assert attempts[-1]["agent"] == "claude" and "env_withheld" not in attempts[-1]
+    assert attempts[-1]["agent"] == "claude" and attempts[-1]["env_rule"] == "native"
     assert "ZAI_API_KEY" in bad["hint"] and "[providers.deepseek.env]" in bad["hint"]
 
 
@@ -190,7 +190,7 @@ def test_hint_for_claude_under_a_provider_lead(box):
     # a key a custom provider names, which it did get before #907
     add_user_config(box, '[providers.mine]\nenv = { ANTHROPIC_API_KEY = "$MYCORP_SECRET" }\n')
     hint = json.loads(box.ccx(*argv, env={**lead, "MYCORP_SECRET": "fake-MYCORP_SECRET"}).stdout)["hint"]
-    assert named_in(hint) == {"MYCORP_SECRET"} and "security.env_pass" in hint and "#909" in hint
+    assert named_in(hint) == {"MYCORP_SECRET"} and 'ccx config set security.env_pass "MYCORP_SECRET"' in hint
     # no switch that would also drop the provider runs' protection, and no provider env table: this is not one
     assert "env_scrub" not in hint and "[providers." not in hint
 
@@ -307,3 +307,317 @@ def test_switch_must_be_true_or_false(box):
 def test_switch_can_be_set_from_the_command_line(box):
     assert box.ccx("config", "set", "security.env_scrub", "false").returncode == 0
     assert load_config(Paths(box.hub))["security"]["env_scrub"] is False
+
+
+# ---- #909: native sub-agents
+
+# the #909 plan's table, by name of the CLI: what of the list a native sub-agent keeps
+NATIVE_KEEPS = {
+    "claude": CLAUDE_LOGIN + SHARED + CLAUDE_ROUTE + ("OPENAI_BASE_URL",),
+    "codex": CLAUDE_ROUTE + OPENAI,
+    "dsh": CLAUDE_ROUTE + ("OPENAI_BASE_URL", "DEEPSEEK_API_KEY"),
+    "gemini": CLAUDE_ROUTE + ("OPENAI_BASE_URL",) + GEMINI,
+}
+FAKES = Path(__file__).resolve().parent / "fakes"
+OTHER_CLIS = {"CCX_DSH_BIN": str(FAKES / "fake_dsh.py"), "CCX_GEMINI_BIN": str(FAKES / "fake_gemini.py")}
+
+
+def native_run(box, to, *extra_args, env=None):
+    r = box.ccx("run", "--from", "user", "--to", to, "--tier", "T2", "--mode", "read", "--no-escalate",
+                "--no-fallback", *extra_args, "x", env={**CALLER, **OTHER_CLIS, **(env or {})})
+    return r, json.loads(r.stdout)
+
+
+def got_by_child(box) -> set:
+    return set(box.calls()[-1]["fake_vars"])
+
+
+@pytest.mark.parametrize("to", NATIVE_KEEPS)
+def test_native_child_keeps_its_own_login_and_loses_the_others(box, to):
+    r, out = native_run(box, to)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert box.calls()[-1]["agent"] == to
+    assert got_by_child(box) == set(NATIVE_KEEPS[to]) | set(UNLISTED)
+    rec = record(box, out["run_id"])
+    attempt = rec["attempts"][0]
+    assert attempt["env_rule"] == "native"
+    assert set(attempt["env_withheld"]) == set(LISTED) - set(NATIVE_KEEPS[to])
+    assert not [n for n in CALLER if "fake-" + n in json.dumps(rec)]
+
+
+@pytest.mark.parametrize("to", NATIVE_KEEPS)
+def test_switch_off_leaves_native_children_as_before(box, to):
+    add_user_config(box, '[security]\nenv_scrub = false\nenv_pass = ["ZAI_API_KEY"]\n')
+    r, out = native_run(box, to)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert got_by_child(box) == set(CALLER) - set(INBOX)
+    attempt = record(box, out["run_id"])["attempts"][0]
+    assert attempt["env_scrub"] == "off" and "env_withheld" not in attempt
+
+
+def test_fallback_from_a_provider_drops_that_providers_key(box):
+    provider_run(box, "deepseek", "--effort", "max", env={"FAKE_STATUS": "blocked"})
+    assert box.calls()[-1]["agent"] == "claude"
+    assert got_by_child(box) == set(NATIVE_KEEPS["claude"]) | set(UNLISTED)
+
+
+def test_a_key_a_custom_provider_names_stays_out_of_native_children(box):
+    add_user_config(box, '[providers.mine]\nenv = { ANTHROPIC_API_KEY = "$MYCORP_SECRET" }\n')
+    r, _ = native_run(box, "claude", env={"MYCORP_SECRET": "fake-MYCORP_SECRET"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "MYCORP_SECRET" not in got_by_child(box)
+
+
+def test_an_adapter_the_table_does_not_know_gets_no_login():
+    from ccx import childenv
+    env, _ = childenv.for_native(dict(CALLER), load_config(), "someday")
+    assert set(env) == set(UNLISTED)
+
+
+# ---- security.env_pass
+
+def test_env_pass_gives_names_back_to_a_native_child(box):
+    add_user_config(box, '[security]\nenv_pass = ["gemini_api_key", "ZAI_API_KEY", "OPENAI_API_KEY", '
+                         '"CLAUDE_CODE_MESSAGING_TOKEN"]\n')
+    r, out = native_run(box, "claude")
+    assert r.returncode == 0, r.stdout + r.stderr
+    given = {"GEMINI_API_KEY", "ZAI_API_KEY", "OPENAI_API_KEY"}
+    assert got_by_child(box) == set(NATIVE_KEEPS["claude"]) | set(UNLISTED) | given     # never the lead's inbox
+    assert not given & set(record(box, out["run_id"])["attempts"][0]["env_withheld"])
+
+
+EVERY_LISTED = "[security]\nenv_pass = " + json.dumps(list(LISTED + INBOX)) + "\n"
+
+
+def test_env_pass_cannot_send_a_claude_or_openai_login_to_a_provider(box):
+    add_user_config(box, EVERY_LISTED)
+    provider_run(box, "deepseek")
+    call = box.calls()[-1]
+    assert got_by_child(box) == {"ANTHROPIC_API_KEY"} | set(GEMINI + PROVIDER_KEYS) | set(UNLISTED)
+    assert call["api_key"] == "fake-DEEPSEEK_API_KEY"              # the provider's own, not the caller's
+
+
+@pytest.mark.parametrize("scrub", [True, False])
+def test_env_pass_for_claude_under_a_provider_lead(box, scrub):
+    add_user_config(box, EVERY_LISTED + ("" if scrub else "env_scrub = false\n"))
+    with mock.patch.dict(os.environ, {**CALLER, "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic"}):
+        env = _child_env("claude", "r909", cfg=load_config(Paths(box.hub)))
+    kept = fake_names(env)
+    if scrub:
+        assert kept == set(GEMINI + PROVIDER_KEYS) | {"GH_TOKEN", "AWS_ACCESS_KEY_ID"}
+    else:
+        assert kept == {n for n in CALLER if n not in INBOX and not old_subscription_drop(n)}
+
+
+def test_env_pass_is_replaced_not_added_to_and_set_from_the_command_line(box):
+    add_user_config(box, '[security]\nenv_pass = ["ZAI_API_KEY"]\n')
+    assert box.ccx("config", "set", "security.env_pass", "GEMINI_API_KEY; MOONSHOT_API_KEY").returncode == 0
+    assert load_config(Paths(box.hub))["security"]["env_pass"] == ["GEMINI_API_KEY", "MOONSHOT_API_KEY"]
+    r, _ = native_run(box, "claude")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert {"GEMINI_API_KEY", "MOONSHOT_API_KEY"} <= got_by_child(box)
+    assert "ZAI_API_KEY" not in got_by_child(box)
+    assert box.ccx("config", "set", "security.env_pass", "").returncode == 0
+    assert load_config(Paths(box.hub))["security"]["env_pass"] == []
+
+
+@pytest.mark.parametrize("raw", ["*_API_KEY", "A=1", "1ABC", "A,B"])
+def test_env_pass_rejects_what_is_not_a_variable_name(box, raw):
+    r = box.ccx("config", "set", "security.env_pass", raw)
+    assert r.returncode != 0 and "variable name" in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("value", ['"ZAI_API_KEY"', '["*_API_KEY"]', "[1]"])
+def test_a_bad_env_pass_stops_the_run_before_anything_starts(box, value):
+    add_user_config(box, f"[security]\nenv_pass = {value}\n")
+    r = box.ccx("run", "--from", "user", "--to", "claude", "--tier", "T2", "x", env=CALLER)
+    assert r.returncode != 0 and "security.env_pass" in r.stdout + r.stderr
+    assert not box.calls()
+
+
+# ---- the names a person's own Codex setup points at
+
+NAMED = ('[model_providers.one]\nenv_key = "ZAI_API_KEY"\n'
+         '[model_providers.two]\nenv_http_headers = { "X-Org" = "GEMINI_API_KEY" }\n')
+CODEX_BASE = set(NATIVE_KEEPS["codex"]) | set(UNLISTED)
+
+
+def codex_config(folder: Path, text: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "config.toml").write_text(text, encoding="utf-8")
+    return folder
+
+
+def test_codex_env_key_of_the_users_config_passes(box):
+    codex_config(box.home_codex, NAMED)
+    r, _ = native_run(box, "codex")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert got_by_child(box) == CODEX_BASE | {"ZAI_API_KEY", "GEMINI_API_KEY"}
+
+
+def test_codex_env_key_does_not_pass_to_another_cli(box):
+    codex_config(box.home_codex, NAMED)
+    r, _ = native_run(box, "claude")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert got_by_child(box) == set(NATIVE_KEEPS["claude"]) | set(UNLISTED)
+
+
+def test_the_task_directorys_codex_config_widens_nothing(box):
+    codex_config(box.work / ".codex", NAMED)
+    r, _ = native_run(box, "codex")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert got_by_child(box) == CODEX_BASE
+
+
+def test_a_lean_run_ignores_the_users_config_and_so_does_ccx(box):
+    codex_config(box.home_codex, NAMED)
+    r, _ = native_run(box, "codex", "--model", "gpt-6-luna", "--effort", "low")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "--ignore-user-config" in box.calls()[-1]["argv"]
+    assert got_by_child(box) == CODEX_BASE
+
+
+def test_a_broken_codex_config_passes_nothing_and_says_so(box):
+    codex_config(box.home_codex, NAMED + 'secret_looking = "fake-in-the-file\n')
+    r, out = native_run(box, "codex")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert got_by_child(box) == CODEX_BASE
+    warning = [line for line in r.stderr.splitlines() if "env_key" in line]
+    assert len(warning) == 1 and "TOMLDecodeError" in warning[0] and "config.toml" in warning[0]
+    assert "fake-in-the-file" not in r.stderr
+    attempt = record(box, out["run_id"])["attempts"][0]
+    assert "TOMLDecodeError" in attempt["env_note"] and "fake-in-the-file" not in json.dumps(attempt)
+
+
+def codex_env(monkeypatch, argv=(), report=None) -> set:
+    """What a native Codex child gets of the listed names (direct call; the caller's environment is all fake)."""
+    for name, value in CALLER.items():
+        monkeypatch.setenv(name, value)
+    return fake_names(_child_env("codex", "r909", argv=list(argv), report=report))
+
+
+def test_a_relative_codex_home_is_not_read(monkeypatch, tmp_path):
+    codex_config(tmp_path / "rel", NAMED)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CODEX_HOME", "rel")
+    report = {}
+    assert codex_env(monkeypatch, report=report) == CODEX_BASE
+    assert "relative" in report["env_note"]
+
+
+def test_without_codex_home_the_childs_user_folder_is_read(monkeypatch, tmp_path):
+    codex_config(tmp_path / "me" / ".codex", NAMED)
+    monkeypatch.delenv("CODEX_HOME")
+    monkeypatch.setenv("HOME", str(tmp_path / "me"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "me"))
+    assert codex_env(monkeypatch) == CODEX_BASE | {"ZAI_API_KEY", "GEMINI_API_KEY"}
+
+
+def test_codex_overrides_on_the_command_line_count_without_the_users_config(monkeypatch, tmp_path):
+    codex_config(Path(os.environ["CODEX_HOME"]), NAMED)
+    argv = ["exec", "--ignore-user-config", "-c", 'model_providers.m.env_key="MOONSHOT_API_KEY"']
+    assert codex_env(monkeypatch, argv) == CODEX_BASE | {"MOONSHOT_API_KEY"}
+
+
+@pytest.mark.parametrize("config, argv, kept", [
+    ('model_provider = "amazon-bedrock"\n', [], True),
+    ('model_provider = "amazon-bedrock-runtime"\n', [], True),
+    ('profile = "b"\n[profiles.b]\nmodel_provider = "amazon-bedrock"\n', [], True),
+    ("", ["-c", 'model_provider="amazon-bedrock"'], True),
+    ("", ["--config=model_provider=amazon-bedrock"], True),
+    ('model_provider = "amazon-bedrock"\n', ["-c", 'model_provider="openai"'], False),
+    ('model_provider = "openai"\n[model_providers.amazon-bedrock]\nname = "x"\n', [], False),
+    ('model_provider = "amazon-bedrock"\n', ["--ignore-user-config"], False),
+])
+def test_codex_on_bedrock_keeps_the_bedrock_token(monkeypatch, config, argv, kept):
+    codex_config(Path(os.environ["CODEX_HOME"]), config)
+    assert codex_env(monkeypatch, argv) == CODEX_BASE | ({"AWS_BEARER_TOKEN_BEDROCK"} if kept else set())
+
+
+# ---- what the receipt of a run that did not finish says
+
+@pytest.mark.parametrize("to", NATIVE_KEEPS)
+def test_native_hint_gives_the_whole_new_env_pass_value(box, to):
+    add_user_config(box, '[security]\nenv_pass = ["MYTOOL_API_KEY"]\n')
+    _, out = native_run(box, to, env={"FAKE_STATUS": "blocked"})
+    assert out["status"] == "blocked", out
+    hint = out["hint"]
+    named = set(GEMINI + PROVIDER_KEYS) - set(NATIVE_KEEPS[to])
+    assert named_in(hint) == named and not named_in(hint) & NEVER_SUGGESTED
+    assert 'ccx config set security.env_pass "MYTOOL_API_KEY;' + ";".join(sorted(named)) + '"' in hint
+    assert "env_scrub" not in hint and "[providers." not in hint and "fake-" not in hint
+
+
+def test_native_hint_never_repeats_a_login_already_passed(box):
+    add_user_config(box, '[security]\nenv_pass = ["OPENAI_API_KEY"]\n')
+    _, out = native_run(box, "claude", env={"FAKE_STATUS": "blocked"})
+    hint = out["hint"]
+    assert "security.env_pass" in hint and "OPENAI" not in hint and "ccx config set security.env_pass \"" not in hint
+
+
+def test_a_finished_native_run_gets_no_hint(box):
+    _, out = native_run(box, "claude")
+    assert out["ok"] and "did not pass" not in (out.get("hint") or "")
+
+
+# ---- review of PR 918: the receipt never depends on the settings being readable
+
+def blocked_native_run(box) -> str:
+    _, out = native_run(box, "claude", env={"FAKE_STATUS": "blocked"})
+    assert "ccx config set security.env_pass" in out["hint"]
+    return out["run_id"]
+
+
+@pytest.mark.parametrize("breakage", ['broken = "\n', '[security]\nenv_pass = "ZAI_API_KEY"\n'])
+def test_show_still_answers_with_broken_settings(box, breakage):
+    run_id = blocked_native_run(box)
+    add_user_config(box, breakage)
+    r = box.ccx("show", run_id)
+    assert r.returncode == 0, r.stdout + r.stderr
+    hint = json.loads(r.stdout)["hint"]
+    assert "ZAI_API_KEY" in named_in(hint)                       # still says what was withheld
+    assert "ccx config set" not in hint and "Z;A;I" not in hint
+
+
+def test_the_receipt_reads_the_settings_only_when_it_has_to(box):
+    from ccx import delegate
+    run_id = blocked_native_run(box)
+    rec = record(box, run_id)
+    cfg = load_config(Paths(box.hub))
+    with mock.patch.object(delegate, "load_config", side_effect=AssertionError("read again")):
+        assert "ccx config set" in delegate.compact(rec, cfg)["hint"]       # the caller's, not read again
+        for attempt in rec["attempts"]:
+            attempt.pop("env_withheld")                                      # nothing withheld: nothing to read
+        assert "did not pass" not in (delegate.compact(rec).get("hint") or "")
+
+
+# ---- review of PR 918: only a config override on the command line is one
+
+@pytest.mark.parametrize("argv", [
+    ["-c", "model_providers.m.env_key=ZAI_API_KEY"], ["--config", "model_providers.m.env_key=ZAI_API_KEY"],
+    ["--config=model_providers.m.env_key=ZAI_API_KEY"], ["-cmodel_providers.m.env_key=ZAI_API_KEY"],
+    ["-c=model_providers.m.env_key=ZAI_API_KEY"],
+])
+def test_every_spelling_of_an_override_counts(monkeypatch, argv):
+    assert codex_env(monkeypatch, argv) == CODEX_BASE | {"ZAI_API_KEY"}
+
+
+def test_an_item_that_is_not_an_override_names_nothing(monkeypatch):
+    argv = ["exec", "-o", "model_providers.m.env_key=ZAI_API_KEY", "model_providers.m.env_key=GEMINI_API_KEY",
+            "model_provider=amazon-bedrock"]
+    assert codex_env(monkeypatch, argv) == CODEX_BASE
+
+
+# ---- review of PR 918: a Bedrock choice in a profile file is not read; env_pass is the way
+
+@pytest.mark.parametrize("passed", [False, True])
+def test_bedrock_chosen_in_a_profile_file_needs_env_pass(monkeypatch, passed):
+    home = codex_config(Path(os.environ["CODEX_HOME"]), "")
+    (home / "b.config.toml").write_text('model_provider = "amazon-bedrock"\n', encoding="utf-8")
+    cfg = load_config()
+    if passed:
+        cfg["security"]["env_pass"] = ["AWS_BEARER_TOKEN_BEDROCK"]
+    for name, value in CALLER.items():
+        monkeypatch.setenv(name, value)
+    got = fake_names(_child_env("codex", "r909", argv=["exec", "--profile", "b"], cfg=cfg))
+    assert got == CODEX_BASE | ({"AWS_BEARER_TOKEN_BEDROCK"} if passed else set())

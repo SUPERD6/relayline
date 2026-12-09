@@ -1102,15 +1102,28 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - Codex's `config.toml` only gets one marked hook block, validated with a TOML parser before writing.
   - MCP servers are added only through each tool's own CLI.
 - ccx never reads or copies account credentials. Provider keys are read from your environment and never stored.
-- A provider run (and a Claude sub-agent of a lead that runs on a provider, when ccx recognises that lead's
-  address) starts without other logins: a fixed list of variable names (`ccx/childenv.py`), on by default. Each
-  attempt in run.json lists the names withheld (`env_withheld`). The receipt of a run that did not finish (quota,
-  timeout and the like aside) names the withheld Gemini and provider keys (for a Claude sub-agent of such a lead only
-  those it got before, so none with the shipped providers): if a task in a provider run needs one,
-  add `NAME = "$NAME"` to that provider's `env` table (it then goes to the provider's server; never put your own
-  Anthropic or OpenAI login there). `ccx config set security.env_scrub false` restores the old inheritance for
-  every run (run.json then says `env_scrub: "off"`). Native sub-agents still inherit your environment (#909).
-  Checked with fake CLIs only.
+- A sub-agent starts without other vendors' logins: a fixed list of variable names (`ccx/childenv.py`), on by
+  default. A native Claude / Codex / dsh / Gemini sub-agent keeps its own vendor's; a provider run (and a Claude
+  sub-agent of a lead that runs on a provider, when ccx recognises that lead's address) starts without anyone's. Each
+  attempt in run.json says which rule applied (`env_rule`) and lists the names withheld (`env_withheld`).
+- `security.env_pass` names variables to pass on anyway: `ccx config set security.env_pass "GEMINI_API_KEY;ZAI_API_KEY"`
+  (the whole list is replaced; names only, no wildcards; it applies to every sub-agent; with `env_scrub = false` it
+  does nothing, since nothing is withheld then beyond what was before). A provider run, and Claude
+  under a provider lead, never get a Claude or OpenAI login or address this way. A task or an MCP server inside a
+  sub-agent that needs another vendor's key (say, tests that call OpenAI from a Claude sub-agent) needs it here; such
+  tests may otherwise skip silently inside the sub-agent while ccx's own `--check` sees your full environment.
+- Native Codex also gets what `env_key` / `env_http_headers` of any provider in your Codex `config.toml` (in
+  `CODEX_HOME`, else `~/.codex`) or on its command line point to, and `AWS_BEARER_TOKEN_BEDROCK` when the selected
+  provider is Amazon Bedrock. Not read: the task directory's `.codex/config.toml`, a relative `CODEX_HOME`, profile
+  files, and the user config in runs that start Codex with `--ignore-user-config` (low effort). A config that cannot
+  be parsed passes nothing extra, with a warning. Known cost: if Bedrock is chosen only in a profile file
+  (`<name>.config.toml`, `--profile`), put `AWS_BEARER_TOKEN_BEDROCK` in `security.env_pass` yourself; the receipt
+  does not name it.
+- The receipt of a run that did not finish (quota, timeout and the like aside) names the withheld Gemini and provider
+  keys, never a Claude or OpenAI login: for a native sub-agent it prints the `security.env_pass` command; for a
+  provider run, add `NAME = "$NAME"` to that provider's `env` table (it then goes to the provider's server; never put
+  your own Anthropic or OpenAI login there). `ccx config set security.env_scrub false` restores the old inheritance
+  for every run (run.json then says `env_scrub: "off"`). Checked with fake CLIs only.
 
 ## Role table: assign once, delegate in one sentence
 

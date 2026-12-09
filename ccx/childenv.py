@@ -1,13 +1,18 @@
 """Which environment variables are whose login, and what a sub-agent's process does not get.
 
-One table for the provider branch of delegate._child_env and for quota.subscription_env (#907), so the two cannot
-drift apart. Names only: nothing here reads a value except to tell "$NAME" apart in a [providers] entry, and names
-are compared ignoring case (Windows does).
+One table for delegate._child_env (provider runs, #907; native sub-agents, #909) and for quota.subscription_env, so
+they cannot drift apart. It works on names, compared ignoring case (Windows does). The only values it reads are
+CODEX_HOME / USERPROFILE / HOME, to find Codex's config.toml; what it passes on (security.env_pass) keeps its value
+unread. From that file only variable names and which provider is selected are taken.
 """
 from __future__ import annotations
 
 import json
+import os
+import re
+import sys
 import tomllib
+from pathlib import Path
 
 CLAUDE_LOGIN = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_AWS_API_KEY",
                 "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
@@ -25,7 +30,7 @@ GEMINI_LOGIN = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
 # the shipped providers' keys, kept even when a user's config drops a provider; provider_key_names adds the rest
 PROVIDER_KEYS = ("DEEPSEEK_API_KEY", "MOONSHOT_API_KEY", "ZAI_API_KEY", "DASHSCOPE_API_KEY", "OPENROUTER_API_KEY")
 
-# What each native CLI's own login is. Not applied yet: native sub-agents inherit everything until #909.
+# What each native CLI keeps of the list (for_native)
 NATIVE_OWN = {"claude": CLAUDE_LOGIN + SHARED_LOGIN + CLAUDE_ROUTE, "codex": OPENAI_LOGIN + OPENAI_ROUTE,
               "dsh": ("DEEPSEEK_API_KEY",), "gemini": GEMINI_LOGIN}
 
@@ -38,7 +43,13 @@ HOST_AUTH = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", 
              "CLAUDE_CODE_OAUTH_SCOPES", "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH", "CLAUDE_CODE_MESSAGING_TOKEN",
              "USE_LOCAL_OAUTH", "USE_STAGING_OAUTH", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY")
 
-# hint(): a Claude or OpenAI login or address of the caller's is never named
+# Codex's two Bedrock provider ids; the page gives one API-key variable (learn.chatgpt.com/docs/amazon-bedrock,
+# read 2026-12-08)
+CODEX_BEDROCK = ("amazon-bedrock", "amazon-bedrock-runtime")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+# hint(): a Claude or OpenAI login or address of the caller's is never named. security.env_pass cannot give these
+# back to a provider run, or to Claude under a provider lead, either: that would send them to a third party (#845)
 NEVER_SUGGESTED = frozenset(CLAUDE_LOGIN + SHARED_LOGIN + CLAUDE_ROUTE + OPENAI_LOGIN + OPENAI_ROUTE)
 # hint(): run kinds a missing variable plainly did not cause
 UNRELATED_KINDS = frozenset(("quota", "capacity", "timeout", "env", "user_stopped", "interrupted", "killed",
@@ -50,10 +61,21 @@ SUBSCRIPTION_OLD = (*HOST_AUTH, "CLAUDECODE", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE
                     "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 
 
+def check_names(names) -> None:
+    """security.env_pass: a list of variable names, no wildcards."""
+    if not isinstance(names, list):
+        raise ValueError("security.env_pass must be a list of variable names")
+    for name in names:
+        if not isinstance(name, str) or not _NAME.match(name):
+            raise ValueError(f"security.env_pass: {name!r} is not a variable name (no wildcards)")
+
+
 def check(cfg: dict) -> None:
     """Before anything runs: a switch that is not a boolean is a configuration error, not a guess."""
-    if not isinstance((cfg.get("security") or {}).get("env_scrub", True), bool):
+    security = cfg.get("security") or {}
+    if not isinstance(security.get("env_scrub", True), bool):
         raise ValueError("security.env_scrub must be true or false")
+    check_names(security.get("env_pass", []))
 
 
 def scrub_on(cfg: dict) -> bool:
@@ -61,22 +83,13 @@ def scrub_on(cfg: dict) -> bool:
     return (cfg.get("security") or {}).get("env_scrub", True) is not False
 
 
-def _override_names(arg: str) -> set[str]:
-    """The variable names one `-c model_providers.<id>.env_key=...` / `env_http_headers=...` argument points at."""
-    for prefix in ("--config=", "-c"):
-        if arg.startswith(prefix):
-            arg = arg[len(prefix):]
-            break
-    key, sep, value = arg.partition("=")
-    if not sep or not key.strip().startswith("model_providers"):
-        return set()
-    try:
-        data = tomllib.loads(arg)
-    except tomllib.TOMLDecodeError:          # Codex takes a value that is not TOML as a plain string
-        try:
-            data = tomllib.loads(f"{key}={json.dumps(value.strip())}")
-        except tomllib.TOMLDecodeError:
-            return set()
+def pass_names(cfg: dict) -> set[str]:
+    """[security] env_pass (upper case), the lead's inbox never among them."""
+    return {str(n).upper() for n in (cfg.get("security") or {}).get("env_pass") or []} - set(INBOX)
+
+
+def _table_names(data: dict) -> set[str]:
+    """The names (upper case) the model_providers tables in `data` read a key or a header from."""
     names = set()
     providers = data.get("model_providers")
     for table in providers.values() if isinstance(providers, dict) else ():
@@ -87,6 +100,29 @@ def _override_names(arg: str) -> set[str]:
             if isinstance(name, str) and name:
                 names.add(name.upper())
     return names
+
+
+def _override(arg: str, wanted: str) -> dict:
+    """One `-c key=value` argument as a table, when its key starts with `wanted`; else {}."""
+    for prefix in ("--config=", "-c"):
+        if arg.startswith(prefix):
+            arg = arg[len(prefix):]
+            break
+    key, sep, value = arg.partition("=")
+    if not sep or not key.strip().startswith(wanted):
+        return {}
+    try:
+        return tomllib.loads(arg)
+    except tomllib.TOMLDecodeError:          # Codex takes a value that is not TOML as a plain string
+        try:
+            return tomllib.loads(f"{key}={json.dumps(value.strip())}")
+        except tomllib.TOMLDecodeError:
+            return {}
+
+
+def _override_names(arg: str) -> set[str]:
+    """The variable names one `-c model_providers.<id>.env_key=...` / `env_http_headers=...` argument points at."""
+    return _table_names(_override(arg, "model_providers"))
 
 
 def args_key_names(provider: dict) -> set[str]:
@@ -117,12 +153,96 @@ def login_names(cfg: dict) -> set[str]:
 def for_provider(env: dict, cfg: dict, agent: str | None) -> dict:
     """The caller's environment as a provider run starts from it: without anyone's login. The provider's own env
     table is laid over the result by the caller, and a variable its own args name stays (unless HOST_AUTH already
-    removed it before #907: naming it must not bring it back)."""
+    removed it before #907: naming it must not bring it back). security.env_pass gives back Gemini and provider
+    keys, never a Claude or OpenAI login or address."""
     if not scrub_on(cfg):
         return {k: v for k, v in env.items() if k not in HOST_AUTH}
     own = args_key_names((cfg.get("providers") or {}).get(agent) or {}) - set(HOST_AUTH)
-    drop = (login_names(cfg) | set(HOST_AUTH) | set(INBOX)) - own
+    drop = (login_names(cfg) | set(HOST_AUTH) | set(INBOX)) - own - (pass_names(cfg) - NEVER_SUGGESTED)
     return {k: v for k, v in env.items() if k.upper() not in drop}
+
+
+def passed_back(before: dict, cfg: dict) -> dict:
+    """What security.env_pass gives a Claude sub-agent of a provider lead back, after quota.subscription_env: the
+    same limit as for a provider run."""
+    if not scrub_on(cfg):
+        return {}
+    wanted = pass_names(cfg) - NEVER_SUGGESTED - {"CLAUDECODE", "CLAUDE_CODE_SIMPLE"}
+    return {k: v for k, v in before.items() if k.upper() in wanted}
+
+
+def _codex_user_config(env: dict) -> tuple[dict, str | None]:
+    """(the person's own Codex config.toml as the child would find it, a note when it was not read). The task
+    directory's .codex/config.toml is never read: a task repo must not widen what its sub-agent gets."""
+    home = env.get("CODEX_HOME")
+    if home:
+        folder = Path(home)
+    else:
+        user = env.get("USERPROFILE" if os.name == "nt" else "HOME")
+        folder = (Path(user) if user else Path.home()) / ".codex"
+    if not folder.is_absolute():                     # it would resolve inside the task directory
+        return {}, "Codex config.toml not read for env_key names: CODEX_HOME or the home folder is a relative path"
+    path = folder / "config.toml"
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8-sig")), None
+    except FileNotFoundError:
+        return {}, None
+    except (OSError, ValueError) as e:               # the path and the kind only: never what the file says
+        note = f"Codex config {path} not read for env_key names ({type(e).__name__})"
+        print(f"ccx: warning: {note}; a listed variable it names is withheld (security.env_pass passes one)",
+              file=sys.stderr, flush=True)
+        return {}, note
+
+
+def _config_values(argv: list[str]) -> list[str]:
+    """The key=value of every config override on a Codex command line: the item after -c / --config, or glued to it
+    (all five spellings took effect with codex-cli 0.172.0, `features list`, 2026-12-08). Nothing else on the line."""
+    values, items = [], (str(a) for a in argv)
+    for arg in items:
+        if arg in ("-c", "--config"):
+            values.append(next(items, ""))
+        elif arg.startswith("--config="):
+            values.append(arg.removeprefix("--config="))
+        elif arg.startswith("-c"):
+            values.append(arg.removeprefix("-c").removeprefix("="))
+    return values
+
+
+def codex_names(env: dict, argv: list[str]) -> tuple[set[str], str | None]:
+    """(names a native Codex run is set up to read, a note): env_key / env_http_headers of every provider in the
+    person's config.toml and on the command line, and the Bedrock token when the selected provider is Bedrock.
+    With --ignore-user-config in the argv Codex does not use that file, so neither does this."""
+    data, note = ({}, None) if "--ignore-user-config" in argv else _codex_user_config(env)
+    overrides = _config_values(argv)
+    names = _table_names(data) | args_key_names({"args": overrides})
+    selected = data.get("model_provider")
+    profiles, current = data.get("profiles"), data.get("profile")       # before Codex 0.134
+    profile = profiles.get(current) if isinstance(profiles, dict) and isinstance(current, str) else None
+    if isinstance(profile, dict):
+        selected = profile.get("model_provider", selected)
+    for value in overrides:
+        selected = _override(value, "model_provider").get("model_provider", selected)
+    if selected in CODEX_BEDROCK:
+        names |= set(SHARED_LOGIN)
+    return names, note
+
+
+def for_native(env: dict, cfg: dict, cli: str, argv: list[str] | None = None,
+               keep=()) -> tuple[dict, str | None]:
+    """(a native sub-agent's environment, a note): the other vendors' logins removed, addresses and switches left
+    alone. `keep`: names ccx set for this run itself. A CLI this table does not know keeps nothing of the list."""
+    if cli in NATIVE_OWN:
+        secrets = {*CLAUDE_LOGIN, *SHARED_LOGIN, *OPENAI_LOGIN, *GEMINI_LOGIN, *provider_key_names(cfg)}
+        drop = secrets - set(CLAUDE_ROUTE) - set(OPENAI_ROUTE) - set(NATIVE_OWN[cli])
+    else:
+        drop = login_names(cfg)
+    drop -= pass_names(cfg) | {str(k).upper() for k in keep}
+    note = None
+    if cli == "codex" and any(k.upper() in drop for k in env):     # read the config only when something is at stake
+        named, note = codex_names(env, argv or [])
+        drop -= named
+    drop |= set(INBOX)
+    return {k: v for k, v in env.items() if k.upper() not in drop}, note
 
 
 def for_subscription(env: dict, cfg: dict) -> dict:
@@ -140,29 +260,52 @@ def withheld(before: dict, after: dict, child: dict) -> list[str]:
     return sorted(k for k in before.keys() - after.keys() if k.upper() not in present | quiet)
 
 
-def hint(record: dict) -> str:
+def _pass_advice(names: set, cfg: dict | None) -> str:
+    """How to pass `names` on: the whole new list, since `ccx config set` replaces it. No command when the current
+    list is unknown (`cfg` None: unreadable settings) or is not a list of names: it would be a wrong one."""
+    try:
+        current = (cfg.get("security") or {}).get("env_pass", [])
+        check_names(current)
+    except (AttributeError, ValueError):
+        return "security.env_pass could not be read, so no command is suggested"
+    if any(n.upper() in NEVER_SUGGESTED for n in current):      # printing the list would name a login
+        return ("if the task needs one, add its name to security.env_pass (`ccx config set` replaces the whole list: "
+                "keep what is already there)")
+    value = ";".join(dict.fromkeys([*current, *sorted(names)]))
+    return (f"if the task needs one: `ccx config set security.env_pass \"{value}\"` (leave out what it does not "
+            f"need; every sub-agent gets what is on that list)")
+
+
+def hint(record: dict, cfg: dict | None = None) -> str:
     """What the receipt of a run that did not finish says about withheld variables, over all its attempts (after a
     fallback the one that matters is the provider's). "" when there is nothing to say.
 
     Only Gemini and provider keys are named: never a Claude or OpenAI login or address of the caller's, which the
     text would be telling the person to send to a third party (#845). For a Claude sub-agent under a provider lead
-    only those it got before #907 are named (none with the shipped providers); nothing passes them back yet."""
+    only those it got before #907 are named (none with the shipped providers)."""
     if record.get("kind") in UNRELATED_KINDS:
         return ""
     providers: dict[str, set] = {}
+    native: dict[str, set] = {}
     claude: set = set()
     for attempt in record.get("attempts") or []:
         names = [n for n in attempt.get("env_withheld") or [] if n.upper() not in NEVER_SUGGESTED]
-        if attempt.get("agent") == "claude":      # the two scrubbed cases: a provider run, or Claude under its lead
+        agent = attempt.get("agent")
+        # an attempt recorded before #909 has no env_rule: only these two cases were scrubbed then
+        rule = attempt.get("env_rule") or ("lead_on_provider" if agent == "claude" else "provider")
+        if rule == "lead_on_provider":
             claude.update(n for n in names
                           if n not in SUBSCRIPTION_OLD and not n.endswith(SUBSCRIPTION_SUFFIXES))
-        else:
-            providers.setdefault(attempt.get("agent"), set()).update(names)
+        elif names:
+            (native if rule == "native" else providers).setdefault(agent, set()).update(names)
     said = [f"ccx did not pass these variables to the {agent} run: {', '.join(sorted(names))}; if the task needs one, "
             f"add it to [providers.{agent}.env] in your tiers.toml as NAME = \"$NAME\" (what you add there goes to "
-            f"that provider's server)" for agent, names in providers.items() if names]
+            f"that provider's server)" for agent, names in providers.items()]
+    if native:
+        names = set().union(*native.values())
+        said.append(f"ccx did not pass these variables to the {', '.join(native)} sub-agent: "
+                    f"{', '.join(sorted(names))}; {_pass_advice(names, cfg)}")
     if claude:
         said.append(f"ccx did not pass these variables to this Claude sub-agent (its lead runs on a provider): "
-                    f"{', '.join(sorted(claude))}; no setting passes them yet (security.env_pass is planned in #909, "
-                    f"and not for Anthropic or OpenAI logins)")
+                    f"{', '.join(sorted(claude))}; {_pass_advice(claude, cfg)}")
     return "; ".join(said)

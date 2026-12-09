@@ -333,6 +333,17 @@ def _quota_minutes(raw: str) -> float | bool:
     return False if raw.strip().lower() == "false" else float(raw)
 
 
+def _var_names(raw: str) -> list[str]:
+    """`ccx config set` value for security.env_pass: variable names separated by ';'."""
+    from . import childenv
+    names = path_list(raw)
+    childenv.check_names(names)
+    return names
+
+
+_var_names.__name__ = "list of variable names"
+
+
 ROLE_DEFAULTS = {"mode": ("read", "write"), "review": ("auto", "on", "off"),
                  "worktree": bool, "check": str}  # roles.defaults.<name>; no implicit defaults
 # mode = worker read/write; worktree = isolate writes; review = auto/on/off;
@@ -340,8 +351,11 @@ ROLE_DEFAULTS = {"mode": ("read", "write"), "review": ("auto", "on", "off"),
 
 
 SETTINGS = {   # key -> (type, help). Only these can be set with `ccx config set`.
-    "security.env_scrub": (_bool, "withhold other vendors' login variables from provider runs (default true); "
+    "security.env_scrub": (_bool, "withhold other vendors' login variables from sub-agents (default true); "
                                   "false = inherit them as before"),
+    "security.env_pass": (_var_names, "variable names sub-agents get although that list would withhold them, "
+                                      "separated by ';' (replaces the whole list; a provider run never gets a Claude "
+                                      "or OpenAI login this way)"),
     "security.credential_guard": (_bool, "experimental credential directory tool denies; default false"),
     "security.credential_dirs": (path_list, "additional credential directories, separated by ';'"),
     "dispatch.cheap_first": (_bool, "experimental: cheap first attempt with independent --check; default false"),

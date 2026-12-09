@@ -21,7 +21,9 @@ if log:
                             "patch": json.loads(open(patch, encoding="utf-8").read()) if patch else None,
                             "permission": os.environ.get("DSH_PERMISSION_MODE"),
                             "telemetry": os.environ.get("DSH_TELEMETRY_MODE"),
-                            "deepseek_key": os.environ.get("DEEPSEEK_API_KEY")}) + "\n")
+                            "deepseek_key": os.environ.get("DEEPSEEK_API_KEY"),
+                            # names only, of the test's own fake values (#909)
+                            "fake_vars": sorted(k for k, v in os.environ.items() if v.startswith("fake-"))}) + "\n")
 
 mode = os.environ.get("FAKE_STATUS_DSH") or os.environ.get("FAKE_STATUS", "done")
 resuming = "--session-id" in argv

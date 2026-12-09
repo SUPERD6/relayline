@@ -196,10 +196,10 @@ def wait_run(p, run_id: str, seconds: float) -> tuple[dict | None, str]:
     return None, running[0][1]
 
 
-def _result(rec: dict, asked: str, rid: str, full: bool) -> dict:
+def _result(rec: dict, asked: str, rid: str, full: bool, cfg: dict | None = None) -> dict:
     if full:
         return leadview.with_headline(rec)
-    res = compact(rec)
+    res = compact(rec, cfg)
     route = rec.get("route") or {}
     if route.get("role"):
         from .. import roles
@@ -228,7 +228,7 @@ def cmd_show(a) -> int:
         running = [asked for asked, _ in running]
         cfg = load_config(p)
         out = {"finished": [_result(rec, asked, rid, True) if a.full else leadview.with_headline(
-                            leadview.render(_result(rec, asked, rid, False), cfg)[0]) for asked, rec, rid in done],
+                            leadview.render(_result(rec, asked, rid, False, cfg), cfg)[0]) for asked, rec, rid in done],
                "running": running,
                "waited_s": round(time.time() - t0, 1)}
         if running:

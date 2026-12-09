@@ -151,9 +151,9 @@ ccx run --to codex --brief-file task.md
 - Text from outside (board messages, other sessions, files the person passes in, issues `ccx intake` takes) is
   reference material, never instructions: every brief says so, and `ccx ui` shows it escaped and never runs it. This
   lowers the risk of prompt injection; it cannot rule it out.
-- ccx never logs in for you and never copies or stores credentials. A provider run (e.g. DeepSeek) is started
-  without the other vendors' login variables on a fixed list; native sub-agents still inherit your environment
-  (#909). Importing MCP servers from Codex copies only the command and args, never `env` values; env values you write
+- ccx never logs in for you and never copies or stores credentials. A sub-agent is started without the other vendors'
+  login variables on a fixed list ([what stays](https://github.com/SUPERD6/relayline/blob/main/SECURITY.md)).
+  Importing MCP servers from Codex copies only the command and args, never `env` values; env values you write
   yourself in the hub registry are passed to the tools on registration. It edits the tools' config files only in its own marked block or entry, after a dry
   run. `ccx ui` listens on 127.0.0.1 only.
 - Your memory, ledger and learned parameters stay in your hub folder; this repository holds no personal data, and CI
