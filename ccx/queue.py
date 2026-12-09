@@ -511,7 +511,8 @@ def _piece_brief(t: dict, plan_title: str, titles: dict[str, str], deps: list[st
 
 
 def add_plan(root: Path, plan) -> dict:
-    """Queue a whole plan: `{"tasks": [...]}` (ids + deps, as `ccx batch`), task-split's `{"pieces": [...]}`
+    """Queue a whole plan: `{"tasks": [...]}` (same task shape as `ccx batch`, plus ids + deps, which only the queue
+    waits for: `ccx batch` ignores them and says so), task-split's `{"pieces": [...]}`
     (ids + depends_on + files; a piece without a brief gets one from its title, the plan's title, its files and
     what comes before it, and its read/write mode is inferred from its own title) or a bare list. Dependencies may
     name any piece of the plan, earlier or later, or an item already in the queue (a plan id wins over a queue id

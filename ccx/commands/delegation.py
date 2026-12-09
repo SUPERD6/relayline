@@ -84,6 +84,10 @@ EFFORT_ALONE_NOTE = ("ccx: --effort is used only together with --model (or --pro
 NO_CHECK_NUDGE = ("ccx: tip: this run may edit files and has no --check; add --check \"<test command>\" so ccx re-runs "
                   "it and the result is checked, not only reported (best: a test of the new requirement that fails "
                   "before the change)")
+# `ccx batch` runs every task at once and does not read `deps` / `depends_on` (#928); printed under "deps_ignored"
+DEPS_IGNORED_WHY = ("`ccx batch` does not wait for dependencies: these tasks name `deps` / `depends_on`, which were "
+                    "ignored, so they were not run after what they depend on. For tasks that must run in order use "
+                    "`ccx q add --plan <plan.json>` and `ccx q run`, which wait for them")
 
 
 def _background(argv: list[str], p, procs: list | None = None) -> dict:
@@ -989,7 +993,9 @@ def cmd_stop(a) -> int:
 def cmd_batch(a) -> int:
     """plan.json: {"tasks":[{"id", "brief", "to"?, "mode"?, "cwd"?, "tier"? | "model"+"effort"? |
     rubric keys ("files","coupling","clarity","risk","novelty")?, "minutes"?, "task"?, "step"?, "check"?,
-    "review"? (auto|on|off, as `ccx run --review`)}]}"""
+    "review"? (auto|on|off, as `ccx run --review`)}]}
+    Tasks are independent: "deps" / "depends_on" are not read (the output says which tasks named them, under
+    "deps_ignored"); `ccx q add --plan` is the one that waits for dependencies."""
     p = paths()
     cfg = load_config(p)
     if _refused_off(p, cfg, a, "ccx batch"):
@@ -1040,6 +1046,9 @@ def cmd_batch(a) -> int:
     extra = {"shared_folder": {"ids": shared, "why": SHARED_WHY}} if shared else {}
     if stale:
         extra["stale_base"] = {"ids": stale, "why": STALE_WHY}
+    ignored = [t.get("id") or f"#{i}" for i, t in enumerate(tasks) if t.get("deps") or t.get("depends_on")]
+    if ignored:                                  # said, not refused: whether to refuse is a separate decision (#928)
+        extra["deps_ignored"] = {"ids": ignored, "why": DEPS_IGNORED_WHY}
     threads = int(cfg["defaults"].get("max_parallel", 3))
     n = lanes.width(getattr(a, "lanes", None), cfg)
     use_merge, why = merge.choose(getattr(a, "merge", None), getattr(a, "lanes", None), cfg)
