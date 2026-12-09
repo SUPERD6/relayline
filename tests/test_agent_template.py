@@ -106,6 +106,12 @@ class TestCodexPlugin(unittest.TestCase):
                          "not in ccx's ledger"):
                 self.assertIn(said, detail)
 
+    def test_a_list_naming_the_id_counts_as_installed(self):
+        d = self.home()
+        (d / "plugins" / "installed_plugins.json").write_text(
+            '{"plugins": ["codex@openai-codex"]}', encoding="utf-8")
+        self.assertIn("installed (not enabled)", doctor.codex_plugin(d)[1])
+
     def test_other_plugins_only_says_nothing(self):
         d = self.home()
         (d / "plugins" / "installed_plugins.json").write_text(

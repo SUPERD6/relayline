@@ -54,8 +54,8 @@ README and source; we have not installed or run it, so the two together are unte
 
 - **Use the plugin where it is easier or better:** Codex's native code review (`/codex:review`,
   `/codex:adversarial-review`), moving the whole conversation into Codex (`/codex:transfer`), and a simple install.
-  Only a person can type those three commands (their command files say so, read from the source), so a Claude lead
-  can suggest them but not run them.
+  `/codex:review`, `/codex:adversarial-review` and `/codex:transfer` can only be typed by a person (their command
+  files say so, read from the source), so a Claude lead can suggest them but not run them.
 - **What it does not do:** it does not run your checks (its optional review gate reads the code); no token or cost
   record was seen in its source (not read line by line); it has no undo; it goes from Claude Code to Codex only.
 - **Use ccx** when the work should pass your check and leave a receipt and a ledger line

@@ -23,7 +23,7 @@
 **我装了 OpenAI 官方的 [codex-plugin-cc](https://github.com/openai/codex-plugin-cc)，还需要 ccx 吗？两者怎么一起用？**
 两个都留着。这里关于插件的说法是 2026-12-08 核对的（插件 v1.0.6），依据是它的 README 和源码；我们没有安装、也没有运行过它，所以两者一起用还没实测。
 
-- **官方更省事或更好的三件事，直接用它：** Codex 原生代码审查（`/codex:review`、`/codex:adversarial-review`）、把整段对话转给 Codex（`/codex:transfer`）、安装简单。这三条命令只能人敲（命令文件里这么写，读源码得知），主导是 Claude 时只能建议你敲，自己调不了。
+- **官方更省事或更好的三件事，直接用它：** Codex 原生代码审查（`/codex:review`、`/codex:adversarial-review`）、把整段对话转给 Codex（`/codex:transfer`）、安装简单。`/codex:review`、`/codex:adversarial-review`、`/codex:transfer` 只能人敲（命令文件里这么写，读源码得知），主导是 Claude 时只能建议你敲，自己调不了。
 - **它不做的事：** 不跑你的检查（可选的审查闸门是读代码审查）；源码里没看到记 token 和花费的代码（没逐行读完）；不能撤销；只有 Claude Code → Codex 一个方向。
 - **用 ccx 的时候：** 活要过了你的检查、出回执、记进账本（`ccx run --to codex --check "命令"`），要能 `ccx undo`，要反过来派或派给别家（其中一些还是实验性的，见上面的“支持哪些工具”）。
 - **要知道的一点：** 装了插件后，Claude 可能自己把活派给 Codex（它的转发子智能体说明里要求主动使用；读源码得知，没实测）。这部分不经过 ccx：没有检查、回执和账本记录，`routing.mode off` 也管不到。`ccx report` 可能把它算成 Codex 主导的用量（推断，没实测）。

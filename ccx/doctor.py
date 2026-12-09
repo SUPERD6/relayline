@@ -200,7 +200,8 @@ def codex_plugin(home) -> tuple[str, str] | None:
 
     def obj(v) -> dict:
         return v if isinstance(v, dict) else {}
-    installed = any(str(k).startswith(CODEX_PLUGIN) for k in obj(js(home / CODEX_PLUGIN_LIST).get("plugins")))
+    listed = js(home / CODEX_PLUGIN_LIST).get("plugins")       # an object keyed by id; a plain list of ids counts too
+    installed = isinstance(listed, (dict, list)) and any(str(k).startswith(CODEX_PLUGIN) for k in listed)
     settings = js(home / CODEX_PLUGIN_SWITCH)
     enabled = obj(settings.get("enabledPlugins")).get(CODEX_PLUGIN)
     if not installed and not enabled:
