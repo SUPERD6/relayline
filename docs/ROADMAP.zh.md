@@ -1,6 +1,6 @@
 # 路线图
 
-[English](ROADMAP.md) · 中文 · 更新于 2026-12-01 · 追踪 issue [#528](https://github.com/SUPERD6/relayline/issues/528)
+[English](ROADMAP.md) · 中文 · 更新于 2026-12-08 · 追踪 issue [#528](https://github.com/SUPERD6/relayline/issues/528)
 
 **这是一份活文档。** 它记录 relayline 往哪走、哪些已经证明、哪些还没有。结果改变了计划，就用 PR 更新本文件（和
 [ROADMAP.md](ROADMAP.md)），并在文末「[调整记录](#调整记录)」加一行写明原因。每个任务和每个阶段的交接都走 GitHub
@@ -22,6 +22,9 @@ issue 或 PR；统筹会话在每个阶段结束时检查一次路线图。追�
   （R3 [#522](https://github.com/SUPERD6/relayline/issues/522)、R5 [#524](https://github.com/SUPERD6/relayline/issues/524)），以及「不把『做完了』当真」。
 - Claude Code 自己在额度重置后会自动继续（默认开）。所以接力省下的不是「能不能续」，而是等的那几个小时。每个演示和每篇文章都要这样说。
 
+OpenAI 官方插件已经能从 Claude Code 派活给 Codex。relayline 不和它比派活，补的是它没有的：跑你的检查出回执、两家一本账、反方向和其他家
+（[#930](https://github.com/SUPERD6/relayline/issues/930)，2026-12-08 定；账本记的是经 `ccx` 派的活；插件有什么是读它的 README 和源码（v1.0.6）得出的，没有安装运行）。
+
 不承诺：每种任务都更快、更省、更准。哪类任务值得派出去，看下面的取舍地图，带实测数据。
 
 ## 三层
@@ -30,7 +33,7 @@ issue 或 PR；统筹会话在每个阶段结束时检查一次路线图。追�
 |---|---|---|---|
 | 1. 可靠性常开 | 四件 agent 常出的事有人兜底：会忘、会卡、会谎报完成、互相踩 | 会忘：共享上下文和记忆在第一轮和第二轮 A 组都实测 Pass（Codex 两轮，Claude 子 agent 一轮）。会卡：只有工程检查。谎报：执行式检查有效，但回执假阳性还没过线。互相踩：worktree 在 Windows 上实测 | ≥ 5 次真实额度事件且 ≥ 80% 接上并做完；回执假阳性 ≤ 2%；共享上下文在 Codex 上凑齐第二轮 Pass（第二轮已达成，2026-11-26/27：A1x、A2x） |
 | 2. 取舍地图 | 一张表：哪类任务用哪种做法能在哪一维赢、其他维最多输多少。分流器照表选，没证明的格默认「自己做」 | 12 格里没有一格已证明 | 发布时：底线格仍是「没测」（付费对照推迟到发布后，见阶段 5），肥上下文格只有冒烟结果（正式诊断在发布后），其余格如实标状态 |
-| 3. 高级开关藏起来 | 默认路径只留安装、接力、检查与回执、共享记忆、账本；实验开关保留，但不出现在首屏和日常命令里 | `ccx -h` 只列日常命令，`ccx advanced` 列全部；安装要三步 | 一行安装加一条 `ccx setup`；不用记任何命令 |
+| 3. 高级开关藏起来 | 默认路径只留安装、接力、检查与回执、共享记忆、账本；实验开关保留，但不出现在首屏和日常命令里 | `ccx -h` 只列日常命令（[#927](https://github.com/SUPERD6/relayline/pull/927) 起 13 条，原 15 条），`ccx advanced` 列全部；安装要三步 | 一行安装加一条 `ccx setup`；不用记任何命令 |
 
 三层都不删任何东西：「藏」指不放在 README 前两屏、不放在日常命令列表里，集中到一页（[T4-2](https://github.com/SUPERD6/relayline/issues/551)），每个开关标一个标签。
 
@@ -143,6 +146,11 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 [#550](https://github.com/SUPERD6/relayline/issues/550) README 首屏 · [#551](https://github.com/SUPERD6/relayline/issues/551) `docs/advanced.md` · [#552](https://github.com/SUPERD6/relayline/issues/552) setup 一问 · [#553](https://github.com/SUPERD6/relayline/issues/553) 真实事件的 60 秒演示 · [#554](https://github.com/SUPERD6/relayline/issues/554) 验证帖草稿（人看过并发出，agent 只起草）·
 [#555](https://github.com/SUPERD6/relayline/issues/555) 新手走查（维护者本人做）。**状态 2026-12-01：** #550、#551、#552、#620、#621 已完成（PR [#598](https://github.com/SUPERD6/relayline/pull/598)、[#722](https://github.com/SUPERD6/relayline/pull/722)，[#582](https://github.com/SUPERD6/relayline/pull/582)，[#581](https://github.com/SUPERD6/relayline/pull/581)，[#625](https://github.com/SUPERD6/relayline/pull/625)，[#624](https://github.com/SUPERD6/relayline/pull/624)）。#555：只有一个编码 agent 照 PyPI 上 0.8.2 的 README 走过一遍（约 1 分 08 秒，只能当下限：没有 pipx、没装插件、没跑 `ccx setup`），它发现的问题开成了 #735–#741；真人走查还没做。#554：草稿由维护者看过再发（目标 12-22）。#553 等真实额度事件，没有事件就不剪「真实」版。演示必须录真实事件，写日期、两个 CLI 版本和提交号；不拿回放冒充真实。因为真实事件是 0 次，发布前新增两件：[#620](https://github.com/SUPERD6/relayline/issues/620) 手动触发的接力演示（一次真跑，明确标「手动触发」，不计入第 10 格要求的 5 次真实事件，也不冒充 #553 的「真实事件」版）和 [#621](https://github.com/SUPERD6/relayline/issues/621) macOS/Linux 从零安装到第一张回执的走查（用 CI 跑；目前只在 Windows 上走过）。
 
+**2026-12-08 新增，和各阶段并行，不进它们的验收：**
+- 瘦身（[#919](https://github.com/SUPERD6/relayline/issues/919)，不删任何东西）：帮助文字缩短（[#927](https://github.com/SUPERD6/relayline/pull/927)）和模型名改从 `[tiers]` 读（[#929](https://github.com/SUPERD6/relayline/pull/929)）已合入；剩下不改行为的几条。
+- 和 OpenAI 官方 codex-plugin-cc 并存（[#930](https://github.com/SUPERD6/relayline/issues/930)）：`ccx doctor` 指路已合入（[#931](https://github.com/SUPERD6/relayline/pull/931)）；给插件派出去的活补验收，要等维护者真机试过；换底层不做。
+- 一句话流水线（[#917](https://github.com/SUPERD6/relayline/issues/917)，实验性，主动要才用）：不早于 12-13，和发布工作冲突时让路，不当发布卖点；对它的实测放到发布后。
+
 ### 阶段 5：文章和信号闸门（底线对照推迟）
 [#556](https://github.com/SUPERD6/relayline/issues/556) 预登记 · [#557](https://github.com/SUPERD6/relayline/issues/557) 运行 · [#558](https://github.com/SUPERD6/relayline/issues/558) 文章初稿 · [#559](https://github.com/SUPERD6/relayline/issues/559) 信号闸门。
 **推迟（2026-11-30 决定，[#705](https://github.com/SUPERD6/relayline/issues/705)）：** 付费底线对照（[#556](https://github.com/SUPERD6/relayline/issues/556) / [#557](https://github.com/SUPERD6/relayline/issues/557)）发布前不跑，#557 移到阶段 7。原因：2026-11-30 的[试测](https://github.com/SUPERD6/relayline/issues/557#issuecomment-7270043013)（目标 20 对、实得 10 个有效重复对，只有旧设置的 `self` 一臂，保守口径 $4.98）测得对数花费波动 0.164（单侧 95% 上界 0.27，两次对错不一致 0/10）；功效到 0.80，按点估计约需 234 题 / $50–75，按上界约需 630 题 / $125–193，$25 以内功效上界下只有约 0.18–0.25、点估计下约 0.27–0.47（[#600](https://github.com/SUPERD6/relayline/pull/600) §3.4）。这些数按试测的波动算；按 #600 §3.1 对不足 20 对的规定（σ = 0.8），任何预算都到不了 0.80，所以要先做至少 20 对的新试测。功效低时跑出来是 Fail，不是 Unknown，所以发布前便宜跑一次回答不了问题。底线格是「没测」。为它写的脚本保留，发布后若要跑再用（#629、#630、#631、#632、#633、#634）。
@@ -193,3 +201,6 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 | 2026-11-29 | 对外页 [map.zh.md](map.zh.md) 出第一版：12 格、无一格已证明。第 9 格改为实测 Pass（第二轮 A 组）；第 2 格表里没有报告可链的「4 道开发题」比值已去掉 | 第二轮报告：A1/A2/A1x/A2x Pass；对外地图不用没有报告链接的数 | [#549](https://github.com/SUPERD6/relayline/issues/549) |
 | 2026-11-30 | 付费底线对照（[#557](https://github.com/SUPERD6/relayline/issues/557)）推迟到公开发布之后；底线格和地图写「没测」；发布前新增付费评测花费变为 $0（发布后推算 $50–193，要先做至少 20 对的新试测）；已花 $119.34（原 $114.36 加上 $4.98 试测） | 2026-11-30 的试测（$4.98，目标 20 对、实得 10 个有效重复对，只有旧设置的 `self` 一臂）测得对数花费波动 0.164（上界 0.27）；功效到 0.80 约需 234 题 / $50–75 到 630 题 / $125–193（按试测的波动；不足 20 对时 #600 §3.1 取 σ = 0.8，任何预算都到不了 0.80），$25 以内功效上界下约 0.18–0.25、点估计下约 0.27–0.47（#600 §3.4），功效低时跑出来是 Fail 而不是 Unknown。维护者在统筹建议发布前不跑之后说：「都按你推荐的来」 | [#705](https://github.com/SUPERD6/relayline/issues/705) · [#557 试测评论](https://github.com/SUPERD6/relayline/issues/557#issuecomment-7270043013) · 本 PR |
 | 2026-12-01 | 各行改成 2026-12-01 的现状，计划和日期没动。0.8.2 已在 PyPI（2026-11-30）；阶段 0–4、6–7 补了状态行（R1 等事件、R7 等第一次真实事件、新手走查只有 agent 代走、12-22 验证帖、01-09 闸门和 2027-01-19 发布不变）；第一层写明 Codex 第二轮已过；接力包可带 `--check`；#544 的回放和 #538、#539 在发布后；#561 验收里「底线对照有判定」已过期（#558 只等 #547 的正式诊断，在发布后）；「第二轮花费 $0」那行标明是 2026-11-25 的快照 | 这些行没跟上第二轮结果（A1x/A2x）、0.8.2 发版、已合并的接力项 R2–R6 和 R8，以及底线对照推迟（[#705](https://github.com/SUPERD6/relayline/issues/705)）；[#558](https://github.com/SUPERD6/relayline/issues/558)、[#561](https://github.com/SUPERD6/relayline/issues/561) 的条件；#540 上的审计补充 | [#540](https://github.com/SUPERD6/relayline/issues/540) · [#538](https://github.com/SUPERD6/relayline/issues/538) · [#539](https://github.com/SUPERD6/relayline/issues/539) · [#544](https://github.com/SUPERD6/relayline/issues/544) · [#555](https://github.com/SUPERD6/relayline/issues/555) · 本 PR |
+| 2026-12-08 | 计划里加入一句话流水线（方案 → 实现 → 审查 → 文档，做成 `ccx way --preset`）：主动要才用，标实验性，检查命令不强制，分 6 个 PR，不早于 12-13 且在它等的修复之后（#920、#922 已合入；#921 在 [#935](https://github.com/SUPERD6/relayline/pull/935)）；阶段、日期和证据结论不变 | 维护者提出并在 2026-12-08 同意。不早于 12-13：阶段 2 到那天之前不合新功能。标实验性：唯一一次相关对照（[2026-10-25](research/2026-10-25-seven-cores-r2.zh.md)，ccx 0.4.0，7 道说明清楚的题 × 2 轮）里，规划 → 实现 → 验收做对 14/14，单个便宜模型 12/14（差别不显著），花费中位数是后者的 38.7 倍 | [#917](https://github.com/SUPERD6/relayline/issues/917) · 本 PR |
+| 2026-12-08 | 和 OpenAI 官方 codex-plugin-cc 并存，不把 `ccx` 的派活换到它上面；定位里写明 | 维护者按推荐同意：插件只有一个方向（Claude Code → Codex），也没有写进文档的对外接口（读它的 README 和源码得出，v1.0.6，2026-12-08；没运行） | [#930](https://github.com/SUPERD6/relayline/issues/930) · [#931](https://github.com/SUPERD6/relayline/pull/931) · 本 PR |
+| 2026-12-08 | 做新功能的同时瘦身：盘点完成，什么都没删，帮助文字和模型名两项已做 | 表面铺得宽了（`75850eb7` 上的盘点：57 条命令、432 个选项、262 个配置键；重算方法在 issue 里） | [#919](https://github.com/SUPERD6/relayline/issues/919) · [#927](https://github.com/SUPERD6/relayline/pull/927) · [#929](https://github.com/SUPERD6/relayline/pull/929) · 本 PR |
