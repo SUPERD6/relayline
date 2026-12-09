@@ -2,6 +2,29 @@
 
 English · [中文](STATUS-archive.zh.md) · moved out of [STATUS.md](STATUS.md) on 2026-10-24 (proposal J6: STATUS.md is one page now). Older notes, the full confidence table, acceptance checks and the done list, as they stood then; newer items go to CHANGELOG.md.
 
+## STATUS.md as of 2026-12-05, moved here on 2026-12-08
+
+The "On main" paragraph, four of the decisions, "Next three" and the known issues, as they stood; replaced or shortened in STATUS.md.
+
+**On main, not yet in 0.8.2** (main items only; details and limits in `changes/*.md`): the four default changes and the read-mode items below; `ccx undo --apply` refuses before touching anything when something above a tracked path it would put back is no longer a real folder (#899). Runs: busy-session continue, `ccx stop` and receipts, check handling and labels, input-file BOM, `task-checkpoint` hardening (#854, #831, #863, #865, #866, #868, #830, #802, #853, #862, #859, #797, #799). Cost and speed (#790, #812, #846, #822, #820, #877, #876, #875, #816). Windows no longer searches the current directory for programs (#752, #763; check commands only with `[check] no_cwd_exe`, **default off**, #760); `ccx run` stops early on a missing named file (#716).
+
+- **`ccx undo` leaves what appeared or changed after the run ended** (listed in `left_alone`; without a usable end record, as before; agreed 2026-12-03, #884). The run's own change to a file edited later is then not undone (named NOT UNDONE). Exceptions: a new file the run made is still moved aside with later edits, a tracked file deleted afterwards is restored, and if git has dropped the end snapshot changed tracked files are put back (copied first). It also names files that are not the run's, copies tracked files before putting them back (#869), and refuses when a tracked path became a folder (#872).
+- **Decided, not implemented** (2026-12-05, [#890](https://github.com/SUPERD6/relayline/issues/890)): undoing the first run also undoes, by default and with no switch, a resumed run whose chain broke only because of new untracked files; not one that already has a hard verdict or was merged. After #880.
+- **Other 12-03 defaults:** `ccx resume` / `--seat` exit 3 while another live run has just claimed the session (#882; two explicit resumes at once can still miss each other; `ccx run --bg --seat` still prints `started`, exits 0, leaves a `refused` record). A model the account can't use and the price table does not rate fails (exit 2, kind `model`; #883, `dsh` unchanged, #885). The long-conversation hint's gap doubles; background-task notices and ccx's pushed messages get none (#881).
+- **Claude read mode is narrower, still not a write barrier:** repo settings not loaded, only listed commands pass a pre-run guard (#761), write tools and PowerShell denied by default (#767, #795), repo git hooks and programs off (#768, #803), start-up git snapshot off (#806). Open: `git` filter drivers still run (#765, documented limit, #815); user-level MCP tools that write are not denied by default (#778, opt-in `read_deny_mcp_tools`); #805, #777 not verified on real runs; `git --output` (#650, real fix #706). `[claude_subagent] read_guard` is **not in the published 0.8.2**.
+
+1. **#880 (in progress):** `ccx undo` can both restore and move aside the same file; the backup is overwritten and the current content is lost. #890 follows it.
+2. **#828 plan B (planning):** `ccx stop` also interrupts the process tree of a running check; not implemented.
+3. **#845 (being verified):** is there a regression test that keeps one vendor's login from being sent to another's endpoint.
+
+- **known issues (open, 2026-12-05):**
+  - undo: #880 data loss; #890 broken chain; #888, #891, #892, #874, #896, #897, #898, #900, #901, #902.
+  - sessions, routing, hooks: #879, #886 (continue races, not reproduced), #885, #889, #887, #878, #842.
+  - run, check, state: #826, #827, #828, #852, #832, #800, #801, #824, #825, #829, #835, #837, #840, #843; usage: #904 (compressed Codex sessions not read).
+  - security: #650, #706, #751, #765, #774, #777, #778, #805, #845.
+  - cost and evaluation: #771, #776, #789, #791, #807, #811, #814, #818, #819, #823, #844; docs, tests, CI: #808, #893, #903.
+  - tracking: #528, #540 (this page), #541, #544, #526; other roadmap tasks in [ROADMAP](ROADMAP.md). Limit: the evaluation task sets are Windows-biased, not a sample of all Python projects.
+
 ## STATUS.md as of 2026-12-04, moved here on 2026-12-05
 
 The read-mode paragraph, the third of "Next three" and the known issues with their one-line notes, as they stood; shortened in STATUS.md to keep it one page.
