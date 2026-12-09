@@ -23,7 +23,8 @@ class TestAdvancedPageListsEveryKey(unittest.TestCase):
         for page in PAGES:
             text = (ROOT / page).read_text(encoding="utf-8")
             missing = [k for k in SETTINGS if not mentions(text, k)]
-            self.assertEqual(missing, [], f"{page} does not mention these `ccx config set` keys")
+            self.assertEqual(missing, [], f"{page} does not mention these `ccx config set` keys "
+                                         "(write each key whole and in backticks; a key glued to a following '.' is not found)")
 
     def test_finder_matches_whole_keys_only(self):
         self.assertTrue(mentions("| `review.mode` (`read`) |", "review.mode"))
