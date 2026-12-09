@@ -703,7 +703,8 @@ def register(sub) -> None:
     qs = qp.add_subparsers(dest="q_cmd", required=True)
     ad = qs.add_parser("add", help="add a piece (or --plan plan.json with ids and deps)",
                        epilog="See also `ccx batch`: runs a plan file right away with no queue; it ignores `deps`, but "
-                       "reads per-task cwd, tier, model, effort and review, which the queue does not keep.")
+                       "reads per-task cwd, tier, model, effort and review, which the queue does not keep (--plan warns when "
+                       "a task names one: the queue routes each piece itself and leaves `review` at its default (auto)).")
     ad.add_argument("title", nargs="?", default="")
     ad.add_argument("--brief")
     ad.add_argument("--dep", action="append", help="id it waits for (repeat)")

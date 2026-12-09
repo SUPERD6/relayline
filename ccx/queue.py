@@ -510,6 +510,10 @@ def _piece_brief(t: dict, plan_title: str, titles: dict[str, str], deps: list[st
     return "\n".join(lines)
 
 
+# per-task fields of a `ccx batch` plan that a queue item does not keep (add_plan warns when a plan names one)
+NOT_KEPT_FIELDS = ("cwd", "tier", "model", "effort", "review")
+
+
 def add_plan(root: Path, plan) -> dict:
     """Queue a whole plan: `{"tasks": [...]}` (same task shape as `ccx batch`, plus ids + deps, which only the queue
     waits for: `ccx batch` ignores them and says so), task-split's `{"pieces": [...]}`
@@ -554,6 +558,13 @@ def add_plan(root: Path, plan) -> dict:
     if thin:
         warnings.append(f"{', '.join(thin)}: no brief, so each one's brief was built from its title, the plan's "
                         "title, its files and what comes before it; give a brief where that is not enough")
+    named = {k: [f for f in NOT_KEPT_FIELDS if t.get(f) not in (None, "")] for k, t in zip(keys, tasks)}
+    dropped = [f"{k}: {', '.join(fs)}" for k, fs in named.items() if fs]
+    if dropped:                               # #941: `ccx batch` reads these per task, the queue does not
+        warnings.append("these plan fields are not kept by the queue and were dropped (" + "; ".join(dropped) + "): "
+                        "`ccx q run` picks each piece's tier, model and effort by routing, runs it in the project "
+                        "folder and reviews it by the default (auto), not by the plan's `review`; only `ccx batch` "
+                        "reads them per task")
     ids: dict[str, str] = {}
     for k in order:
         t = tasks[keys.index(k)]
