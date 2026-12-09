@@ -26,7 +26,8 @@ if TYPE_CHECKING:
     from .delegate import Request
 
 MARK = "[ccx review"
-CHECK_TAIL_IN_BRIEF = 600       # characters of ccx's own check output shown under Checks, when it already ran
+TASK_IN_BRIEF = 2000            # characters of the task shown in a brief; past it the brief says it was cut (#933)
+CHECK_TAIL_IN_BRIEF = 600      # characters of ccx's own check output shown under Checks, when it already ran
 BRIEF = """{mark} of run {run_id}] Review a change another agent made. Do not edit anything.
 
 ## The task it was given
@@ -596,6 +597,12 @@ def _covers(check: dict | None, cwd: Path, snap: dict | None, edited: list[str],
         return None
 
 
+def _task_cut_note(n: int) -> str:
+    """What follows a task cut to TASK_IN_BRIEF characters: its full length, and what to do about the missing rest."""
+    return (f"\n\n(The task is {n} characters; cut to {TASK_IN_BRIEF}, the rest is not shown. Do not guess what it "
+            "asked: name in one [note] that part of the task was not visible to you.)")
+
+
 def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check: dict | None = None,
           edited: list[str] | None = None, static: str = "", cwd: Path | None = None,
           focus: dict | None = None, covers: dict | None = None, rubric: bool = True,
@@ -645,7 +652,9 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
             context = code_context(cwd, diff, max_chars - len(shown), (check or {}).get("cmd") or "")
         except (OSError, ValueError, RecursionError, re.error):
             context = ""
-    task = task.strip()[:2000]
+    task = task.strip()
+    if len(task) > TASK_IN_BRIEF:            # #933: say so, or the reviewer takes the first part for the whole task
+        task = task[:TASK_IN_BRIEF] + _task_cut_note(len(task))
     if plan:
         task += "\n\n## The plan it was given\n" + plan.rstrip()
     return BRIEF.format(mark=MARK, run_id=run_id, task=task, summary=(summary or "")[:800],
