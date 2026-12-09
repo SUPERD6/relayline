@@ -43,8 +43,18 @@ def cmd_way(a) -> int:
         _out({**choice, "kind": kind, "next": "two_versions: ask the person, then run with --yes" if choice["needs_yes"]
               else "run the same command without --dry-run"})
         return 0
+    # [review] max_diff_chars as the review of a plain `ccx run` reads it (review.py), 12000 when unset. A value that
+    # is not a whole number falls back to 12000 and says so in out["note"], instead of refusing to run (#934)
+    raw = (cfg.get("review") or {}).get("max_diff_chars", 12000)
+    try:
+        max_diff, note = int(raw), None
+    except (TypeError, ValueError):
+        max_diff = 12000
+        note = f"[review] max_diff_chars is {raw!r}, not a whole number: used 12000"
     out = ways.run(p, brief, choice, cwd=Path(a.cwd).resolve() if a.cwd else Path.cwd().resolve(), check=a.check,
-                   caller=caller, risk=a.risk, kind=kind, yes=a.yes, label=a.label or "")
+                   caller=caller, risk=a.risk, kind=kind, yes=a.yes, label=a.label or "", max_diff=max_diff)
+    if note:
+        out["note"] = note
     _out(out)
     return 0 if out.get("state") == "done" else 1
 
