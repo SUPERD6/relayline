@@ -1,0 +1,69 @@
+"""#921: the planner's acceptance sees the whole plan however long the task is (fake runner only); a review brief
+without a plan is as it was."""
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from ccx import review, ways  # noqa: E402
+from ccx.config import Paths  # noqa: E402
+
+
+def _accept_briefs(tmp_path: Path, task: str, items: list[str]) -> list[str]:
+    """Run plan_build with an acceptance that asks for one fix, so both acceptance rounds are seen."""
+    seen: list[str] = []
+    n = [0]
+
+    def runner(**kw):
+        n[0] += 1
+        label = kw.get("label") or ""
+        base = {"run_id": f"r{n[0]}", "to": kw["to"], "attempts": [], "cwd": str(tmp_path), "ok": True}
+        if label.endswith(":plan"):
+            return {**base, "result": {"status": "done", "summary": "plan", "open_questions": items}}
+        if label.startswith("review:"):
+            seen.append(kw["brief"])
+            first = len(seen) == 1
+            return {**base, "result": {"status": "done", "summary": "REVIEW: issues" if first else "REVIEW: pass",
+                                       "open_questions": ["[must] a.py:1 — wrong"] if first else []}}
+        return {**base, "session_id": "s1", "result": {"status": "done", "summary": "built"}}
+
+    ways.run(Paths(tmp_path / "hub"), task, {"way": "plan_build", "roles": {"planner": "claude", "builder": "codex"}},
+             cwd=tmp_path, runner=runner)
+    return seen
+
+
+@pytest.mark.parametrize("task_chars", [100, 2100])
+@pytest.mark.parametrize("step_chars", [0, 3000])
+def test_acceptance_sees_the_whole_plan(tmp_path, task_chars, step_chars):
+    items = ["[step] STEP-MARK " + "s" * step_chars, "[accept] ACCEPT-MARK"]
+    briefs = _accept_briefs(tmp_path, "x" * task_chars, items)
+    assert len(briefs) == 2
+    plan = "## The plan it was given\nplan\n- " + "\n- ".join(items) + "\n\n## What it says it did\n"
+    for b in briefs:
+        assert plan in b
+        assert "x" * min(task_chars, 2000) + "\n\n" + plan in b      # the task keeps its own limit
+
+
+@pytest.mark.parametrize("task_chars", [100, 2100])
+def test_brief_without_a_plan_is_unchanged(task_chars):
+    got = review.brief("r1", "  " + "x" * task_chars + "\n", "did it", "+x", 100)
+    assert got == review.BRIEF.format(
+        mark=review.MARK, run_id="r1", task="x" * min(task_chars, 2000), summary="did it", diff="+x", cut="",
+        check="No acceptance command was given; nobody ran the tests for you.", edited="", context="",
+        coverage=review.COVERAGE_RUBRIC)
+    assert review.brief("r1", "  " + "x" * task_chars + "\n", "did it", "+x", 100, plan="") == got
+
+
+def test_focus_brief_carries_the_plan_and_is_unchanged_without_one():
+    focus = {"issues": ["[must] a.py:1 — wrong"], "delta": "+y"}
+    plain = review.brief("r1", "task", "did it", "+x", 100)
+    head = review.FOCUS_HEAD.format(issues="1. [must] a.py:1 — wrong", cut="", delta="+y")
+    without = review.brief("r1", "task", "did it", "+x", 100, focus=focus)
+    assert without == plain.replace("\n## Checks\n", head + "\n## Checks\n").replace(
+        "## Answer\n", "## Answer\n" + review.FOCUS_ANSWER)
+    got = review.brief("r1", "task", "did it", "+x", 100, focus=focus, plan="P")
+    assert got == without.replace("task\n\n## What it says it did\n",
+                                  "task\n\n## The plan it was given\nP\n\n## What it says it did\n", 1)
+    assert got != without
