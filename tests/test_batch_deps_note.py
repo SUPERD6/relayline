@@ -23,6 +23,7 @@ class TestBatchDepsNote(AdapterEnv):
         self.assertIn("ccx q add --plan", out["deps_ignored"]["why"])
         for f in ("cwd", "tier", "model", "effort", "review"):    # #941: the queue does not keep these either
             self.assertIn(f"`{f}`", out["deps_ignored"]["why"])
+        self.assertIn("(auto)", out["deps_ignored"]["why"])       # review is left at its default, not "always reviewed"
         self.assertEqual(len(out["results"]), 3)                  # nothing refused, nothing dropped
         self.assertTrue(all(r["ok"] for r in out["results"]), out)
 
