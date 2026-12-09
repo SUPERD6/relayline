@@ -128,10 +128,23 @@ def test_known_live_writer_in_same_workspace_blocks(tmp_path, nested):
     path.parent.mkdir(parents=True)
     work = tmp_path / "src" if nested else tmp_path
     work.mkdir(exist_ok=True)
-    path.write_text(json.dumps({"cwd": str(work), "state": "running", "pid": 1234}), encoding="utf-8")
+    other = os.getpid() + 1     # #944: a fixed 1234 equals this process's own pid now and then, and is skipped as "self"
+    path.write_text(json.dumps({"cwd": str(work), "state": "running", "pid": other}), encoding="utf-8")
     with patch("ccx.relay_lock.paths", return_value=SimpleNamespace(runs=tmp_path / "runs")), \
             patch("ccx.relay_lock.pid_alive", return_value=True):
-        assert known_writers(tmp_path)["known_live_writers"] == [{"run": "one", "pid": 1234}]
+        assert known_writers(tmp_path)["known_live_writers"] == [{"run": "one", "pid": other}]
+
+
+@pytest.mark.parametrize("key", ["pid", "ccx_pid"])
+def test_known_writers_skips_this_process_itself(tmp_path, key):
+    """The run record of the process asking is not "another live writer", whichever pid field holds it."""
+    from types import SimpleNamespace
+    path = tmp_path / "runs/one/run.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"cwd": str(tmp_path), "state": "running", key: os.getpid()}), encoding="utf-8")
+    with patch("ccx.relay_lock.paths", return_value=SimpleNamespace(runs=tmp_path / "runs")), \
+            patch("ccx.relay_lock.pid_alive", return_value=True):
+        assert known_writers(tmp_path)["known_live_writers"] == []
 
 
 class TestSnapshotRegressions(test_relay.TestRelay):
