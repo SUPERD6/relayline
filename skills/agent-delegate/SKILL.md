@@ -78,6 +78,10 @@ stay fixed, use `--no-escalate --no-fallback`. Delegate self-contained, checkabl
 parallel execution requires authorization as well as independent work.
 Choosing between doing it yourself, your own built-in sub-agent and ccx, and when DeepSeek fits:
 `references/three-way.md`. Picking a tier yourself (`--tier T0..T4`): `references/rubric.md`.
+**Claude Code lead with OpenAI's codex-plugin-cc** (its `codex:` agent or skills are there, or `ccx doctor` has a
+`codex-plugin-cc` row): suggest the person type `/codex:review` for a review of the current changes, or
+`/codex:transfer` to move this conversation into Codex (you cannot run either). Delegations still go through ccx,
+not the plugin's rescue agent (no check, receipt or ledger line there), unless the person asks for the plugin.
 
 ## 2. Delegate cheaply
 

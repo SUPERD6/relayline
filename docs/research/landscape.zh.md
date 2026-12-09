@@ -69,7 +69,16 @@
 - 一行命令安装，有 `/codex:setup` 帮忙装 Codex 和登录。
 - 用户量大得多，问题更可能被别人先踩到。
 
-### 1.4 共存方案（设计，未实现）
+### 1.4 共存方案（第一步“检测和指路”已实现，其余仍是设计）
+
+**2026-12-08 更新（[#930](https://github.com/SUPERD6/relayline/issues/930)，插件仍是 v1.0.6）：** 已实现的是：`ccx doctor`
+发现插件时指路、agent-delegate 技能里的几行、[常见问题](../faq.zh.md#常见问题)里的一问一答。下面是 10-24 的原设计，
+其中这些说法以 #930 为准：
+
+- 检测不用 `claude plugin list --json`，`ccx setup` 也不检测；`ccx doctor` 读 Claude Code 的 `installed_plugins.json`
+  和 `settings.json`（这两个是 Claude Code 自己的文件，读不出来就当没装）。
+- `/codex:review`、`/codex:adversarial-review`、`/codex:transfer` 只能人敲（读源码得知），技能只能让主导**建议**用户敲。
+- 分工按“要不要跑检查、出回执、记账”来分，不再按“要不要按成本选模型”。
 
 **原则：** 不抢它的活，不碰它的文件。ccx 只读它是否已安装，不调它的内部脚本、不改它的配置、不替用户安装。
 

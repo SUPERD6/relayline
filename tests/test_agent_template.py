@@ -95,8 +95,41 @@ class TestCodexPlugin(unittest.TestCase):
     def test_enabled_is_info_and_says_untested(self):
         state, detail = doctor.codex_plugin(self.home(installed=True, enabled=True))
         self.assertEqual(state, "info")
-        self.assertIn("once", detail)
+        self.assertIn("is enabled", detail)
         self.assertIn("not tested", detail)
+
+    def test_found_points_to_the_official_commands_and_ccx_run(self):
+        # #930: the two commands only a person can type, ccx run for checked work, and what ccx does not record
+        for kw in ({"installed": True, "enabled": True}, {"installed": True}):
+            detail = doctor.codex_plugin(self.home(**kw))[1]
+            for said in ("/codex:review", "/codex:transfer", "`ccx run --to codex`", "on its own",
+                         "not in ccx's ledger"):
+                self.assertIn(said, detail)
+
+    def test_other_plugins_only_says_nothing(self):
+        d = self.home()
+        (d / "plugins" / "installed_plugins.json").write_text(
+            '{"version": 2, "plugins": {"relayline@relayline": [{"scope": "user"}]}}', encoding="utf-8")
+        self.assertIsNone(doctor.codex_plugin(d))
+
+    def test_unreadable_or_other_shape_says_nothing(self):
+        d = self.home()
+        listing, settings = d / "plugins" / "installed_plugins.json", d / "settings.json"
+        for raw in (b"{not json", b"\xff\xfe\x00", b"[]", b'{"plugins": 5}', b'{"plugins": null}'):
+            listing.write_bytes(raw)
+            self.assertIsNone(doctor.codex_plugin(d), raw)
+        listing.unlink()
+        listing.mkdir()                                       # there, but cannot be read as a file
+        self.assertIsNone(doctor.codex_plugin(d))
+        for raw in (b'{"enabledPlugins": []}', b'{"enabledPlugins": 5}'):
+            settings.write_bytes(raw)
+            self.assertIsNone(doctor.codex_plugin(d), raw)
+
+    def test_other_shaped_hooks_do_not_crash(self):
+        d = self.home(installed=True)
+        for raw in (b'{"hooks": 5}', b'{"hooks": {"SessionStart": 5}}'):
+            (d / "settings.json").write_bytes(raw)
+            self.assertEqual(doctor.codex_plugin(d)[0], "info", raw)
 
     def test_our_hook_twice_warns(self):
         state, detail = doctor.codex_plugin(self.home(installed=True, ours=2))
