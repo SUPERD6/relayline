@@ -63,20 +63,23 @@ def register(sub) -> None:
     w = sub.add_parser("way", help="do a piece of work the way its risk calls for: low = one agent (+ review when "
                        "worth it), visible = one plans / another builds / the planner accepts, critical = two "
                        "versions compared (needs --yes); builders ordered by first-time-right rate per kind")
+    # `ccx way -h`, as for run: the options most calls use first, the rest under "advanced"
+    adv = w.add_argument_group("advanced (who and how it is recorded; --days and --include-evals go with --stats; "
+                               "most calls need none)")
     w.add_argument("brief", nargs="*")
     w.add_argument("--brief-file")
     w.add_argument("--risk", choices=["low", "visible", "critical"], default="low")
-    w.add_argument("--kind", choices=["code", "read", "research", "write"])
-    w.add_argument("--with", dest="with_", metavar="A,B[,C]", help="who may take part, preferred first")
+    adv.add_argument("--kind", choices=["code", "read", "research", "write"])
+    adv.add_argument("--with", dest="with_", metavar="A,B[,C]", help="who may take part, preferred first")
     w.add_argument("--check", help="acceptance command, run by the builder and again by ccx")
     w.add_argument("--cwd")
-    w.add_argument("--from", dest="caller")
+    adv.add_argument("--from", dest="caller")
     w.add_argument("--yes", action="store_true", help="the person agreed to two_versions (about twice the cost)")
     w.add_argument("--dry-run", action="store_true", help="which way and who, without running")
-    w.add_argument("--force", action="store_true", help="delegate even with routing.mode off")
-    w.add_argument("--label", help="label of the build runs (eval-... keeps them out of H9 and probable verdicts)")
+    adv.add_argument("--force", action="store_true", help="delegate even with routing.mode off")
+    adv.add_argument("--label", help="label of the build runs (eval-... keeps them out of H9 and probable verdicts)")
     w.add_argument("--stats", action="store_true", help="first-time-right and rework rates per kind and agent (H9)")
-    w.add_argument("--days", type=float, default=90)
-    w.add_argument("--include-evals", action="store_true", help="with --stats: also count evaluation runs (label "
-                   "eval-..., --no-ab, ccx's own probes), left out by default")
+    adv.add_argument("--days", type=float, default=90)
+    adv.add_argument("--include-evals", action="store_true", help="with --stats: also count evaluation runs (label "
+                     "eval-..., --no-ab, ccx's own probes), left out by default")
     w.set_defaults(fn=cmd_way)
