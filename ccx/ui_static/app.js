@@ -1167,6 +1167,20 @@
     const more = list.length - JFILES;
     return `<ul class="files mono">${list.slice(0, JFILES).map(x => `<li>${esc(x)}</li>`).join("")}</ul>` + (more > 0 ? `<p class="cost">${t("j_more", {n: more})}</p>` : "");
   }
+  /* what the card says after an undo; partial and unreadable records are never called a plain "Undone" (#892) */
+  function undoNote(p) {
+    if (p.undo_unreadable) return `<p class="warn">${t("j_undo_unreadable", {r: p.run_id})}</p>`;
+    if (!p.undone) return "";
+    const left = p.undo_left;
+    if (!left) return `<p class="good-note">${t("j_undone", {at: clock(p.undone)})}</p>`;
+    let h = `<p class="warn">${t("j_undone_part", {at: clock(p.undone)})}</p>` + (left.group ? `<p class="cost">${t("j_undo_group")}</p>` : "");
+    for (const [k, word] of [["not_undone", "j_undo_left"], ["not_moved", "j_undo_unmoved"]]) {
+      if (!left[k]) continue;
+      const total = left[k + "_n"], more = total - left[k].length;       // the server sends only the first names
+      h += `<div class="k">${t(word, {n: total})}</div>` + fileList(left[k]) + (more > 0 ? `<p class="cost">${t("j_more", {n: more})}</p>` : "");
+    }
+    return h + `<p class="cost">${t("j_undo_check", {r: p.run_id})}</p>`;
+  }
   function judgeHTML(p, key) {
     const j = JUDGE[judgeKey(p)] || null, c = p.check;
     let h = "";
@@ -1208,7 +1222,7 @@
       if (p.files && p.files.length) h += `<h3>${t("ev_changed")}</h3>` + fileList(p.files);
       h += undo;
     }
-    if (p.undone) h += `<p class="good-note">${t("j_undone", {at: clock(p.undone)})}</p>`;
+    h += undoNote(p);
     if (j && j.note) h += `<p class="cost">${t(j.note)}</p>`;
     if (j && j.error) h += `<p class="cost">${t("j_failed", {e: j.error})}</p>`;
     if (!j && p.run_id && !p.live) h += `<p class="cost">${t(SNAP ? "j_snap" : "j_loading")}</p>`;

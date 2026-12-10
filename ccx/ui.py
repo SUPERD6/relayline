@@ -603,19 +603,37 @@ def _who_rung(rung: str | None) -> str:
 STEP = {"sent": 0, "working": 1, "self": 2, "check": 3, "review": 4, "verdict": 5, "done": 6}
 
 
-def _undo_state(rd: Reader, rec: dict) -> tuple[bool, float | None]:
-    """(can be undone, when it was undone): a finished write run with ccx's undo snapshot (undo.json) can be put
-    back from the page (`ccx undo <id> --apply`) until it has been (undone.json). Two file checks, no git."""
+def _undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
+    """(can be undone, what the card says about an undo): a finished write run with ccx's undo snapshot (undo.json)
+    can be put back from the page (`ccx undo <id> --apply`) until there is an undone.json. `undone`: when;
+    `undo_left` (#892): what that record says is still there, so the page does not call it undone as a whole;
+    `undo_unreadable`: there is a record but it cannot be read, so neither can be said. File reads only, no git."""
     if rec.get("state") == "running" or rec.get("mode") != "write":
-        return False, None
+        return False, {}
     run_dir = rd.p.runs / str(rec["run_id"])
-    done = rd.json_file(run_dir / "undone.json")
-    if isinstance(done, dict):
-        return False, float(done.get("ts") or 0) or None
-    return (run_dir / "undo.json").is_file(), None
+    f = run_dir / "undone.json"
+    if not f.exists():
+        return (run_dir / "undo.json").is_file(), {}
+    try:
+        done = rd.json_file(f)
+    except RecursionError:                          # a damaged record: deeply nested
+        done = None
+    ts = done.get("ts") if isinstance(done, dict) else None
+    lists = {k: done[k] for k in ("not_undone", "not_moved") if k in done} if isinstance(done, dict) else {}
+    if (type(ts) not in (int, float) or not 0 < ts < 1e12            # NaN and Infinity fail the range too
+            or not all(isinstance(v, list) and all(isinstance(n, str) for n in v) for v in lists.values())):
+        return False, {"undo_unreadable": True}
+    left: dict = {}
+    for k, v in lists.items():
+        if v:                                       # a hand-made name may hold a lone surrogate: still sendable
+            left[k] = [n.encode("utf-8", "replace").decode("utf-8") for n in v[:UNDO_LIST_MAX]]
+            left[f"{k}_n"] = len(v)
+    if left and done.get("lists_scope") == "group":                 # #890: the lists of all runs undone together
+        left["group"] = True
+    return False, {"undone": float(ts), **({"undo_left": left} if left else {})}
 
 
-UNDO_LIST_MAX = 30                 # files named in the page's undo confirm box
+UNDO_LIST_MAX = 30                 # files named in the page's undo confirm box and partial-undo note
 
 
 def _chain_running(p: Paths, run_id: str) -> str | None:
@@ -760,12 +778,11 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
         "act": act,
         "ctl": [_btn("b_stop", ["ccx", "stop", rec["run_id"]], "bad")] if running and not act else [],
     }
-    can_undo, undone = _undo_state(rd, rec)
+    can_undo, undo_note = _undo_state(rd, rec)
     if can_undo:                                     # shown beside the change on the card (U1), two steps as always
         piece["ctl"].append({**_btn("b_undo", ["ccx", "undo", rec["run_id"], "--apply"], "bad"),
                              "note": "act_undo_note"})
-    if undone:
-        piece["undone"] = undone
+    piece.update(undo_note)
     return piece
 
 
