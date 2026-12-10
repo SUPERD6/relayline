@@ -720,6 +720,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 - `ccx sync` 默认只预演。真改时每个被改的文件当天先备份一次。Codex 的 `config.toml` 只追加一个带标记的 hook 块，写入前先用 TOML 解析器检查。MCP 一律通过两边官方 CLI 添加。
 - 不读取、不复制任何账号凭据。
 - 子智能体启动时不带别家的登录：按固定的变量名单（`ccx/childenv.py`），默认开。原生 Claude / Codex / dsh / Gemini 子智能体保留自家的；接第三方模型的运行（以及主导跑在第三方模型上、且 ccx 认得出它的地址时起的 Claude 子智能体）一家的都不带。run.json 每次尝试记下用的哪条规则（`env_rule`）和扣掉的变量名（`env_withheld`）。
+- 接第三方模型的运行（包括没有 `env` 表的自定义 provider）不读你的 Codex `config.toml`：名单上的 key 名（别家 provider 的，或 `OPENAI_API_KEY`）只写在那里的，也要写进这个 provider 的 `env` 表（provider key 也可以用 `security.env_pass` 放行）。
 - `ccx relay continue --launch` 起的新主导按同一个 CLI 的原生子智能体清理，启动记录里记同样两个字段（[接力](relay.zh.md)）。
 - `security.env_pass` 写要照样传下去的变量名：`ccx config set security.env_pass "GEMINI_API_KEY;ZAI_API_KEY"`（整个名单被替换；只写变量名，不支持通配符；对所有子智能体生效；`env_scrub = false` 时 `env_pass` 不起作用，那时本来就按原来的方式继承）。接第三方模型的运行和第三方主导起的 Claude，拿不到这样放行的 Claude / OpenAI 登录和地址。子智能体里的任务或 MCP 服务器要别家的 key（比如在 Claude 子智能体里跑调 OpenAI 的测试）就写在这里；不写的话，这类测试可能在子智能体里静默跳过，而 ccx 自己的 `--check` 用的是你的完整环境，两边结果会不一致。
 - 原生 Codex 还会拿到你的 Codex `config.toml`（`CODEX_HOME` 下，没设则 `~/.codex`）里任一 provider 的、或它命令行上的 `env_key` / `env_http_headers` 指到的变量；选用 Amazon Bedrock 时拿到 `AWS_BEARER_TOKEN_BEDROCK`。不读：任务目录的 `.codex/config.toml`、相对路径的 `CODEX_HOME`、profile 文件，以及用 `--ignore-user-config` 启动 Codex 的运行（低推理强度）里的用户配置。解析不了的配置什么都不额外放行，并给一行告警。已知代价：只在单独的 profile 文件（`<名>.config.toml`，用 `--profile` 选）里选了 Bedrock 时，要自己把 `AWS_BEARER_TOKEN_BEDROCK` 写进 `security.env_pass`；回执不会点名它。

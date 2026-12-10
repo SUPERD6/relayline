@@ -672,3 +672,24 @@ def test_an_env_table_gives_a_login_the_args_name_back(box):
                 "--no-escalate", "--no-fallback", "x", env=CALLER)
     assert r.returncode == 0, r.stdout + r.stderr
     assert got_by_child(box) == set(UNLISTED) | {"OPENAI_API_KEY"}
+
+
+@pytest.mark.parametrize("passed", [False, True])
+def test_a_listed_key_named_only_in_the_codex_config_is_withheld_without_an_env_table(box, passed):
+    """What it is today (#952 review): such a provider is cleaned up like any provider run, which does not read the
+    person's Codex config.toml; the name has to be in its env table (a provider key also passes with env_pass)."""
+    codex_config(box.home_codex, "".join(f'[model_providers.{who}]\nenv_key = "{name}"\n' for who, name in
+                                         (("one", "ZAI_API_KEY"), ("two", "OPENAI_API_KEY"), ("three", "MYCORP_SECRET"))))
+    add_user_config(box, """[providers.mine]
+agent = "codex"
+args = ["-c", 'model_provider="one"']
+""")
+    if passed:
+        add_user_config(box, """[security]
+env_pass = ["ZAI_API_KEY", "OPENAI_API_KEY"]
+""")
+    r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "some-model", "--mode", "read",
+                "--no-escalate", "--no-fallback", "x", env={**CALLER, "MYCORP_SECRET": "fake-MYCORP_SECRET"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    # a name on no list stays either way
+    assert got_by_child(box) == set(UNLISTED) | {"MYCORP_SECRET"} | ({"ZAI_API_KEY"} if passed else set())

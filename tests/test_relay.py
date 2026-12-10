@@ -776,11 +776,12 @@ def test_disabled_sync_does_not_modify_foreign_empty_groups():
 
 RELAY_CALLER = {n: "fake-" + n for n in (
     "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "ZAI_API_KEY", "GEMINI_API_KEY", "GH_TOKEN",
-    "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN")}
+    "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+    "MYTOOL_API_KEY")}          # on no list; the suffix rule behind a provider address takes it all the same
 RELAY_INBOX = {"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"}
 # the target -> what of RELAY_CALLER it keeps: its own login, and what is on no list
-RELAY_KEEPS = {"claude": {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"},
-               "codex": {"OPENAI_API_KEY", "GH_TOKEN"}}
+RELAY_KEEPS = {"claude": {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "MYTOOL_API_KEY"},
+               "codex": {"OPENAI_API_KEY", "GH_TOKEN", "MYTOOL_API_KEY"}}
 
 
 class TestRelayEnv(Env):
@@ -818,13 +819,20 @@ class TestRelayEnv(Env):
                 record = json.loads(Path(out["record"]).read_text(encoding="utf-8"))
                 self.assertEqual(record["env_rule"], "native")
                 self.assertEqual(set(record["env_withheld"]), set(RELAY_CALLER) - kept - RELAY_INBOX)
-                self.assertNotIn("fake-", json.dumps(record["env_withheld"]))
+                self.assertEqual([n for n in RELAY_CALLER if "fake-" + n in json.dumps(record)], [])     # names only
 
     def test_claude_leaves_the_callers_provider_endpoint(self):
         out, child = self.relay_to("claude", {"ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic"})
         self.assertFalse(child["base_url_set"])
         self.assertEqual(set(child["fake_vars"]), {"GH_TOKEN"})
         self.assertEqual(out["env_rule"], "lead_on_provider")
+
+    def test_behind_a_provider_endpoint_env_pass_gives_back_no_claude_login(self):
+        self.settings("""[security]
+env_pass = ["MYTOOL_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
+""")
+        _, child = self.relay_to("claude", {"ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic"})
+        self.assertEqual(set(child["fake_vars"]), {"GH_TOKEN", "MYTOOL_API_KEY"})
 
     def test_switch_off_keeps_all_but_the_inbox(self):
         self.settings('[security]\nenv_scrub = false\n')
