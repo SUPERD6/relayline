@@ -53,10 +53,11 @@ class TestPreflightSteps(Env):
         pf.env.update(FAKE_STATUS="hang", FAKE_HANG_S="8")
         real = pf.ccx
 
-        def ccx(*args, **kw):
+        def ccx(*args, **kw):    # drop this wrapper once #955 makes the script's own stop step wait
             out = real(*args, **kw)
             if args[0] == "stop":    # #950: stop returns once run.json is final; the run's ccx writes the row after
-                pid = pf.record(args[1])["ccx_pid"]
+                pid = pf.record(args[1]).get("ccx_pid")
+                self.assertTrue(pid, "the record has no ccx_pid: nothing to wait for")
                 self.assertTrue(wait_for(lambda: not pid_alive(pid), 20), "the run's ccx did not exit")
             return out
 

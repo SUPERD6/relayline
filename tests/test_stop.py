@@ -37,7 +37,9 @@ class StopEnv(Env):
         """A background run's ccx writes the final run.json first and the ledger row after, and `ccx stop` returns on the
         first (#950): the ledger is only settled once that process has exited. Waiting for the exit, not for a row,
         keeps "exactly one row" a real check: no second one can arrive later."""
-        self.assertTrue(wait_for(lambda: not pid_alive(rec["ccx_pid"]), 20), "the run's ccx did not exit")
+        pid = rec.get("ccx_pid")
+        self.assertTrue(pid, "the record has no ccx_pid: nothing to wait for")    # pid_alive(None) is just False
+        self.assertTrue(wait_for(lambda: not pid_alive(pid), 20), "the run's ccx did not exit")
 
     def start_bg(self, **env):
         r = self.ccx("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",
