@@ -1487,9 +1487,12 @@ def _foreign_warning(run_id: str, f: dict, base: str, late_tracked: list[str], l
 def _free_root(trash: Path, rels: list[str]) -> Path:
     """Where this apply's copies and moved-aside files go: `.ccx/undo/<run>/` as always, unless any of the paths is
     taken there already (an earlier apply of the same run): then `apply-2/`, `apply-3/`, ... inside it. Nothing that
-    is already there is ever overwritten."""
+    is already there is ever overwritten. Taken also when something above a path there is not a real folder (#902: a
+    link an earlier apply moved in, which the file would go through)."""
     root, n = trash, 1
-    while any(os.path.lexists(root / r) for r in rels) or (root != trash and os.path.lexists(root)):
+    names = [r.rstrip("/") for r in rels]      # a nested repository, or a link to one, is listed as `dir/`
+    while (_blocked_parents(root, names) or any(os.path.lexists(root / r) for r in names)
+           or (root != trash and os.path.lexists(root))):
         n += 1
         root = trash / f"apply-{n}"
     return root
