@@ -4,13 +4,17 @@ no model, no real CLI."""
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from ccx import ui
-from ccx.workspace import undo
-from tests.test_undo_shared_dir_833 import RID, end, env, start  # noqa: F401  (env is a fixture)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from ccx import ui  # noqa: E402
+from ccx.workspace import undo  # noqa: E402
+from test_undo_shared_dir_833 import RID, end, env, start  # noqa: E402,F401  (env is a fixture)
 
 pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="the undo snapshot needs git")
 STATIC = Path(ui.__file__).parent / "ui_static"
