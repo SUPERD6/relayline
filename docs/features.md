@@ -225,7 +225,7 @@ question for you), then the agent's own words, then where it is. A finished writ
 next to the diff (`ccx undo <id> --apply`: puts back the files from ccx's snapshot, moves new files aside, starts
 nothing, and is not a verdict by itself; the confirm box lists the files, and when `ccx undo`'s dry run would also
 put back files the run did not change, such as a file you deleted after the run, or would leave files that appeared or changed after the
-run ended as they are, such as your own later edits, or would also undo a later resume of it (`also_undone`, #890), the page refuses and points to `ccx undo <id>` in a terminal), and a run whose independent review still finds problems has **The review is
+run ended as they are, such as your own later edits, or would also undo a later resume of it (`also_undone`, #890), the page refuses and points to `ccx undo <id>` in a terminal; after an undo the card says **Undone**, or **Partly undone** with the names when the run's `undone.json` lists files left in place or not moved aside, or says that the record cannot be read; two cases are not recorded there, so the card cannot tell them: a file that could not be put back because its copy failed, and a new file of the run that was `git add`ed later and so left), and a run whose independent review still finds problems has **The review is
 wrong: accept** (`ccx verify <id> --ok 1` with a note saying so). A queue piece in a worktree goes in one order, in the
 page and in `ccx q ls` alike: your verdict first (`ccx q done`), then **Merge into the project** (`ccx q accept`, in
 the background, after its `--dry-run` says it would merge: a protected branch checked out is said on the page; it merges the branch the piece's worktree has checked out
