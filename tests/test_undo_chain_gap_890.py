@@ -550,6 +550,32 @@ def test_a_refused_apply_writes_no_undone_record_for_anyone(env, how):
     assert text(repo / "mine.py") == "by b\n"                                  # nothing was touched
 
 
+@pytest.mark.skipif(os.name != "nt", reason="git lists the files behind a Windows junction; behind a symlink it lists "
+                                            "only the link")
+def test_a_new_file_the_resume_left_behind_a_junction_refuses_the_whole_group(env):
+    """#900: a run taken along brings its new files into the same check."""
+    repo, p = env
+    outside = repo.parent / "outside900"
+    outside.mkdir()
+    first_run(repo, p)
+    cache(repo)
+
+    def work():
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(repo / "linked"), str(outside)], capture_output=True,
+                           stdin=subprocess.DEVNULL)
+        if r.returncode != 0:
+            pytest.skip(f"cannot make a junction here (mklink /J exit {r.returncode})")
+        put(outside / "extra.py", "outside\n")
+    run(repo, p, SECOND, work, prev=FIRST)
+    out = undo(p, FIRST, apply=True)
+    assert out["also_undone"] == [SECOND] and out["applied"] is False
+    assert "new files to move aside that are not real folders now: linked." in out["refused"]
+    assert text(outside / "extra.py") == "outside\n"
+    assert text(repo / "mine.py") == "one\n" and not (repo / ".ccx").exists()
+    for rid in (FIRST, SECOND):
+        assert not (p.runs / rid / "undone.json").exists()
+
+
 # ---- the page ---------------------------------------------------------------------------------------------------
 def test_the_page_does_not_offer_an_undo_that_would_take_another_run_along(env):
     repo, p, _ = after_cache(env)
