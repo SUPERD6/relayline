@@ -267,13 +267,17 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
         shown = True
         hints(parts, agent)
         if lead and agent == "claude" and not minimal:               # advice, not a completion notification
-            parts.append(context.hint(paths(), agent, data, threshold))
+            try:
+                parts.append(context.hint(paths(), agent, data, threshold))
+            except Exception as e:  # noqa: BLE001 — advice only: failing, it costs nothing else of the turn (#889)
+                print(f"ccx turn: long-conversation hint skipped ({type(e).__name__})", file=sys.stderr)
             hints(parts, agent)
-    except Exception:  # noqa: BLE001 — a notice already taken from its folder is shown even if a later step fails
-        if not late:
-            raise                  # nothing was taken: as before, the turn gets nothing from ccx
-        if not shown:
+    except Exception as e:  # noqa: BLE001 — what is already taken (a notice, board messages) is shown even if a
+        if not shown:       # later step fails: neither is offered again
             parts.extend(late)
+        if not any(parts):
+            raise                  # nothing was taken: as before, the turn gets nothing from ccx
+        print(f"ccx turn: a step failed, showing the rest ({type(e).__name__})", file=sys.stderr)
     return "\n\n".join(x for x in parts if x)
 
 
