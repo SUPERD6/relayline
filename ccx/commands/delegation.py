@@ -653,7 +653,9 @@ def cmd_send(a) -> int:
     from ..runners import bin_argv
     if a.list or not a.thread:
         from ..usage import codex_threads
-        _out({"threads": codex_threads(),
+        unread: list = []
+        threads = codex_threads(unread=unread)
+        _out({"threads": threads, **({"codex_compressed_unread": len(unread)} if unread else {}),
               "next": "ccx send --to codex --thread <thread> \"message\" (pick one whose cwd is your project)"})
         return 0
     text = " ".join(a.message) if a.message else sys.stdin.read()

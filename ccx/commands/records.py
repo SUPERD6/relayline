@@ -326,6 +326,8 @@ def cmd_stats(a) -> int:
                   "quota": s["quota"]}
         if "billing" in s:
             result["billing"] = s["billing"]
+        if "codex_compressed_unread" in s:
+            result["codex_compressed_unread"] = s["codex_compressed_unread"]
         _out(result)
         return 0
     p = paths()
@@ -379,10 +381,12 @@ def cmd_lead(a) -> int:
         if text:
             print(text)
         return 0
-    rows = context.sessions(p, a.hours)
+    unread: list = []
+    rows = context.sessions(p, a.hours, unread)
     for r in rows:
         r["advice"] = context.advice(r, a.threshold) or None
     _out({"sessions": rows[: a.limit], "threshold_tokens": a.threshold,
+          **({"codex_compressed_unread": len(unread)} if unread else {}),
           "note": "each turn re-reads the whole conversation; a shorter lead conversation is the biggest saving"})
     return 0
 

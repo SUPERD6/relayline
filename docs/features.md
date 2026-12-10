@@ -567,6 +567,13 @@ first, and reports `billing.mode`. `ccx lead --breakdown` similarly orders its p
 per 100 turns first in subscription mode, API-equivalent USD first in API mode. Its advice follows the same
 choice; the original dollar fields and API-mode advice are retained.
 
+**Known limit: compressed Codex sessions (#904).** Codex compresses old session files to `rollout-*.jsonl.zst`,
+and ccx does not read those: their lead and built-in sub-agent usage is missing from `ccx report`,
+`ccx stats --summary` and `ccx lead`, and `ccx handoff --from-transcript codex` cannot use them. When there are any,
+the output says how many (`codex_compressed_unread`, and a line on the dashboard or in the handoff); `ccx send --to
+codex --list` does the same. `ccx lead --breakdown` / `--cache` / `--suggest`, `ccx mem suggest` and `ccx ui` skip them
+without saying so. Plain `ccx stats` reads ccx's own ledger and is not affected.
+
 ### Where a run's cost figure comes from (#759)
 
 Two numbers are kept per attempt and they are not the same thing:

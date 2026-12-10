@@ -111,7 +111,8 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True) -> dict:
             reasons[r["reason"]] = reasons.get(r["reason"], 0) + 1
     selfruns = [r for r in rows if r.get("type") == "selfrun"]
     sub_sessions = {s for r in ledger.rows(p) if not r.get("type") for s in r.get("sessions", [])}
-    lead_ev, quota = usage.lead_events(since, sub_sessions, cfg) if include_lead else ([], [])
+    unread: list = []          # compressed Codex session files in the window: their lead usage is not counted
+    lead_ev, quota = usage.lead_events(since, sub_sessions, cfg, unread) if include_lead else ([], [])
 
     events, quota_events = [], []
     for r in runs:
@@ -146,7 +147,8 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True) -> dict:
             "soft_trust": ledger.soft_trust(ledger.rows(p)), "reasons": reasons,
             "relay_usage": [r for r in rows if r.get("type") == "relay_usage"],
             "selfruns": selfruns, "quota": quota, "lead_models": cfg.get("lead", {}),
-            "lead_seen": include_lead, "billing": {"mode": billing["mode"]}}
+            "lead_seen": include_lead, "billing": {"mode": billing["mode"]},
+            "codex_compressed_unread": len(unread)}
 
 
 def _trial(p: Paths) -> dict | None:
@@ -353,6 +355,8 @@ def summarize(p: Paths, data: dict) -> dict:
                               for d, v in sorted(quota_by_day.items())],
         "runs": sorted(run_rows, key=lambda r: r["run_id"], reverse=True),
         **({"relay": relay_summary(data)} if data.get("relay_usage") else {}),
+        **({"codex_compressed_unread": data["codex_compressed_unread"]}
+           if data.get("codex_compressed_unread") else {}),
         "ab": ab, "trial": tr, "quota": list(quota.values()), "compare": compare,
         "accuracy": accuracy.summary(p, include_evals=bool(data.get("include_evals"))),
     }
@@ -665,6 +669,10 @@ def render_html(s: dict) -> str:
                           f'</td><td class="r">{q["used_percent"]:.0f}%</td></tr>' for q in s["quota"]) + "</table></div>")
     lead_note = ("" if s["lead_seen"] else
                  '<p class="note">Lead-side usage not read (run with transcripts available to include it).</p>')
+    n = s.get("codex_compressed_unread")
+    if n:
+        lead_note += (f'<p class="note">{n:,} compressed Codex session file(s) (.jsonl.zst) in this window were not '
+                      "read: their lead and built-in sub-agent usage and quota readings are missing here.</p>")
     basis = ("quota units are a configured token proxy, not remaining subscription quota; secondary amounts are "
              "API-equivalent USD (AE$)" if subscription else
              "amounts are API-equivalent USD (AE$), not your subscription bill")
@@ -705,8 +713,10 @@ def write(p: Paths, days: int = 30, out: Path | None = None, include_lead: bool 
     result = {"report": str(out), "summary": str(out.parent / "summary.json"), "totals": s["totals"]}
     if "billing" in s:
         result["billing"] = s["billing"]
-    if "relay" in s:            # #524: only when a relay was launched in the window
-        result["relay"] = s["relay"]
+    for key in ("relay",         # #524: only when a relay was launched in the window
+                "codex_compressed_unread"):          # #904: only when there are such files
+        if key in s:
+            result[key] = s[key]
     return result
 
 

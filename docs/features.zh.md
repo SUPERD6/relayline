@@ -317,6 +317,12 @@ quota_unit = 0.5
 `ccx lead --breakdown` 的各项估算和建议同样随模式排列：订阅模式优先展示每 100 轮配额单位，API 模式优先展示
 API 等价美元。原有美元字段和 API 模式建议文案保留。
 
+**已知限制：压缩的 Codex 会话（#904）。** Codex 会把旧会话记录压缩成 `rollout-*.jsonl.zst`，ccx 不读这种文件：
+它们的主导和内置子智能体用量不在 `ccx report`、`ccx stats --summary`、`ccx lead` 里，`ccx handoff
+--from-transcript codex` 也用不了它们。有这样的文件时，输出会说有几个（`codex_compressed_unread` 字段，看板页和
+交接里另有一行）；`ccx send --to codex --list` 同样。`ccx lead --breakdown` / `--cache` / `--suggest`、
+`ccx mem suggest` 和 `ccx ui` 会跳过它们且不提示。普通 `ccx stats` 读的是 ccx 自己的账本，不受影响。
+
 ### 一次运行的花费数字从哪来（#759）
 
 每次尝试记两个数，它们不是一回事：

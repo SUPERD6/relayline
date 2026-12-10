@@ -23,15 +23,18 @@ def cmd_handoff(a) -> int:
     if by == "user":
         raise ValueError("say who hands off: --by claude|codex|gemini")
     text = read_user_text(a.file) if a.file else (" ".join(a.text) if a.text else "")
-    src = None
+    src, unread = None, []
     if a.from_transcript:
         src = transcript_handoff(paths(), root, a.from_transcript, a.session, a.max_chars, not a.no_model,
-                                 where=here)
+                                 where=here, unread=unread)
         if src is None:
-            raise ValueError(f"no {a.from_transcript} session file found for {root} (give --session ID)")
+            raise ValueError(f"no {a.from_transcript} session file found for {root} (give --session ID)"
+                             + _missed(unread))
         by = a.by or a.from_transcript
-        text = src[1] + (f"\n\n## Added by hand\n{text}" if text else "")
+        text = src[1] + _missed_line(unread) + (f"\n\n## Added by hand\n{text}" if text else "")
     out = project.handoff(root, by, a.to, text)
+    if unread:
+        out["codex_compressed_unread"] = len(unread)
     # the one line to give the incoming lead when it is opened in this folder (claude/codex: their session start
     # shows the handoff too; a tool without that hook is told to read the file)
     out["paste"] = paste_line(a.to, Path(out["handoff"]).relative_to(root).as_posix())
@@ -61,6 +64,17 @@ def cmd_handoff(a) -> int:
         out["note"] = f"empty template written: fill in {out['handoff']} before switching"
     _out(out)
     return 0
+
+
+def _missed(unread: list) -> str:
+    """#904: said after "no session file found" when compressed Codex files were passed over; '' without any."""
+    return (f"; {len(unread)} compressed Codex session file(s) (.jsonl.zst) that could be the one wanted were not "
+            "read") if unread else ""
+
+
+def _missed_line(unread: list) -> str:
+    """The same for the handoff text itself, which the next lead reads."""
+    return (f"\n\n_{_missed(unread)[2:]}: this may not be the latest conversation._") if unread else ""
 
 
 def _suggest_quietly(agent: str, path: Path) -> int:
@@ -94,12 +108,15 @@ def cmd_fresh(a) -> int:
     agent = a.as_ or _caller(None)
     if agent not in leads():
         raise ValueError(f"say which lead: --as {'|'.join(leads())}")
+    unread: list = []
     src = transcript_handoff(paths(), root, agent, a.session, a.max_chars, not a.no_model,
-                             where=Path.cwd())
+                             where=Path.cwd(), unread=unread)
     if src is None:
-        raise ValueError(f"no {agent} session file found for {root} (give --session ID)")
-    text = src[1] + (f"\n\n## Note from the person\n{a.note}" if a.note else "")
+        raise ValueError(f"no {agent} session file found for {root} (give --session ID)" + _missed(unread))
+    text = src[1] + _missed_line(unread) + (f"\n\n## Note from the person\n{a.note}" if a.note else "")
     out = project.handoff(root, agent, agent, text)
+    if unread:
+        out["codex_compressed_unread"] = len(unread)
     out["suggested_notes"] = _suggest_quietly(agent, src[0])
     # Point the new conversation at this handoff's own file in .ccx/handoffs/: a parallel session may write a newer
     # one before it starts, and .ccx/handoff.md is updated only while it is ccx's unedited copy (a hand-written one
@@ -126,7 +143,8 @@ def cmd_fresh(a) -> int:
 
 
 def transcript_handoff(p, root: Path, agent: str, session: str | None = None, max_chars: int | None = None,
-                       use_model: bool = True, where: Path | None = None) -> tuple[Path, str] | None:
+                       use_model: bool = True, where: Path | None = None,
+                       unread: list | None = None) -> tuple[Path, str] | None:
     """(session file, handoff text) assembled by code from `agent`'s newest main session in `where` (the lead's own
     folder) or else `root`. They differ in a git worktree inside the main checkout: the project layer is the main
     checkout's, but the lead's session and its git state belong to the worktree."""
@@ -136,7 +154,9 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
     mine = {s for r in ledger.rows(p) for s in [r.get("session_id"), *(r.get("sessions") or [])] if s}
     f = None
     for here in dict.fromkeys(x.resolve() for x in (where, root) if x):
-        f = transcript.find_session(agent, here, mine, session)
+        if unread is not None:
+            unread.clear()                              # the second folder's search sees the same files again
+        f = transcript.find_session(agent, here, mine, session, unread=unread)
         if f:
             break
     if f is None:

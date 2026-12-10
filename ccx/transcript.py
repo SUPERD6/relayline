@@ -226,9 +226,10 @@ def _plan_update(plan: list[dict], inp: dict) -> None:
         plan[i - 1]["status"] = "in_progress"
 
 
-def _codex_sessions(home: Path) -> list[Path]:
+def _codex_sessions(home: Path, compressed: list | None = None) -> list[Path]:
     from .usage import walk
-    return sorted(walk(home / "sessions", "rollout-*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
+    return sorted(walk(home / "sessions", "rollout-*.jsonl", None, compressed), key=lambda f: f.stat().st_mtime,
+                  reverse=True)
 
 
 CLAUDE_SLUG_MAX = 200     # Claude Code cuts a longer folder name to 200 characters plus "-<hash>" (seen on 2.1.309)
@@ -281,16 +282,25 @@ def _resolved(cwd) -> str:
 
 def find_session(agent: str, root: Path, exclude: set[str], session: str | None = None,
                  codex_home: Path | None = None, claude_home: Path | None = None,
-                 since_mtime: float | None = None) -> Path | None:
+                 since_mtime: float | None = None, unread: list | None = None) -> Path | None:
     """The newest main session of `agent` in this project folder (not a ccx sub-run, not a sub-agent).
     `since_mtime`: Codex sessions last written before it are not considered (the newest come first, so the search
-    stops there, and the first line of an older file is never read)."""
+    stops there, and the first line of an older file is never read).
+    `unread` gets the compressed Codex files that could have been the answer: newer than the file returned (all of
+    them when none is), and named after `session` when one is asked for. Their project cannot be told unread."""
     from .config import claude_home as ch, codex_home as xh
     from .usage import codex_parent
     from .sessionmeta import header
     here = str(root.resolve()).lower().rstrip("\\/")
     if agent == "codex":
-        for f in _codex_sessions(codex_home or xh()):
+        home, compressed = codex_home or xh(), []
+
+        def note(newer_than: float) -> None:
+            if unread is not None:
+                unread.extend(n for n, m in compressed if m > newer_than and (
+                    session in n if session else n.partition(".jsonl")[0][-36:] not in exclude))
+
+        for f in (_codex_sessions(home) if unread is None else _codex_sessions(home, compressed)):
             if since_mtime is not None:
                 try:
                     if f.stat().st_mtime < since_mtime:
@@ -307,7 +317,10 @@ def find_session(agent: str, root: Path, exclude: set[str], session: str | None 
             if session or (_resolved(meta.get("cwd")) == here
                            and meta.get("originator") != "codex_exec" and not codex_parent(meta)
                            and sid not in exclude):
+                if unread is not None:
+                    note(f.stat().st_mtime)
                 return f
+        note(0.0)
         return None
     cands = sorted((f for d in claude_project_dirs(root, claude_home or ch()) for f in d.glob("*.jsonl")),
                    key=lambda f: f.stat().st_mtime, reverse=True)
