@@ -395,3 +395,66 @@ def test_a_new_link_that_is_itself_what_gets_moved_is_not_refused(env):
     out = undo(p, RID, apply=True)
     assert "refused" not in out and out["applied"] is True
     assert not os.path.lexists(repo / "lnk") and (outside / "x.txt").is_file()
+
+
+# ---- #902: the folder the copies go into may hold a link an earlier apply moved there -------------------------------
+@pytest.mark.parametrize("dangling", [False, True], ids=["link-to-a-folder", "link-to-nothing"])
+def test_a_second_apply_does_not_move_a_file_through_a_link_an_earlier_one_moved_aside(env, dangling):
+    """No end record (a killed run), so the second apply takes what appeared after the first one too."""
+    repo, p, run_dir = env
+    target = repo.parent / "target902"
+    target.mkdir()
+    _git(target, "init", "-q")                   # git lists a junction to a repository as `lnk/`, a symlink as `lnk`
+    (target / "x.txt").write_text("another repository\n", encoding="utf-8")
+    _link_folder(repo / "lnk", target)
+    trash = repo / ".ccx" / "undo" / RID
+    assert undo(p, RID, apply=True)["applied"] is True
+    assert os.path.lexists(trash / "lnk") and not os.path.lexists(repo / "lnk")
+    if dangling:
+        target = target.rename(repo.parent / "gone902")           # the link in the trash now points at nothing
+    (repo / "lnk").mkdir()
+    (repo / "lnk" / "f.txt").write_text("a new file\n", encoding="utf-8")
+    out = undo(p, RID, apply=True)
+    assert out["applied"] is True and out["moved_to"] == str(trash / "apply-2")
+    assert text(trash / "apply-2" / "lnk" / "f.txt") == "a new file\n"
+    assert sorted(f.name for f in target.iterdir()) == [".git", "x.txt"]           # nothing moved through the link
+    assert os.path.lexists(trash / "lnk")                                           # the earlier link is still there
+
+
+def test_a_second_apply_with_a_nested_repository_where_an_earlier_link_went(env):
+    """The new entry is `lnk/` (a nested repository) and the trash already holds the link `lnk`."""
+    repo, p, run_dir = env
+    target = repo.parent / "target902"
+    target.mkdir()
+    _git(target, "init", "-q")
+    (target / "x.txt").write_text("another repository\n", encoding="utf-8")
+    _link_folder(repo / "lnk", target)
+    trash = repo / ".ccx" / "undo" / RID
+    assert undo(p, RID, apply=True)["applied"] is True
+    (repo / "lnk").mkdir()
+    _git(repo / "lnk", "init", "-q")
+    (repo / "lnk" / "f.txt").write_text("a new file\n", encoding="utf-8")
+    out = undo(p, RID, apply=True)
+    assert out["move_aside"] == ["lnk/"] and out["moved_to"] == str(trash / "apply-2")
+    assert text(trash / "apply-2" / "lnk" / "f.txt") == "a new file\n"
+    assert sorted(f.name for f in target.iterdir()) == [".git", "x.txt"]
+
+
+def test_a_link_that_appears_in_the_copies_folder_during_the_copies_refuses_before_anything_moves(env, monkeypatch):
+    repo, p, run_dir = env
+    outside = repo.parent / "outside902"
+    outside.mkdir()
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "made.txt").write_text("by agent\n", encoding="utf-8")
+    end(repo, run_dir)
+    trash = repo / ".ccx" / "undo" / RID
+    _appears_while_copying(monkeypatch, lambda: _link_folder(trash / "sub", outside), before=False)
+    out = undo(p, RID, apply=True, wrong=True)
+    assert out["applied"] is False
+    assert out["refused"].startswith("not applied, no file was put back or moved: paths under ")
+    assert "not real folders now: sub." in out["refused"] and "it picks another folder" in out["refused"]
+    assert out["refused"].endswith(f"The copies already made are in {trash}")
+    assert text(repo / "mine.py") == "by agent\n" and text(repo / "sub" / "made.txt") == "by agent\n"
+    assert list(outside.iterdir()) == []
+    assert not (run_dir / "undone.json").exists()

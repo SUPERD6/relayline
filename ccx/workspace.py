@@ -1487,9 +1487,11 @@ def _foreign_warning(run_id: str, f: dict, base: str, late_tracked: list[str], l
 def _free_root(trash: Path, rels: list[str]) -> Path:
     """Where this apply's copies and moved-aside files go: `.ccx/undo/<run>/` as always, unless any of the paths is
     taken there already (an earlier apply of the same run): then `apply-2/`, `apply-3/`, ... inside it. Nothing that
-    is already there is ever overwritten."""
+    is already there is ever overwritten. Taken also when something above a path there is not a real folder (#902: a
+    link an earlier apply moved in, which the file would go through)."""
     root, n = trash, 1
-    while any(os.path.lexists(root / r) for r in rels) or (root != trash and os.path.lexists(root)):
+    while (_blocked_parents(root, rels) or any(os.path.lexists(root / r) for r in rels)
+           or (root != trash and os.path.lexists(root))):
         n += 1
         root = trash / f"apply-{n}"
     return root
@@ -1683,12 +1685,16 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
                 not_restored.append(rel)
         # #895: the copies can take seconds: look again right before the checkout. All of `restore`, not only what
         # was copied: a blocker that made a copy fail refuses the whole apply too. #900: the new files as well.
-        # Only copies exist so far
+        # Only copies exist so far. #902: and the folder the files are moved into
         late = _blocked_parents(repo, restore)
         late_aside = _aside_blocked(repo, new_files, late)
-        if late or late_aside:
-            out["refused"] = (f"not applied, no file was put back or moved: {_in_the_way(late, late_aside)}. "
-                              f"{_way_out(again)}"
+        late_trash = _blocked_parents(trash, [n.rstrip("/") for n in [*copyable, *new_files]])
+        if late or late_aside or late_trash:
+            said = [f"{_in_the_way(late, late_aside)}. {_way_out(again)}"] if late or late_aside else []
+            if late_trash:
+                said.append(f"paths under {trash} that are not real folders now: {_names(late_trash)}. The files would "
+                            f"be moved through them (#902). Run {again}: it picks another folder")
+            out["refused"] = (f"not applied, no file was put back or moved: {'. Also: '.join(said)}"
                               + (f". The copies already made are in {trash}" if backed_up else ""))
             return out
         todo = [x for x in restore if x not in not_restored]
