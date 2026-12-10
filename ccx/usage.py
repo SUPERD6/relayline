@@ -44,10 +44,12 @@ def _scan_path(d: Path) -> str:
     return "\\\\?\\" + os.path.abspath(s)
 
 
-def walk(root: Path, pattern: str, skipped: list | None = None):
+def walk(root: Path, pattern: str, skipped: list | None = None, compressed: list | None = None):
     """Files under root whose name matches pattern, like root.rglob(pattern), but a folder that cannot be listed —
     removed while walking (a temporary scratchpad's sessions), or too long a path — is skipped and noted in
-    `skipped` as (folder, reason) instead of ending the whole walk with FileNotFoundError."""
+    `skipped` as (folder, reason) instead of ending the whole walk with FileNotFoundError.
+    `compressed` collects (name, mtime) of `<match>.zst` files, which are not yielded (nothing here decodes zstd,
+    #904); one that sits next to its plain file is left out, that session is read."""
     import fnmatch
     root = Path(root)
     stack = [root]
@@ -71,6 +73,12 @@ def walk(root: Path, pattern: str, skipped: list | None = None):
                 subdirs.append(Path(e.path))
             elif fnmatch.fnmatch(e.name, pattern):
                 yield Path(_scan_path(Path(e.path)))   # a short folder can still hold a file past the limit
+            elif compressed is not None and e.name.endswith(".zst") and fnmatch.fnmatch(e.name[:-4], pattern):
+                if not any(x.name == e.name[:-4] for x in entries):
+                    try:
+                        compressed.append((e.name, e.stat().st_mtime))   # Windows: from the listing, no extra call
+                    except OSError:
+                        pass
         stack.extend(reversed(subdirs))   # folders in listing order, as rglob gave them (callers keep the last)
 
 
@@ -85,6 +93,14 @@ def _recent(files, since: float, skipped: list | None = None):
                 skipped.append((f, "files gone" if isinstance(e, FileNotFoundError) else
                                 f"files unreadable ({type(e).__name__})"))
             continue
+
+
+def _unread(found: list, since: float, exclude: set[str] = frozenset()) -> list[str]:
+    """Names of the compressed session files `walk` collected that a reader of `since` would have read: changed
+    since then (Codex keeps the file's time when it compresses) and not a ccx sub-run's (id: the name's end).
+    A count of files, not of missing usage: unopened, a file does not show its parent, so a session that a ccx
+    sub-run spawned itself is counted although its usage is already with that run."""
+    return [n for n, m in found if m >= since and n.partition(".jsonl")[0][-36:] not in exclude]
 
 
 def _helper_parent(f: Path) -> str | None:
@@ -229,8 +245,9 @@ def codex_children(parent: str, since: float, home: Path | None = None) -> dict[
 
 
 def codex_events(since: float, exclude: set[str], home: Path | None = None,
-                 skipped: list | None = None) -> tuple[list[dict], list[dict]]:
-    """-> (usage events, quota samples); folders that cannot be listed are noted in `skipped` (see walk)."""
+                 skipped: list | None = None, unread: list | None = None) -> tuple[list[dict], list[dict]]:
+    """-> (usage events, quota samples); folders that cannot be listed are noted in `skipped` (see walk), and
+    compressed session files left out of both in `unread`."""
     root = (home or codex_home()) / "sessions"
     if not root.exists():
         return [], []
@@ -239,7 +256,8 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
     # Codex repeats token_count lines (e.g. rate-limit refreshes), and resumed/forked sessions copy earlier
     # history into the new file — those copied lines are older than the file's own session_meta and only set
     # the baseline.
-    for f in _recent(walk(root, "rollout-*.jsonl", skipped), since, skipped):
+    found = None if unread is None else []
+    for f in _recent(walk(root, "rollout-*.jsonl", skipped, found), since, skipped):
         sid, model, start, prev, last_seen, parent = f.stem, "?", None, None, None, None
         try:
             lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -296,15 +314,20 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
                             "model": model,
                             "usage": usage_dict(fresh=max(0, d["input_tokens"] - d["cached_input_tokens"]),
                                                 cached=d["cached_input_tokens"], out=d["output_tokens"])})
+    if unread is not None:
+        unread += _unread(found, since, exclude)
     return out, quota
 
 
-def codex_threads(hours: float = 48, limit: int = 15, home: Path | None = None) -> list[dict]:
+def codex_threads(hours: float = 48, limit: int = 15, home: Path | None = None,
+                  unread: list | None = None) -> list[dict]:
     """Recent Codex conversations started by a person (desktop app, TUI), newest first, read from the session
     files. `codex agents` would list live ones, but it is an interactive browser (codex-cli 0.164)."""
     root = (home or codex_home()) / "sessions"
     rows = []
-    for f in _recent(walk(root, "rollout-*.jsonl"), time.time() - hours * 3600):
+    # `unread` counts compressed files by name: headless codex_exec runs, which the list leaves out, are in it
+    since, found = time.time() - hours * 3600, None if unread is None else []
+    for f in _recent(walk(root, "rollout-*.jsonl", None, found), since):
         try:
             with f.open(encoding="utf-8", errors="replace") as fh:
                 meta = (json.loads(fh.readline()) or {}).get("payload") or {}
@@ -315,6 +338,8 @@ def codex_threads(hours: float = 48, limit: int = 15, home: Path | None = None) 
         rows.append({"thread": meta.get("id") or f.stem[-36:], "cwd": meta.get("cwd"),
                      "app": meta.get("originator"), "last_active": time.strftime(
                          "%Y-%m-%d %H:%M", time.localtime(f.stat().st_mtime)), "_m": f.stat().st_mtime})
+    if unread is not None:
+        unread += _unread(found, since)
     rows.sort(key=lambda r: r["_m"], reverse=True)
     return [{k: v for k, v in r.items() if k != "_m"} for r in rows[:limit]]
 
@@ -361,12 +386,13 @@ def thread_activity(thread: str, home: Path | None = None, now: float | None = N
     return {"busy": False, "why": "idle"}
 
 
-def lead_events(since: float, exclude: set[str], cfg: dict | None = None) -> tuple[list[dict], list[dict]]:
+def lead_events(since: float, exclude: set[str], cfg: dict | None = None,
+                unread: list | None = None) -> tuple[list[dict], list[dict]]:
     from .ledger import billing_config, quota_units
     cfg = load_config() if cfg is None else cfg
     billing_config(cfg)
     ce = claude_events(since, exclude)
-    xe, quota = codex_events(since, exclude)
+    xe, quota = codex_events(since, exclude, unread=unread)
     events = ce + xe
     for e in events:
         e["quota_units"] = quota_units(cfg, e["agent"], e["model"], e["usage"])

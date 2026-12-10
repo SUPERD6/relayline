@@ -317,6 +317,20 @@ quota_unit = 0.5
 `ccx lead --breakdown` 的各项估算和建议同样随模式排列：订阅模式优先展示每 100 轮配额单位，API 模式优先展示
 API 等价美元。原有美元字段和 API 模式建议文案保留。
 
+**已知限制：压缩的 Codex 会话（#904）。** Codex 会把旧会话记录压缩成 `rollout-*.jsonl.zst`，ccx 不读这种文件。
+下面这些输出会说跳过了几个（`codex_compressed_unread`）：
+
+- `ccx report`（看板页另有一行）、`ccx stats --summary`、`ccx lead`：数报表时间窗口内改过的文件。按文件数：账本里
+  记着的 ccx 运行不算，但可能包括运行自己开出的子会话，而它们的用量已经记在那次运行里。
+- `ccx send --to codex --list`：数最近 48 小时改过的文件，包括无头的 `codex_exec` 运行。
+- `ccx handoff --from-transcript codex` 和 `ccx fresh`（交接正文或“找不到会话文件”的报错里另有一句）：只数比选中那个
+  会话新的文件（一个都没选中时数全部；给了 `--session` 时只数名字里带这个 ID 的）。
+
+只有上面这些输出会说明。其余读 Codex 会话文件的地方照旧跳过压缩文件且不提示，例如 `ccx trial report` 和
+`ccx ab done`（主导用量）、`ccx verify` 对内置子智能体工作的判定、`ccx lead --breakdown` / `--cache` /
+`--suggest`、`ccx mem suggest`、`ccx skills stats`、额度读数、`ccx say` 推送时找 Codex 会话、`ccx setup` 看最近的
+会话、给中途死掉的运行补记用量，以及 `ccx ui`。普通 `ccx stats` 读的是 ccx 自己的账本，不受影响。
+
 ### 一次运行的花费数字从哪来（#759）
 
 每次尝试记两个数，它们不是一回事：

@@ -567,6 +567,23 @@ first, and reports `billing.mode`. `ccx lead --breakdown` similarly orders its p
 per 100 turns first in subscription mode, API-equivalent USD first in API mode. Its advice follows the same
 choice; the original dollar fields and API-mode advice are retained.
 
+**Known limit: compressed Codex sessions (#904).** Codex compresses old session files to `rollout-*.jsonl.zst`,
+and ccx does not read those. These outputs say how many they passed over (`codex_compressed_unread`):
+
+- `ccx report` (also a line on the dashboard), `ccx stats --summary`, `ccx lead`: files changed inside the report's
+  time window. The count is of files: it leaves out the ccx runs the ledger knows, but may include sessions a run
+  spawned itself, whose usage is already counted with that run.
+- `ccx send --to codex --list`: files changed in the last 48 hours, headless `codex_exec` runs included.
+- `ccx handoff --from-transcript codex` and `ccx fresh` (also a line in the handoff, or in the "no session file
+  found" error): only files newer than the session that was picked (all of them when none is picked; with `--session`,
+  only the ones named after it).
+
+Only the outputs above say so. Everything else that reads Codex session files still skips compressed ones silently,
+for example `ccx trial report` and `ccx ab done` (the lead's usage), `ccx verify` of a built-in sub-agent's work,
+`ccx lead --breakdown` / `--cache` / `--suggest`, `ccx mem suggest`, `ccx skills stats`, quota readings, the Codex
+conversation `ccx say` pushes to, `ccx setup`'s look at recent sessions, usage recovery for runs that died, and
+`ccx ui`. Plain `ccx stats` reads ccx's own ledger and is not affected.
+
 ### Where a run's cost figure comes from (#759)
 
 Two numbers are kept per attempt and they are not the same thing:
