@@ -309,6 +309,83 @@ def kill_tree(pid: int | None) -> bool:
         return False
 
 
+# #911: a Windows Job Object around a check's process tree, so a timeout or `ccx stop` also ends the orphans that
+# `taskkill /T` cannot find (their parent already exited). No limit is set: not kill-on-close (what a check that ended
+# normally leaves running keeps running) and not breakaway-OK (Git Bash would take every child out of the job).
+# Each helper returns a reason instead of raising, so a machine without jobs falls back to kill_tree alone.
+_JOB_API = None                 # (kernel32, ctypes) once prepared, or the exception that stopped it
+
+
+def _job_api():
+    global _JOB_API
+    if _JOB_API is None:
+        try:
+            import ctypes
+            from ctypes import wintypes
+            k = ctypes.WinDLL("kernel32", use_last_error=True)    # private: windll's shared prototypes stay as they are
+            k.CreateJobObjectW.restype = k.OpenProcess.restype = wintypes.HANDLE
+            k.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+            k.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            k.AssignProcessToJobObject.restype = k.TerminateJobObject.restype = k.CloseHandle.restype = wintypes.BOOL
+            k.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+            k.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+            k.CloseHandle.argtypes = (wintypes.HANDLE,)
+            _JOB_API = (k, ctypes)
+        except Exception as e:  # noqa: BLE001 — no job, today's kill
+            _JOB_API = e
+    return _JOB_API
+
+
+def _tree_job_new():
+    """(a new Job Object handle, "") on Windows, made before the check's Popen; (None, why) if it cannot be made;
+    (None, "") on POSIX, which has no such thing."""
+    if os.name != "nt":
+        return None, ""
+    try:
+        api = _job_api()
+        if isinstance(api, Exception):
+            return None, f"{type(api).__name__}: {api}"
+        k, ct = api
+        h = k.CreateJobObjectW(None, None)
+        return (h, "") if h else (None, f"CreateJobObjectW failed (winerror {ct.get_last_error()})")
+    except Exception as e:  # noqa: BLE001
+        return None, f"{type(e).__name__}: {e}"
+
+
+def _tree_job_add(job, pid: int) -> str:
+    """Put a just-started process in the job; "" or why not. The caller's Popen still holds the process, so the pid is
+    not anyone else's."""
+    try:
+        k, ct = _JOB_API
+        h = k.OpenProcess(0x0101, False, int(pid))                  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+        if not h:
+            return f"OpenProcess failed (winerror {ct.get_last_error()})"
+        try:
+            if not k.AssignProcessToJobObject(job, h):
+                return f"AssignProcessToJobObject failed (winerror {ct.get_last_error()})"
+        finally:
+            k.CloseHandle(h)
+        return ""
+    except Exception as e:  # noqa: BLE001
+        return f"{type(e).__name__}: {e}"
+
+
+def _tree_job_end(job) -> None:
+    """End every process in the job; the handle stays open (closed once, by _tree_job_close). Harmless to repeat."""
+    try:
+        _JOB_API[0].TerminateJobObject(job, 1)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _tree_job_close(job) -> None:
+    """Close the handle; the processes in the job keep running (no kill-on-close)."""
+    try:
+        _JOB_API[0].CloseHandle(job)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def pid_alive(pid: int | None) -> bool:
     """Is this process still running? (Windows: os.kill(pid, 0) would terminate it, so ask the kernel instead.)"""
     if not pid:

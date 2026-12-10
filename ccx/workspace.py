@@ -461,12 +461,16 @@ class _Stopped(Exception):
         self.stdout, self.stderr, self.started = stdout, stderr, started
 
 
-def _end_tree(proc) -> tuple:
+def _end_tree(proc, job=None) -> tuple:
     """Kill the tree under a process this `Popen` started and collect its output; (None, None) if something outside
-    the tree still holds the pipes."""
-    from .runners import kill_tree
+    the tree still holds the pipes. The tree first, while its parent links still lead from proc.pid to everything
+    under it (a child started before the job took the root is reached only that way), then the job, which also
+    holds the orphans those links no longer reach (#911)."""
+    from .runners import _tree_job_end, kill_tree
 
     kill_tree(proc.pid)
+    if job is not None:
+        _tree_job_end(job)
     try:
         return proc.communicate(timeout=5)
     except subprocess.TimeoutExpired:
@@ -482,43 +486,75 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_fil
     The child gets its own process group (runners.group_flags) so kill_tree can stop it and everything under it.
     Raises TimeoutExpired carrying the output collected so far, like subprocess.run. With `stop_file` (#828), the file
     appearing ends the same tree and raises _Stopped; if it is there already, nothing is started. A command that ended
-    by itself keeps its result. Known limit: a process that left the tree (on Windows an orphan whose parent already
-    exited; on POSIX one that called setsid) is not killed, and if it holds the pipes the partial output is dropped
-    (None)."""
-    from .runners import group_flags, kill_tree
+    by itself keeps its result.
+    Windows (#911): the child is also put in a Job Object right after it starts, so ending the tree also ends an orphan
+    whose parent already exited, which `taskkill /T` cannot find. A command that ends normally leaves what it started
+    running. If the job cannot be made or joined, the kill is today's alone, and the returned CompletedProcess or the
+    raised exception carries `tree_job` (why). Known limits: a process that left the tree before the job held the root
+    (a tiny window right after the start) or that the job does not hold (POSIX: one that called setsid, #959) is not
+    killed, and if it holds the pipes the partial output is dropped (None)."""
+    from .runners import _tree_job_add, _tree_job_close, _tree_job_end, _tree_job_new, group_flags, kill_tree
 
     assert capture_output
     if stop_file is not None and stop_file.exists():
         raise _Stopped(started=False)
-    proc = subprocess.Popen(*popen_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **group_flags(), **kwargs)
-    stopped = False
+    job, why = _tree_job_new()                     # before Popen: only the join is left between the start and the job
+    finished = False
     try:
-        if stop_file is None:
-            out, err = proc.communicate(timeout=timeout)
-        else:
-            end = time.monotonic() + timeout
-            while True:
-                try:
-                    out, err = proc.communicate(timeout=max(0.0, min(STOP_POLL_SEC, end - time.monotonic())))
-                    break
-                except subprocess.TimeoutExpired:
-                    # no poll() / wait() before the kill: until it is reaped, proc.pid is no other process's
-                    if stop_file.exists():
-                        stopped = True
-                        out, err = _end_tree(proc)
+        proc = subprocess.Popen(*popen_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **group_flags(), **kwargs)
+        if job is not None:
+            why = _tree_job_add(job, proc.pid)
+            if why:
+                # Windows only, so poll() here is safe: Popen holds the process handle and the pid cannot be reused (the
+                # rule below is about POSIX). A command that already ended cannot join a job, and that is no fallback
+                if proc.poll() is not None:
+                    why = ""
+                _tree_job_close(job)
+                job = None
+        note = f"unavailable ({why})" if why else ""
+        stopped = False
+        try:
+            if stop_file is None:
+                out, err = proc.communicate(timeout=timeout)
+                finished = True
+            else:
+                end = time.monotonic() + timeout
+                while True:
+                    try:
+                        out, err = proc.communicate(timeout=max(0.0, min(STOP_POLL_SEC, end - time.monotonic())))
+                        finished = True
                         break
-                    if time.monotonic() >= end:
-                        raise
-    except subprocess.TimeoutExpired:
-        out, err = _end_tree(proc)
-        raise subprocess.TimeoutExpired(proc.args, timeout, output=out, stderr=err) from None
-    except BaseException:                          # e.g. Ctrl-C: the new group no longer shares our terminal
-        kill_tree(proc.pid)
-        _reap(proc)
-        raise
-    if stopped:
-        raise _Stopped(out, err)
-    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+                    except subprocess.TimeoutExpired:
+                        # no poll() / wait() before the kill: until it is reaped, proc.pid is no other process's
+                        if stop_file.exists():
+                            stopped = True
+                            out, err = _end_tree(proc, job)
+                            break
+                        if time.monotonic() >= end:
+                            raise
+        except subprocess.TimeoutExpired:
+            out, err = _end_tree(proc, job)
+            e = subprocess.TimeoutExpired(proc.args, timeout, output=out, stderr=err)
+            e.tree_job = note
+            raise e from None
+        except BaseException:                      # e.g. Ctrl-C: the new group no longer shares our terminal
+            kill_tree(proc.pid)
+            if job is not None:
+                _tree_job_end(job)
+            _reap(proc)
+            raise
+        if stopped:
+            e = _Stopped(out, err)
+            e.tree_job = note
+            raise e
+        r = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+        r.tree_job = note
+        return r
+    finally:
+        if job is not None:
+            if not finished:                       # e.g. a second Ctrl-C while taskkill ran skipped the end above
+                _tree_job_end(job)
+            _tree_job_close(job)
 
 
 STOP_POLL_SEC = 0.5       # how often a running check looks for `ccx stop`'s file
@@ -691,6 +727,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                     "Install Git Bash or rewrite --check for cmd.exe")
     stdout, stderr = "", ""
     stopped = None
+    tree_job = None                 # #911: why the Windows Job Object could not be used (run.json only)
     try:
         if bash_required and not bash:
             broken = missing_bash
@@ -701,6 +738,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", env=check_env,
                           **({} if stop_file is None else {"stop_file": stop_file}))
             stdout, stderr = r.stdout, r.stderr
+            tree_job = getattr(r, "tree_job", None)
             code = r.returncode
             if no_cwd_exe and not bash and code != 0:
                 hint = _cwd_exe_hint(ran, cwd, check_env)
@@ -708,13 +746,18 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                     stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
             tail = (stdout + stderr)[-tail_chars:]
     except subprocess.TimeoutExpired as e:
+        tree_job = getattr(e, "tree_job", None)
+        held = e.stdout is None             # something outside the tree held the pipes: what it printed is lost
         stdout = e.stdout or b""
         stderr = e.stderr or b""
         stdout = stdout.decode("utf-8", errors="replace") if isinstance(stdout, bytes) else stdout
         stderr = stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else stderr
         code, tail = -1, f"timed out after {timeout}s"
+        if held:
+            tail += "; some of its processes may still be running"
     except _Stopped as e:
         stopped = e
+        tree_job = getattr(e, "tree_job", None)
         stdout, stderr, code = e.stdout or "", e.stderr or "", -1
         after = f"after {time.perf_counter() - t0:.0f}s" if e.started else "before the check started"
         tail = f"stopped by `ccx stop` {after}: no verdict"
@@ -730,6 +773,8 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         stderr = broken
     out = {"cmd": cmd, "exit": code, "passed": None if stopped else code == 0,
            "seconds": round(time.perf_counter() - t0, 1), "tail": tail}
+    if tree_job:
+        out["tree_job"] = tree_job
     if stopped:                         # neither passed nor failed, and none of the judgements below apply
         out["stopped"] = True
         if not stopped.started:

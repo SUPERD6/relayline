@@ -467,8 +467,6 @@ def test_ccx_can_make_a_tree_job_here(windows_job):
         runners._tree_job_close(job)
         if child.poll() is None:
             child.kill()
-        if caller.poll() is None:
-            caller.kill()
 
 
 def test_the_recap_line_says_interrupted_not_failed():
