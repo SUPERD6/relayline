@@ -100,7 +100,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | 命令 | 做什么 | 标签 |
 |---|---|---|
 | `task` | `status`、`resume`（`--same`、`--from`）有断点的任务 | 普通功能 |
-| `send` | 一般用 `say --to codex --now`；也可以这样用：推进指定的某个 Codex 对话：`--to codex`、`--thread`、`--list`、`--wait`、`--force` | 普通功能 |
+| `send` | 一般用 `say --to codex --now`；也可以这样用：推进指定的某个 Codex 对话：`--to codex`、`--thread`、`--list`、`--wait`、`--force`。`say --now` 的内容进对话板、按对话板消息包装（接收方当数据看），agent 写的受机器轮数上限约束；`send` 原样推送、不进对话板。`say --now` 在 Codex 桌面应用里实验性（没验证）：要推到桌面应用窗口用 `send` | 普通功能 |
 | `plan` | 拆任务：`size`、`check`、`template`、`record`、`show` | 普通功能 |
 | `batch` | 跑一个计划文件：`--lanes N`、`--merge`、`--no-merge`、`--force`、`--from` | 普通功能；`--merge` 实验性，`--lanes` 已测不推荐当默认 |
 | `route` | 哪个智能体、模型、强度来做，要不要派 | 普通功能 |

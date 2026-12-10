@@ -70,8 +70,9 @@ def register(sub) -> None:
     w.add_argument("brief", nargs="*")
     w.add_argument("--brief-file")
     w.add_argument("--risk", choices=["low", "visible", "critical"], default="low",
-                   help="default low. visible is not recommended: in one small comparison it spent about 39x what "
-                        "one cheap model did, with no significant gain in correctness; use `ccx run --review on`")
+                   help="default low. visible is not recommended: in one small comparison, measured on clearly "
+                        "specified medium tasks only, it spent about 39x what one cheap model did, with no "
+                        "significant gain in correctness; use `ccx run --review on`")
     adv.add_argument("--kind", choices=["code", "read", "research", "write"])
     adv.add_argument("--with", dest="with_", metavar="A,B[,C]", help="who may take part, preferred first")
     w.add_argument("--check", help="acceptance command, run by the builder and again by ccx")

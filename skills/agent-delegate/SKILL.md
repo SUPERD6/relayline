@@ -192,7 +192,7 @@ a timeout, crash or `ccx stop` keeps the session id — `ccx resume <run_id>` co
 
 For work where a wrong result costs more, let the risk choose how it is done:
 `ccx way --risk low|visible|critical "brief" [--check CMD]`. low = one agent (review when worth it); visible = another vendor plans, one builds, the
-planner accepts (one fix round) — `visible` is not recommended (measured: about 39x the spend of one cheap model, no significant gain; use `ccx run --review on`); critical = two vendors each build a version in a worktree and a third compares —
+planner accepts (one fix round); critical = two vendors each build a version in a worktree and a third compares —
 about twice the cost, so ask the person first and pass `--yes`. Nothing is merged for you. Builders are ordered by
 their first-time-right rate for that kind of work (`ccx way --stats`).
 

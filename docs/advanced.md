@@ -102,7 +102,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | Command | What it is for | Label |
 |---|---|---|
 | `task` | `status`, `resume` (`--same`, `--from`) a checkpointed task | Shipped |
-| `send` | usually use `say --to codex --now`; also: push into one chosen Codex conversation: `--to codex`, `--thread`, `--list`, `--wait`, `--force` | Shipped |
+| `send` | usually use `say --to codex --now`; also: push into one chosen Codex conversation: `--to codex`, `--thread`, `--list`, `--wait`, `--force`. `say --now` keeps the message on the board, pushes it wrapped as a board message (data to the receiver) and is held to the machine-turn limit when an agent writes it; `send` pushes the text as is, with no board entry. In the Codex desktop app `say --now` is Experimental (not verified): use `send` to reach a desktop app window | Shipped |
 | `plan` | task-split: `size`, `check`, `template`, `record`, `show` | Shipped |
 | `batch` | run a plan file: `--lanes N`, `--merge`, `--no-merge`, `--force`, `--from` | Shipped; `--merge` Experimental, `--lanes` Measured, not recommended as a default |
 | `route` | which agent, model and effort would take a task, and whether to delegate at all | Shipped |

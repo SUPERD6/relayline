@@ -275,7 +275,8 @@ ccx trial start | stop | report              # a week-long comparison: half the 
 ccx trial tag --arm native --session ID      # count a conversation that used Claude Code's own helpers / a workflow as a third half
 ccx agents                                   # each agent CLI: vendor, what it can do, tested version, official or community
 ccx way "brief" --risk low|visible|critical  # the risk picks the way: one agent / plan-build-accept / two versions (--yes)
-                                             # visible: measured, not recommended (about 39x the spend); use ccx run --review on
+                                             # visible: measured, not recommended (about 39x the spend, measured on clearly
+                                             # specified medium tasks only); use ccx run --review on
 ccx way --stats [--include-evals]           # per kind of work and tier: who is right the first time, how often rework
 ccx discuss "question" [--dry-run]           # 2-3 vendors talk a costly decision through: propose, find faults, judge
 ccx verify <run_id> --ok 0 --reason wrong     # your verdict (unjudged runs get a probable one after 12 h)
@@ -330,6 +331,9 @@ ccx say --to codex --now "msg"   # message a live Codex desktop / interactive se
                                  # session, terminal or desktop app, has no way in for an outside message;
                                  # follow up a Claude sub-agent with ccx resume <run_id>)
                                  # also: ccx send --list | --thread <id> "msg" to pick the conversation yourself
+                                 # say --now goes on the board, wrapped as a board message (data; machine-turn limit
+                                 # for agents); send pushes the text as is. In the Codex desktop app say --now is
+                                 # experimental (not verified): use send to reach a desktop app window
 ccx say --to codex|claude|deepseek|all "msg"   # the board: open sessions in this project see it on their next turn
 ccx board [--thread T] / ccx reply <id> "msg"  # read what is new for you / answer one (docs/board.md)
 ccx peek codex|claude|deepseek        # shared work context: what another tool's open session here has been doing

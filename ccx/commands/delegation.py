@@ -1684,9 +1684,13 @@ def register(sub) -> None:
     for x in (tst, trs):
         x.add_argument("--cwd")
     tk.set_defaults(fn=cmd_task)
-    se = sub.add_parser("send", help="send a message into one chosen Codex desktop/interactive session (usually: ccx say --now)",
-                        epilog="See also `ccx say --to codex --now`: it also keeps the message on the project board "
-                        "and picks this project's newest conversation (no --list or --force there).")
+    se = sub.add_parser("send", help="send a message into one chosen Codex desktop/interactive session (usually: ccx say --to codex --now)",
+                        epilog="See also `ccx say --to codex --now`: it also keeps the message on the project board, "
+                        "pushes it wrapped as a board message (data to the receiver), is held to the board's "
+                        "machine-turn limit when an agent writes it, and picks this project's newest conversation "
+                        "(no --list or --force there). `send` pushes your text as it is, with no board entry. In "
+                        "the Codex desktop app `say --now` is experimental (not verified): to reach a desktop app "
+                        "window, use `send`.")
     se.add_argument("message", nargs="*")
     # Codex only: `codex queue` is the one way in from outside. A Claude Code session (terminal or desktop app) has no
     # entrance for another program's message; a Claude sub-agent is followed up with `ccx resume <run_id>`

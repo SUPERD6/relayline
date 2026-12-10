@@ -49,5 +49,5 @@
 | [umum-ai](https://github.com/umum-ai/claude-codex-bridge) / [Jayden-X-L](https://github.com/Jayden-X-L/claude-codex-bridge) 的 `claude-codex-bridge` | 在 Claude 里调 Codex 并可中途追加指令 / 双向互相审查 | 10 / 16 · 2026 · MIT | 各做一部分（插话、审查），不选模型、不记账。 |
 | [claude-codex-memory-sync](https://github.com/DaizeDong/claude-codex-memory-sync)、[mycelium](https://github.com/conradomateu/mycelium)、[memorize](https://github.com/shakystar/memorize) | 在工具之间同步技能、指令、MCP 和记忆 | 1–31 · 2026 · MIT | 只管配置和记忆；ccx 的共享记忆是为派活服务的。 |
 
-ccx 没有的：可见的分屏界面；子智能体干活途中追加指令（`ccx say --now` 只能在一个开着的 Codex 会话两轮之间送到）；多家模型投票（`ccx discuss` 最后由一家裁判）；把整段对话搬进 Codex。ccx 还欠的：用真实的长对话主导测出来的节省
+ccx 没有的：可见的分屏界面；子智能体干活途中追加指令（`ccx say --to codex --now` 或 `ccx send` 只能在一个开着的 Codex 会话两轮之间送到）；多家模型投票（`ccx discuss` 最后由一家裁判）；把整段对话搬进 Codex。ccx 还欠的：用真实的长对话主导测出来的节省
 （见本页开头）。

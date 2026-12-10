@@ -572,7 +572,7 @@ def register(sub) -> None:
     c.set_defaults(fn=cmd_ctx)
     pj = sub.add_parser("project", help="project layer (.ccx/): init, status, compact")
     pjs = pj.add_subparsers(dest="project_cmd", required=True)
-    hlp = "create the project layer (.ccx/); same as `ccx ctx init`"
+    hlp = "create the project layer (.ccx/): context file, journal and inbox for this project"
     pjs.add_parser("init", help=hlp, description=hlp)
     pjs.add_parser("status")
     pjs.add_parser("compact")

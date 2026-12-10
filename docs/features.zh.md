@@ -464,7 +464,7 @@ DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / m
 
 | 开关 / 实验 | 测了什么 | 结果、数字与出处 |
 |---|---|---|
-| `ccx way --risk visible`（规划 → 实现 → 验收）；改用 `ccx run --review on` | 对比单个便宜模型，7 道说明清楚的中等任务 × 2 轮，2026-10-25，ccx 0.4.0 | **不推荐**（无预登记门槛）：做对 14/14 对 12/14，差别不显著；花费中位数 38.7 倍（$0.0916 对 $0.0024）。便宜模型加另一家最便宜的审查做对率一样，花费约是它的 7%。[报告](research/2026-10-25-seven-cores-r2.zh.md) |
+| `ccx way --risk visible`（规划 → 实现 → 验收）；改用 `ccx run --review on` | 对比单个便宜模型，7 道说明清楚的中等任务 × 2 轮，2026-10-25，ccx 0.4.0 | **不推荐**（无预登记门槛）：做对 14/14 对 12/14，差别不显著；花费中位数 38.7 倍（$0.0916 对 $0.0024）。同一份报告的另一组实验（不是同一批运行上的直接对照）里，便宜模型加另一家最便宜的审查做对率一样，花费约是 `ccx way` 的 7%。[报告](research/2026-10-25-seven-cores-r2.zh.md) |
 | B3：`[subagent] codex_memories = false` | 关闭 Codex memories 对比日常配置，2026-10-31 | **Unknown**：29 个有效配对，两边都做对 29/29；排除 1 对快照不一致的配对。prompt 总量比 1.082，未证明可靠节省。[报告](research/2026-10-31-b3-lean-switches.zh.md) · [预登记计划](research/2026-10-30-b3-lean-switches-plan.zh.md) |
 | B3：`[subagent] clean = true` | 干净子智能体对比日常配置，2026-10-31 | **Fail**：30 对，做对 27/30，基线 30/30；输 3 对，最多允许 2 对。prompt 总量比 1.100。[报告](research/2026-10-31-b3-lean-switches.zh.md) · [预登记计划](research/2026-10-30-b3-lean-switches-plan.zh.md) |
 | B3：`[subagent] codex_lean_tools = true` | 少给 Codex 工具对比日常配置，2026-10-31 | 按登记规则 **Fail**：30 对，做对 29/30，基线 30/30；事后解读未定（登记 50 对，只有 30 对干净）。prompt 总量比 0.882，未证明可靠节省。[报告](research/2026-10-31-b3-lean-switches.zh.md) · [预登记计划](research/2026-10-30-b3-lean-switches-plan.zh.md) |
