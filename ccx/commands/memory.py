@@ -493,6 +493,9 @@ def register(sub) -> None:
     leadmodel.add_args(fr)
     fr.set_defaults(fn=cmd_fresh)
     ho = sub.add_parser("handoff", help="pass the baton to the other lead (what's done, decisions, next)")
+    # `ccx handoff -h`, as for run: the options most handoffs use first, the rest under "advanced"
+    adv = ho.add_argument_group("advanced (--minutes, --difficulty, --risk: only with `ccx config set "
+                                "lead.model_by_task on`; most handoffs need none)")
     ho.add_argument("text", nargs="*", help="the handoff text (or --file); empty = write the template")
     # a lead is a tool: `deepseek` names DeepSeek's own agent, dsh (what the page calls "DeepSeek (dsh)"). Only here:
     # `ccx run --to deepseek` stays the deepseek provider (Claude Code on DeepSeek's API), as before
@@ -501,16 +504,16 @@ def register(sub) -> None:
     ho.add_argument("--by", type=lead_name, choices=list(DELEGATE_AGENTS), help="the outgoing lead (deepseek = dsh)")
     ho.add_argument("--file")
     ho.add_argument("--next", action="append", help="a next task; repeat. Creates a task-checkpoint plan")
-    ho.add_argument("--title", help="title for that plan")
+    adv.add_argument("--title", help="title for that plan")
     ho.add_argument("--from-transcript", choices=["claude", "codex"],
                     help="assemble the handoff by code from that lead's newest session file in this folder "
                          "(for when it can't write one: quota out, crashed, window closed)")
-    ho.add_argument("--session", help="with --from-transcript: a specific session id instead of the newest")
-    ho.add_argument("--no-model", action="store_true", help="with --from-transcript: code only; when the code "
-                    "can't read the session file's format, don't fall back to a routed sub-agent reading it")
-    ho.add_argument("--max-chars", type=int, help="with --from-transcript: size cap (default about one page)")
+    adv.add_argument("--session", help="with --from-transcript: a specific session id instead of the newest")
+    adv.add_argument("--no-model", action="store_true", help="with --from-transcript: code only; when the code "
+                     "can't read the session file's format, don't fall back to a routed sub-agent reading it")
+    adv.add_argument("--max-chars", type=int, help="with --from-transcript: size cap (default about one page)")
     ho.add_argument("--cwd", help="the project folder (default: the current folder)")
-    leadmodel.add_args(ho, short_b=False)     # --b would take over the --b abbreviation of --by
+    leadmodel.add_args(ho, short_b=False, into=adv)     # --b would take over the --b abbreviation of --by
     ho.set_defaults(fn=cmd_handoff)
     m = sub.add_parser("mem", help="shared incremental memory")
     msub = m.add_subparsers(dest="mem_cmd", required=True)

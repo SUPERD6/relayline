@@ -136,3 +136,61 @@ def test_rare_options_sit_under_advanced_and_still_parse(cmd, group, capsys):
     else:
         a = cli.parse(["lead", "--hint", "--as", "codex", "--threshold", "5"])
         assert (a.hint, a.as_, a.threshold) == (True, "codex", 5)
+
+
+# #919 A6: route / propose / way / handoff list the common options first and the rest under "advanced", as run does
+MAIN = {"route": "--minutes --tradeoff --lead",
+        "propose": "--minutes --tradeoff --lead --no --stats",
+        "way": "--brief-file --risk --check --cwd --yes --dry-run --stats",
+        "handoff": "--to --by --file --next --from-transcript --cwd"}
+ROUTE_ADVANCED = ("--role --cwd --mode --to --parallel --files --independent-parts --coupling --clarity --risk "
+                  "--novelty --b --kind --ctx-files --ctx-tokens --lead-ctx --turns-left --requests --needs --quota")
+ADVANCED = {"route": ROUTE_ADVANCED,
+            "propose": ROUTE_ADVANCED + " --days",
+            "way": "--kind --with --from --force --label --days --include-evals",
+            "handoff": "--title --session --no-model --max-chars --minutes --difficulty --risk"}
+
+
+def _command(name: str) -> argparse.ArgumentParser:
+    top = cli.build_parser()
+    return next(a for a in top._actions if isinstance(a, argparse._SubParsersAction)).choices[name]
+
+
+@pytest.mark.parametrize("name", sorted(MAIN))
+def test_help_lists_the_common_options_first_and_the_rest_under_advanced(name):
+    p = _command(name)
+    main = {o for a in p._optionals._group_actions for o in a.option_strings} - {"-h", "--help"}
+    adv = [g for g in p._action_groups if (g.title or "").startswith("advanced (")]
+    assert len(adv) == 1
+    rare = {o for a in adv[0]._group_actions for o in a.option_strings}
+    assert main == set(MAIN[name].split())
+    assert rare == set(ADVANCED[name].split())
+    # no option sits in a third group, and grouping hides none of them
+    every = {o for a in p._actions for o in a.option_strings} - {"-h", "--help"}
+    assert main | rare == every
+    assert [o for a in p._actions if a.required for o in a.option_strings] == (["--to"] if name == "handoff" else [])
+    text = p.format_help()
+    for o in every:
+        assert re.search(r"\n  " + re.escape(o) + r"(\s|$)", text), o
+
+
+def test_regrouped_options_the_frozen_list_lacks_still_parse_as_before():
+    # tests/data/cli_surface.json predates these; their dest, kind and default are pinned here
+    for name in ("route", "propose"):
+        got = {o: (a.dest, type(a).__name__, a.default) for a in _command(name)._actions for o in a.option_strings}
+        assert got["--cwd"] == ("cwd", "_StoreAction", None)
+        assert got["--role"] == ("role", "_StoreAction", None)
+        assert got["--independent-parts"] == ("independent_parts", "_StoreTrueAction", False)
+        assert got["--parallel"] == ("parallel", "_StoreTrueAction", False)
+        assert got["--requests"] == ("requests", "_StoreAction", None)
+    got = {o: (a.dest, type(a).__name__, a.default) for a in _command("way")._actions for o in a.option_strings}
+    assert got["--force"] == ("force", "_StoreTrueAction", False)
+
+
+def test_options_under_advanced_still_parse():
+    a = cli.parse(["propose", "--lead", "claude:opus:high", "--files", "2", "--b", "3", "--days", "1", "go"])
+    assert (a.lead, a.files, a.b, a.days, a.text) == ("claude:opus:high", 2, 3.0, 1.0, ["go"])
+    a = cli.parse(["way", "--kind", "code", "--with", "codex", "--force", "--days", "5", "go"])
+    assert (a.kind, a.with_, a.force, a.days, a.brief) == ("code", "codex", True, 5.0, ["go"])
+    a = cli.parse(["handoff", "--to", "codex", "--title", "t", "--difficulty", "4", "--risk", "low"])
+    assert (a.title, a.b, a.risk) == ("t", 4.0, "low")

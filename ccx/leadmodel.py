@@ -107,11 +107,13 @@ def record(p, choice: dict, where: str, extra: dict | None = None) -> None:
     ledger.append_event(p, {"type": "lead_model", "ts": time.time(), "where": where, **choice, **(extra or {})})
 
 
-def add_args(parser, short_b: bool = True) -> None:
+def add_args(parser, short_b: bool = True, into=None) -> None:
     """--minutes / --b (or --difficulty) / --risk on a command that starts or recommends a new lead (used only when
     the setting is on). `short_b=False` where the parser has --by: an exact --b would take over the --b abbreviation
-    of --by, so there only --difficulty is offered."""
-    g = parser.add_argument_group("lead model by task (only with `ccx config set lead.model_by_task on`)")
+    of --by, so there only --difficulty is offered. `into`: add them to that help group instead of their own
+    (handoff's "advanced" group, whose title then has to name the setting)."""
+    g = into if into is not None else parser.add_argument_group(
+        "lead model by task (only with `ccx config set lead.model_by_task on`)")
     g.add_argument("--minutes", type=float, help="how long a skilled engineer would need for the work the new "
                    "conversation takes on (its difficulty picks the lead's model)")
     g.add_argument(*(("--b", "--difficulty") if short_b else ("--difficulty",)), dest="b", type=float,

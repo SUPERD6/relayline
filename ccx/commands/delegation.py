@@ -1787,39 +1787,42 @@ def register(sub) -> None:
     ro = sub.add_parser("route", help="which agent/model/effort for a task (rubric -> task-routing)",
                         epilog="See also `ccx propose`: the same estimate, but it needs --lead and the rubric or "
                         "--minutes, records an offer to delegate and prints that offer instead of the full route.")
+    # `ccx route -h` / `ccx propose -h`, as for run: the options most calls use first, the rest under "advanced"
+    adv_title = "advanced (rubric: turns on the calibrated pick; self-vs-delegate: needs --lead; most calls need neither)"
+    adv = ro.add_argument_group(adv_title)
     ro.add_argument("text", nargs="*", help="the task description (used to recommend read or write)")
-    ro.add_argument("--role", type=role_name, help="constrain the pick to a configured role")
-    ro.add_argument("--cwd", help="project whose role overrides to read")
-    ro.add_argument("--mode", choices=["read", "write"], help="explicit read/write (else inferred from the text)")
+    adv.add_argument("--role", type=role_name, help="constrain the pick to a configured role")
+    adv.add_argument("--cwd", help="project whose role overrides to read")
+    adv.add_argument("--mode", choices=["read", "write"], help="explicit read/write (else inferred from the text)")
     ro.add_argument("--minutes", type=float, help="how long a skilled engineer would need (standard difficulty unit)")
-    ro.add_argument("--to", choices=["auto", *DELEGATE_AGENTS, *PROVIDER_AGENTS], default="auto")
-    ro.add_argument("--parallel", action="store_true",
-                    help="describe sub-agent parallel execution; does not establish self_first eligibility")
-    _routing_args(ro)
-    sv = ro.add_argument_group("self vs delegate (needs --lead)")
-    sv.add_argument("--lead", help="your own rung, e.g. claude:opus:high")
-    sv.add_argument("--ctx-files", nargs="*", help="files you would have to read yourself")
-    sv.add_argument("--ctx-tokens", type=int, default=0, help="or the token count directly")
-    sv.add_argument("--lead-ctx", type=int, help="tokens each of your requests re-reads (your conversation's size); "
-                    "default: read from your conversation's last request")
-    sv.add_argument("--turns-left", type=int, default=10, help="turns this session will still run")
-    sv.add_argument("--requests", type=float, help="requests you expect the task takes if you do it yourself "
-                    "(routing.small_self_by cost; default: 2 + 1.5 per --files)")
-    sv.add_argument("--needs", help="comma list that only a ccx run gives: undo,worktree,other-vendor,resume")
-    sv.add_argument("--quota", action="append", metavar="AGENT=USED",
-                    help="share of an agent's quota already used, e.g. claude=0.4 (Codex's is read automatically)")
+    adv.add_argument("--to", choices=["auto", *DELEGATE_AGENTS, *PROVIDER_AGENTS], default="auto")
+    adv.add_argument("--parallel", action="store_true",
+                     help="describe sub-agent parallel execution; does not establish self_first eligibility")
+    _routing_args(ro, into=adv)
+    ro.add_argument("--lead", help="your own rung, e.g. claude:opus:high")
+    adv.add_argument("--ctx-files", nargs="*", help="files you would have to read yourself")
+    adv.add_argument("--ctx-tokens", type=int, default=0, help="or the token count directly")
+    adv.add_argument("--lead-ctx", type=int, help="tokens each of your requests re-reads (your conversation's size); "
+                     "default: read from your conversation's last request")
+    adv.add_argument("--turns-left", type=int, default=10, help="turns this session will still run")
+    adv.add_argument("--requests", type=float, help="requests you expect the task takes if you do it yourself "
+                     "(routing.small_self_by cost; default: 2 + 1.5 per --files)")
+    adv.add_argument("--needs", help="comma list that only a ccx run gives: undo,worktree,other-vendor,resume")
+    adv.add_argument("--quota", action="append", metavar="AGENT=USED",
+                     help="share of an agent's quota already used, e.g. claude=0.4 (Codex's is read automatically)")
     ro.set_defaults(fn=cmd_route)
     pr = sub.add_parser("propose", help="before offering to delegate a large, checkable task: the estimate, one "
                         "line to say, and a record of the offer (H12)",
                         epilog="See also `ccx route` (propose takes route's options plus --no/--stats/--days): the "
                         "same estimate, the full route, no offer recorded.")
-    for act in ro._actions:                    # the same flags as `ccx route`
+    padv = pr.add_argument_group(adv_title)
+    for act in ro._actions:                    # the same flags as `ccx route`, in the same help sections
         if act.dest != "help":
-            pr._add_action(act)
+            (padv if act in adv._group_actions else pr)._add_action(act)
     pr.add_argument("--no", metavar="PROPOSAL", help="the person said no to this offer")
     pr.add_argument("--stats", action="store_true",
                     help="proposed -> agreed -> delegated -> judged, and the share of real runs with a verdict")
-    pr.add_argument("--days", type=float, default=7.0)
+    padv.add_argument("--days", type=float, default=7.0)
     pr.set_defaults(fn=cmd_propose)
     bn = sub.add_parser("bench", help="public benchmark data for routing: refresh (weekly by itself) or show sources")
     bn.add_argument("what", choices=["sources", "refresh"], nargs="?", default="sources")
