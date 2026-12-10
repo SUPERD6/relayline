@@ -419,3 +419,42 @@ def test_a_second_apply_does_not_move_a_file_through_a_link_an_earlier_one_moved
     assert text(trash / "apply-2" / "lnk" / "f.txt") == "a new file\n"
     assert sorted(f.name for f in target.iterdir()) == [".git", "x.txt"]           # nothing moved through the link
     assert os.path.lexists(trash / "lnk")                                           # the earlier link is still there
+
+
+def test_a_second_apply_with_a_nested_repository_where_an_earlier_link_went(env):
+    """The new entry is `lnk/` (a nested repository) and the trash already holds the link `lnk`."""
+    repo, p, run_dir = env
+    target = repo.parent / "target902"
+    target.mkdir()
+    _git(target, "init", "-q")
+    (target / "x.txt").write_text("another repository\n", encoding="utf-8")
+    _link_folder(repo / "lnk", target)
+    trash = repo / ".ccx" / "undo" / RID
+    assert undo(p, RID, apply=True)["applied"] is True
+    (repo / "lnk").mkdir()
+    _git(repo / "lnk", "init", "-q")
+    (repo / "lnk" / "f.txt").write_text("a new file\n", encoding="utf-8")
+    out = undo(p, RID, apply=True)
+    assert out["move_aside"] == ["lnk/"] and out["moved_to"] == str(trash / "apply-2")
+    assert text(trash / "apply-2" / "lnk" / "f.txt") == "a new file\n"
+    assert sorted(f.name for f in target.iterdir()) == [".git", "x.txt"]
+
+
+def test_a_link_that_appears_in_the_copies_folder_during_the_copies_refuses_before_anything_moves(env, monkeypatch):
+    repo, p, run_dir = env
+    outside = repo.parent / "outside902"
+    outside.mkdir()
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "made.txt").write_text("by agent\n", encoding="utf-8")
+    end(repo, run_dir)
+    trash = repo / ".ccx" / "undo" / RID
+    _appears_while_copying(monkeypatch, lambda: _link_folder(trash / "sub", outside), before=False)
+    out = undo(p, RID, apply=True, wrong=True)
+    assert out["applied"] is False
+    assert out["refused"].startswith("not applied, no file was put back or moved: paths under ")
+    assert "not real folders now: sub." in out["refused"] and "it picks another folder" in out["refused"]
+    assert out["refused"].endswith(f"The copies already made are in {trash}")
+    assert text(repo / "mine.py") == "by agent\n" and text(repo / "sub" / "made.txt") == "by agent\n"
+    assert list(outside.iterdir()) == []
+    assert not (run_dir / "undone.json").exists()
