@@ -1321,8 +1321,8 @@ def _in_the_way(blocked: list[str], aside: list[str]) -> str:
     said = [_in_way(blocked)] if blocked else []
     if aside:
         said.append(f"paths above new files to move aside that are not real folders now: {_names(aside)}. A file, a "
-                    "symlink or a junction is there, and moving the files would go through it, for a link taking them "
-                    "from outside the repository (#900)")
+                    "symlink or a junction is there, and the files would be moved through it: through a link, they "
+                    "would come from outside the repository (#900)")
     return ". Also: ".join(said)
 
 
