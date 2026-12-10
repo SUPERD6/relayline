@@ -400,8 +400,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
        `ccx stop` itself answers `stopped: true` if the run has closed by then, else `requested: true` (exit 0 both).
        The kill is a hard one: the check's own cleanup does not run. On Windows the check also runs in a Job Object, so a
        stop or a timeout ends a process whose parent had already exited too (#911); a check that ends by itself leaves
-       what it started running. If the job cannot be made, the kill is the tree alone and the run record's
-       `check.tree_job` says why. A process the kill misses (on POSIX one that started a session or process group of
+       what it started running. The job lets no process leave it, so a program in a check that asks to break away
+       (`CREATE_BREAKAWAY_FROM_JOB`) and does not fall back fails to start (error 5); Git Bash falls back. If the job
+       cannot be made or joined, the kill is the tree alone and the run record's `check.tree_job` says why. A process the kill misses (on POSIX one that started a session or process group of
        its own, #959; on Windows one that left the tree before the job held it, or any under that fallback) keeps
        running. If it still holds the check's output pipes, ccx stops waiting about 5 seconds after the kill:
        everything the check printed is lost (its logs are empty), and the check's `tail` says some of its processes

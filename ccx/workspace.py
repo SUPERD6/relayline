@@ -492,7 +492,10 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_fil
     running. If the job cannot be made or joined, the kill is today's alone, and the returned CompletedProcess or the
     raised exception carries `tree_job` (why). Known limits: a process that left the tree before the job held the root
     (a tiny window right after the start) or that the job does not hold (POSIX: one that called setsid, #959) is not
-    killed, and if it holds the pipes the partial output is dropped (None)."""
+    killed, and if it holds the pipes the partial output is dropped (None). A root that already ended cannot join, so
+    the children it started are outside the job and no `tree_job` is left. If a join fails for another reason and the
+    root ends just before the poll() that checks for this, that real fallback is taken for an ended root and leaves no
+    `tree_job` either. A second Ctrl-C inside the `finally` below can still skip its end of the job."""
     from .runners import _tree_job_add, _tree_job_close, _tree_job_end, _tree_job_new, group_flags, kill_tree
 
     assert capture_output
@@ -502,18 +505,18 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_fil
     finished = False
     try:
         proc = subprocess.Popen(*popen_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **group_flags(), **kwargs)
-        if job is not None:
-            why = _tree_job_add(job, proc.pid)
-            if why:
-                # Windows only, so poll() here is safe: Popen holds the process handle and the pid cannot be reused (the
-                # rule below is about POSIX). A command that already ended cannot join a job, and that is no fallback
-                if proc.poll() is not None:
-                    why = ""
-                _tree_job_close(job)
-                job = None
-        note = f"unavailable ({why})" if why else ""
-        stopped = False
-        try:
+        note, stopped = "", False
+        try:                                       # the join is inside: a Ctrl-C during it still kills and reaps
+            if job is not None:
+                why = _tree_job_add(job, proc.pid)
+                if why:
+                    # Windows only, so poll() here is safe: Popen holds the process handle and the pid cannot be reused
+                    # (the rule below is about POSIX). A command that already ended cannot join a job: no fallback
+                    if proc.poll() is not None:
+                        why = ""
+                    j, job = job, None             # cleared first: a Ctrl-C here never ends or closes it twice
+                    _tree_job_close(j)
+            note = f"unavailable ({why})" if why else ""
             if stop_file is None:
                 out, err = proc.communicate(timeout=timeout)
                 finished = True
@@ -552,9 +555,10 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_fil
         return r
     finally:
         if job is not None:
+            j, job = job, None
             if not finished:                       # e.g. a second Ctrl-C while taskkill ran skipped the end above
-                _tree_job_end(job)
-            _tree_job_close(job)
+                _tree_job_end(j)
+            _tree_job_close(j)
 
 
 STOP_POLL_SEC = 0.5       # how often a running check looks for `ccx stop`'s file
