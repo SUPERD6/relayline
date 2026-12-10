@@ -1179,8 +1179,10 @@ def _gap_ok(snap: dict) -> bool:
 
 def _gap_added(snap: dict) -> list[str]:
     """The names in a run's `chain_gap.added`: only the items `_unquote` can read, in order ([] when it is missing or
-    not a list at all). A damaged record must not make `ccx undo` fail; the record as a whole is judged by `_gap_ok`
-    (a list with any other item does not pass it, so such a run is not taken along)."""
+    not a list at all). A damaged record must not make `ccx undo` fail. On the resume that broke the chain (no
+    `chain_from`) the record as a whole is judged by `_gap_ok`: a list with any other item does not pass it, so that
+    run is not taken along. A later link of that resume's chain (has `chain_from`; only a damaged record carries a
+    `chain_gap` there) is not judged by `_gap_ok`: it is taken along as usual, and `undo()` just drops the bad items."""
     g = snap.get("chain_gap")
     added = g.get("added") if isinstance(g, dict) else None
     return [n for n in added if _readable(n)] if isinstance(added, list) else []
