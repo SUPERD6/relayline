@@ -32,8 +32,9 @@ left to you, see the [threat model](docs/threat-model.md).
   Bedrock; from that file ccx takes variable names and the selected provider only. This is a list, not a guarantee:
   every other variable is still inherited, the sub-agent can read files you can, and your `--check` command runs with
   your full environment. `security.env_pass` passes a listed variable through (never a Claude or OpenAI login or
-  address into a provider run); `security.env_scrub = false` restores the old inheritance. Not covered yet (#910):
-  `ccx relay continue`, and a custom provider with no `env` table, which is treated as a native sub-agent.
+  address into a provider run); `security.env_scrub = false` restores the old inheritance. The new lead that
+  `ccx relay continue --launch` starts gets the same cleanup as a native sub-agent of its CLI, and a custom provider
+  with no `env` table the same as any provider run.
 - It sends nothing anywhere itself. The agent CLIs talk to their own services as they always do.
 - It keeps your personal data (memory, ledger, learned parameters) in your hub folder, never in this repository.
 

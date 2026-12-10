@@ -1107,6 +1107,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   default. A native Claude / Codex / dsh / Gemini sub-agent keeps its own vendor's; a provider run (and a Claude
   sub-agent of a lead that runs on a provider, when ccx recognises that lead's address) starts without anyone's. Each
   attempt in run.json says which rule applied (`env_rule`) and lists the names withheld (`env_withheld`).
+- The new lead of `ccx relay continue --launch` gets the same cleanup as a native sub-agent of its CLI, and its
+  launch record the same two fields ([relay](relay.md)).
 - `security.env_pass` names variables to pass on anyway: `ccx config set security.env_pass "GEMINI_API_KEY;ZAI_API_KEY"`
   (the whole list is replaced; names only, no wildcards; it applies to every sub-agent; with `env_scrub = false` it
   does nothing, since nothing is withheld then beyond what was before). A provider run, and Claude

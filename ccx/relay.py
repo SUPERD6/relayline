@@ -10,8 +10,8 @@ import subprocess
 import time
 import uuid
 
-from .config import relay_enabled
-from . import quota_signals, relay_state as state
+from .config import load_config, relay_enabled
+from . import childenv, quota_signals, relay_state as state
 from .relay_lock import WorkspaceLock, known_writers
 from .runners import bin_argv, kill_tree, without_launcher_vars
 
@@ -203,11 +203,34 @@ def continue_packet(cwd: Path, packet_id: str, target: str, budget: float, old_s
             workspace_lock.release()
 
 
+def _child_env(target: str, argv: list[str], cfg: dict) -> tuple[dict, dict]:
+    """(the new lead's environment, what the record says about it): the credential cleanup a native sub-agent gets
+    (#910, ccx/childenv.py), names only. The old lead's inbox goes with the switch off too; nothing else does then."""
+    env = without_launcher_vars(os.environ)
+    for key in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CCX_DEPTH", "CCX_PARENT_RUN", *childenv.INBOX):
+        env.pop(key, None)
+    if not childenv.scrub_on(cfg):
+        return env, {"env_scrub": "off"}
+    from .delegate import off_provider_lead
+    before, note = env, None
+    env = off_provider_lead(before, cfg) if target == "claude" else None
+    rule = "native" if env is None else "lead_on_provider"
+    if env is None:
+        env, note = childenv.for_native(before, cfg, target, argv)
+    report = {"env_rule": rule, "env_withheld": childenv.withheld(before, env, env)}
+    if note:
+        report["env_note"] = note
+    return env, report
+
+
 def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv, out) -> dict:
+    cfg = load_config()
+    childenv.check(cfg)         # a bad switch or env_pass is refused before the packet is claimed
     writer_check = known_writers(cwd)
     if writer_check["known_live_writers"]:
         raise ValueError("known ccx writer still running in this workspace; stop it before relay")
     out["writer_check"] = writer_check
+    env, env_report = _child_env(target, argv, cfg)     # before the claim: a failure here must not use the packet up
     # A durable exclusive claim prevents duplicate launch; a crash leaves it for manual reconciliation.
     claim = path.with_suffix(".launch-lock")
     try:
@@ -217,11 +240,8 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(json.dumps({"supervisor_pid": os.getpid(), "to": target}))
     run_path = path.with_name(packet_id + ".continue-" + uuid.uuid4().hex + ".json")
-    out.update(state="starting", old_writer_stopped=True, started_at=state.utc_now())
+    out.update(state="starting", old_writer_stopped=True, started_at=state.utc_now(), **env_report)
     state.atomic_json(run_path, out)
-    env = without_launcher_vars(os.environ)
-    for key in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CCX_DEPTH", "CCX_PARENT_RUN"):
-        env.pop(key, None)
     child = None
     try:
         with run_path.with_suffix(".stdout.log").open("wb") as stdout, run_path.with_suffix(".stderr.log").open("wb") as stderr:

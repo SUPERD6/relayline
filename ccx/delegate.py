@@ -620,6 +620,18 @@ def _provider_url(url: str | None, env: dict | None = None) -> bool:
     return any(provider_has_url(pv, url, env) for pv in provs)
 
 
+def off_provider_lead(env: dict, cfg: dict) -> dict | None:
+    """The lead is Claude Code on a provider's model (DeepSeek): a Claude process it starts (a sub-agent, or the new
+    lead of `ccx relay continue`) must reach Anthropic, not inherit the lead's endpoint and key. None when the
+    caller's address is no provider's."""
+    if not _provider_url(env.get("ANTHROPIC_BASE_URL"), env):
+        return None
+    from .quota import subscription_env
+    out = subscription_env(env, scrub=childenv.scrub_on(cfg), cfg=cfg)
+    out.update(childenv.passed_back(env, cfg))
+    return out
+
+
 # [subagent] clean: tool locations under HOME pinned to the person's own when they exist (POSIX defaults; on Windows
 # pip's user base is under APPDATA, which the clean HOME does not change)
 CLEAN_HOME_PINS = (("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo"), ("PYTHONUSERBASE", ".local"))
@@ -637,7 +649,9 @@ def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool =
     cfg = load_config() if cfg is None else cfg
     env = dict(os.environ)
     scrubbed = note = None               # (rule, before, after) of the credential scrub this child got, if any
-    if provider:
+    # #910: `provider` is "has an env table"; one without is a provider all the same and is scrubbed as one. Not with
+    # the switch off: that run keeps what it got before
+    if provider or (childenv.scrub_on(cfg) and agent and provider_of(cfg, agent) is not None):
         before, env = env, childenv.for_provider(env, cfg, agent)
         scrubbed = "provider", before, dict(env)
     env.update(extra or {})
@@ -647,12 +661,8 @@ def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool =
     # the lead's Claude Code inbox (ccx/wake.py): a sub-agent holding it could post into the lead's conversation
     for k in ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"):
         env.pop(k, None)
-    if to == "claude" and not provider and _provider_url(env.get("ANTHROPIC_BASE_URL"), env):
-        # the lead is Claude Code on a provider's model (DeepSeek): a Claude sub-agent must reach Anthropic, not
-        # inherit the lead's endpoint and key
-        from .quota import subscription_env
-        before, env = env, subscription_env(env, scrub=childenv.scrub_on(cfg), cfg=cfg)
-        env.update(childenv.passed_back(before, cfg))
+    if to == "claude" and not provider and (off := off_provider_lead(env, cfg)) is not None:
+        before, env = env, off
         scrubbed = "lead_on_provider", before, dict(env)
     if to == "claude" and not provider:
         # a `claude --bare` lead (how Claude Code runs on a provider) passes CLAUDE_CODE_SIMPLE on to its commands; a

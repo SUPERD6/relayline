@@ -6,7 +6,11 @@ import sys
 import signal
 
 prompt = sys.stdin.buffer.read().decode("utf-8")
-Path("relay-fake-call.json").write_text(json.dumps({"argv": sys.argv[1:], "prompt": prompt}), encoding="utf-8")
+Path("relay-fake-call.json").write_text(json.dumps({
+    "argv": sys.argv[1:], "prompt": prompt,
+    # names only, of the test's own fake values (#910)
+    "fake_vars": sorted(k for k, v in os.environ.items() if v.startswith("fake-")),
+    "base_url_set": "ANTHROPIC_BASE_URL" in os.environ}), encoding="utf-8")
 Path("partial.txt").write_text("partial work survives\n", encoding="utf-8")
 if os.environ.get("FAKE_RELAY_DIE") == "1":
     os._exit(17)  # abrupt death after mutation, before normal completion

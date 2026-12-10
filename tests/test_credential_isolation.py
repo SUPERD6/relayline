@@ -621,3 +621,54 @@ def test_bedrock_chosen_in_a_profile_file_needs_env_pass(monkeypatch, passed):
         monkeypatch.setenv(name, value)
     got = fake_names(_child_env("codex", "r909", argv=["exec", "--profile", "b"], cfg=cfg))
     assert got == CODEX_BASE | ({"AWS_BEARER_TOKEN_BEDROCK"} if passed else set())
+
+
+# ---- #910: a provider with no env table is a provider all the same
+
+ONLY_ARGS = {
+    "codex": ('[providers.mine]\nagent = "codex"\nargs = ["-c", \'model_provider="mine"\', '
+              '"-c", \'model_providers.mine.env_key="MYCORP_SECRET"\']\n'),
+    "claude": '[providers.mine]\nargs = []\n',
+}
+
+
+def only_args_run(box, cli):
+    add_user_config(box, ONLY_ARGS[cli])
+    r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "some-model", "--mode", "read",
+                "--no-escalate", "--no-fallback", "x", env={**CALLER, "MYCORP_SECRET": "fake-MYCORP_SECRET"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert box.calls()[-1]["agent"] == cli
+    return json.loads(r.stdout)
+
+
+@pytest.mark.parametrize("cli", ONLY_ARGS)
+def test_a_provider_with_no_env_table_gets_no_other_vendors_login(box, cli):
+    out = only_args_run(box, cli)
+    # MYCORP_SECRET stays in both: the Codex one names it in its own args, for the Claude one it is on no list
+    assert got_by_child(box) == set(UNLISTED) | {"MYCORP_SECRET"}
+    attempt = record(box, out["run_id"])["attempts"][0]
+    assert attempt["env_rule"] == "provider" and "OPENAI_API_KEY" in attempt["env_withheld"]
+
+
+@pytest.mark.parametrize("cli", ONLY_ARGS)
+def test_switch_off_leaves_a_provider_with_no_env_table_as_before(box, cli):
+    add_user_config(box, "[security]\nenv_scrub = false\n")
+    only_args_run(box, cli)
+    assert got_by_child(box) == set(CALLER) - set(INBOX) | {"MYCORP_SECRET"}
+
+
+def test_env_pass_for_a_provider_with_no_env_table(box):
+    add_user_config(box, '[security]\nenv_pass = ["ZAI_API_KEY", "OPENAI_API_KEY"]\n')
+    only_args_run(box, "codex")
+    # as for any provider run: a provider key comes back, a Claude or OpenAI login never does
+    assert got_by_child(box) == set(UNLISTED) | {"MYCORP_SECRET", "ZAI_API_KEY"}
+
+
+def test_an_env_table_gives_a_login_the_args_name_back(box):
+    """The way to keep `env_key="OPENAI_API_KEY"` working for such a provider: name it in its own env table."""
+    add_user_config(box, '[providers.mine]\nagent = "codex"\nenv = { OPENAI_API_KEY = "$OPENAI_API_KEY" }\n'
+                         'args = ["-c", \'model_providers.mine.env_key="OPENAI_API_KEY"\']\n')
+    r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "some-model", "--mode", "read",
+                "--no-escalate", "--no-fallback", "x", env=CALLER)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert got_by_child(box) == set(UNLISTED) | {"OPENAI_API_KEY"}
