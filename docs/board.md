@@ -52,7 +52,7 @@ DeepSeek runs `ccx board --as deepseek` at the start of every turn; all three tr
 ## Answering now
 
 - Codex desktop: `ccx say --to codex --now` also pushes the message into the project's live Codex thread with the
-  existing `ccx send` (`codex queue`, typing guard included).
+  same `codex queue` call, typing guard included.
 - A headless sub-session: `ccx say --to … --resume <run_id>` continues that run (`ccx resume`) with the message
   and posts its answer back on the board.
 - Claude Code desktop has no way in from outside: it sees the message on its next turn.

@@ -1684,7 +1684,7 @@ def register(sub) -> None:
     for x in (tst, trs):
         x.add_argument("--cwd")
     tk.set_defaults(fn=cmd_task)
-    se = sub.add_parser("send", help="send a message into a live Codex desktop/interactive session",
+    se = sub.add_parser("send", help="send a message into one chosen Codex desktop/interactive session (usually: ccx say --now)",
                         epilog="See also `ccx say --to codex --now`: it also keeps the message on the project board "
                         "and picks this project's newest conversation (no --list or --force there).")
     se.add_argument("message", nargs="*")

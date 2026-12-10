@@ -275,6 +275,7 @@ ccx trial start | stop | report              # a week-long comparison: half the 
 ccx trial tag --arm native --session ID      # count a conversation that used Claude Code's own helpers / a workflow as a third half
 ccx agents                                   # each agent CLI: vendor, what it can do, tested version, official or community
 ccx way "brief" --risk low|visible|critical  # the risk picks the way: one agent / plan-build-accept / two versions (--yes)
+                                             # visible: measured, not recommended (about 39x the spend); use ccx run --review on
 ccx way --stats [--include-evals]           # per kind of work and tier: who is right the first time, how often rework
 ccx discuss "question" [--dry-run]           # 2-3 vendors talk a costly decision through: propose, find faults, judge
 ccx verify <run_id> --ok 0 --reason wrong     # your verdict (unjudged runs get a probable one after 12 h)
@@ -325,14 +326,14 @@ ccx config set routing.mode off      # delegate no work: do it yourself; ccx ask
                                      # cross-vendor review), mem, board as before; run / batch / q run / q resume /
                                      # way refuse without --force (auto = as shipped)
 ccx ab done <id> --ok 1               # close an A/B sample (the ~10% the lead does itself); its ledger row keeps the run's size signals
-ccx send --list | --thread <id> "msg" # message a live Codex desktop / interactive session (Codex only: a Claude Code
-                                      # session, terminal or desktop app, has no way in for an outside message;
-                                      # follow up a Claude sub-agent with ccx resume <run_id>)
+ccx say --to codex --now "msg"   # message a live Codex desktop / interactive session (Codex only: a Claude Code
+                                 # session, terminal or desktop app, has no way in for an outside message;
+                                 # follow up a Claude sub-agent with ccx resume <run_id>)
+                                 # also: ccx send --list | --thread <id> "msg" to pick the conversation yourself
 ccx say --to codex|claude|deepseek|all "msg"   # the board: open sessions in this project see it on their next turn
 ccx board [--thread T] / ccx reply <id> "msg"  # read what is new for you / answer one (docs/board.md)
 ccx peek codex|claude|deepseek        # shared work context: what another tool's open session here has been doing
 ccx run --context auto|on|off ...     # attach the lead's recent work to a delegated task (auto: write tasks only)
-ccx say --to codex --now "msg"   # also push it into the live Codex desktop conversation (Claude Code desktop: next turn only)
 ccx config set board.github owner/repo   # optional: mirror the board to a PRIVATE repo of yours (ccx board --sync)
 ccx skills find pdf table             # search the shared skill library before writing a new skill
 ccx skills install [--replace] [--apply]   # link this repo's skills into the hub (dry run first), so `git pull` upgrades them
@@ -343,13 +344,13 @@ ccx mem compact                           # fold the journal into the snapshot
 ccx mem search gradle signing             # best notes first (BM25); --all-words: only notes with every word
 ccx mem add "..." --kind pitfall          # preference|constraint|fact|pitfall|event; `ccx mem kinds --list`
 ccx mem compact --by project              # one short block per project in memory/scenes.md
-ccx ctx init | add "…" | show             # project background file
+ccx ctx add "…" | show                    # project background file (create it with ccx project init)
 ccx config set projects.roots "DIR;DIR" ; ccx projects scan   # catalog of your projects (hub, this machine only)
 ccx projects | projects show <name>      # list them / one: path, summary, rules to read first, recent work
 ccx where "the desk pet"                # which project a sentence is about: one clear pick, else the candidates and why
 ccx run --project "the desk pet" "brief"   # delegate into it (its rules first; approval rules quoted, then --rules-ok)
 ccx autonomy --project desk-pet            # how much the manager does without asking: L0 / L1 (default) / L2
-ccx project init | status | compact ; ccx inbox "note" --file mail.eml   # project layer
+ccx project init | status | compact ; ccx inbox "note" --file mail.eml   # project layer (`ccx ctx init` also does the init)
 ccx sync [--apply] [--only skills,memory,hooks,mcp] ; ccx doctor ; ccx uninstall [--apply]
 ```
 

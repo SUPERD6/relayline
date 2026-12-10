@@ -207,6 +207,7 @@ ccx trial start | stop | report              # 一周正式对比：一半可派
 ccx trial tag --arm native --session ID      # 把用了 Claude Code 自带子智能体 / workflow 的对话记为第三组
 ccx agents                                   # 每家命令行：厂商、能做什么、测过的版本、官方还是社区
 ccx way "任务" --risk low|visible|critical   # 按风险选合作方式：一家做 / 规划+实现+验收 / 两版比较（--yes）
+                                             # visible 已测不推荐（花费约 39 倍）；改用 ccx run --review on
 ccx way --stats [--include-evals]           # 每类活每家（分档位）的一次做对率和返工率，默认不算评测
 ccx discuss "问题" [--dry-run]              # 2-3 家不同厂商讨论选错代价高的决定：出方案、挑错、裁判
 ccx verify <run_id> --ok 0 --reason wrong     # 你的判断（没人判断的，12 小时后按证据自动记“大概率对/错”）
@@ -260,13 +261,13 @@ ccx run "任务" --provider glm              # 较新的 API 经 Claude Code：k
 ccx run "任务" ... --bg             # 后台跑，马上返回 run_id；用 ccx show <run_id> --wait 等结果
 ccx run "任务" ... --bg --wait 540  # 后台跑并在同一次调用里等：做完就打印最终结果；到时没做完就原样打印 --bg 的输出
                                   # （run_id 马上打到 stderr）。ccx resume ... --bg [--wait N] 同理
-ccx send --list | --thread <id> "消息"   # 发消息给正在运行的 Codex 桌面/交互会话（只有 Codex：Claude Code 的终端
-                                        # 和桌面会话都没有接收外部消息的入口；Claude 子智能体用 ccx resume <run_id> 追问）
+ccx say --to codex --now "消息"   # 发消息给正在运行的 Codex 桌面/交互会话（只有 Codex：Claude Code 的终端
+                                  # 和桌面会话都没有接收外部消息的入口；Claude 子智能体用 ccx resume <run_id> 追问）
+                                  # 也可以这样用：ccx send --list | --thread <id> "消息"，自己挑对话
 ccx say --to codex|claude|deepseek|all "消息"   # 对话板：本项目开着的会话下一轮就能看到
 ccx board [--thread T] / ccx reply <id> "消息"  # 看给我的新留言 / 回某一条（docs/board.zh.md）
 ccx peek codex|claude|deepseek        # 共享工作上下文：看另一家在本项目开着的会话最近在做什么
 ccx run --context auto|on|off ...     # 派活时附上主导最近的工作（auto：只给可写任务）
-ccx say --to codex --now "消息"   # 同时推进开着的 Codex 桌面对话（Claude Code 桌面端只能下一轮看到）
 ccx config set board.github owner/repo   # 可选：对话板同步到你自己的私人仓库（ccx board --sync）
 ccx skills find pdf 表格             # 先在共享技能库里找，别重复写
 ccx skills install [--replace] [--apply]   # 把仓库里的技能链接进 hub（默认先预演），以后 git pull 就是升级
@@ -277,7 +278,8 @@ ccx mem compact                     # 把日志合并进快照
 ccx mem search gradle 签名           # 最相关的排前面（BM25）；--all-words：只要每个词都有的
 ccx mem add "..." --kind 坑          # 偏好|约束|事实|坑|事件；`ccx mem kinds --list` 看归类
 ccx mem compact --by project        # 每个项目一小段场景块，写到 memory/scenes.md
-ccx ctx init | add "…" | show       # 项目背景文件
+ccx project init                    # 建项目层（.ccx/；`ccx ctx init` 效果相同）
+ccx ctx add "…" | show              # 项目背景文件
 ccx config set projects.roots "目录;目录" ; ccx projects scan   # 本机项目目录（只存在 hub，不进仓库）
 ccx projects | projects show <名字>        # 列出项目 / 看一个：路径、简介、先读的规则、最近在做什么
 ccx where "改一下那个桌宠"               # 一句话说的是哪个项目：只有一个明显的才直接给，否则列候选和理由
