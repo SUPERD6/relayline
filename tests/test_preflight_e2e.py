@@ -1,15 +1,14 @@
 """scripts/eval/preflight_e2e.py (H15) against the fake CLIs: each step's verdict comes from files, records and the
 ledger; steps that need a second vendor are skipped in Codex-only mode; the spend cap skips the rest."""
 import json
+import os
 import subprocess
 import sys
+import threading
 import unittest
 from pathlib import Path
 
 from test_ccx import Env
-from test_stop import wait_for
-
-from ccx.runners import pid_alive
 
 EVAL = Path(__file__).resolve().parent.parent / "scripts" / "eval"
 sys.path.insert(0, str(EVAL))
@@ -48,25 +47,51 @@ class TestPreflightSteps(Env):
         pf.env["FAKE_SUMMARY"] = "something else"
         self.assertFalse(pf.handoff()["ok"])                  # judged by what it read, not by finishing
 
+    def slow_ledger(self, pf, seconds):
+        """Every ccx the script starts takes `seconds` before writing a ledger row, so the stopped run's row is
+        always still unwritten when `ccx stop` returns (#955). Test-only: a sitecustomize.py on PYTHONPATH."""
+        site, mark = self.work / "slow", self.work / "slow" / "delayed"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text(
+            "import sys, time\n"
+            f"sys.path.insert(0, {str(EVAL.parent.parent)!r})\n"
+            "from ccx import ledger\n"
+            "real = ledger.append\n"
+            "def append(*args, **kw):\n"
+            f"    time.sleep({seconds})\n"
+            f"    open({str(mark)!r}, 'w').close()\n"
+            "    return real(*args, **kw)\n"
+            "ledger.append = append\n", encoding="utf-8")
+        pf.env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(site), pf.env.get("PYTHONPATH"))))
+        return mark
+
     def test_stop_then_resume(self):
         pf = self.pf()
         pf.env.update(FAKE_STATUS="hang", FAKE_HANG_S="8")
-        real = pf.ccx
-
-        def ccx(*args, **kw):    # drop this wrapper once #955 makes the script's own stop step wait
-            out = real(*args, **kw)
-            if args[0] == "stop":    # #950: stop returns once run.json is final; the run's ccx writes the row after
-                pid = pf.record(args[1]).get("ccx_pid")
-                self.assertTrue(pid, "the record has no ccx_pid: nothing to wait for")
-                self.assertTrue(wait_for(lambda: not pid_alive(pid), 20), "the run's ccx did not exit")
-            return out
-
-        pf.ccx = ccx
+        mark = self.slow_ledger(pf, 3)
         s = pf.stop()
+        self.assertTrue(mark.exists(), "the delay was not applied: the window was not exercised")
         self.assertTrue(s["ok"], s)
         self.assertEqual((s["state"], s["kind"], s["ledger_rows"]), ("stopped", "user_stopped", 1))
         self.assertGreater(s["tokens_counted"], 0)            # the fake's session file: what it spent before the stop
         self.assertTrue(s["same_session"])
+        self.assertEqual(s["ccx_exit"], "exited")
+
+    def test_wait_ccx_exit_says_what_happened(self):
+        pf = self.pf()
+        rec = {}
+        pf.record = lambda run_id: rec
+        self.assertEqual(pf.wait_ccx_exit("r"), "no_pid")
+        child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        self.addCleanup(child.communicate)                    # closing its stdin ends it
+        rec["ccx_pid"] = child.pid
+        pf.exit_wait = 0.5
+        self.assertEqual(pf.wait_ccx_exit("r"), "timeout")    # bounded: it gives up on a process that stays
+        pf.exit_wait = 30
+        end_it = threading.Timer(1, child.communicate)        # ends after the first look: only polling sees it
+        end_it.start()
+        self.addCleanup(end_it.join)
+        self.assertEqual(pf.wait_ccx_exit("r"), "exited")
 
 
 class TestResumeReview(Env):
