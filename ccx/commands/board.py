@@ -275,8 +275,8 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
     except Exception as e:  # noqa: BLE001 — what is already taken (a notice, board messages) is shown even if a
         if not shown:       # later step fails: neither is offered again
             parts.extend(late)
-        if not any(parts):
-            raise                  # nothing was taken: as before, the turn gets nothing from ccx
+        if not any(parts):         # nothing assembled: as before, the turn gets nothing from ccx. Static guidance
+            raise                  # (lead.slim_small / route_map, off by default) counts: it is shown too
         print(f"ccx turn: a step failed, showing the rest ({type(e).__name__})", file=sys.stderr)
     return "\n\n".join(x for x in parts if x)
 
