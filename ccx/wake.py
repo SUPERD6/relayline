@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -257,6 +258,10 @@ def take(p, agent: str, session: str | None, cwd: Path | None = None) -> list[st
                 if Path(n["cwd"]).resolve() != Path(cwd).resolve():
                     continue
             except (OSError, ValueError):
+                continue
+            except TypeError as e:              # a damaged folder: dropped, or it would fail every turn (#972)
+                _rm(f)
+                print(f"ccx: a damaged run notice was skipped ({type(e).__name__})", file=sys.stderr)
                 continue
         if _rm(f):                            # shown only when it could be taken away (else it would show every turn)
             out.append(str(n.get("line") or ""))

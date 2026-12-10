@@ -132,6 +132,7 @@ def norm(who: str, allow_all: bool = False) -> str:
 
 
 def entries(root: Path) -> list[dict]:
+    """The board's records; a line with no place in the order (not an object, no numeric id) is left out."""
     f = _file(root)
     if not f.exists():
         return []
@@ -140,9 +141,11 @@ def entries(root: Path) -> list[dict]:
         line = line.strip()
         if line:
             try:
-                out.append(json.loads(line))
+                e = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if isinstance(e, dict) and type(e.get("id")) is int:
+                out.append(e)
     return out
 
 
@@ -219,6 +222,20 @@ def for_me(e: dict, reader: str) -> bool:
     return to == "all" or to == v or (":" in to and to == reader)
 
 
+def _shown(e: dict) -> dict:
+    """Record `e` as `for_me` and `line` need it: KeyError / TypeError without words or a recipient, "?" for a
+    missing sender, thread or time."""
+    if not isinstance(e["to"], str) or not isinstance(e["text"], str):
+        raise TypeError("message to / text")
+    out = dict(e)
+    if not isinstance(out.get("from"), str):
+        out["from"] = "?"
+    for k in ("thread", "ts"):
+        if out.get(k) is None:
+            out[k] = "?"
+    return out
+
+
 def post_run(root: Path, record: dict, phase: str, *, via: str = "ccx") -> dict:
     """Append a deduplicated lifecycle notice, retaining the board's ordinary message fields.
 
@@ -263,13 +280,22 @@ def read(root: Path, reader: str, advance: bool = True) -> list[dict]:
         cur = _json(cf)
         start = int(cur.get(reader, cur.get(v, 0)))
         own = int(cur.get(reader, 0))          # messages to this very session: from its own cursor, never skipped
-        new = [e for e in es if e["id"] > start or (e["id"] > own and e["to"] == reader)]
+        new = [e for e in es if e["id"] > start or (e["id"] > own and e.get("to") == reader)]
         if advance and es and (new or reader not in cur):
             last = es[-1]["id"]
             cur[reader] = last
             cur[v] = max(int(cur.get(v, 0)), last)
             _save(cf, cur)
-    return [e for e in new if for_me(e, reader)]
+    out = []
+    for e in new:               # the cursor has moved: one damaged record must not take the batch with it (#972)
+        try:
+            m = _shown(e)
+        except (KeyError, TypeError) as err:
+            print(f"ccx: a damaged board message was skipped ({type(err).__name__})", file=sys.stderr)
+            continue
+        if for_me(m, reader):
+            out.append(m)
+    return out
 
 
 def thread(root: Path, name: str) -> list[dict]:
@@ -330,7 +356,8 @@ def line(e: dict, whole: bool = True) -> str:
     if whole and len(text) <= WHOLE_CHARS:
         return f"{head}: {text}"
     first = text.splitlines()[0][:160] if text else ""
-    return f"{head}: {first} … ({len(text)} chars; `ccx board --thread {e['thread']}`)"
+    where = f"`ccx board --thread {e['thread']}`" if e["thread"] != "?" else f".ccx/board.jsonl id {e['id']}"
+    return f"{head}: {first} … ({len(text)} chars; {where})"
 
 
 # ------------------------------------------------------------------ the shared document: what changed

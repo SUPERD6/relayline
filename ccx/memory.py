@@ -18,6 +18,7 @@ import json
 import math
 import os
 import re
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -150,6 +151,24 @@ def _drop_from_snapshot(p: Paths, texts: set[str]) -> None:
             fh.truncate()
 
 
+def _placed(e) -> bool:
+    """Whether a journal record has a place in the order (a damaged or hand-edited line may not)."""
+    return isinstance(e, dict) and type(e.get("seq")) is int
+
+
+def _shown(e: dict) -> dict:
+    """Note `e` as the delta lines need it: KeyError / TypeError when it has no words, "?" for a missing label."""
+    if not isinstance(e["text"], str):
+        raise TypeError("note text")
+    out = dict(e)
+    for k in ("by", "topic"):
+        if out.get(k) is None:
+            out[k] = "?"
+    if isinstance(out.get("supersedes"), (list, dict)):
+        del out["supersedes"]
+    return out
+
+
 def _last_seq(p: Paths) -> int:
     es = entries(p)
     return max([snapshot_seq(p)] + [e["seq"] for e in es])
@@ -208,7 +227,7 @@ def _meta_events(p: Paths) -> list[dict]:
 
 def verified_at(p: Paths) -> dict[int, str]:
     """seq -> when it was last written or checked."""
-    out = {e["seq"]: e.get("ts") for e in entries(p)}
+    out = {e["seq"]: e["ts"] if isinstance(e.get("ts"), str) else None for e in entries(p) if _placed(e)}
     for ev in _meta_events(p):
         try:
             if ev.get("ev") == "verify":
@@ -220,8 +239,8 @@ def verified_at(p: Paths) -> dict[int, str]:
 
 def live_entries(p: Paths) -> list[dict]:
     """Journal notes not replaced by a newer one (`--supersedes N`)."""
-    es = entries(p)
-    gone = {e.get("supersedes") for e in es if e.get("supersedes")}
+    es = [e for e in entries(p) if _placed(e) and isinstance(e.get("text"), str)]
+    gone = {e.get("supersedes") for e in es if type(e.get("supersedes")) is int}
     return [e for e in es if e["seq"] not in gone]
 
 
@@ -356,8 +375,15 @@ def delta(p: Paths, me: str, advance: bool = True) -> list[dict]:
     with _lock(p):
         c = load_cursors(p)
         start = max(c.get(me, 0), snapshot_seq(p))
-        es = [e for e in entries(p) if e["seq"] > start]
-        new = [e for e in es if e.get("by") != me]
+        es = [e for e in entries(p) if _placed(e) and e["seq"] > start]
+        new = []
+        for e in es:
+            if e.get("by") == me:
+                continue
+            try:                # checked before the cursor moves: one damaged note must not take the batch (#972)
+                new.append(_shown(e))
+            except (KeyError, TypeError) as err:
+                print(f"ccx: a damaged memory note was skipped ({type(err).__name__})", file=sys.stderr)
         if advance and es:
             c[me] = max(e["seq"] for e in es)
             _save_cursors(p, c)
