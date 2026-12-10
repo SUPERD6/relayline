@@ -1,6 +1,7 @@
 """#828: `ccx stop` ends a running acceptance check (and the baseline comparison) with its whole process tree, and the
 stopped check carries no verdict (`passed: null`, `stopped: true`). Python and shell stand-ins only; every process a
 test cleans up is one whose pid it recorded itself."""
+import functools
 import json
 import os
 import subprocess
@@ -97,6 +98,56 @@ def clean_up(pids: list[int]) -> None:
                 os.kill(pid, 9)
 
 
+@functools.lru_cache(maxsize=None)
+def nested_job_unavailable() -> str:
+    """Why this machine cannot put a process in a new Job Object (nested under whatever job runs the tests), "" if it
+    can (#911). Plain ctypes, independent of ccx's own code, so a failure here is the machine, not the change."""
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = k.OpenProcess.restype = wintypes.HANDLE
+    k.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+    k.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    k.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    k.CloseHandle.argtypes = (wintypes.HANDLE,)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        job = k.CreateJobObjectW(None, None)
+        if not job:
+            return f"CreateJobObjectW failed (winerror {ctypes.get_last_error()})"
+        try:
+            h = k.OpenProcess(0x0101, False, child.pid)          # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+            if not h:
+                return f"OpenProcess failed (winerror {ctypes.get_last_error()})"
+            try:
+                if not k.AssignProcessToJobObject(job, h):
+                    return f"AssignProcessToJobObject failed (winerror {ctypes.get_last_error()})"
+            finally:
+                k.CloseHandle(h)
+            return ""
+        finally:
+            k.TerminateJobObject(job, 1)
+            k.CloseHandle(job)
+    finally:
+        child.kill()                             # our own child, by its Popen handle
+        child.wait(10)
+
+
+@pytest.fixture
+def windows_job():
+    """The tests that need ccx's Windows Job Object to work (#911). On a machine that cannot make one they fail under
+    CI (so windows-latest proves the job path, rather than quietly testing the fallback) and are skipped elsewhere."""
+    if os.name != "nt":
+        return
+    why = nested_job_unavailable()
+    if why:
+        if os.environ.get("CI"):
+            pytest.fail(f"CI must be able to make a Windows Job Object: {why}")
+        pytest.skip(f"this machine cannot make a nested Windows Job Object: {why}")
+
+
 def stop_a_running_check(cmd: str, cwd: Path) -> tuple[dict, float, list[int]]:
     stop_file, ready = cwd / "stop.request", cwd / "pids-828b.txt"
     t, at = stop_when(ready, stop_file)
@@ -163,9 +214,8 @@ def test_a_stop_ends_a_check_run_through_git_bash(tmp_path):
     assert_interrupted(out)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="known limit: taskkill /T cannot find an orphan whose parent has exited "
-                                            "(a Windows Job Object is a follow-up)")
-def test_a_stop_ends_an_orphan_in_the_checks_process_group(tmp_path):
+def test_a_stop_ends_an_orphan_in_the_checks_process_group(tmp_path, windows_job):
+    # Windows: taskkill /T cannot find an orphan whose parent has exited; the check's Job Object ends it (#911)
     (tmp_path / "orphan.py").write_text(ORPHAN, encoding="utf-8", newline="")
     out, after_stop, pids = stop_a_running_check(f'"{sys.executable}" orphan.py', tmp_path)
     assert after_stop < 8, after_stop
@@ -247,9 +297,11 @@ def test_the_ledger_and_autonomy_do_not_call_a_stopped_check_failed(tmp_path):
 
 
 # A process that keeps the check's pipes open and that the tree kill misses: its parent has exited (enough on
-# Windows) and, for POSIX, it is in a session of its own
+# Windows, where the check's Job Object still ends it, #911) and, for POSIX, it is in a session of its own (#959).
+# It prints before it writes its pid file, so once the file is there the line is in the pipe.
 HOLDER_LEAF = """\
 import os, time
+print("leaf-911-started", flush=True)
 with open("leaf-828b.tmp", "w") as f:
     f.write(str(os.getpid()))
 os.replace("leaf-828b.tmp", "leaf-828b.pid")
@@ -269,27 +321,47 @@ with open("pids-828b.tmp", "w") as f:
 os.replace("pids-828b.tmp", "pids-828b.txt")
 time.sleep(60)
 """
-# ccx's side in an interpreter of its own: it has to return in time and then exit, a pipe still being read
+# ccx's side in an interpreter of its own: it has to return in time and then exit, a pipe still being read.
+# "nojob" makes ccx's Windows Job Object unavailable, so the fallback (today's kill) is what runs
 CALLER = """\
 import json, sys, time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
+if sys.argv[3] == "nojob":
+    import ccx.runners
+    ccx.runners._tree_job_new = lambda: (None, "made unavailable by the test")
 from ccx.workspace import run_check
 stop = Path("stop.request") if sys.argv[2] == "stop" else None
-out = run_check(f'"{sys.executable}" check.py', Path.cwd(), timeout=40 if stop else 10, stop_file=stop)
+out = run_check(f'"{sys.executable}" check.py', Path.cwd(), timeout=40 if stop else 10, stop_file=stop,
+                log_dir=Path.cwd())
 Path("result.json").write_text(json.dumps({"out": out, "returned": time.time()}), encoding="utf-8")
 """
+HINT = "some of its processes may still be running"
 
 
-@pytest.mark.parametrize("how", ["stop", "timeout"])
-def test_a_process_holding_the_pipes_does_not_delay_the_return(tmp_path, how):
+def holder_files(tmp_path: Path) -> None:
     for name, body in (("leaf.py", HOLDER_LEAF), ("mid.py", HOLDER_MID), ("check.py", HOLDER_CHECK),
                        ("caller.py", CALLER)):
         (tmp_path / name).write_text(body, encoding="utf-8", newline="")
+
+
+def stdout_of(out: dict) -> str:
+    return Path(out["stdout_path"]).read_text(encoding="utf-8") if out.get("stdout_path") else ""
+
+
+@pytest.mark.parametrize("job", ["job", "nojob"])
+@pytest.mark.parametrize("how", ["stop", "timeout"])
+def test_a_process_holding_the_pipes_does_not_delay_the_return(tmp_path, how, job, request):
+    if job == "nojob" and os.name != "nt":
+        pytest.skip("the Job Object fallback exists on Windows only")
+    ended = os.name == "nt" and job == "job"     # the job ends the orphan; else it is missed (fallback, POSIX #959)
+    if ended:
+        request.getfixturevalue("windows_job")
+    holder_files(tmp_path)
     ready, leaf = tmp_path / "pids-828b.txt", tmp_path / "leaf-828b.pid"
     root = str(Path(__file__).resolve().parents[1])
     started = time.time()
-    caller = subprocess.Popen([sys.executable, "caller.py", root, how], cwd=tmp_path, stdin=subprocess.DEVNULL,
+    caller = subprocess.Popen([sys.executable, "caller.py", root, how, job], cwd=tmp_path, stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         while not ready.exists() and time.time() < started + 30:
@@ -305,14 +377,96 @@ def test_a_process_holding_the_pipes_does_not_delay_the_return(tmp_path, how):
         if how == "stop":
             assert result["returned"] - asked < 20, result["returned"] - asked
             assert (out["passed"], out["stopped"], out["exit"]) == (None, True, -1), out
-            assert "some of its processes may still be running" in out["tail"], out["tail"]
         else:
             assert result["returned"] - started < 35, result["returned"] - started
-            assert (out["passed"], out["exit"], out["tail"]) == (False, -1, "timed out after 10s"), out
+            assert (out["passed"], out["exit"]) == (False, -1), out
+        if ended:
+            assert still_alive(recorded(leaf)) == [], "the orphan outlived the check"
+            assert "leaf-911-started" in stdout_of(out)                         # its output is kept
+            assert HINT not in out["tail"], out["tail"]
+            if how == "timeout":
+                assert out["tail"] == "timed out after 10s", out["tail"]
+            assert "tree_job" not in out, out
+        else:
+            assert HINT in out["tail"], out["tail"]
+            if how == "timeout":
+                assert out["tail"] == f"timed out after 10s; {HINT}", out["tail"]
+        if job == "nojob":
+            assert out["tree_job"] == "unavailable (made unavailable by the test)", out
     finally:
         clean_up(recorded(ready) + recorded(leaf))
         if caller.poll() is None:
             caller.kill()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the Git Bash route exists on Windows only")
+def test_an_orphan_in_a_git_bash_check_is_ended(tmp_path, windows_job):
+    """Git Bash lets every child leave a job that allows it (#911): the check's job must not allow breakaway."""
+    if not find_bash(dict(os.environ)):
+        pytest.skip("Git Bash not found")
+    holder_files(tmp_path)
+    ready, leaf = tmp_path / "pids-828b.txt", tmp_path / "leaf-828b.pid"
+    try:
+        t0 = time.monotonic()
+        out = run_check(f'export X911=1; "{Path(sys.executable).as_posix()}" check.py', tmp_path, timeout=10,
+                        log_dir=tmp_path)
+        assert time.monotonic() - t0 < 25
+        assert ready.exists() and leaf.exists(), out
+        assert (out["passed"], out["exit"], out["tail"]) == (False, -1, "timed out after 10s"), out
+        assert still_alive(recorded(leaf) + recorded(ready)) == [], "processes left after the timeout"
+        assert "leaf-911-started" in stdout_of(out)
+    finally:
+        clean_up(recorded(ready) + recorded(leaf))
+
+
+# A check that ends normally and leaves a background process behind: its parent has exited and its output goes to
+# DEVNULL, so it does not hold the check's pipes (one that does is waited for until the timeout, then ended)
+BG_MID = """\
+import os, subprocess, sys
+bg = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL,
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+with open("bg-911.tmp", "w") as f:
+    f.write(str(bg.pid))
+os.replace("bg-911.tmp", "bg-911.pid")
+"""
+BG_CHECK = """\
+import subprocess, sys
+subprocess.run([sys.executable, "bgmid.py"], check=True)
+print("check-911-done", flush=True)
+"""
+
+
+def test_a_background_process_outlives_a_check_that_ended_normally(tmp_path):
+    """No kill-on-close: what a passing check leaves running (a dev server, a build daemon) keeps running (#911)."""
+    (tmp_path / "bg.py").write_text(BG_CHECK, encoding="utf-8", newline="")
+    (tmp_path / "bgmid.py").write_text(BG_MID, encoding="utf-8", newline="")
+    bg = tmp_path / "bg-911.pid"
+    try:
+        out = run_check(f'"{sys.executable}" bg.py', tmp_path, timeout=30)
+        assert out["passed"] is True, out
+        assert out["seconds"] < 20, out
+        time.sleep(1)
+        assert recorded(bg) and all(pid_alive(p) for p in recorded(bg)), "the background process was ended"
+    finally:
+        clean_up(recorded(bg))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects only")
+def test_ccx_can_make_a_tree_job_here(windows_job):
+    """ccx's own job helpers work where the plain ctypes check in `windows_job` does (#911)."""
+    from ccx import runners
+    job, why = runners._tree_job_new()
+    assert job and why == "", why
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        assert runners._tree_job_add(job, child.pid) == ""
+        runners._tree_job_end(job)
+        assert child.wait(timeout=10) is not None                   # ended through the job
+    finally:
+        runners._tree_job_close(job)
+        if child.poll() is None:
+            child.kill()
 
 
 def test_the_recap_line_says_interrupted_not_failed():

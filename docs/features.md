@@ -398,12 +398,15 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
        began, so it was never started); what it had printed stays in its logs. A check that had finished keeps its
        result. A review is not interrupted; its verdict stays in the record. After at most a couple of seconds
        `ccx stop` itself answers `stopped: true` if the run has closed by then, else `requested: true` (exit 0 both).
-       The kill is a hard one: the check's own cleanup does not run. On Windows a process whose parent had already
-       exited is not found and keeps running (#911); on POSIX one that started a session or process group of its own
-       is not killed. If such a process still holds the check's output pipes, ccx stops waiting about 5 seconds after
-       the kill: everything the check printed is lost (its logs are empty), and the check's `tail` says some of its
-       processes may still be running. A timeout in the same shape also returns after those 5 seconds, with its usual
-       `timed out after Ns`.
+       The kill is a hard one: the check's own cleanup does not run. On Windows the check also runs in a Job Object, so a
+       stop or a timeout ends a process whose parent had already exited too (#911); a check that ends by itself leaves
+       what it started running. The job lets no process leave it, so a program in a check that asks to break away
+       (`CREATE_BREAKAWAY_FROM_JOB`) and does not fall back fails to start (error 5); Git Bash falls back. If the job
+       cannot be made or joined, the kill is the tree alone and the run record's `check.tree_job` says why. A process the kill misses (on POSIX one that started a session or process group of
+       its own, #959; on Windows one that left the tree before the job held it, or any under that fallback) keeps
+       running. If it still holds the check's output pipes, ccx stops waiting about 5 seconds after the kill:
+       everything the check printed is lost (its logs are empty), and the check's `tail` says some of its processes
+       may still be running (a timeout: after its usual `timed out after Ns`).
      - No check ran and the review had not begun: the finished work stands as it was (`finished`, `ok`, exit code 0,
        result as the sub-agent gave it), no review starts, and the record says so (`stop_requested: true`,
        `review_skip.stopped`).
