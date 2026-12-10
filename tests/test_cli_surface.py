@@ -175,16 +175,15 @@ def test_help_lists_the_common_options_first_and_the_rest_under_advanced(name):
 
 
 def test_regrouped_options_the_frozen_list_lacks_still_parse_as_before():
-    # tests/data/cli_surface.json predates these; their dest, kind and default are pinned here
-    for name in ("route", "propose"):
-        got = {o: (a.dest, type(a).__name__, a.default) for a in _command(name)._actions for o in a.option_strings}
-        assert got["--cwd"] == ("cwd", "_StoreAction", None)
-        assert got["--role"] == ("role", "_StoreAction", None)
-        assert got["--independent-parts"] == ("independent_parts", "_StoreTrueAction", False)
-        assert got["--parallel"] == ("parallel", "_StoreTrueAction", False)
-        assert got["--requests"] == ("requests", "_StoreAction", None)
-    got = {o: (a.dest, type(a).__name__, a.default) for a in _command("way")._actions for o in a.option_strings}
-    assert got["--force"] == ("force", "_StoreTrueAction", False)
+    # tests/data/cli_surface.json predates these; their full shape (_shape, as the frozen list has it) is pinned here
+    flag = lambda dest: [dest, "_StoreTrueAction", 0, None, False, None]                       # noqa: E731
+    value = lambda dest, kind=None: [dest, "_StoreAction", None, None, None, kind]             # noqa: E731
+    pinned = {"--cwd": value("cwd"), "--role": value("role", "role_name"), "--requests": value("requests", "float"),
+              "--independent-parts": flag("independent_parts"), "--parallel": flag("parallel")}
+    for name, want in (("route", pinned), ("propose", pinned), ("way", {"--force": flag("force")})):
+        got = {o: _shape(a) for a in _command(name)._actions for o in a.option_strings}
+        for o, shape in want.items():
+            assert got[o] == shape, (name, o)
 
 
 def test_options_under_advanced_still_parse():

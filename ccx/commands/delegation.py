@@ -1788,7 +1788,7 @@ def register(sub) -> None:
                         epilog="See also `ccx propose`: the same estimate, but it needs --lead and the rubric or "
                         "--minutes, records an offer to delegate and prints that offer instead of the full route.")
     # `ccx route -h` / `ccx propose -h`, as for run: the options most calls use first, the rest under "advanced"
-    adv_title = "advanced (rubric: turns on the calibrated pick; self-vs-delegate: needs --lead; most calls need neither)"
+    adv_title = "advanced (rubric: turns on the calibrated pick; --ctx-files, --ctx-tokens, --turns-left need --lead)"
     adv = ro.add_argument_group(adv_title)
     ro.add_argument("text", nargs="*", help="the task description (used to recommend read or write)")
     adv.add_argument("--role", type=role_name, help="constrain the pick to a configured role")
@@ -1822,7 +1822,7 @@ def register(sub) -> None:
     pr.add_argument("--no", metavar="PROPOSAL", help="the person said no to this offer")
     pr.add_argument("--stats", action="store_true",
                     help="proposed -> agreed -> delegated -> judged, and the share of real runs with a verdict")
-    padv.add_argument("--days", type=float, default=7.0)
+    padv.add_argument("--days", type=float, default=7.0, help="with --stats: the window in days")
     pr.set_defaults(fn=cmd_propose)
     bn = sub.add_parser("bench", help="public benchmark data for routing: refresh (weekly by itself) or show sources")
     bn.add_argument("what", choices=["sources", "refresh"], nargs="?", default="sources")
