@@ -61,14 +61,18 @@ def cmd_way(a) -> int:
 
 def register(sub) -> None:
     w = sub.add_parser("way", help="do a piece of work the way its risk calls for: low = one agent (+ review when "
-                       "worth it), visible = one plans / another builds / the planner accepts, critical = two "
+                       "worth it), visible = one plans / another builds / the planner accepts (not recommended: see "
+                       "--risk), critical = two "
                        "versions compared (needs --yes); builders ordered by first-time-right rate per kind")
     # `ccx way -h`, as for run: the options most calls use first, the rest under "advanced"
     adv = w.add_argument_group("advanced (who and how it is recorded; --days and --include-evals go with --stats; "
                                "most calls need none)")
     w.add_argument("brief", nargs="*")
     w.add_argument("--brief-file")
-    w.add_argument("--risk", choices=["low", "visible", "critical"], default="low")
+    w.add_argument("--risk", choices=["low", "visible", "critical"], default="low",
+                   help="default low. visible is not recommended: in one small comparison, measured on clearly "
+                        "specified medium tasks only, it spent about 39x what one cheap model did, with no "
+                        "significant gain in correctness; use `ccx run --review on`")
     adv.add_argument("--kind", choices=["code", "read", "research", "write"])
     adv.add_argument("--with", dest="with_", metavar="A,B[,C]", help="who may take part, preferred first")
     w.add_argument("--check", help="acceptance command, run by the builder and again by ccx")

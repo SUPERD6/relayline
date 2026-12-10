@@ -53,7 +53,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 
 | 命令 | 做什么 | 标签 |
 |---|---|---|
-| `ctx` | 每个子智能体都读的项目上下文文件：`init`、`show`、`add` | 普通功能 |
+| `ctx` | 每个子智能体都读的项目上下文文件：`show`、`add`；新建用 `project init`（`ctx init` 效果相同） | 普通功能 |
 | `project` | 项目层（`.ccx/`）：`init`、`status`、`compact` | 普通功能 |
 | `fresh` | 把一段很长的对话交给同一工具的新对话：`--as`、`--session`、`--note`、`--no-model`、`--max-chars`、`--launch`；`--minutes`、`--b`、`--risk` 只在开了 `lead.model_by_task` 时才有用 | 普通功能；按任务选模型那部分是已测不推荐（Unknown） |
 | `inbox` | 把用户给你的文件或邮件存进 `.ccx/inbox`，加一行日志：`--file`、`--name`、`--by` | 普通功能 |
@@ -100,12 +100,12 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | 命令 | 做什么 | 标签 |
 |---|---|---|
 | `task` | `status`、`resume`（`--same`、`--from`）有断点的任务 | 普通功能 |
-| `send` | 往开着的 Codex 对话里推一条消息：`--to codex`、`--thread`、`--list`、`--wait`、`--force` | 普通功能 |
+| `send` | 一般用 `say --to codex --now`；也可以这样用：推进指定的某个 Codex 对话：`--to codex`、`--thread`、`--list`、`--wait`、`--force`。`say --now` 的内容进对话板、按对话板消息包装（接收方当数据看），agent 写的受机器轮数上限约束；`send` 原样推送、不进对话板。`say --now` 在 Codex 桌面应用里实验性（没验证）：要推到桌面应用窗口用 `send` | 普通功能 |
 | `plan` | 拆任务：`size`、`check`、`template`、`record`、`show` | 普通功能 |
 | `batch` | 跑一个计划文件：`--lanes N`、`--merge`、`--no-merge`、`--force`、`--from` | 普通功能；`--merge` 实验性，`--lanes` 已测不推荐当默认 |
 | `route` | 哪个智能体、模型、强度来做，要不要派 | 普通功能 |
 | `propose` | 同上，做成一个让人点头的提议（`--no`、`--stats`、`--days`） | 普通功能 |
-| `way` | 一件事，一到两个做的人：`--with`、`--check`、`--yes`（约两倍花费）、`--dry-run`、`--stats`、`--days`、`--include-evals`、`--risk`、`--kind`、`--label`、`--brief-file`、`--cwd`、`--from`、`--force` | 普通功能 |
+| `way` | 一件事，一到两个做的人：`--with`、`--check`、`--yes`（约两倍花费）、`--dry-run`、`--stats`、`--days`、`--include-evals`、`--risk`、`--kind`、`--label`、`--brief-file`、`--cwd`、`--from`、`--force` | 普通功能；`--risk visible` 已测不推荐（[数字](features.zh.md#实验性已测不推荐)；改用 `run --review on`） |
 | `discuss` | 多个模型的简短讨论：`--with`、`--rounds`、`--tier`、`--dry-run`、`--confirmed`、`--bg`、`--show`、`--list`、`--context-file`、`--question-file`、`--cwd`、`--from` | 普通功能 |
 | `turn` | 每轮钩子的那一行：`--as`、`--threshold` | 普通功能 |
 | `sum` | 跑一个命令，只留一个简短摘要：`--kind`、`--max-chars`、`--shell`、`--ask` | 普通功能 |

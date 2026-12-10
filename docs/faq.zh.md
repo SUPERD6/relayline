@@ -30,7 +30,7 @@
 
 `ccx doctor` 发现装了插件时会说明什么情况用哪个。
 
-**两个模型能直接讨论吗？** 能，有几种方式：`ccx ask` 问一次第二意见，`ccx resume` 在同一个子会话里追问，`ccx send` 发消息进正在运行的 Codex 会话（在它两轮之间送到），同一项目里开着的会话用留言板（`ccx say`）互相留言。选错代价高的决定可以用 `ccx discuss`：不同厂商的模型最多讨论 3 轮（一家出方案、一家挑错、一家裁判），轮与轮之间只传要点；主导开之前会先问你。
+**两个模型能直接讨论吗？** 能，有几种方式：`ccx ask` 问一次第二意见，`ccx resume` 在同一个子会话里追问，`ccx say --to codex --now` 把消息推进正在运行的 Codex 会话（在它两轮之间送到；桌面应用里还没实际跑过，`ccx send` 也可以），同一项目里开着的会话用留言板（`ccx say`）互相留言。选错代价高的决定可以用 `ccx discuss`：不同厂商的模型最多讨论 3 轮（一家出方案、一家挑错、一家裁判），轮与轮之间只传要点；主导开之前会先问你。
 
 **运行记录 JSON 里的中文显示成 `���`？** 中文 Windows 上，Python 往管道打印时用代码页（cp936/GBK），读管道的工具按 UTF-8 解码就会显示成 `���`；ccx 写的文件本身是 UTF-8，没有坏。用 `ccx show <run>` 读，或者给跑你自己 Python 单行命令的 shell 设 `PYTHONUTF8=1`。ccx 读子智能体 CLI 的输出（stdout、stderr、Codex 的最后一条消息）时先按 UTF-8，不行再按本机代码页，解不开的字节保留成 `\xNN`，不替换掉（#335）。
 
@@ -49,5 +49,5 @@
 | [umum-ai](https://github.com/umum-ai/claude-codex-bridge) / [Jayden-X-L](https://github.com/Jayden-X-L/claude-codex-bridge) 的 `claude-codex-bridge` | 在 Claude 里调 Codex 并可中途追加指令 / 双向互相审查 | 10 / 16 · 2026 · MIT | 各做一部分（插话、审查），不选模型、不记账。 |
 | [claude-codex-memory-sync](https://github.com/DaizeDong/claude-codex-memory-sync)、[mycelium](https://github.com/conradomateu/mycelium)、[memorize](https://github.com/shakystar/memorize) | 在工具之间同步技能、指令、MCP 和记忆 | 1–31 · 2026 · MIT | 只管配置和记忆；ccx 的共享记忆是为派活服务的。 |
 
-ccx 没有的：可见的分屏界面；子智能体干活途中追加指令（`ccx send` 只能在一个开着的 Codex 会话两轮之间送到）；多家模型投票（`ccx discuss` 最后由一家裁判）；把整段对话搬进 Codex。ccx 还欠的：用真实的长对话主导测出来的节省
+ccx 没有的：可见的分屏界面；子智能体干活途中追加指令（`ccx say --to codex --now` 或 `ccx send` 只能在一个开着的 Codex 会话两轮之间送到）；多家模型投票（`ccx discuss` 最后由一家裁判）；把整段对话搬进 Codex。ccx 还欠的：用真实的长对话主导测出来的节省
 （见本页开头）。

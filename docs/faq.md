@@ -68,7 +68,7 @@ README and source; we have not installed or run it, so the two together are unte
 `ccx doctor` says which to use for what when it finds the plugin.
 
 **Can two models discuss directly?** Yes, in a few ways: `ccx ask` for a one-off second opinion, `ccx resume` to
-follow up in the same sub-session, `ccx send` into a live Codex session (delivered when it is between turns), and the
+follow up in the same sub-session, `ccx say --to codex --now` into a live Codex session (delivered when it is between turns; not run live in the desktop app yet, and `ccx send` can also do it), and the
 board (`ccx say`) for open sessions in one project. For a costly decision, `ccx discuss` runs up to three rounds
 between models from different vendors (one proposes, one finds faults, one judges), passing only the points between
 turns; the lead asks you before starting one.
@@ -90,6 +90,6 @@ Checked 2026-10-24 (stars and dates from the GitHub API; they change; the built-
 | [umum-ai](https://github.com/umum-ai/claude-codex-bridge) / [Jayden-X-L](https://github.com/Jayden-X-L/claude-codex-bridge) `claude-codex-bridge` | Codex from Claude with mid-run instructions / two-way review loops | 10 / 16 · 2026 · MIT | Each focuses on one part (steering, review); no model choice or accounting. |
 | [claude-codex-memory-sync](https://github.com/DaizeDong/claude-codex-memory-sync), [mycelium](https://github.com/conradomateu/mycelium), [memorize](https://github.com/shakystar/memorize) | Sync skills, instructions, MCP and memory between the tools | 1–31 · 2026 · MIT | Config and memory only; in ccx shared memory supports delegation. |
 
-What ccx doesn't have: a visible split-screen view; instructions added to a sub-agent while it is working (`ccx send`
+What ccx doesn't have: a visible split-screen view; instructions added to a sub-agent while it is working (`ccx say --to codex --now` or `ccx send`
 reaches a live Codex session only between its turns); a vote among providers (`ccx discuss` ends with one judge);
 moving a whole conversation into Codex. What it is still missing: a saving measured with real, long lead conversations (see the top of this page).

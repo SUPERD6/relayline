@@ -45,7 +45,7 @@ Claude Code 和 Codex 每轮开始前都会跑 `UserPromptSubmit` hook（Claude 
 
 ## 马上回
 
-- Codex 桌面端：`ccx say --to codex --now` 同时用已有的 `ccx send`（`codex queue`，带打字保护）把消息推进这个项目开着的
+- Codex 桌面端：`ccx say --to codex --now` 同时用 `codex queue`（带打字保护）把消息推进这个项目开着的
   Codex 对话。
 - 后台无界面子会话：`ccx say --to … --resume <run_id>` 用 `ccx resume` 接着那次运行，把它的回答再贴回对话板。
 - Claude Code 桌面端没有外部入口，只能下一轮看到。

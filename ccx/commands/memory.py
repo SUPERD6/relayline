@@ -484,7 +484,7 @@ def cmd_ctx(a) -> int:
         print(f.read_text(encoding="utf-8") if f.exists() else "(no .ccx/context.md)")
     elif a.ctx_cmd == "add":
         if not f.exists():
-            raise SystemExit("run `ccx ctx init` first")
+            raise SystemExit("run `ccx project init` first")
         with open(f, "a", encoding="utf-8") as fh:
             fh.write(f"- {' '.join(a.text)}\n")
         print("ok")
@@ -583,7 +583,7 @@ def register(sub) -> None:
     m.set_defaults(fn=cmd_mem)
     c = sub.add_parser("ctx", help="per-project context file read by every sub-agent")
     csub = c.add_subparsers(dest="ctx_cmd", required=True)
-    hlp = "create the project layer (.ccx/); same as `ccx project init`"
+    hlp = "create the project layer (.ccx/); same as `ccx project init`, the usual way"
     csub.add_parser("init", help=hlp, description=hlp)
     csub.add_parser("show")
     cadd = csub.add_parser("add")
@@ -592,7 +592,7 @@ def register(sub) -> None:
     c.set_defaults(fn=cmd_ctx)
     pj = sub.add_parser("project", help="project layer (.ccx/): init, status, compact")
     pjs = pj.add_subparsers(dest="project_cmd", required=True)
-    hlp = "create the project layer (.ccx/); same as `ccx ctx init`"
+    hlp = "create the project layer (.ccx/): context file, journal and inbox for this project"
     pjs.add_parser("init", help=hlp, description=hlp)
     pjs.add_parser("status")
     pjs.add_parser("compact")
