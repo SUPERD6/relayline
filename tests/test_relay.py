@@ -12,7 +12,7 @@ from ccx.relay import continue_packet, sync_hook
 
 class TestRelay(Env):
     def setUp(self):
-        super().setUp()
+        Env.setUp(self)  # not super(): TestRelayEnv borrows this method
         self.env.update(CCX_CODEX_BIN=str(FAKES / "fake_relay.py"), CCX_CLAUDE_BIN=str(FAKES / "fake_relay.py"))
         self.git("init")
         self.git("config", "user.email", "test@example.invalid")
@@ -770,3 +770,97 @@ def test_disabled_sync_does_not_modify_foreign_empty_groups():
     before = json.dumps(data)
     assert not sync_hook(data, False, "")
     assert json.dumps(data) == before
+
+
+# ---- #910: what the relayed CLI's process gets
+
+RELAY_CALLER = {n: "fake-" + n for n in (
+    "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "ZAI_API_KEY", "GEMINI_API_KEY", "GH_TOKEN",
+    "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+    "MYTOOL_API_KEY")}          # on no list; the suffix rule behind a provider address takes it all the same
+RELAY_INBOX = {"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"}
+# the target -> what of RELAY_CALLER it keeps: its own login, and what is on no list
+RELAY_KEEPS = {"claude": {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "MYTOOL_API_KEY"},
+               "codex": {"OPENAI_API_KEY", "GH_TOKEN", "MYTOOL_API_KEY"}}
+
+
+class TestRelayEnv(Env):
+    setUp = TestRelay.setUp
+    git = TestRelay.git
+    enable = TestRelay.enable
+    capture = TestRelay.capture
+
+    def settings(self, text):
+        path = self.hub / "ccx" / "tiers.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def relay_to(self, target, env=None):
+        self.enable()
+        packet = self.capture("codex" if target == "claude" else "claude")
+        r = self.ccx("relay", "continue", packet, "--to", target, "--budget-seconds", "30", "--old-stopped",
+                     "--launch", env={**RELAY_CALLER, **(env or {})})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        child = json.loads((self.work / "relay-fake-call.json").read_text(encoding="utf-8"))
+        return json.loads(r.stdout), child
+
+    def test_child_never_gets_the_leads_inbox(self):
+        for target in ("claude", "codex"):
+            with self.subTest(target=target):
+                (self.work / "relay-fake-call.json").unlink(missing_ok=True)
+                _, child = self.relay_to(target)
+                self.assertEqual(set(child["fake_vars"]) & RELAY_INBOX, set())
+
+    def test_child_gets_its_own_login_and_no_other_vendors(self):
+        for target, kept in RELAY_KEEPS.items():
+            with self.subTest(target=target):
+                out, child = self.relay_to(target)
+                self.assertEqual(set(child["fake_vars"]), kept)
+                record = json.loads(Path(out["record"]).read_text(encoding="utf-8"))
+                self.assertEqual(record["env_rule"], "native")
+                self.assertEqual(set(record["env_withheld"]), set(RELAY_CALLER) - kept - RELAY_INBOX)
+                self.assertEqual([n for n in RELAY_CALLER if "fake-" + n in json.dumps(record)], [])     # names only
+
+    def test_claude_leaves_the_callers_provider_endpoint(self):
+        out, child = self.relay_to("claude", {"ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic"})
+        self.assertFalse(child["base_url_set"])
+        self.assertEqual(set(child["fake_vars"]), {"GH_TOKEN"})
+        self.assertEqual(out["env_rule"], "lead_on_provider")
+
+    def test_behind_a_provider_endpoint_env_pass_gives_back_no_claude_login(self):
+        self.settings("""[security]
+env_pass = ["MYTOOL_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
+""")
+        _, child = self.relay_to("claude", {"ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic"})
+        self.assertEqual(set(child["fake_vars"]), {"GH_TOKEN", "MYTOOL_API_KEY"})
+
+    def test_switch_off_keeps_all_but_the_inbox(self):
+        self.settings('[security]\nenv_scrub = false\n')
+        out, child = self.relay_to("claude", {"ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic"})
+        self.assertEqual(set(child["fake_vars"]), set(RELAY_CALLER) - RELAY_INBOX)
+        self.assertTrue(child["base_url_set"])
+        self.assertEqual(out["env_scrub"], "off")
+        self.assertNotIn("env_withheld", out)
+
+    def test_env_pass_gives_a_name_back(self):
+        self.settings('[security]\nenv_pass = ["ZAI_API_KEY", "CLAUDE_CODE_MESSAGING_TOKEN"]\n')
+        out, child = self.relay_to("claude")
+        self.assertEqual(set(child["fake_vars"]), RELAY_KEEPS["claude"] | {"ZAI_API_KEY"})   # never the inbox
+        self.assertNotIn("ZAI_API_KEY", out["env_withheld"])
+
+    def test_codex_keeps_what_its_own_config_names(self):
+        (self.home_codex / "config.toml").write_text('[model_providers.m]\nenv_key = "ZAI_API_KEY"\n',
+                                                     encoding="utf-8")
+        _, child = self.relay_to("codex")
+        self.assertEqual(set(child["fake_vars"]), RELAY_KEEPS["codex"] | {"ZAI_API_KEY"})
+
+    def test_a_bad_switch_stops_before_the_packet_is_claimed(self):
+        self.settings('[security]\nenv_scrub = "no"\n')
+        self.enable()
+        packet = self.capture()
+        r = self.ccx("relay", "continue", packet, "--to", "codex", "--budget-seconds", "30", "--old-stopped",
+                     "--launch", env=RELAY_CALLER)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("security.env_scrub", r.stdout)
+        self.assertFalse((self.work / "relay-fake-call.json").exists())
+        self.assertFalse((self.work / ".ccx" / "relay" / (packet + ".launch-lock")).exists())
