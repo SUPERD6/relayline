@@ -71,11 +71,13 @@ class TestKilledUsage(RecoverEnv):
         time.sleep(0.5)
         r = self.ccx("stop", run_id)
         self.assertEqual(json.loads(r.stdout)["kind"], "user_stopped", r.stdout + r.stderr)
-        a = self.record(run_id)["attempts"][-1]
+        rec = self.record(run_id)
+        a = rec["attempts"][-1]
         self.assertEqual(a["kind"], "user_stopped")
         # one message, printed twice in the stream: counted once
         self.assertEqual(a["usage"], {"input_tokens": 10, "cache_write_tokens": 2000, "cache_write_1h_tokens": 0,
                                       "cached_input_tokens": 5000, "output_tokens": 300})
+        self.wait_ccx_exit(rec)
         self.assertEqual(self.rows(run_id)[0]["usage4"]["output_tokens"], 300)
 
 

@@ -33,6 +33,12 @@ class StopEnv(Env):
     def ledger_rows(self, run_id):
         return [r for r in ledger.rows(Paths(self.hub)) if r.get("run_id") == run_id and not r.get("type")]
 
+    def wait_ccx_exit(self, rec):
+        """A background run's ccx writes the final run.json first and the ledger row after, and `ccx stop` returns on the
+        first (#950): the ledger is only settled once that process has exited. Waiting for the exit, not for a row,
+        keeps "exactly one row" a real check: no second one can arrive later."""
+        self.assertTrue(wait_for(lambda: not pid_alive(rec["ccx_pid"]), 20), "the run's ccx did not exit")
+
     def start_bg(self, **env):
         r = self.ccx("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",
                      "--no-ab", "--bg", "implement x", env=env)
@@ -81,6 +87,7 @@ class TestStop(StopEnv):
         rec = self.record(run_id)
         self.assertEqual((rec["state"], rec["kind"], rec["ok"]), ("stopped", "user_stopped", False))
         self.assertEqual([a["kind"] for a in rec["attempts"]], ["user_stopped"])
+        self.wait_ccx_exit(rec)
         rows = self.ledger_rows(run_id)
         self.assertEqual([x["kind"] for x in rows], ["user_stopped"])          # one row, written by the run itself
         # nothing to learn from a stop

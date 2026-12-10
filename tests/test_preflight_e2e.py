@@ -7,6 +7,9 @@ import unittest
 from pathlib import Path
 
 from test_ccx import Env
+from test_stop import wait_for
+
+from ccx.runners import pid_alive
 
 EVAL = Path(__file__).resolve().parent.parent / "scripts" / "eval"
 sys.path.insert(0, str(EVAL))
@@ -48,6 +51,16 @@ class TestPreflightSteps(Env):
     def test_stop_then_resume(self):
         pf = self.pf()
         pf.env.update(FAKE_STATUS="hang", FAKE_HANG_S="8")
+        real = pf.ccx
+
+        def ccx(*args, **kw):
+            out = real(*args, **kw)
+            if args[0] == "stop":    # #950: stop returns once run.json is final; the run's ccx writes the row after
+                pid = pf.record(args[1])["ccx_pid"]
+                self.assertTrue(wait_for(lambda: not pid_alive(pid), 20), "the run's ccx did not exit")
+            return out
+
+        pf.ccx = ccx
         s = pf.stop()
         self.assertTrue(s["ok"], s)
         self.assertEqual((s["state"], s["kind"], s["ledger_rows"]), ("stopped", "user_stopped", 1))
