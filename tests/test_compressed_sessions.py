@@ -8,7 +8,7 @@ import unittest
 from test_report import ReportEnv
 from test_transcript import _w, codex_events
 
-from ccx import usage
+from ccx import transcript, usage
 
 UUID = "019a0000-0000-7000-8000-0000000000{:02d}"
 FIELD = "codex_compressed_unread"
@@ -42,6 +42,20 @@ class TestUsage(CompressedEnv):
         self.assertEqual(len(unread), 1)
         self.assertIn(UUID.format(1), unread[0])
 
+    def test_send_list_says_it(self):
+        self.codex_rollout("x1")
+        self.assertNotIn(FIELD, self.j("send", "--to", "codex", "--list"))
+        self.zst(1)
+        self.zst(2, age_days=3)                # outside the list's 48 hours
+        self.assertEqual(self.j("send", "--to", "codex", "--list")[FIELD], 1)
+
+    def test_since_mtime_bounds_the_count(self):
+        self.zst(1, age_days=3)
+        unread = []
+        self.assertIsNone(transcript.find_session("codex", self.work, set(), codex_home=self.home_codex,
+                                                  since_mtime=time.time() - 86400, unread=unread))
+        self.assertEqual(unread, [])
+
     def test_stats_report_lead_and_threads(self):
         self.codex_rollout("x1")
         before = {"stats": self.j("stats", "--summary"), "report": self.j("report"), "lead": self.j("lead")}
@@ -49,6 +63,7 @@ class TestUsage(CompressedEnv):
             self.assertNotIn(FIELD, out)
         page = self.hub / "ccx" / "report" / "index.html"
         self.assertNotIn("compressed Codex", page.read_text(encoding="utf-8"))
+        self.assertNotIn(FIELD, (page.parent / "summary.json").read_text(encoding="utf-8"))
         self.zst(1)
         self.zst(2)
         stats = self.j("stats", "--summary")
@@ -83,6 +98,21 @@ class TestHandoff(CompressedEnv):
         os.utime(main, (t, t))
         self.zst(2)
         out = json.loads(self.handoff().stdout)
+        self.assertEqual(out[FIELD], 1)
+        self.assertIn("1 compressed Codex session file(s)", self.note())
+
+    def test_session_that_is_only_compressed(self):
+        self.zst(1)
+        self.zst(2)
+        r = self.handoff("--session", UUID.format(1), code=3)
+        self.assertIn("1 compressed Codex session file(s)", r.stdout + r.stderr)
+
+    def test_fresh_says_it(self):
+        main = _w(self.day() / "rollout-0-main.jsonl", codex_events(str(self.work.resolve())))
+        t = time.time() - 86400
+        os.utime(main, (t, t))
+        self.zst(1)
+        out = self.j("fresh", "--as", "codex", "--no-model")
         self.assertEqual(out[FIELD], 1)
         self.assertIn("1 compressed Codex session file(s)", self.note())
 

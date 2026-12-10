@@ -672,7 +672,7 @@ def render_html(s: dict) -> str:
     n = s.get("codex_compressed_unread")
     if n:
         lead_note += (f'<p class="note">{n:,} compressed Codex session file(s) (.jsonl.zst) in this window were not '
-                      "read: their lead and built-in sub-agent usage and quota readings are missing here.</p>")
+                      "read: lead and built-in sub-agent usage and quota readings may be missing here.</p>")
     basis = ("quota units are a configured token proxy, not remaining subscription quota; secondary amounts are "
              "API-equivalent USD (AE$)" if subscription else
              "amounts are API-equivalent USD (AE$), not your subscription bill")

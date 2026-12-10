@@ -97,7 +97,9 @@ def _recent(files, since: float, skipped: list | None = None):
 
 def _unread(found: list, since: float, exclude: set[str] = frozenset()) -> list[str]:
     """Names of the compressed session files `walk` collected that a reader of `since` would have read: changed
-    since then (Codex keeps the file's time when it compresses) and not a ccx sub-run's (id: the name's end)."""
+    since then (Codex keeps the file's time when it compresses) and not a ccx sub-run's (id: the name's end).
+    A count of files, not of missing usage: unopened, a file does not show its parent, so a session that a ccx
+    sub-run spawned itself is counted although its usage is already with that run."""
     return [n for n, m in found if m >= since and n.partition(".jsonl")[0][-36:] not in exclude]
 
 
@@ -323,6 +325,7 @@ def codex_threads(hours: float = 48, limit: int = 15, home: Path | None = None,
     files. `codex agents` would list live ones, but it is an interactive browser (codex-cli 0.164)."""
     root = (home or codex_home()) / "sessions"
     rows = []
+    # `unread` counts compressed files by name: headless codex_exec runs, which the list leaves out, are in it
     since, found = time.time() - hours * 3600, None if unread is None else []
     for f in _recent(walk(root, "rollout-*.jsonl", None, found), since):
         try:
