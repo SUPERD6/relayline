@@ -13,6 +13,7 @@ import difflib
 import json
 import os
 import re
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -374,7 +375,14 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS) -> str:
             out.append(ln)
             used += len(ln)
         parts.append("\n".join(out))
-    for extra in (context_changes(root, reader), project.delta_text(root, vendor_of(reader))):
+    for step in (lambda: context_changes(root, reader), lambda: project.delta_text(root, vendor_of(reader))):
+        try:
+            extra = step()
+        except Exception as e:  # noqa: BLE001 — the messages above are marked read: losing them here is for good (#889)
+            if not parts:
+                raise
+            print(f"ccx turn: a step failed, showing the rest ({type(e).__name__})", file=sys.stderr)
+            continue
         if not extra:
             continue
         if used + len(extra) > budget:

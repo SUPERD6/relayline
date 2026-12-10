@@ -2,7 +2,9 @@
 
 Every comparison is against the whole-file read the hook used to do: `context._last_turn_claude(path)` without a state
 file, and `context_share.turn_delta` with `_new_events` made to fail (which is the whole-file path it falls back to)."""
+import argparse
 import contextlib
+import io
 import json
 import os
 import random
@@ -14,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_ccx import Env, ROOT
-from ccx import context, context_share as cs, hookbudget, tailread, wake
+from ccx import board, context, context_share as cs, hookbudget, project, tailread, wake
 from ccx.commands import board as cboard
 from ccx.config import paths
 
@@ -556,6 +558,43 @@ class TestTurnOutput(Env):
         with mock.patch.object(cs, "turn_delta", side_effect=RuntimeError("boom")):
             with self.assertRaises(RuntimeError):                                    # nothing taken: as before
                 cboard.turn_output("claude", self.data, 1)
+
+    def turn(self):
+        """`ccx turn` as the hook runs it: (stdout, stderr)."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(cboard.sys, "stdin", io.StringIO(json.dumps(self.data))), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(cboard.cmd_turn(argparse.Namespace(as_="claude", threshold=1)), 0)
+        return out.getvalue(), err.getvalue()
+
+    def test_a_failing_hint_costs_only_the_hint(self):                                # #889
+        for late in (True, False):                          # with a finished-run notice, and without (all was lost)
+            with self.subTest(late=late):
+                if not late:
+                    (self.wd / "n0.json").unlink(missing_ok=True)
+                board.post(self.root, "codex", "claude", f"msg late={late}")
+                with mock.patch.object(context, "hint", side_effect=RuntimeError("secret detail")):
+                    out, err = self.turn()
+                self.assertIn(f"msg late={late}", out)
+                self.assertEqual("[ccx: run abc finished]" in out, late)
+                self.assertIn("hint skipped (RuntimeError)", err)           # a trace to look up, type name only
+                self.assertNotIn("secret detail", out + err)
+
+    def test_a_later_step_that_fails_keeps_the_messages_already_read(self):           # #889, same root cause
+        (self.wd / "n0.json").unlink()
+        for target, name in ((cs, "turn_delta"), (project, "delta_text")):
+            with self.subTest(name):
+                board.post(self.root, "codex", "claude", f"before {name}")
+                with mock.patch.object(target, name, side_effect=RuntimeError("boom")):
+                    out, err = self.turn()
+                self.assertIn(f"before {name}", out)
+                self.assertIn("RuntimeError", err)
+
+    def test_with_a_working_hint_the_output_is_the_parts_and_nothing_else(self):
+        (self.wd / "n0.json").unlink()
+        with mock.patch.object(cs, "turn_delta", return_value="[ccx: delta line]"), \
+                mock.patch.object(context, "hint", return_value="[ccx: hint line]"):
+            self.assertEqual(self.turn(), ("[ccx: delta line]\n\n[ccx: hint line]\n", ""))
 
     def test_a_sub_agent_turn_takes_no_notice(self):
         with mock.patch.dict(os.environ, {"CCX_DEPTH": "1"}):
