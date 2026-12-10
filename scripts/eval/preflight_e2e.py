@@ -38,6 +38,7 @@ from tasks import by_id  # noqa: E402
 sys.path.insert(0, str(ROOT))
 from ccx import ledger  # noqa: E402
 from ccx.config import Paths  # noqa: E402
+from ccx.runners import pid_alive  # noqa: E402
 
 OUT = ROOT / ".ccx" / "eval" / "preflight.jsonl"
 CCX = [sys.executable, str(ROOT / "ccx.py")]
@@ -58,6 +59,7 @@ class Preflight:
         self.hub.mkdir(parents=True, exist_ok=True)
         self.env = {**lead_env(), "CCX_HUB": str(self.hub), "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1"}
         self.state: dict = {}
+        self.exit_wait = 60.0                             # how long the stop step waits for the run's ccx to exit
 
     def ccx(self, *args: str, cwd: Path, timeout: int = 900) -> tuple[int, dict, str]:
         try:
@@ -77,6 +79,20 @@ class Preflight:
 
     def spent(self) -> float:
         return round(sum(r.get("ae_usd") or 0 for r in self.rows()), 4)
+
+    def wait_ccx_exit(self, run_id: str) -> str:
+        """`ccx stop` returns once run.json is final; the run's ccx writes its ledger row after that (#955), so the
+        row is only settled once that process has exited. "exited", "timeout" (still alive after `exit_wait`
+        seconds) or "no_pid" (the record names none: nothing to wait for). The caller reads the ledger either way."""
+        pid = self.record(run_id).get("ccx_pid")
+        if not pid:
+            return "no_pid"
+        end = time.monotonic() + self.exit_wait
+        while pid_alive(pid):
+            if time.monotonic() >= end:
+                return "timeout"
+            time.sleep(0.25)
+        return "exited"
 
     # ------------------------------------------------------------------ steps
     def delegate(self) -> dict:
@@ -117,6 +133,7 @@ class Preflight:
             time.sleep(0.5)
         time.sleep(1.5)                                  # stop it part way (a live run of 5 files was done in 6 s)
         _, out, _ = self.ccx("stop", rid, cwd=repo)
+        ccx_exit = self.wait_ccx_exit(rid)
         rec = self.record(rid)
         rows = [r for r in self.rows() if r.get("run_id") == rid]
         tokens = sum(sum((r.get("usage4") or {}).values()) for r in rows)
@@ -126,7 +143,10 @@ class Preflight:
         same = bool(rec.get("session_id")) and again.get("session_id") == rec.get("session_id")
         ok = (rec.get("state"), rec.get("kind")) == ("stopped", "user_stopped") and len(rows) == 1 and same \
             and bool(res2.get("ok"))
-        return {"ok": ok, "run_id": rid, "stop": out, "state": rec.get("state"), "kind": rec.get("kind"),
+        # `ok` does not look at ccx_exit: unless it is "exited", the ledger may not be settled yet, so check this
+        # step's result by hand
+        return {"ok": ok, "run_id": rid, "stop": out, "ccx_exit": ccx_exit,
+                "state": rec.get("state"), "kind": rec.get("kind"),
                 "ledger_rows": len(rows), "tokens_counted": tokens, "ae_usd": rows[0].get("ae_usd") if rows else None,
                 "resumed_run": res2.get("run_id"), "same_session": same, "resume_status": res2.get("status"),
                 "err": err2 if rc2 not in (0, 2) else ""}
