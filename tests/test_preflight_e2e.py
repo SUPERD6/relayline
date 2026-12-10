@@ -49,28 +49,30 @@ class TestPreflightSteps(Env):
 
     def slow_ledger(self, pf, seconds):
         """Every ccx the script starts takes `seconds` before writing a ledger row, so the stopped run's row is
-        always still unwritten when `ccx stop` returns (#955). Test-only: a sitecustomize.py on PYTHONPATH."""
-        site, mark = self.work / "slow", self.work / "slow" / "delayed"
+        always still unwritten when `ccx stop` returns (#955). Test-only: a sitecustomize.py on PYTHONPATH.
+        Returns the folder; each delayed row leaves a `delayed-<run id>` file in it."""
+        site = self.work / "slow"
         site.mkdir()
         (site / "sitecustomize.py").write_text(
             "import sys, time\n"
             f"sys.path.insert(0, {str(EVAL.parent.parent)!r})\n"
             "from ccx import ledger\n"
             "real = ledger.append\n"
-            "def append(*args, **kw):\n"
+            "def append(p, record):\n"
+            f"    open({str(site / 'delayed-')!r} + record['run_id'], 'w').close()\n"
             f"    time.sleep({seconds})\n"
-            f"    open({str(mark)!r}, 'w').close()\n"
-            "    return real(*args, **kw)\n"
+            "    return real(p, record)\n"
             "ledger.append = append\n", encoding="utf-8")
         pf.env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(site), pf.env.get("PYTHONPATH"))))
-        return mark
+        return site
 
     def test_stop_then_resume(self):
         pf = self.pf()
         pf.env.update(FAKE_STATUS="hang", FAKE_HANG_S="8")
-        mark = self.slow_ledger(pf, 3)
+        site = self.slow_ledger(pf, 3)
         s = pf.stop()
-        self.assertTrue(mark.exists(), "the delay was not applied: the window was not exercised")
+        self.assertTrue((site / f"delayed-{s['run_id']}").exists(),     # the stopped run's row, not the resume's
+                        "the stopped run's row was not delayed: the window was not exercised")
         self.assertTrue(s["ok"], s)
         self.assertEqual((s["state"], s["kind"], s["ledger_rows"]), ("stopped", "user_stopped", 1))
         self.assertGreater(s["tokens_counted"], 0)            # the fake's session file: what it spent before the stop

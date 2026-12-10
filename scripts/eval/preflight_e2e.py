@@ -143,6 +143,8 @@ class Preflight:
         same = bool(rec.get("session_id")) and again.get("session_id") == rec.get("session_id")
         ok = (rec.get("state"), rec.get("kind")) == ("stopped", "user_stopped") and len(rows) == 1 and same \
             and bool(res2.get("ok"))
+        # `ok` does not look at ccx_exit: unless it is "exited", the ledger may not be settled yet, so check this
+        # step's result by hand
         return {"ok": ok, "run_id": rid, "stop": out, "ccx_exit": ccx_exit,
                 "state": rec.get("state"), "kind": rec.get("kind"),
                 "ledger_rows": len(rows), "tokens_counted": tokens, "ae_usd": rows[0].get("ae_usd") if rows else None,
