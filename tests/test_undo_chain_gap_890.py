@@ -452,6 +452,46 @@ def test_a_chain_gap_whose_names_are_not_all_strings_joins_nothing_and_does_not_
     assert undo(p, FIRST, apply=True)["applied"] is True                        # undoing the first run still works
 
 
+# C-quoted forms that cannot be read back: not UTF-8, a broken \x escape, a trailing backslash (#949)
+UNDECODABLE = [r'"\377"', r'"\x"', '"a\\"']
+
+
+@pytest.mark.parametrize("bad", UNDECODABLE)
+def test_a_chain_gap_name_that_cannot_be_decoded_joins_nothing_and_does_not_fail(env, bad):
+    repo, p, _ = after_cache(env)                                                # (#949)
+    f = p.runs / SECOND / "undo.json"
+    rec = json.loads(f.read_text(encoding="utf-8"))
+    rec["chain_gap"]["added"].append(bad)
+    f.write_text(json.dumps(rec), encoding="utf-8")
+    dry = undo(p, FIRST)
+    assert "also_undone" not in dry and "went on from this one" in json.dumps(dry)
+    assert "__pycache__/mine.cpython-311.pyc" in dry["left_alone"]
+    assert undo(p, FIRST, apply=True)["applied"] is True
+
+
+@pytest.mark.parametrize("bad", UNDECODABLE)
+def test_an_undecodable_chain_gap_name_on_a_link_of_the_resumes_chain_does_not_fail(env, bad):
+    repo, p, _ = after_cache(env)                                                # (#949)
+    third = resume(repo, p, THIRD, SECOND)                                       # tree unchanged: joins SECOND's chain
+    assert third["chain_from"] == SECOND
+    third["chain_gap"] = {"after": SECOND, "added": [bad]}                       # only a damaged record has this
+    (p.runs / THIRD / "undo.json").write_text(json.dumps(third), encoding="utf-8")
+    assert undo(p, FIRST)["also_undone"] == [SECOND, THIRD]                      # SECOND's own record is whole
+
+
+def test_a_chain_gap_with_a_c_quoted_name_still_joins(env):
+    repo, p = env                                                                # (#949)
+    _git(repo, "config", "core.quotepath", "true")
+    first_run(repo, p)
+    cache(repo, "__pycache__/a b é.pyc")
+    snap = resume(repo, p, SECOND, FIRST)
+    assert snap["chain_gap"]["added"] == [r'"__pycache__/a b \303\251.pyc"']     # as `git ls-files` lists it
+    dry = undo(p, FIRST)
+    assert dry["also_undone"] == [SECOND] and "__pycache__/a b é.pyc" not in dry["move_aside"]
+    assert undo(p, FIRST, apply=True)["applied"] is True
+    assert (repo / "__pycache__" / "a b é.pyc").exists()
+
+
 @pytest.mark.parametrize("with_run", [["20261209-100002-r890b"], {"a": 1}, 5, True, None])
 def test_an_undone_with_that_is_not_a_run_id_keeps_the_run_out_and_does_not_fail(env, with_run):
     repo, p, _ = after_cache(env)                                                # (#943)

@@ -1174,16 +1174,30 @@ def _gap_ok(snap: dict) -> bool:
     be left alone: when in doubt, nothing joins)."""
     g = snap.get("chain_gap")
     return (isinstance(g, dict) and isinstance(g.get("after"), str) and isinstance(g.get("added"), list)
-            and all(isinstance(n, str) for n in g["added"]))
+            and len(_gap_added(snap)) == len(g["added"]))
 
 
 def _gap_added(snap: dict) -> list[str]:
-    """The names in a run's `chain_gap.added`: only the string items of it, in order ([] when it is missing or not a
-    list at all). A damaged record must not make `ccx undo` fail; the record as a whole is judged by `_gap_ok`
-    (a list with a non-string item does not pass it, so such a run is not taken along)."""
+    """The names in a run's `chain_gap.added`: only the items `_unquote` can read, in order ([] when it is missing or
+    not a list at all). A damaged record must not make `ccx undo` fail. On the resume that broke the chain (no
+    `chain_from`) the record as a whole is judged by `_gap_ok`: a list with any other item does not pass it, so that
+    run is not taken along. A later link of that resume's chain (has `chain_from`; only a damaged record carries a
+    `chain_gap` there) is not judged by `_gap_ok`: it is taken along as usual, and `undo()` just drops the bad items."""
     g = snap.get("chain_gap")
     added = g.get("added") if isinstance(g, dict) else None
-    return [n for n in added if isinstance(n, str)] if isinstance(added, list) else []
+    return [n for n in added if _readable(n)] if isinstance(added, list) else []
+
+
+def _readable(name: object) -> bool:
+    """A string that `_unquote` takes: a damaged record may hold C quotes around bytes that are not UTF-8, or around
+    a broken escape (both raise a ValueError)."""
+    if not isinstance(name, str):
+        return False
+    try:
+        _unquote(name)
+    except ValueError:
+        return False
+    return True
 
 
 def _may_join(p: Paths, names: list[str], group: set[str]) -> bool:
