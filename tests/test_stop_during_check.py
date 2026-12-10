@@ -63,7 +63,7 @@ class TestStopDuringCheck(StopEnv):
         return [c for c in self.calls() if c["agent"] == "codex"]
 
     def stop_in_check(self, **start):
-        """A stop while the check runs; nobody lets the check go. Returns the finished record."""
+        """A stop while the check runs; nobody lets the check go. Returns the record of the run whose ccx has exited."""
         run_id = self.start(self.gate_check(), **start)
         started = self.work.parent / "gate-828.started"
         self.assertTrue(wait_for(started.exists), "the check never started")
@@ -75,7 +75,8 @@ class TestStopDuringCheck(StopEnv):
         rec = self.finished(run_id, 15)                          # the gate stays shut: the check alone runs 40 s
         self.assertTrue(rec, "the stop did not end the check")
         self.assertTrue(wait_for(lambda: not pid_alive(check_pid), 10), "the check's process survived the stop")
-        return run_id, rec
+        self.wait_ccx_exit(rec)                                  # #950: the ledger row comes after run.json
+        return run_id, self.record(run_id)
 
     def check_interrupted(self, run_id, rec):
         self.assertEqual((rec["state"], rec["kind"], rec["ok"], rec["stop_requested"]),
@@ -128,9 +129,7 @@ class TestStopDuringCheck(StopEnv):
         self.review_gate.write_text("go", encoding="utf-8")
         rec = self.finished(run_id)
         self.assertTrue(rec, "the run never ended")
-        # wait for the background ccx to exit: only then is "no fix round" settled
-        ccx_pid = rec["ccx_pid"]
-        self.assertTrue(wait_for(lambda: not pid_alive(ccx_pid), 20), "the run's ccx did not exit")
+        self.wait_ccx_exit(rec)              # only then are "no fix round" and the ledger row settled
         return run_id, self.record(run_id)
 
     def check_stopped_in_review(self, run_id, rec, verdict):
