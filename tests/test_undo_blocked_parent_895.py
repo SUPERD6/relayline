@@ -283,3 +283,115 @@ def test_the_folder_refusal_names_the_piece_in_its_rerun_command(env):
     out = undo(p, RID, apply=True, piece="one")
     assert "folders now" in out["refused"]
     assert f"`ccx undo {RID} --apply --piece one` again" in out["refused"]
+
+
+# ---- #900: the new files to move aside go through their folders too ------------------------------------------------
+ONLY_JUNCTION = pytest.mark.skipif(os.name != "nt", reason="git lists the files behind a Windows junction; behind a "
+                                                           "symlink it lists only the link")
+
+
+def link_with_new_file(repo):
+    """The #900 issue's run: `d/` is now a link out of the repository, where x.txt has the same content (so git sees
+    the tracked file unchanged) and a file nobody tracks was written."""
+    outside = repo.parent / "outside900"
+    outside.mkdir()
+    (outside / "x.txt").write_text("orig\n", encoding="utf-8")
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    (repo / "d" / "x.txt").unlink()
+    (repo / "d").rmdir()
+    _link_folder(repo / "d", outside)
+    (outside / "extra.txt").write_text("outside the repository\n", encoding="utf-8")
+    return outside
+
+
+def assert_outside_kept(repo, outside):
+    assert sorted(f.name for f in outside.iterdir()) == ["extra.txt", "x.txt"]
+    assert text(outside / "extra.txt") == "outside the repository\n"
+    assert os.path.samefile(repo / "d", outside)
+
+
+@ONLY_JUNCTION
+def test_new_files_behind_a_junction_are_not_moved_out_of_it(env):
+    repo, p, run_dir = env
+    outside = link_with_new_file(repo)
+    end(repo, run_dir)
+    dry = undo(p, RID)
+    assert dry["move_aside"] == ["d/extra.txt"] and dry["restore"] == ["mine.py"]
+    assert "new files to move aside that are not real folders now: d." in dry["warning"]
+    out = assert_refused(repo, p, run_dir, "d", wrong=True)
+    assert "new files to move aside" in out["refused"] and "tracked files to put back" not in out["refused"]
+    assert_outside_kept(repo, outside)                      # (assert_refused: no .ccx/, so no copy of it either)
+
+
+@ONLY_JUNCTION
+def test_a_piece_with_a_new_file_behind_a_junction_is_refused_too(env):
+    repo, p, run_dir = env
+    outside = link_with_new_file(repo)
+    end(repo, run_dir, pieces=[{"id": "one", "paths": ["d/extra.txt", "mine.py"]}])
+    out = assert_refused(repo, p, run_dir, "d", piece="one")
+    assert f"`ccx undo {RID} --apply --piece one` again" in out["refused"]
+    assert_outside_kept(repo, outside)
+
+
+@pytest.mark.parametrize("kind", ["file", "link"])
+def test_a_new_files_folder_replaced_during_the_copies_refuses_before_anything_moves(env, monkeypatch, kind):
+    repo, p, run_dir = env
+    outside = repo.parent / "outside900"
+    outside.mkdir()
+    (outside / "made.txt").write_text("not part of the repository\n", encoding="utf-8")
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "made.txt").write_text("by agent\n", encoding="utf-8")
+    end(repo, run_dir)
+
+    def replace_sub():
+        (repo / "sub" / "made.txt").unlink()
+        (repo / "sub").rmdir()
+        if kind == "file":
+            (repo / "sub").write_text("appeared late\n", encoding="utf-8")
+        else:
+            _link_folder(repo / "sub", outside)
+    _appears_while_copying(monkeypatch, replace_sub, before=False)
+    out = undo(p, RID, apply=True, wrong=True)
+    assert out["applied"] is False
+    assert out["refused"].startswith("not applied, no file was put back or moved: ")
+    assert "new files to move aside that are not real folders now: sub." in out["refused"]
+    assert f"ccx undo {RID} --apply" in out["refused"]
+    assert out["refused"].endswith(f"The copies already made are in {repo / '.ccx' / 'undo' / RID}")
+    assert text(repo / "mine.py") == "by agent\n"                      # copied, not put back
+    assert text(outside / "made.txt") == "not part of the repository\n"          # not moved out of there
+    assert not (repo / ".ccx" / "undo" / RID / "sub").exists()
+    assert not (run_dir / "undone.json").exists()
+
+
+def test_new_files_in_real_folders_are_moved_aside_as_before(env):
+    repo, p, run_dir = env
+    (repo / "d" / "new.txt").write_text("beside a tracked file\n", encoding="utf-8")
+    (repo / "e" / "f").mkdir(parents=True)
+    (repo / "e" / "f" / "deep.txt").write_text("in new folders\n", encoding="utf-8")
+    end(repo, run_dir)
+    dry = undo(p, RID)
+    assert "not real folders" not in dry["warning"]
+    out = undo(p, RID, apply=True)
+    assert "refused" not in out and out["applied"] is True
+    assert out["move_aside"] == ["d/new.txt", "e/f/deep.txt"]
+    trash = repo / ".ccx" / "undo" / RID
+    assert text(trash / "d" / "new.txt") == "beside a tracked file\n"
+    assert text(trash / "e" / "f" / "deep.txt") == "in new folders\n"
+    assert not (repo / "d" / "new.txt").exists() and not (repo / "e" / "f" / "deep.txt").exists()
+
+
+@ONLY_JUNCTION
+def test_a_new_link_that_is_itself_what_gets_moved_is_not_refused(env):
+    """git lists a junction to a repository as `name/`: the junction is moved, nothing behind it."""
+    repo, p, run_dir = env
+    outside = repo.parent / "outside900"
+    outside.mkdir()
+    _git(outside, "init", "-q")
+    (outside / "x.txt").write_text("another repository\n", encoding="utf-8")
+    _link_folder(repo / "lnk", outside)
+    end(repo, run_dir)
+    assert undo(p, RID)["move_aside"] == ["lnk/"]
+    out = undo(p, RID, apply=True)
+    assert "refused" not in out and out["applied"] is True
+    assert not os.path.lexists(repo / "lnk") and (outside / "x.txt").is_file()

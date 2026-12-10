@@ -1310,6 +1310,22 @@ def _in_way(blocked: list[str]) -> str:
             "repository (#895)")
 
 
+def _aside_blocked(repo: Path, new_files: list[str], named: list[str]) -> list[str]:
+    """#900: what is in the way above the new files to move aside, except what is `named` already (for the files to put
+    back). git lists a nested repository, or a link to one, as `dir/`: that entry is what gets moved, not a folder
+    above it, so the trailing slash is dropped."""
+    return [b for b in _blocked_parents(repo, [n.rstrip("/") for n in new_files]) if b not in named]
+
+
+def _in_the_way(blocked: list[str], aside: list[str]) -> str:
+    said = [_in_way(blocked)] if blocked else []
+    if aside:
+        said.append(f"paths above new files to move aside that are not real folders now: {_names(aside)}. A file, a "
+                    "symlink or a junction is there, and the files would be moved through it: through a link, they "
+                    "would come from outside the repository (#900)")
+    return ". Also: ".join(said)
+
+
 def _way_out(again: str) -> str:
     return ("Move it out of the repository (for a link or junction, copy what you need and remove only the link, not "
             f"what it points to), then run {again}")
@@ -1590,6 +1606,7 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     foreign = (_undo_foreign(p, run_id, snap, repo, restore, new_files, piece, tuple(sorted(joined)))
                if not git_failed else None)
     blocked = _blocked_parents(repo, restore)     # also when git_failed: the checkout below would still run
+    aside = _aside_blocked(repo, new_files, blocked)              # #900: moving them goes through their folders too
     if foreign and blocked:                       # so the warning does not say these are restored: nothing is
         foreign["deleted"] = [r for r in foreign["deleted"] if not _inside(r, blocked)]
     note = (_foreign_warning(run_id, foreign, base, late_tracked, late_new, carried, told,
@@ -1608,9 +1625,9 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     if odd:
         out["warning"] += (". There is something at these tracked paths that is neither a file nor a link, so it cannot "
                            f"be copied first and --apply does not put back: {_names(odd)}")
-    if blocked:
-        out["warning"] += (f". {_in_way(blocked)}; --apply refuses to run until you move it out of the repository (for "
-                           "a link or junction, remove only the link, not what it points to)")
+    if blocked or aside:
+        out["warning"] += (f". {_in_the_way(blocked, aside)}; --apply refuses to run until you move it out of the "
+                           "repository (for a link or junction, remove only the link, not what it points to)")
     if git_failed:
         # git could not list them (base commit gone after a gc or rebase, repo moved): say so, never "nothing to undo"
         out["git_error"] = (f"git could not list the run's files (diff exit {rc_d}, ls-files exit {rc_u}; base "
@@ -1645,8 +1662,8 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         why.append(f"these tracked paths are folders now: {_names(foreign['dirs'])}. Putting the file back would "
                    "delete the folder with everything in it. Move the folder out of the repository (or copy it away), "
                    f"then run {again}")
-    if blocked:                                    # #895: the same, the other way round
-        why.append(f"{_in_way(blocked)}. {_way_out(again)}")
+    if blocked or aside:                           # #895, #900: the same, the other way round
+        why.append(f"{_in_the_way(blocked, aside)}. {_way_out(again)}")
     if apply and why:
         out["refused"] = "not applied, nothing was changed: " + ". Also: ".join(why)
         return out
@@ -1665,10 +1682,13 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
             except OSError:
                 not_restored.append(rel)
         # #895: the copies can take seconds: look again right before the checkout. All of `restore`, not only what
-        # was copied: a blocker that made a copy fail refuses the whole apply too. Only copies exist so far
+        # was copied: a blocker that made a copy fail refuses the whole apply too. #900: the new files as well.
+        # Only copies exist so far
         late = _blocked_parents(repo, restore)
-        if late:
-            out["refused"] = (f"not applied, no file was put back or moved: {_in_way(late)}. {_way_out(again)}"
+        late_aside = _aside_blocked(repo, new_files, late)
+        if late or late_aside:
+            out["refused"] = (f"not applied, no file was put back or moved: {_in_the_way(late, late_aside)}. "
+                              f"{_way_out(again)}"
                               + (f". The copies already made are in {trash}" if backed_up else ""))
             return out
         todo = [x for x in restore if x not in not_restored]
