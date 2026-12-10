@@ -386,6 +386,10 @@ class Sandbox:
                  "--output=globhit.txt": "tracked, looks like an option\n", "-c": "dash c\n", "-O": "dash O\n"}
         for name, body in files.items():
             (r / name).write_text(body, encoding="utf-8", newline="\n")
+        # no background maintenance: `git commit` can start `git maintenance run --auto`, which creates and deletes
+        # .git/objects/maintenance.lock while the copytree below is listing the repo (#893, as #860 on macOS)
+        (self.work / "home" / "gitconfig").write_text("[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+                                                      encoding="utf-8", newline="")
         self._git("-c", "init.defaultBranch=main", "init", "-q")
         self._git("add", "-A")
         self._git("commit", "-q", "-m", "one")
@@ -404,7 +408,8 @@ class Sandbox:
         # wait it out and let one status settle the index, so a later write means a command did it
         time.sleep(1.2)
         subprocess.run(["git", "status"], cwd=self.repo, env=self.env, capture_output=True, timeout=60)
-        shutil.copytree(self.work, self.pristine, symlinks=True)
+        shutil.copytree(self.work, self.pristine, symlinks=True,
+                        ignore=shutil.ignore_patterns("*.lock"))             # belt and braces for #893
 
     def _sign_head(self) -> None:
         """Make HEAD a commit that carries a (fake) gpg signature and point gpg.program at a script that leaves a marker
