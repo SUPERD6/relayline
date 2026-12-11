@@ -390,8 +390,8 @@ def has_codex_session(session: str, compressed: bool = False, home: Path | None 
         return True
     # Only compressed ones: a Node too old for them says so only when asked to read one.
     from .config import paths
-    list(rolloutcache.read(root, [p for _, _, p in found], paths().state / "codex-zst-usage"))
-    return rolloutcache.available()
+    recs = [r for _, r in rolloutcache.read(root, [p for _, _, p in found], paths().state / "codex-zst-usage")]
+    return any(r["why"] != "no_decoder" for r in recs)     # all "no decoder": not read, so not there
 
 
 def codex_threads(hours: float = 48, limit: int = 15, home: Path | None = None,

@@ -32,7 +32,8 @@ _NOT_KEPT = ("no_decoder", "total_timeout", "unreadable")   # about this run or 
 _STEM = ".jsonl.zst"
 _memo: dict[tuple, dict] = {}   # in this process: `ccx trial report` asks once per delegated run
 _decoded = False                # a file has gone through the decoder in this process
-_unusable = False               # the decoder gave nothing at all (e.g. a Node too old): as if there were none
+_unusable = False               # the decoder gave nothing at all (e.g. a Node too old) and nothing was read before: as if there were none
+                                # (once something was read, available() stays true: see there)
 _cached = False                 # something an earlier decoder had read was taken from the cache in this process
 
 

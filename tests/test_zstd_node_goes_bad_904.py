@@ -6,13 +6,16 @@ use what was read (in this process or in the cache), and count only the files th
 """
 from __future__ import annotations
 
+import os
 import time
+from pathlib import Path
 
 import pytest
 
-from ccx import rolloutcache, usage, zstdlines
-from test_zstd_usage_904 import (UUID, cache_dir, fake, files_by_name, for_the_fake_node,  # noqa: F401 (fixtures)
-                                 goes_bad_after_the_first_batch, node_layer, read, rollout, zst)
+from ccx import cli, rolloutcache, trial, usage, zstdlines
+from ccx.config import Paths
+from test_zstd_usage_904 import (UUID, cache_dir, delegated, fake, files_by_name, for_the_fake_node,  # noqa: F401 (fixtures)
+                                 goes_bad_after_the_first_batch, next_command, node_layer, read, rollout, run, zst)
 
 
 def test_what_this_process_read_still_counts_after_the_node_went_bad(node_layer, monkeypatch):
@@ -54,9 +57,41 @@ def test_a_node_bad_from_the_start_still_leaves_the_commands_as_they_were(node_l
 
 
 def test_the_window_is_still_applied_to_remembered_files(node_layer, monkeypatch):
-    for_the_fake_node(1, rollout(UUID.format(1)))
+    now = time.time()
+    for_the_fake_node(1, rollout(UUID.format(1), ts=now - 60))
     goes_bad_after_the_first_batch(monkeypatch)
     read()
-    since = time.time() + 3600                                # nothing in this window
-    events, _ = usage.codex_events(since, set(), compressed=True)
+    # the file is in the window (changed after `since`), but its events (at now - 60) are not
+    events, _ = usage.codex_events(now - 30, set(), compressed=True)
     assert events == []
+
+
+def test_an_old_lead_file_the_decoder_could_not_read_is_unmeasured_even_after_a_cache_hit(fake, capsys):
+    """The cache served another file in this command; the lead's own old file gets no decoder: not a zero spend."""
+    p = Paths(Path(os.environ["CCX_HUB"]))
+    t = trial.start(p, 7)
+    zst(1)
+    read()                                                        # into the cache
+    next_command()
+    f = zst(2, age_days=2)
+    delegated(p, t, "r1", UUID.format(2))
+    fake.outcomes[f.name] = ("fail", "no_decoder")
+    [u] = run(capsys, "trial", "report")["unmeasured"]
+    assert u["why"].startswith("no lead turns found and no session file for it")
+    assert usage.has_codex_session(UUID.format(2), True) is False
+
+
+def test_the_notes_say_could_not_be_read_in_full_once_something_was_read(fake, capsys):
+    """A Node too old from the start, but the cache has older results: the notes no longer say "were not read"."""
+    p = Paths(Path(os.environ["CCX_HUB"]))
+    t = trial.start(p, 7)
+    zst(1)
+    read()
+    next_command()
+    new = zst(2)
+    delegated(p, t, "r1", UUID.format(1))
+    fake.outcomes[new.name] = ("fail", "no_decoder")
+    next_command()
+    assert cli.main(["trial", "report", "--markdown"]) in (0, None)
+    out = capsys.readouterr().out
+    assert "could not be read in full" in out and "were not read" not in out
