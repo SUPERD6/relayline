@@ -7,6 +7,7 @@ import locale
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -337,8 +338,11 @@ def _job_api():
 
 
 def _tree_job_new():
-    """(a new Job Object handle, "") on Windows, made before the check's Popen; (None, why) if it cannot be made;
-    (None, "") on POSIX, which has no such thing."""
+    """(a new Job Object handle, "") on Windows, made before the check's Popen; (None, why) if it cannot be made.
+    Linux (#959): (a _TreeMark, "") when /proc can be read as ours, else (None, why). (None, "") elsewhere."""
+    if _linux():
+        why = _proc_scan_unavailable()
+        return (None, why) if why else (_TreeMark(), "")
     if os.name != "nt":
         return None, ""
     try:
@@ -354,7 +358,11 @@ def _tree_job_new():
 
 def _tree_job_add(job, pid: int) -> str:
     """Put a just-started process in the job; "" or why not. The caller's Popen still holds the process, so the pid is
-    not anyone else's."""
+    not anyone else's. Linux: notes when the root started instead, and always gives "" (no fallback: the caller's
+    poll() for one is Windows only)."""
+    if isinstance(job, _TreeMark):
+        job.start = _start_of(pid)
+        return ""
     try:
         k, ct = _JOB_API
         h = k.OpenProcess(0x0101, False, int(pid))                  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
@@ -371,7 +379,10 @@ def _tree_job_add(job, pid: int) -> str:
 
 
 def _tree_job_end(job) -> None:
-    """End every process in the job; the handle stays open (closed once, by _tree_job_close). Harmless to repeat."""
+    """End every process in the job; the handle stays open (closed once, by _tree_job_close). Harmless to repeat.
+    Linux: nothing (#959 only reports what is left, it ends nothing)."""
+    if isinstance(job, _TreeMark):
+        return
     try:
         _JOB_API[0].TerminateJobObject(job, 1)
     except Exception:  # noqa: BLE001
@@ -379,11 +390,230 @@ def _tree_job_end(job) -> None:
 
 
 def _tree_job_close(job) -> None:
-    """Close the handle; the processes in the job keep running (no kill-on-close)."""
+    """Close the handle; the processes in the job keep running (no kill-on-close). Linux: nothing to close."""
+    if isinstance(job, _TreeMark):
+        return
     try:
         _JOB_API[0].CloseHandle(job)
     except Exception:  # noqa: BLE001
         pass
+
+# #959, Linux only: a process in a check that moved to a session or process group of its own is not reached by
+# kill_tree (killpg). ccx does not end it (the maintainer chose "report only", 2026-12-11), but says it is left: the
+# check's environment carries a token of its own, and after a timeout or a stop ccx reads /proc for processes that
+# still carry it. Nothing here sends a signal. Any failure leaves today's behaviour (no report), never a failed check.
+CHECK_TREE_VAR = "CCX_CHECK_TREE"
+LEFT_SCAN_SEC = 2.0             # the most a timeout or a stop waits for that reading
+LEFT_SHOWN = 10                 # pids written into the run record; the rest are counted
+_PROC_SCAN = None               # "" once /proc proved readable as ours, else why not (probed once per process)
+_BOOT = None                    # (boot time in Unix seconds, clock ticks per second), or () if unknown
+
+
+def _linux() -> bool:
+    return sys.platform.startswith("linux")
+
+
+class _TreeMark:
+    """What a Linux check's processes carry (`token`, in CCX_CHECK_TREE) and when its root started (clock ticks after
+    boot, or None if unknown: then nothing is left out by start time). Stands where Windows has its Job Object."""
+
+    def __init__(self):
+        import secrets
+        self.token, self.start = secrets.token_hex(16), None
+
+
+def _tree_job_env(job, env):
+    """The environment to start a check with: a copy carrying the token when `job` is a _TreeMark, else None (start as
+    asked). A token already there (ccx inside another ccx's check) is kept and this one appended after a colon, so the
+    outer check's report still finds what the inner one started. The caller's mapping is never changed."""
+    if not isinstance(job, _TreeMark):
+        return None
+    out = dict(os.environ if env is None else env)
+    old = out.get(CHECK_TREE_VAR)
+    out[CHECK_TREE_VAR] = f"{old}:{job.token}" if old else job.token
+    return out
+
+
+def _proc_self() -> tuple[str, str]:
+    """(readlink /proc/self, /proc/self/status): their own function, so a test can stand in for them."""
+    with open("/proc/self/status", encoding="utf-8", errors="replace") as f:
+        return os.readlink("/proc/self"), f.read()
+
+
+def _proc_scan_unavailable() -> str:
+    """"" if this process may read /proc to find a check's leftovers, else why not. Probed once and cached: /proc must
+    be this pid namespace's (/proc/self names this process, and NSpid has one value, ours: one mounted from another
+    namespace would give other numbers), and the directory, dir_fd reads and our own environ must work."""
+    global _PROC_SCAN
+    if _PROC_SCAN is None:
+        try:
+            _PROC_SCAN = _probe_proc()
+        except Exception as e:  # noqa: BLE001 — no report, today's behaviour
+            _PROC_SCAN = f"{type(e).__name__}: {e}"
+    return _PROC_SCAN
+
+
+def _probe_proc() -> str:
+    if not hasattr(os, "O_DIRECTORY") or os.open not in os.supports_dir_fd:
+        return "no O_DIRECTORY / dir_fd here"
+    me = str(os.getpid())
+    link, status = _proc_self()
+    if link != me:
+        return f"/proc/self is {link}, not this process ({me}): /proc belongs to another pid namespace"
+    ns = [line.split()[1:] for line in status.splitlines() if line.startswith("NSpid:")]
+    if ns != [[me]]:
+        return f"/proc/self/status NSpid is {ns[0] if ns else 'missing'}, not just {me}"
+    if os.getpid() not in _proc_pids():
+        return "this process is not listed in /proc"
+    fd = _proc_open(os.getpid())
+    try:
+        _proc_read(fd, "stat")
+        _proc_read(fd, "environ")
+    finally:
+        os.close(fd)
+    return ""
+
+
+def _proc_pids() -> list[int]:
+    return [int(n) for n in os.listdir("/proc") if n.isdigit()]
+
+
+def _proc_open(pid: int) -> int:
+    """An fd for /proc/<pid> itself: reads through it stay with that one process, whatever later takes its pid."""
+    return os.open(f"/proc/{int(pid)}", os.O_RDONLY | os.O_DIRECTORY)
+
+
+def _proc_read(fd: int, name: str) -> bytes:
+    f = os.open(name, os.O_RDONLY, dir_fd=fd)
+    try:
+        chunks = []
+        while True:
+            b = os.read(f, 65536)
+            if not b:
+                return b"".join(chunks)
+            chunks.append(b)
+    finally:
+        os.close(f)
+
+
+def _stat_fields(stat: bytes) -> tuple[str, int]:
+    """(comm, starttime) from /proc/<pid>/stat: comm is in parentheses and may hold any byte, so the fields after it
+    are read from the last ")"; starttime is field 22 (clock ticks after boot)."""
+    head, _, rest = stat.rpartition(b")")
+    comm = head.partition(b"(")[2].decode("utf-8", "replace")[:15]
+    return comm, int(rest.split()[19])
+
+
+def _start_of(pid: int) -> int | None:
+    try:
+        fd = _proc_open(pid)
+        try:
+            return _stat_fields(_proc_read(fd, "stat"))[1]
+        finally:
+            os.close(fd)
+    except Exception:  # noqa: BLE001 — unknown: nothing is left out by start time
+        return None
+
+
+def _carries(environ: bytes, token: str) -> bool:
+    """Does this environ (NUL-separated, as /proc gives it) hold `token` as one whole item of CCX_CHECK_TREE?"""
+    key = CHECK_TREE_VAR.encode() + b"="
+    return any(token in item[len(key):].decode("ascii", "replace").split(":")
+               for item in environ.split(b"\0") if item.startswith(key))
+
+
+def _left_one(pid: int, job) -> tuple[int, int, str] | None:
+    """(pid, starttime, comm) if this process carries the check's token and did not start before its root; None if
+    not, or if it cannot be read (another user's, not dumpable, gone)."""
+    try:
+        fd = _proc_open(pid)
+    except OSError:
+        return None
+    try:
+        comm, start = _stat_fields(_proc_read(fd, "stat"))
+        if job.start is not None and start < job.start:      # older than the check: not started by it
+            return None
+        return (pid, start, comm) if _carries(_proc_read(fd, "environ"), job.token) else None
+    except (OSError, ValueError, IndexError):
+        return None
+    finally:
+        os.close(fd)
+
+
+def _tree_left(job, wait: float = LEFT_SCAN_SEC) -> tuple[list[tuple[int, int, str]], bool]:
+    """(the processes still carrying the check's token, whether every one was read). Read by a daemon thread, at most
+    `wait` seconds: reading a process's environ can block while it is stuck (uninterruptible sleep), and a daemon
+    thread never keeps ccx from exiting. What the thread finds after the wait is dropped."""
+    import threading
+    found, lock, state = [], threading.Lock(), {"done": False, "late": False}
+    me = os.getpid()
+
+    def scan():
+        try:
+            for pid in _proc_pids():
+                hit = None if pid == me else _left_one(pid, job)
+                if hit:
+                    with lock:
+                        if state["late"]:
+                            return
+                        found.append(hit)
+            with lock:
+                state["done"] = True
+        except Exception:  # noqa: BLE001 — not done: reported as an unfinished look
+            pass
+
+    t = threading.Thread(target=scan, daemon=True, name="ccx-check-scan")
+    try:
+        t.start()
+    except RuntimeError:                       # "can't start new thread"
+        return [], False
+    t.join(wait)
+    with lock:
+        state["late"] = True
+        return list(found), state["done"]
+
+
+def _boot() -> tuple:
+    global _BOOT
+    if _BOOT is None:
+        try:
+            with open("/proc/stat", encoding="ascii", errors="replace") as f:
+                btime = next(int(line.split()[1]) for line in f if line.startswith("btime "))
+            _BOOT = (btime, os.sysconf("SC_CLK_TCK"))
+        except Exception:  # noqa: BLE001 — start times are then left out
+            _BOOT = ()
+    return _BOOT
+
+
+def _tree_job_left(job, how: str) -> tuple[tuple[int, bool] | None, str]:
+    """After a timeout or a stop (`how`): ((how many processes the check started are still running, whether ccx could
+    look at all of them), the run record's text naming them) on Linux; (None, "") elsewhere or on any failure."""
+    if not isinstance(job, _TreeMark):
+        return None, ""
+    try:
+        left, done = _tree_left(job)
+        left.sort(key=lambda x: (x[1], x[0]))
+        parts = []
+        if left:
+            boot = _boot()
+            from datetime import datetime, timezone
+
+            def started(ticks: int) -> str:
+                if not boot:
+                    return ""
+                at = datetime.fromtimestamp(boot[0] + ticks / boot[1], timezone.utc)
+                return f" started {at.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            shown = ", ".join(f"pid {pid}{started(start)} comm={comm}" for pid, start, comm in left[:LEFT_SHOWN])
+            more = f" (+{len(left) - LEFT_SHOWN} more)" if len(left) > LEFT_SHOWN else ""
+            parts.append(f"still running after the {how}, not ended by ccx (may include processes this check did "
+                         f"not start, and a pid may have been reused since: check the start time and name before "
+                         f"ending any): {shown}{more}")
+        if not done:
+            parts.append(f"the look for processes it started that are still running did not finish within "
+                         f"{LEFT_SCAN_SEC:g}s")
+        return (len(left), done), "; ".join(parts)
+    except Exception:  # noqa: BLE001 — no report, today's behaviour
+        return None, ""
 
 
 def pid_alive(pid: int | None) -> bool:
