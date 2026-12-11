@@ -191,8 +191,9 @@ def _commands(d: Path, files: set[str]) -> list[str]:
 
 
 def _journal_tail(d: Path, n: int = 3) -> list[str]:
+    from .memory import log_lines          # cut at the newline only: a record with U+2028 in it is one line (#1002)
     out = []
-    for line in _read(d / ".ccx" / "journal.jsonl", 400000).splitlines()[-n:]:
+    for line in log_lines(_read(d / ".ccx" / "journal.jsonl", 400000))[-n:]:
         try:
             e = json.loads(line)
         except ValueError:

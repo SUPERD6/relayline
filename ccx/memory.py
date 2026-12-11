@@ -93,9 +93,9 @@ def write_log_text(path: Path, text: str) -> None:
 def log_lines(text: str) -> list[str]:
     """The lines of a JSON-lines log, cut at "\\n" and nowhere else (#1002). `str.splitlines()` also cuts at U+2028,
     U+2029, U+0085 and a few control characters, and `json.dumps(ensure_ascii=False)` writes the first three as they
-    are: a record with one of them in its text was read as two halves, neither of them JSON. A "\\r" before the "\\n"
-    (a file written in text mode on Windows, then read in binary) is not part of the line; a "\\r" in the middle of
-    one stays (JSON escapes it, so a whole record has none). Blank lines are kept as empty strings, as `splitlines`
+    are: a record with one of them in its text was read as two halves, neither of them JSON. `read_log_text` reads in
+    text mode, which already turns "\\r\\n" into "\\n"; a "\\r" before the "\\n" of text handed in some other way is
+    dropped here as a safeguard only; a "\\r" in the middle of a line stays (JSON escapes it, so a record has none). Blank lines are kept as empty strings, as `splitlines`
     gave them; the last, empty piece after a final "\\n" is not a line."""
     lines = [ln[:-1] if ln.endswith("\r") else ln for ln in text.split("\n")]
     if lines and lines[-1] == "":

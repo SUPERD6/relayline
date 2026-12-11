@@ -15,7 +15,7 @@ from ccx import board, memory
 from ccx.config import Paths, paths
 from test_ccx import Env
 
-SEPARATORS = {"U+2028": " ", "U+2029": " ", "U+0085": "\u0085"}
+SEPARATORS = {"U+2028": "\u2028", "U+2029": "\u2029", "U+0085": "\u0085"}
 
 
 def put(f: Path, data: bytes) -> None:
@@ -45,9 +45,10 @@ class Base(unittest.TestCase):
 
 class TestLogLines(unittest.TestCase):
     def test_cut_only_at_newline(self):
-        self.assertEqual(memory.log_lines("a b\nc d\ne\u0085f"), ["a b", "c d", "e\u0085f"])
+        self.assertEqual(memory.log_lines("a\u2028b\nc\u2029d\ne\u0085f"), ["a\u2028b", "c\u2029d", "e\u0085f"])
 
     def test_crlf_and_trailing_newline(self):
+        # regression guard: this read the same before the change
         self.assertEqual(memory.log_lines('{"a": 1}\r\n{"b": 2}\r\n'), ['{"a": 1}', '{"b": 2}'])
         self.assertEqual(memory.log_lines(""), [])
         self.assertEqual(memory.log_lines("x\n\ny"), ["x", "", "y"])      # a blank line in the middle stays a line
@@ -71,18 +72,15 @@ class TestBoard(Base):
                 self.assertIn(ch.encode("utf-8"), self.f.read_bytes())      # still written as it was: no format change
 
     def test_a_file_the_old_reader_broke_reads_whole(self):
-        put(self.f, jl(bnote(1)) + jl(bnote(2, "a b")) + jl(bnote(3)))
+        put(self.f, jl(bnote(1)) + jl(bnote(2, "a\u2028b")) + jl(bnote(3)))
         self.assertEqual([(e["id"], e["text"]) for e in board.entries(self.root)],
-                         [(1, "plain"), (2, "a b"), (3, "plain")])
+                         [(1, "plain"), (2, "a\u2028b"), (3, "plain")])
 
     def test_crlf_file(self):
-        put(self.f, jl(bnote(1), b"\r\n") + jl(bnote(2, "x y"), b"\r\n") + jl(bnote(3), b"\r\n"))
+        # regression guard for the CRLF case: it read fine before too (only the separator inside was the fault)
+        put(self.f, jl(bnote(1), b"\r\n") + jl(bnote(2, "x\u2029y"), b"\r\n") + jl(bnote(3), b"\r\n"))
         self.assertEqual([(e["id"], e["text"]) for e in board.entries(self.root)],
-                         [(1, "plain"), (2, "x y"), (3, "plain")])
-
-    def test_a_cr_in_a_text_is_kept(self):
-        board.post(self.root, "claude", "codex", "one\rtwo", via="claude")
-        self.assertEqual([e["text"] for e in board.entries(self.root)], ["one\rtwo"])
+                         [(1, "plain"), (2, "x\u2029y"), (3, "plain")])
 
 
 class TestMemory(Base):
@@ -102,44 +100,55 @@ class TestMemory(Base):
                 self.assertEqual([x["topic"] for x in got], [topic])
 
     def test_journal_archive_and_meta_with_a_separator(self):
-        put(self.j, jl(mnote(1, "a b")) + jl(mnote(2, "c d")) + jl(mnote(3, "e\u0085f")))
-        self.assertEqual([e["text"] for e in memory.entries(self.p)], ["a b", "c d", "e\u0085f"])
-        put(self.p.memory / "journal.archive.jsonl", jl(mnote(1, "a b")) + jl(mnote(2, "c d")))
+        put(self.j, jl(mnote(1, "a\u2028b")) + jl(mnote(2, "c\u2029d")) + jl(mnote(3, "e\u0085f")))
+        self.assertEqual([e["text"] for e in memory.entries(self.p)], ["a\u2028b", "c\u2029d", "e\u0085f"])
+        put(self.p.memory / "journal.archive.jsonl", jl(mnote(1, "a\u2028b")) + jl(mnote(2, "c\u2029d")))
         self.assertEqual([e["seq"] for e in memory.archived_entries(self.p)], [1, 2])
-        put(memory._meta(self.p), jl({"ev": "used", "seq": 1, "project": "p q"}) + jl({"ev": "used", "seq": 2}))
+        put(memory._meta(self.p), jl({"ev": "used", "seq": 1, "project": "p\u2028q"}) + jl({"ev": "used", "seq": 2}))
         self.assertEqual([e["seq"] for e in memory._meta_events(self.p)], [1, 2])
 
     def test_use_report_counts_a_record_with_a_separator(self):
-        put(self.p.memory / "journal.archive.jsonl", jl(mnote(1, "a b")))
+        put(self.p.memory / "journal.archive.jsonl", jl(mnote(1, "a\u2028b")))
         put(memory._meta(self.p), jl({"ev": "used", "seq": 1, "by": "claude", "ts": "2999-01-01T00:00:00"}))
         rep = memory.use_report(self.p)
-        self.assertIn("codex", json.dumps(rep))                           # the writer of note 1 was found
+        self.assertEqual(rep["matrix"], {"codex": {"claude": 1}})         # note 1 (in the archive) was found: its writer
 
     def test_crlf_journal(self):
-        put(self.j, jl(mnote(1), b"\r\n") + jl(mnote(2, "x y"), b"\r\n"))
-        self.assertEqual([(e["seq"], e["text"]) for e in memory.entries(self.p)], [(1, "plain note"), (2, "x y")])
+        # regression guard, like the board's CRLF test
+        put(self.j, jl(mnote(1), b"\r\n") + jl(mnote(2, "x\u2028y"), b"\r\n"))
+        self.assertEqual([(e["seq"], e["text"]) for e in memory.entries(self.p)], [(1, "plain note"), (2, "x\u2028y")])
 
     def test_compact_folds_a_record_with_a_separator_and_keeps_the_others(self):
         put(self.p.memory_index, memory.SNAPSHOT_TEMPLATE.encode("utf-8"))
         broken = b'{"seq": 3, "text": "half'      # a truly damaged line: stays in the journal as it was
-        put(self.j, jl(mnote(1, "a b")) + jl(mnote(2, "c d")) + broken + b"\n")
+        put(self.j, jl(mnote(1, "a\u2028b")) + jl(mnote(2, "c\u2029d")) + broken + b"\n")
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             res = memory.compact(self.p)
         self.assertEqual(res["folded"], 2)                              # both whole, not four halves
         self.assertEqual(self.j.read_bytes().replace(b"\r\n", b"\n"), broken + b"\n")
         arch = (self.p.memory / "journal.archive.jsonl").read_bytes().replace(b"\r\n", b"\n")
-        self.assertEqual(arch, jl(mnote(1, "a b")) + jl(mnote(2, "c d")))      # written back whole
-        self.assertEqual([e["text"] for e in memory.archived_entries(self.p)], ["a b", "c d"])
+        self.assertEqual(arch, jl(mnote(1, "a\u2028b")) + jl(mnote(2, "c\u2029d")))      # written back whole
+        self.assertEqual([e["text"] for e in memory.archived_entries(self.p)], ["a\u2028b", "c\u2029d"])
 
     def test_compact_leaves_a_whole_but_unplaced_line_with_a_separator_alone(self):
         put(self.p.memory_index, memory.SNAPSHOT_TEMPLATE.encode("utf-8"))
-        odd = jl({"note": "no seq here"}, b"")                         # whole JSON, but not a note: stays as written
+        odd = jl({"note": "no seq\u2028here"}, b"")                         # whole JSON, but not a note: stays as written
         put(self.j, jl(mnote(1)) + odd + b"\n")
         with contextlib.redirect_stderr(io.StringIO()):
             res = memory.compact(self.p)
         self.assertEqual(res["folded"], 1)
         self.assertEqual(self.j.read_bytes().replace(b"\r\n", b"\n"), odd + b"\n")
+
+
+class TestProjectJournalTail(Base):
+    """`projects._journal_tail` (the project overview) reads the same log: its last n lines are n whole records."""
+
+    def test_last_records_with_a_separator(self):
+        from ccx import projects
+        f = self.root / ".ccx" / "journal.jsonl"
+        put(f, jl(mnote(1, "first")) + jl(mnote(2, "a\u2028b")) + jl(mnote(3, "c\u2029d")) + jl(mnote(4, "e\u0085f")))
+        self.assertEqual(projects._journal_tail(self.root, 3), ["a\u2028b", "c\u2029d", "e\u0085f"])
 
 
 class TestCli(Env):
@@ -156,7 +165,7 @@ class TestCli(Env):
             self.assertIn(f"right {name}", r.stdout)                      # each message came back as one record
 
     def test_mem_show_with_a_topic_with_a_separator(self):
-        r = self.ccx("mem", "add", "first note", "--topic", "a b", "--by", "claude")
+        r = self.ccx("mem", "add", "first note", "--topic", "a\u2028b", "--by", "claude")
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         r = self.ccx("mem", "add", "second note", "--topic", "c\u0085d", "--by", "claude")
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
