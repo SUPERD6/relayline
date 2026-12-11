@@ -1,0 +1,2 @@
+| 2026-12-10 | `ccx mem compact` keeps damaged journal lines instead of refusing to run | `ccx mem compact` 遇到坏行原样留在 journal 里，不拒绝执行 | Compact empties the journal, so a skipped line would be lost for good; refusing would block it until a hand edit / compact 会清空 journal，跳过等于永久丢掉；拒绝执行则一直卡到手工改日志 | `ccx/memory.py` |
+| 2026-12-10 | `ccx reply` refuses a parent message with no sender | `ccx reply` 的父消息没有发件人时直接报错 | Guessing, or falling back to `all`, could send an answer to the wrong readers / 猜收件人或改发 `all` 可能发给不该收的会话 | `ccx/commands/board.py` |

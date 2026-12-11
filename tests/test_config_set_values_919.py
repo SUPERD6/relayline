@@ -1,7 +1,7 @@
 """#919: what `ccx config set` does today, key by key: what each accepted value is stored as and what each rejected
 value is told. Recorded before the checks moved next to the keys in ccx/config.py, so that move is seen to change
-nothing. Some rows record odd behaviour on purpose (a `bool` key stores True for "false"; some messages are Python's
-own): changing one is a behaviour change, not a tidy-up.
+nothing. Some rows record odd behaviour on purpose (some messages are Python's own): changing one is a behaviour change, not a
+tidy-up.
 
 Values are compared by repr, so True / 1 / 1.0 / "1" are four different results."""
 import sys
@@ -31,11 +31,6 @@ def on_off(key):
     no = {v: False for v in ("false", "off", "no", "0", " False ", "OFF")}
     return ({**yes, **no},
             {v: f"{key} needs a true/false: {v!r} is not true or false" for v in ("", "maybe", "2", "t", "none")})
-
-
-def python_bool():
-    """The two keys converted with Python's bool(): any non-empty text is True, "false" included."""
-    return {"true": True, "false": True, "0": True, "off": True, " ": True, "": False}, {}
 
 
 def text():
@@ -89,11 +84,11 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "review.mode": choice("review.mode", "read, tests, auto, on or off", "read", "tests", "auto", "on", "off"),
     "review.tests_model": text(),
     "review.tests_effort": text(),
-    "review.contract_diag": python_bool(),
+    "review.contract_diag": on_off("review.contract_diag"),
     "review.skip_when_clean": on_off("review.skip_when_clean"),
     "review.skip_max_files": skip_max("review.skip_max_files"),
     "review.skip_max_lines": skip_max("review.skip_max_lines"),
-    "delegate.user_words": python_bool(),
+    "delegate.user_words": on_off("delegate.user_words"),
     "delegate.user_words_max_chars": whole("delegate.user_words_max_chars"),
     "quota.auto_refresh_min": (
         {"60": 60.0, "0.5": 0.5, "0": 0.0, "-1": -1.0, "inf": INF, "nan": NAN, "false": False, " FALSE ": False},

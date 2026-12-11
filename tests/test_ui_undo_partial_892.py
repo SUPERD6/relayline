@@ -109,7 +109,8 @@ def test_the_page_shows_partial_and_escapes_file_names(tmp_path):
     strings = (STATIC / "strings.json").read_text(encoding="utf-8")
     evil = '<img src=x onerror=a>&".py'
     cases = [{"undone": 5, "undo_left": {"not_undone": [evil], "not_undone_n": 9, "not_moved": [evil],
-                                         "not_moved_n": 1, "group": True}, "run_id": "r<1>"},
+                                         "not_moved_n": 1, "not_restored": [evil], "not_restored_n": 2,
+                                         "new_left": [evil], "new_left_n": 3, "group": True}, "run_id": "r<1>"},
              {"undone": 5}, {"undo_unreadable": True, "run_id": "r<1>"}, {}]
     script = tmp_path / "page_892.js"
     script.write_text("\n".join([
@@ -121,6 +122,8 @@ def test_the_page_shows_partial_and_escapes_file_names(tmp_path):
     part, whole, bad, none = json.loads(out)
     assert "Partly undone NOON" in part and "(9)" in part and "<img" not in part and "&lt;img" in part
     assert "r<1>" not in part and "ccx undo r&lt;1&gt;" in part and "8 more" in part
+    assert "Not put back" in part and "(2)" in part and "added to git after it ended" in part and "(3)" in part
+    assert part.count("&lt;img") == 4
     assert "Undone NOON: the files this run changed were put back" in whole and "Partly" not in whole
     assert "undone.json" in bad and "r<1>" not in bad and "put back" not in bad
     assert none == ""

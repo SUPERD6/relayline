@@ -606,7 +606,7 @@ STEP = {"sent": 0, "working": 1, "self": 2, "check": 3, "review": 4, "verdict": 
 def _undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
     """(can be undone, what the card says about an undo): a finished write run with ccx's undo snapshot (undo.json)
     can be put back from the page (`ccx undo <id> --apply`) until there is an undone.json. `undone`: when;
-    `undo_left` (#892): what that record says is still there, so the page does not call it undone as a whole;
+    `undo_left` (#892, #969): what that record says is still there, so the page does not call it undone as a whole;
     `undo_unreadable`: there is a record but it cannot be read, so neither can be said. File reads only, no git."""
     if rec.get("state") == "running" or rec.get("mode") != "write":
         return False, {}
@@ -619,7 +619,7 @@ def _undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
     except RecursionError:                          # a damaged record: deeply nested
         done = None
     ts = done.get("ts") if isinstance(done, dict) else None
-    lists = {k: done[k] for k in ("not_undone", "not_moved") if k in done} if isinstance(done, dict) else {}
+    lists = {k: done[k] for k in UNDO_LISTS if k in done} if isinstance(done, dict) else {}
     if (type(ts) not in (int, float) or not 0 < ts < 1e12            # NaN and Infinity fail the range too
             or not all(isinstance(v, list) and all(isinstance(n, str) for n in v) for v in lists.values())):
         return False, {"undo_unreadable": True}
@@ -633,6 +633,7 @@ def _undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
     return False, {"undone": float(ts), **({"undo_left": left} if left else {})}
 
 
+UNDO_LISTS = ("not_undone", "not_moved", "not_restored", "new_left")    # what undone.json says was not taken back
 UNDO_LIST_MAX = 30                 # files named in the page's undo confirm box and partial-undo note
 
 

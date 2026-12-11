@@ -229,7 +229,7 @@ def add(p: Paths, cands: list[dict]) -> list[dict]:
     """Keep the new ones (not already a note or a suggestion); returns what was added."""
     from . import memory
     items = load(p)
-    known = [i["text"] for i in items] + [e["text"] for e in memory.entries(p)]
+    known = [i["text"] for i in items] + [e["text"] for e in memory.entries(p) if isinstance(e.get("text"), str)]
     nxt = max((i["id"] for i in items), default=0) + 1
     added = []
     for c in cands:
