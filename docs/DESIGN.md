@@ -134,8 +134,9 @@ mechanism; the content stays on their own machine.
      as on the Python route (Python 3.14.4 checked: a cut-off file raises `EOFError`, trailing bytes `ZstdError`,
      several frames read as one). It also runs a built-in check first (a two-frame sample, then a 16-byte frame with a checksum, whole, and again with the last byte flipped, which has to be reported as `corrupt`); a Node that fails it says
      `@@nozstd selfcheck`, is no decoder for the rest of the process, and `describe()` says why; the check
-     has a 5 s limit. This is remembered in memory of the process that ran it only: `ccx doctor` starts no Node and
-     is a separate process, so it never shows it. A damaged frame whose checksum is wrong or whose block does not
+     has a 5 s limit. This is remembered in memory of the process that ran it only. `decoder_available()` and `describe()` start no
+     process; `ccx doctor` (a separate process; the health check step of `ccx setup` calls it too) makes one trial start of
+     Node with no files (`zstdlines.probe_node`, waits at most 8 s for an answer, only when Node would be used) so that its row says whether Node passes the check, and why not. A damaged frame whose checksum is wrong or whose block does not
      decode is `corrupt`; that was seen on Node v22.23.5, v24.22.3, v26.14.0 and Python 3.14.4 only (no evidence
      for 22.15-22.22, 23.x, 24.0-24.21, 25.x; the built-in check above is what keeps a Node that swallows it out).
      A frame without a checksum whose content was changed can still decode to other valid data; no decoder, on

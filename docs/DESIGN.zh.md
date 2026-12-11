@@ -99,7 +99,8 @@
      frame 之间以外的任何地方结束就算 `truncated`；不是 frame 的字节算 `corrupt`，和 Python 路线一致（Python 3.14.4
      实测：截断的文件抛 `EOFError`，末尾多余字节抛 `ZstdError`，多个 frame 读成一个）。另外它先跑内置检查（一个两帧样本，再一个 16 字节、带校验和的 frame：原样要读通，最后一个字节翻转后必须报 `corrupt`）；
      没过的 Node 回 `@@nozstd selfcheck`，本进程里之后都当没有解码器，`describe()` 说明原因；这个检查有 5 秒
-     时限。这个结论只记在跑过它的那个进程的内存里：`ccx doctor` 不起 Node、是另一个进程，所以永远看不到。校验和不对、
+     时限。这个结论只记在跑过它的那个进程的内存里。`decoder_available()` 和 `describe()` 不起进程；`ccx doctor`（另一个进程；`ccx setup` 的健康检查那一步也会调用）会不带
+     文件试起一次 Node（`zstdlines.probe_node`，等回应最多 8 秒，只在会用到 Node 时），所以它那一行能说出 Node 过没过检查、没过的原因。校验和不对、
      或块解不开的损坏 frame 会得到 `corrupt`；这只在 Node v22.23.5、v24.22.3、v26.14.0 和 Python 3.14.4 上见过（22.15–22.22、
      23.x、24.0–24.21、25.x 没有证据；上面的内置检查负责把吞掉这类错误的 Node 挡在外面）。没有校验和的 frame 内容被改坏后
      仍可能解出另一份合法的数据，任何解码器（两条路线都一样）都看不出来，ccx 也不例外。CI 的 `zstd-node` 作业在 Node 22、24 和 runner 镜像自带的 Node 上跑解码测试。

@@ -238,7 +238,7 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 | `report.publish_dir` (empty) | local clone of your private repository for `ccx report --publish` | Shipped |
 | `ui.lang` (unset) | `zh` or `en` for `ccx ui` and the lines ccx writes into conversations | Shipped |
 | env `CCX_NO_BENCH_REFRESH=1` | no weekly public-benchmark refresh at start-up | Shipped |
-| env `CCX_ZSTD_DECODER=none` | treat this machine as having no decoder for zstd-compressed Codex sessions (any other value means automatic): `ccx report`, `ccx stats --summary`, the `ccx lead` list and `ccx trial report` then only count them as unread, and their cache is not used (#904). `ccx doctor` shows the decoder that would be used | Experimental (an off switch for a decoder that only engineering checks and fake CLIs have run so far) |
+| env `CCX_ZSTD_DECODER=none` | treat this machine as having no decoder for zstd-compressed Codex sessions (any other value means automatic): `ccx report`, `ccx stats --summary`, the `ccx lead` list and `ccx trial report` then only count them as unread, and their cache is not used (#904). `ccx doctor` shows the decoder that would be used (for Node it makes one trial start, no session file read, and says if Node cannot read zstd) | Experimental (an off switch for a decoder that only engineering checks and fake CLIs have run so far) |
 
 ### Board, projects, autonomy
 
