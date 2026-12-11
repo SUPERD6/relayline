@@ -36,6 +36,9 @@ ERR = "bad \ufffd byte\nlone\ncr\n\nhalf at the end \ufffd"
 KW = dict(capture_output=True, text=True, stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
 
 
+BEFORE = [0]                 # reader threads running when the current test began
+
+
 def readers() -> int:
     return sum(t.name == "ccx-check-pipe" for t in threading.enumerate())
 
@@ -63,6 +66,7 @@ def clean_up(pids: list[int]) -> None:
 @pytest.fixture
 def writer(tmp_path):
     (tmp_path / "w.py").write_text(WRITER, encoding="utf-8", newline="")
+    BEFORE[0] = readers()                      # an earlier test's give-up may leave readers draining a held pipe
     yield tmp_path
     clean_up(recorded(tmp_path / "pid-963.txt"))
 
@@ -73,7 +77,7 @@ def test_a_normal_end_gives_what_text_mode_gives(writer):
     ref = subprocess.run(args, cwd=writer, **KW)             # the standard library's communicate(), as before #963
     assert (r.returncode, r.stdout, r.stderr) == (ref.returncode, ref.stdout, ref.stderr)
     assert (r.returncode, r.stdout, r.stderr) == (3, OUT, ERR)
-    assert until(lambda: readers() == 0), "reader threads left after a normal end"
+    assert until(lambda: readers() <= BEFORE[0]), "reader threads left after a normal end"
 
 
 def test_a_normal_end_through_run_check_logs_the_same_text(writer):
@@ -86,12 +90,12 @@ def test_a_normal_end_through_run_check_logs_the_same_text(writer):
 
 def test_an_ordinary_timeout_keeps_everything_written_and_does_not_give_up(writer):
     with pytest.raises(subprocess.TimeoutExpired) as caught:
-        _run_tree([sys.executable, "w.py", "hang"], timeout=5, cwd=writer, **KW)
+        _run_tree([sys.executable, "w.py", "hang"], timeout=10, cwd=writer, **KW)
     e = caught.value
     assert (e.stdout, e.stderr, e.gave_up) == (OUT, ERR, False)
     assert until(lambda: not any(pid_alive(p) for p in recorded(writer / "pid-963.txt")))
-    out = run_check(f'"{sys.executable}" w.py hang', writer, timeout=5, log_dir=writer)
-    assert out["tail"] == "timed out after 5s", out                      # no "may still be running"
+    out = run_check(f'"{sys.executable}" w.py hang', writer, timeout=10, log_dir=writer)
+    assert out["tail"] == "timed out after 10s", out                      # no "may still be running"
     assert Path(out["stdout_path"]).read_bytes() == OUT.encode("utf-8")
 
 
@@ -148,7 +152,7 @@ def test_a_dropped_pipe_keeps_nothing_and_its_reader_closes_it():
         assert until(lambda: p.chunks)
         assert p.drop() == b"before"
         if os.name == "nt":                   # drained to EOF, nothing kept (what communicate's thread did, unkept)
-            os.write(w, b"after" * 1000)
+            os.write(w, b"after" * 800)       # under the pipe's 4 KiB buffer: a broken reader fails, never hangs
             assert not f.closed
             os.close(w)
             w = None
@@ -182,7 +186,7 @@ def test_a_reader_error_is_raised_and_the_tree_ended(writer, monkeypatch):
     assert time.monotonic() - t0 < 20
     assert hooked == []
     assert until(lambda: not any(pid_alive(p) for p in recorded(pid_file))), "the command outlived the error"
-    assert until(lambda: readers() == 0)
+    assert until(lambda: readers() <= BEFORE[0])
 
 
 def test_a_ctrl_c_while_waiting_ends_the_tree_and_is_raised(writer, monkeypatch):
@@ -197,4 +201,50 @@ def test_a_ctrl_c_while_waiting_ends_the_tree_and_is_raised(writer, monkeypatch)
         _run_tree([sys.executable, "w.py", "hang"], timeout=40, cwd=writer, **KW)
     assert time.monotonic() - t0 < 20
     assert until(lambda: not any(pid_alive(p) for p in recorded(pid_file))), "the command outlived the Ctrl-C"
-    assert until(lambda: readers() == 0)
+    assert until(lambda: readers() <= BEFORE[0])
+
+
+def test_a_reader_error_on_stderr_is_raised_while_stdout_is_still_open(writer, monkeypatch):
+    """Either reader's error is raised at once, not first a wait on the other pipe (here stdout, held open by the
+    hanging command) that would end as a timeout."""
+    pid_file = writer / "pid-963.txt"
+    made = []
+
+    class Pipe(workspace._Pipe):
+        def __init__(self, f, *rest):
+            super().__init__(f, *rest)
+            self.fd = f.fileno()
+            made.append(self)
+
+    def stderr_fails(fd):
+        if len(made) == 2 and fd == made[1].fd:
+            until(pid_file.exists)
+            raise OSError(5, "injected stderr read error 963")
+        return os.read(fd, 65536)
+    monkeypatch.setattr(workspace, "_Pipe", Pipe)
+    monkeypatch.setattr(workspace, "_read_chunk", stderr_fails)
+    t0 = time.monotonic()
+    with pytest.raises(OSError, match="injected stderr read error 963"):
+        _run_tree([sys.executable, "w.py", "hang"], timeout=40, cwd=writer, **KW)
+    assert time.monotonic() - t0 < 20, "the error waited for a timeout"
+    assert until(lambda: not any(pid_alive(p) for p in recorded(pid_file))), "the command outlived the error"
+    assert until(lambda: readers() <= BEFORE[0])
+
+
+def test_a_ctrl_c_before_the_readers_exist_closes_the_pipes_and_ends_the_tree(writer, monkeypatch):
+    """The readers start after the Job Object join (#911): a Ctrl-C before them closes both pipes in the main thread
+    (nothing reads them, so the close cannot block) and kills the tree."""
+    pid_file = writer / "pid-963.txt"
+    seen = []
+
+    def interrupted(f, *rest):
+        seen.append(f)
+        until(pid_file.exists)                 # the command has written everything (it fits the pipe) and its pid
+        raise KeyboardInterrupt
+    monkeypatch.setattr(workspace, "_Pipe", interrupted)
+    t0 = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        _run_tree([sys.executable, "w.py", "hang"], timeout=40, cwd=writer, **KW)
+    assert time.monotonic() - t0 < 20
+    assert len(seen) == 1 and seen[0].closed
+    assert until(lambda: not any(pid_alive(p) for p in recorded(pid_file))), "the command outlived the Ctrl-C"

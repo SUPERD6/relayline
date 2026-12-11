@@ -7,6 +7,7 @@ import difflib
 import glob
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -449,10 +450,12 @@ class _Pipe:
     `f` is Popen's file object for the pipe, held here as long as the thread runs, so nothing closes it in another
     thread while a read is blocked (on Windows that close waits for the read: #911/#912). From start() on only the
     thread touches it: it reads `f.fileno()` in chunks and closes `f` once, at EOF or after an error (POSIX also once
-    dropped). The lock covers only the dropped flag and the kept chunks, never a read."""
+    dropped). The lock covers only the dropped flag and the kept chunks, never a read. When the thread ends it sets
+    `finished` and puts itself on `done` (shared by a command's two pipes), so _wait sees either reader end at once."""
 
-    def __init__(self, f):
+    def __init__(self, f, done: queue.Queue | None = None):
         self.f, self.chunks, self.dropped, self.error, self.started = f, [], False, None, False
+        self.finished, self.done = False, queue.Queue() if done is None else done
         self.encoding, self.errors = getattr(f, "encoding", None), getattr(f, "errors", None)   # None: binary mode
         self.lock = threading.Lock()
         self.thread = threading.Thread(target=self._read, daemon=True, name="ccx-check-pipe")
@@ -500,6 +503,8 @@ class _Pipe:
                     sel.close()
             finally:
                 self._close()
+                self.finished = True               # after `error` and the close: _wait reads them once it sees this
+                self.done.put(self)
 
     def take(self) -> bytes:
         """Everything kept so far; the list is emptied, so the chunks and the joined bytes never both stay."""
@@ -529,16 +534,20 @@ class _Pipe:
 
 
 def _wait(proc, pipes, end: float) -> None:
-    """communicate()'s wait: each pipe to EOF, then the process; TimeoutExpired at `end` (monotonic). The order matters:
-    the process is reaped only once both pipes are done, so after a timeout it is not reaped yet and the kill that
-    follows cannot reach a reused pid (POSIX). A reader's error is raised as soon as that reader is done, before the
-    reap too, so the kill after it is just as safe."""
-    for p in pipes:
-        p.thread.join(max(0.0, end - time.monotonic()))
-        if p.thread.is_alive():
-            raise subprocess.TimeoutExpired(proc.args, None)
-        if p.error is not None:
-            raise p.error
+    """communicate()'s wait: both pipes to EOF, then the process; TimeoutExpired at `end` (monotonic). Whichever reader
+    ends first is seen at once (through `done`), and its error, if any, is raised then, even while the other pipe is
+    still open. The order matters: the process is reaped only once both pipes are done, so after a timeout or a
+    reader's error it is not reaped yet and the kill that follows cannot reach a reused pid (POSIX)."""
+    while True:
+        for p in pipes:
+            if p.finished and p.error is not None:
+                raise p.error
+        if all(p.finished for p in pipes):
+            break
+        try:
+            pipes[0].done.get(timeout=max(0.0, end - time.monotonic()))
+        except queue.Empty:
+            raise subprocess.TimeoutExpired(proc.args, None) from None
     proc.wait(max(0.0, end - time.monotonic()))
 
 
@@ -602,10 +611,7 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_fil
     try:
         proc = subprocess.Popen(*popen_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **group_flags(), **kwargs)
         note, stopped, timed_out, gave_up, pipes = "", False, False, False, ()
-        try:                                       # the readers and the join are inside: a Ctrl-C still kills and reaps
-            pipes = (_Pipe(proc.stdout), _Pipe(proc.stderr))
-            for p in pipes:
-                p.start()
+        try:                                       # the join and the readers are inside: a Ctrl-C still kills and reaps
             if job is not None:
                 why = _tree_job_add(job, proc.pid)
                 if why:
@@ -616,6 +622,12 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_fil
                     j, job = job, None             # cleared first: a Ctrl-C here never ends or closes it twice
                     _tree_job_close(j)
             note = f"unavailable ({why})" if why else ""
+            # the readers only after the join, so nothing comes between the start and the job (#911); until they
+            # exist, `pipes` is empty and a Ctrl-C closes the two pipes below, no thread reading them
+            done = queue.Queue()
+            pipes = (_Pipe(proc.stdout, done), _Pipe(proc.stderr, done))
+            for p in pipes:
+                p.start()
             if stop_file is None:
                 _wait(proc, pipes, time.monotonic() + timeout)
                 finished = True
