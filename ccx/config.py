@@ -14,6 +14,7 @@ import json
 import os
 import sys
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 if sys.version_info >= (3, 11):
@@ -359,22 +360,24 @@ class Setting(tuple):
       choices          the exact texts the key takes ("<key> must be a, b or c" otherwise)
       before(key, raw) looks at the typed text ahead of the converter and returns the text to convert
       after(key, val)  looks at the converted value
-    `before` and `after` raise ValueError."""
+    `before` and `after` raise ValueError.
+    Equality and hashing are the pair's alone: entries that differ only in their checks compare equal."""
 
     def __new__(cls, typ, help_text: str, *, choices: tuple[str, ...] = (), before=None, after=None):
         self = super().__new__(cls, (typ, help_text))
         self.choices, self.before, self.after = choices, before, after
         return self
 
+    def __getnewargs__(self):          # copy / pickle call __new__ with the two items, then restore the checks
+        return tuple(self)
 
-def _not_negative(number, rule: str):
-    """A `before` check: number(raw) must be 0 or more. It runs ahead of the converter, so a text that is no number
-    gets Python's own message, without the "<key> needs a ..." prefix."""
-    def check(key: str, raw: str) -> str:
-        if not number(raw) >= 0:
-            raise ValueError(f"{key} must be {rule}")
-        return raw
-    return check
+
+def _not_negative(number, rule: str, key: str, raw: str) -> str:
+    """A `before` check, given its first two arguments with partial(): number(raw) must be 0 or more. It runs ahead of
+    the converter, so a text that is no number gets Python's own message, without the "<key> needs a ..." prefix."""
+    if not number(raw) >= 0:
+        raise ValueError(f"{key} must be {rule}")
+    return raw
 
 
 def _tradeoff(key: str, raw: str) -> str:
@@ -406,7 +409,9 @@ def _expire_days(key: str, val: int) -> None:
 
 
 # Only these keys can be set with `ccx config set`: key -> (converter, help), or Setting(...) when the value is checked.
-# A new key is one entry here (its default goes in config/tiers.toml, its line on docs/advanced.md and .zh.md).
+# A new key is one entry here. Outside the code it also needs its default in config/tiers.toml, its line on
+# docs/advanced.md and .zh.md, and a row of example values in CASES of tests/test_config_set_values_919.py (that test
+# fails without it).
 SETTINGS = {
     "security.env_scrub": (_bool, "withhold other vendors' login variables from sub-agents (default true); "
                                   "false = inherit them as before"),
@@ -431,9 +436,9 @@ SETTINGS = {
     "review.skip_when_clean": (_bool, "experimental (#427, effect Unknown): skip an automatic review when the run is "
                                       "clean (check passed and sensitive, small, no edited tests); default false"),
     "review.skip_max_files": Setting(int, "skip_when_clean: at most this many changed files (default 3)",
-                                     before=_not_negative(int, "0 or a positive whole number")),
+                                     before=partial(_not_negative, int, "0 or a positive whole number")),
     "review.skip_max_lines": Setting(int, "skip_when_clean: at most this many changed lines, added + removed (default 49)",
-                                     before=_not_negative(int, "0 or a positive whole number")),
+                                     before=partial(_not_negative, int, "0 or a positive whole number")),
     "delegate.user_words": (bool, "experimental: attach the Claude lead's latest real user message (default false)"),
     "delegate.user_words_max_chars": (int, "maximum retained original-wording characters (default 8000)"),
     # Arbitrary roles.<name> and roles.defaults.<name> mode/worktree/review/check use ccx.roles
@@ -532,7 +537,7 @@ SETTINGS = {
     "run.max_usd": Setting(float, "default --max-usd of ccx run / resume: stop the delegation (its attempts, review "
                                   "and fix round together) once it has spent this many API-equivalent $ (0 = no limit, "
                                   "the default; batch, q run, way and task resume do not read it)",
-                           before=_not_negative(float, "0 (no limit) or a positive amount")),
+                           before=partial(_not_negative, float, "0 (no limit) or a positive amount")),
     "run.preflight_files": (_bool, "true | false: ccx run stops before any agent starts when a file the brief "
                                    "(Read/Inspect/Open/Summarise...) or a git pathspec in --check names does not exist "
                                    "(default false; --no-preflight-files skips it for one run)"),
