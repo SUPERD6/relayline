@@ -2,6 +2,35 @@
 
 English · [中文](STATUS-archive.zh.md) · moved out of [STATUS.md](STATUS.md) on 2026-10-24 (proposal J6: STATUS.md is one page now). Older notes, the full confidence table, acceptance checks and the done list, as they stood then; newer items go to CHANGELOG.md.
 
+## STATUS.md as of 2026-12-10, moved here on 2026-12-11
+
+The last-real-run paragraph, what had merged on 12-09 and 12-10, "Next three", and the "main's tests" and "known issues" lines, as they stood; replaced in STATUS.md.
+
+**Last real run (real CLI and model, not fakes) found in the repository: 2026-12-01**, Claude Code 2.1.316 (haiku, Windows), read-mode measurements; in them `ccx run --mode read --mcp` did not start the repo's `.mcp.json` server ([threat model](threat-model.md)). **Furthest end to end: 2026-11-29**, hand-triggered relay, both directions to a receipt with `ccx`'s own check passing ([demo](relay-demo.md)). Checked again on 12-10 (`docs/`, `changes/`, merged PR bodies since 12-09; issue comments not searched in full, this machine's ledger not read): no newer run of `ccx` with a model. The 12-02 measurements (#792) ran a real Claude Code against a fake API and are not counted. A [#930](https://github.com/SUPERD6/relayline/issues/930) comment records OpenAI's plugin (not `ccx`) running a review on 12-09; not counted.
+
+**Merged since the last update** (12-09 and 12-10 UTC, `git log 7ff744dd..df142cf8`; not in 0.8.2; **no real Claude or Codex run for any of it**); the default changes are under Decisions:
+
+- **undo and page:** a file behind a link is no longer moved or written through, `undo` refuses or uses a new folder (#953, #958); some damaged records no longer crash it (#948, #965); `ccx ui` says "Partly undone" and names the files (#970; two kinds of partial undo still show as "Undone", #969).
+- **way, review, batch, queue:** `ccx stop` on any `ccx way` step starts nothing after it (#938); `way` reads `[review] max_diff_chars` (#937); a review brief says when the task was cut (#939); `batch` and `q add --plan` warn about plan fields they do not use (#940, #947).
+- **check, hooks, usage:** Windows orphan processes end with a timed-out or stopped check (#966); a failing long-conversation hint no longer drops the turn's other output (#968); compressed Codex sessions are counted as unread, still not read (#960).
+- **security:** two more paths no longer pass other vendors' logins (#952).
+- **help and docs:** advanced sections in four commands' `-h` (#951), a [docs index](README.md) and the two missing keys (#946), one main entry for duplicated ones (#962). Tests and eval scripts: #945, #956, #957, #967.
+
+**Next three** (as of 12-10)
+
+1. **Pipeline ([#917](https://github.com/SUPERD6/relayline/issues/917)):** six PRs, A to F, not before 12-13; gives way to launch work.
+2. **Follow-ups of the 12-09/10 fixes** (order suggested, the lead decides): undo records (#964, #969), checks (#959, #963), hooks (#972, #971); then #924 and #888.
+3. **Rest of the no-behaviour-change slimming ([#919](https://github.com/SUPERD6/relayline/issues/919)):** declare each settable key and its allowed values in one place.
+
+- **main's tests** (`gh run list --branch main --workflow tests`, 12-10 23:49Z): completed up to `74adff89` / `d4e60c17` passed; the four newer commits' runs were queued or running. Flaky tests to watch: #916, #944 (cause inferred), #950; each has a fix merged; none recurred in the main runs completed after its fix, up to `d4e60c17` (same command and time; PR runs not checked).
+- **known issues (97 open, 12-10 23:49Z):**
+  - undo, page: #888, #891, #892, #874, #896, #897, #898, #901, #964, #969.
+  - sessions, routing, hooks: #878, #879, #886 (continue races, not reproduced), #885, #887, #842, #971, #972.
+  - run, check, state: #800, #801, #824, #825, #826, #827, #829, #832, #835, #837, #840, #843, #852, #941, #959, #963, #977; config: #975, #976; `way`: #924; usage: #904, #961.
+  - security: #650, #706, #751, #765, #774, #777, #778, #805, #845, #954.
+  - cost and evaluation: #771, #776, #789, #791, #807, #811, #814, #818, #819, #823, #844; docs: #808; site page looks: #973 (suggestions, not scheduled).
+  - tracking: #528, #540 (this page), #541, #544, #526; the rest are roadmap tasks and features. Limit: the evaluation task sets are Windows-biased, not a sample of all Python projects.
+
 ## STATUS.md as of 2026-12-08, moved here on 2026-12-10
 
 The last-real-run note, what had merged since 0.8.2, three decision bullets, "Next three", the confidence lines, the known issues and the codex-plugin-cc item, as they stood; replaced or shortened in STATUS.md.
