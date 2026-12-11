@@ -771,6 +771,20 @@ def _split_journal(p: Paths) -> tuple[list[dict], list[dict], list[str]]:
     return es, shown, left
 
 
+def _left_seqs(left: list[str]) -> list[int]:
+    """The integer seq of each line `compact` leaves in the journal (as `_placed` reads it; none for the others), so
+    that the snapshot's seq is not below a number the journal has already handed out (#991)."""
+    out = []
+    for line in left:
+        try:
+            e = loads_line(line.strip())      # `entries` strips first, so `_last_seq` counts these lines too
+        except ValueError:
+            continue
+        if _placed(e):
+            out.append(e["seq"])
+    return out
+
+
 def compact(p: Paths) -> dict:
     """Fold all journal entries into a marked notes section of the snapshot; archive the journal. A line that is not
     a whole note (damaged or edited by hand) stays in the journal as written.
@@ -801,7 +815,8 @@ def compact(p: Paths) -> dict:
             if t not in existing:
                 blocks.setdefault(defang(topic_line(e["topic"])), []).append(t)
                 existing.add(t)
-        seq = max(snapshot_seq(p), *(e["seq"] for e in es))     # never back: a number is not handed out twice
+        # never back: a number is not handed out twice, also not one a line left in the journal has (#991)
+        seq = max(snapshot_seq(p), *(e["seq"] for e in es), *_left_seqs(left))
         body = "\n".join(f"### {topic}\n" + "\n".join(f"- {t}" for t in items) for topic, items in blocks.items())
         section = f"<!-- ccx:notes begin seq={seq} -->\n{NOTES_TITLE}\n\n{body}\n{NOTES_END}"
         new = head.rstrip() + "\n\n" + section + ("\n" + tail.lstrip("\n") if tail.strip() else "\n")
