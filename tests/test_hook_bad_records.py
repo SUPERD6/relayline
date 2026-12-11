@@ -62,6 +62,10 @@ class TestProjectNotes(Env):
                                                     "ccx: a damaged memory note was skipped (TypeError)"])
                 self.assertNotIn("SECRET", err)
 
+    def test_one_line_for_several_damaged_notes(self):
+        _, err = self.delta({"seq": 2, "by": "codex"}, {"seq": 3, "by": "codex"})
+        self.assertEqual(err, "ccx: 2 damaged memory notes were skipped (KeyError)\n")
+
     def test_a_record_with_no_place_in_the_order_does_not_block_the_notes(self):
         for bad in (["a list"], "a string", None, {"by": "codex", "text": "no seq"}, {"seq": "2", "text": "x"}):
             with self.subTest(bad=bad):
@@ -108,6 +112,31 @@ class TestBoardMessages(Env):
         lines, err = self.turn({**bad, "text": 7})
         self.assertEqual((len(lines), err), (2, "ccx: a damaged board message was skipped (TypeError)\n"))
 
+    def test_one_line_per_error_type_however_many_are_damaged(self):
+        head = {"from": "codex", "to": "claude", "thread": "t2"}
+        lines, err = self.turn({**head, "id": 2}, {**head, "id": 3}, {**head, "id": 4, "text": 7},
+                               {"id": 5, "from": "codex", "to": ["claude"], "text": "x"})
+        self.assertEqual(len(lines), 2, lines)
+        self.assertEqual(err.splitlines(), ["ccx: 2 damaged board messages were skipped (KeyError)",
+                                            "ccx: 2 damaged board messages were skipped (TypeError)"])
+
+    def test_damage_in_a_message_for_someone_else_is_not_reported(self):
+        lines, err = self.turn({"id": 2, "from": "claude", "to": "codex", "thread": "t2"})
+        self.assertEqual((len(lines), err), (2, ""))
+
+    def test_damaged_first_and_last_or_all(self):
+        bad = {"from": "codex", "to": "claude", "thread": "t2"}
+        f = self.work / ".ccx" / "board.jsonl"
+        for recs, kept in (([{**bad, "id": 1}, {**GOOD_MSG, "id": 2}, {**bad, "id": 3}], 1),
+                           ([{**bad, "id": 1}, {**bad, "id": 2}], 0)):
+            with self.subTest(kept=kept):
+                write(f, recs)
+                (self.work / ".ccx" / "board.cursors.json").unlink(missing_ok=True)
+                first, err = quietly(lambda: board.turn_text(self.work, "claude"))
+                self.assertEqual(len(first.splitlines()[1:]), kept, first)
+                self.assertEqual(err, "ccx: 2 damaged board messages were skipped (KeyError)\n")
+                self.assertEqual(quietly(lambda: board.turn_text(self.work, "claude")), ("", ""))
+
     def test_a_message_without_a_thread_or_sender_is_shown_with_a_placeholder(self):
         lines, err = self.turn({"id": 2, "to": "claude", "text": "still said"})
         self.assertEqual(lines[1], "#2 ? -> claude [?]: still said")
@@ -137,9 +166,15 @@ class TestWakeNotices(Env):
         d = p.state / "wake"
         d.mkdir(parents=True)
         note = {"ts": time.time(), "lead": "claude", "line": "run a finished"}
-        (d / "a.json").write_text(json.dumps(note), encoding="utf-8")
-        (d / "b.json").write_text(json.dumps({**note, "line": "run b finished", "cwd": 5}), encoding="utf-8")
-        self.assertEqual(wake.take(p, "claude", None, self.work), ["run a finished"])
+        for good, bad in (("a.json", "b.json"), ("b.json", "a.json")):      # the damaged one after, then before
+            with self.subTest(damaged=bad):
+                (d / good).write_text(json.dumps(note), encoding="utf-8")
+                (d / bad).write_text(json.dumps({**note, "line": "damaged", "cwd": 5}), encoding="utf-8")
+                got, err = quietly(lambda: wake.take(p, "claude", None, self.work))
+                self.assertEqual(got, ["run a finished"])
+                self.assertEqual(err, "ccx: a damaged run notice was skipped (TypeError)\n")
+                self.assertEqual(list(d.glob("*.json")), [])
+                self.assertEqual(quietly(lambda: wake.take(p, "claude", None, self.work)), ([], ""))
 
 
 if __name__ == "__main__":

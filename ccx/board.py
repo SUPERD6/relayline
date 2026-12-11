@@ -18,7 +18,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ghpriv, ledger
+from . import ghpriv, ledger, memory
 
 VENDORS = ("claude", "codex", "deepseek")
 ALIASES = {"dsh": "deepseek", "deepseek-codex": "deepseek", "human": "user", "person": "user"}
@@ -286,15 +286,17 @@ def read(root: Path, reader: str, advance: bool = True) -> list[dict]:
             cur[reader] = last
             cur[v] = max(int(cur.get(v, 0)), last)
             _save(cf, cur)
-    out = []
+    out, bad = [], []
     for e in new:               # the cursor has moved: one damaged record must not take the batch with it (#972)
-        try:
-            m = _shown(e)
-        except (KeyError, TypeError) as err:
-            print(f"ccx: a damaged board message was skipped ({type(err).__name__})", file=sys.stderr)
+        frm = e.get("from")
+        # another reader's message is not this one's to report; without a recipient nobody can tell whose it is
+        if isinstance(e.get("to"), str) and not for_me({**e, "from": frm if isinstance(frm, str) else "?"}, reader):
             continue
-        if for_me(m, reader):
-            out.append(m)
+        try:
+            out.append(_shown(e))
+        except (KeyError, TypeError) as err:
+            bad.append(type(err).__name__)
+    memory.say_skipped("board message", bad)
     return out
 
 

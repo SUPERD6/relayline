@@ -169,6 +169,14 @@ def _shown(e: dict) -> dict:
     return out
 
 
+def say_skipped(what: str, errors: list[str]) -> None:
+    """One stderr line per error type for the damaged records of one batch: type names and counts, never content."""
+    for name in dict.fromkeys(errors):
+        n = errors.count(name)
+        said = f"a damaged {what} was" if n == 1 else f"{n} damaged {what}s were"
+        print(f"ccx: {said} skipped ({name})", file=sys.stderr)
+
+
 def _last_seq(p: Paths) -> int:
     es = entries(p)
     return max([snapshot_seq(p)] + [e["seq"] for e in es])
@@ -376,14 +384,15 @@ def delta(p: Paths, me: str, advance: bool = True) -> list[dict]:
         c = load_cursors(p)
         start = max(c.get(me, 0), snapshot_seq(p))
         es = [e for e in entries(p) if _placed(e) and e["seq"] > start]
-        new = []
+        new, bad = [], []
         for e in es:
             if e.get("by") == me:
                 continue
             try:                # checked before the cursor moves: one damaged note must not take the batch (#972)
                 new.append(_shown(e))
             except (KeyError, TypeError) as err:
-                print(f"ccx: a damaged memory note was skipped ({type(err).__name__})", file=sys.stderr)
+                bad.append(type(err).__name__)
+        say_skipped("memory note", bad)
         if advance and es:
             c[me] = max(e["seq"] for e in es)
             _save_cursors(p, c)

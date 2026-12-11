@@ -259,7 +259,8 @@ def take(p, agent: str, session: str | None, cwd: Path | None = None) -> list[st
                     continue
             except (OSError, ValueError):
                 continue
-            except TypeError as e:              # a damaged folder: dropped, or it would fail every turn (#972)
+            except TypeError as e:              # a damaged folder: dropped, or it would fail every turn (#972).
+                # Dropped on purpose, not shown to "the first lead": that could be another folder's session
                 _rm(f)
                 print(f"ccx: a damaged run notice was skipped ({type(e).__name__})", file=sys.stderr)
                 continue
