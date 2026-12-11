@@ -42,6 +42,7 @@ SOCK = "CLAUDE_CODE_MESSAGING_SOCKET"
 TOKEN = "CLAUDE_CODE_MESSAGING_TOKEN"
 MAX_LINE = 600                  # one line: the recap and where the rest is
 KEEP_SEC = 24 * 3600            # a pending notice older than this is dropped unseen (the lead moved on)
+TMP_KEEP_SEC = 3600             # a notice temp file older than this belongs to a writer that died: cleared by take()
 TIMEOUT = 5.0
 
 
@@ -142,11 +143,22 @@ def _vendor(who: str | None) -> str:
 
 
 def _pending(p, run_id: str, lead: str | None, session: str | None, cwd: str | None, line: str) -> None:
+    """Leave the notice for the hook. Written to a temp file next to it and renamed (ledger.replace, which waits for
+    a reader on Windows), so `take()` never sees half a file and deletes it as damaged (#993). The temp name ends in
+    `.tmp`, which `take()`'s `*.json` scan does not match; a writer killed mid-way leaves one, `take()` clears it."""
+    from . import ledger
     d = _dir(p)
     d.mkdir(parents=True, exist_ok=True)
-    (d / f"{run_id}.json").write_text(json.dumps({"run_id": run_id, "ts": time.time(), "lead": _vendor(lead),
-                                                  "lead_session": session, "cwd": cwd, "line": line},
-                                                 ensure_ascii=False), encoding="utf-8")
+    dst = d / f"{run_id}.json"
+    tmp = d / f"{run_id}.json.{os.getpid()}.tmp"
+    try:
+        tmp.write_text(json.dumps({"run_id": run_id, "ts": time.time(), "lead": _vendor(lead),
+                                   "lead_session": session, "cwd": cwd, "line": line},
+                                  ensure_ascii=False), encoding="utf-8")
+        ledger.replace(tmp, dst)
+    except BaseException:
+        _rm(tmp)                                # no leftover when the write or the rename failed
+        raise
 
 
 def notify(p, cfg: dict, run_id: str, recap: str, lead: str | None, session: str | None = None,
@@ -242,6 +254,12 @@ def take(p, agent: str, session: str | None, cwd: Path | None = None) -> list[st
     now = time.time()
     from .board import vendor_of
     me = vendor_of(agent)
+    for f in d.glob("*.json.*.tmp"):            # a writer killed before its rename; a live one's is younger
+        try:
+            if now - f.stat().st_mtime > TMP_KEEP_SEC:
+                _rm(f)
+        except OSError:
+            pass
     for f in sorted(d.glob("*.json")):
         try:
             n = json.loads(f.read_text(encoding="utf-8"))
