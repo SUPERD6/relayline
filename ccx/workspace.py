@@ -962,14 +962,20 @@ def _git(cwd: Path, *args: str) -> tuple[int, str]:
     return r.returncode, r.stdout.strip()
 
 
+def z_names(raw: bytes) -> list[str]:
+    """The names in git's `-z` output: bytes split on NUL, each decoded as UTF-8 (a byte that is not UTF-8 becomes
+    U+FFFD). Never read this output in text mode: that turns a CR or CR LF inside a name into LF (#1007)."""
+    return [x.decode("utf-8", "replace") for x in raw.split(b"\0") if x]
+
+
 def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
     """Like _git for a command that lists paths: real (unquoted) names, split on NUL.
 
     Decoded as UTF-8 (git on Windows and macOS always emits UTF-8). A POSIX name that is not valid UTF-8 still
     cannot be restored; it failed before too (it was quoted), so this is a known limit, not a regression."""
     r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd, capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
-    return r.returncode, [x for x in r.stdout.split("\0") if x]
+                       stdin=subprocess.DEVNULL)
+    return r.returncode, z_names(r.stdout)
 
 
 def undo_snapshot(cwd: Path) -> dict | None:

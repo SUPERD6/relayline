@@ -126,17 +126,17 @@ def changes(cwd: Path, snap: dict | None) -> tuple[list[str], str]:
     # on (git's default) a non-ASCII name came back as "sub/ä..." and matched no file
     # (#979, #980) names are read with -z, so none is trimmed or cut at a U+2028 / U+0085, and compared with the
     # snapshot's list by their real names: an older snapshot holds non-ASCII ones C-quoted
-    from .workspace import _known
+    from .workspace import _known, z_names
 
     def listed(*args: str) -> list[str]:
         """Names git lists with -z: the same 30 s limit, launcher variables and "no names on any failure" as _git."""
         try:
             r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd,
-                               capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
-                               encoding="utf-8", errors="replace", env=without_launcher_vars(os.environ))
+                               capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
+                               env=without_launcher_vars(os.environ))
         except (OSError, subprocess.TimeoutExpired):
             return []
-        return [x for x in r.stdout.split("\0") if x] if r.returncode == 0 else []
+        return z_names(r.stdout) if r.returncode == 0 else []
 
     q = ("-c", "core.quotepath=off")
     names = [n for n in listed("diff", "--name-only", base) if not n.startswith(".ccx/")]
