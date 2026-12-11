@@ -1,6 +1,6 @@
 # 进度
 
-[English](STATUS.md) · 中文 · 更新于 2026-12-11 · main 在 `3c5f0a94`；**0.8.2 已上 PyPI**（tag `v0.8.2`；12-11 `pip index versions relayline` 列出 0.8.2 和 0.6.0）；该 tag 之后 main 又合入 149 个提交（`git rev-list --count v0.8.2..3c5f0a94`），**未发布**；GitHub Release 页仍停在 0.7.0（12-11 `gh release list`）
+[English](STATUS.md) · 中文 · 更新于 2026-12-11 · main 在 `4eb433c4`；**0.8.2 已上 PyPI**（tag `v0.8.2`；12-11 `pip index versions relayline` 列出 0.8.2 和 0.6.0）；该 tag 之后 main 又合入 151 个提交（`git rev-list --count v0.8.2..4eb433c4`），**未发布**；GitHub Release 页仍停在 0.7.0（12-11 `gh release list`）
 
 **仓库里查到的最近一次真实运行（真实 CLI 和模型，不是假 CLI）：2026-12-01**，Claude Code 2.1.316（haiku，Windows）的 read 模式实测；其中 `ccx run --mode read --mcp` 没有启动仓库 `.mcp.json` 里的服务器（[威胁模型](threat-model.zh.md)）。**端到端走得最远：2026-11-29**，手动触发的接力，双向都走到回执，`ccx` 自己跑的检查通过（[演示](relay-demo.zh.md)）。12-11 又查了一次（`docs/`、`changes/`、12-10 以来已合并 PR 的正文；issue 评论没有逐条查，本机账本没读）：没有更新的带模型的 `ccx` 运行。新增一次只读的、只跑一条命令的实测：PR #1028 的正文记着 `ccx stats --summary` 在一台机器真实的 Codex 会话目录上跑了一次（320 个压缩会话全部读到，40.0 秒，第二次读缓存 14.8 秒，第二个数是 #1031 合入之前量的，之后在真实文件上没有重量）；它不是带模型的 `ccx` 运行，上面的日期不变。12-02 的实测（#792）是真 Claude Code 接假 API，不算。[#930](https://github.com/SUPERD6/relayline/issues/930) 的评论记着 OpenAI 官方插件（不是 `ccx`）12-09 跑过一次审查，不算在内。
 
@@ -11,9 +11,9 @@
 
 **今天能做什么（PyPI 上的 0.8.2）：** 让 Claude Code、Codex 或 DeepSeek 把任务交给另一个，由 `ccx` 自己运行你选的检查，给回执、记账，共享上下文和记忆，运行可续跑。跨厂商手动接力（默认关、实验性）：手动保存的交接包带目标和明确的 `--check`；新主导手动启动（#625）。它**不是**自然的额度事件：**记录到的真实额度事件至今 0 次。** 安装在 CI 里的 Linux 和 macOS 上走过，只用 fake CLI（#624）。
 
-**上次更新之后合入**（UTC 12-11，`git log ee868d7d..3c5f0a94`，33 个提交；不在 0.8.2；**除上面那一次只读实测外，都没有在真实 Claude / Codex 上跑过**）；默认变化见「决定」一节：
+**上次更新之后合入**（UTC 12-11，`git log ee868d7d..4eb433c4`，35 个提交；不在 0.8.2；**除上面那一次只读实测外，都没有在真实 Claude / Codex 上跑过**）；默认变化见「决定」一节：
 
-- **压缩的 Codex 会话（#904，实验性）：** `ccx report`、`ccx stats --summary`、`ccx lead` 列表和 `ccx trial report` 现在会读它们，并带缓存，前提是机器上有能解 zstd 的解码器（Python 3.14+ 或 Node 22.15+）（#995 解码层，#1028 接进命令）；`trial report` 说出有几个文件没读全（#1036）；dsh 的压缩会话按 zstd 帧读，坏帧只计数（#1013，对应 #994）；路由技能文件每次调用只查一次，九万条请求从约 15 秒降到约 2 秒（#1031）。
+- **压缩的 Codex 会话（#904，实验性）：** `ccx report`、`ccx stats --summary`、`ccx lead` 列表和 `ccx trial report` 现在会读它们，并带缓存，前提是机器上有能解 zstd 的解码器（Python 3.14+ 或 Node 22.15+）（#995 解码层，#1028 接进命令）；`trial report` 说出有几个文件没读全（#1036）；dsh 的压缩会话按 zstd 帧读，坏帧只计数（#1013，对应 #994）；`ccx doctor`（和 `ccx setup` 的健康检查）现在不带会话文件试起一次 Node，最多等 8 秒，说出它能不能读 zstd（#1042）；Node 在后一批自检失败时，本进程已读到的用量照常使用，`report` / `trial report` 结尾的提示改写成「没读全」而不是「没读」（#1041）；路由技能文件每次调用只查一次，九万条请求从约 15 秒降到约 2 秒（#1031）。
 - **损坏或特殊的日志、会话行不再让命令出错：** 只按 `\n` 分行，U+2028 之类不再把一条记录拆开（#1009、#1025、#1014、#1027）；末行被截断或含非 UTF-8 字节时只有那一行算坏记录（#1001、#1014、#1027），新记录不再粘在它后面（#996）；嵌套极深的一行（#1035）；board 或记忆里有坏记录时 `say`、`mem add` 等不再出错（#989）；有坏记录时 hook 不再丢掉同一批的其余记录（#981）；`mem compact` 的 seq 和分类名（#1032、#1022）；待处理的唤醒通知改成原子写（#998）；`lead --hint` 按 UTF-8 读钩子输入（#999）；项目概览读长 journal 的末尾（#1012）。
 - **撤销和文件名：** 文件名用 `-z` / 按字节读，开头空格、U+2028、回车符、非 ASCII 的名字按原样记录和比较（#1004、#1015、#1020）；`undo` 不再把名字多解一次引号，也不再读错旧的 `quotepath=false` 记录（#1029、#1038、#1040）；用不了的未跟踪列表在动任何文件前就拒绝（#985）；复制还原失败、运行里 `git add` 过的新文件，`ccx ui` 显示「部分撤销」（#988）。
 - **验收、hook、配置、CI：** 验收输出由 ccx 自己的线程读，放弃等待时保住已收到的部分（#984）；Linux 上验收超时或停止后，报告它起的、还在跑的进程，不结束它们（#1024）；hook 吞掉的错误会计数，`ccx doctor` 能看到（#990）；`delegate.user_words`、`review.contract_diag` 设成 false 不再存成 true（#986）；每个可改键只在一处声明（#983，不改行为）；CI 的 `test` 作业时限从 90 分钟改成 120 分钟（#1008）。
@@ -57,7 +57,7 @@
 ## 接下来三件
 
 1. **流水线（[#917](https://github.com/SUPERD6/relayline/issues/917)）：** 6 个 PR，A 到 F，不早于 12-13；和发布工作冲突时让路。
-2. **#904（压缩的 Codex 会话）剩下的：** 有两个 PR 开着，都已开自动合并，12-11 19:49Z（`gh pr view`）时在等测试：[#1041](https://github.com/SUPERD6/relayline/pull/1041)（Node 在后一批变坏时，不再丢掉已读到的用量；正文里有两轮审查和回复）和 [#1042](https://github.com/SUPERD6/relayline/pull/1042)（`ccx doctor` 试起一次 Node，说它能不能读 zstd；已独立审查、可合并，五条 P3 记在[评论](https://github.com/SUPERD6/relayline/pull/1042#issuecomment-7632549378)里）。还没开始：交接用的 `find_session` 读压缩会话要另写方案；`codex_parent` 的形状假设和 [#1026](https://github.com/SUPERD6/relayline/issues/1026) 一起看；其他读压缩文件的地方（`skillstats`、`recover`、`reqstats`）。[#919](https://github.com/SUPERD6/relayline/issues/919) 仍开着：#983 做了「每个可改键只在一处声明」；它的其他条目这里没有记录到开工许可。
+2. **#904（压缩的 Codex 会话）剩下的：** 交接用的 `find_session` 读压缩会话要另写方案；`codex_parent` 的形状假设和 [#1026](https://github.com/SUPERD6/relayline/issues/1026) 一起看；其他读压缩文件的地方（`skillstats`、`recover`、`reqstats`）。[#919](https://github.com/SUPERD6/relayline/issues/919) 仍开着：#983 做了「每个可改键只在一处声明」；它的其他条目这里没有记录到开工许可。
 3. **等维护者先定的：** #888（终端里的 `ccx undo --apply` 不拒绝撤销正在运行的运行）、#924（`way` 的 solo 总花费漏掉第一轮）、#954（没有 `env` 表的自定义 provider：`--bare`、Codex 的 apps 和 plugins）、#976（`config set` 数字键的范围检查）。
 
 [ROADMAP](ROADMAP.zh.md) 里带日期的事项不变：第一次真实额度事件（#526、#541；12-20 前没有就验证帖往后等）、新手走查（#555）、验证帖 12-22（#554）、信号闸门 01-09、公开发布 2027-01-19。
@@ -65,10 +65,10 @@
 ## 把握有多大（简版）
 
 - **real（Windows，已登录 CLI）：** 双向派活、检查/审查、停止/续跑/记账、归档、DeepSeek 主导、讨论、看板、共享上下文 A/B 与第二轮、hc1/pg3b/hc2、批量/worktree/撤销、非 ASCII 路径/隐藏控制台、Codex 钩子、临时 Claude marketplace 安装、手动触发的双向接力。Claude Code 2.1.316（11-30/12-01）：read 模式的改动 #715、#730、#767；#768 只用真 git 2.54 实测，没有走真实 Claude Code。12-01 以来改过的撤销、停止、验收、续用记账行为没有带模型重新跑过。
-- **只有 fake CLI / 工程检查**（部分用了真 git 和本机真实进程）：12-05 以来合入的全部，包括 12-10 状态页之后的 33 个提交，它们只在假 CLI 和自动测试里跑过；一个只读的例外：#1028 的 `ccx stats --summary` 在一台机器真实的 Codex 会话上跑过（320 个压缩文件，Node v26.14.0，Windows 11；PR #1028 正文）。另有额度排序与接力、席位、角色、仪表盘、回执显示、卡住检测、worktree 基点、路由理由、评测脚本、Linux/macOS 安装走查（#624）、`no_cwd_exe`（#760）、#727 的 PATH 查找（只在 Windows、Python 3.11.9）。Codex 侧凭据保护是部分真实的（`codex-cli 0.164.0` 加假的密钥文件）。
-- **未验证：** 12-05 以来合入的任何改动在真实 Claude / Codex 运行上，含 12-11 的这批；#1028 的 `report`、`lead`、`trial report` 在真实文件上、90 天窗口、真实的损坏、截断、超限或超时文件；#1024 在真实的 Linux 机器上（只有 CI；容器、WSL、老内核没跑）；#966 在其他 Windows 版本或高负载上；真实宿主里能不能看到提示出错的那行 stderr（#968）；codex-plugin-cc 除一次 `/codex:review` 之外（rescue、transfer、cancel 没跑）；真实 Codex / Claude 的并发写（#854、#882）；12-03 的默认变化和 #899；#853 的放行规则在真实 Claude 上；#805（`--fork`、Linux/macOS、更新版本）；带 MCP 服务器（#778）或放行 PowerShell（#777）的真实运行；真实额度事件；Linux/macOS 真机运行（#706、#650）；比 2.1.316 旧的 Claude Code 的 read 模式；Gemini CLI；Codex 桌面版 `say --now`；GitHub 上的 Codex 插件安装；真实的额度停止改派；macOS 钥匙串就绪检查；共享上下文和记忆之外每个开关的收益、便宜先行（B 组）、底线（[#705](https://github.com/SUPERD6/relayline/issues/705)）：**Unknown**；肥上下文格（只有冒烟，$2.347，诊断性）。
-- **main 的测试**（`gh run list --branch main --workflow tests --limit 30`，12-11 19:39Z）：最新 30 次运行里，跑完的 29 次都通过，从 `cee1b709`（12-11 02:12Z）到 `fddfc660`；最新的 `3c5f0a94` 还在跑；30 次里没有失败或取消的。偶发测试 #916、#944、#950、#893 的 issue 都已关闭，这 29 次里也没有失败；PR 运行没查。
-- **已知问题（开着 94 个，`gh issue list --state open --limit 500`，12-11 19:39Z）：**
+- **只有 fake CLI / 工程检查**（部分用了真 git 和本机真实进程）：12-05 以来合入的全部，包括 12-10 状态页之后的 35 个提交，它们只在假 CLI 和自动测试里跑过；一个只读的例外：#1028 的 `ccx stats --summary` 在一台机器真实的 Codex 会话上跑过（320 个压缩文件，Node v26.14.0，Windows 11；PR #1028 正文）。另有额度排序与接力、席位、角色、仪表盘、回执显示、卡住检测、worktree 基点、路由理由、评测脚本、Linux/macOS 安装走查（#624）、`no_cwd_exe`（#760）、#727 的 PATH 查找（只在 Windows、Python 3.11.9）。Codex 侧凭据保护是部分真实的（`codex-cli 0.164.0` 加假的密钥文件）。
+- **未验证：** 12-05 以来合入的任何改动在真实 Claude / Codex 运行上，含 12-11 的这批；#1041、#1042 在真实 Node 上（只用假 Node 测过；两个 PR 正文）；#1028 的 `report`、`lead`、`trial report` 在真实文件上、90 天窗口、真实的损坏、截断、超限或超时文件；#1024 在真实的 Linux 机器上（只有 CI；容器、WSL、老内核没跑）；#966 在其他 Windows 版本或高负载上；真实宿主里能不能看到提示出错的那行 stderr（#968）；codex-plugin-cc 除一次 `/codex:review` 之外（rescue、transfer、cancel 没跑）；真实 Codex / Claude 的并发写（#854、#882）；12-03 的默认变化和 #899；#853 的放行规则在真实 Claude 上；#805（`--fork`、Linux/macOS、更新版本）；带 MCP 服务器（#778）或放行 PowerShell（#777）的真实运行；真实额度事件；Linux/macOS 真机运行（#706、#650）；比 2.1.316 旧的 Claude Code 的 read 模式；Gemini CLI；Codex 桌面版 `say --now`；GitHub 上的 Codex 插件安装；真实的额度停止改派；macOS 钥匙串就绪检查；共享上下文和记忆之外每个开关的收益、便宜先行（B 组）、底线（[#705](https://github.com/SUPERD6/relayline/issues/705)）：**Unknown**；肥上下文格（只有冒烟，$2.347，诊断性）。
+- **main 的测试**（`gh run list --branch main --workflow tests --limit 30`，12-11 20:41Z）：最新 30 次运行里，跑完的 28 次都通过，从 `b3c743cc`（12-11 04:10Z）到 `3c5f0a94`；`e1365780`（#1042）的那次还在跑，`4eb433c4`（#1041）的在排队；30 次里没有失败或取消的。偶发测试 #916、#944、#950、#893 的 issue 都已关闭，这 28 次里也没有失败；PR 运行没查。
+- **已知问题（开着 94 个，`gh issue list --state open --limit 500`，12-11 20:41Z）：**
   - undo 和页面：#888、#891、#892、#874、#896、#897、#898、#901、#982。
   - 会话、路由、hook：#878、#879、#886（续用竞态，未复现）、#885、#887、#842。
   - 运行、验收、状态：#800、#801、#824、#825、#826、#827、#829、#832、#835、#837、#840、#843、#852、#941；配置：#976；`way`：#924；用量：#904、#961；读日志和会话：#1023、#1026、#1037；评测：#1006。
