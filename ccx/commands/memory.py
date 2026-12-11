@@ -345,7 +345,7 @@ def cmd_mem(a) -> int:
             maintain(p)
     elif a.mem_cmd == "show":
         print(p.memory_index.read_text(encoding="utf-8") if p.memory_index.exists() else "(empty)")
-        es = memory.entries(p)
+        es = memory.readable(memory.entries(p))
         if es:
             print("\n# journal (not yet compacted)")
             for e in es:
