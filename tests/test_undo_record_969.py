@@ -94,7 +94,8 @@ def test_files_the_run_did_not_make_are_not_in_new_left(env):
     out = undo(p, RID, apply=True)
     assert out["left_alone"] == ["after.txt", "before.txt"]
     assert "new_left" not in record(p) and "not_restored" not in record(p)
-    assert "undo_left" not in piece(p, run_dir)
+    pc = piece(p, run_dir)
+    assert pc["undone"] and "undo_unreadable" not in pc and "undo_left" not in pc
 
 
 def test_a_changed_tracked_file_stays_in_not_undone_only(env):

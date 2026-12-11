@@ -1995,10 +1995,10 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         ledger.append_event(p, {"type": "undo", "run_id": run_id, "reason": "undone", "wrong": wrong,
                                 "ts": time.time()})
         for other in sorted(joined):             # #890: undone with this one: recorded as undone, never as wrong. What
-            # was left (the files the group changed that are left as they are, what was not moved) is copied from
-            # this run's own record, so the file stays true about it. Only a record: the page reads `ts` only, and
-            # neither the page nor a later undo looks at these lists (#943, #969). The lists are the whole
-            # group's, not this run's alone: `lists_scope` says so (written only when there is a list)
+            # was left (the files the group changed that are left as they are, what was not moved or put back) is copied
+            # from this run's own record, so the file stays true about it. The page reads these lists to say "partly
+            # undone"; a later undo does not read them, so no file decision hangs on them (#943, #969). They are the
+            # whole group's lists, not this run's alone: `lists_scope` says so (written only when there is a list)
             kept = {k: v for k, v in done.items() if k in ("not_undone", "not_moved", "not_restored", "new_left")}
             (p.runs / other / "undone.json").write_text(
                 json.dumps({"ts": time.time(), "wrong": False, "undone_with": run_id, **kept,
