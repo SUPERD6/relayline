@@ -455,7 +455,8 @@ def piece_files(rec: dict, piece: str) -> list[str]:
 
 
 def restrict(paths: list[str], declared: list[str]) -> list[str]:
-    """The git paths (C-quoted ones decoded) that fall under the declared ones (same file or inside a folder)."""
-    from .workspace import _unquote
+    """The paths that fall under the declared ones (same file or inside a folder). `paths` are real names, as
+    `git ... -z` gives them: nothing is unquoted here, so a name that really starts and ends with a double quote is
+    matched as it is (#1039)."""
     d = {_norm(x) for x in declared}
-    return [f for f in paths if _under(_norm(_unquote(f)), d)]
+    return [f for f in paths if _under(_norm(f), d)]

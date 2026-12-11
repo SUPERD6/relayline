@@ -93,8 +93,11 @@ class TestMergedRequest:
         assert merge.self_reported("[a] donee") == {}
 
     def test_piece_files_and_restrict(self):
-        assert merge.restrict(["a.py", "pkg/x.py", "pkg2/y.py", "b.py", '"\\346\\226\\207.py"'],
-                              ["pkg", "./b.py", "文.py"]) == ["pkg/x.py", "b.py", '"\\346\\226\\207.py"']
+        assert merge.restrict(["a.py", "pkg/x.py", "pkg2/y.py", "b.py", "文.py"],
+                              ["pkg", "./b.py", "文.py"]) == ["pkg/x.py", "b.py", "文.py"]
+        # #1039: the names are real ones already (git -z); a name with literal double quotes is not unquoted again
+        assert merge.restrict(['"a.py"', "a.py"], ['"a.py"']) == ['"a.py"']
+        assert merge.restrict(['"a.py"', "a.py"], ["a.py"]) == ["a.py"]
         rec = {"run_id": "r", "pieces": [{"id": "a", "paths": ["a.py"]}, {"id": "b", "paths": None}]}
         assert merge.piece_files(rec, "a") == ["a.py"]
         for bad, why in (("b", "declared no paths"), ("zz", "no piece")):
