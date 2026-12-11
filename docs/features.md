@@ -593,11 +593,12 @@ Four commands read them into their numbers, when the machine can decode zstd (Py
   absolute path) is kept in `<hub>/ccx/codex-zst-usage/`. The first read of many files is slow and says so on stderr; the
   folder can be deleted at any time.
 - `ccx report` and `ccx stats --summary` also work out the latest trial, which reads back to the start of its earliest
-  delegated run, so the first read can go further back than `--days`. The 15-minute limit is per decoding call: at
-  worst about twice that.
+  delegated run, so the first read can go further back than `--days`. The 15-minute limit is per decoding call: in all
+  usually at most about twice that, in some cases more.
 - Off switch (experimental): `CCX_ZSTD_DECODER=none` ([advanced](advanced.md)). Without a decoder, or with the switch
   set, these commands read what they read before. A Node too old for zstd counts as no decoder; each of these commands
-  still starts it once to find that out.
+  still starts it once to find that out. Files an earlier, working decoder read are still counted from the cache then,
+  so this is not quite the same as `CCX_ZSTD_DECODER=none`, which reads no cache.
 - A file that could not be read in full (damaged, cut off, over a limit, out of time, no decoder) is counted in
   `codex_compressed_unread`; what was read of a cut-off one is used. `ccx trial report` lists a delegated run whose
   lead session was not read in full under `unmeasured` instead.

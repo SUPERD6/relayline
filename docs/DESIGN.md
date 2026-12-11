@@ -94,6 +94,9 @@ mechanism; the content stays on their own machine.
      one process a file is looked up once (`ccx trial report` reads usage once per delegated run).
    - A decoder that gives nothing at all (a Node too old for zstd) is as none: the commands print what they print
      without one, and the process does not try again. Each new command still starts that Node once to find out.
+     Files cached from an earlier, working decoder are still counted (unlike `CCX_ZSTD_DECODER=none`, which reads no
+     cache), and once anything compressed has been read, a file left unread is also reported to `trial report`, so a
+     run whose lead file a later batch missed stays `unmeasured`.
      Results that do not match the files asked for, one each and in order, count the rest as not read.
    - What is not read in full (`partial` or `fail`) is still counted in `codex_compressed_unread`, and `trial report`
      leaves a run whose lead file is one of them `unmeasured`. More than 20 files or 200 MB to decode is announced on

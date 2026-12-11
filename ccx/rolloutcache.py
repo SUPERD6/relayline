@@ -33,19 +33,31 @@ _STEM = ".jsonl.zst"
 _memo: dict[tuple, dict] = {}   # in this process: `ccx trial report` asks once per delegated run
 _decoded = False                # a file has gone through the decoder in this process
 _unusable = False               # the decoder gave nothing at all (e.g. a Node too old): as if there were none
+_cached = False                 # something an earlier decoder had read was taken from the cache in this process
 
 
 def forget() -> None:
     """Drop what this process remembers (a test standing in for the next command)."""
-    global _decoded, _unusable
+    global _decoded, _unusable, _cached
     _memo.clear()
-    _decoded = _unusable = False
+    _decoded = _unusable = _cached = False
 
 
 def available() -> bool:
     """Whether compressed files are to be decoded: there is a decoder, and this process has not found that it cannot
     be used at all. Starts no process, so a Node too old for it is only found out by the first decode."""
     return not _unusable and zstdlines.decoder_available() != "none"
+
+
+def decoded() -> bool:
+    """Whether a file has gone through the decoder in this process."""
+    return _decoded
+
+
+def anything_read() -> bool:
+    """Whether anything compressed has been read in this process, by the decoder or earlier into the cache. Until then
+    a file left for want of a decoder is only counted, as with no decoder at all; after it, the numbers are partial."""
+    return _decoded or _cached
 
 
 def _fail(why: str) -> dict:
@@ -142,7 +154,7 @@ def read(root: Path, files: list[Path], cache: Path) -> Iterator[tuple[Path, dic
     """(file, record) for every file, remembered ones first. A record is {status, why, events, quota}; status "ok"
     means the file was read in full, "partial" that what is in it may be missing something, "fail" that nothing was
     read. Rows are as usage.RolloutFolder makes them, not yet filtered by time or by excluded sessions."""
-    global _decoded, _unusable
+    global _decoded, _unusable, _cached
     todo: list[tuple[Path, tuple, list | None, Path | None]] = []
     for f in files:
         try:
@@ -164,6 +176,7 @@ def read(root: Path, files: list[Path], cache: Path) -> Iterator[tuple[Path, dic
             file = cache / (hashlib.sha1(rel.encode("utf-8", "surrogatepass")).hexdigest() + ".json")
             d = _load(file, key)
             if d and _usable(d):
+                _cached = _cached or d["status"] != "fail"
                 _memo[mkey] = d
                 yield f, d
                 continue

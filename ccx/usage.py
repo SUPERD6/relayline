@@ -368,8 +368,9 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
         if rec["status"] != "ok":
             if unread is not None:
                 unread.append(f.name)
-            # a decoder that turns out unusable (a Node too old) leaves things as they are without one
-            if skipped is not None and (rec["why"] != "no_decoder" or rolloutcache.available()):
+            # a Node too old leaves things as they are without a decoder; once anything compressed was read, a file
+            # left out makes the numbers partial (a later batch's Node can fail where the first one worked)
+            if skipped is not None and (rec["why"] != "no_decoder" or rolloutcache.anything_read()):
                 skipped.append((f, "compressed session file not read in full"))
     return out, quota
 
@@ -385,6 +386,8 @@ def has_codex_session(session: str, compressed: bool = False, home: Path | None 
         return True
     if not found:
         return False
+    if rolloutcache.decoded():
+        return True
     # Only compressed ones: a Node too old for them says so only when asked to read one.
     from .config import paths
     list(rolloutcache.read(root, [p for _, _, p in found], paths().state / "codex-zst-usage"))

@@ -69,7 +69,9 @@
      `no_decoder`、`total_timeout`、`unreadable` 不写。源文件删掉后的条目留着不清。一个进程里同一文件只查一次
      （`ccx trial report` 每个委派运行读一次用量）。
    - 一个结果都给不出来的解码器（Node 太旧、没有 zstd）按没有解码器算：这几条命令的输出和没有它时一样，本进程不再试；
-     但每条新命令仍要起一次那个 Node 才知道。解码层交回的结果和请求的文件对不上（应当一个一个、按顺序）时，剩下的算没读。
+     但每条新命令仍要起一次那个 Node 才知道。以前用能用的解码器读过、缓存还在的文件照旧
+     算进去（这点和 `CCX_ZSTD_DECODER=none` 不同，那个开关完全不读缓存）；只要读到过任何压缩内容，之后没读到的文件也会
+     报给 `trial report`，所以主导文件被后面某一批漏掉的运行仍记 `unmeasured`。解码层交回的结果和请求的文件对不上（应当一个一个、按顺序）时，剩下的算没读。
    - 没完整读到的（`partial` 或 `fail`）仍计在 `codex_compressed_unread` 里；主导文件属于这种的运行，`trial report`
      记为 `unmeasured`。要解的超过 20 个文件或 200 MB 时在 stderr 说一声。
    - `iter_rollouts(paths, needles)` 对每个 `rollout-*.jsonl.zst` 按顺序交回一个结果，只含带 needle 的行；状态是 `ok`、

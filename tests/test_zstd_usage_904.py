@@ -555,22 +555,88 @@ def test_an_old_lead_file_is_not_taken_as_read_when_the_decoder_is_unusable(fake
     assert s["arms"]["delegated"]["n"] == 1 and s["unmeasured"] == []
 
 
-def test_a_node_without_zstd_leaves_the_command_as_it_was(capsys, monkeypatch):
-    """The real decoder layer with the fake Node of the protocol tests, which says it has no zstd."""
+@pytest.fixture
+def node_layer(monkeypatch):
+    """The real decoder layer, with the fake Node of the protocol tests as its Node."""
     monkeypatch.setenv("CCX_ZSTD_DECODER", "auto")
-    monkeypatch.setenv("FAKE_NODE_MODE", "nozstd")
     monkeypatch.setattr(zstdlines, "_py_zstd", lambda: None)
-    monkeypatch.setattr(context_share, "_node", lambda: ([sys.executable, str(ROOT / "tests" / "fakes" /
-                                                                             "fake_node.py")], {}))
+    argv = [sys.executable, str(ROOT / "tests" / "fakes" / "fake_node.py")]
+    monkeypatch.setattr(context_share, "_node", lambda: (argv, {}))
     monkeypatch.setattr(zstdlines, "_BAD_NODES", {})
-    monkeypatch.setattr(rolloutcache, "NOTICE_FILES", 0)
     rolloutcache.forget()
+    yield
+    rolloutcache.forget()
+
+
+def test_a_node_without_zstd_leaves_the_command_as_it_was(node_layer, capsys, monkeypatch):
+    monkeypatch.setenv("FAKE_NODE_MODE", "nozstd")                # the fake says it has no zstd
+    monkeypatch.setattr(rolloutcache, "NOTICE_FILES", 0)
     zst(1)
     assert cli.main(["lead"]) in (0, None)
     got = capsys.readouterr()
     assert got.err == "" and json.loads(got.out)[FIELD] == 1 and not cache_dir().exists()
     assert zstdlines.decoder_available() == "none"               # the layer really started it and was told
-    rolloutcache.forget()
+
+
+def for_the_fake_node(n, rows) -> Path:
+    """A session file as the fake Node reads it: what to send for it."""
+    f = zst(n)
+    f.write_text(json.dumps({"lines": text(rows).splitlines()}), encoding="utf-8")
+    return f
+
+
+def goes_bad_after_the_first_batch(monkeypatch):
+    """One file a batch, files by name, and the Node of the second batch on fails its own check."""
+    real_iter, real_window = zstdlines.iter_rollouts, usage._in_window
+
+    def iter_(paths, needles, **kw):
+        for res in real_iter(paths, needles, limits=zstdlines.Limits(batch=1)):
+            monkeypatch.setenv("FAKE_NODE_MODE", "nozstd")       # read by the next batch's Node when it starts
+            yield res
+    monkeypatch.setattr(zstdlines, "iter_rollouts", iter_)
+    monkeypatch.setattr(usage, "_in_window", lambda *a: sorted(real_window(*a)))
+
+
+def test_a_node_that_goes_bad_in_a_later_batch_says_what_it_left_out(node_layer, monkeypatch):
+    files = [for_the_fake_node(n, rollout(UUID.format(n))) for n in (1, 2, 3)]
+    goes_bad_after_the_first_batch(monkeypatch)
+    events, _, unread, skipped = read()
+    assert [e["session"] for e in events] == [UUID.format(1)]
+    assert unread == [f.name for f in files[1:]] == [f.name for f, _ in skipped]
+    assert zstdlines.decoder_available() == "none"
+
+
+def test_trial_leaves_out_a_run_whose_lead_file_a_bad_batch_missed(node_layer, capsys, monkeypatch):
+    """The helper's file is read, the lead's own is not: counting the run would leave out the lead's usage."""
+    p = Paths(Path(os.environ["CCX_HUB"]))
+    t = trial.start(p, 7)
+    lead = UUID.format(2)
+    for_the_fake_node(1, rollout(UUID.format(1), parent=lead))
+    for_the_fake_node(2, rollout(lead))
+    delegated(p, t, "r1", lead)
+    goes_bad_after_the_first_batch(monkeypatch)
+    s = run(capsys, "trial", "report")
+    assert s["arms"]["delegated"]["n"] == 0
+    assert "compressed session file not read in full" in s["unmeasured"][0]["why"]
+
+
+def test_what_an_earlier_decoder_cached_counts_as_having_worked(fake):
+    """The cache holds one file, the decoder now gives nothing for a new one: the numbers are partial, say so."""
+    zst(1)
+    read()
+    next_command()
+    new = zst(2)
+    fake.outcomes[new.name] = ("fail", "no_decoder")
+    events, _, unread, skipped = read()
+    assert len(events) == 1 and unread == [new.name] and [f.name for f, _ in skipped] == [new.name]
+
+
+def test_a_decoder_that_has_worked_is_not_asked_again_about_an_old_file(fake):
+    zst(1)
+    old = zst(2, age_days=2)
+    read(days=1)
+    assert usage.has_codex_session(UUID.format(2), True)
+    assert old.name not in fake.decoded()
 
 
 def test_a_decoder_lost_after_it_had_worked_still_says_what_it_left_out(fake):
