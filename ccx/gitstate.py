@@ -27,6 +27,12 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
                           errors="replace", stdin=subprocess.DEVNULL)
 
 
+def _git_z(root: Path, *args: str) -> subprocess.CompletedProcess:
+    """Like `_git` for a `-z` command: stdout stays bytes. Text mode would turn a CR inside a name into LF
+    (#1018, like #1007); `workspace.z_names` does the same split, kept out of here so a hook does not load it."""
+    return subprocess.run([exe_path("git"), *args], cwd=root, capture_output=True, stdin=subprocess.DEVNULL)
+
+
 def in_git(root: Path) -> bool:
     return _git(root, "rev-parse", "--is-inside-work-tree").returncode == 0
 
@@ -37,7 +43,7 @@ def clean(root: Path, ignore: tuple[Path, ...] = ()) -> bool:
     # -z: paths come back raw (no quoting of spaces or non-ASCII names), NUL-separated; a rename's or copy's
     # entry is followed by its old path as a field of its own
     args = ["status", "--porcelain", "-z"] + (["--untracked-files=all"] if ignore else [])
-    r = _git(root, *args)
+    r = _git_z(root, *args)
     if r.returncode != 0:
         return False
     skip: set[Path] = set()
@@ -47,7 +53,7 @@ def clean(root: Path, ignore: tuple[Path, ...] = ()) -> bool:
         if t.returncode == 0 and t.stdout.strip():
             top = Path(t.stdout.strip()).resolve()
             skip = {Path(f).resolve() for f in ignore}
-    fields = r.stdout.split("\0")
+    fields = [x.decode("utf-8", "replace") for x in r.stdout.split(b"\0")]
     i = 0
     while i < len(fields):
         entry = fields[i]
