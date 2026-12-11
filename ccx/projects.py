@@ -109,6 +109,8 @@ def _read_tail(f: Path, limit: int) -> str:
     A file up to `limit` bytes reads exactly as `_read` does. A bigger one is read from its end
     (the start of a log is the old part), and the first line is dropped unless the cut fell right
     after a newline: it may be half a line, or start in the middle of a multi-byte character (#1011).
+    When the last record is longer than `limit` there is no whole line in the tail and the result is empty
+    (before, an older few records showed); this is a known tradeoff.
     """
     try:
         size = f.stat().st_size

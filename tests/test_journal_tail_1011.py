@@ -42,6 +42,14 @@ class TestJournalTail(unittest.TestCase):
         self.put(rec(1, "one") + rec(2, "two") + last)
         self.assertEqual(projects._journal_tail(self.root, 5, limit=len(last)), ["three"])
 
+    def test_last_record_longer_than_limit_gives_nothing(self):
+        self.put(rec(1, "one") + rec(2, "x" * 500))
+        self.assertEqual(projects._journal_tail(self.root, 3, limit=100), [])
+
+    def test_big_file_with_crlf(self):
+        self.put(b"".join(rec(i, f"note {i}")[:-1] + b"\r\n" for i in range(1, 201)))
+        self.assertEqual(projects._journal_tail(self.root, 3, limit=2000), ["note 198", "note 199", "note 200"])
+
     def test_small_file_unchanged(self):
         self.put(rec(1, "one") + rec(2, "two") + rec(3, "three") + rec(4, "four"))
         self.assertEqual(projects._journal_tail(self.root, 3), ["two", "three", "four"])
