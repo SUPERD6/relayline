@@ -127,8 +127,16 @@ def changes(cwd: Path, snap: dict | None) -> tuple[list[str], str]:
     # (#979, #980) names are read with -z, so none is trimmed or cut at a U+2028 / U+0085, and compared with the
     # snapshot's list by their real names: an older snapshot holds non-ASCII ones C-quoted
     from .workspace import _git_z, _known
+
+    def listed(*args: str) -> list[str]:
+        try:
+            rc, out = _git_z(cwd, *args)
+        except OSError:                                    # git missing: as _git, no names
+            return []
+        return out if rc == 0 else []
+
     q = ("-c", "core.quotepath=off")
-    names = [n for n in _git_z(cwd, "diff", "--name-only", base)[1] if not n.startswith(".ccx/")]
+    names = [n for n in listed("diff", "--name-only", base) if not n.startswith(".ccx/")]
     diff = _git(cwd, *q, "diff", base, "--", ".", ":(exclude).ccx")
     before = _known(snap.get("untracked"))
     for n in listed("ls-files", "--others", "--exclude-standard", "--full-name"):
