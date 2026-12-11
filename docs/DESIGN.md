@@ -118,6 +118,13 @@ mechanism; the content stays on their own machine.
      On the Node route the time a file waits for the caller to take the previous result counts toward its 300 s.
      The Node script avoids `"`, `%` and `!` because a `.cmd` shim passes it through cmd.exe (delayed expansion
      would change `!`); a changed script fails safe: no output, so `no_decoder`.
+   - dsh's own session files (`session.v4.jsonl.zstd`, `context_share.dsh_lines`, #994) are read by a smaller script
+     that also walks the frame format and decodes each frame on its own (`zlib.zstdDecompressSync` on one frame, so
+     Node 22's one-frame stream is not involved), instead of cutting the file at every `28 b5 2f fd`, which can occur
+     inside a frame. A frame that does not decode, or a cut-off tail, is left out and counted: `dsh_lines` returns a
+     list with `.unreadable_frames`, `read_events` passes it on, `peek` and the shared-context meta show it as
+     `unreadable_frames` (a number, no content). It does not use `zstdlines` (that keeps only lines with a needle and
+     drops lines over 8 MB, which a whole-session read must not).
    - Internal limits (they decide which files get counted, so they are written down): 200 files per Node process,
      300 s per file, 15 minutes per call, 8 MB per line (first 4 KB looked at), at most 512 MB of kept lines per file (a cap on what is
      kept, not on memory). A

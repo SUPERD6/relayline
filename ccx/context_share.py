@@ -232,10 +232,53 @@ def events_dsh(lines: list[str]) -> list[dict]:
 
 
 # ------------------------------------------------------------------ dsh: compressed session files
-_DECODE_JS = ("const z=require('zlib'),fs=require('fs');const b=fs.readFileSync(process.argv[1]);"
-              "const M=Buffer.from([0x28,0xb5,0x2f,0xfd]);let x=[],i=0;while((i=b.indexOf(M,i))>=0){x.push(i);i+=4}"
-              "let o=[];for(let k=0;k<x.length;k++){try{o.push(z.zstdDecompressSync(b.subarray(x[k],x[k+1]||b.length)))"
-              "}catch(e){}}process.stdout.write(Buffer.concat(o))")
+# The script walks the zstd frame format itself (frame header, block headers, checksum, skippable frames) to find where
+# each frame ends, and decodes every frame on its own. It does not look for the magic number 28 b5 2f fd: those four
+# bytes can also sit inside a frame's compressed data, and a cut there made both halves undecodable (#994). A frame that
+# will not decode, or a file that ends inside one, is not in the output; stderr then says `ccx-bad-frames N` (a count,
+# never content), and the exit code stays 0. One line, no double quote, no newline, no percent sign and no
+# exclamation mark: a node that is a Windows .cmd shim goes through cmd.exe (tests/test_zstd_rollouts_904.py checks).
+_DECODE_JS = " ".join(x.strip() for x in r"""
+const z=require('zlib'),fs=require('fs');
+const b=fs.readFileSync(process.argv[1]);
+function end(s){
+  if(s+4>b.length)return -1;
+  const m=b.readUInt32LE(s);
+  if(m>>>4===0x184D2A5){if(s+8>b.length)return -1;const e=s+8+b.readUInt32LE(s+4);return e>b.length?-1:e}
+  if(m===0xFD2FB528){
+    let q=s+4;if(q>=b.length)return -1;
+    const f=b[q],ss=(f>>5)&1,fc=f>>6;
+    q+=1+(ss===1?0:1)+[0,1,2,4][f&3]+(fc===0?ss:[0,2,4,8][fc]);
+    for(;;){
+      if(q+3>b.length)return -1;
+      const h=b[q]|(b[q+1]<<8)|(b[q+2]<<16),ty=(h>>1)&3;
+      if(ty===3)return -1;
+      q+=3+(ty===1?1:h>>>3);
+      if(q>b.length)return -1;
+      if((h&1)===1)break
+    }
+    if(((f>>2)&1)===1)q+=4;
+    return q>b.length?-1:q
+  }
+  return -1
+}
+let p=0,bad=0,o=[];
+while(p<b.length){
+  const e=end(p);
+  if(e<0){bad++;break}
+  if((b.readUInt32LE(p)>>>4)===0x184D2A5){p=e;continue}
+  try{o.push(z.zstdDecompressSync(b.subarray(p,e)))}catch(x){bad++}
+  p=e
+}
+process.stdout.write(Buffer.concat(o));
+if(bad>0)process.stderr.write('ccx-bad-frames '+bad+'\n')
+""".splitlines() if x.strip())
+
+
+class Counted(list):
+    """A list that also says how many zstd frames of the file it was read from could not be read (#994): `dsh_lines`
+    gives the lines of the frames that did decode, and this number for the ones that did not."""
+    unreadable_frames = 0
 
 
 def _node() -> tuple[list[str], dict] | None:
@@ -260,7 +303,8 @@ def _node() -> tuple[list[str], dict] | None:
 
 
 def dsh_lines(path: Path) -> list[str] | None:
-    """The session's JSON lines, or None when no Node can decode zstd here."""
+    """The session's JSON lines, or None when no Node can decode zstd here. The result is a `Counted` list: the lines of
+    every frame that decoded, and `.unreadable_frames` for the frames (or cut-off tail) that did not."""
     node = _node()
     if not node:
         return None
@@ -270,7 +314,12 @@ def dsh_lines(path: Path) -> list[str] | None:
                            stdin=subprocess.DEVNULL, env={**os.environ, **env}, cwd=str(Path.home()))
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return r.stdout.decode("utf-8", errors="replace").splitlines() if r.returncode == 0 else None
+    if r.returncode != 0:
+        return None
+    out = Counted(r.stdout.decode("utf-8", errors="replace").splitlines())
+    m = re.search(rb"ccx-bad-frames (\d+)", r.stderr or b"")
+    out.unreadable_frames = int(m.group(1)) if m else 0
+    return out
 
 
 def dsh_home() -> Path:
@@ -330,7 +379,9 @@ def read_events(agent: str, f: Path, skip_sub: bool = True) -> list[dict] | None
         return None
     if skip_sub and any('"[ccx sub-task' in ln[:400] for ln in lines[:12]):     # a ccx headless run, not a person's session
         return []
-    return events_dsh(lines)
+    evs = Counted(events_dsh(lines))
+    evs.unreadable_frames = getattr(lines, "unreadable_frames", 0)
+    return evs
 
 
 def _sub_sessions(p) -> set[str]:
@@ -457,7 +508,9 @@ def for_run(p, cfg: dict, caller: str, lead_session: str | None, cwd: Path) -> t
     if f is None or (not lead_session and time.time() - f.stat().st_mtime > RECENT_SEC):
         return "", {"source": None, "why": "the lead's session file was not found"}
     dropped: list[str] = []
-    evs = drop_lead_only(read_events(caller, f) or [], dropped)
+    raw_evs = read_events(caller, f) or []
+    unreadable = getattr(raw_evs, "unreadable_frames", 0)
+    evs = drop_lead_only(raw_evs, dropped)
     dropped = list(dict.fromkeys(dropped))              # an ask's sentence also comes back as its decision event
     if not evs:
         return "", {"source": str(f), "why": "nothing readable in the lead's session", "lead_only_dropped": dropped}
@@ -477,6 +530,8 @@ def for_run(p, cfg: dict, caller: str, lead_session: str | None, cwd: Path) -> t
         meta["deduped_chars"] = stats.get("deduped_chars", 0)
     if dropped:
         meta["lead_only_dropped"] = [_short(d, 200) for d in dropped[:20]]
+    if unreadable:                     # #994: some compressed blocks of the lead's session file did not decode
+        meta["unreadable_frames"] = unreadable
     return text, meta
 
 
@@ -495,7 +550,12 @@ def peek(p, agent: str, root: Path, session: str | None = None, turns: int = 3,
     age = time.time() - f.stat().st_mtime
     text = summary(evs, agent, sid, root, f"a read-only look at {agent}'s session (last written "
                    f"{int(age // 60)} min ago)", max_chars, asks=turns, said=turns)
-    return {"ok": True, "agent": agent, "session": sid, "file": str(f), "text": text or "(nothing readable yet)"}
+    out = {"ok": True, "agent": agent, "session": sid, "file": str(f), "text": text or "(nothing readable yet)"}
+    bad = getattr(evs, "unreadable_frames", 0)
+    if bad:                                    # #994: say so, with a number and no content
+        out["unreadable_frames"] = bad
+        out["text"] += f"\n\n(ccx could not read {bad} compressed block(s) of this session file; what is above is the rest.)"
+    return out
 
 
 def _compact(evs: list[dict]) -> list[dict]:
