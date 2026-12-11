@@ -74,6 +74,31 @@ def open_append(path: Path):
     return f
 
 
+_BAD_BYTE = re.compile("[\udc80-\udcff]")      # what `surrogateescape` makes of a byte that is not UTF-8
+
+
+def read_log_text(path: Path) -> str:
+    """A JSON-lines log as text (#997). A byte that is not UTF-8 (a last line cut in the middle of a multi-byte
+    character, a bad disk block) must not make the whole file unreadable: it comes back as a lone surrogate, which
+    `loads_line` refuses, so only that line is a damaged record. The text writes back to the same bytes with
+    `write_log_text`. Raises OSError as `read_text` does. Never print or store a line before `loads_line` took it."""
+    return path.read_text(encoding="utf-8", errors="surrogateescape")
+
+
+def write_log_text(path: Path, text: str) -> None:
+    """The counterpart of `read_log_text`: lines it handed out go back to the file as the bytes they were read from."""
+    path.write_text(text, encoding="utf-8", errors="surrogateescape")
+
+
+def loads_line(line: str):
+    """`json.loads` for one line of `read_log_text`. A line with a byte that was not UTF-8 is damaged even when the
+    rest parses (that byte could sit inside a string), so it raises `json.JSONDecodeError` like any damaged line:
+    callers skip it as they skip other damaged lines, and no surrogate reaches print, JSON output or another file."""
+    if _BAD_BYTE.search(line):
+        raise json.JSONDecodeError("not valid UTF-8", "", 0)
+    return json.loads(line)
+
+
 @contextmanager
 def _lock(p: Paths, timeout: float = 10.0):
     p.state.mkdir(parents=True, exist_ok=True)
@@ -124,11 +149,11 @@ def entries(p: Paths) -> list[dict]:
     if not f.exists():
         return []
     out = []
-    for line in f.read_text(encoding="utf-8").splitlines():
+    for line in read_log_text(f).splitlines():
         line = line.strip()
         if line:
             try:
-                e = json.loads(line)
+                e = loads_line(line)
             except json.JSONDecodeError:
                 continue
             if _placed(e):
@@ -142,12 +167,12 @@ def archived_entries(p: Paths) -> list[dict]:
     f = p.memory / "journal.archive.jsonl"
     out: list[dict] = []
     try:
-        lines = f.read_text(encoding="utf-8").splitlines()
+        lines = read_log_text(f).splitlines()
     except OSError:
         return out
     for line in lines:
         try:
-            e = json.loads(line)
+            e = loads_line(line)
         except json.JSONDecodeError:
             continue
         if isinstance(e, dict) and isinstance(e.get("seq"), int) and e.get("text"):
@@ -256,13 +281,13 @@ def verify(p: Paths, seq: int, by: str = "user") -> dict:
 def _meta_events(p: Paths) -> list[dict]:
     """Events in journal-meta.jsonl; a broken line is skipped, the lines after it still count."""
     try:
-        text = _meta(p).read_text(encoding="utf-8")
+        text = read_log_text(_meta(p))
     except OSError:
         return []
     out = []
     for line in text.splitlines():
         try:
-            ev = json.loads(line)
+            ev = loads_line(line)
         except ValueError:
             continue
         if isinstance(ev, dict):
@@ -610,9 +635,9 @@ def use_report(p: Paths, days: float = 14) -> dict:
     arch = p.memory / "journal.archive.jsonl"
     old = []
     if arch.exists():
-        for line in arch.read_text(encoding="utf-8").splitlines():
+        for line in read_log_text(arch).splitlines():
             try:
-                old.append(json.loads(line))
+                old.append(loads_line(line))
             except json.JSONDecodeError:
                 continue
     writer = {e["seq"]: e.get("by") or "unknown" for e in [*old, *entries(p)] if _placed(e)}
@@ -704,11 +729,11 @@ def _split_journal(p: Paths) -> tuple[list[dict], list[dict], list[str]]:
     """For `compact`, which rewrites the journal: (the notes to fold as written, the same as shown, the lines that are
     not a whole note). The last are said on stderr and have to be written back: nothing else keeps them."""
     es, shown, left, bad = [], [], [], []
-    for line in _journal(p).read_text(encoding="utf-8").split("\n"):
+    for line in read_log_text(_journal(p)).split("\n"):
         if not line.strip():
             continue
         try:
-            e = json.loads(line)
+            e = loads_line(line)
             if type(e["seq"]) is not int:
                 raise TypeError("note seq")
             shown.append(_shown(e))
@@ -759,7 +784,7 @@ def compact(p: Paths) -> dict:
         with open_append(arch) as f:
             for e in es:
                 f.write(json.dumps(e, ensure_ascii=False) + "\n")
-        _journal(p).write_text("".join(line + "\n" for line in left), encoding="utf-8")
+        write_log_text(_journal(p), "".join(line + "\n" for line in left))
         return {"folded": len(es), "seq": seq, "snapshot": str(p.memory_index),
                 "snapshot_bytes": len(new.encode("utf-8"))}
 
