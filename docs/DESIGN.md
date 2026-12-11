@@ -74,6 +74,29 @@ mechanism; the content stays on their own machine.
    - The lead's own usage is read from the tools' session logs, excluding sub-agent sessions.
    - Savings come two ways: a per-run estimate with a CI, and ~10% measured A/B samples.
    - `ccx report` writes an offline one-file dashboard; `--publish` commits it to a private repo.
+8. **Reading compressed Codex sessions** (`ccx/zstdlines.py`, #904 step 1; experimental, nothing calls it yet):
+   - `iter_rollouts(paths, needles)` hands back one result per `rollout-*.jsonl.zst`, in order, holding only the lines
+     that contain a needle; each status is `ok`, `partial` or `fail` with a reason. It is a generator: a caller that
+     stops early closes it, and the `finally` ends the Node process tree it started (`runners.kill_tree`).
+   - Route 1, Python >= 3.14 with `compression.zstd`: one file at a time, `ZstdFile.readline(limit)`. Route 2, any
+     Node with zlib zstd (>= 22.15, found as `context_share._node` does): one process decodes a batch of files and
+     streams back length-prefixed blocks (`@@data <i> <n>`, `@@end <i> ...`), so no line, whatever it contains, can
+     be mistaken for protocol. `decoder_available()` starts nothing; `CCX_ZSTD_DECODER=none` makes it say "none".
+   - Both routes decode each file as one stream (several frames are one file), cut lines on `\n` only, keep lines
+     with a needle, and filter again in Python so what comes out does not depend on Node's own filtering. A line
+     longer than `max_line` is never read whole: it counts as a hit (`partial long_needle`) only when a needle is in
+     its first 4 KB, otherwise it is dropped and counted. A zero-byte file is `ok` with no lines; a cut-off one is
+     `partial truncated` with the whole lines read before the cut (how many differs between decoders); not zstd is
+     `fail corrupt`; a file that cannot be opened is `fail unreadable`.
+   - Where the routes differ: the Node route checks the single-file time between decoded chunks and the total time in
+     a watchdog thread that ends the process; the Python route checks both between lines. Node works on whatever
+     chunks its streams give and sends blocks of at most 1 MiB; the Python route reads a line at a time. Only Node can crash, so only
+     there a file without its `@@end` is tried once more alone in a new process (then `fail crash`) while the files
+     after it go on in another process; output that never starts (first byte not `@@`, no Node zstd) is `no_decoder`.
+   - Internal limits (they decide which files get counted, so they are written down): 200 files per Node process,
+     300 s per file, 15 minutes per call, 8 MB per line (first 4 KB looked at), 512 MB of kept lines per file. A
+     result of `no_decoder` or `total_timeout` says something about this run, not about the file: a caller must not
+     remember it. The other reasons are about the file and may be remembered together with its size and mtime.
 
 ## The self-calibration loop
 

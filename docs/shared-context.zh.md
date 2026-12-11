@@ -29,6 +29,8 @@ Claude Code、Codex、DeepSeek 各有各的上下文窗口，谁也读不到别�
 dsh 用 zstd 压缩会话文件，Python 3.11 标准库读不了。ccx 用 Node ≥ 22.15（`CCX_NODE`，或 PATH 上的 `node`）解，
 或者用 dsh 自带的 Electron 当 Node 跑（从 `CCX_DSH_BIN` 指的启动脚本里找到）。两样都没有时，`ccx peek deepseek` 会直说。
 Windows 上 dsh 的文件夹名重复整个项目路径，会超过 260 字符，ccx 用长路径名去读。
+压缩的 Codex 会话的新解码器（`ccx/zstdlines.py`，#904 第一步）也会用这同一个 Node：现在还没有命令调用它，所以 `CCX_NODE`
+今天不会改变任何命令的输出；`ccx doctor` 会显示它将选哪个解码器。
 
 “定下来的句子”靠关键词挑：*decided, agreed, going with, from now on, never, must, instead of*，以及 决定 / 定了 / 约定 /
 改成 / 不要 / 必须 / 以后。这是启发式：换个说法的决定可能漏掉，听着像决定的句子可能被挑进来。用户最近几条消息整条带上

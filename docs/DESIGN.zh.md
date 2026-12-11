@@ -54,6 +54,25 @@
    - 主导自己的用量从工具自带的会话记录里读，并排除子智能体会话。
    - 节省有两个来源：每个任务的估算（附置信区间），以及约 10% 的 A/B 实测。
    - `ccx report` 生成离线单文件看板；`--publish` 提交到私有仓库。
+8. **读压缩的 Codex 会话**（`ccx/zstdlines.py`，#904 第一步；实验性，现在还没有命令调用它）：
+   - `iter_rollouts(paths, needles)` 对每个 `rollout-*.jsonl.zst` 按顺序交回一个结果，只含带 needle 的行；状态是 `ok`、
+     `partial` 或 `fail`，并带原因码。它是生成器：调用方提前停下就关掉它，`finally` 会结束自己起的那棵 Node 进程树
+     （`runners.kill_tree`）。
+   - 路线 1，Python >= 3.14 且有 `compression.zstd`：一次一个文件，用 `ZstdFile.readline(limit)`。路线 2，任何带 zlib zstd
+     的 Node（>= 22.15，找法同 `context_share._node`）：一个进程解一批文件，回传带长度前缀的块（`@@data <i> <n>`、
+     `@@end <i> ...`），所以行里无论写什么都不会被当成协议。`decoder_available()` 不起任何进程；
+     `CCX_ZSTD_DECODER=none` 让它回答“没有”。
+   - 两条路线都把一个文件当一条流解（多个 frame 算同一个文件）、只按 `\n` 切行、留下带 needle 的行，再在 Python 里过滤
+     一遍，所以结果不取决于 Node 自己有没有过滤。超过 `max_line` 的行从不整行读入：前 4 KB 里有 needle 才算命中
+     （`partial long_needle`），否则丢掉并计数。0 字节的文件是 `ok`、没有行；被截断的是 `partial truncated`，带截断前
+     读到的整行（读到多少因解码器而异）；不是 zstd 是 `fail corrupt`；打不开是 `fail unreadable`。
+   - 两条路线的差别：Node 路线在解出的块之间检查单文件时限，总时限由看门狗线程到点结束进程；Python 路线在行与行之间
+     检查两者。Node 按它的流给的块处理、回传的块最大 1 MiB；Python 路线一次读一行。只有 Node 会崩，所以只有那里对
+     没收到 `@@end` 的文件换新进程单独再试一次（仍不行记 `fail crash`），它后面的文件换另一个进程继续；一个字节的有效输出
+     都没有（第一个字节不是 `@@`、或 Node 没有 zstd）算 `no_decoder`。
+   - 内部常量（它们决定哪些文件被算进去，所以写在这里）：每个 Node 进程 200 个文件、单文件 300 秒、一次调用 15 分钟、
+     单行 8 MB（只看前 4 KB）、一个文件最多留 512 MB 行。`no_decoder` 和 `total_timeout` 说的是这一次运行，不是文件本身，
+     调用方不能把它们记下来；其余原因说的是文件本身，可以连同文件大小和修改时间一起记。
 
 ## 自动校准的回路
 
