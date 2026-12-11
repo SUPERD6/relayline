@@ -74,6 +74,7 @@ def _node():
 # without zlib zstd, or when its decoder fails the built-in check of several frames. Starting no process is a rule of
 # decoder_available() and describe(), so a Node is only known to be bad after the first decode has met it.
 _BAD_NODES: dict[tuple, str] = {}
+_GOOD_NODES: set[tuple] = set()      # Nodes that passed their start-up check in `probe_node` (a trial start, `ccx doctor`)
 NOZSTD_WHY = {"missing": "it has no zlib zstd (needs Node 22.15 or newer)",
               "selfcheck": "its zstd reader did not pass ccx's built-in check (or the check hung)"}
 
@@ -103,8 +104,43 @@ def describe() -> str:
         return f"none ({why}; compressed Codex sessions are only counted)"
     if kind == "py314":
         return "Python standard library (compression.zstd); experimental"
-    return (f"Node ({Path(_node()[0][0]).name}; the script reads the zstd frames itself and runs a built-in check on "
+    name = Path(_node()[0][0]).name
+    if tuple(_node()[0]) in _GOOD_NODES:
+        return f"Node ({name}; passed its built-in zstd check on a trial start just now); experimental"
+    return (f"Node ({name}; the script reads the zstd frames itself and runs a built-in check on "
             "first use; a Node that fails it is not used, which only the same process learns); experimental")
+
+
+PROBE_S = 8.0                        # a trial start of Node gets this long (its own check has 5 s)
+
+
+def probe_node(timeout_s: float = PROBE_S) -> tuple[str, str]:
+    """For `ccx doctor` only (#904): start our Node once, with no files, so it runs its start-up check and says
+    whether it can read zstd. Not called by decoder_available() / describe(), which start no process. Returns
+    (state, detail), state one of: skip (nothing to try: decoding is off, Python reads zstd itself, or no Node), ok,
+    bad, silent, timeout, unstarted. Never raises; ends only the process it started."""
+    if decoder_available() != "node":
+        return "skip", ""
+    batch = _Batch([], [], Limits(), time.monotonic() + timeout_s)
+    try:
+        return batch.probe()
+    except Exception as e:                  # a doctor row must never take the command down
+        return "unstarted", type(e).__name__
+    finally:
+        batch.close()
+
+
+def doctor_line(timeout_s: float = PROBE_S) -> str:
+    """The `zstd decoder` row of `ccx doctor`: describe(), after one trial start of Node when Node would be used."""
+    state, why = probe_node(timeout_s)
+    text = describe()
+    if state == "silent":
+        return f"{text}; a trial start of it just now gave no usable answer, so it may not work"
+    if state == "timeout":
+        return f"{text}; a trial start of it just now did not answer within {timeout_s:g} s, so it may not work"
+    if state == "unstarted":
+        return f"{text}; a trial start of it just now failed ({why})"
+    return text
 
 
 # One line: no newline, no double quote, no percent sign and no exclamation mark, because a node that is a Windows
@@ -384,24 +420,17 @@ class _Batch:
             return None
         return RolloutResult(path, "partial" if why else "ok", why, _keep(lines, self.needles), total, dropped)
 
-    def run(self) -> Iterator[RolloutResult]:
+    def _start(self, argv: list[str], extra: dict, req: bytes) -> bool:
+        """Start our Node with the request on its stdin, the watchdog and the reader running first. False: it did
+        not start."""
         from .runners import group_flags
-        node = _node()
-        if not node:
-            self.state = "no_decoder"
-            return
-        argv, extra = node
         env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
         env.update(extra)
-        req = json.dumps({"files": [str(p) for p in self.paths], "needles": self.needles,
-                          "max_line": self.limits.max_line, "file_timeout_ms": int(self.limits.file_s * 1000),
-                          "out_limit": self.limits.out_bytes}).encode("ascii") + b"\n"
         try:
             self.proc = subprocess.Popen([*argv, "-e", SCRIPT], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.DEVNULL, env=env, cwd=str(Path.home()), **group_flags())
         except OSError:
-            self.state = "no_decoder"
-            return
+            return False
         self.pid = self.proc.pid
         self.state = "running"
         for fn in (self._watch, self._read):            # the watchdog is running before anything is written
@@ -417,6 +446,48 @@ class _Batch:
             self.proc.stdin.close()
         except OSError:
             pass
+        return True
+
+    def probe(self) -> tuple[str, str]:
+        """#904: ask a Node with no files to do nothing but its start-up check. (state, detail): ok | bad (it said
+        @@nozstd; remembered in _BAD_NODES like a real decode would) | silent (it ended or spoke out of turn) |
+        timeout | unstarted. Reads no session file; the Node ends by itself after @@hello."""
+        node = _node()
+        if not node:
+            return "unstarted", "no Node found"
+        argv, extra = node
+        req = json.dumps({"files": [], "needles": [], "max_line": self.limits.max_line, "file_timeout_ms": 1000,
+                          "out_limit": 0}).encode("ascii") + b"\n"
+        if not self._start(argv, extra, req):
+            return "unstarted", "it could not be started"
+        ev = self._next()
+        if ev is None or (self.expired and ev[0] in ("eof", "bad")):    # the watchdog ended it: a timeout, not silence
+            self.state = "expired"
+            return "timeout", ""
+        if ev[0] == "@@nozstd":
+            why = NOZSTD_WHY.get(ev[1], "its zstd stream does not work")
+            _BAD_NODES[tuple(argv)] = why
+            self.state = "no_decoder"
+            return "bad", why
+        if ev[0] == "@@hello":
+            self.state = "done"
+            _GOOD_NODES.add(tuple(argv))
+            return "ok", ""
+        self.state = "crashed"
+        return "silent", ""
+
+    def run(self) -> Iterator[RolloutResult]:
+        node = _node()
+        if not node:
+            self.state = "no_decoder"
+            return
+        argv, extra = node
+        req = json.dumps({"files": [str(p) for p in self.paths], "needles": self.needles,
+                          "max_line": self.limits.max_line, "file_timeout_ms": int(self.limits.file_s * 1000),
+                          "out_limit": self.limits.out_bytes}).encode("ascii") + b"\n"
+        if not self._start(argv, extra, req):
+            self.state = "no_decoder"
+            return
         expect, chunks, started = 0, [], False
         while expect < len(self.paths):
             ev = self._next()
