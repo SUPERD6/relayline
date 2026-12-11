@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-from .. import board
+from .. import board, hooktimeout
 from ..config import load_config, paths
 from .common import _caller, _out, hook_text, lead_session_id
 
@@ -271,6 +271,7 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
                 parts.append(context.hint(paths(), agent, data, threshold))
             except Exception as e:  # noqa: BLE001 — advice only: failing, it costs nothing else of the turn (#889)
                 print(f"ccx turn: long-conversation hint skipped ({type(e).__name__})", file=sys.stderr)
+                hooktimeout.note(e, "long-conversation hint")
             hints(parts, agent)
     except Exception as e:  # noqa: BLE001 — what is already taken (a notice, board messages) is shown even if a
         if not shown:       # later step fails: neither is offered again
@@ -278,6 +279,7 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
         if not any(parts):         # nothing assembled: as before, the turn gets nothing from ccx. Static guidance
             raise                  # (lead.slim_small / route_map, off by default) counts: it is shown too
         print(f"ccx turn: a step failed, showing the rest ({type(e).__name__})", file=sys.stderr)
+        hooktimeout.note(e)
     return "\n\n".join(x for x in parts if x)
 
 
@@ -293,12 +295,14 @@ def cmd_turn(a) -> int:
             raw = getattr(sys.stdin, "buffer", None)
             data = json.loads((raw.read().decode("utf-8-sig", "replace") if raw is not None else sys.stdin.read())
                               or "{}")
-    except ValueError:
+    except ValueError as e:
         data = {}
+        hooktimeout.note(e, "hook input")
     try:
         text = turn_output(board.vendor_of(a.as_), data if isinstance(data, dict) else {}, a.threshold)
-    except Exception:  # noqa: BLE001 — a hook must never break the lead's turn
+    except Exception as e:  # noqa: BLE001 — a hook must never break the lead's turn
         text = ""
+        hooktimeout.note(e, f"whole turn: {hooktimeout.where(e)}")
     if text:
         print(hook_text(text, a.as_))
     return 0

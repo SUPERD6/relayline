@@ -2,7 +2,11 @@
 exits 0, so a slow disk or a big journal never holds up the lead's start or its turn. The command runs in a worker
 thread with its output caught; past the limit the process leaves with os._exit(0) (works the same on Windows,
 no signals) and the hub gets one line in ccx/hook-timeouts.jsonl: the command, how long it had run, and the step it
-was in. `[hooks] timeout_s` sets the limit (0 = no limit); `ccx doctor` shows the recent count."""
+was in. `[hooks] timeout_s` sets the limit (0 = no limit); `ccx doctor` shows the recent count.
+
+#971: a step of one of these hooks that failed and was swallowed, or damaged records it skipped, get one line in
+ccx/hook-errors.jsonl (`note`): time, command, step, exception type name, count. Never the exception's words, the
+record or a path. `ccx doctor` shows the last 7 days."""
 from __future__ import annotations
 
 import io
@@ -14,6 +18,9 @@ import time
 from datetime import datetime, timedelta, timezone
 
 DEFAULT_S = 2.0
+LOG_DAYS = 7              # what `ccx doctor` counts; a full error log last written before this starts again
+ERROR_LOG_CAP = 1_000_000                       # bytes of hook-errors.jsonl: full, it takes no more lines
+_hook: tuple | None = None                      # (command, Paths) while run() runs a hook command, for note()
 
 
 def hook_name(argv: list[str]) -> str | None:
@@ -30,6 +37,10 @@ def hook_name(argv: list[str]) -> str | None:
 
 def log_file(p):
     return p.state / "hook-timeouts.jsonl"
+
+
+def error_log(p):
+    return p.state / "hook-errors.jsonl"
 
 
 def limit(p) -> float:
@@ -58,8 +69,58 @@ def _step(thread: threading.Thread) -> str:
     return where or "?"
 
 
+def where(error: BaseException) -> str:
+    """The innermost ccx frame `error` passed through (module:function), for a handler that cannot name the step."""
+    tb, found = error.__traceback__, "?"
+    while tb is not None:
+        mod = tb.tb_frame.f_globals.get("__name__", "")
+        if mod.startswith("ccx.") and mod != __name__:
+            found = f"{mod}:{tb.tb_frame.f_code.co_name}"
+        tb = tb.tb_next
+    return found
+
+
+def note(error: BaseException | str, step: str = "", n: int = 1) -> None:
+    """One line in hook-errors.jsonl: `step` of the running hook failed, or `n` damaged records were skipped
+    (`error`: the exception, or its type name). Does nothing outside a hook command. `step` is written in the code,
+    or else where(error): the exception's words, a record or a path never go in. Raises no Exception."""
+    if _hook is None:
+        return
+    cmd, p = _hook
+    try:
+        from .ability import _lock                      # an OS lock: unlocked appends lose lines on Windows
+        kind = error if isinstance(error, str) else type(error).__name__
+        line = json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cmd": cmd,
+                           "step": step or where(error), "type": kind, "n": n}) + "\n"
+        with _lock(p, name="hook-errors.lock", timeout=0.2):
+            f = error_log(p)
+            try:
+                st = f.stat()
+            except FileNotFoundError:
+                st = None
+            mode = "a"
+            if st is not None and st.st_size >= ERROR_LOG_CAP:
+                # a write time in the future (a restored or synced file) keeps it full until the clock gets there
+                if time.time() - st.st_mtime <= LOG_DAYS * 86400:
+                    return
+                mode = "w"                              # every line is older than doctor counts: start again
+            with open(f, mode, encoding="utf-8") as out:
+                out.write(line)
+    except Exception:  # noqa: BLE001 — recording never changes what the hook does; Exhausted still passes
+        pass
+
+
 def run(name: str, fn, p, timeout: float | None = None, *, clock=time.monotonic) -> int:
     """Run fn() (the command) under the hook limit; returns its exit code, or leaves the process after the limit."""
+    global _hook
+    before, _hook = _hook, (name, p)
+    try:
+        return _limited(name, fn, p, timeout, clock)
+    finally:
+        _hook = before
+
+
+def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
     timeout = limit(p) if timeout is None else timeout
     if timeout <= 0:
         return fn()
@@ -108,7 +169,7 @@ def run(name: str, fn, p, timeout: float | None = None, *, clock=time.monotonic)
     return result.get("rc", 0)
 
 
-def recent(p, days: int = 7) -> list[dict]:
+def recent(p, days: int = LOG_DAYS) -> list[dict]:
     try:
         lines = log_file(p).read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -125,7 +186,7 @@ def recent(p, days: int = 7) -> list[dict]:
     return out
 
 
-def doctor_row(p, days: int = 7) -> tuple[str, str]:
+def doctor_row(p, days: int = LOG_DAYS) -> tuple[str, str]:
     recs = recent(p, days)
     lim = limit(p)
     if not recs:
@@ -137,3 +198,57 @@ def doctor_row(p, days: int = 7) -> tuple[str, str]:
     return "WARN", (f"{len(recs)} in {days} days (" + ", ".join(f"{k} {v}" for k, v in sorted(by.items()))
                     + f"); last {last.get('cmd')} at {last.get('step')} after {last.get('elapsed_s')}s. "
                     f"Limit {lim:g}s: `ccx config set hooks.timeout_s N`; log {log_file(p)}")
+
+
+def _label(v) -> str:
+    """A field of a read-back line, fit to print: a damaged file must not break `ccx doctor`."""
+    if not isinstance(v, str):
+        return "?"
+    return " ".join(v.encode("utf-8", "replace").decode("utf-8").split())[:80] or "?"
+
+
+def recent_errors(p, days: int = LOG_DAYS) -> list[dict]:
+    try:
+        lines = error_log(p).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    out = []
+    for line in lines:
+        try:
+            rec = json.loads(line)
+            if datetime.fromisoformat(rec["at"]) < since:
+                continue
+        except (ValueError, KeyError, TypeError, RecursionError):
+            continue
+        n = rec.get("n")
+        out.append({"at": _label(rec["at"]), "n": n if type(n) is int and n > 0 else 1,
+                    **{k: _label(rec.get(k)) for k in ("cmd", "step", "type")}})
+    return out
+
+
+def errors_row(p, days: int = LOG_DAYS) -> tuple[str, str]:
+    """The doctor row for hook-errors.jsonl: "info" (never a failure) when something was recorded, else "ok"."""
+    recs = recent_errors(p, days)
+    if not recs:
+        return "ok", f"none in {days} days"
+    cmds: dict[str, int] = {}
+    what: dict[tuple[str, str], int] = {}
+    for r in recs:
+        cmds[r["cmd"]] = cmds.get(r["cmd"], 0) + r["n"]
+        key = r["step"], r["type"]
+        what[key] = what.get(key, 0) + r["n"]
+    top = sorted(what.items(), key=lambda kv: (-kv[1], kv[0]))
+    shown = ", ".join(f"{step} {kind} ×{n}" for (step, kind), n in top[:3])
+    if len(top) > 3:
+        shown += f", +{len(top) - 3} more"
+    try:
+        full = error_log(p).stat().st_size >= ERROR_LOG_CAP
+    except OSError:
+        full = False
+    return "info", (f"{sum(cmds.values())} in {days} days ("
+                    + ", ".join(f"{k} {v}" for k, v in sorted(cmds.items()))
+                    + f"): {shown}; last recorded {recs[-1]['at']}. The step or record named was skipped and the hook "
+                    "went on (`whole turn`: that turn got nothing from ccx). By hand: `ccx mem delta --as claude "
+                    "--peek` (only some steps print a stderr line). "
+                    + ("Log full: counts are a lower bound. " if full else "") + f"Log {error_log(p)}")

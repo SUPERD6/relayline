@@ -518,6 +518,16 @@ are unchanged.
 These paths have offline engineering checks; live-client behavior is not verified. Reproduce the synthetic timing
 check with `python scripts/benchmark_hook_report.py`; see [the results](research/hook-report-speed.md).
 
+**Swallowed hook errors are counted.** A step of `ccx turn`, `ccx mem delta` or `ccx lead --hint` that fails and is
+skipped, and damaged records a hook skips, add one line to `ccx/hook-errors.jsonl` in the hub: time, hook command,
+step, exception type name, count. Never the exception's words, the record or a path. `ccx doctor` then shows a
+`hook errors` row for the last 7 days (`info`: the exit code does not change; `whole turn` in a step means that turn
+got nothing from ccx). The command line decides what is a hook, so running one of them by hand records too. To see the
+stderr line some steps print, run `ccx mem delta --as claude --peek`; `ccx turn --as claude` also works but marks
+unread messages read. The file stops growing at 1 MB (the row says the counts are a lower bound) and starts again
+once its last write is over 7 days old. Writes take a short OS lock; a line that cannot get it in 0.2 s is dropped,
+and a hook cut off mid-write can lose that line and the next. Checked offline only, not in a live client.
+
 **Which shared skills are used.** `ccx skills stats [--days N] [--json]` counts, from the Claude Code and Codex
 session files, how often each shared skill (hub `skills/` plus this repo's) was loaded in each tool and when last,
 and lists the ones never loaded with an estimate of the tokens their descriptions take every turn (from characters,

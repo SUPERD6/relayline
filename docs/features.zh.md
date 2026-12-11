@@ -272,6 +272,14 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
 这些路径只有离线 engineering check，尚未验证真实客户端行为。用 `python scripts/benchmark_hook_report.py`
 复现合成计时，见[结果](research/hook-report-speed.zh.md)。
 
+**钩子里吞掉的错误有计数。** `ccx turn`、`ccx mem delta`、`ccx lead --hint` 里某一步出错被跳过，或跳过了坏记录，
+会在 hub 的 `ccx/hook-errors.jsonl` 记一行：时间、钩子命令、步骤、异常类型名、条数；不记异常内容、记录内容或路径。
+之后 `ccx doctor` 多一行 `hook errors`，统计最近 7 天（状态是 `info`，不改退出码；步骤里的 `whole turn` 表示那一轮
+ccx 什么都没给出）。是不是钩子按命令行判断，所以手动跑这几个命令出错也会记。想看部分步骤打出的 stderr 行，跑
+`ccx mem delta --as claude --peek`；`ccx turn --as claude` 也行，但会把未读消息标成已读。文件到 1 MB 就不再写
+（doctor 行会说次数只是下限），最后一次写入超过 7 天后从头写。写入用一把短时系统锁，0.2 秒拿不到就丢掉这一条；
+钩子写到一半被掐断时，这一条和下一条可能一起丢。只做过离线检查，没在真实客户端里验证。
+
 **共享技能用了没有。** `ccx skills stats [--days N] [--json]` 从 Claude Code 和 Codex 的会话文件里数每个共享技能（hub 的
 `skills/` 加本仓库的）在两边各被加载几次、最近一次是什么时候，并列出从没加载过的技能、它们的描述每轮大约占多少 token
 （按字符数估算，不是分词器计数）。只读：只给建议，不删任何东西。第一次 `ccx setup` 还会问一次（只在终端里）：要不要用

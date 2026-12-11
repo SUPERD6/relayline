@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from .. import leadview, ledger, recover, report
+from .. import hooktimeout, leadview, ledger, recover, report
 from ..config import SETTINGS, daily_cap, load_config, paths, set_setting
 from ..agents import leads
 from ..delegate import compact, recap, undo
@@ -372,12 +372,14 @@ def cmd_lead(a) -> int:
             return 0
         try:
             data = json.loads(sys.stdin.read() or "{}") if not sys.stdin.isatty() else {}
-        except ValueError:
+        except ValueError as e:
             data = {}
+            hooktimeout.note(e, "hook input")
         try:
             text = context.hint(p, a.as_ or "claude", data, a.threshold)
-        except Exception:  # noqa: BLE001 — a hook must never break the lead's turn
+        except Exception as e:  # noqa: BLE001 — a hook must never break the lead's turn
             text = ""
+            hooktimeout.note(e, "long-conversation hint")
         if text:
             print(text)
         return 0

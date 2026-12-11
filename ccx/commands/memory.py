@@ -6,7 +6,7 @@ import sys
 
 from pathlib import Path
 
-from .. import leadmodel, learn, memory
+from .. import hooktimeout, leadmodel, learn, memory
 from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
 from ..agents import leads
 from .common import _caller, _out, hook_text, read_user_text
@@ -298,8 +298,8 @@ def cmd_mem(a) -> int:
                 top = sug[:memsuggest.SHOW]
                 parts.append(say("hint_mem_suggest", p, n=len(sug), k=len(top),
                                  items="\n".join(f"- #{i['id']} ({i['kind']}): {i['text']}" for i in top)))
-        except Exception:  # noqa: BLE001 — never break session start
-            pass
+        except Exception as e:  # noqa: BLE001 — never break session start
+            hooktimeout.note(e, "memory suggestions")
         hints(parts, a.as_)
         root = project.find_root()
         if root:
@@ -313,8 +313,8 @@ def cmd_mem(a) -> int:
             try:
                 from .. import queue as wq
                 parts.append(wq.unfinished_line(root))
-            except Exception:  # noqa: BLE001 — never break session start
-                pass
+            except Exception as e:  # noqa: BLE001 — never break session start
+                hooktimeout.note(e, "work queue")
         try:                           # delegated work that waits for the person: point at `ccx ui` (G1)
             hints(parts, a.as_)
             from ..lang import say
@@ -322,8 +322,8 @@ def cmd_mem(a) -> int:
             n = waiting(p)
             if n:
                 parts.append(say("hint_waiting", p, n=n))
-        except Exception:  # noqa: BLE001 — never break session start
-            pass
+        except Exception as e:  # noqa: BLE001 — never break session start
+            hooktimeout.note(e, "waiting items")
         try:                           # the project catalog: a project named without a path -> `ccx where`
             hints(parts, a.as_)
             from .. import projects as pj
@@ -331,8 +331,8 @@ def cmd_mem(a) -> int:
             n = len(pj.load(p).get("projects") or [])
             if n:
                 parts.append(say("hint_projects", p, n=n))
-        except Exception:  # noqa: BLE001 — never break session start
-            pass
+        except Exception as e:  # noqa: BLE001 — never break session start
+            hooktimeout.note(e, "project catalog")
         hints(parts, a.as_)
         from ..relay_hint import pending_line          # #523: an unfinished relay packet waits (relay.enabled only)
         parts.append(pending_line(Path.cwd(), a.as_, p))
@@ -439,7 +439,8 @@ def _unfinished_tasks() -> str:
         with contextlib.redirect_stdout(buf):
             mod.main(["status", "--quiet"])
         return buf.getvalue().strip()
-    except (Exception, SystemExit):  # noqa: BLE001 — a hook must never break session start
+    except (Exception, SystemExit) as e:  # noqa: BLE001 — a hook must never break session start
+        hooktimeout.note(e, "unfinished tasks")
         return ""
 
 
