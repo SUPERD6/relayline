@@ -47,7 +47,7 @@ class TestHeaderCountsLeftLines(Base):
         self.assertEqual(self.journal_bytes(), (bad + "\n").encode("utf-8"))
         self.write_journal()                                           # the line is removed by hand
         new = memory.add(self.p, "second", by="codex", topic="t")
-        self.assertGreater(new["seq"], 5)
+        self.assertEqual(new["seq"], 6)
         with contextlib.redirect_stderr(io.StringIO()):
             seen = memory.delta(self.p, "claude", advance=False)
         self.assertEqual([e["text"] for e in seen], ["second"])
@@ -72,6 +72,19 @@ class TestHeaderCountsLeftLines(Base):
                 else:
                     self.assertEqual(seq, 1)
                 self.assertEqual(memory.snapshot_seq(self.p), seq)
+
+
+    def test_left_line_with_padding_around_json_counts(self):
+        """`entries` (so `_last_seq`) strips a line before it parses it; so does the seq read from a left line."""
+        for label, pad in [("NBSP", "\u00a0"), ("VT", "\x0b"), ("FF", "\x0c")]:
+            with self.subTest(label):
+                self.setUp()
+                line = pad + json.dumps({"seq": 5, "topic": "t"}) + pad
+                self.write_journal(note(1, "first"), line)
+                self.assertEqual(memory._last_seq(self.p), 5)       # the number is handed out as taken
+                self.assertEqual(self.compact()["seq"], 5)
+                self.assertEqual(memory.snapshot_seq(self.p), 5)
+                self.assertEqual(self.journal_bytes(), (line + "\n").encode("utf-8"))   # left as written
 
     def test_left_seq_below_folded_max_changes_nothing(self):
         self.write_journal(note(1, "a"), note(7, "b"), json.dumps({"seq": 3, "topic": "t"}))

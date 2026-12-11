@@ -777,7 +777,7 @@ def _left_seqs(left: list[str]) -> list[int]:
     out = []
     for line in left:
         try:
-            e = loads_line(line)
+            e = loads_line(line.strip())      # `entries` strips first, so `_last_seq` counts these lines too
         except ValueError:
             continue
         if _placed(e):
