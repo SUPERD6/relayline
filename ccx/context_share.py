@@ -288,8 +288,9 @@ if(bad>0)process.stderr.write('ccx-bad-frames '+bad+'\n')
 
 
 class Counted(list):
-    """A list that also says how many zstd frames of the file it was read from could not be read (#994): `dsh_lines`
-    gives the lines of the frames that did decode, and this number for the ones that did not."""
+    """A list that also says how many damaged stretches the file it was read from had (#994): `dsh_lines` gives the
+    lines of the frames that did decode, and this number for the stretches that did not. A stretch is one or more
+    frames in a row that could not be read, or a cut-off tail, counted once: the number is not a count of frames."""
     unreadable_frames = 0
 
 
