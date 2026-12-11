@@ -32,7 +32,8 @@ _NOT_KEPT = ("no_decoder", "total_timeout", "unreadable")   # about this run or 
 _STEM = ".jsonl.zst"
 _memo: dict[tuple, dict] = {}   # in this process: `ccx trial report` asks once per delegated run
 _decoded = False                # a file has gone through the decoder in this process
-_unusable = False               # the decoder gave nothing at all (e.g. a Node too old): as if there were none
+_unusable = False               # the decoder gave nothing at all (e.g. a Node too old) and nothing was decoded before: as if there were none
+                                # (once something was read, available() stays true: see there)
 _cached = False                 # something an earlier decoder had read was taken from the cache in this process
 
 
@@ -44,8 +45,16 @@ def forget() -> None:
 
 
 def available() -> bool:
-    """Whether compressed files are to be decoded: there is a decoder, and this process has not found that it cannot
-    be used at all. Starts no process, so a Node too old for it is only found out by the first decode."""
+    """Whether compressed files are to be asked for: there is a decoder, and this process has not found that it cannot
+    be used at all. Starts no process, so a Node too old for it is only found out by the first decode. Once something
+    was read (decoded here or taken from the cache), always: a Node that fails its check in a later batch must not take
+    back what this process already has; the files it could not read come back as not read."""
+    return anything_read() or (not _unusable and zstdlines.decoder_available() != "none")
+
+
+def decoder_usable() -> bool:
+    """Whether the decoder is still thought to work: `available()` as it was before something read stood in for it. A
+    Node that fails its check in a later batch makes this false, whatever was read before."""
     return not _unusable and zstdlines.decoder_available() != "none"
 
 
