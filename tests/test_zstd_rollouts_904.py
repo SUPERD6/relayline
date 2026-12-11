@@ -239,25 +239,21 @@ def test_a_dense_file_ends_at_the_size_limit(route, tmp_path):
     assert (r.status, r.why, r.lines) == ("fail", "out_limit", [])
 
 
-_RSS = "process.on('exit',()=>process.stderr.write('maxrss '+process.resourceUsage().maxRSS+'\\n'))"
-
-
-def test_node_does_not_pile_up_lines_inside_one_read_block(tmp_path):
-    """One 64 KiB read block of a dense file decodes to hundreds of MiB of lines that match: the limit has to be
-    checked while that block is being decoded, not only before the next one, or the whole of it sits in memory."""
+def test_a_node_whose_check_hangs_says_so_instead_of_hanging(tmp_path):
+    """The built-in check has a time limit (5 s; a test-only field of the request makes it short here). A stream that
+    never finishes must end in `@@nozstd selfcheck`, and the process must end."""
     _need_node()
     argv, extra = _REAL_NODE()
-    f = write(tmp_path, "dense.zst", _dense(3000, 100000))
-    pre = tmp_path / "rss.js"
-    pre.write_text(_RSS, encoding="utf-8")
-    req = json.dumps({"files": [str(f)], "needles": ["aaaa"], "max_line": 8 << 20, "file_timeout_ms": 120000,
-                      "out_limit": 4 << 20}).encode() + b"\n"
-    cp = subprocess.run([*argv, "-r", str(pre), "-e", zstdlines.SCRIPT], input=req, capture_output=True, timeout=120,
-                        cwd=str(Path.home()), env={**os.environ, **extra})
-    assert b"@@end 0 fail out_limit\n" in cp.stdout
-    assert len(cp.stdout) < (4 << 20) + (3 << 20)                     # what it sent is about the limit, not 300 MB
-    rss_kb = int(cp.stderr.decode().split("maxrss ")[1].split()[0])
-    assert rss_kb < 200_000, rss_kb                                   # old way: over 300 MB of lines held at once
+    pre = tmp_path / "hang.js"
+    pre.write_text("const z=require('zlib'),{Writable}=require('stream');"
+                   "Object.defineProperty(z,'createZstdDecompress',{configurable:true,enumerable:true,writable:true,"
+                   "value:function(){return new Writable({write(){}})}});", encoding="utf-8")
+    req = json.dumps({"files": [], "needles": [], "max_line": 1000, "file_timeout_ms": 1000, "out_limit": 1000,
+                      "sc_ms": 300}).encode() + b"\n"
+    env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
+    cp = subprocess.run([*argv, "-r", str(pre), "-e", zstdlines.SCRIPT], input=req, capture_output=True, timeout=60,
+                        cwd=str(Path.home()), env={**env, **extra})
+    assert cp.stdout == b"@@nozstd selfcheck\n" and cp.returncode == 3
 
 
 def test_bytes_after_the_last_frame_are_corrupt(route, tmp_path):
@@ -265,18 +261,19 @@ def test_bytes_after_the_last_frame_are_corrupt(route, tmp_path):
     assert (r.status, r.why) == ("fail", "corrupt")
 
 
-def test_a_node_whose_stream_swallows_every_error_still_gets_cut_and_corrupt_files_right(tmp_path, monkeypatch):
+def test_a_node_whose_stream_swallows_every_error_is_caught_by_the_check_and_not_used(tmp_path, monkeypatch):
+    """Such a stream reads a damaged frame without a word: the built-in check includes one, so this Node is a Node
+    with no decoder (and a cut-off or damaged file is never reported as read)."""
     _need_node()
     quirks = ROOT / "tests" / "fakes" / "node_stream_quirks.js"
     argv, extra = _REAL_NODE()
     monkeypatch.setattr(context_share, "_node", lambda: ([*argv, "-r", str(quirks)], extra))
-    cut = FIXTURE[:len(FIXTURE) // 2]
-    paths = [write(tmp_path, "two.zst", FIXTURE + FIXTURE), write(tmp_path, "cut.zst", cut),
-             write(tmp_path, "cut2.zst", FIXTURE + FIXTURE[:-5]), write(tmp_path, "bad.zst", b"this is not zstd")]
+    monkeypatch.setattr(zstdlines, "_BAD_NODES", {})
+    paths = [write(tmp_path, "ok.zst", FIXTURE), write(tmp_path, "cut.zst", FIXTURE[:len(FIXTURE) // 2]),
+             write(tmp_path, "bad.zst", _flipped(_checksum_frame(), -1))]
     got = run(paths, decoder="node")
-    assert [(r.status, r.why) for r in got] == [("ok", ""), ("partial", "truncated"), ("partial", "truncated"),
-                                                ("fail", "corrupt")]
-    assert got[0].lines == WANT + WANT and got[2].lines[:4] == WANT
+    assert [(r.status, r.why, r.lines) for r in got] == [("fail", "no_decoder", [])] * 3
+    assert list(zstdlines._BAD_NODES.values()) == [zstdlines.NOZSTD_WHY["selfcheck"]]
 
 
 def test_bad_files_each_get_their_own_result_and_the_rest_still_read(route, tmp_path):
@@ -513,6 +510,7 @@ def test_a_node_that_fails_its_own_check_is_remembered_as_no_decoder_and_describ
     assert zstdlines.decoder_available() == "none"                # no more tries in this process
     assert "built-in check" in zstdlines.describe() and "Node found" in zstdlines.describe()
     assert [r.why for r in run([fake.file("b")])] == ["no_decoder"]
+    assert fake.started == 1                                      # the second run started nothing: remembered
 
 
 def test_no_node_at_all_is_no_decoder(monkeypatch, tmp_path):
@@ -646,7 +644,7 @@ def test_a_cmd_shim_gets_the_script_whole_and_its_whole_tree_is_ended(fake, tmp_
 @win
 def test_a_real_node_behind_a_cmd_shim_decodes_the_fixture(tmp_path, monkeypatch):
     _need_node()
-    real =_REAL_NODE()[0]
+    real = _REAL_NODE()[0]
     monkeypatch.setattr(context_share, "_node", lambda: ([str(_shim(tmp_path, real))], {}))
     [r] = run([write(tmp_path, "a.zst", FIXTURE)], decoder="node")
     assert (r.status, r.lines) == ("ok", WANT)

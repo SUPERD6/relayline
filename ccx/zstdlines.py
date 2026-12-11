@@ -75,7 +75,7 @@ def _node():
 # decoder_available() and describe(), so a Node is only known to be bad after the first decode has met it.
 _BAD_NODES: dict[tuple, str] = {}
 NOZSTD_WHY = {"missing": "it has no zlib zstd (needs Node 22.15 or newer)",
-              "selfcheck": "its zstd reader failed ccx's built-in check of a two-frame sample"}
+              "selfcheck": "its zstd reader did not pass ccx's built-in check (or the check hung)"}
 
 
 def _bad_node() -> str:
@@ -199,7 +199,15 @@ async function selfcheck(){
   const a=Buffer.concat([raw('ab\n',true),raw('cd\n',true)]);
   async function* g(){yield a.subarray(0,5);yield a.subarray(5)}
   const r=await frames(g(),function(c){o+=c.toString()},async function(){return ''});
-  return r==='ok'&&o==='ab\ncd\n'
+  if(r==='ok'&&o==='ab\ncd\n'){
+    const ck=Buffer.from('28b52ffd240319000061620a3a098675','hex'),bad=Buffer.from(ck);
+    bad[bad.length-1]^=255;
+    async function* h(b){yield b}
+    o='';
+    const r2=await frames(h(ck),function(c){o+=c.toString()},async function(){return ''});
+    if(r2==='ok'&&o==='ab\n')return await frames(h(bad),function(){},async function(){return ''})==='corrupt'
+  }
+  return false
 }
 async function one(r,i,f,nd){
   const NL=Buffer.from('\n'),CH=1048576,t0=Date.now();
@@ -250,7 +258,7 @@ async function one(r,i,f,nd){
 }
 async function main(r){
   let tm;
-  const sc=await Promise.race([selfcheck().catch(function(){return false}),new Promise(function(r){tm=setTimeout(function(){r(false)},5000)})]);
+  const sc=await Promise.race([selfcheck().catch(function(){return false}),new Promise(function(q){tm=setTimeout(function(){q(false)},r.sc_ms||5000)})]);
   clearTimeout(tm);
   if(sc===false){await w('@@nozstd selfcheck\n');process.exit(3)}
   const nd=r.needles.map(function(s){return Buffer.from(s)});

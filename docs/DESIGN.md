@@ -88,10 +88,12 @@ mechanism; the content stays on their own machine.
      its first 4 KB, otherwise it is dropped and counted. A zero-byte file is `ok` with no lines; a cut-off one is
      `partial truncated` with the whole lines read before the cut (how many differs between decoders); not zstd is
      `fail corrupt`; a file that cannot be opened is `fail unreadable`.
-   - Where the routes differ: the Node route checks the single-file time and the size limit before each piece of the
-     file it feeds to a stream (a frame header, a block: at most 128 KiB decoded each) and the total time in a
-     watchdog thread that ends the process; matching lines past the size limit are not kept, so one dense read block
-     cannot pile up in memory. The Python route checks both between lines. Node works on whatever
+   - Where the routes differ: the Node route checks the single-file time and the size limit each time it feeds a piece
+     of the file to a stream (a frame header, a block) and the total time in a watchdog thread that ends the
+     process; matching lines past the size limit are not kept, so what is kept is capped by the limit. How much
+     a stream decodes between two checks depends on its own buffer (about 16 KiB of compressed data waiting to be
+     written, which a very repetitive file can expand to hundreds of MiB), not on one block, so memory in
+     between is not bounded by this. The Python route checks both between lines. Node works on whatever
      chunks its streams give and sends blocks of at most 1 MiB; the Python route reads a line at a time. Only Node can crash, so only
      there a file without its `@@end` is tried once more alone in a new process (then `fail crash`) while the files
      after it go on in another process; output that never starts (first byte not `@@`, no Node zstd) is `no_decoder`.
@@ -104,11 +106,14 @@ mechanism; the content stays on their own machine.
      frames, never a search for the magic number, which can occur in data), gives each frame to a new stream, and
      calls a file `truncated` when it ends anywhere but between frames; bytes that are not a frame are `corrupt`,
      as on the Python route (Python 3.14.4 checked: a cut-off file raises `EOFError`, trailing bytes `ZstdError`,
-     several frames read as one). It also runs a built-in two-frame sample first; a Node that fails it says
+     several frames read as one). It also runs a built-in check first (a two-frame sample, then a 16-byte frame with a checksum, whole, and again with the last byte flipped, which has to be reported as `corrupt`); a Node that fails it says
      `@@nozstd selfcheck`, is no decoder for the rest of the process, and `describe()` says why; the check
      has a 5 s limit. This is remembered in memory of the process that ran it only: `ccx doctor` starts no Node and
-     is a separate process, so it never shows it. A damaged frame (wrong checksum, a block that does not decode) is
-     `corrupt` on every Node tried (probe and tests; v22.23.5, v24.22.3, v26.14.0). The `zstd-node` CI job runs the
+     is a separate process, so it never shows it. A damaged frame whose checksum is wrong or whose block does not
+     decode is `corrupt`; that was seen on Node v22.23.5, v24.22.3, v26.14.0 and Python 3.14.4 only (no evidence
+     for 22.15-22.22, 23.x, 24.0-24.21, 25.x; the built-in check above is what keeps a Node that swallows it out).
+     A frame without a checksum whose content was changed can still decode to other valid data; no decoder, on
+     either route, can see that, and neither can ccx. The `zstd-node` CI job runs the
      decoder tests on Node 22, 24 and the runner image's Node.
      On the Node route the time a file waits for the caller to take the previous result counts toward its 300 s.
      The Node script avoids `"`, `%` and `!` because a `.cmd` shim passes it through cmd.exe (delayed expansion
