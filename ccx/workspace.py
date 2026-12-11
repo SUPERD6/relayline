@@ -1268,10 +1268,12 @@ def commit_state(cwd: Path, snap: dict | None) -> dict | None:
 
 def _unquote(name: str) -> str:
     """A path as `git ls-files` prints it (C-quoted when core.quotepath is on and the name is not ASCII) -> the real
-    name. Unquoted names come back as they are."""
+    name. Unquoted names come back as they are. With core.quotepath=false git keeps the non-ASCII characters as they
+    are inside the quotes (#1005): the inner text goes to UTF-8 bytes first, so only the backslash escapes are decoded
+    and the characters survive (a lone surrogate, which has no UTF-8 form, stays a `\\udcXX` literal as before)."""
     if len(name) >= 2 and name[0] == name[-1] == '"':
         import codecs
-        return codecs.escape_decode(name[1:-1].encode("ascii", "backslashreplace"))[0].decode("utf-8")
+        return codecs.escape_decode(name[1:-1].encode("utf-8", "backslashreplace"))[0].decode("utf-8")
     return name
 
 

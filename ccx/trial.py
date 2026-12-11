@@ -20,6 +20,7 @@ import random
 import time
 
 from .config import Paths
+from .readscope import once
 
 ARMS = ("self", "delegated", "native")
 TAIL_S = 600              # the lead reads and checks a delegated result in about this long after it returns
@@ -235,6 +236,7 @@ def _mean(xs: list[float]) -> float | None:
     return round(sum(xs) / len(xs), 5) if xs else None
 
 
+@once
 def summarize(p: Paths, t: dict | None = None, compressed: bool = False) -> dict:
     t = t or active(p) or _last(p)
     if not t:

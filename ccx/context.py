@@ -9,6 +9,8 @@ import os
 import time
 from pathlib import Path
 
+from .readscope import once
+
 THRESHOLD = 150_000         # tokens a turn re-reads before the hint shows (about $0.03–0.60 a turn, by model)
 EVERY = 20                  # then again this many turns later, and the gap doubles each time (#838)
 
@@ -19,6 +21,7 @@ def turn_tokens(u: dict) -> int:
         + int(u.get("cached_input_tokens", 0) or 0)
 
 
+@once
 def sessions(p, hours: float = 24.0, unread: list | None = None, compressed: bool = False) -> list[dict]:
     """Recent lead conversations, newest first: turns, what the last and the largest turn read, cost per turn."""
     from . import learn, ledger, usage
