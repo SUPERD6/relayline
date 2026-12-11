@@ -137,7 +137,7 @@ def entries(root: Path) -> list[dict]:
     if not f.exists():
         return []
     out = []
-    for line in memory.read_log_text(f).splitlines():
+    for line in memory.log_lines(memory.read_log_text(f)):
         line = line.strip()
         if line:
             try:
