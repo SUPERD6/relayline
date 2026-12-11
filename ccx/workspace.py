@@ -1322,13 +1322,6 @@ def _bad_record(run_id: str, of: str, field: str, value: object, base: object) -
         f"files yourself. To only record a verdict: `ccx verify {run_id} --ok 0`")
 
 
-def _later_unreadable(run_id: str) -> None:
-    """A later run's list of untracked files cannot be read (#964). Its record only feeds the sentence about it, never
-    which files are touched, so the undo goes on and that sentence says it cannot be told. The one place to change if
-    it should refuse instead: raise UndoRecordError here (a start list that is not a list never made the code fail:
-    that one should stay on this path)."""
-
-
 def _later_runs(p: Paths, run_id: str, snap: dict, repo: Path, broken: dict, left: list[str],
                 joined: set[str] = frozenset()) -> str:
     """The sentence for files that are left because a later run changed them (#833): a resume that did not join this
@@ -1359,9 +1352,8 @@ def _later_runs(p: Paths, run_id: str, snap: dict, repo: Path, broken: dict, lef
             unknown = unknown or rc != 0
             touched |= set(names) if rc == 0 else set()
             then, was = _names_of(s["after"]["untracked"]), _names_of(s.get("untracked") or [])
-            if then is None or was is None:
-                _later_unreadable(first)
-                unknown = True
+            if then is None or was is None:      # its record only feeds this sentence, never which files are touched:
+                unknown = True                   # the undo goes on (#964)
                 continue
             touched |= then - was
     theirs = [n for n in left if n in touched]

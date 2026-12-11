@@ -146,16 +146,6 @@ def test_a_later_runs_bad_record_does_not_stop_the_undo_or_change_what_it_touche
     assert text(repo / "resume_b.py") == "resume new\n" and not (repo / "new_a.py").exists()
 
 
-def test_the_one_place_to_refuse_for_a_later_runs_record_instead_leaves_every_file(env, monkeypatch):
-    repo, p = later_run(env)
-    edit(p, SECOND, end_item(r'"\377"'))
-
-    def stop(run_id):
-        raise workspace.UndoRecordError(f"not undone, nothing was changed: run {run_id}")
-    monkeypatch.setattr(workspace, "_later_unreadable", stop)
-    refused(repo, p, FIRST, SECOND)
-
-
 # ---- what is not read is not looked at: as before ------------------------------------------------------------------
 def test_a_bad_name_in_a_run_taken_along_that_is_not_the_last_changes_nothing(env):
     repo, p, _ = after_cache(env)
