@@ -28,6 +28,7 @@ from pathlib import Path
 
 from . import ledger
 from .config import Paths
+from .memory import log_lines
 from .ways import INTERNAL
 from .workspace import worktree_repo
 
@@ -73,7 +74,7 @@ def load_notes(p: Paths, tz=None) -> tuple[list[dict], int]:
         text = notes_path(p).read_text(encoding="utf-8-sig")
     except OSError:
         return out, 0
-    for line in text.splitlines():
+    for line in log_lines(text):
         if not line.strip():
             continue
         try:

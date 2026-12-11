@@ -21,6 +21,7 @@ import re
 from pathlib import Path
 
 from . import tiermodels
+from .memory import log_lines
 
 CLAUDE_TTL_MIN = 5          # prompt-cache lifetime when the log doesn't say: 5 min is Claude Code's default
                             # except the main conversation on a subscription within plan usage (1 h); an API
@@ -45,7 +46,7 @@ def _price_read(p, agent: str, model: str, tokens: float) -> float:
 def _lines(path: Path) -> list[dict]:
     out = []
     try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in log_lines(path.read_text(encoding="utf-8", errors="replace")):
             try:
                 out.append(json.loads(line))
             except ValueError:
