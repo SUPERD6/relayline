@@ -74,7 +74,7 @@ def load_notes(p: Paths, tz=None) -> tuple[list[dict], int]:
         text = read_log_text(notes_path(p))          # a bad byte spoils only its own line (#1017)
     except OSError:
         return out, 0
-    text = text.removeprefix("﻿")               # what "utf-8-sig" did: one leading BOM is not part of the text
+    text = text.removeprefix("\ufeff")               # what "utf-8-sig" did: one leading BOM is not part of the text
     for line in log_lines(text):
         if not line.strip():
             continue

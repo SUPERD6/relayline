@@ -27,6 +27,11 @@ def jl(rec: dict) -> bytes:
     return json.dumps(rec).encode("utf-8") + b"\n"
 
 
+def jl_u(rec: dict) -> bytes:
+    """A record written with ensure_ascii=False, so a separator character stays as the character."""
+    return json.dumps(rec, ensure_ascii=False).encode("utf-8") + b"\n"
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -79,6 +84,21 @@ class TestLoadNotes(Base):
     def test_a_missing_file_is_empty(self):
         self.assertEqual(daily_quota.load_notes(self.p), ([], 0))
 
+    def test_a_record_with_a_unicode_line_separator_reads_whole(self):
+        # `splitlines()` cut such a record in two halves (#1002); `log_lines` cuts at "\n" only
+        text = "a" + chr(0x2028) + "b" + chr(0x2029) + "c" + chr(0x85)
+        self.put(jl_u(note(1, note=text)) + jl(note(2)))
+        notes, bad = daily_quota.load_notes(self.p)
+        self.assertEqual((bad, [n["id"] for n in notes], notes[0]["note"]), (0, ["r1", "r2"], text))
+
+    def test_crlf_lines_read_like_lf_lines(self):
+        recs = jl(note(1)) + b"not json\n" + jl(note(2))
+        self.put(recs)
+        lf = daily_quota.load_notes(self.p)
+        self.put(recs.replace(b"\n", b"\r\n"))
+        self.assertEqual(daily_quota.load_notes(self.p), lf)
+        self.assertEqual(([n["id"] for n in lf[0]], lf[1]), (["r1", "r2"], 1))
+
 
 class TestArchiveEntries(Base):
     def put(self, data: bytes) -> None:
@@ -104,6 +124,20 @@ class TestArchiveEntries(Base):
 
     def test_a_missing_file_is_empty(self):
         self.assertEqual(archive._entries(self.p), [])
+
+    def test_a_record_with_a_unicode_line_separator_reads_whole(self):
+        text = "a" + chr(0x2028) + "b" + chr(0x2029) + "c" + chr(0x85)
+        self.put(jl_u({"run_id": "a", "why": text}) + jl({"run_id": "b"}))
+        got = archive._entries(self.p)
+        self.assertEqual([(e["run_id"], e.get("why")) for e in got], [("a", text), ("b", None)])
+
+    def test_crlf_lines_read_like_lf_lines(self):
+        recs = jl({"run_id": "a"}) + b"junk\n" + jl({"run_id": "b"})
+        self.put(recs)
+        lf = archive._entries(self.p)
+        self.put(recs.replace(b"\n", b"\r\n"))
+        self.assertEqual(archive._entries(self.p), lf)
+        self.assertEqual([e["run_id"] for e in lf], ["a", "b"])
 
 
 if __name__ == "__main__":
