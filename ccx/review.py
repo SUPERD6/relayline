@@ -124,12 +124,26 @@ def changes(cwd: Path, snap: dict | None) -> tuple[list[str], str]:
     base = snap["base"]
     # paths as git has them from the repo root (like the snapshot's untracked list), unquoted: with core.quotepath
     # on (git's default) a non-ASCII name came back as "sub/ä..." and matched no file
+    # (#979, #980) names are read with -z, so none is trimmed or cut at a U+2028 / U+0085, and compared with the
+    # snapshot's list by their real names: an older snapshot holds non-ASCII ones C-quoted
+    from .workspace import _known
+
+    def listed(*args: str) -> list[str]:
+        """Names git lists with -z: the same 30 s limit, launcher variables and "no names on any failure" as _git."""
+        try:
+            r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd,
+                               capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
+                               encoding="utf-8", errors="replace", env=without_launcher_vars(os.environ))
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        return [x for x in r.stdout.split("\0") if x] if r.returncode == 0 else []
+
     q = ("-c", "core.quotepath=off")
-    names = [n for n in _git(cwd, *q, "diff", "--name-only", base).splitlines() if n and not n.startswith(".ccx/")]
+    names = [n for n in listed("diff", "--name-only", base) if not n.startswith(".ccx/")]
     diff = _git(cwd, *q, "diff", base, "--", ".", ":(exclude).ccx")
-    before = set(snap.get("untracked") or [])
-    for n in _git(cwd, *q, "ls-files", "--others", "--exclude-standard", "--full-name").splitlines():
-        if n and n not in before and not n.startswith(".ccx/"):
+    before = _known(snap.get("untracked"))
+    for n in listed("ls-files", "--others", "--exclude-standard", "--full-name"):
+        if n not in before and not n.startswith(".ccx/"):
             names.append(n)
             try:
                 body = (Path(snap["repo"]) / n).read_text(encoding="utf-8", errors="replace")[:4000]

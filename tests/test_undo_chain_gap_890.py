@@ -485,7 +485,12 @@ def test_a_chain_gap_with_a_c_quoted_name_still_joins(env):
     first_run(repo, p)
     cache(repo, "__pycache__/a b é.pyc")
     snap = resume(repo, p, SECOND, FIRST)
-    assert snap["chain_gap"]["added"] == [r'"__pycache__/a b \303\251.pyc"']     # as `git ls-files` lists it
+    assert snap["chain_gap"]["added"] == ["__pycache__/a b é.pyc"]               # the real name (#980)
+    new_dry = undo(p, FIRST)                                                     # the new form joins as well
+    assert new_dry["also_undone"] == [SECOND] and "__pycache__/a b é.pyc" not in new_dry["move_aside"]
+    old_form = json.loads((p.runs / SECOND / "undo.json").read_text(encoding="utf-8"))
+    old_form["chain_gap"]["added"] = [r'"__pycache__/a b \303\251.pyc"']            # as an older ccx wrote it
+    (p.runs / SECOND / "undo.json").write_text(json.dumps(old_form), encoding="utf-8")
     dry = undo(p, FIRST)
     assert dry["also_undone"] == [SECOND] and "__pycache__/a b é.pyc" not in dry["move_aside"]
     assert undo(p, FIRST, apply=True)["applied"] is True
