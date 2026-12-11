@@ -29,11 +29,16 @@ def atomic_json(path: Path, value: dict) -> None:
 
 
 def git(cwd: Path, *args: str, timeout: float = 2) -> str:
-    r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, encoding="utf-8", errors="replace",
-                       stdin=subprocess.DEVNULL, timeout=timeout)
+    # Bytes, decoded here: text mode would turn a CR inside a `-z` name into LF (#1018, like #1007), so only the
+    # other commands get the newline translation text mode did.
+    r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout)
     if r.returncode:
-        raise ValueError("relay requires a Git workspace: " + r.stderr.strip())
-    return r.stdout
+        raise ValueError("relay requires a Git workspace: " + _text(r.stderr).strip())
+    return r.stdout.decode("utf-8", "replace") if "-z" in args else _text(r.stdout)
+
+
+def _text(raw: bytes) -> str:
+    return raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def root(cwd: Path, *, timeout: float = 2) -> Path:
