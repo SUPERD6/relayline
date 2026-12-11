@@ -1183,7 +1183,9 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
 
     for name, s in (links or snaps).items():
         if not _end_shape_ok(s):
-            raise _bad_record(run_id, name, "after.untracked", s["after"], snap.get("base"))
+            after = s["after"]
+            field, value = ("after.untracked", after.get("untracked")) if isinstance(after, dict) else ("after", after)
+            raise _bad_record(run_id, name, field, value, snap.get("base"))
     if not all(_has_end(s) for s in (links or snaps).values()):
         return None
     if joined is not None:
@@ -1308,7 +1310,9 @@ def _names_of(value: object) -> set[str] | None:
 def _bad_record(run_id: str, of: str, field: str, value: object, base: object) -> UndoRecordError:
     """The refusal for `ccx undo <run_id>`: which record (`of`), which field, what is wrong, what to do by hand."""
     bad = next(((i, x) for i, x in enumerate(value) if not _readable(x)), None) if isinstance(value, list) else None
-    if bad:                                  # else: not a list at all (`after` itself may be a list, an empty one)
+    if field == "after":                     # not an object at all: whatever it holds is not a list of names
+        wrong = "`after` is not an end record (the record was damaged)"
+    elif bad:
         i, item = bad
         shown = item.encode("ascii", "backslashreplace").decode() if isinstance(item, str) else repr(item)
         wrong = (f"item {i + 1} of `{field}` is not a readable file name (git wrote a name that is not UTF-8, or the "
@@ -1361,6 +1365,8 @@ def _later_runs(p: Paths, run_id: str, snap: dict, repo: Path, broken: dict, lef
         return ""
     order = ", then ".join(f"`ccx undo {r} --apply`" for r in [*sorted(later, reverse=True), run_id])
     what = f"of the files left, changed there: {_names(theirs)}" if theirs else "which files they changed cannot be told"
+    if theirs and unknown:                   # part of what a later run did could not be read: the list may be short
+        what += "; what else they changed cannot be told"
     return (f"run(s) {', '.join(sorted(later))} went on from this one but count on their own (the folder changed in "
             f"between), so their work is left too ({what}). To take that back as well, newest first: {order} (this run "
             "can be undone again after that)")

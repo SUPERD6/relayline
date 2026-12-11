@@ -4,6 +4,7 @@ undo goes on. Lists it does not read are not looked at, so what worked before st
 a temp hub."""
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -11,12 +12,21 @@ import pytest
 
 from ccx import cli, ui, workspace
 from ccx.workspace import undo
-from test_undo_chain_gap_890 import (FIRST, SECOND, THIRD, _git, after_cache, env, first_run, put,  # noqa: F401
-                                     resume, run, text)
+from test_undo_chain_gap_890 import FIRST, SECOND, THIRD, _git, after_cache, first_run, put, resume, run, text
+from test_undo_chain_gap_890 import env as shared_env  # noqa: F401
 
 # C-quoted forms that cannot be read back (not UTF-8, a broken \x escape, a trailing backslash), then non-strings
 BAD_ITEMS = [r'"\377"', r'"\x"', '"a\\"', 5, True, ["a"]]
 GONE = object()
+
+
+@pytest.fixture
+def env(shared_env):
+    """The shared temp repo, with git's background gc / maintenance off: it writes under .git while a test looks."""
+    repo, p = shared_env
+    _git(repo, "config", "gc.auto", "0")
+    _git(repo, "config", "maintenance.auto", "false")
+    return repo, p
 
 
 def edit(p, rid, change):
@@ -41,10 +51,11 @@ def end_item(item):
 
 def files(repo):
     out = {}
-    for f in repo.rglob("*"):
-        rel = f.relative_to(repo)
-        if ".git" not in rel.parts and f.is_file():
-            out[rel.as_posix()] = f.read_bytes()
+    for folder, dirs, names in os.walk(repo):
+        dirs[:] = [d for d in dirs if d != ".git"]              # not walked at all: git may be at work in there
+        for name in names:
+            f = Path(folder) / name
+            out[f.relative_to(repo).as_posix()] = f.read_bytes()
     return out
 
 
@@ -52,13 +63,22 @@ def lists(out):
     return {k: out.get(k) for k in ("restore", "move_aside", "left_alone", "also_undone", "warning")}
 
 
-def refused(repo, p, rid, naming):
+def record(rid):
+    """How the refusal names the record at fault."""
+    return f"in run {rid}'s undo.json "
+
+
+def refused(repo, p, rid, *saying, **kw):
     before = files(repo)
     for how in ({}, {"apply": True}, {"apply": True, "wrong": True}):
+        if kw.get("piece"):
+            how.pop("wrong", None)                              # --piece takes no --wrong
         with pytest.raises(ValueError, match="not undone, nothing was changed") as e:
-            undo(p, rid, **how)
-        assert naming in str(e.value)
+            undo(p, rid, **how, **kw)
+        for part in saying:
+            assert part in str(e.value)
     assert files(repo) == before and not list(p.runs.glob("*/undone.json"))
+    assert not (repo / ".ccx" / "undo").exists()
     assert "verdict" not in (p.runs / rid / "run.json").read_text(encoding="utf-8")
 
 
@@ -74,14 +94,14 @@ def with_old_note(env):
 def test_a_start_list_that_cannot_be_used_is_refused_before_anything_moves(env, value):
     repo, p = with_old_note(env)
     edit(p, FIRST, start_list(value))
-    refused(repo, p, FIRST, "untracked")
+    refused(repo, p, FIRST, record(FIRST), "`untracked`")
 
 
 @pytest.mark.parametrize("item", BAD_ITEMS)
 def test_an_unreadable_name_in_the_end_list_is_refused(env, item):
     repo, p = with_old_note(env)
     edit(p, FIRST, end_item(item))
-    refused(repo, p, FIRST, "after.untracked")
+    refused(repo, p, FIRST, record(FIRST), "`after.untracked`")
 
 
 SHAPES = [lambda r: r["after"].update(untracked="x"), lambda r: r["after"].update(untracked={}),
@@ -89,12 +109,49 @@ SHAPES = [lambda r: r["after"].update(untracked="x"), lambda r: r["after"].updat
           lambda r: r.update(after="x"), lambda r: r.update(after=[])]
 
 
-@pytest.mark.parametrize("change", SHAPES)
-def test_an_end_record_of_the_wrong_shape_is_refused_not_read_as_no_end_record(env, change):
+NOT_A_LIST, NOT_A_RECORD = "`after.untracked` is not a list", "`after` is not an end record"
+
+
+@pytest.mark.parametrize("change, says", list(zip(SHAPES, [NOT_A_LIST] * 4 + [NOT_A_RECORD] * 2)))
+def test_an_end_record_of_the_wrong_shape_is_refused_not_read_as_no_end_record(env, change, says):
     repo, p = with_old_note(env)
     put(repo / "other.txt", "someone, after the run\n")          # "no end record" would put this back too
     edit(p, FIRST, change)
-    refused(repo, p, FIRST, FIRST)
+    refused(repo, p, FIRST, record(FIRST) + says)
+
+
+@pytest.mark.parametrize("value", [[r'"\377"'], ["new_a.py"], "x"])
+def test_an_after_that_is_not_an_object_is_called_that_not_by_what_it_holds(env, value):
+    repo, p = with_old_note(env)
+    edit(p, FIRST, lambda r: r.update(after=value))
+    with pytest.raises(ValueError) as e:
+        undo(p, FIRST)
+    assert record(FIRST) + NOT_A_RECORD in str(e.value)
+    assert "item 1" not in str(e.value) and "after.untracked" not in str(e.value)
+
+
+@pytest.mark.parametrize("change, says", [(start_list([r'"\377"']), "`untracked`"),
+                                          (end_item(r'"\377"'), "`after.untracked`")])
+def test_undoing_one_piece_is_refused_the_same_way(env, change, says):
+    repo, p = with_old_note(env)
+    f = p.runs / FIRST / "run.json"
+    rec = json.loads(f.read_text(encoding="utf-8"))
+    f.write_text(json.dumps({**rec, "pieces": [{"id": "a", "paths": ["mine.py"]}]}), encoding="utf-8")
+    assert undo(p, FIRST, piece="a")["restore"] == ["mine.py"]
+    edit(p, FIRST, change)
+    refused(repo, p, FIRST, record(FIRST), says, piece="a")
+
+
+@pytest.mark.parametrize("change", [end_item(r'"\377"'), SHAPES[0], SHAPES[4]])
+def test_when_git_cannot_list_the_files_the_end_record_is_not_looked_at(env, change):
+    repo, p = with_old_note(env)
+    edit(p, FIRST, lambda r: r.update(base="0" * 40))            # gone after a gc: `git diff` fails, no end is read
+    intact = undo(p, FIRST)
+    assert intact["git_error"]
+    edit(p, FIRST, change)
+    assert undo(p, FIRST) == intact
+    edit(p, FIRST, start_list([r'"\377"']))                      # the start list is still needed
+    refused(repo, p, FIRST, record(FIRST), "`untracked`")
 
 
 @pytest.mark.parametrize("change", [end_item(r'"\377"'), SHAPES[0]])
@@ -103,13 +160,13 @@ def test_a_bad_end_list_of_the_last_link_of_the_chain_names_that_run(env, change
     first_run(repo, p)
     assert resume(repo, p, SECOND, FIRST)["chain_from"] == FIRST
     edit(p, SECOND, change)
-    refused(repo, p, FIRST, f"run {SECOND}'s undo.json")
+    refused(repo, p, FIRST, record(SECOND), "`after.untracked`")
 
 
 def test_a_bad_end_list_of_the_last_run_taken_along_names_that_run(env):
     repo, p, _ = after_cache(env)
     edit(p, SECOND, end_item(r'"\377"'))
-    refused(repo, p, FIRST, f"run {SECOND}'s undo.json")
+    refused(repo, p, FIRST, record(SECOND), "`after.untracked`")
 
 
 def test_the_command_exits_3_with_the_reason(env, monkeypatch, capsys):
@@ -141,6 +198,9 @@ def test_a_later_runs_bad_record_does_not_stop_the_undo_or_change_what_it_touche
     assert {k: dry[k] for k in ("restore", "move_aside", "left_alone")} \
         == {k: intact[k] for k in ("restore", "move_aside", "left_alone")}
     assert SECOND in dry["warning"] and "went on from this one" in dry["warning"]
+    # its tracked changes are still named, and that this may not be all of them
+    assert "changed there: " in dry["warning"] and "what else they changed cannot be told" in dry["warning"]
+    assert "cannot be told" not in intact["warning"].split("went on from this one")[1]
     assert undo(p, FIRST, apply=True)["applied"] is True
     assert text(repo / "mine.py") == "by b\n" and text(repo / "other.txt") == "the lead's edit\n"
     assert text(repo / "resume_b.py") == "resume new\n" and not (repo / "new_a.py").exists()
@@ -270,7 +330,7 @@ def test_a_real_name_that_is_not_utf8_in_this_runs_list_is_refused(env):
     repo, p = env
     path = not_utf8(repo)
     first_run(repo, p)
-    refused(repo, p, FIRST, "not UTF-8")
+    refused(repo, p, FIRST, record(FIRST), "not UTF-8")
     assert os.path.exists(path)
 
 

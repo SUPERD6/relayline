@@ -657,7 +657,8 @@ def _chain_running(p: Paths, run_id: str) -> str | None:
 
 
 def _record_unreadable(run_id: str) -> str:
-    return f'ccx cannot read this run\'s undo record: run "ccx undo {run_id}" in a terminal to see why'
+    # neutral: the card reads a list `ccx undo` may not need, so the terminal either says why or just undoes
+    return f'ccx cannot read this run\'s undo record: use "ccx undo {run_id}" in a terminal to check it or undo there'
 
 
 def undo_preview(p: Paths, run_id: str) -> dict:
