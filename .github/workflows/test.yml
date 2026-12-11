@@ -70,8 +70,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      # #904: the one cell where the tests of ccx/zstdlines.py run against a real Node with zlib zstd (Node 24); on the
-      # other cells they use whatever Node the runner ships, or skip. Python 3.14's own zstd is not in the matrix.
+      # #904: Node 24 on the Linux 3.13 cell, so that the real-Node tests of ccx/zstdlines.py also run in this job; the
+      # other cells use whatever Node the runner ships, or skip those tests (the `zstd-node` job below is where
+      # every Node that matters is covered and a missing Node is a failure). No job here runs Python 3.14's own zstd.
       - uses: actions/setup-node@v4
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
         with:

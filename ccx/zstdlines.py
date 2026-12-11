@@ -103,8 +103,8 @@ def describe() -> str:
         return f"none ({why}; compressed Codex sessions are only counted)"
     if kind == "py314":
         return "Python standard library (compression.zstd); no command uses it yet"
-    return (f"Node ({Path(_node()[0][0]).name}; checks its own zstd on first use, so a Node whose zstd reads "
-            "several frames or cut-off files wrongly is not used); no command uses it yet")
+    return (f"Node ({Path(_node()[0][0]).name}; the script reads the zstd frames itself and runs a built-in check on "
+            "first use; a Node that fails it is not used, which only the same process learns); no command uses it yet")
 
 
 # One line: no newline, no double quote, no percent sign and no exclamation mark, because a node that is a Windows
@@ -137,9 +137,9 @@ async function frames(src,onData,tick){
   }
   try{
     for await(const c of src){
-      const t=await tick();if(t)return t;
       let p=0;
       while(p<c.length){
+        const t=await tick();if(t)return t;
         if(derr)return 'corrupt';
         if(st===4||st===7){
           const n=Math.min(left,c.length-p);
@@ -217,7 +217,7 @@ async function one(r,i,f,nd){
   function fin(){
     lines++;
     if(over){if(hit(Buffer.concat(head))){if(why==='')why='long_needle'}else drop++}
-    else{const b=pp.length===1?pp[0]:Buffer.concat(pp);if(hit(b)){hits++;ob.push(Buffer.from(b),NL);obl+=b.length+1;outb+=b.length+1}}
+    else{const b=pp.length===1?pp[0]:Buffer.concat(pp);if(hit(b)){hits++;outb+=b.length+1;if(outb<=r.out_limit){ob.push(Buffer.from(b),NL);obl+=b.length+1}}}
     pp=[];pl=0;head=[];hl=0;over=false
   }
   function onData(c){
@@ -249,7 +249,10 @@ async function one(r,i,f,nd){
   return w('@@end '+i+(why?' partial '+why+' ':' ok ')+tail)
 }
 async function main(r){
-  if(await selfcheck()===false){await w('@@nozstd selfcheck\n');process.exitCode=3;return}
+  let tm;
+  const sc=await Promise.race([selfcheck().catch(function(){return false}),new Promise(function(r){tm=setTimeout(function(){r(false)},5000)})]);
+  clearTimeout(tm);
+  if(sc===false){await w('@@nozstd selfcheck\n');process.exit(3)}
   const nd=r.needles.map(function(s){return Buffer.from(s)});
   await w('@@hello\n');
   for(let i=0;i<r.files.length;i++)await one(r,i,r.files[i],nd)

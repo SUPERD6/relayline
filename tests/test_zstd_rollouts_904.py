@@ -95,12 +95,20 @@ def _node_has_zstd() -> bool:
     return r.returncode == 0
 
 
+def _need_node():
+    """A test that needs a real Node with zlib zstd: skipped without one, except in the zstd-node CI job, where having
+    none is a failure (so that job cannot turn green by skipping everything)."""
+    if _node_has_zstd():
+        return
+    if os.environ.get("CCX_TEST_REQUIRE_NODE_ZSTD"):
+        pytest.fail("CCX_TEST_REQUIRE_NODE_ZSTD is set but there is no Node with zlib zstd")
+    pytest.skip("no Node with zlib zstd")
+
+
 @pytest.fixture(params=["node", "py314"])
 def route(request):
-    if request.param == "node" and not _node_has_zstd():
-        if os.environ.get("CCX_TEST_REQUIRE_NODE_ZSTD"):          # the zstd-node CI job: no Node is a failure there
-            pytest.fail("CCX_TEST_REQUIRE_NODE_ZSTD is set but there is no Node with zlib zstd")
-        pytest.skip("no Node with zlib zstd")
+    if request.param == "node":
+        _need_node()
     if request.param == "py314" and zstdlines._py_zstd() is None:
         pytest.skip("no compression.zstd (Python < 3.14)")
     return request.param
@@ -199,14 +207,66 @@ def test_a_damaged_frame_is_corrupt_not_a_wrong_answer(route, tmp_path):
         assert (k, r.status, r.why, r.lines) == (k, "fail", "corrupt", [])
 
 
+def _frame_at(boundary_offset: int, frame: bytes) -> bytes:
+    """A file in which `frame` starts so that file offset 65536 (where Node's file stream cuts its first block) falls
+    `boundary_offset` bytes into it; what comes before is one skippable frame."""
+    pad = 65536 - boundary_offset - 8
+    return _skippable(b"\0" * pad) + frame
+
+
+@pytest.mark.parametrize("which", ["checksum", "fixture"])
+def test_a_frame_header_cut_by_the_read_block_edge_at_any_byte_reads_the_same(route, tmp_path, which):
+    """Magic number, descriptor, content size, block header, data and checksum each land on the 64 KiB edge once."""
+    frame = _checksum_frame() if which == "checksum" else FIXTURE
+    want = CHECKSUM_LINES if which == "checksum" else WANT
+    offsets = range(1, len(frame)) if which == "checksum" else (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 100, 300, 364, 365, 366)
+    paths = [write(tmp_path, f"o{k}.zst", _frame_at(k, frame)) for k in offsets]
+    for k, r in zip(offsets, run(paths, decoder=route)):
+        assert (k, r.status, r.why, r.lines) == (k, "ok", "", want)
+
+
+def _dense(lines: int, size: int) -> bytes:
+    """`lines` lines of `size` letters 'a', as RLE blocks (a few bytes each): a small file that decodes to a lot."""
+    def block(last, kind, n):
+        return (last | kind << 1 | n << 3).to_bytes(3, "little")
+    body = b"".join(block(0, 1, size) + b"a" + block(0, 0, 1) + b"\n" for _ in range(lines))
+    return b"\x28\xb5\x2f\xfd\x00\x38" + body + block(1, 0, 0)
+
+
+def test_a_dense_file_ends_at_the_size_limit(route, tmp_path):
+    f = write(tmp_path, "dense.zst", _dense(3000, 100000))               # a few KB on disk, 300 MB decoded
+    [r] = run([f], needles=["aaaa"], decoder=route, limits=Limits(out_bytes=4 << 20))
+    assert (r.status, r.why, r.lines) == ("fail", "out_limit", [])
+
+
+_RSS = "process.on('exit',()=>process.stderr.write('maxrss '+process.resourceUsage().maxRSS+'\\n'))"
+
+
+def test_node_does_not_pile_up_lines_inside_one_read_block(tmp_path):
+    """One 64 KiB read block of a dense file decodes to hundreds of MiB of lines that match: the limit has to be
+    checked while that block is being decoded, not only before the next one, or the whole of it sits in memory."""
+    _need_node()
+    argv, extra = _REAL_NODE()
+    f = write(tmp_path, "dense.zst", _dense(3000, 100000))
+    pre = tmp_path / "rss.js"
+    pre.write_text(_RSS, encoding="utf-8")
+    req = json.dumps({"files": [str(f)], "needles": ["aaaa"], "max_line": 8 << 20, "file_timeout_ms": 120000,
+                      "out_limit": 4 << 20}).encode() + b"\n"
+    cp = subprocess.run([*argv, "-r", str(pre), "-e", zstdlines.SCRIPT], input=req, capture_output=True, timeout=120,
+                        cwd=str(Path.home()), env={**os.environ, **extra})
+    assert b"@@end 0 fail out_limit\n" in cp.stdout
+    assert len(cp.stdout) < (4 << 20) + (3 << 20)                     # what it sent is about the limit, not 300 MB
+    rss_kb = int(cp.stderr.decode().split("maxrss ")[1].split()[0])
+    assert rss_kb < 200_000, rss_kb                                   # old way: over 300 MB of lines held at once
+
+
 def test_bytes_after_the_last_frame_are_corrupt(route, tmp_path):
     [r] = run([write(tmp_path, "a.zst", FIXTURE + b"zzzzzzzz")], decoder=route)
     assert (r.status, r.why) == ("fail", "corrupt")
 
 
 def test_a_node_whose_stream_swallows_every_error_still_gets_cut_and_corrupt_files_right(tmp_path, monkeypatch):
-    if not _node_has_zstd():
-        pytest.skip("no Node with zlib zstd")
+    _need_node()
     quirks = ROOT / "tests" / "fakes" / "node_stream_quirks.js"
     argv, extra = _REAL_NODE()
     monkeypatch.setattr(context_share, "_node", lambda: ([*argv, "-r", str(quirks)], extra))
@@ -316,6 +376,8 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setattr(context_share, "_node", lambda: ([sys.executable, str(FAKE_NODE)], {}))
 
     class Fake:
+        started = property(lambda self: len(Path(str(log) + ".started").read_text(encoding="utf-8").split())
+                           if Path(str(log) + ".started").exists() else 0)    # processes started, in any mode
         starts = property(lambda self: [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
                           if log.exists() else [])
 
@@ -427,10 +489,12 @@ def test_the_request_carries_the_needles_and_limits_and_not_node_options(fake, m
 
 def test_a_node_without_zstd_or_one_that_says_nothing_is_no_decoder_and_nothing_is_remembered(fake, monkeypatch):
     files = [fake.file("a"), fake.file("b")]
-    for mode in ("nozstd", "silent"):
+    for n, mode in enumerate(("nozstd", "silent"), 1):
+        zstdlines._BAD_NODES.clear()                  # "nozstd" is remembered; without this the second round starts nothing
         monkeypatch.setenv("FAKE_NODE_MODE", mode)
         got = run(files)
         assert [(r.status, r.why, r.lines) for r in got] == [("fail", "no_decoder", [])] * 2
+        assert fake.started == n, mode                # a process really was started for this mode
     assert zstdlines.RUN_WHY == ("no_decoder", "total_timeout") and "crash" in zstdlines.FILE_WHY
 
 
@@ -581,9 +645,8 @@ def test_a_cmd_shim_gets_the_script_whole_and_its_whole_tree_is_ended(fake, tmp_
 
 @win
 def test_a_real_node_behind_a_cmd_shim_decodes_the_fixture(tmp_path, monkeypatch):
-    if not _node_has_zstd():
-        pytest.skip("no Node with zlib zstd")
-    real = _REAL_NODE()[0]
+    _need_node()
+    real =_REAL_NODE()[0]
     monkeypatch.setattr(context_share, "_node", lambda: ([str(_shim(tmp_path, real))], {}))
     [r] = run([write(tmp_path, "a.zst", FIXTURE)], decoder="node")
     assert (r.status, r.lines) == ("ok", WANT)

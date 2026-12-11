@@ -88,8 +88,10 @@ mechanism; the content stays on their own machine.
      its first 4 KB, otherwise it is dropped and counted. A zero-byte file is `ok` with no lines; a cut-off one is
      `partial truncated` with the whole lines read before the cut (how many differs between decoders); not zstd is
      `fail corrupt`; a file that cannot be opened is `fail unreadable`.
-   - Where the routes differ: the Node route checks the single-file time between decoded chunks and the total time in
-     a watchdog thread that ends the process; the Python route checks both between lines. Node works on whatever
+   - Where the routes differ: the Node route checks the single-file time and the size limit before each piece of the
+     file it feeds to a stream (a frame header, a block: at most 128 KiB decoded each) and the total time in a
+     watchdog thread that ends the process; matching lines past the size limit are not kept, so one dense read block
+     cannot pile up in memory. The Python route checks both between lines. Node works on whatever
      chunks its streams give and sends blocks of at most 1 MiB; the Python route reads a line at a time. Only Node can crash, so only
      there a file without its `@@end` is tried once more alone in a new process (then `fail crash`) while the files
      after it go on in another process; output that never starts (first byte not `@@`, no Node zstd) is `no_decoder`.
@@ -103,9 +105,11 @@ mechanism; the content stays on their own machine.
      calls a file `truncated` when it ends anywhere but between frames; bytes that are not a frame are `corrupt`,
      as on the Python route (Python 3.14.4 checked: a cut-off file raises `EOFError`, trailing bytes `ZstdError`,
      several frames read as one). It also runs a built-in two-frame sample first; a Node that fails it says
-     `@@nozstd selfcheck`, is no decoder for the rest of the process, and `describe()` says why. `ccx doctor`
-     starts no Node, so it learns this only after a first decode. The `zstd-node` CI job runs the decoder tests on
-     Node 22, 24 and the runner image's Node.
+     `@@nozstd selfcheck`, is no decoder for the rest of the process, and `describe()` says why; the check
+     has a 5 s limit. This is remembered in memory of the process that ran it only: `ccx doctor` starts no Node and
+     is a separate process, so it never shows it. A damaged frame (wrong checksum, a block that does not decode) is
+     `corrupt` on every Node tried (probe and tests; v22.23.5, v24.22.3, v26.14.0). The `zstd-node` CI job runs the
+     decoder tests on Node 22, 24 and the runner image's Node.
      On the Node route the time a file waits for the caller to take the previous result counts toward its 300 s.
      The Node script avoids `"`, `%` and `!` because a `.cmd` shim passes it through cmd.exe (delayed expansion
      would change `!`); a changed script fails safe: no output, so `no_decoder`.

@@ -21,6 +21,9 @@ from pathlib import Path
 
 out = sys.stdout.buffer
 mode = os.environ.get("FAKE_NODE_MODE", "")
+if os.environ.get("FAKE_NODE_LOG"):                  # one line per process start, whatever mode it is in
+    with open(os.environ["FAKE_NODE_LOG"] + ".started", "a", encoding="utf-8", newline="") as f:
+        f.write(str(os.getpid()) + "\n")
 if mode == "silent":
     sys.exit(0)
 if mode == "nozstd":
