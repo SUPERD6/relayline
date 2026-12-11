@@ -432,14 +432,14 @@ SETTINGS = {
                                 "valid", choices=("read", "tests", "auto", "on", "off")),
     "review.tests_model": (str, "test reviewer model or vendor:model[:effort]; empty keeps the cross-vendor candidate"),
     "review.tests_effort": (str, "task-derived test reviewer effort; empty keeps the selected candidate's effort"),
-    "review.contract_diag": (bool, "experimental offline contract diagnostic; default false; never changes verdicts"),
+    "review.contract_diag": (_bool, "experimental offline contract diagnostic; default false; never changes verdicts"),
     "review.skip_when_clean": (_bool, "experimental (#427, effect Unknown): skip an automatic review when the run is "
                                       "clean (check passed and sensitive, small, no edited tests); default false"),
     "review.skip_max_files": Setting(int, "skip_when_clean: at most this many changed files (default 3)",
                                      before=partial(_not_negative, int, "0 or a positive whole number")),
     "review.skip_max_lines": Setting(int, "skip_when_clean: at most this many changed lines, added + removed (default 49)",
                                      before=partial(_not_negative, int, "0 or a positive whole number")),
-    "delegate.user_words": (bool, "experimental: attach the Claude lead's latest real user message (default false)"),
+    "delegate.user_words": (_bool, "experimental: attach the Claude lead's latest real user message (default false)"),
     "delegate.user_words_max_chars": (int, "maximum retained original-wording characters (default 8000)"),
     # Arbitrary roles.<name> and roles.defaults.<name> mode/worktree/review/check use ccx.roles
     # (ccx roles set/unset), outside this scalar-key allowlist. Default role table: {}.
