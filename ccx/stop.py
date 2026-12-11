@@ -20,7 +20,7 @@ import time
 
 from . import ledger, recover
 from .config import Paths
-from .runners import exe_path, kill_tree, pid_alive
+from .runners import ccx_alive, exe_path, kill_tree, same_process
 
 
 def _same_image(pid: int, child: str | None) -> bool:
@@ -59,7 +59,7 @@ def _fix_round_pending(p: Paths, rec: dict) -> bool:
     from .commands.records import fix_round_due
     try:
         return (not rec.get("stop_requested") and not rec.get("max_usd") and fix_round_due(p, rec)
-                and pid_alive(rec.get("ccx_pid")))
+                and ccx_alive(rec))
     except (OSError, ValueError, KeyError):
         return False
 
@@ -103,8 +103,10 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
                        "second; a review is not interrupted. It starts nothing more (no review, no fix round) and ends "
                        "as user_stopped, or, when nothing was left to run, finished with stop_requested set "
                        "(no auto-merge)", "check": f"ccx show {run_id}"}
-    parent = pid_alive(rec.get("ccx_pid"))
-    killed = bool(rec.get("pid")) and (parent or _same_image(rec["pid"], rec.get("child"))) and kill_tree(rec["pid"])
+    parent = ccx_alive(rec)       # #1045: a ccx_pid some other process took over after the run's ccx ended is not it
+    # #1045: never end a process number that is provably not the recorded sub-agent any more (same_process: unknown = ok)
+    killed = (bool(rec.get("pid")) and same_process(rec["pid"], rec.get("pid_start"))
+              and (parent or _same_image(rec["pid"], rec.get("child"))) and kill_tree(rec["pid"]))
     if parent:
         # no sub-agent pid: past it (running the check or the review, #828), or not started yet. Nothing here can end
         # that step sooner, so wait only the moment a between-attempts stop needs, then answer

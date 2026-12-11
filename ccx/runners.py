@@ -6,6 +6,7 @@ import json
 import locale
 import os
 import shutil
+import socket
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -646,6 +647,112 @@ def pid_alive(pid: int | None) -> bool:
     except OSError:
         return False
     return True
+
+
+def _win_start(pid: int) -> str | None:
+    """Windows: the process's creation time (a FILETIME, fixed when it started: a changed clock does not move it)."""
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)     # private: windll's shared prototypes stay as they are
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k.GetProcessTimes.restype = wintypes.BOOL
+    k.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+    k.CloseHandle.argtypes = (wintypes.HANDLE,)
+    h = k.OpenProcess(0x1000, False, int(pid))              # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        t = [wintypes.FILETIME() for _ in range(4)]
+        if not k.GetProcessTimes(h, *[ctypes.byref(x) for x in t]):
+            return None
+        return f"nt:{(t[0].dwHighDateTime << 32) | t[0].dwLowDateTime}"
+    finally:
+        k.CloseHandle(h)
+
+
+def _linux_start(pid: int) -> str | None:
+    """Linux: `linux:<boot id>:<pid namespace>:<time namespace>:<start ticks>`. The start is in clock ticks after
+    boot, not converted to wall-clock time (that moves when the clock is set); the boot id tells a reboot; the pid
+    namespace says whose pid numbers these are (another container's process 5 is not ours); the time namespace
+    (`-` when it cannot be read) because starttime is shifted by it. Nothing is read unless /proc is this process's own
+    pid namespace's (the check the leftover scan makes: /proc/self is us, NSpid has one level): a /proc mounted from
+    another namespace answers about other processes. That check also wants our own `environ` and `stat` readable (it
+    was made for the leftover scan, #959): when it fails, no identity can be taken at all, and the old behaviour (judge
+    by the number) stays, the safe direction."""
+    if _proc_scan_unavailable():
+        return None
+    with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+        boot = f.read().strip()
+    ns = os.readlink("/proc/self/ns/pid").partition("[")[2].rstrip("]")      # "pid:[4026531836]" -> the number
+    try:
+        tns = os.readlink("/proc/self/ns/time").partition("[")[2].rstrip("]") or "-"
+    except OSError:
+        tns = "-"                                                           # Linux before 5.6: no time namespaces
+    ticks = _start_of(pid)
+    if not boot or not ns or ticks is None:
+        return None
+    return f"linux:{boot}:{ns}:{tns}:{ticks}"
+
+
+def proc_start(pid: int | None) -> str | None:
+    """Who this process number is right now, as a short string, or None when that cannot be read (no such process,
+    no permission, a platform without a reader: macOS has none yet). The same process gives the same string for as
+    long as it lives; a process that took the number later gives another one. Run records keep it (`ccx_start`,
+    `pid_start`) so that a reused number can be told from the original (#1045)."""
+    if not pid:
+        return None
+    try:
+        if os.name == "nt":
+            return _win_start(int(pid))
+        if sys.platform.startswith("linux"):
+            return _linux_start(int(pid))
+    except Exception:  # noqa: BLE001 — unknown, and unknown always means "still the same"
+        return None
+    return None
+
+
+def same_process(pid: int | None, recorded: str | None) -> bool:
+    """False only when it is proven that `pid` is not the process `recorded` (a proc_start string) was taken from: both
+    can be read, are from the same kind of reader, and differ. Anything else (nothing recorded, an old record, not
+    readable here, another platform or pid namespace) is True: a run is better taken for still there than closed under
+    its own feet."""
+    if not recorded or not pid:
+        return True
+    now = proc_start(pid)
+    if not now:
+        return True
+    old, new = str(recorded).split(":"), now.split(":")
+    if old[0] != new[0]:
+        return True
+    if old[0] == "nt":
+        return recorded == now
+    if old[0] == "linux" and len(old) == 5 and len(new) == 5:
+        # (boot, pid ns, time ns, ticks); any other length (a draft 4-part format that was never released) is unknown
+        o_boot, o_ns, o_tns, o_ticks = old[1], old[2], old[3], old[4]
+        if o_boot != new[1]:
+            # another boot: nothing from before it is running. ccx_alive only asks for records of this host name; two
+            # machines sharing one host name (a shared hub) are not told apart by that, and this answer is then wrong
+            # for a number that is free on the other machine. Known remainder: the code before this change judged
+            # such a record gone as well, whenever the number was free here.
+            return False
+        if o_ns != new[2] or o_tns != new[3]:
+            return True               # another pid or time namespace (or one unreadable on one side): cannot tell
+        return o_ticks == new[4]
+    return True
+
+
+def ccx_alive(rec: dict) -> bool:
+    """Is the ccx process that owns this run record still there? Its number is alive and, where the record kept its
+    start (`ccx_start`), the process holding it is the one that started the run. A number reused by an unrelated
+    process says no (#1045)."""
+    pid = rec.get("ccx_pid")
+    if not pid_alive(pid):
+        return False
+    # another machine's record (a shared hub): its start says nothing about the process here that has the same number
+    if pid == os.getpid() or rec.get("host") != socket.gethostname():
+        return True
+    return same_process(pid, rec.get("ccx_start"))
 
 
 def wall_now() -> str:

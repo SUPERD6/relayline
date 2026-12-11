@@ -11,6 +11,8 @@ from pathlib import Path
 
 from test_ccx import FAKES, Env
 
+from ccx.runners import proc_start
+
 LUNA = ["--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low"]
 LEAD = {"CCX_LEAD_SESSION": "lead-pr839", "CCX_NO_AUTO_ARCHIVE": "1"}
 
@@ -158,7 +160,7 @@ class TestClaim(BusyEnv):
     def test_a_claim_is_no_longer_read_once_a_run_record_has_the_pid(self):
         a = self.run_ok("x")
         rec = self.rec(a["run_id"])
-        rec.update(ccx_pid=os.getpid(), state="done")
+        rec.update(ccx_pid=os.getpid(), ccx_start=proc_start(os.getpid()), state="done")   # this process, as ccx would write it
         d = self.hub / "ccx" / "runs" / "99991231-000000-pr839"
         d.mkdir()
         (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
@@ -335,7 +337,7 @@ class TestExplicitResumeAndClaims(BusyEnv):
     def test_resume_is_not_refused_once_a_run_record_has_the_claiming_pid(self):
         a = self.run_ok("x")
         rec = self.rec(a["run_id"])
-        rec.update(ccx_pid=os.getpid(), state="done")
+        rec.update(ccx_pid=os.getpid(), ccx_start=proc_start(os.getpid()), state="done")   # this process, as ccx would write it
         d = self.hub / "ccx" / "runs" / "99991231-000000-pr855"
         d.mkdir()
         (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
