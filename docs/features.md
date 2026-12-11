@@ -404,9 +404,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
        (`CREATE_BREAKAWAY_FROM_JOB`) and does not fall back fails to start (error 5); Git Bash falls back. If the job
        cannot be made or joined, the kill is the tree alone and the run record's `check.tree_job` says why. A process the kill misses (on POSIX one that started a session or process group of
        its own, #959; on Windows one that left the tree before the job held it, or any under that fallback) keeps
-       running. If it still holds the check's output pipes, ccx stops waiting about 5 seconds after the kill:
-       everything the check printed is lost (its logs are empty), and the check's `tail` says some of its processes
-       may still be running (a timeout: after its usual `timed out after Ns`).
+       running. If it still holds the check's output pipes, ccx stops waiting about 5 seconds after the kill: what
+       the check printed until then stays in its logs (#963), and the check's `tail` says some of its processes may
+       still be running (a timeout: after its usual `timed out after Ns`).
      - No check ran and the review had not begun: the finished work stands as it was (`finished`, `ok`, exit code 0,
        result as the sub-agent gave it), no review starts, and the record says so (`stop_requested: true`,
        `review_skip.stopped`).
