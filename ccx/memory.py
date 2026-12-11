@@ -90,6 +90,19 @@ def write_log_text(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8", errors="surrogateescape")
 
 
+def log_lines(text: str) -> list[str]:
+    """The lines of a JSON-lines log, cut at "\\n" and nowhere else (#1002). `str.splitlines()` also cuts at U+2028,
+    U+2029, U+0085 and a few control characters, and `json.dumps(ensure_ascii=False)` writes the first three as they
+    are: a record with one of them in its text was read as two halves, neither of them JSON. `read_log_text` reads in
+    text mode, which already turns "\\r\\n" into "\\n"; a "\\r" before the "\\n" of text handed in some other way is
+    dropped here as a safeguard only; a "\\r" in the middle of a line stays (JSON escapes it, so a record has none). Blank lines are kept as empty strings, as `splitlines`
+    gave them; the last, empty piece after a final "\\n" is not a line."""
+    lines = [ln[:-1] if ln.endswith("\r") else ln for ln in text.split("\n")]
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def loads_line(line: str):
     """`json.loads` for one line of `read_log_text`. A line with a byte that was not UTF-8 is damaged even when the
     rest parses (that byte could sit inside a string), so it raises `json.JSONDecodeError` like any damaged line:
@@ -149,7 +162,7 @@ def entries(p: Paths) -> list[dict]:
     if not f.exists():
         return []
     out = []
-    for line in read_log_text(f).splitlines():
+    for line in log_lines(read_log_text(f)):
         line = line.strip()
         if line:
             try:
@@ -167,7 +180,7 @@ def archived_entries(p: Paths) -> list[dict]:
     f = p.memory / "journal.archive.jsonl"
     out: list[dict] = []
     try:
-        lines = read_log_text(f).splitlines()
+        lines = log_lines(read_log_text(f))
     except OSError:
         return out
     for line in lines:
@@ -285,7 +298,7 @@ def _meta_events(p: Paths) -> list[dict]:
     except OSError:
         return []
     out = []
-    for line in text.splitlines():
+    for line in log_lines(text):
         try:
             ev = loads_line(line)
         except ValueError:
@@ -635,7 +648,7 @@ def use_report(p: Paths, days: float = 14) -> dict:
     arch = p.memory / "journal.archive.jsonl"
     old = []
     if arch.exists():
-        for line in read_log_text(arch).splitlines():
+        for line in log_lines(read_log_text(arch)):
             try:
                 old.append(loads_line(line))
             except json.JSONDecodeError:
@@ -729,7 +742,7 @@ def _split_journal(p: Paths) -> tuple[list[dict], list[dict], list[str]]:
     """For `compact`, which rewrites the journal: (the notes to fold as written, the same as shown, the lines that are
     not a whole note). The last are said on stderr and have to be written back: nothing else keeps them."""
     es, shown, left, bad = [], [], [], []
-    for line in read_log_text(_journal(p)).split("\n"):
+    for line in log_lines(read_log_text(_journal(p))):
         if not line.strip():
             continue
         try:
