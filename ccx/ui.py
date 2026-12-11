@@ -87,7 +87,7 @@ from . import queue as wq
 from .config import Paths, claude_home, codex_home, load_config
 from .ledger import is_eval
 from .usage import _ts
-from .workspace import _unquote
+from .workspace import UndoRecordError, _names_of, _unquote
 from .runners import exe_path
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
@@ -656,6 +656,11 @@ def _chain_running(p: Paths, run_id: str) -> str | None:
     return None
 
 
+def _record_unreadable(run_id: str) -> str:
+    # neutral: the card reads a list `ccx undo` may not need, so the terminal either says why or just undoes
+    return f'ccx cannot read this run\'s undo record: use "ccx undo {run_id}" in a terminal to check it or undo there'
+
+
 def undo_preview(p: Paths, run_id: str) -> dict:
     """What the page's "Undo this run" would do now, from `ccx undo <id>`'s own dry run, for the confirm box.
     LookupError (said on the page) when the page must not offer it: the run or a link going on from it is running,
@@ -679,6 +684,8 @@ def undo_preview(p: Paths, run_id: str) -> dict:
         raise LookupError(f"run {busy} goes on from this one and is running: undo after it has finished")
     try:
         dry = undo(p, run_id, apply=False)
+    except UndoRecordError as e:                # the reason and the ways out are long: the terminal shows them
+        raise LookupError(_record_unreadable(run_id)) from e
     except (OSError, ValueError, KeyError) as e:
         raise LookupError(f"ccx undo could not read this run's snapshot: {e}") from e
     if dry.get("git_error"):
@@ -693,7 +700,10 @@ def undo_preview(p: Paths, run_id: str) -> dict:
         more = f" and {len(left) - 5} more" if len(left) > 5 else ""
         raise LookupError(f"undo would leave files that appeared or changed after the run as they are "
                           f"({', '.join(left[:5])}{more}). `ccx undo {run_id}` in a terminal lists everything first")
-    own = judge(p, run_id).get("changed")
+    card = judge(p, run_id)
+    if card.get("note") == "j_bad_record":
+        raise LookupError(_record_unreadable(run_id))
+    own = card.get("changed")
     if own is None:
         raise LookupError(f"ccx has no record of the tree this run left, so the page cannot check what undo would "
                           f"touch: `ccx undo {run_id}` in a terminal lists it first")
@@ -2247,7 +2257,13 @@ def judge(p: Paths, run_id: str) -> dict:
         out["note"] = "j_repo_gone"
         return out
     out["chain_from"] = snap.get("chain_from")
-    before_untracked = {_unquote(str(x)) for x in snap.get("untracked") or []}   # git C-quotes non-ASCII names
+    # only the lists the card uses (`after`'s only without end.json); a missing or null one is empty (#964, #978)
+    used = [snap.get("untracked"), after.get("untracked") if out["source"] == "after" else None]
+    lists = [_names_of([] if v is None else v) for v in used]
+    if None in lists:
+        out["note"] = "j_bad_record"
+        return out
+    before_untracked, now_untracked = lists
     raw, _, ok = _git_read(repo, ["diff", "--name-status", "-z", "--no-renames", base, end_tree], 1_000_000)
     if not ok:
         out["note"] = "j_repo_gone"
@@ -2262,7 +2278,6 @@ def judge(p: Paths, run_id: str) -> dict:
             continue
         changed.append({"path": path, "status": st[:1]})
     if out["source"] == "after":                       # new untracked files: names only (contents not snapshotted)
-        now_untracked = {_unquote(str(x)) for x in after.get("untracked") or []}
         changed += [{"path": x, "status": "?"} for x in sorted(now_untracked - before_untracked)]
         was_untracked += sorted(now_untracked & before_untracked)  # untracked before and after: can't tell
         if now_untracked - before_untracked:
@@ -2593,6 +2608,8 @@ def _chat_words_argv(words: list[str], root: Path, rd: Reader) -> list[str]:
             raise ValueError("review: select the run's project")
         brief = _visible_brief(d)
         snapshot = judge(rd.p, args[0])
+        if snapshot.get("note") == "j_bad_record":      # no paid review without the diff it is about
+            raise ValueError(_record_unreadable(args[0]))
         # Keep the complete, server-generated review material in the reviewed run's record. Even the capped
         # snapshot diff can exceed Windows' CreateProcess command-line limit; only this short path goes in argv.
         material = (f"Review run {args[0]} against its task. Report [must]/[should] issues; do not edit.\n"

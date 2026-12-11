@@ -1273,7 +1273,7 @@ def _names(names: list[str]) -> str:
 
 
 def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
-              joined: dict | None = None) -> list[dict] | None:
+              joined: dict | None = None, of: list[str] | None = None) -> list[dict] | None:
     """The trees runs left (undo.json's `after`) that count as "when the run ended" for this undo: its own, and
     those of the chain it belongs to (a resume, a review fix round: their work is undone with it, so it is not "after
     the run"). Of a chain only the last link counts (the latest run id: it starts with the run's start time, and the
@@ -1281,7 +1281,9 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
     change. None when a link that went on from the chain's first run has no usable record (still running, killed): then
     nothing can be said about what came later. `broken` is filled with the snapshots of runs that went on from some
     run but did not join its chain (for _later_runs: the same walk over the run folders). `joined` (#890) is filled
-    with the runs that undo takes along (see _gap_runs): they count here like links of the chain, and leave `broken`."""
+    with the runs that undo takes along (see _gap_runs): they count here like links of the chain, and leave `broken`.
+    `of` gets the run ids the returned trees belong to, in the same order. An end record of a wrong shape (only a
+    damaged one: _end_shape_ok) raises UndoRecordError instead of passing for "no end record" (#978)."""
     root = snap.get("chain_from") or run_id
     snaps, links = {run_id: snap}, {run_id: snap} if snap.get("chain_from") else {}
     seen: dict[str, dict] = {}
@@ -1304,6 +1306,11 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
         elif d.name == root and other.get("base") == snap.get("base"):
             snaps[d.name] = other
 
+    for name, s in (links or snaps).items():
+        if not _end_shape_ok(s):
+            after = s["after"]
+            field, value = ("after.untracked", after.get("untracked")) if isinstance(after, dict) else ("after", after)
+            raise _bad_record(run_id, name, field, value, snap.get("base"))
     if not all(_has_end(s) for s in (links or snaps).values()):
         return None
     if joined is not None:
@@ -1316,7 +1323,10 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
                 broken.pop(name, None)
     ended = {name: s for name, s in snaps.items() if _has_end(s)}
     last = max((name[:15] for name in ended), default="")                    # YYYYMMDD-HHMMSS, not a file time
-    return [s["after"] for name, s in ended.items() if name[:15] == last]    # (same second: all of them)
+    names = [name for name in ended if name[:15] == last]                    # (same second: all of them)
+    if of is not None:
+        of[:] = names
+    return [ended[name]["after"] for name in names]
 
 
 def _gap_runs(p: Paths, group: set[str], seen: dict[str, dict]) -> dict[str, dict]:
@@ -1403,6 +1413,44 @@ def _has_end(snap: dict) -> bool:
     return isinstance(after, dict) and bool(after.get("tree")) and isinstance(after.get("untracked"), list)
 
 
+def _end_shape_ok(snap: dict) -> bool:
+    """No end record, or one with a list of untracked files: the only shapes ccx has ever written (mark_run_end,
+    tree_state). Anything else is damaged: read as "no end record" it would put back more, later edits too (#978)."""
+    after = snap.get("after")
+    return after is None or (isinstance(after, dict) and isinstance(after.get("untracked"), list))
+
+
+class UndoRecordError(ValueError):
+    """A record `ccx undo` has to read cannot be used (#964, #978). Raised before any file is touched."""
+
+
+def _names_of(value: object) -> set[str] | None:
+    """The real names in a record's list of file names; None when it is not a list or `_unquote` cannot read one of
+    its items."""
+    if not isinstance(value, list) or not all(_readable(n) for n in value):
+        return None
+    return {_unquote(n) for n in value}
+
+
+def _bad_record(run_id: str, of: str, field: str, value: object, base: object) -> UndoRecordError:
+    """The refusal for `ccx undo <run_id>`: which record (`of`), which field, what is wrong, what to do by hand."""
+    bad = next(((i, x) for i, x in enumerate(value) if not _readable(x)), None) if isinstance(value, list) else None
+    if field == "after":                     # not an object at all: whatever it holds is not a list of names
+        wrong = "`after` is not an end record (the record was damaged)"
+    elif bad:
+        i, item = bad
+        shown = item.encode("ascii", "backslashreplace").decode() if isinstance(item, str) else repr(item)
+        wrong = (f"item {i + 1} of `{field}` is not a readable file name (git wrote a name that is not UTF-8, or the "
+                 f"record was damaged): {shown[:80]}")
+    else:
+        wrong = f"`{field}` is not a list of file names (the record was damaged)"
+    short = str(base)[:12]
+    return UndoRecordError(
+        f"not undone, nothing was changed: in run {of}'s undo.json {wrong}. By hand: `git diff {short}` shows the "
+        f"tracked changes, `git checkout {short} -- <file>` takes one back and overwrites it without a copy; move new "
+        f"files yourself. To only record a verdict: `ccx verify {run_id} --ok 0`")
+
+
 def _later_runs(p: Paths, run_id: str, snap: dict, repo: Path, broken: dict, left: list[str],
                 joined: set[str] = frozenset()) -> str:
     """The sentence for files that are left because a later run changed them (#833): a resume that did not join this
@@ -1432,13 +1480,18 @@ def _later_runs(p: Paths, run_id: str, snap: dict, repo: Path, broken: dict, lef
             rc, names = _git_z(repo, "diff", "--name-only", str(s.get("base")), str(s["after"]["tree"]))
             unknown = unknown or rc != 0
             touched |= set(names) if rc == 0 else set()
-            touched |= ({_unquote(n) for n in s["after"]["untracked"]}
-                        - {_unquote(n) for n in s.get("untracked") or []})
+            then, was = _names_of(s["after"]["untracked"]), _names_of(s.get("untracked") or [])
+            if then is None or was is None:      # its record only feeds this sentence, never which files are touched:
+                unknown = True                   # the undo goes on (#964)
+                continue
+            touched |= then - was
     theirs = [n for n in left if n in touched]
     if not later or not (theirs or unknown):
         return ""
     order = ", then ".join(f"`ccx undo {r} --apply`" for r in [*sorted(later, reverse=True), run_id])
     what = f"of the files left, changed there: {_names(theirs)}" if theirs else "which files they changed cannot be told"
+    if theirs and unknown:                   # part of what a later run did could not be read: the list may be short
+        what += "; what else they changed cannot be told"
     return (f"run(s) {', '.join(sorted(later))} went on from this one but count on their own (the folder changed in "
             f"between), so their work is left too ({what}). To take that back as well, newest first: {order} (this run "
             "can be undone again after that)")
@@ -1718,6 +1771,11 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         raise FileNotFoundError(f"run {run_id} has no undo snapshot (read-only run, worktree run, or not a git repo)")
     snap = json.loads(f.read_text(encoding="utf-8"))
     repo, base = Path(snap["repo"]), snap["base"]
+    # what was untracked before the run. A name left out of it would be moved aside as the run's own new file, so a
+    # list that cannot be read in full refuses the whole undo (#964, #978)
+    at_start = _names_of(snap.get("untracked"))
+    if at_start is None:
+        raise _bad_record(run_id, run_id, "untracked", snap.get("untracked"), base)
     # real names, NUL-separated: with git's default core.quotepath a non-ASCII name comes back C-quoted, and the
     # checkout / move below would then fail or miss the file (#651)
     rc_d, changed = _git_z(repo, "diff", "--name-only", base)
@@ -1725,16 +1783,20 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     git_failed = rc_d != 0 or rc_u != 0
     # #890: runs that went on from this one and broke the chain only because untracked files were added are undone
     # with it (not with --piece); the files added in between are treated as there before the run: left as they are
-    broken, joined, ends = {}, {}, None
+    broken, joined, ends, ended_by = {}, {}, None, []
     if not git_failed:
-        ends = _run_ends(p, run_id, snap, broken, joined if piece is None else None)
+        ends = _run_ends(p, run_id, snap, broken, joined if piece is None else None, of=ended_by)
     # snapshot names come from undo_snapshot, which still lists them C-quoted; _unquote turns them into real names
     # (and leaves real names alone)
     between = sorted({_unquote(n) for s in joined.values() for n in _gap_added(s)})
     if joined and _meets_tracked(repo, base, between):    # a later gap's names may meet what *this* run's base tracks
         broken, joined, between = {}, {}, []
-        ends = _run_ends(p, run_id, snap, broken)
-    before_untracked = {_unquote(n) for n in snap["untracked"]} | set(between)
+        ends = _run_ends(p, run_id, snap, broken, of=ended_by)
+    # exactly the end lists _undo_late reads below; a record it does not read is not looked at
+    for name, end in zip(ended_by, ends or []):
+        if _names_of(end["untracked"]) is None:
+            raise _bad_record(run_id, name, "after.untracked", end["untracked"], base)
+    before_untracked = at_start | set(between)
     # .ccx/ is ccx's own folder (copies, moved-aside files, notes): never "new files" (#871), as in diffstat / unchanged
     new_files = sorted(n for n in set(untracked) - before_untracked if not n.startswith(".ccx/"))
     restore = [x for x in changed if x]
