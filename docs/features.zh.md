@@ -347,6 +347,8 @@ Electron），四条命令会把它们算进数字里：
 
 - `ccx report`（看板页另有一行）、`ccx stats --summary`、`ccx lead`：数报表时间窗口内改过的文件。按文件数：账本里
   记着的 ccx 运行不算。没有解码器时可能包括运行自己开出的子会话，而它们的用量已经记在那次运行里。
+- `ccx trial report`：数每个委派运行开始之后改过的文件（同一个文件落在几个运行的窗口里只算一次），不论该运行的
+  主导会话是哪个。只在数量大于 0 时才有这个字段，`--markdown` 才多一行。
 - `ccx send --to codex --list`：数最近 48 小时改过的文件，包括无头的 `codex_exec` 运行。
 - `ccx handoff --from-transcript codex` 和 `ccx fresh`（交接正文或“找不到会话文件”的报错里另有一句）：只数比选中那个
   会话新的文件（一个都没选中时数全部；给了 `--session` 时只数名字里带这个 ID 的）。它们不解码。

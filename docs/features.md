@@ -633,6 +633,8 @@ These outputs say how many compressed files they did not read in full (`codex_co
 - `ccx report` (also a line on the dashboard), `ccx stats --summary`, `ccx lead`: files changed inside the report's
   time window. The count is of files: it leaves out the ccx runs the ledger knows. Without a decoder it may include
   sessions a run spawned itself, whose usage is already counted with that run.
+- `ccx trial report`: files changed since the start of each delegated run (a file in several runs' windows is counted
+  once), whatever the run's lead session. The field and a line in `--markdown` appear only when the count is above 0.
 - `ccx send --to codex --list`: files changed in the last 48 hours, headless `codex_exec` runs included.
 - `ccx handoff --from-transcript codex` and `ccx fresh` (also a line in the handoff, or in the "no session file
   found" error): only files newer than the session that was picked (all of them when none is picked; with `--session`,
