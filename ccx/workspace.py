@@ -982,8 +982,54 @@ def undo_snapshot(cwd: Path) -> dict | None:
     base = stash or head
     if not base:
         return None
-    _, untracked = _git(Path(top), "ls-files", "--others", "--exclude-standard")
-    return {"repo": top, "base": base, "head": head, "untracked": untracked.splitlines()}
+    _, untracked = _untracked_record(Path(top))
+    return {"repo": top, "base": base, "head": head, "untracked": untracked}
+
+
+_C_ESCAPES = {7: "a", 8: "b", 9: "t", 10: "n", 11: "v", 12: "f", 13: "r", 34: '"', 92: "\\"}
+
+
+def _cquote(raw: bytes) -> str:
+    """A name the way git prints it with core.quotepath on: in double quotes, \\" \\\\ and the control characters as
+    letters, every other control or non-ASCII byte as a three-digit octal escape. `_unquote` reads it back."""
+    out = []
+    for b in raw:
+        if b in _C_ESCAPES:
+            out.append("\\" + _C_ESCAPES[b])
+        elif b < 0x20 or b >= 0x7F:
+            out.append("\\%03o" % b)
+        else:
+            out.append(chr(b))
+    return '"' + "".join(out) + '"'
+
+
+def _record_name(raw: bytes) -> str:
+    """How a file name is written into an undo record (#980): the real name, so that `_unquote` gives back exactly
+    what is on disk. C-quoted (the form older records hold, which `_unquote` reads too) only for the two names whose
+    real form `_unquote` would misread: one that starts and ends with a double quote, and one that is not UTF-8. The
+    second stays unreadable on purpose (#982: it cannot be restored, so `ccx undo` refuses a record that holds it)."""
+    try:
+        name = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return _cquote(raw)
+    return _cquote(raw) if len(name) >= 2 and name[0] == name[-1] == '"' else name
+
+
+def _untracked_record(repo: Path) -> tuple[int, list[str]]:
+    """(git's exit code, the untracked files that are not ignored, as `_record_name` writes them). Read with `-z`
+    as bytes: no whitespace trimmed off the first name, no name cut at a character `splitlines` takes for a line end
+    (U+2028, U+0085), and the same list whatever `core.quotepath` is set to. An old snapshot wrote the C-quoted
+    form of every non-ASCII name; compare through `_known`, which reads both."""
+    r = subprocess.run([exe_path("git"), "ls-files", "-z", "--others", "--exclude-standard"], cwd=repo,
+                       capture_output=True, stdin=subprocess.DEVNULL)
+    return r.returncode, [_record_name(x) for x in r.stdout.split(b"\0") if x]
+
+
+def _known(names: object) -> set[str]:
+    """The real names in a record's list (or a fresh `_untracked_record`) for comparing: each item `_unquote` can read
+    as its real name, one it cannot (not UTF-8, #982) as it is, anything that is not a string left out. The one
+    measure for every reader that sets a list from an undo record against a fresh listing."""
+    return {_unquote(n) if _readable(n) else n for n in (names or []) if isinstance(n, str)}
 
 
 def tree_state(cwd: Path) -> dict | None:
@@ -1180,11 +1226,11 @@ def diffstat(snap: dict | None) -> str | None:
         rc, stat = _git(repo, "diff", "--shortstat", snap["base"], "--", ".", ":(exclude).ccx")
         if rc != 0:
             return None
-        rc, others = _git(repo, "ls-files", "--others", "--exclude-standard")
+        rc, others = _untracked_record(repo)
+        before = _known(snap.get("untracked"))
     except (OSError, KeyError, TypeError, ValueError):       # git missing, odd snapshot
         return None
-    before = set(snap.get("untracked") or [])
-    new = [n for n in (others.splitlines() if rc == 0 else []) if n and n not in before and not n.startswith(".ccx/")]
+    new = [n for n in (_known(others) if rc == 0 else []) if n not in before and not n.startswith(".ccx/")]
     parts = [stat.strip()] if stat.strip() else []
     if new:
         parts.append(f"{len(new)} new untracked file{'s' if len(new) > 1 else ''}")
@@ -1244,19 +1290,18 @@ def unchanged(snap: dict | None, since: float | None = None) -> bool | None:
             return False
         if r.returncode != 0:
             return None
-        rc, others = _git(repo, "ls-files", "--others", "--exclude-standard")
+        rc, others = _untracked_record(repo)
         if rc != 0:
             return None
-        before = set(snap.get("untracked") or [])
-        now = [n for n in others.splitlines() if n and not n.startswith(".ccx/")]
-        if any(n not in before for n in now):
+        # real names on both sides (#980): a snapshot written by an older ccx holds non-ASCII names C-quoted
+        before = {n for n in _known(snap.get("untracked")) if not n.startswith(".ccx/")}
+        now = {n for n in _known(others) if not n.startswith(".ccx/")}
+        if now - before:
             return False                        # a new untracked file
-        if {n for n in before if n and not n.startswith(".ccx/")} - set(now):
+        if before - now:
             return False                        # an untracked file that was there is gone (deleted, moved, added)
         for n in now:
-            # git C-quotes non-ASCII names in this list (the snapshot's too, so the comparisons above agree);
-            # the file on disk has the real name
-            if since is not None and (repo / _unquote(n)).stat().st_mtime > since:
+            if since is not None and (repo / n).stat().st_mtime > since:
                 return False
     except (OSError, KeyError, TypeError, ValueError):
         return None
