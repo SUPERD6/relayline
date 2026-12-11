@@ -316,6 +316,15 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     out["ended_at"] = state.utc_now()      # same format as started_at; only final-state writes carry it
     state.atomic_json(run_path, out)
     out["record"] = str(run_path)
+    return _printable(out)
+
+
+def _printable(out: dict) -> dict:
+    """What `ccx relay continue` prints, which the lead agent reads: the record without the check's `tree_job` (#959:
+    the pids a check left running stay in the record file; the printed `tail` keeps only how many)."""
+    chk = out.get("check_result")
+    if isinstance(chk, dict) and "tree_job" in chk:
+        return {**out, "check_result": {k: v for k, v in chk.items() if k != "tree_job"}}
     return out
 
 
@@ -329,7 +338,7 @@ def _run_check(cwd: Path, out: dict) -> None:
         timed_out = r["exit"] == -1 and str(r.get("tail", "")).startswith("timed out after")
         verdict = "broken" if r.get("status") == "check_broken" else "pass" if r["passed"] else "fail"
         result = {"exit": r["exit"], "seconds": r["seconds"], "tail": r["tail"], "timed_out": timed_out,
-                  **{k: r[k] for k in ("broken", "shell_warning") if k in r}}
+                  **{k: r[k] for k in ("broken", "shell_warning", "tree_job") if k in r}}
     except Exception as exc:  # noqa: BLE001 — the child already ended; record that the check could not run
         verdict = "broken"
         result = {"exit": None, "seconds": 0, "tail": "", "timed_out": False,

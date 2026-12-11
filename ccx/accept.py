@@ -423,8 +423,11 @@ def _land(p, root: Path, it: dict, step: dict, target: str, timeout: int) -> dic
         if not chk["passed"]:
             back = autonomy.rollback(root, m["prev"])
             brief = {"cmd": cmd, "exit": chk["exit"], "tail": chk["tail"][-400:]}
+            # #959: the pids a check left running go only into the ledger; the row is printed for the lead agent,
+            # whose tail keeps only how many
+            logged = {**brief, **({"tree_job": chk["tree_job"]} if chk.get("tree_job") else {})}
             ledger.append_event(p, {**event, "result": "rolled_back" if not back else "rollback_failed",
-                                    "head": m["head"], "check": brief, "rollback_error": back})
+                                    "head": m["head"], "check": logged, "rollback_error": back})
             if not back:
                 return {**row, "key": "rolled_back", "check": brief,
                         "why": "the joint check failed on the merged tree: this merge was rolled back"}

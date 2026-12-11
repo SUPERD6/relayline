@@ -4,6 +4,7 @@ test cleans up is one whose pid it recorded itself."""
 import functools
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -146,6 +147,47 @@ def windows_job():
         if os.environ.get("CI"):
             pytest.fail(f"CI must be able to make a Windows Job Object: {why}")
         pytest.skip(f"this machine cannot make a nested Windows Job Object: {why}")
+
+
+LINUX = sys.platform.startswith("linux")
+
+
+@functools.lru_cache(maxsize=None)
+def proc_scan_unavailable() -> str:
+    """Why this machine's /proc cannot be read as this process's own pid namespace, "" if it can (#959). Plain os
+    calls, independent of ccx's own code, so a failure here is the machine, not the change."""
+    me = str(os.getpid())
+    try:
+        if os.readlink("/proc/self") != me:
+            return f"/proc/self is {os.readlink('/proc/self')}, not {me}"
+        with open("/proc/self/status", encoding="utf-8", errors="replace") as f:
+            ns = [line.split()[1:] for line in f if line.startswith("NSpid:")]
+        if ns != [[me]]:
+            return f"NSpid is {ns}"
+        fd = os.open("/proc/self", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            e = os.open("environ", os.O_RDONLY, dir_fd=fd)
+            os.read(e, 1)
+            os.close(e)
+        finally:
+            os.close(fd)
+    except (OSError, AttributeError) as e:
+        return f"{type(e).__name__}: {e}"
+    return ""
+
+
+@pytest.fixture
+def linux_proc_scan():
+    """The tests that need ccx's Linux report of what a check left running (#959). Linux only; on a machine whose
+    /proc cannot be read as ours they fail under CI (so the Ubuntu runner proves the report, rather than quietly
+    testing the fallback) and are skipped elsewhere."""
+    if not LINUX:
+        pytest.skip("the report of processes left running is Linux only (#959)")
+    why = proc_scan_unavailable()
+    if why:
+        if os.environ.get("CI"):
+            pytest.fail(f"CI must be able to read /proc as its own: {why}")
+        pytest.skip(f"this machine's /proc cannot be read as ours: {why}")
 
 
 def stop_a_running_check(cmd: str, cwd: Path) -> tuple[dict, float, list[int]]:
@@ -353,11 +395,14 @@ def stdout_of(out: dict) -> str:
 @pytest.mark.parametrize("job", ["job", "nojob"])
 @pytest.mark.parametrize("how", ["stop", "timeout"])
 def test_a_process_holding_the_pipes_does_not_delay_the_return(tmp_path, how, job, request):
-    if job == "nojob" and os.name != "nt":
-        pytest.skip("the Job Object fallback exists on Windows only")
+    if job == "nojob" and os.name != "nt" and not LINUX:
+        pytest.skip("the fallback is made by replacing _tree_job_new, which does something on Windows and Linux only")
     ended = os.name == "nt" and job == "job"     # the job ends the orphan; else it is missed (fallback, POSIX #959)
+    reported = LINUX and job == "job"            # Linux does not end it either, but says so (#959)
     if ended:
         request.getfixturevalue("windows_job")
+    if reported:
+        request.getfixturevalue("linux_proc_scan")
     holder_files(tmp_path)
     ready, leaf = tmp_path / "pids-828b.txt", tmp_path / "leaf-828b.pid"
     root = str(Path(__file__).resolve().parents[1])
@@ -389,6 +434,17 @@ def test_a_process_holding_the_pipes_does_not_delay_the_return(tmp_path, how, jo
             if how == "timeout":
                 assert out["tail"] == "timed out after 10s", out["tail"]
             assert "tree_job" not in out, out
+        elif reported:
+            (pid,) = recorded(leaf)
+            assert pid_alive(pid), "ccx must not end what it reports (#959)"
+            said = ("at least 1 process it started is still running (ccx did not end it; pids and start times under "
+                    "tree_job in this check's record)")
+            assert out["tail"].endswith("; " + said) and HINT not in out["tail"], out["tail"]
+            if how == "timeout":
+                assert out["tail"] == f"timed out after 10s; {said}", out["tail"]
+            assert str(pid) not in out["tail"], out["tail"]                       # pids only in the run record
+            assert f"pid {pid} started " in out["tree_job"] and "comm=python" in out["tree_job"], out
+            assert len(re.findall(r"pid \d+", out["tree_job"])) == 1, out
         else:
             assert HINT in out["tail"], out["tail"]
             if how == "timeout":
