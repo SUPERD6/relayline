@@ -506,10 +506,11 @@ def test_trial_report_counts_compressed_files_not_read_in_full(fake, capsys):
     s = run(capsys, "trial", "report")
     assert s["arms"]["delegated"]["n"] == 2 and s["unmeasured"] == []      # nothing here is unmeasured ...
     assert s[FIELD] == 1                                                  # ... yet one file is, once for two runs
+    assert "unread_files" not in json.dumps(s) and "rollout-" not in json.dumps(s)    # names stay inside
     cli.main(["trial", "report", "--markdown"])
     out = capsys.readouterr().out
-    assert "1 compressed Codex session file(s) (.jsonl.zst) in the delegated runs' windows could not be read in full" in out
-    assert SECRET not in out and ".zst" not in out.replace("(.jsonl.zst)", "")
+    assert "1 compressed Codex session file(s) (.jsonl.zst) changed since the delegated runs started could not be read in full" in out
+    assert "rollout-" not in out and SECRET not in out and ".zst" not in out.replace("(.jsonl.zst)", "")
 
 
 def test_trial_report_says_nothing_extra_when_every_file_was_read(fake, capsys):
@@ -527,7 +528,7 @@ def test_trial_report_without_a_decoder_counts_the_files_it_did_not_read(fake, c
     monkeypatch.setattr(zstdlines, "decoder_available", lambda: "none")
     assert run(capsys, "trial", "report")[FIELD] == 2
     cli.main(["trial", "report", "--markdown"])
-    assert "2 compressed Codex session file(s) (.jsonl.zst) in the delegated runs' windows were not read" in \
+    assert "2 compressed Codex session file(s) (.jsonl.zst) changed since the delegated runs started were not read" in \
         capsys.readouterr().out
 
 

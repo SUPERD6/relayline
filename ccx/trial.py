@@ -353,7 +353,7 @@ def markdown(s: dict) -> str:
     if n := s.get("codex_compressed_unread"):
         from . import rolloutcache
         missed = "could not be read in full" if rolloutcache.available() else "were not read"
-        lines += ["", f"{n} compressed Codex session file(s) (.jsonl.zst) in the delegated runs' windows {missed}: "
+        lines += ["", f"{n} compressed Codex session file(s) (.jsonl.zst) changed since the delegated runs started {missed}: "
                   "spend by other sessions in those windows may be missing from the numbers above."]
     for arm, label in (("delegated", "Delegated with ccx"), ("native", "Claude Code's own helpers / workflow")):
         c = (s.get("compare") or {}).get(arm)
