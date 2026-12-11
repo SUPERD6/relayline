@@ -70,6 +70,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      # #904: Node 24 on the Linux 3.13 cell, so that the real-Node tests of ccx/zstdlines.py also run in this job; the
+      # other cells use whatever Node the runner ships, or skip those tests (the `zstd-node` job below is where
+      # every Node that matters is covered and a missing Node is a failure). No job here runs Python 3.14's own zstd.
+      - uses: actions/setup-node@v4
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        with:
+          node-version: "24"
       - name: git identity (tests create repos)
         run: |
           git config --global user.email "ci@example.com"
@@ -80,6 +87,42 @@ jobs:
       - run: python -m pytest -q tests -o faulthandler_timeout=600
         env:
           PYTHONUTF8: "1"
+
+  zstd-node:
+    # #904: the decoder for compressed Codex sessions runs a real Node, and what Node's zlib zstd stream does with
+    # several frames or a cut-off file differs between versions. Every Node the tests meet must give the right
+    # answer (or ccx must treat it as having no decoder), so this runs the decoder tests on the Node versions that
+    # matter, and a missing Node here is a failure, not a skip (CCX_TEST_REQUIRE_NODE_ZSTD, read by the test file only).
+    # A minute or two; the `test` job's own cells use the runner's Node, or skip.
+    needs: plan
+    name: zstd-node (${{ matrix.os }}, node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, node: "22"}
+          - {os: ubuntu-latest, node: "24"}
+          - {os: windows-latest, node: "22"}
+          - {os: windows-latest, node: "24"}
+          - {os: windows-latest, node: "image"}     # the Node the runner image ships, no setup-node
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      CCX_TEST_REQUIRE_NODE_ZSTD: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        if: matrix.node != 'image'
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --version
+      - run: node scripts/probe_node_zstd.js
+      - run: python -m pip install pytest
+      - run: python -m pytest -q tests/test_zstd_rollouts_904.py -rs
 
   package:
     # build the wheel, install it into a clean venv outside the source tree, run the installed ccx
@@ -163,10 +206,10 @@ jobs:
     # cancelled; a skipped required check would count as passed. `readguard-exec` only runs when a pull request touches
     # the read guard, its tests or this file: then it must have succeeded, skipped (it did not run) does not block.
     if: always()
-    needs: [plan, test, package, walkthrough-linux, readguard-exec]
+    needs: [plan, test, zstd-node, package, walkthrough-linux, readguard-exec]
     runs-on: ubuntu-latest
     steps:
       - shell: bash
         run: |
-          echo "plan=${{ needs.plan.result }} test=${{ needs.test.result }} package=${{ needs.package.result }} walkthrough-linux=${{ needs.walkthrough-linux.result }} readguard-exec=${{ needs.readguard-exec.result }}"
-          [ "${{ needs.plan.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && [ "${{ needs.package.result }}" = success ] && [ "${{ needs.walkthrough-linux.result }}" = success ] && { [ "${{ needs.readguard-exec.result }}" = success ] || [ "${{ needs.readguard-exec.result }}" = skipped ]; }
+          echo "plan=${{ needs.plan.result }} test=${{ needs.test.result }} zstd-node=${{ needs.zstd-node.result }} package=${{ needs.package.result }} walkthrough-linux=${{ needs.walkthrough-linux.result }} readguard-exec=${{ needs.readguard-exec.result }}"
+          [ "${{ needs.plan.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && [ "${{ needs.zstd-node.result }}" = success ] && [ "${{ needs.package.result }}" = success ] && [ "${{ needs.walkthrough-linux.result }}" = success ] && { [ "${{ needs.readguard-exec.result }}" = success ] || [ "${{ needs.readguard-exec.result }}" = skipped ]; }

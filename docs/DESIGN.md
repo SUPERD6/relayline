@@ -74,6 +74,55 @@ mechanism; the content stays on their own machine.
    - The lead's own usage is read from the tools' session logs, excluding sub-agent sessions.
    - Savings come two ways: a per-run estimate with a CI, and ~10% measured A/B samples.
    - `ccx report` writes an offline one-file dashboard; `--publish` commits it to a private repo.
+8. **Reading compressed Codex sessions** (`ccx/zstdlines.py`, #904 step 1; experimental, nothing calls it yet):
+   - `iter_rollouts(paths, needles)` hands back one result per `rollout-*.jsonl.zst`, in order, holding only the lines
+     that contain a needle; each status is `ok`, `partial` or `fail` with a reason. It is a generator: a caller that
+     stops early closes it, and the `finally` ends the Node process tree it started (`runners.kill_tree`).
+   - Route 1, Python >= 3.14 with `compression.zstd`: one file at a time, `ZstdFile.readline(limit)`. Route 2, any
+     Node with zlib zstd (>= 22.15, found as `context_share._node` does): one process decodes a batch of files and
+     streams back length-prefixed blocks (`@@data <i> <n>`, `@@end <i> ...`), so no line, whatever it contains, can
+     be mistaken for protocol. `decoder_available()` starts nothing; `CCX_ZSTD_DECODER=none` makes it say "none".
+   - Both routes treat several frames as one file, cut lines on `\n` only, keep lines
+     with a needle, and filter again in Python so what comes out does not depend on Node's own filtering. A line
+     longer than `max_line` is never read whole: it counts as a hit (`partial long_needle`) only when a needle is in
+     its first 4 KB, otherwise it is dropped and counted. A zero-byte file is `ok` with no lines; a cut-off one is
+     `partial truncated` with the whole lines read before the cut (how many differs between decoders); not zstd is
+     `fail corrupt`; a file that cannot be opened is `fail unreadable`.
+   - Where the routes differ: the Node route checks the single-file time and the size limit each time it feeds a piece
+     of the file to a stream (a frame header, a block) and the total time in a watchdog thread that ends the
+     process; matching lines past the size limit are not kept, so what is kept is capped by the limit. How much
+     a stream decodes between two checks depends on its own buffer (about 16 KiB of compressed data waiting to be
+     written, which a very repetitive file can expand to hundreds of MiB), not on one block, so memory in
+     between is not bounded by this. The Python route checks both between lines. Node works on whatever
+     chunks its streams give and sends blocks of at most 1 MiB; the Python route reads a line at a time. Only Node can crash, so only
+     there a file without its `@@end` is tried once more alone in a new process (then `fail crash`) while the files
+     after it go on in another process; output that never starts (first byte not `@@`, no Node zstd) is `no_decoder`.
+     The Python route can only look at the clock between reads, so a single read that never returns is not stopped
+     by the total time (Node's watchdog ends the process whatever it is doing). Which Node is safe (#904, found
+     on CI): Node v22.23.5's zlib zstd stream, the one the Windows runner image ships, reads only the first frame
+     of a file and does not report a cut-off input (probe: `scripts/probe_node_zstd.js`; two frames gave 5 of 12
+     bytes, a cut frame gave no error), while v24.22.3 and v26.14.0 are right. So the Node script does not rely on
+     the stream for either: it walks the frame format itself (frame header, block headers, checksum, skippable
+     frames, never a search for the magic number, which can occur in data), gives each frame to a new stream, and
+     calls a file `truncated` when it ends anywhere but between frames; bytes that are not a frame are `corrupt`,
+     as on the Python route (Python 3.14.4 checked: a cut-off file raises `EOFError`, trailing bytes `ZstdError`,
+     several frames read as one). It also runs a built-in check first (a two-frame sample, then a 16-byte frame with a checksum, whole, and again with the last byte flipped, which has to be reported as `corrupt`); a Node that fails it says
+     `@@nozstd selfcheck`, is no decoder for the rest of the process, and `describe()` says why; the check
+     has a 5 s limit. This is remembered in memory of the process that ran it only: `ccx doctor` starts no Node and
+     is a separate process, so it never shows it. A damaged frame whose checksum is wrong or whose block does not
+     decode is `corrupt`; that was seen on Node v22.23.5, v24.22.3, v26.14.0 and Python 3.14.4 only (no evidence
+     for 22.15-22.22, 23.x, 24.0-24.21, 25.x; the built-in check above is what keeps a Node that swallows it out).
+     A frame without a checksum whose content was changed can still decode to other valid data; no decoder, on
+     either route, can see that, and neither can ccx. The `zstd-node` CI job runs the
+     decoder tests on Node 22, 24 and the runner image's Node.
+     On the Node route the time a file waits for the caller to take the previous result counts toward its 300 s.
+     The Node script avoids `"`, `%` and `!` because a `.cmd` shim passes it through cmd.exe (delayed expansion
+     would change `!`); a changed script fails safe: no output, so `no_decoder`.
+   - Internal limits (they decide which files get counted, so they are written down): 200 files per Node process,
+     300 s per file, 15 minutes per call, 8 MB per line (first 4 KB looked at), at most 512 MB of kept lines per file (a cap on what is
+     kept, not on memory). A
+     result of `no_decoder` or `total_timeout` says something about this run, not about the file: a caller must not
+     remember it. The other reasons are about the file and may be remembered together with its size and mtime.
 
 ## The self-calibration loop
 

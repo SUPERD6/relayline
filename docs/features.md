@@ -584,7 +584,9 @@ per 100 turns first in subscription mode, API-equivalent USD first in API mode. 
 choice; the original dollar fields and API-mode advice are retained.
 
 **Known limit: compressed Codex sessions (#904).** Codex compresses old session files to `rollout-*.jsonl.zst`,
-and ccx does not read those. These outputs say how many they passed over (`codex_compressed_unread`):
+and ccx does not read those. (A decoder module for them exists but no command uses it yet, #904 step 1; its
+experimental off switch `CCX_ZSTD_DECODER=none` is in [advanced](advanced.md).) These outputs say how many they passed
+over (`codex_compressed_unread`):
 
 - `ccx report` (also a line on the dashboard), `ccx stats --summary`, `ccx lead`: files changed inside the report's
   time window. The count is of files: it leaves out the ccx runs the ledger knows, but may include sessions a run

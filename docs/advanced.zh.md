@@ -235,6 +235,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `report.publish_dir`（空） | 你私有仓库的本地克隆，给 `ccx report --publish` | 普通功能 |
 | `ui.lang`（未设） | `ccx ui` 和 ccx 写进对话的那些行用 `zh` 还是 `en` | 普通功能 |
 | 环境变量 `CCX_NO_BENCH_REFRESH=1` | 开局不做每周一次的公开基准刷新 | 普通功能 |
+| 环境变量 `CCX_ZSTD_DECODER=none` | 当作这台机器没有 zstd 压缩的 Codex 会话的解码器（其他取值都按自动）。现在还没有命令读它们（#904 第一步）；`ccx doctor` 会显示将要用的解码器 | 实验性的关闭办法（解码器目前只有工程检查和假 CLI 跑过） |
 
 ### 对话板、项目、自主档位
 
