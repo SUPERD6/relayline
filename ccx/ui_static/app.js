@@ -1174,7 +1174,8 @@
     const left = p.undo_left;
     if (!left) return `<p class="good-note">${t("j_undone", {at: clock(p.undone)})}</p>`;
     let h = `<p class="warn">${t("j_undone_part", {at: clock(p.undone)})}</p>` + (left.group ? `<p class="cost">${t("j_undo_group")}</p>` : "");
-    for (const [k, word] of [["not_undone", "j_undo_left"], ["not_moved", "j_undo_unmoved"]]) {
+    for (const [k, word] of [["not_undone", "j_undo_left"], ["not_restored", "j_undo_unrestored"],
+                             ["new_left", "j_undo_new_left"], ["not_moved", "j_undo_unmoved"]]) {
       if (!left[k]) continue;
       const total = left[k + "_n"], more = total - left[k].length;       // the server sends only the first names
       h += `<div class="k">${t(word, {n: total})}</div>` + fileList(left[k]) + (more > 0 ? `<p class="cost">${t("j_more", {n: more})}</p>` : "");
