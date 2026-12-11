@@ -98,6 +98,8 @@ def _node_has_zstd() -> bool:
 @pytest.fixture(params=["node", "py314"])
 def route(request):
     if request.param == "node" and not _node_has_zstd():
+        if os.environ.get("CCX_TEST_REQUIRE_NODE_ZSTD"):          # the zstd-node CI job: no Node is a failure there
+            pytest.fail("CCX_TEST_REQUIRE_NODE_ZSTD is set but there is no Node with zlib zstd")
         pytest.skip("no Node with zlib zstd")
     if request.param == "py314" and zstdlines._py_zstd() is None:
         pytest.skip("no compression.zstd (Python < 3.14)")
