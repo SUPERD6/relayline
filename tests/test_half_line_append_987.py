@@ -51,7 +51,15 @@ class TestBoardAppends(Base):
         self.assertEqual(e["id"], 1)                       # the cut-off line has no id: nothing to count
         self.check_after(HALF.encode(), [1])
         self.assertEqual(board.entries(self.root)[0]["text"], "hello")
-        self.assertEqual(self.f.read_bytes().count(HALF.encode()), 1)
+        self.assertEqual(self.f.read_bytes(), HALF.encode() + NL + line(e))     # exactly one newline added
+
+    def test_post_after_a_lone_carriage_return(self):
+        before = line(GOOD) + b"\r"
+        put(self.f, before)
+        e = board.post(self.root, "claude", "codex", "next")
+        self.assertEqual(e["id"], 2)
+        self.assertEqual([x["id"] for x in board.entries(self.root)], [1, 2])
+        self.assertTrue(self.f.read_bytes().startswith(before))
 
     def test_post_after_a_good_record_then_a_cut_off_line(self):
         before = line(GOOD) + HALF.encode()
@@ -113,7 +121,15 @@ class TestMemoryAppends(Base):
         e = memory.add(self.p, "new note", by="claude")
         self.assertEqual(e["seq"], 1)
         self.assertEqual([x["text"] for x in memory.entries(self.p)], ["new note"])
-        self.assertTrue(self.j.read_bytes().startswith(b'{"seq": 1, "ts'))
+        self.assertEqual(self.j.read_bytes(), b'{"seq": 1, "ts' + NL + line(e))     # exactly one newline added
+
+    def test_add_after_a_lone_carriage_return(self):
+        before = line(NOTE) + b"\r"
+        put(self.j, before)
+        e = memory.add(self.p, "new note", by="claude")
+        self.assertEqual(e["seq"], 2)
+        self.assertEqual([x["seq"] for x in memory.entries(self.p)], [1, 2])
+        self.assertTrue(self.j.read_bytes().startswith(before))
 
     def test_add_after_a_good_record_then_a_cut_off_line(self):
         before = line(NOTE) + b'{"seq": 2, "t'
