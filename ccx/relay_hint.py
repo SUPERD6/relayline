@@ -8,6 +8,8 @@ import json
 import re
 from pathlib import Path
 
+from . import hooktimeout
+
 PENDING_STATES = ("quota_stopped", "rate_limit_unconfirmed", "captured")
 _ID = re.compile(r"[0-9a-f]{32}\.json")
 MAX_PACKETS = 50                    # a hook must stay fast: look at the newest few only
@@ -87,10 +89,15 @@ def pending_line(cwd: Path, me: str | None, p=None) -> str:
         from .lang import say
         if not relay_enabled(load_config(p) if p else load_config()):
             return ""
-        packet = pending(state.root(cwd, timeout=2), me)
+        try:
+            root = state.root(cwd, timeout=2)
+        except ValueError:                  # no Git workspace here: nothing can be waiting (not a failure, #971)
+            return ""
+        packet = pending(root, me)
         if not packet:
             return ""
         goal = " ".join(str(packet.get("goal") or "Unknown").split())[:120]
         return say("hint_relay_pending", p, id=packet["id"], goal=goal, cmd=packet.get("continue_command") or "")
-    except Exception:  # noqa: BLE001 — never break session start
+    except Exception as e:  # noqa: BLE001 — never break session start
+        hooktimeout.note(e, "relay packet hint")
         return ""

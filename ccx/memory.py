@@ -23,6 +23,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import hooktimeout
 from .config import Paths
 
 NOTES_BEGIN = re.compile(r"<!--\s*ccx:notes begin seq=(\d+)\s*-->")
@@ -179,6 +180,7 @@ def say_skipped(what: str, errors: list[str]) -> None:
         n = errors.count(name)
         said = f"a damaged {what} was" if n == 1 else f"{n} damaged {what}s were"
         print(f"ccx: {said} skipped ({name})", file=sys.stderr)
+        hooktimeout.note(name, f"damaged {what}", n)
 
 
 def readable(es: list[dict]) -> list[dict]:
@@ -408,11 +410,11 @@ def delta(p: Paths, me: str, advance: bool = True) -> list[dict]:
                 new.append(_shown(e))
             except (KeyError, TypeError) as err:
                 bad.append(type(err).__name__)
-        say_skipped("memory note", bad)
         if advance and es:
             c[me] = max(e["seq"] for e in es)
             _save_cursors(p, c)
-        return new
+    say_skipped("memory note", bad)         # outside the lock: recording it may wait for another one
+    return new
 
 
 def relevant(e: dict, project: str | None) -> bool:
