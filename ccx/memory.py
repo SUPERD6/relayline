@@ -55,6 +55,25 @@ def _cursors(p: Paths) -> Path:
     return p.state / "cursors.json"
 
 
+def open_append(path: Path):
+    """Open a JSON-lines log for appending (#987). A last line cut off without its newline (killed mid-write, disk
+    full, edited by hand) would glue the next record onto itself and both would be unreadable: so when the file does
+    not end in a newline, one is written first. The cut-off line stays as it was. Reads only the last byte; call it
+    inside the lock the writer already holds, so nobody appends between the check and the write."""
+    try:
+        with open(path, "rb") as f:
+            cut = f.seek(0, os.SEEK_END) > 0
+            if cut:
+                f.seek(-1, os.SEEK_END)
+                cut = f.read(1) != b"\n"
+    except FileNotFoundError:
+        cut = False
+    f = open(path, "a", encoding="utf-8")
+    if cut:
+        f.write("\n")
+    return f
+
+
 @contextmanager
 def _lock(p: Paths, timeout: float = 10.0):
     p.state.mkdir(parents=True, exist_ok=True)
@@ -229,7 +248,7 @@ def verify(p: Paths, seq: int, by: str = "user") -> dict:
         raise ValueError(f"no memory note #{seq} in the journal or archive")
     ev = {"ev": "verify", "seq": seq, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "by": by}
     with _lock(p):
-        with open(_meta(p), "a", encoding="utf-8") as f:
+        with open_append(_meta(p)) as f:
             f.write(json.dumps(ev) + "\n")
     return ev
 
@@ -382,7 +401,7 @@ def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None
                 raise ValueError(f"no memory note #{supersedes} to replace")
             e["supersedes"] = int(supersedes)
             fold_text = None if any(x["seq"] == supersedes for x in es) else old[0]["text"]   # already in the snapshot
-        with open(_journal(p), "a", encoding="utf-8") as f:
+        with open_append(_journal(p)) as f:
             f.write(json.dumps(e, ensure_ascii=False) + "\n")
         if fold_text:
             _drop_from_snapshot(p, {fold_text})    # after the journal write: a failed write must not lose the old line
@@ -579,7 +598,7 @@ def mark_used(p: Paths, seqs: list[int], by: str | None = None, project: str | N
     ts = time.strftime("%Y-%m-%dT%H:%M:%S")
     extra = {k: v for k, v in (("by", by), ("project", project), ("via", via)) if v}
     with _lock(p):
-        with open(_meta(p), "a", encoding="utf-8") as f:
+        with open_append(_meta(p)) as f:
             for s in sorted(set(seqs)):
                 f.write(json.dumps({"ev": "used", "seq": s, "ts": ts, **extra}) + "\n")
 
@@ -737,7 +756,7 @@ def compact(p: Paths) -> dict:
             f.write(new)
             f.truncate()
         arch = p.memory / "journal.archive.jsonl"
-        with open(arch, "a", encoding="utf-8") as f:
+        with open_append(arch) as f:
             for e in es:
                 f.write(json.dumps(e, ensure_ascii=False) + "\n")
         _journal(p).write_text("".join(line + "\n" for line in left), encoding="utf-8")
