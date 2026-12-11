@@ -28,7 +28,7 @@ from pathlib import Path
 
 from . import ledger
 from .config import Paths
-from .memory import log_lines
+from .memory import loads_line, log_lines, read_log_text
 from .ways import INTERNAL
 from .workspace import worktree_repo
 
@@ -71,14 +71,15 @@ def load_notes(p: Paths, tz=None) -> tuple[list[dict], int]:
     out: list[dict] = []
     bad = 0
     try:
-        text = notes_path(p).read_text(encoding="utf-8-sig")
+        text = read_log_text(notes_path(p))          # a bad byte spoils only its own line (#1017)
     except OSError:
         return out, 0
+    text = text.removeprefix("\ufeff")               # what "utf-8-sig" did: one leading BOM is not part of the text
     for line in log_lines(text):
         if not line.strip():
             continue
         try:
-            n = json.loads(line)
+            n = loads_line(line)
         except ValueError:
             bad += 1
             continue

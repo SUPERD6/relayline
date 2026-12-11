@@ -30,6 +30,7 @@ from pathlib import Path
 
 from . import ledger
 from .config import Paths, claude_home, load_config
+from .memory import loads_line, log_lines, read_log_text
 from .runners import bin_argv, exe_path, find_bin, group_flags, kill_tree
 from .sessionguard import guarded, running_sessions
 
@@ -45,9 +46,9 @@ def _entries(p: Paths) -> list[dict]:
     if not f.exists():
         return []
     out = []
-    for line in f.read_text(encoding="utf-8").splitlines():
+    for line in log_lines(read_log_text(f)):      # a bad byte spoils only its own line (#1017)
         try:
-            out.append(json.loads(line))
+            out.append(loads_line(line))
         except json.JSONDecodeError:
             continue
     return out
