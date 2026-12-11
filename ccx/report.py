@@ -672,8 +672,8 @@ def render_html(s: dict) -> str:
                  '<p class="note">Lead-side usage not read (run with transcripts available to include it).</p>')
     n = s.get("codex_compressed_unread")
     if n:
-        from . import zstdlines
-        missed = "were not read" if zstdlines.decoder_available() == "none" else "could not be read in full"
+        from . import rolloutcache
+        missed = "could not be read in full" if rolloutcache.available() else "were not read"
         lead_note += (f'<p class="note">{n:,} compressed Codex session file(s) (.jsonl.zst) in this window {missed}: '
                       "lead and built-in sub-agent usage and quota readings may be missing here.</p>")
     basis = ("quota units are a configured token proxy, not remaining subscription quota; secondary amounts are "

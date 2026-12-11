@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import cli, context, ledger, report, rolloutcache, trial, usage, verdicts, zstdlines
+from ccx import cli, context, context_share, ledger, report, rolloutcache, trial, usage, verdicts, zstdlines
 from ccx.config import Paths
 
 from test_zstd_rollouts_904 import _need_node, raw_zstd
@@ -224,7 +225,9 @@ def test_a_file_not_read_in_full_is_still_said(fake, status, why, counted):
     fake.outcomes[f.name] = (status, why)
     events, _, unread, skipped = read()
     assert len(events) == counted and unread == [f.name]
-    assert [(str(p), r) for p, r in skipped] == [(str(f), "compressed session file not read in full")]
+    # a decoder that never gave anything is as good as none: the file is counted, nothing else is said about it
+    assert [(str(p), r) for p, r in skipped] == (
+        [] if why == "no_decoder" else [(str(f), "compressed session file not read in full")])
 
 
 def test_a_file_without_session_meta_or_with_a_strange_record_is_not_read(fake):
@@ -507,6 +510,89 @@ def test_nothing_else_decodes(fake, capsys, monkeypatch):
             assert e.code in (0, None), argv
     capsys.readouterr()
     assert fake.calls == [] and not cache_dir().exists()
+
+
+# ------------------------------------------------------------------ a decoder that turns out unusable (an old Node)
+def everything_said(p, capsys) -> list:
+    """What the four commands print and write, without the times they were made at."""
+    seen = []
+    for argv in (["report"], ["stats", "--summary"], ["lead"], ["trial", "report"], ["trial", "report", "--markdown"]):
+        next_command()
+        assert cli.main(argv) in (0, None)
+        got = capsys.readouterr()
+        seen.append((argv, got.out, got.err))
+    for name in ("summary.json", "index.html"):
+        text_ = (p.state / "report" / name).read_text(encoding="utf-8")
+        seen.append((name, re.sub(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d(:\d\d)?", "<when>", text_)))
+    return seen
+
+
+def test_a_decoder_that_turns_out_unusable_changes_nothing_the_commands_say(fake, capsys, monkeypatch):
+    p = trial_with_compressed_leads(fake)
+    for f in sessions_dir().glob("*.zst"):
+        fake.outcomes[f.name] = ("fail", "no_decoder")
+    monkeypatch.setattr(rolloutcache, "NOTICE_FILES", 0)         # any real decoding would be announced
+    old_node = everything_said(p, capsys)
+    assert len(fake.calls) == 5                                  # one try a command, then none in the same process
+    assert not cache_dir().exists()
+    monkeypatch.setattr(zstdlines, "decoder_available", lambda: "none")
+    assert everything_said(p, capsys) == old_node
+    assert all(err == "" for _, _, err in old_node[:5])
+    assert "no session file" in old_node[3][1] and "not read in full" not in old_node[3][1]
+
+
+def test_an_old_lead_file_is_not_taken_as_read_when_the_decoder_is_unusable(fake, capsys):
+    """Nothing in the run's window to decode, so only asking for the lead's own file finds the decoder out."""
+    p = Paths(Path(os.environ["CCX_HUB"]))
+    t = trial.start(p, 7)
+    f = zst(1, age_days=2)
+    delegated(p, t, "r1", UUID.format(1))
+    fake.outcomes[f.name] = ("fail", "no_decoder")
+    [u] = run(capsys, "trial", "report")["unmeasured"]
+    assert u["why"].startswith("no lead turns found and no session file for it")
+    del fake.outcomes[f.name]                                    # a decoder that works: read, a real zero
+    s = run(capsys, "trial", "report")
+    assert s["arms"]["delegated"]["n"] == 1 and s["unmeasured"] == []
+
+
+def test_a_node_without_zstd_leaves_the_command_as_it_was(capsys, monkeypatch):
+    """The real decoder layer with the fake Node of the protocol tests, which says it has no zstd."""
+    monkeypatch.setenv("CCX_ZSTD_DECODER", "auto")
+    monkeypatch.setenv("FAKE_NODE_MODE", "nozstd")
+    monkeypatch.setattr(zstdlines, "_py_zstd", lambda: None)
+    monkeypatch.setattr(context_share, "_node", lambda: ([sys.executable, str(ROOT / "tests" / "fakes" /
+                                                                             "fake_node.py")], {}))
+    monkeypatch.setattr(zstdlines, "_BAD_NODES", {})
+    monkeypatch.setattr(rolloutcache, "NOTICE_FILES", 0)
+    rolloutcache.forget()
+    zst(1)
+    assert cli.main(["lead"]) in (0, None)
+    got = capsys.readouterr()
+    assert got.err == "" and json.loads(got.out)[FIELD] == 1 and not cache_dir().exists()
+    assert zstdlines.decoder_available() == "none"               # the layer really started it and was told
+    rolloutcache.forget()
+
+
+def test_a_decoder_lost_after_it_had_worked_still_says_what_it_left_out(fake):
+    zst(1)
+    late = zst(2)
+    fake.outcomes[late.name] = ("fail", "no_decoder")
+    _, _, unread, skipped = read()
+    assert unread == [late.name] and [f.name for f, _ in skipped] == [late.name]
+
+
+@pytest.mark.parametrize("broken", ["one missing", "out of order", "one too many"])
+def test_a_result_list_that_does_not_match_never_loses_a_file(fake, monkeypatch, broken):
+    files = [zst(1), zst(2), zst(3)]
+
+    def iter_(paths, needles, **kw):
+        got = list(fake.iter(paths, needles))
+        yield from {"one missing": got[:2], "out of order": [got[0], got[2], got[1]],
+                    "one too many": [*got, got[0]]}[broken]
+    monkeypatch.setattr(zstdlines, "iter_rollouts", iter_)
+    events, _, unread, skipped = read()
+    assert len(events) + len(unread) == len(files) and len(skipped) == len(unread)
+    assert len(unread) == {"one missing": 1, "out of order": 2, "one too many": 0}[broken]
 
 
 # ------------------------------------------------------------------ with a real decoder

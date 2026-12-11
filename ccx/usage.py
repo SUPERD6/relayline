@@ -345,8 +345,8 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
         return [], []
     out, quota = [], []
     if compressed:
-        from . import zstdlines
-        compressed = zstdlines.decoder_available() != "none"
+        from . import rolloutcache
+        compressed = rolloutcache.available()
     found = [] if compressed or unread is not None else None
     for f in _recent(walk(root, "rollout-*.jsonl", skipped, found), since, skipped):
         try:
@@ -361,7 +361,6 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
         if unread is not None:
             unread += _unread(found, since, exclude)
         return out, quota
-    from . import rolloutcache
     from .config import paths
     files = [p for _, p in _in_window(found, since, exclude)]
     for f, rec in rolloutcache.read(root, files, paths().state / "codex-zst-usage"):
@@ -369,19 +368,27 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
         if rec["status"] != "ok":
             if unread is not None:
                 unread.append(f.name)
-            if skipped is not None:
+            # a decoder that turns out unusable (a Node too old) leaves things as they are without one
+            if skipped is not None and (rec["why"] != "no_decoder" or rolloutcache.available()):
                 skipped.append((f, "compressed session file not read in full"))
     return out, quota
 
 
 def has_codex_session(session: str, compressed: bool = False, home: Path | None = None) -> bool:
-    """Whether a session file of this id is there; with `compressed`, a .zst one counts when it could be decoded."""
+    """Whether a session file of this id is there; with `compressed`, a .zst one counts when it can be decoded."""
     if compressed:
-        from . import zstdlines
-        compressed = zstdlines.decoder_available() != "none"
+        from . import rolloutcache
+        compressed = rolloutcache.available()
     found: list | None = [] if compressed else None
     root = (home or codex_home()) / "sessions"
-    return any(walk(root, f"rollout-*{session}.jsonl", None, found)) or bool(found)
+    if any(walk(root, f"rollout-*{session}.jsonl", None, found)):
+        return True
+    if not found:
+        return False
+    # Only compressed ones: a Node too old for them says so only when asked to read one.
+    from .config import paths
+    list(rolloutcache.read(root, [p for _, _, p in found], paths().state / "codex-zst-usage"))
+    return rolloutcache.available()
 
 
 def codex_threads(hours: float = 48, limit: int = 15, home: Path | None = None,

@@ -585,15 +585,19 @@ choice; the original dollar fields and API-mode advice are retained.
 
 **Compressed Codex sessions (#904, experimental).** Codex compresses old session files to `rollout-*.jsonl.zst`.
 Four commands read them into their numbers, when the machine can decode zstd (Python 3.14+, or a Node with zlib zstd,
-22.15+, `CCX_NODE` or `node` on PATH): `ccx report`, `ccx stats --summary`, the `ccx lead` list (no `--hint`,
+22.15+: `CCX_NODE`, else `node` on PATH, else the Electron that ships with dsh): `ccx report`, `ccx stats --summary`, the `ccx lead` list (no `--hint`,
 `--breakdown`, `--cache` or `--suggest`) and `ccx trial report` (the lead's usage of delegated runs). So a 30- or
 90-day window can show more tokens and AE$ than before.
 
 - A file is decoded once. What it says about usage (numbers, session ids, model names, times; no session text, no
-  path) is kept in `<hub>/ccx/codex-zst-usage/`. The first read of many files is slow and says so on stderr; the
+  absolute path) is kept in `<hub>/ccx/codex-zst-usage/`. The first read of many files is slow and says so on stderr; the
   folder can be deleted at any time.
+- `ccx report` and `ccx stats --summary` also work out the latest trial, which reads back to the start of its earliest
+  delegated run, so the first read can go further back than `--days`. The 15-minute limit is per decoding call: at
+  worst about twice that.
 - Off switch (experimental): `CCX_ZSTD_DECODER=none` ([advanced](advanced.md)). Without a decoder, or with the switch
-  set, these commands read what they read before.
+  set, these commands read what they read before. A Node too old for zstd counts as no decoder; each of these commands
+  still starts it once to find that out.
 - A file that could not be read in full (damaged, cut off, over a limit, out of time, no decoder) is counted in
   `codex_compressed_unread`; what was read of a cut-off one is used. `ccx trial report` lists a delegated run whose
   lead session was not read in full under `unmeasured` instead.

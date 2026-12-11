@@ -31,11 +31,21 @@ _SLOW = ("file_timeout", "crash")                       # may go better next tim
 _NOT_KEPT = ("no_decoder", "total_timeout", "unreadable")   # about this run or this machine, not about the file
 _STEM = ".jsonl.zst"
 _memo: dict[tuple, dict] = {}   # in this process: `ccx trial report` asks once per delegated run
+_decoded = False                # a file has gone through the decoder in this process
+_unusable = False               # the decoder gave nothing at all (e.g. a Node too old): as if there were none
 
 
 def forget() -> None:
     """Drop what this process remembers (a test standing in for the next command)."""
+    global _decoded, _unusable
     _memo.clear()
+    _decoded = _unusable = False
+
+
+def available() -> bool:
+    """Whether compressed files are to be decoded: there is a decoder, and this process has not found that it cannot
+    be used at all. Starts no process, so a Node too old for it is only found out by the first decode."""
+    return not _unusable and zstdlines.decoder_available() != "none"
 
 
 def _fail(why: str) -> dict:
@@ -132,6 +142,7 @@ def read(root: Path, files: list[Path], cache: Path) -> Iterator[tuple[Path, dic
     """(file, record) for every file, remembered ones first. A record is {status, why, events, quota}; status "ok"
     means the file was read in full, "partial" that what is in it may be missing something, "fail" that nothing was
     read. Rows are as usage.RolloutFolder makes them, not yet filtered by time or by excluded sessions."""
+    global _decoded, _unusable
     todo: list[tuple[Path, tuple, list | None, Path | None]] = []
     for f in files:
         try:
@@ -162,15 +173,28 @@ def read(root: Path, files: list[Path], cache: Path) -> Iterator[tuple[Path, dic
     _sweep(cache)
     total = len(todo)
     loud = total > NOTICE_FILES or sum(m[3] for _, m, _, _ in todo) > NOTICE_BYTES
-    if loud:
-        _say(f"reading {total} compressed Codex session file(s): slow the first time, the results are cached")
     batch = zstdlines.Limits().batch
+    done, said = 0, False
     with contextlib.closing(zstdlines.iter_rollouts([t[0] for t in todo], NEEDLES)) as results:
-        for n, ((f, mkey, key, file), res) in enumerate(zip(todo, results), 1):
+        for res in results:
+            if done == total or res.path != todo[done][0]:
+                break                        # not one result a file, in order: what is left counts as not read
+            f, mkey, key, file = todo[done]
+            done += 1
+            if res.why == "no_decoder":
+                _unusable = not _decoded     # nothing ever came out of it: not a passing trouble
+            else:
+                _decoded = True
+                if loud and not said:        # only once something is being decoded: not for a Node too old
+                    said = True
+                    _say(f"reading {total} compressed Codex session file(s): slow the first time, "
+                         "the results are cached")
             rec = _fold(res)
             if file is not None:
                 _save(file, key, rec)        # one by one: an interrupted command keeps what it has decoded
             _memo[mkey] = rec
-            if loud and n % batch == 0 and n < total:
-                _say(f"{n} of {total} compressed session files read")
+            if said and done % batch == 0 and done < total:
+                _say(f"{done} of {total} compressed session files read")
             yield f, rec
+    for f, *_ in todo[done:]:
+        yield f, _fail("no_result")

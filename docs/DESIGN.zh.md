@@ -63,10 +63,13 @@
      可以有两条）；按时间和排除会话过滤放在折叠之后，所以一份缓存服务所有窗口。没有 `session_meta`（`no_meta`）或记录
      形状不对（`bad_record`）的压缩文件算没读。
    - 缓存：`<hub>/ccx/codex-zst-usage/<sessions/ 下相对路径的 sha1>.json`，路径、文件修改时间和大小、折叠版本、上限版本
-     都对得上才用。只有数字、会话 id、模型名和时间。逐个文件原子替换写入；条目损坏或 hub 写不了就重新解，从不报错。同一
-     文件的结果不会被更差的覆盖（ok > partial > fail）。`file_timeout` 和 `crash` 之后三条命令各重试一次，再往后每天一次；
+     都对得上才用。只有数字、会话 id、模型名和时间：没有会话文字，没有绝对路径（条目里记的是 `sessions/` 下的相对路径）。
+     逐个文件原子替换写入；条目损坏或 hub 写不了就重新解，从不报错。同一
+     文件的结果不会被更差的覆盖（ok > partial > fail）。`file_timeout` 和 `crash`：第一次失败后，后面两条命令各重试一次；连续三次失败后每天一次；
      `no_decoder`、`total_timeout`、`unreadable` 不写。源文件删掉后的条目留着不清。一个进程里同一文件只查一次
      （`ccx trial report` 每个委派运行读一次用量）。
+   - 一个结果都给不出来的解码器（Node 太旧、没有 zstd）按没有解码器算：这几条命令的输出和没有它时一样，本进程不再试；
+     但每条新命令仍要起一次那个 Node 才知道。解码层交回的结果和请求的文件对不上（应当一个一个、按顺序）时，剩下的算没读。
    - 没完整读到的（`partial` 或 `fail`）仍计在 `codex_compressed_unread` 里；主导文件属于这种的运行，`trial report`
      记为 `unmeasured`。要解的超过 20 个文件或 200 MB 时在 stderr 说一声。
    - `iter_rollouts(paths, needles)` 对每个 `rollout-*.jsonl.zst` 按顺序交回一个结果，只含带 needle 的行；状态是 `ok`、

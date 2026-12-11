@@ -87,11 +87,14 @@ mechanism; the content stays on their own machine.
      another shape (`bad_record`) is not read.
    - Cache: `<hub>/ccx/codex-zst-usage/<sha1 of the path under sessions/>.json`, used while that path, the file's
      mtime and size, the fold version and the limits version all match. Numbers, session ids, model names and times
-     only. Written file by file with an atomic replace; a damaged entry or a hub that cannot be written means
+     only: no session text and no absolute path (the entry names its file by the path under `sessions/`). Written file by file with an atomic replace; a damaged entry or a hub that cannot be written means
      decoding again, never an error. A result never replaces a better one of the same file (ok > partial > fail).
-     `file_timeout` and `crash` are tried again by the next three commands, then once a day; `no_decoder`,
-     `total_timeout` and `unreadable` are not written. Entries of deleted session files are left in place. Within
+     A file that ended in `file_timeout` or `crash` is tried again by each of the next two commands, and after three
+     failures in a row once a day; `no_decoder`, `total_timeout` and `unreadable` are not written. Entries of deleted session files are left in place. Within
      one process a file is looked up once (`ccx trial report` reads usage once per delegated run).
+   - A decoder that gives nothing at all (a Node too old for zstd) is as none: the commands print what they print
+     without one, and the process does not try again. Each new command still starts that Node once to find out.
+     Results that do not match the files asked for, one each and in order, count the rest as not read.
    - What is not read in full (`partial` or `fail`) is still counted in `codex_compressed_unread`, and `trial report`
      leaves a run whose lead file is one of them `unmeasured`. More than 20 files or 200 MB to decode is announced on
      stderr.

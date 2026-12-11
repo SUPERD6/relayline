@@ -328,14 +328,17 @@ quota_unit = 0.5
 API 等价美元。原有美元字段和 API 模式建议文案保留。
 
 **压缩的 Codex 会话（#904，实验性）。** Codex 会把旧会话记录压缩成 `rollout-*.jsonl.zst`。这台机器能解 zstd 时
-（Python 3.14+，或带 zlib zstd 的 Node 22.15+，用 `CCX_NODE` 或 PATH 上的 `node`），四条命令会把它们算进数字里：
+（Python 3.14+，或带 zlib zstd 的 Node 22.15+：先用 `CCX_NODE`，没设就用 PATH 上的 `node`，再没有就用 dsh 自带的
+Electron），四条命令会把它们算进数字里：
 `ccx report`、`ccx stats --summary`、`ccx lead` 列表（不带 `--hint`、`--breakdown`、`--cache`、`--suggest`）和
 `ccx trial report`（委派运行里主导的用量）。所以 30 天、90 天窗口的 token 和 AE$ 可能比以前大。
 
-- 一个文件只解一次。它说的用量（数字、会话 id、模型名、时间；没有会话文字，没有路径）存在
+- 一个文件只解一次。它说的用量（数字、会话 id、模型名、时间；没有会话文字，没有绝对路径）存在
   `<hub>/ccx/codex-zst-usage/`。第一次读很多文件会慢，并在 stderr 说一声；这个文件夹随时可以删。
+- `ccx report` 和 `ccx stats --summary` 还会算最近一次 trial，要一直读到其中最早那次委派运行开始的时间，所以第一次读的
+  范围可能超出 `--days`。15 分钟的总时限按每次解码调用算，最坏约两倍。
 - 关闭办法（实验性）：`CCX_ZSTD_DECODER=none`（见 [advanced](advanced.zh.md)）。没有解码器或开了这个开关时，这几条
-  命令读到的和以前一样。
+  命令读到的和以前一样。Node 太旧、没有 zstd 时按没有解码器算；但这几条命令每次仍要起它一次才知道。
 - 没能完整读完的文件（损坏、被截断、超过上限、超时、没有解码器）记在 `codex_compressed_unread` 里；被截断的文件已读到
   的部分照用。`ccx trial report` 则把主导会话没读全的那次委派运行列在 `unmeasured` 里。
 
