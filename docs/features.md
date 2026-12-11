@@ -522,9 +522,12 @@ check with `python scripts/benchmark_hook_report.py`; see [the results](research
 skipped, and damaged records a hook skips, add one line to `ccx/hook-errors.jsonl` in the hub: time, hook command,
 step, exception type name, count. Never the exception's words, the record or a path. `ccx doctor` then shows a
 `hook errors` row for the last 7 days (`info`: the exit code does not change; `whole turn` in a step means that turn
-got nothing from ccx). The command line decides what is a hook, so running one of them by hand records too. To see the
-stderr line some steps print, run `ccx mem delta --as claude --peek`; `ccx turn --as claude` also works but marks
-unread messages read. The file stops growing at 1 MB (the row says the counts are a lower bound) and starts again
+got nothing from ccx). `ccx setup` ends with a `ccx doctor` run, so the row can show there too. The command line
+decides what is a hook, so running one of them by hand records too (and counts again). To see the stderr line some
+steps print, run `ccx mem delta --as claude --peek`; `ccx turn --as claude` also works but marks unread messages
+read. `--peek` leaves out the four start-up upkeep steps (implicit verdicts, archive scheduling, project catalog and
+benchmark refresh): to try those again run `ccx mem delta --as claude`, which marks unread notes read; they print
+nothing, so look for a new line in the log. The file stops growing at 1 MB (the row says the counts are a lower bound) and starts again
 once its last write is over 7 days old. Writes take a short OS lock; a line that cannot get it in 0.2 s is dropped,
 and a hook cut off mid-write can lose that line and the next. Checked offline only, not in a live client.
 

@@ -302,7 +302,7 @@ def cmd_turn(a) -> int:
         text = turn_output(board.vendor_of(a.as_), data if isinstance(data, dict) else {}, a.threshold)
     except Exception as e:  # noqa: BLE001 — a hook must never break the lead's turn
         text = ""
-        hooktimeout.note(e, f"whole turn: {hooktimeout.where(e)}")
+        hooktimeout.note(e, prefix="whole turn: ")
     if text:
         print(hook_text(text, a.as_))
     return 0

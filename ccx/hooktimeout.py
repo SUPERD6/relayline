@@ -69,21 +69,22 @@ def _step(thread: threading.Thread) -> str:
     return where or "?"
 
 
-def where(error: BaseException) -> str:
+def _where(error: BaseException) -> str:
     """The innermost ccx frame `error` passed through (module:function), for a handler that cannot name the step."""
     tb, found = error.__traceback__, "?"
     while tb is not None:
         mod = tb.tb_frame.f_globals.get("__name__", "")
-        if mod.startswith("ccx.") and mod != __name__:
+        if isinstance(mod, str) and mod.startswith("ccx.") and mod != __name__:
             found = f"{mod}:{tb.tb_frame.f_code.co_name}"
         tb = tb.tb_next
     return found
 
 
-def note(error: BaseException | str, step: str = "", n: int = 1) -> None:
+def note(error: BaseException | str, step: str = "", n: int = 1, *, prefix: str = "") -> None:
     """One line in hook-errors.jsonl: `step` of the running hook failed, or `n` damaged records were skipped
     (`error`: the exception, or its type name). Does nothing outside a hook command. `step` is written in the code,
-    or else where(error): the exception's words, a record or a path never go in. Raises no Exception."""
+    or else `prefix` and the frame it was raised in: the exception's words, a record or a path never go in. Raises
+    no Exception."""
     if _hook is None:
         return
     cmd, p = _hook
@@ -91,7 +92,7 @@ def note(error: BaseException | str, step: str = "", n: int = 1) -> None:
         from .ability import _lock                      # an OS lock: unlocked appends lose lines on Windows
         kind = error if isinstance(error, str) else type(error).__name__
         line = json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cmd": cmd,
-                           "step": step or where(error), "type": kind, "n": n}) + "\n"
+                           "step": step or prefix + _where(error), "type": kind, "n": n}) + "\n"
         with _lock(p, name="hook-errors.lock", timeout=0.2):
             f = error_log(p)
             try:
@@ -250,5 +251,5 @@ def errors_row(p, days: int = LOG_DAYS) -> tuple[str, str]:
                     + ", ".join(f"{k} {v}" for k, v in sorted(cmds.items()))
                     + f"): {shown}; last recorded {recs[-1]['at']}. The step or record named was skipped and the hook "
                     "went on (`whole turn`: that turn got nothing from ccx). By hand: `ccx mem delta --as claude "
-                    "--peek` (only some steps print a stderr line). "
+                    "--peek` (only some steps print a stderr line; a run by hand is counted too). "
                     + ("Log full: counts are a lower bound. " if full else "") + f"Log {error_log(p)}")

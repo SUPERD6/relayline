@@ -131,6 +131,13 @@ class TestWhatIsRecorded(Hooks):
         self.assertEqual(got, (0, "", ""))
         self.assertEqual(self.what(), [("turn", "whole turn: ccx.commands.board:turn_output", "RuntimeError", 1)])
 
+    def test_a_frame_with_no_module_name_does_not_break_the_turn(self):
+        odd: dict = {"__name__": 5}
+        exec("def take(*a, **k):\n    raise RuntimeError('x')\n", odd)
+        with mock.patch.object(wake, "take", odd["take"]):
+            self.assertEqual(self.hook(*self.TURN), (0, "", ""))
+        self.assertEqual(self.what(), [("turn", "whole turn: ccx.commands.board:turn_output", "RuntimeError", 1)])
+
     def test_a_hook_input_that_is_not_json(self):
         self.assertEqual(self.hook(*self.TURN, stdin="{nope")[0], 0)
         self.assertEqual(self.hook("lead", "--hint", stdin="{nope")[0], 0)
@@ -327,9 +334,13 @@ class TestTheLog(Hooks):
 
     def test_hooks_writing_at_once_lose_nothing(self):
         self.one()                                   # the lock file exists, as after any earlier error
+        # the children wait for the lock as long as it takes: on a loaded CI machine a holder can be suspended for
+        # longer than the 0.2 s note() allows, and a line dropped for that reason is not what this test is about
         code = ("import sys, time\n"
                 f"sys.path.insert(0, {str(ROOT)!r})\n"
-                "from ccx import hooktimeout\n"
+                "from ccx import ability, hooktimeout\n"
+                "real = ability._lock\n"
+                "ability._lock = lambda p, *, name, timeout: real(p, name=name, timeout=30)\n"
                 "from ccx.config import paths\n"
                 "p = paths()\n"
                 "while time.time() < float(sys.argv[1]):\n"
