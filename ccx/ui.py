@@ -637,26 +637,6 @@ UNDO_LISTS = ("not_undone", "not_moved", "not_restored", "new_left")    # what u
 UNDO_LIST_MAX = 30                 # files named in the page's undo confirm box and partial-undo note
 
 
-def _chain_running(p: Paths, run_id: str) -> str | None:
-    """A running run that goes on from this one (a resume or review fix round: resumed_from, followed back a few
-    links, or its undo snapshot's chain_from), or None. Undoing then would change files under a working agent."""
-    if not p.runs.exists():
-        return None
-    for d in p.runs.iterdir():
-        rec = _read_json(d / "run.json")
-        if not isinstance(rec, dict) or rec.get("state") != "running" or d.name == run_id:
-            continue
-        snap = _read_json(d / "undo.json")
-        if isinstance(snap, dict) and snap.get("chain_from") == run_id:
-            return d.name
-        cur, seen = rec, 0
-        while isinstance(cur, dict) and cur.get("resumed_from") and seen < 6:
-            if cur["resumed_from"] == run_id:
-                return d.name
-            cur, seen = _read_json(p.runs / str(cur["resumed_from"]) / "run.json"), seen + 1
-    return None
-
-
 def _record_unreadable(run_id: str) -> str:
     # neutral: the card reads a list `ccx undo` may not need, so the terminal either says why or just undoes
     return f'ccx cannot read this run\'s undo record: use "ccx undo {run_id}" in a terminal to check it or undo there'
@@ -669,7 +649,7 @@ def undo_preview(p: Paths, run_id: str) -> dict:
     changed (a later commit, the person's own edits elsewhere, other runs' work: `ccx undo` restores everything
     that differs from the run's base). Those go to the terminal, where the dry run lists them first. Checked when
     the button is prepared and again just before it runs."""
-    from .workspace import undo
+    from .workspace import chain_running, undo
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
         raise LookupError("bad run id")
     run_dir = p.runs / run_id
@@ -680,7 +660,7 @@ def undo_preview(p: Paths, run_id: str) -> dict:
         raise LookupError("this run is running again: undo it after it has finished")
     if (run_dir / "undone.json").exists():
         raise LookupError("this run was undone already: reload")
-    busy = _chain_running(p, run_id)
+    busy = chain_running(p, run_id)
     if busy:
         raise LookupError(f"run {busy} goes on from this one and is running: undo after it has finished")
     try:

@@ -41,7 +41,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `ask` | 快速只读的第二意见（`--to`、`--from`、`--cwd`、`--brief-file`） | 普通功能 |
 | `resume` | 在同一个子会话里接着做。`--bg --wait`、`--env-fixed`、`--model --effort`、`--review`、`--check`、`--tier`、`--no-escalate`、`--budget`、`--max-usd`、`--namecheck`、`--from`、`--brief-file`、`--user-task-file` | 普通功能 |
 | `stop` | 停掉正在跑的委派（整棵进程树）。`--wait` | 普通功能 |
-| `undo` | 把可写运行改过的文件放回去；不带 `--apply` 只演练；`--wrong` 同时记一个判定；`--piece` 用于合并批次的运行 | 普通功能 |
+| `undo` | 把可写运行改过的文件放回去；不带 `--apply` 只演练；`--wrong` 同时记一个判定；`--piece` 用于合并批次的运行；运行本身或接续它的运行还在跑时，`--apply` 会被拒绝（先 `ccx stop`；不带 `--apply` 的预演照常，并说明这一点；#888） | 普通功能 |
 | `verify` | 记录你的判定（`--ok 1/0`、`--note`、`--reason`、`--dismiss`）；抽查和扫描选项见下 | 普通功能 |
 | `show` | 查看一次运行：`--full`、`--wait [秒]`、`--any`（多个 id） | 普通功能 |
 | `ui` | 实时页面：`--project`、`--no-open`、`--port`、`--days`、`--export FILE`、`--demo`、`--keep` | 普通功能 |

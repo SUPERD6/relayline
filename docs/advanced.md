@@ -43,7 +43,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `ask` | quick read-only second opinion (`--to`, `--from`, `--cwd`, `--brief-file`) | Shipped |
 | `resume` | follow up in the same sub-session. `--bg --wait`, `--env-fixed`, `--model --effort`, `--review`, `--check`, `--tier`, `--no-escalate`, `--budget`, `--max-usd`, `--namecheck`, `--from`, `--brief-file`, `--user-task-file` | Shipped |
 | `stop` | stop a running delegation (its whole process tree). `--wait` | Shipped |
-| `undo` | put back the files a write run changed; a dry run unless `--apply`; `--wrong` also records a verdict; `--piece` for a merged batch run | Shipped |
+| `undo` | put back the files a write run changed; a dry run unless `--apply`; `--wrong` also records a verdict; `--piece` for a merged batch run; `--apply` is refused while the run, or a run that goes on from it, is running (`ccx stop` it first; the dry run still works and says so; #888) | Shipped |
 | `verify` | record your verdict (`--ok 1/0`, `--note`, `--reason`, `--dismiss`); the spot-check and sweep options are below | Shipped |
 | `show` | show a run: `--full`, `--wait [SECONDS]`, `--any` for several ids | Shipped |
 | `ui` | live page: `--project`, `--no-open`, `--port`, `--days`, `--export FILE`, `--demo`, `--keep` | Shipped |
