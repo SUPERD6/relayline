@@ -164,10 +164,11 @@ def test_tail_readings_keeps_a_line_with_a_separator(tmp_path):
 
 def test_tail_readings_skips_a_line_that_is_not_an_object(tmp_path):
     f = tmp_path / "rollout-1.jsonl"
-    # a non-object has to contain "rate_limits" to be parsed at all: a JSON string that mentions it
-    f.write_bytes("\n".join([_rate_line("2026-01-01T00:00:00Z", 10), json.dumps("a \"rate_limits\" mention"),
-                             json.dumps(["rate_limits"]), _rate_line("2026-01-01T02:00:00Z", 30)]).encode("utf-8")
-                  + b"\n")
+    # a non-object has to contain the text "rate_limits" (with its quotes) to get past the substring filter: an array
+    bad = json.dumps(["rate_limits"])
+    assert '"rate_limits"' in bad
+    f.write_bytes("\n".join([_rate_line("2026-01-01T00:00:00Z", 10), bad,
+                             _rate_line("2026-01-01T02:00:00Z", 30)]).encode("utf-8") + b"\n")
     assert [r["used"] for r in quota._tail_readings(f)] == [0.1, 0.3]
 
 
@@ -191,6 +192,22 @@ def test_backfill_keeps_a_line_with_a_separator(tmp_path):
 
 def test_backfill_skips_a_line_that_is_not_an_object(tmp_path):
     p = Paths(tmp_path / "hub")
-    _run_log(p, [_rl_event(0.1), json.dumps("a \"rate_limit_event\" mention"), json.dumps(["rate_limit_event"]),
-                 _rl_event(0.3)])
+    bad = json.dumps(["rate_limit_event"])             # has to hold the text "rate_limit_event" to pass the filter
+    assert '"rate_limit_event"' in bad
+    _run_log(p, [_rl_event(0.1), bad, _rl_event(0.3)])
     assert quota.backfill(p) == 2
+
+
+def test_tail_readings_drops_the_half_line_the_read_starts_in(tmp_path, monkeypatch):
+    """The file is bigger than the tail read, so the read starts inside a line (here one with U+2028 in it): that half
+    line is dropped and the complete records after it are all read, none twice."""
+    lines = [_rate_line("2026-01-01T00:00:00Z", 10), _rate_line("2026-01-01T01:00:00Z", 20, "a\u2028b"),
+             _rate_line("2026-01-01T02:00:00Z", 30), _rate_line("2026-01-01T03:00:00Z", 40)]
+    data = ("\n".join(lines) + "\n").encode("utf-8")
+    start = len(lines[0].encode("utf-8")) + 1 + 5          # five bytes into the second record
+    monkeypatch.setattr(quota, "TAIL_BYTES", len(data) - start)
+    monkeypatch.setattr(quota, "SAMPLE_BYTES", 1)          # no earlier pieces: only the tail read counts
+    assert len(data) < 2 * quota.TAIL_BYTES
+    f = tmp_path / "rollout-1.jsonl"
+    f.write_bytes(data)
+    assert [r["used"] for r in quota._tail_readings(f)] == [0.3, 0.4]
