@@ -91,13 +91,14 @@ class TestMemory(Base):
         self.j = memory._journal(self.p)
 
     def test_add_and_read_back_whole(self):
-        # the note text is normalised by `add` (every white-space run becomes one space); the topic is not
+        # `add` normalises the note text and the topic (#1010); the source is written as given
         for name, ch in SEPARATORS.items():
             with self.subTest(name):
-                topic = f"t{ch}opic"
-                e = memory.add(self.p, f"note {name}", by="claude", topic=topic)
+                source = f"a{ch}file"
+                e = memory.add(self.p, f"note {name}", by="claude", topic=f"t{ch}opic", source=source)
                 got = [x for x in memory.entries(self.p) if x["seq"] == e["seq"]]
-                self.assertEqual([x["topic"] for x in got], [topic])
+                self.assertEqual([(x["topic"], x["source"]) for x in got], [("t opic", source)])
+                self.assertIn(ch.encode("utf-8"), self.j.read_bytes())      # still written as it was: no format change
 
     def test_journal_archive_and_meta_with_a_separator(self):
         put(self.j, jl(mnote(1, "a\u2028b")) + jl(mnote(2, "c\u2029d")) + jl(mnote(3, "e\u0085f")))
@@ -165,12 +166,11 @@ class TestCli(Env):
             self.assertIn(f"right {name}", r.stdout)                      # each message came back as one record
 
     def test_mem_show_with_a_topic_with_a_separator(self):
-        r = self.ccx("mem", "add", "first note", "--topic", "a\u2028b", "--by", "claude")
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        r = self.ccx("mem", "add", "second note", "--topic", "c\u0085d", "--by", "claude")
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        # old journal lines: `add` no longer writes a separator into a topic (#1010)
         p = paths()
-        self.assertEqual([e["seq"] for e in memory.entries(p)], [1, 2])
+        memory.ensure(p)
+        put(memory._journal(p), jl(mnote(1, "first note", "a\u2028b")) + jl(mnote(2, "second note", "c\u0085d")))
+        self.assertEqual([(e["seq"], e["topic"]) for e in memory.entries(p)], [(1, "a\u2028b"), (2, "c\u0085d")])
         r = self.ccx("mem", "show")
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertIn("first note", r.stdout)

@@ -35,6 +35,16 @@ MARKER_RE = re.compile(r"<!--\s*ccx:", re.I)
 def defang(text: str) -> str:
     """Make a ccx marker harmless (`&lt;!-- ccx:`) so generated text can be stored as a note."""
     return MARKER_RE.sub("&lt;!-- ccx:", text)
+
+
+def topic_line(topic) -> str:
+    """A topic as one `### <topic>` heading that `_split_notes` reads back whole (#1010): every line break
+    `str.splitlines()` knows (U+2028, U+2029 and U+0085 among them) becomes a space, the ends are stripped as the
+    reader strips them, and a topic with nothing left is "general" (the notes under an empty heading were dropped).
+    Anything else, tabs and runs of spaces included, stays as written."""
+    return " ".join(str(topic).splitlines()).strip() or "general"
+
+
 NOTES_TITLE = "## 共享记录 / Shared notes（ccx mem compact 合并，勿手改 / merged by ccx, do not edit）"
 SNAPSHOT_TEMPLATE = """# 共享记忆（Claude Code 与 Codex 共用） / Shared memory
 
@@ -420,6 +430,9 @@ def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None
         raise ValueError("empty memory text")
     if MARKER_RE.search(text):
         raise ValueError("a memory note cannot contain a ccx marker (<!-- ccx:...): it would escape the managed block")
+    topic = topic_line("" if topic is None else topic)     # None is no topic, not the word "None"
+    if MARKER_RE.search(topic):             # the topic becomes a heading inside the same block (#1021)
+        raise ValueError("a memory topic cannot contain a ccx marker (<!-- ccx:...): it would escape the managed block")
     ensure(p)
     with _lock(p):
         es = entries(p)
@@ -729,11 +742,11 @@ def _split_notes(text: str) -> tuple[str, dict[str, list[str]], str]:
     body = text[m.end():end]
     blocks: dict[str, list[str]] = {}
     cur = None
-    for line in body.splitlines():
+    for line in log_lines(body):            # at "\n" only: a heading with U+2028 in it is one heading (#1010)
         if line.startswith("### "):
             cur = line[4:].strip()
             blocks.setdefault(cur, [])
-        elif line.startswith("- ") and cur:
+        elif line.startswith("- ") and cur is not None:     # "" too: its notes are not dropped
             blocks[cur].append(line[2:].strip())
     return text[:m.start()], blocks, text[end + len(NOTES_END):]
 
@@ -772,7 +785,10 @@ def compact(p: Paths) -> dict:
         if not es:
             return {"folded": 0, "seq": snapshot_seq(p)}
         text = p.memory_index.read_text(encoding="utf-8")
-        head, blocks, tail = _split_notes(text)
+        head, found, tail = _split_notes(text)
+        blocks: dict[str, list[str]] = {}
+        for topic, items in found.items():      # a heading or journal line from before the checks in `add`
+            blocks.setdefault(defang(topic_line(topic)), []).extend(items)
         existing = {t for items in blocks.values() for t in items}
         gone = {y.get("supersedes") for y in shown if y.get("supersedes")}
         replaced = {defang(x["text"]) for x in es + archived_entries(p) if x["seq"] in gone}
@@ -783,7 +799,7 @@ def compact(p: Paths) -> dict:
             if t in replaced:
                 continue
             if t not in existing:
-                blocks.setdefault(str(e["topic"]), []).append(t)
+                blocks.setdefault(defang(topic_line(e["topic"])), []).append(t)
                 existing.add(t)
         seq = max(snapshot_seq(p), *(e["seq"] for e in es))     # never back: a number is not handed out twice
         body = "\n".join(f"### {topic}\n" + "\n".join(f"- {t}" for t in items) for topic, items in blocks.items())

@@ -269,7 +269,7 @@ def decide(p: Paths, sid: int, accept: bool, text: str | None = None, topic: str
         raise ValueError(f"suggestion #{sid} is already {it['status']}")
     out = {"id": sid}
     if accept:
-        note = memory.add(p, text or it["text"], "user", topic or it["kind"], source=it["source"])
+        note = memory.add(p, text or it["text"], "user", (topic or "").strip() or it["kind"], source=it["source"])
         it["status"], it["note"] = "accepted", note.get("seq")
         out["note"] = note
     else:
