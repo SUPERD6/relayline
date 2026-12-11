@@ -166,12 +166,11 @@ class TestCli(Env):
             self.assertIn(f"right {name}", r.stdout)                      # each message came back as one record
 
     def test_mem_show_with_a_topic_with_a_separator(self):
-        r = self.ccx("mem", "add", "first note", "--topic", "a\u2028b", "--by", "claude")
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        r = self.ccx("mem", "add", "second note", "--topic", "c\u0085d", "--by", "claude")
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        # old journal lines: `add` no longer writes a separator into a topic (#1010)
         p = paths()
-        self.assertEqual([e["seq"] for e in memory.entries(p)], [1, 2])
+        memory.ensure(p)
+        put(memory._journal(p), jl(mnote(1, "first note", "a\u2028b")) + jl(mnote(2, "second note", "c\u0085d")))
+        self.assertEqual([(e["seq"], e["topic"]) for e in memory.entries(p)], [(1, "a\u2028b"), (2, "c\u0085d")])
         r = self.ccx("mem", "show")
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertIn("first note", r.stdout)

@@ -152,6 +152,28 @@ class TestLineBreaksInTopic(Base):
         self.assertEqual(err.getvalue(), "")
 
 
+class TestTopicEdges(Base):
+    def test_surrounding_spaces_are_stripped(self):
+        """The log now holds the stripped topic. The old writer logged " api " and wrote `###  api `, which reads
+        back as "api": the section reads the same, the heading itself no longer carries the spaces."""
+        for i, topic in enumerate((" api ", "\tapi", "api　")):
+            self.assertEqual(memory.add(self.p, f"fact {i}", by="claude", topic=topic)["topic"], "api")
+        self.assertEqual([e["topic"] for e in memory.entries(self.p)], ["api"] * 3)
+        memory.compact(self.p)
+        self.assertEqual(self.blocks(), {"api": ["fact 0", "fact 1", "fact 2"]})
+        self.assertIn("### api\n", self.snapshot())
+
+    def test_none_is_general(self):
+        self.assertEqual(memory.add(self.p, "some fact", by="claude", topic=None)["topic"], "general")
+
+    def test_accept_with_a_blank_topic_uses_the_suggestions_kind(self):
+        for i, topic in enumerate(("", "   ", "\u2028")):
+            with self.subTest(repr(topic)):
+                sid = memsuggest.add(self.p, [{"kind": "pitfall", "text": f"pitfall number {i}", "by": "claude",
+                                               "source": "test"}])[0]["id"]
+                self.assertEqual(memsuggest.decide(self.p, sid, True, topic=topic)["note"]["topic"], "pitfall")
+
+
 class TestOrdinaryTopicsUnchanged(Base):
     """Topics without a marker or a line break are written as before, byte for byte (also with a tab, a double or a
     full-width space, which are one line already)."""

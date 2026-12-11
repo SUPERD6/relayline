@@ -430,7 +430,7 @@ def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None
         raise ValueError("empty memory text")
     if MARKER_RE.search(text):
         raise ValueError("a memory note cannot contain a ccx marker (<!-- ccx:...): it would escape the managed block")
-    topic = topic_line(topic)
+    topic = topic_line("" if topic is None else topic)     # None is no topic, not the word "None"
     if MARKER_RE.search(topic):             # the topic becomes a heading inside the same block (#1021)
         raise ValueError("a memory topic cannot contain a ccx marker (<!-- ccx:...): it would escape the managed block")
     ensure(p)
