@@ -137,11 +137,11 @@ def entries(root: Path) -> list[dict]:
     if not f.exists():
         return []
     out = []
-    for line in f.read_text(encoding="utf-8").splitlines():
+    for line in memory.read_log_text(f).splitlines():
         line = line.strip()
         if line:
             try:
-                e = json.loads(line)
+                e = memory.loads_line(line)
             except json.JSONDecodeError:
                 continue
             if isinstance(e, dict) and type(e.get("id")) is int:
