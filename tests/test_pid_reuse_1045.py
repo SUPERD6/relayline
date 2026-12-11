@@ -236,9 +236,9 @@ class TestStopDoesNotEndAReusedChildPid(ReuseEnv):
 
     def test_with_ccx_alive_a_pid_start_mismatch_is_not_killed_either(self):
         rid = self.rid("1045g")
-        self.put(rid, ccx_pid=os.getpid(), pid=424242, pid_start="nt:1" if WIN else "linux:b:1:1", child="x")
+        self.put(rid, ccx_pid=os.getpid(), pid=424242, pid_start="nt:1" if WIN else "linux:b:1:7:1", child="x")
         with mock.patch.object(stop_mod, "kill_tree") as kt, \
-                mock.patch.object(runners, "proc_start", return_value="nt:2" if WIN else "linux:b:1:2"):
+                mock.patch.object(runners, "proc_start", return_value="nt:2" if WIN else "linux:b:1:7:2"):
             out = stop_mod.stop(Paths(self.hub), rid, wait=1)
         kt.assert_not_called()
         self.assertFalse(out["killed"])
