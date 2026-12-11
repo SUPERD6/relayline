@@ -1,0 +1,149 @@
+"""#969: what an `--apply` left undone has to be in `undone.json`, or the page says "Undone". Two cases were missing:
+a file whose copy failed, so it was not put back (`not_restored`), and a file the run itself made that was added to
+git after it ended, so it is left (`new_left`). Only the record changes, not which files undo touches. Real git in a
+temp folder; no model, no real CLI."""
+import json
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from ccx import ui  # noqa: E402
+from ccx.workspace import undo  # noqa: E402
+import test_undo_chain_gap_890 as gap  # noqa: E402
+from test_ui_undo_partial_892 import offers_undo, piece  # noqa: E402
+from test_undo_shared_dir_833 import RID, _git, end, start  # noqa: E402
+from test_undo_shared_dir_833 import env as env833  # noqa: E402,F401
+
+pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="the undo snapshot needs git")
+
+
+def quiet(repo):
+    """No background git process of this test's repo outlives a command."""
+    _git(repo, "config", "gc.auto", "0")
+    _git(repo, "config", "maintenance.auto", "false")
+
+
+@pytest.fixture
+def env(env833):  # noqa: F811
+    quiet(env833[0])
+    return env833
+
+
+def record(p, rid=RID):
+    return json.loads((p.runs / rid / "undone.json").read_text(encoding="utf-8"))
+
+
+def copy_fails_for(monkeypatch, name):
+    """The stand-in for a full disk: copying that one file raises, every other copy is the real one."""
+    real = shutil.copy2
+
+    def flaky(src, dst, **kw):
+        if Path(src).name == name:
+            raise OSError("disk full")
+        return real(src, dst, **kw)
+    monkeypatch.setattr(shutil, "copy2", flaky)
+
+
+def test_a_file_whose_copy_failed_is_recorded_and_the_page_says_partly(env, monkeypatch):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    (repo / "other.txt").write_text("by agent\n", encoding="utf-8")
+    end(repo, p, run_dir, ["mine.py", "other.txt"])
+    copy_fails_for(monkeypatch, "mine.py")
+    out = undo(p, RID, apply=True)
+    assert out["not_restored"] == ["mine.py"]
+    assert (repo / "mine.py").read_text(encoding="utf-8") == "by agent\n"
+    assert record(p)["not_restored"] == ["mine.py"] and "new_left" not in record(p)
+    pc = piece(p, run_dir)
+    assert pc["undone"] and pc["undo_left"] == {"not_restored": ["mine.py"], "not_restored_n": 1}
+    assert not offers_undo(pc)
+
+
+@pytest.mark.parametrize("how", ["add", "commit"])
+def test_a_new_file_of_the_run_added_to_git_later_is_recorded(env, how):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    (repo / "new é.py").write_text("agent new\n", encoding="utf-8")
+    end(repo, p, run_dir, ["mine.py", "new é.py"])
+    _git(repo, "add", "new é.py")
+    if how == "commit":
+        _git(repo, "commit", "-qm", "lead")
+    out = undo(p, RID, apply=True)
+    assert out["left_alone"] == ["new é.py"] and (repo / "new é.py").exists()
+    done = record(p)
+    assert done["new_left"] == ["new é.py"] and "not_undone" not in done
+    pc = piece(p, run_dir)
+    assert pc["undone"] and pc["undo_left"] == {"new_left": ["new é.py"], "new_left_n": 1}
+
+
+def test_files_the_run_did_not_make_are_not_in_new_left(env):
+    repo, p, run_dir = env
+    (repo / "before.txt").write_text("untracked before the run\n", encoding="utf-8")
+    start(repo, run_dir)
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    end(repo, p, run_dir, ["mine.py"])
+    (repo / "after.txt").write_text("another session, after the run\n", encoding="utf-8")
+    _git(repo, "add", "before.txt", "after.txt")
+    out = undo(p, RID, apply=True)
+    assert out["left_alone"] == ["after.txt", "before.txt"]
+    assert "new_left" not in record(p) and "not_restored" not in record(p)
+    assert "undo_left" not in piece(p, run_dir)
+
+
+def test_a_changed_tracked_file_stays_in_not_undone_only(env):
+    """The run took mine.py out of the index (it is untracked at its end), someone added it again afterwards: its
+    change is already listed as not undone, it is not a new file of the run."""
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    _git(repo, "rm", "-q", "--cached", "mine.py")
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    (repo / "other.txt").write_text("by agent\n", encoding="utf-8")
+    end(repo, p, run_dir, ["mine.py", "other.txt"])
+    (repo / "mine.py").write_text("later\n", encoding="utf-8")
+    _git(repo, "add", "mine.py")
+    undo(p, RID, apply=True)
+    done = record(p)
+    assert done["not_undone"] == ["mine.py"] and "new_left" not in done
+
+
+def test_the_records_of_runs_undone_together_get_the_new_lists_too(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    repo, p = gap.env.__wrapped__(tmp_path, monkeypatch)
+    quiet(repo)
+    gap.first_run(repo, p)
+    gap.cache(repo)
+    gap.resume(repo, p, gap.SECOND, gap.FIRST)
+    _git(repo, "add", "resume_b.py")                                   # a new file of the run taken along
+    copy_fails_for(monkeypatch, "helpers.py")
+    assert undo(p, gap.FIRST, apply=True)["also_undone"] == [gap.SECOND]
+    first, second = record(p, gap.FIRST), record(p, gap.SECOND)
+    for done in (first, second):
+        assert done["not_restored"] == ["helpers.py"] and done["new_left"] == ["resume_b.py"]
+    assert "lists_scope" not in first and second["lists_scope"] == "group"
+
+
+@pytest.mark.parametrize("content", [
+    '{"ts": 5, "not_restored": "mine.py"}', '{"ts": 5, "new_left": [1]}', '{"ts": 5, "new_left": null}',
+    '{"ts": 5, "not_restored": {"a": 1}}',
+])
+def test_a_new_key_of_the_wrong_shape_is_unreadable_not_an_error(env, content):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    end(repo, p, run_dir, [])
+    (run_dir / "undone.json").write_text(content, encoding="utf-8")
+    pc = piece(p, run_dir)
+    assert pc["undo_unreadable"] is True and "undone" not in pc and "undo_left" not in pc
+
+
+def test_the_new_words_exist_in_both_languages():
+    s = json.loads((Path(ui.__file__).parent / "ui_static" / "strings.json").read_text(encoding="utf-8"))
+    for k in ("j_undo_unrestored", "j_undo_new_left"):
+        for lg in ("zh", "en"):
+            assert k in s[lg], f"{lg}: {k}"

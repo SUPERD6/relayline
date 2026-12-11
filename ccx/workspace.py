@@ -1983,17 +1983,23 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
             ledger.append_event(p, {"type": "undo", "run_id": run_id, "piece": piece, "reason": "undone",
                                     "wrong": False, "ts": time.time()})
             return out
-        done = {"ts": time.time(), "wrong": wrong, **({"not_undone": carried} if carried else {}),
-                **({"not_moved": not_moved} if not_moved else {})}
+        # #969: only recorded, no file decision hangs on it. `new_left`: files the run made (untracked at its end, not
+        # before it) that are left because they differ from the end tree now: added to git since. Without a usable end
+        # record nothing is told apart, so nothing is left for that reason and the list is empty
+        made = {n for e in ends or [] for n in _names_of(e["untracked"])} - before_untracked
+        new_left = [x for x in late_tracked if x in made and x not in carried]
+        done = {"ts": time.time(), "wrong": wrong}
+        done.update({k: v for k, v in (("not_undone", carried), ("not_moved", not_moved),
+                                       ("not_restored", not_restored), ("new_left", new_left)) if v})
         (p.runs / run_id / "undone.json").write_text(json.dumps(done), encoding="utf-8")
         ledger.append_event(p, {"type": "undo", "run_id": run_id, "reason": "undone", "wrong": wrong,
                                 "ts": time.time()})
         for other in sorted(joined):             # #890: undone with this one: recorded as undone, never as wrong. What
             # was left (the files the group changed that are left as they are, what was not moved) is copied from
             # this run's own record, so the file stays true about it. Only a record: the page reads `ts` only, and
-            # neither the page nor a later undo looks at `not_undone` / `not_moved` (#943). The lists are the whole
+            # neither the page nor a later undo looks at these lists (#943, #969). The lists are the whole
             # group's, not this run's alone: `lists_scope` says so (written only when there is a list)
-            kept = {k: v for k, v in done.items() if k in ("not_undone", "not_moved")}
+            kept = {k: v for k, v in done.items() if k in ("not_undone", "not_moved", "not_restored", "new_left")}
             (p.runs / other / "undone.json").write_text(
                 json.dumps({"ts": time.time(), "wrong": False, "undone_with": run_id, **kept,
                             **({"lists_scope": "group"} if kept else {})}), encoding="utf-8")
