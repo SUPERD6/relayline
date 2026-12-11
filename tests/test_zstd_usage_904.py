@@ -585,16 +585,23 @@ def for_the_fake_node(n, rows) -> Path:
     return f
 
 
+def files_by_name(monkeypatch):
+    """Compressed files in name order: folder listing order differs between file systems, and for a test in which the
+    decoder is lost part way, which files come after that depends on it."""
+    real = usage._in_window
+    monkeypatch.setattr(usage, "_in_window", lambda *a: sorted(real(*a)))
+
+
 def goes_bad_after_the_first_batch(monkeypatch):
     """One file a batch, files by name, and the Node of the second batch on fails its own check."""
-    real_iter, real_window = zstdlines.iter_rollouts, usage._in_window
+    real_iter = zstdlines.iter_rollouts
 
     def iter_(paths, needles, **kw):
         for res in real_iter(paths, needles, limits=zstdlines.Limits(batch=1)):
             monkeypatch.setenv("FAKE_NODE_MODE", "nozstd")       # read by the next batch's Node when it starts
             yield res
     monkeypatch.setattr(zstdlines, "iter_rollouts", iter_)
-    monkeypatch.setattr(usage, "_in_window", lambda *a: sorted(real_window(*a)))
+    files_by_name(monkeypatch)
 
 
 def test_a_node_that_goes_bad_in_a_later_batch_says_what_it_left_out(node_layer, monkeypatch):
@@ -639,7 +646,8 @@ def test_a_decoder_that_has_worked_is_not_asked_again_about_an_old_file(fake):
     assert old.name not in fake.decoded()
 
 
-def test_a_decoder_lost_after_it_had_worked_still_says_what_it_left_out(fake):
+def test_a_decoder_lost_after_it_had_worked_still_says_what_it_left_out(fake, monkeypatch):
+    files_by_name(monkeypatch)                      # a lost decoder gives nothing after the files it did read
     zst(1)
     late = zst(2)
     fake.outcomes[late.name] = ("fail", "no_decoder")
