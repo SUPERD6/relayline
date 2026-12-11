@@ -44,9 +44,11 @@ def forget() -> None:
 
 
 def available() -> bool:
-    """Whether compressed files are to be decoded: there is a decoder, and this process has not found that it cannot
-    be used at all. Starts no process, so a Node too old for it is only found out by the first decode."""
-    return not _unusable and zstdlines.decoder_available() != "none"
+    """Whether compressed files are to be asked for: there is a decoder, and this process has not found that it cannot
+    be used at all. Starts no process, so a Node too old for it is only found out by the first decode. Once something
+    was read (decoded here or taken from the cache), always: a Node that fails its check in a later batch must not take
+    back what this process already has; the files it could not read come back as not read."""
+    return anything_read() or (not _unusable and zstdlines.decoder_available() != "none")
 
 
 def decoded() -> bool:
