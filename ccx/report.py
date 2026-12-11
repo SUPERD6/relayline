@@ -97,7 +97,7 @@ def task_sized(u: dict, agent: str | None = None) -> dict:
 
 
 @once
-def collect(p: Paths, days: int = 30, include_lead: bool = True) -> dict:
+def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: bool = False) -> dict:
     since = time.time() - days * 86400
     cfg = load_config(p)
     billing = ledger.billing_config(cfg)
@@ -111,8 +111,9 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True) -> dict:
             reasons[r["reason"]] = reasons.get(r["reason"], 0) + 1
     selfruns = [r for r in rows if r.get("type") == "selfrun"]
     sub_sessions = {s for r in ledger.rows(p) if not r.get("type") for s in r.get("sessions", [])}
-    unread: list = []          # compressed Codex session files in the window: their lead usage is not counted
-    lead_ev, quota = usage.lead_events(since, sub_sessions, cfg, unread) if include_lead else ([], [])
+    unread: list = []          # compressed Codex session files in the window whose usage is not counted in full
+    lead_ev, quota = (usage.lead_events(since, sub_sessions, cfg, unread, compressed=compressed)
+                      if include_lead else ([], []))
 
     events, quota_events = [], []
     for r in runs:
@@ -151,10 +152,10 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True) -> dict:
             "codex_compressed_unread": len(unread)}
 
 
-def _trial(p: Paths) -> dict | None:
+def _trial(p: Paths, compressed: bool = False) -> dict | None:
     from . import trial
     try:
-        s = trial.summarize(p)
+        s = trial.summarize(p, compressed=compressed)
     except Exception:  # noqa: BLE001 — the dashboard must render without it
         return None
     return s if s.get("trial") else None
@@ -179,7 +180,7 @@ def _stream(e: dict, cfg: dict) -> tuple[str, str]:
 
 
 @once
-def summarize(p: Paths, data: dict) -> dict:
+def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     by_stream = {s: {"ae": 0.0, "quota_units": 0.0, "n": 0, **{k: 0 for k, _ in BUCKETS}} for s in STREAMS}
     by_day: dict[str, dict] = defaultdict(lambda: {s: 0.0 for s in STREAMS})
     quota_by_day: dict[str, dict] = defaultdict(lambda: {s: 0.0 for s in STREAMS})
@@ -303,7 +304,7 @@ def summarize(p: Paths, data: dict) -> dict:
     for q in sorted(data["quota"], key=lambda q: q["ts"]):
         quota[f"{q['agent']}:{q['window']}"] = q
     limit_hits = sum(1 for r in data["runs"] if r.get("kind") == "quota")
-    tr = _trial(p)
+    tr = _trial(p, compressed)
     measured = tr and tr.get("enough") and tr.get("saving_per_task_usd") is not None
     # delegated runs that held up (a failed run saved nothing), the same rule as the model estimate above
     n_delegated = sum(1 for r in run_rows if (r["verdict"] if r["verdict"] is not None else r["status"] == "done"))
@@ -671,8 +672,10 @@ def render_html(s: dict) -> str:
                  '<p class="note">Lead-side usage not read (run with transcripts available to include it).</p>')
     n = s.get("codex_compressed_unread")
     if n:
-        lead_note += (f'<p class="note">{n:,} compressed Codex session file(s) (.jsonl.zst) in this window were not '
-                      "read: lead and built-in sub-agent usage and quota readings may be missing here.</p>")
+        from . import rolloutcache
+        missed = "could not be read in full" if rolloutcache.available() else "were not read"
+        lead_note += (f'<p class="note">{n:,} compressed Codex session file(s) (.jsonl.zst) in this window {missed}: '
+                      "lead and built-in sub-agent usage and quota readings may be missing here.</p>")
     basis = ("quota units are a configured token proxy, not remaining subscription quota; secondary amounts are "
              "API-equivalent USD (AE$)" if subscription else
              "amounts are API-equivalent USD (AE$), not your subscription bill")
@@ -704,7 +707,8 @@ measured one (measured totals so far were about even, docs/measured.md).</p></di
 @once
 def write(p: Paths, days: int = 30, out: Path | None = None, include_lead: bool = True,
           include_evals: bool = False) -> dict:
-    s = summarize(p, {**collect(p, days, include_lead), "include_evals": include_evals})
+    s = summarize(p, {**collect(p, days, include_lead, compressed=True), "include_evals": include_evals},
+                  compressed=True)          # #904: `ccx report` also reads compressed Codex sessions
     out = out or p.state / "report" / "index.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(render_html(s), encoding="utf-8")

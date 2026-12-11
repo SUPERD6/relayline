@@ -327,20 +327,35 @@ quota_unit = 0.5
 `ccx lead --breakdown` 的各项估算和建议同样随模式排列：订阅模式优先展示每 100 轮配额单位，API 模式优先展示
 API 等价美元。原有美元字段和 API 模式建议文案保留。
 
-**已知限制：压缩的 Codex 会话（#904）。** Codex 会把旧会话记录压缩成 `rollout-*.jsonl.zst`，ccx 不读这种文件。
-（读它们的解码模块已经有了，但现在还没有命令用它，#904 第一步；实验性的关闭办法 `CCX_ZSTD_DECODER=none` 写在
-[advanced](advanced.zh.md)。）下面这些输出会说跳过了几个（`codex_compressed_unread`）：
+**压缩的 Codex 会话（#904，实验性）。** Codex 会把旧会话记录压缩成 `rollout-*.jsonl.zst`。这台机器能解 zstd 时
+（Python 3.14+，或带 zlib zstd 的 Node 22.15+：先用 `CCX_NODE`，没设就用 PATH 上的 `node`，再没有就用 dsh 自带的
+Electron），四条命令会把它们算进数字里：
+`ccx report`、`ccx stats --summary`、`ccx lead` 列表（不带 `--hint`、`--breakdown`、`--cache`、`--suggest`）和
+`ccx trial report`（委派运行里主导的用量）。所以 30 天、90 天窗口的 token 和 AE$ 可能比以前大。
+
+- 一个文件只解一次。它说的用量（数字、会话 id、模型名、时间；没有会话文字，没有绝对路径）存在
+  `<hub>/ccx/codex-zst-usage/`。第一次读很多文件会慢，并在 stderr 说一声；这个文件夹随时可以删。
+- `ccx report` 和 `ccx stats --summary` 还会算最近一次 trial，要一直读到其中最早那次委派运行开始的时间，所以第一次读的
+  范围可能超出 `--days`。15 分钟的总时限按每次解码调用算，合计通常最多约两倍，个别情况更多。
+- 关闭办法（实验性）：`CCX_ZSTD_DECODER=none`（见 [advanced](advanced.zh.md)）。没有解码器或开了这个开关时，这几条
+  命令读到的和以前一样。Node 太旧、没有 zstd 时按没有解码器算；但这几条命令每次仍要起它一次才知道。以前用能用的解码器读过、缓存还在的文件这时
+  照旧算进去，所以它和 `CCX_ZSTD_DECODER=none`（完全不读缓存）并不完全一样。
+- 没能完整读完的文件（损坏、被截断、超过上限、超时、没有解码器）记在 `codex_compressed_unread` 里；被截断的文件已读到
+  的部分照用。`ccx trial report` 则把主导会话没读全的那次委派运行列在 `unmeasured` 里。
+
+下面这些输出会说有几个压缩文件没有完整读到（`codex_compressed_unread`）：
 
 - `ccx report`（看板页另有一行）、`ccx stats --summary`、`ccx lead`：数报表时间窗口内改过的文件。按文件数：账本里
-  记着的 ccx 运行不算，但可能包括运行自己开出的子会话，而它们的用量已经记在那次运行里。
+  记着的 ccx 运行不算。没有解码器时可能包括运行自己开出的子会话，而它们的用量已经记在那次运行里。
 - `ccx send --to codex --list`：数最近 48 小时改过的文件，包括无头的 `codex_exec` 运行。
 - `ccx handoff --from-transcript codex` 和 `ccx fresh`（交接正文或“找不到会话文件”的报错里另有一句）：只数比选中那个
-  会话新的文件（一个都没选中时数全部；给了 `--session` 时只数名字里带这个 ID 的）。
+  会话新的文件（一个都没选中时数全部；给了 `--session` 时只数名字里带这个 ID 的）。它们不解码。
 
-只有上面这些输出会说明。其余读 Codex 会话文件的地方照旧跳过压缩文件且不提示，例如 `ccx trial report` 和
-`ccx ab done`（主导用量）、`ccx verify` 对内置子智能体工作的判定、`ccx lead --breakdown` / `--cache` /
-`--suggest`、`ccx mem suggest`、`ccx skills stats`、额度读数、`ccx say` 推送时找 Codex 会话、`ccx setup` 看最近的
-会话、给中途死掉的运行补记用量，以及 `ccx ui`。普通 `ccx stats` 读的是 ccx 自己的账本，不受影响。
+其余读 Codex 会话文件的地方都不解码，照旧跳过压缩文件且不提示，例如钩子（`ccx turn`、`ccx mem delta`、
+`ccx lead --hint`）、`ccx route --lead`、`ccx ab done`（主导用量）、relay 记账、`ccx verify` 对内置子智能体工作的
+判定、`ccx lead --breakdown` / `--cache` / `--suggest`、`ccx mem suggest`、`ccx skills stats`、额度读数、`ccx say`
+推送时找 Codex 会话、`ccx setup` 看最近的会话、给中途死掉的运行补记用量，以及 `ccx ui`。普通 `ccx stats` 读的是 ccx
+自己的账本，不受影响。
 
 ### 一次运行的花费数字从哪来（#759）
 

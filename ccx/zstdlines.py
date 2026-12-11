@@ -1,6 +1,6 @@
-"""#904 step 1: read the JSON lines of zstd-compressed session files (Codex's rollout-*.jsonl.zst), nothing else.
+"""#904: read the JSON lines of zstd-compressed session files (Codex's rollout-*.jsonl.zst), nothing else.
 
-Nothing calls this yet; the commands that will (usage, step 2) are not touched. `iter_rollouts` hands back one
+usage.codex_events(compressed=True) uses it through ccx/rolloutcache.py. `iter_rollouts` hands back one
 RolloutResult per file, in the order given, holding only the lines that contain one of the needles.
 
 Two routes, same answer: Python >= 3.14 with `compression.zstd` (standard library, one file at a time), or one Node
@@ -102,9 +102,9 @@ def describe() -> str:
             f"Node found, but {bad}" if bad else "needs Python 3.14+ or Node 22.15+"
         return f"none ({why}; compressed Codex sessions are only counted)"
     if kind == "py314":
-        return "Python standard library (compression.zstd); no command uses it yet"
+        return "Python standard library (compression.zstd); experimental"
     return (f"Node ({Path(_node()[0][0]).name}; the script reads the zstd frames itself and runs a built-in check on "
-            "first use; a Node that fails it is not used, which only the same process learns); no command uses it yet")
+            "first use; a Node that fails it is not used, which only the same process learns); experimental")
 
 
 # One line: no newline, no double quote, no percent sign and no exclamation mark, because a node that is a Windows

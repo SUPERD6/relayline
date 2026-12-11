@@ -19,7 +19,7 @@ import json
 import random
 import time
 
-from .config import Paths, codex_home
+from .config import Paths
 from .readscope import once
 
 ARMS = ("self", "delegated", "native")
@@ -111,13 +111,14 @@ def assign(p: Paths, t: dict, kind: str | None, b: float | None, rng=random) -> 
     return "self" if rng.random() < t["rate"] else "delegated"
 
 
-def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | None, subs: set[str]) -> dict:
+def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | None, subs: set[str],
+          compressed: bool = False) -> dict:
     """The lead's own usage in a delegated run's window. "unmeasured" says why it could not be read (the lead
     conversation's files gone or unreadable): such a run is shown but left out of the comparison."""
     from . import learn, usage
     skipped: list = []
     evs = (usage.claude_events(start_ts, subs, skipped=skipped) if agent == "claude"
-           else usage.codex_events(start_ts, subs, skipped=skipped)[0])
+           else usage.codex_events(start_ts, subs, skipped=skipped, compressed=compressed)[0])
     why = next((r for d, r in skipped if session and session in str(d)), None)
     if why is None and session and agent == "claude" and not usage.session_files(session):
         why = "files gone"                 # e.g. a temporary scratchpad's conversation, deleted with it
@@ -133,8 +134,7 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
         tok += turn_tokens(e["usage"]) + int(e["usage"].get("output_tokens", 0) or 0)
         usd += learn.price_usd(p, agent, e.get("model") or "", e["usage"]) or 0.0
         n += 1
-    if session and n == 0 and agent != "claude" and not any(
-            usage.walk(codex_home() / "sessions", f"rollout-*{session}.jsonl")):
+    if session and n == 0 and agent != "claude" and not usage.has_codex_session(session, compressed):
         # No turns and no session file of this lead at all (its Codex date folder was not listed, or the file is
         # gone): not counted as a zero spend. A lead whose own file was found and read but has no turns in the
         # window (it sat idle) is a real zero, as before; a file that could not be read is caught above.
@@ -145,7 +145,7 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
     return {"tokens": tok, "usd": round(usd, 6), "turns": n}
 
 
-def samples(p: Paths, t: dict, now: float | None = None) -> list[dict]:
+def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = False) -> list[dict]:
     """One row per task in the trial, both halves measured the same way."""
     from . import ledger
     now = now or time.time()
@@ -165,7 +165,7 @@ def samples(p: Paths, t: dict, now: float | None = None) -> list[dict]:
         elif not r.get("type") and r.get("trial") == t["id"]:
             end_ts = float(r["ts"]) + float(r.get("seconds") or 0) + TAIL_S
             lead = _lead(p, r.get("caller") or "claude", float(r["ts"]), min(end_ts, now),
-                         r.get("lead_session"), subs)
+                         r.get("lead_session"), subs, compressed)
             v = verdicts.get(r["run_id"])
             ok = v["ok"] if v else (r.get("status") == "done")
             out.append({"arm": "delegated", "bucket": r.get("bucket") or bucket(r.get("kind"), r.get("b")),
@@ -237,12 +237,12 @@ def _mean(xs: list[float]) -> float | None:
 
 
 @once
-def summarize(p: Paths, t: dict | None = None) -> dict:
+def summarize(p: Paths, t: dict | None = None, compressed: bool = False) -> dict:
     t = t or active(p) or _last(p)
     if not t:
         return {"trial": None, "note": "no trial yet: `ccx trial start` (7 days, half the delegable tasks done "
                                        "by the lead itself)"}
-    every = samples(p, t)
+    every = samples(p, t, compressed=compressed)
     ss = [s for s in every if not s.get("unmeasured")]          # a task whose spend could not be read is left out
     arms = {}
     for arm in ARMS:

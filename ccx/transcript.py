@@ -297,7 +297,7 @@ def find_session(agent: str, root: Path, exclude: set[str], session: str | None 
 
         def note(newer_than: float) -> None:
             if unread is not None:
-                unread.extend(n for n, m in compressed if m > newer_than and m >= (since_mtime or 0) and (
+                unread.extend(n for n, m, _ in compressed if m > newer_than and m >= (since_mtime or 0) and (
                     session in n if session else n.partition(".jsonl")[0][-36:] not in exclude))
 
         for f in (_codex_sessions(home) if unread is None else _codex_sessions(home, compressed)):
