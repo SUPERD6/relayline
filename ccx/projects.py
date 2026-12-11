@@ -103,6 +103,28 @@ def _read(f: Path, limit: int = 20000) -> str:
         return ""
 
 
+def _read_tail(f: Path, limit: int) -> str:
+    """The last `limit` bytes of a text file, from the first whole line on.
+
+    A file up to `limit` bytes reads exactly as `_read` does. A bigger one is read from its end
+    (the start of a log is the old part), and the first line is dropped unless the cut fell right
+    after a newline: it may be half a line, or start in the middle of a multi-byte character (#1011).
+    """
+    try:
+        size = f.stat().st_size
+        if size <= limit:
+            return _read(f, limit)
+        with open(f, "rb") as fh:
+            fh.seek(size - limit - 1)
+            data = fh.read()
+    except OSError:
+        return ""
+    if data[:1] != b"\n":                    # the byte before the cut: not a newline, so the first line is partial
+        cut = data.find(b"\n")
+        data = data[cut:] if cut >= 0 else b""
+    return data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+
 def _plain(s: str) -> str:
     s = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", s)               # images
     s = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", s)           # links -> their text
@@ -190,10 +212,10 @@ def _commands(d: Path, files: set[str]) -> list[str]:
     return out[:5]
 
 
-def _journal_tail(d: Path, n: int = 3) -> list[str]:
+def _journal_tail(d: Path, n: int = 3, limit: int = 400000) -> list[str]:
     from .memory import log_lines          # cut at the newline only: a record with U+2028 in it is one line (#1002)
     out = []
-    for line in log_lines(_read(d / ".ccx" / "journal.jsonl", 400000))[-n:]:
+    for line in log_lines(_read_tail(d / ".ccx" / "journal.jsonl", limit))[-n:]:
         try:
             e = json.loads(line)
         except ValueError:
