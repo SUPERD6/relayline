@@ -6,6 +6,7 @@ is never counted as the run's own. Real git in a temp folder, a temp hub; no CLI
 import json
 import subprocess
 import sys
+import unicodedata
 
 import pytest
 
@@ -14,6 +15,8 @@ from ccx.config import Paths
 from ccx.workspace import _unquote, diffstat, mark_run_end, undo, undo_snapshot, unchanged
 
 POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="Windows file names cannot hold these characters")
+LINUX_ONLY = pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                reason="needs a file name that is not UTF-8: Windows and macOS refuse to make one")
 
 
 def _git(cwd, *args):
@@ -45,8 +48,13 @@ def _start(tmp_path, repo, rid="r1"):
     return p, snap
 
 
+def _nfc(name):
+    """macOS stores names decomposed and git lists them composed (core.precomposeunicode): compare in one form."""
+    return unicodedata.normalize("NFC", name)
+
+
 def _real(snap):
-    return sorted(_unquote(n) for n in snap["untracked"])
+    return sorted(_nfc(_unquote(n)) for n in snap["untracked"])
 
 
 # --- the two problems of #980 ---------------------------------------------------------------------------------
@@ -78,7 +86,7 @@ def test_a_file_with_a_leading_space_is_not_moved_aside_by_undo_with_an_end_reco
 
 
 @pytest.mark.parametrize("quotepath", ["false", "true"])
-@pytest.mark.parametrize("ch", [" ", "\u0085"])
+@pytest.mark.parametrize("ch", ["\u2028", "\u0085"])
 def test_a_name_with_a_line_separator_inside_is_one_name(tmp_path, quotepath, ch):
     repo = _repo(tmp_path, quotepath)
     name = f"a{ch}b.txt"
@@ -87,7 +95,7 @@ def test_a_name_with_a_line_separator_inside_is_one_name(tmp_path, quotepath, ch
     except OSError as e:                                  # pragma: no cover - a file system that refuses the name
         pytest.skip(f"this file system cannot hold the name: {e}")
     p, snap = _start(tmp_path, repo)
-    assert _real(snap) == [name]
+    assert _real(snap) == [_nfc(name)]
     (repo / "new.txt").write_text("made by the run\n", encoding="utf-8")
     assert undo(p, "r1", apply=False)["move_aside"] == ["new.txt"]
 
@@ -103,7 +111,7 @@ def test_the_run_start_list_does_not_depend_on_core_quotepath(tmp_path):
             (repo / n).write_text("x\n", encoding="utf-8")
         seen.append(undo_snapshot(repo)["untracked"])
     assert seen[0] == seen[1]
-    assert sorted(_unquote(n) for n in seen[0]) == sorted(names)
+    assert sorted(_nfc(_unquote(n)) for n in seen[0]) == sorted(_nfc(n) for n in names)
 
 
 # --- #979: one measure for every reader -----------------------------------------------------------------------
@@ -118,6 +126,21 @@ def test_review_does_not_count_a_non_ascii_file_that_was_there_before_as_new(tmp
     assert names == ["new.txt"]
     assert "was here" not in diff
     assert undo(p, "r1", apply=False)["move_aside"] == ["new.txt"]       # undo: as before
+
+
+@pytest.mark.parametrize("ch", ["\u2028", "\u0085"])
+def test_review_keeps_a_changed_tracked_name_with_a_line_separator_in_one_piece(tmp_path, ch):
+    repo = _repo(tmp_path, "false")                      # names are listed as they are, so a line end can cut one
+    name = f"t{ch}x.txt"
+    try:
+        (repo / name).write_text("1\n", encoding="utf-8")
+    except OSError as e:                                  # pragma: no cover - a file system that refuses the name
+        pytest.skip(f"this file system cannot hold the name: {e}")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "t")
+    p, snap = _start(tmp_path, repo)
+    (repo / name).write_text("2\n", encoding="utf-8")
+    assert review.changes(repo, snap)[0] == [name]
 
 
 def test_review_does_not_count_a_leading_space_file_that_was_there_before_as_new(tmp_path):
@@ -192,7 +215,7 @@ def test_an_old_record_that_cannot_be_read_is_still_refused(tmp_path):
 # --- the form of a recorded name -------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("name", [
-    "plain.txt", " lead.txt", "trail ", "é.txt", "中文.txt", "a b", "a\u0085b", "line\n", "tab\tend",
+    "plain.txt", " lead.txt", "trail ", "é.txt", "中文.txt", "a\u2028b", "a\u0085b", "line\n", "tab\tend",
     'say"hi', "back\\slash", '"quoted"', '"', '""', 'a"', '"a', '\\"', "x\\303\\251y", "\\", "tail\\", "bell\a", "\x7f",
 ])
 def test_a_recorded_name_reads_back_as_the_real_name(name):
@@ -227,7 +250,7 @@ def test_names_with_quote_backslash_and_a_line_end_are_kept_on_disk_and_in_the_r
     assert review.changes(repo, snap)[0] == ["new.txt"]
 
 
-@POSIX_ONLY
+@LINUX_ONLY
 def test_a_file_name_that_is_not_utf8_still_makes_undo_refuse_with_a_reason(tmp_path):
     import os
     repo = _repo(tmp_path)

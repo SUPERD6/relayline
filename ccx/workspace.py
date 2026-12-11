@@ -1831,8 +1831,8 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     broken, joined, ends, ended_by = {}, {}, None, []
     if not git_failed:
         ends = _run_ends(p, run_id, snap, broken, joined if piece is None else None, of=ended_by)
-    # snapshot names come from undo_snapshot, which still lists them C-quoted; _unquote turns them into real names
-    # (and leaves real names alone)
+    # a record written by an older ccx holds non-ASCII names C-quoted, one written since #980 holds the real names;
+    # _unquote turns the first into real names and leaves the second alone
     between = sorted({_unquote(n) for s in joined.values() for n in _gap_added(s)})
     if joined and _meets_tracked(repo, base, between):    # a later gap's names may meet what *this* run's base tracks
         broken, joined, between = {}, {}, []
