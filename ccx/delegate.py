@@ -33,7 +33,7 @@ from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
 from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
                      subagent_switches)
-from .runners import BUILDERS, Outcome, execute, usage_dict, wall_now, without_launcher_vars
+from .runners import BUILDERS, Outcome, execute, proc_start, usage_dict, wall_now, without_launcher_vars
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
 from .ledger import write_record as _write_record  # noqa: F401
@@ -111,7 +111,7 @@ class Request:
 def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
     """A run still alive in prev's session (prev itself, or a fix round / resume of it). Round 5: a lead's Bash call
     timed out during ccx's review fix round, the lead resumed the same session meanwhile, and Codex refused."""
-    from .runners import pid_alive
+    from .runners import ccx_alive
     sid, rid = prev.get("session_id"), prev.get("run_id")
     try:
         dirs = sorted((d for d in p.runs.iterdir() if d.is_dir()), reverse=True)[:scan]
@@ -125,7 +125,7 @@ def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
         if rec.get("state") != "running" or rec.get("ccx_pid") == os.getpid():
             continue
         same = d.name == rid or (sid and rec.get("session_id") == sid) or rec.get("resumed_from") == rid
-        if same and pid_alive(rec.get("ccx_pid")):
+        if same and ccx_alive(rec):
             return rec.get("run_id") or d.name
     return None
 
@@ -1063,6 +1063,13 @@ def run(req: Request, p: Paths) -> dict:
     def on_start(pid: int) -> None:
         # what `ccx stop` needs: the child's process tree, and whether this ccx process is still there to close it
         record.update(pid=pid, ccx_pid=os.getpid(), host=socket.gethostname(), child=Path(inv.argv[0]).name)
+        # #1045: who those two numbers are now, so a later reader can tell a number another process took over
+        for key, who in (("ccx_start", os.getpid()), ("pid_start", pid)):
+            start = proc_start(who)
+            if start:
+                record[key] = start
+            else:
+                record.pop(key, None)
         _write_record(run_dir, record)
 
     beat = threading.Event()        # heartbeat: where the pid can't be checked (another machine), a stale one tells

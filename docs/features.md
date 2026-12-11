@@ -449,6 +449,16 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      as it waits; if none shows up it answers `not running` (exit 2) with a note that it may still start: stop again
      or watch with `ccx show <id> --wait`. When no fix round is running or due it answers `not running` as before
      (#847).
+     Whether a run's own ccx process is still there is no longer decided by its process number alone (#1045): a
+     number that another program took over after the run's ccx ended made `ccx stop` (and the sweep behind `ccx show`,
+     `ls` and `stats`) wait for a ccx that was gone, and the record stayed `running`. A run now also records when its
+     ccx process (`ccx_start`) and its sub-agent (`pid_start`) started: Windows creation time, on Linux the boot id,
+     pid namespace and start ticks. Only when both can be read and differ is the number taken as reused: then `ccx stop`
+     closes the record as before and does not end that process. Anything else counts as "still there": nothing
+     recorded, not readable, another platform. macOS has no reader yet, so it behaves as before. Records written
+     before this have no start, so they behave as before too: such a record stays `running` until the process holding
+     its number ends (for example a restart of the machine), then `ccx stop` closes it. A `running` record from
+     another machine older than 14 days has no way out here either; this change does not give one.
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
      limit) stops the whole delegation once its attempts, review and fix round together have spent that much
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,

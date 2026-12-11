@@ -648,6 +648,88 @@ def pid_alive(pid: int | None) -> bool:
     return True
 
 
+def _win_start(pid: int) -> str | None:
+    """Windows: the process's creation time (a FILETIME, fixed when it started: a changed clock does not move it)."""
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)     # private: windll's shared prototypes stay as they are
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k.GetProcessTimes.restype = wintypes.BOOL
+    k.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+    k.CloseHandle.argtypes = (wintypes.HANDLE,)
+    h = k.OpenProcess(0x1000, False, int(pid))              # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        t = [wintypes.FILETIME() for _ in range(4)]
+        if not k.GetProcessTimes(h, *[ctypes.byref(x) for x in t]):
+            return None
+        return f"nt:{(t[0].dwHighDateTime << 32) | t[0].dwLowDateTime}"
+    finally:
+        k.CloseHandle(h)
+
+
+def _linux_start(pid: int) -> str | None:
+    """Linux: `linux:<boot id>:<pid namespace>:<start ticks>`. The start is in clock ticks after boot, not converted
+    to wall-clock time (that moves when the clock is set); the boot id tells a reboot; the namespace says whose pid
+    numbers these are (another container's process 5 is not ours)."""
+    with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+        boot = f.read().strip()
+    ns = os.readlink("/proc/self/ns/pid").partition("[")[2].rstrip("]")      # "pid:[4026531836]" -> the number
+    ticks = _start_of(pid)
+    if not boot or not ns or ticks is None:
+        return None
+    return f"linux:{boot}:{ns}:{ticks}"
+
+
+def proc_start(pid: int | None) -> str | None:
+    """Who this process number is right now, as a short string, or None when that cannot be read (no such process,
+    no permission, a platform without a reader: macOS has none yet). The same process gives the same string for as
+    long as it lives; a process that took the number later gives another one. Run records keep it (`ccx_start`,
+    `pid_start`) so that a reused number can be told from the original (#1045)."""
+    if not pid:
+        return None
+    try:
+        if os.name == "nt":
+            return _win_start(int(pid))
+        if sys.platform.startswith("linux"):
+            return _linux_start(int(pid))
+    except Exception:  # noqa: BLE001 — unknown, and unknown always means "still the same"
+        return None
+    return None
+
+
+def same_process(pid: int | None, recorded: str | None) -> bool:
+    """False only when it is proven that `pid` is not the process `recorded` (a proc_start string) was taken from: both
+    can be read, are from the same kind of reader, and differ. Anything else (nothing recorded, an old record, not
+    readable here, another platform or pid namespace) is True: a run is better taken for still there than closed under
+    its own feet."""
+    if not recorded or not pid:
+        return True
+    now = proc_start(pid)
+    if not now:
+        return True
+    old, new = str(recorded).split(":"), now.split(":")
+    if old[0] != new[0]:
+        return True
+    if old[0] == "nt":
+        return recorded == now
+    if old[0] == "linux" and len(old) == 4 and len(new) == 4:
+        if old[1] != new[1]:
+            return False              # another boot: nothing from before it is running
+        return old[2] != new[2] or old[3] == new[3]       # another pid namespace: cannot tell
+    return True
+
+
+def ccx_alive(rec: dict) -> bool:
+    """Is the ccx process that owns this run record still there? Its number is alive and, where the record kept its
+    start (`ccx_start`), the process holding it is the one that started the run. A number reused by an unrelated
+    process says no (#1045)."""
+    pid = rec.get("ccx_pid")
+    return pid_alive(pid) and (pid == os.getpid() or same_process(pid, rec.get("ccx_start")))
+
+
 def wall_now() -> str:
     """The wall-clock moment, UTC ISO 8601 with milliseconds (a timestamp to read back, never to subtract: durations
     come from a monotonic clock, time.perf_counter, which wall-clock changes cannot move on Windows or POSIX)."""

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import ledger
 from .config import Paths, codex_home
-from .runners import pid_alive, usage_dict
+from .runners import ccx_alive, usage_dict
 
 STALE_SEC = 600            # no heartbeat for this long, and liveness can't be checked: the run is gone
 SWEEP_DAYS = 14            # only runs this young are looked at
@@ -167,7 +167,7 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
 
 def _gone(rec: dict, run_dir: Path, now: float) -> bool:
     if rec.get("ccx_pid") and rec.get("host") == socket.gethostname():
-        return not pid_alive(rec["ccx_pid"])
+        return not ccx_alive(rec)
     beats = [f.stat().st_mtime for f in (run_dir / "beat", run_dir / "run.json") if f.exists()]
     return bool(beats) and now - max(beats) > STALE_SEC
 
