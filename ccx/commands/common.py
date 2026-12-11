@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .. import learn, ledger, quota, router, tiermodels
 from ..config import AGENTS, DELEGATE_AGENTS
-from ..runners import find_bin
+from ..runners import find_bin, same_process
 
 
 def _out(obj) -> None:
@@ -245,7 +245,9 @@ def _record_of_pid(p, pid: int, scan: int = 300) -> bool:
         return False
     for d in dirs:
         try:
-            if (ledger.read_record(d / "run.json") or {}).get("ccx_pid") == pid:
+            rec = ledger.read_record(d / "run.json") or {}
+            # #1045: a leftover record whose number the claimant took over later is not this process's record
+            if rec.get("ccx_pid") == pid and same_process(pid, rec.get("ccx_start")):
                 return True
         except (OSError, ValueError):
             continue

@@ -6,6 +6,7 @@ import json
 import locale
 import os
 import shutil
+import socket
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -671,16 +672,25 @@ def _win_start(pid: int) -> str | None:
 
 
 def _linux_start(pid: int) -> str | None:
-    """Linux: `linux:<boot id>:<pid namespace>:<start ticks>`. The start is in clock ticks after boot, not converted
-    to wall-clock time (that moves when the clock is set); the boot id tells a reboot; the namespace says whose pid
-    numbers these are (another container's process 5 is not ours)."""
+    """Linux: `linux:<boot id>:<pid namespace>:<time namespace>:<start ticks>`. The start is in clock ticks after
+    boot, not converted to wall-clock time (that moves when the clock is set); the boot id tells a reboot; the pid
+    namespace says whose pid numbers these are (another container's process 5 is not ours); the time namespace
+    (`-` when it cannot be read) because starttime is shifted by it. Nothing is read unless /proc is this process's own
+    pid namespace's (the check the leftover scan makes: /proc/self is us, NSpid has one level): a /proc mounted from
+    another namespace answers about other processes."""
+    if _proc_scan_unavailable():
+        return None
     with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
         boot = f.read().strip()
     ns = os.readlink("/proc/self/ns/pid").partition("[")[2].rstrip("]")      # "pid:[4026531836]" -> the number
+    try:
+        tns = os.readlink("/proc/self/ns/time").partition("[")[2].rstrip("]") or "-"
+    except OSError:
+        tns = "-"                                                           # Linux before 5.6: no time namespaces
     ticks = _start_of(pid)
     if not boot or not ns or ticks is None:
         return None
-    return f"linux:{boot}:{ns}:{ticks}"
+    return f"linux:{boot}:{ns}:{tns}:{ticks}"
 
 
 def proc_start(pid: int | None) -> str | None:
@@ -715,10 +725,16 @@ def same_process(pid: int | None, recorded: str | None) -> bool:
         return True
     if old[0] == "nt":
         return recorded == now
-    if old[0] == "linux" and len(old) == 4 and len(new) == 4:
-        if old[1] != new[1]:
-            return False              # another boot: nothing from before it is running
-        return old[2] != new[2] or old[3] == new[3]       # another pid namespace: cannot tell
+    if old[0] == "linux" and len(old) in (4, 5) and len(new) == 5:
+        # (boot, pid ns, time ns or None, ticks); a 4-part token is the first format, without the time namespace
+        o_boot, o_ns, o_tns, o_ticks = (old[1], old[2], None, old[3]) if len(old) == 4 else (old[1], old[2], old[3], old[4])
+        if o_boot != new[1]:
+            # another boot: nothing from before it is running. Taken from a machine that kept its host name but is
+            # not the same one (shared hub) it would be wrong too, but that is the host check's job (ccx_alive).
+            return False
+        if o_ns != new[2] or (o_tns is not None and o_tns != new[3]):
+            return True               # another pid or time namespace (or one known on one side only): cannot tell
+        return o_ticks == new[4]
     return True
 
 
@@ -727,7 +743,12 @@ def ccx_alive(rec: dict) -> bool:
     start (`ccx_start`), the process holding it is the one that started the run. A number reused by an unrelated
     process says no (#1045)."""
     pid = rec.get("ccx_pid")
-    return pid_alive(pid) and (pid == os.getpid() or same_process(pid, rec.get("ccx_start")))
+    if not pid_alive(pid):
+        return False
+    # another machine's record (a shared hub): its start says nothing about the process here that has the same number
+    if pid == os.getpid() or rec.get("host") != socket.gethostname():
+        return True
+    return same_process(pid, rec.get("ccx_start"))
 
 
 def wall_now() -> str:

@@ -49,33 +49,81 @@ class TestProcStart(unittest.TestCase):
         self.assertFalse(runners.pid_alive(child.pid))     # (Windows still reads a start through the Popen handle)
 
     @unittest.skipUnless(NIX, "needs a real /proc")
-    def test_linux_token_has_boot_namespace_and_ticks(self):
-        parts = runners.proc_start(os.getpid()).split(":")
-        self.assertEqual((parts[0], len(parts)), ("linux", 4))
-        self.assertTrue(parts[3].isdigit())
+    def test_linux_token_has_boot_namespaces_and_ticks(self):
+        tok = runners.proc_start(os.getpid())
+        if tok is None:
+            self.skipTest(f"/proc is not this process's own here: {runners._proc_scan_unavailable()}")
+        parts = tok.split(":")
+        self.assertEqual((parts[0], len(parts)), ("linux", 5))
+        self.assertTrue(parts[4].isdigit())
 
     def test_linux_reading_from_fake_proc_files(self):
+        links = {"/proc/self/ns/pid": "pid:[4026531836]", "/proc/self/ns/time": "time:[4026531834]"}
         with mock.patch("builtins.open", mock.mock_open(read_data="boot-1\n")), \
-                mock.patch.object(runners.os, "readlink", return_value="pid:[4026531836]"), \
+                mock.patch.object(runners, "_proc_scan_unavailable", return_value=""), \
+                mock.patch.object(runners.os, "readlink", side_effect=lambda f: links[str(f).replace(chr(92), "/")]), \
                 mock.patch.object(runners, "_start_of", return_value=777):
-            self.assertEqual(runners._linux_start(42), "linux:boot-1:4026531836:777")
+            self.assertEqual(runners._linux_start(42), "linux:boot-1:4026531836:4026531834:777")
+
+        def no_time_file(f):
+            if "time" in str(f):
+                raise OSError("no time namespaces here")
+            return "pid:[1]"
         with mock.patch("builtins.open", mock.mock_open(read_data="boot-1\n")), \
-                mock.patch.object(runners.os, "readlink", return_value="1"), \
+                mock.patch.object(runners, "_proc_scan_unavailable", return_value=""), \
+                mock.patch.object(runners.os, "readlink", side_effect=no_time_file), \
+                mock.patch.object(runners, "_start_of", return_value=5):
+            self.assertEqual(runners._linux_start(42), "linux:boot-1:1:-:5")      # no time namespace file: "-"
+        with mock.patch("builtins.open", mock.mock_open(read_data="boot-1\n")), \
+                mock.patch.object(runners, "_proc_scan_unavailable", return_value=""), \
+                mock.patch.object(runners.os, "readlink", return_value="pid:[1]"), \
                 mock.patch.object(runners, "_start_of", return_value=None):
             self.assertIsNone(runners._linux_start(42))
+
+    def test_a_proc_that_is_not_this_processes_own_reads_nothing(self):
+        # a /proc mounted from another pid namespace answers about other processes: no token, so "still there"
+        with mock.patch.object(runners, "_proc_scan_unavailable", return_value="/proc/self is 9, not this process"), \
+                mock.patch.object(runners, "_start_of") as read:
+            self.assertIsNone(runners._linux_start(os.getpid()))
+        read.assert_not_called()
+        with mock.patch.object(runners.os, "name", "posix"), mock.patch.object(runners.sys, "platform", "linux"), \
+                mock.patch.object(runners, "_proc_scan_unavailable", return_value="NSpid has two levels"):
+            self.assertIsNone(runners.proc_start(os.getpid()))
+            self.assertTrue(runners.same_process(os.getpid(), "linux:b:1:2:3"))
+            self.assertTrue(runners.ccx_alive({"ccx_pid": os.getpid(), "ccx_start": "linux:b:1:2:3",
+                                               "host": socket.gethostname()}))
+
+    @unittest.skipUnless(NIX, "needs a real /proc")
+    def test_the_probe_refuses_a_proc_of_another_namespace(self):
+        me = os.getpid()
+        for fake in ((str(me + 1), f"NSpid:\t{me + 1}\n"), (str(me), f"NSpid:\t{me}\t1\n")):
+            with mock.patch.object(runners, "_PROC_SCAN", None), \
+                    mock.patch.object(runners, "_proc_self", return_value=fake):
+                self.assertTrue(runners._proc_scan_unavailable(), fake)
 
     def test_same_process_only_says_no_when_it_can_prove_it(self):
         def now(token):
             return mock.patch.object(runners, "proc_start", return_value=token)
-        rec = "linux:b1:1:100"
-        with now("linux:b1:1:100"):
+        rec = "linux:b1:1:7:100"                         # boot, pid namespace, time namespace, ticks
+        with now("linux:b1:1:7:100"):
             self.assertTrue(runners.same_process(5, rec))
-        with now("linux:b1:1:101"):
-            self.assertFalse(runners.same_process(5, rec))                 # same boot and namespace, another start
-        with now("linux:b2:1:100"):
+        with now("linux:b1:1:7:101"):
+            self.assertFalse(runners.same_process(5, rec))                 # same boot and namespaces, another start
+        with now("linux:b2:1:7:100"):
             self.assertFalse(runners.same_process(5, rec))                 # rebooted since
-        with now("linux:b1:2:999"):
+        with now("linux:b1:2:7:999"):
             self.assertTrue(runners.same_process(5, rec))                  # another pid namespace: cannot tell
+        with now("linux:b1:1:8:999"):
+            self.assertTrue(runners.same_process(5, rec))                  # another time namespace: cannot tell
+        with now("linux:b1:1:-:101"):
+            self.assertTrue(runners.same_process(5, rec))                  # time namespace unreadable now: not proof
+            self.assertFalse(runners.same_process(5, "linux:b1:1:-:100"))  # ...but both unreadable: ticks decide
+        with now("linux:b1:1:7:100"):
+            self.assertTrue(runners.same_process(5, "linux:b1:1:100"))     # the first format (4 parts) still reads
+        with now("linux:b1:1:7:101"):
+            self.assertFalse(runners.same_process(5, "linux:b1:1:100"))
+        with now("linux:b2:1:7:100"):
+            self.assertFalse(runners.same_process(5, "linux:b1:1:100"))
         with now(None):
             self.assertTrue(runners.same_process(5, rec))                  # unreadable
         with now("nt:5"):
@@ -83,15 +131,23 @@ class TestProcStart(unittest.TestCase):
         with now("nt:6"):
             self.assertFalse(runners.same_process(5, "nt:5"))
             self.assertTrue(runners.same_process(5, "nt:6"))
-        with now("linux:b1:1:101"):
+        with now("linux:b1:1:7:101"):
             self.assertTrue(runners.same_process(5, None))                 # an old record
             self.assertTrue(runners.same_process(5, ""))
             self.assertTrue(runners.same_process(5, "garbage"))
 
+    def test_ccx_alive_leaves_another_machines_record_to_its_number(self):
+        with mock.patch.object(runners, "pid_alive", return_value=True), \
+                mock.patch.object(runners, "proc_start", return_value="nt:2"):
+            rec = {"ccx_pid": 5, "ccx_start": "nt:1"}
+            self.assertTrue(runners.ccx_alive({**rec, "host": "some-other-machine"}))   # a start proves nothing there
+            self.assertTrue(runners.ccx_alive(rec))                                     # no host: as an old record
+            self.assertFalse(runners.ccx_alive({**rec, "host": socket.gethostname()}))
+
     def test_macos_has_no_reader_and_so_never_says_reused(self):
         with mock.patch.object(runners.os, "name", "posix"), mock.patch.object(runners.sys, "platform", "darwin"):
             self.assertIsNone(runners.proc_start(os.getpid()))
-            self.assertTrue(runners.same_process(os.getpid(), "linux:b:1:5"))
+            self.assertTrue(runners.same_process(os.getpid(), "linux:b:1:7:5"))
 
 
 class ReuseEnv(StopEnv):
@@ -226,6 +282,31 @@ class TestSweepAndSessionBusy(ReuseEnv):
         self.assertIsNone(delegate._busy(Paths(self.hub), prev))
         self.put(live, ccx_pid=stranger.pid, ccx_start=tok, session_id="s-busy")
         self.assertEqual(delegate._busy(Paths(self.hub), prev), live)
+
+    def test_a_record_from_another_machine_still_counts_as_busy(self):
+        stranger = self.sleeper()
+        tok = self.need_reader(stranger.pid)
+        rid = self.rid("1045p")
+        self.put(rid, ccx_pid=stranger.pid, ccx_start=other(tok), session_id="s-busy2", host="some-other-machine")
+        prev = {"run_id": "20200101-000000-prev", "session_id": "s-busy2"}
+        self.assertEqual(delegate._busy(Paths(self.hub), prev), rid)
+        done = self.rid("1045q")
+        self.put(done, ccx_pid=stranger.pid, ccx_start=other(tok), host="some-other-machine", state="finished",
+                 kind="review_issues", ok=True, session_id="s1", pid=None)
+        p = Paths(self.hub)
+        self.assertTrue(stop_mod._fix_round_pending(p, ledger.load_run(p, done)))
+
+    def test_a_claimants_leftover_record_with_a_reused_number_is_not_its_record(self):
+        from ccx.commands import common
+        stranger = self.sleeper()
+        tok = self.need_reader(stranger.pid)
+        p = Paths(self.hub)
+        self.put(self.rid("1045r"), ccx_pid=stranger.pid, ccx_start=other(tok), pid=None)
+        self.assertFalse(common._record_of_pid(p, stranger.pid))      # not that process: its claim still counts
+        self.put(self.rid("1045s"), ccx_pid=stranger.pid, ccx_start=tok, pid=None)
+        self.assertTrue(common._record_of_pid(p, stranger.pid))
+        self.put(self.rid("1045t"), ccx_pid=os.getpid(), pid=None)    # an old record (no start): by number, as before
+        self.assertTrue(common._record_of_pid(p, os.getpid()))
 
     def test_fix_round_pending_ignores_a_reused_ccx_pid(self):
         stranger = self.sleeper()

@@ -458,7 +458,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      recorded, not readable, another platform. macOS has no reader yet, so it behaves as before. Records written
      before this have no start, so they behave as before too: such a record stays `running` until the process holding
      its number ends (for example a restart of the machine), then `ccx stop` closes it. A `running` record from
-     another machine older than 14 days has no way out here either; this change does not give one.
+     another machine older than 14 days has no way out here either; this change does not give one. The same judgment
+     is used by the session-busy check of `ccx resume` and by the wait for a review fix round; a record written on
+     another machine is judged by its process number alone, as before.
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
      limit) stops the whole delegation once its attempts, review and fix round together have spent that much
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,
