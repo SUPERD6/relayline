@@ -51,10 +51,8 @@ def test_broken_input_still_raises_value_error_and_is_not_readable():
         assert not _readable(bad)
 
 
-def test_lone_surrogate_does_not_raise_anything_but_value_error():
+def test_lone_surrogate_stays_an_escape_literal_as_before():
+    # a lone surrogate (from surrogateescape) has no UTF-8 form: it stays the text \udce4, like before the fix
     name = '"a\udce4\\"b"'
-    try:
-        _unquote(name)
-    except ValueError:
-        pass
-    assert isinstance(_readable(name), bool)
+    assert _unquote(name) == "a" + BS + 'udce4"b'
+    assert _readable(name) is True
