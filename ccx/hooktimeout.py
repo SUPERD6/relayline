@@ -171,15 +171,16 @@ def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
 
 
 def recent(p, days: int = LOG_DAYS) -> list[dict]:
+    from .memory import loads_line, log_lines, read_log_text      # here, not on top: memory imports this module
     try:
-        lines = log_file(p).read_text(encoding="utf-8").splitlines()
+        lines = log_lines(read_log_text(log_file(p)))
     except OSError:
         return []
     since = datetime.now(timezone.utc) - timedelta(days=days)
     out = []
     for line in lines:
         try:
-            rec = json.loads(line)
+            rec = loads_line(line)
             if datetime.fromisoformat(rec["at"]) >= since:
                 out.append(rec)
         except (ValueError, KeyError, TypeError):

@@ -13,6 +13,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from .config import SUBAGENT_SWITCHES, Paths, load_config
+from .memory import loads_line, log_lines, read_log_text, write_log_text
 
 
 def billing_config(cfg: dict) -> dict:
@@ -411,9 +412,9 @@ def _read_rows(p: Paths) -> list[dict]:
     if not p.ledger.exists():
         return []
     out = []
-    for line in p.ledger.read_text(encoding="utf-8").splitlines():
+    for line in log_lines(read_log_text(p.ledger)):     # cut at "\n" only; a line with a non-UTF-8 byte is a damaged row (#1000)
         try:
-            row = json.loads(line)
+            row = loads_line(line)
             if not row.get("type") or row.get("type") == "selfrun":
                 row["quota_units"] = row_quota(row)
             out.append(row)
@@ -521,13 +522,13 @@ def repair(p: Paths, apply: bool = False) -> dict:
     # `repair --apply` again recomputes and fixes the same rows (the other order would say "nothing to fix").
     if p.ledger.exists():
         by_id = {rec["run_id"]: rec for _, rec in fixed}
-        lines = p.ledger.read_text(encoding="utf-8").splitlines()
+        lines = log_lines(read_log_text(p.ledger))
         bak = p.ledger.with_name(f"ledger.jsonl.bak-{time.strftime('%Y%m%d%H%M%S')}")
-        bak.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        write_log_text(bak, "\n".join(lines) + "\n")
         new = []
         for line in lines:
             try:
-                row = json.loads(line)
+                row = loads_line(line)
             except json.JSONDecodeError:
                 new.append(line)
                 continue
@@ -535,12 +536,12 @@ def repair(p: Paths, apply: bool = False) -> dict:
             new.append(json.dumps(_slim(by_id[rid], load_config(p)), ensure_ascii=False)
                        if not row.get("type") and rid in by_id else line)
         try:      # rows appended while we rewrote are kept
-            now = p.ledger.read_text(encoding="utf-8").splitlines()
+            now = log_lines(read_log_text(p.ledger))
         except OSError:
             now = lines
         new += now[len(lines):]
         tmp = p.ledger.with_suffix(".jsonl.tmp")
-        tmp.write_text("\n".join(new) + "\n", encoding="utf-8")
+        write_log_text(tmp, "\n".join(new) + "\n")       # a damaged line goes back as the bytes it was
         replace(tmp, p.ledger)
         out["ledger_backup"] = str(bak)
     for f, rec in fixed:
