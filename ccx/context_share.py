@@ -316,7 +316,8 @@ def _node() -> tuple[list[str], dict] | None:
 
 def dsh_lines(path: Path) -> list[str] | None:
     """The session's JSON lines, or None when no Node can decode zstd here. The result is a `Counted` list: the lines of
-    every frame that decoded, and `.unreadable_frames` for the frames (or cut-off tail) that did not."""
+    every frame that decoded, and `.unreadable_frames` for the damaged stretches
+    (frames or a cut-off tail, in a row counted once) that did not."""
     node = _node()
     if not node:
         return None
@@ -569,7 +570,7 @@ def peek(p, agent: str, root: Path, session: str | None = None, turns: int = 3,
     bad = getattr(evs, "unreadable_frames", 0)
     if bad:                                    # #994: say so, with a number and no content
         out["unreadable_frames"] = bad
-        out["text"] += f"\n\n(ccx could not read {bad} compressed block(s) of this session file; what is above is the rest.)"
+        out["text"] += f"\n\n(ccx could not read {bad} damaged stretch(es) of this session file, one or more compressed blocks each; what is above is the rest.)"
     return out
 
 

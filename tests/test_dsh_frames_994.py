@@ -119,7 +119,7 @@ def test_read_events_and_peek_pass_the_count_on(need_node, tmp_path, monkeypatch
     (d / "session.v4.jsonl.zstd").write_bytes(f.read_bytes())
     monkeypatch.setattr(cs, "_sub_sessions", lambda p: set())
     out = cs.peek(None, "dsh", work)
-    assert out["ok"] and out["unreadable_frames"] == 1 and "could not read 1 compressed block" in out["text"]
+    assert out["ok"] and out["unreadable_frames"] == 1 and "could not read 1 damaged stretch(es)" in out["text"]
 
 
 def test_without_a_node_nothing_changes(tmp_path, monkeypatch):
@@ -218,8 +218,13 @@ def test_for_run_meta_has_the_count_when_every_frame_is_bad(need_node, tmp_path,
 def test_a_node_without_zlib_zstd_is_no_decoder(need_node, tmp_path, monkeypatch):
     pre = tmp_path / "nozstd.js"
     pre.write_text("require('zlib').zstdDecompressSync=undefined;\n", encoding="ascii")
-    monkeypatch.setenv("NODE_OPTIONS", f"--require {pre.as_posix()}")
     f = write(tmp_path, raw_zstd(jl(1)))
+    node = cs._node()
+    run = lambda env: subprocess.run([*node[0], "-e", cs._DECODE_JS, str(f)], capture_output=True, timeout=60,
+                                     stdin=subprocess.DEVNULL, cwd=str(Path.home()), env=env).returncode
+    assert run({**os.environ, **node[1]}) == 0            # the same script, the same file: fine with zstd
+    monkeypatch.setenv("NODE_OPTIONS", f'--require "{pre.as_posix()}"')
+    assert run({**os.environ, **node[1]}) == 3            # exit 3 because the function is gone, not a Node that did not start
     assert cs.dsh_lines(f) is None and cs.read_events("dsh", f) is None
     monkeypatch.setattr(cs, "find", lambda *a, **k: f)
     monkeypatch.setattr(cs, "_sub_sessions", lambda p: set())
@@ -229,10 +234,13 @@ def test_a_node_without_zlib_zstd_is_no_decoder(need_node, tmp_path, monkeypatch
 
 @pytest.mark.skipif(os.name != "nt", reason="a node that is a .cmd shim only exists on Windows")
 def test_a_real_node_behind_a_cmd_shim_reads_the_session(need_node, tmp_path, monkeypatch):
-    real = cs._node()[0]
+    node = cs._node()
+    real = node[0]
+    if not all(str(x).isascii() for x in (*real, tmp_path)):
+        pytest.skip("cmd.exe reads the shim in the console code page: a non-ASCII path is not safe in it")
     shim = tmp_path / "shim" / "node.cmd"
     shim.parent.mkdir()
     shim.write_text("@" + " ".join(f'"{x}"' for x in real) + " %*\r\n", encoding="ascii")
-    monkeypatch.setattr(cs, "_node", lambda: ([str(shim)], {}))
+    monkeypatch.setattr(cs, "_node", lambda: ([str(shim)], node[1]))
     got = cs.dsh_lines(write(tmp_path, raw_zstd(jl(1)) + garbage_frame() + raw_zstd(jl(3))))
     assert list(got) == [L(1), L(3)] and got.unreadable_frames == 1
