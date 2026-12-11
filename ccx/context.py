@@ -19,12 +19,12 @@ def turn_tokens(u: dict) -> int:
         + int(u.get("cached_input_tokens", 0) or 0)
 
 
-def sessions(p, hours: float = 24.0, unread: list | None = None) -> list[dict]:
+def sessions(p, hours: float = 24.0, unread: list | None = None, compressed: bool = False) -> list[dict]:
     """Recent lead conversations, newest first: turns, what the last and the largest turn read, cost per turn."""
     from . import learn, ledger, usage
     since = time.time() - hours * 3600
     mine = {s for r in ledger.rows(p) if not r.get("type") for s in r.get("sessions", [])}
-    evs, _ = usage.lead_events(since, mine, unread=unread)
+    evs, _ = usage.lead_events(since, mine, unread=unread, compressed=compressed)
     by: dict[tuple, list] = {}
     for e in evs:
         if e.get("role") == "lead":

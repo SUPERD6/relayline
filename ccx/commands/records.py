@@ -311,7 +311,8 @@ def cmd_stats(a) -> int:
     recover.sweep(paths())              # count runs whose ccx process died, with what they spent
     if a.summary:
         p = paths()
-        s = report.output_summary(report.summarize(p, report.collect(p, a.days)))
+        data = report.collect(p, a.days, compressed=True)            # #904: compressed Codex sessions count
+        s = report.output_summary(report.summarize(p, data, compressed=True))
         t = s["totals"]
         spend = {"sub_agents_usd": t["sub_ae"], "runs": t["runs"], "cost_per_success_usd": t["cps"]}
         if "billing" in s:
@@ -391,7 +392,7 @@ def cmd_lead(a) -> int:
             print(text)
         return 0
     unread: list = []
-    rows = context.sessions(p, a.hours, unread)
+    rows = context.sessions(p, a.hours, unread, compressed=True)
     for r in rows:
         r["advice"] = context.advice(r, a.threshold) or None
     _out({"sessions": rows[: a.limit], "threshold_tokens": a.threshold,
@@ -423,9 +424,9 @@ def cmd_trial(a) -> int:
         _out(trial.tag(p, a.session, a.arm, a.kind, a.b, None if a.ok is None else bool(a.ok),
                        when(a.since), when(a.until), a.note or ""))
     elif a.markdown:
-        print(trial.markdown(trial.summarize(p)) or "no trial yet")
+        print(trial.markdown(trial.summarize(p, compressed=True)) or "no trial yet")
     else:
-        _out(trial.summarize(p))
+        _out(trial.summarize(p, compressed=True))
     return 0
 
 
