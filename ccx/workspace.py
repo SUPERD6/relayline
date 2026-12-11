@@ -603,9 +603,11 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_fil
     leaves no `tree_job` either. A second Ctrl-C inside the `finally` below can still skip its end of the job.
     Linux (#959): such a process is still not ended, but reported. The check's environment carries a token of its own
     (CCX_CHECK_TREE); after a timeout or a stop ccx reads /proc for at most 2 s for processes that still carry it (read
-    only) and puts on the exception `tree_left` = (how many, whether it could look at all of them), naming them (pid,
-    start time, comm) in `tree_job`. None on other platforms, or where /proc cannot be read as ours (then `tree_job`
-    says why, on every run, as the Windows fallback does). A process that cleared its environment is not found."""
+    only; not those in the group the kill reached) and puts on the exception `tree_left` = (how many, whether it
+    could look at all of them), naming them (pid, start time, comm) in `tree_job`. None on other platforms, or where
+    /proc cannot be read as ours (then `tree_job` says why, on every run, as the Windows fallback does). The count is a
+    lower bound: a process that dropped the token (`env -i`, a tool passing on only some variables, `systemd-run`),
+    one ccx may not read (another user's, not dumpable) or one that overwrote its initial environment is missed."""
     from .runners import (_tree_job_add, _tree_job_close, _tree_job_end, _tree_job_env, _tree_job_left, _tree_job_new,
                           group_flags, kill_tree)
 
@@ -841,19 +843,21 @@ def _unresolved_program(ran: str, cwd: Path, env: dict[str, str], posix_shell: b
 
 def _left_hint(e) -> str:
     """What a timed-out or stopped check's `tail` adds about processes it started that may still be running. Linux
-    (#959) counts them (`tree_left`); otherwise, or when it found none, ccx can only say so when it gave up waiting on
-    a held pipe (#963). Never a pid: the tail goes into prompts (a sub-agent's retry, accept, merge, review), where
-    one could be taken for a kill, and the list may hold a process this check did not start; the pids are in the run
-    record's `check.tree_job`."""
+    (#959) counts them (`tree_left`), always as "at least": a process that dropped the marker or cannot be read is
+    missed; otherwise, or when it found none, ccx can only say so when it gave up waiting on a held pipe (#963). Never
+    a pid: the tail goes into prompts (a sub-agent's retry, accept, merge, review), where one could be taken for a
+    kill, and the list may hold a process this check did not start. The pids are under `tree_job` in the check's
+    record, wherever that record is kept: a run's run.json (`check.tree_job`), a relay record (`check_result`), the
+    `q accept` row and its ledger event (`check`)."""
     left = getattr(e, "tree_left", None)
     if left:
         n, done = left
         if n:
-            some = f"{'at least ' if not done else ''}{n} process{'es' if n != 1 else ''} it started"
-            return (f"; {some} {'are' if n != 1 else 'is'} still running (ccx did not end "
-                    f"{'them' if n != 1 else 'it'}; see check.tree_job in run.json)")
+            s = n != 1
+            return (f"; at least {n} process{'es' if s else ''} it started {'are' if s else 'is'} still running (ccx "
+                    f"did not end {'them' if s else 'it'}; pids and start times under tree_job in this check's record)")
         if not done:
-            return "; ccx could not finish checking for processes it started (see check.tree_job in run.json)"
+            return "; ccx could not finish checking for processes it started (see tree_job in this check's record)"
     return "; some of its processes may still be running" if getattr(e, "gave_up", False) else ""
 
 
@@ -886,8 +890,9 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                     "Install Git Bash or rewrite --check for cmd.exe")
     stdout, stderr = "", ""
     stopped = None
-    tree_job = None                 # run.json only: why the Windows Job Object (#911) or the Linux /proc look (#959)
-                                    # could not be used; on Linux also what is still running after a timeout or stop
+    tree_job = None                 # the check's record only (never the tail): why the Windows Job Object (#911) or
+                                    # the Linux /proc look (#959) could not be used; on Linux also what is still
+                                    # running after a timeout or stop
     try:
         if bash_required and not bash:
             broken = missing_bash

@@ -422,7 +422,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, timeout: int) -> dic
         chk = run_check(cmd, root, timeout)
         if not chk["passed"]:
             back = autonomy.rollback(root, m["prev"])
-            brief = {"cmd": cmd, "exit": chk["exit"], "tail": chk["tail"][-400:]}
+            brief = {"cmd": cmd, "exit": chk["exit"], "tail": chk["tail"][-400:],
+                     **({"tree_job": chk["tree_job"]} if chk.get("tree_job") else {})}    # #959: pids left running
             ledger.append_event(p, {**event, "result": "rolled_back" if not back else "rollback_failed",
                                     "head": m["head"], "check": brief, "rollback_error": back})
             if not back:

@@ -361,7 +361,7 @@ def _tree_job_add(job, pid: int) -> str:
     not anyone else's. Linux: notes when the root started instead, and always gives "" (no fallback: the caller's
     poll() for one is Windows only)."""
     if isinstance(job, _TreeMark):
-        job.start = _start_of(pid)
+        job.start, job.pgrp = _start_of(pid), pid
         return ""
     try:
         k, ct = _JOB_API
@@ -414,12 +414,13 @@ def _linux() -> bool:
 
 
 class _TreeMark:
-    """What a Linux check's processes carry (`token`, in CCX_CHECK_TREE) and when its root started (clock ticks after
-    boot, or None if unknown: then nothing is left out by start time). Stands where Windows has its Job Object."""
+    """What a Linux check's processes carry (`token`, in CCX_CHECK_TREE), when its root started (clock ticks after
+    boot, or None if unknown: then nothing is left out by start time) and the root's process group (`pgrp`, the
+    root's pid: start_new_session; the group kill_tree sends SIGKILL to). Stands where Windows has its Job Object."""
 
     def __init__(self):
         import secrets
-        self.token, self.start = secrets.token_hex(16), None
+        self.token, self.start, self.pgrp = secrets.token_hex(16), None, None
 
 
 def _tree_job_env(job, env):
@@ -497,18 +498,19 @@ def _proc_read(fd: int, name: str) -> bytes:
 
 
 def _stat_fields(stat: bytes) -> tuple[str, int]:
-    """(comm, starttime) from /proc/<pid>/stat: comm is in parentheses and may hold any byte, so the fields after it
-    are read from the last ")"; starttime is field 22 (clock ticks after boot)."""
+    """(comm, pgrp, starttime) from /proc/<pid>/stat: comm is in parentheses and may hold any byte, so the fields after
+    it are read from the last ")"; pgrp is field 5, starttime field 22 (clock ticks after boot)."""
     head, _, rest = stat.rpartition(b")")
     comm = head.partition(b"(")[2].decode("utf-8", "replace")[:15]
-    return comm, int(rest.split()[19])
+    fields = rest.split()
+    return comm, int(fields[2]), int(fields[19])
 
 
 def _start_of(pid: int) -> int | None:
     try:
         fd = _proc_open(pid)
         try:
-            return _stat_fields(_proc_read(fd, "stat"))[1]
+            return _stat_fields(_proc_read(fd, "stat"))[2]
         finally:
             os.close(fd)
     except Exception:  # noqa: BLE001 — unknown: nothing is left out by start time
@@ -523,15 +525,18 @@ def _carries(environ: bytes, token: str) -> bool:
 
 
 def _left_one(pid: int, job) -> tuple[int, int, str] | None:
-    """(pid, starttime, comm) if this process carries the check's token and did not start before its root; None if
-    not, or if it cannot be read (another user's, not dumpable, gone)."""
+    """(pid, starttime, comm) if this process carries the check's token, did not start before its root and is not in
+    the root's process group; None if not, or if it cannot be read (another user's, not dumpable, gone). That group
+    was just sent SIGKILL: a member still in /proc is on its way out, not left running."""
     try:
         fd = _proc_open(pid)
     except OSError:
         return None
     try:
-        comm, start = _stat_fields(_proc_read(fd, "stat"))
+        comm, pgrp, start = _stat_fields(_proc_read(fd, "stat"))
         if job.start is not None and start < job.start:      # older than the check: not started by it
+            return None
+        if job.pgrp is not None and pgrp == job.pgrp:        # in the group the kill reached
             return None
         return (pid, start, comm) if _carries(_proc_read(fd, "environ"), job.token) else None
     except (OSError, ValueError, IndexError):
@@ -540,12 +545,12 @@ def _left_one(pid: int, job) -> tuple[int, int, str] | None:
         os.close(fd)
 
 
-def _tree_left(job, wait: float = LEFT_SCAN_SEC) -> tuple[list[tuple[int, int, str]], bool]:
-    """(the processes still carrying the check's token, whether every one was read). Read by a daemon thread, at most
-    `wait` seconds: reading a process's environ can block while it is stuck (uninterruptible sleep), and a daemon
-    thread never keeps ccx from exiting. What the thread finds after the wait is dropped."""
+def _tree_left(job, wait: float = LEFT_SCAN_SEC) -> tuple[list[tuple[int, int, str]], str]:
+    """(the processes still carrying the check's token, "" when every process was looked at, else why not). Read by a
+    daemon thread, at most `wait` seconds: reading a process's environ can block while it is stuck (uninterruptible
+    sleep), and a daemon thread never keeps ccx from exiting. What the thread finds after the wait is dropped."""
     import threading
-    found, lock, state = [], threading.Lock(), {"done": False, "late": False}
+    found, lock, state = [], threading.Lock(), {"done": False, "late": False, "error": ""}
     me = os.getpid()
 
     def scan():
@@ -559,18 +564,21 @@ def _tree_left(job, wait: float = LEFT_SCAN_SEC) -> tuple[list[tuple[int, int, s
                         found.append(hit)
             with lock:
                 state["done"] = True
-        except Exception:  # noqa: BLE001 — not done: reported as an unfinished look
-            pass
+        except Exception as e:  # noqa: BLE001 — not done: reported as an unfinished look, with the error's type
+            with lock:
+                state["error"] = type(e).__name__
 
     t = threading.Thread(target=scan, daemon=True, name="ccx-check-scan")
     try:
         t.start()
     except RuntimeError:                       # "can't start new thread"
-        return [], False
+        return [], "could not start (no thread: RuntimeError)"
     t.join(wait)
     with lock:
         state["late"] = True
-        return list(found), state["done"]
+        why = ("" if state["done"] else f"stopped on an error ({state['error']})" if state["error"]
+               else f"did not finish within {wait:g}s")
+        return list(found), why
 
 
 def _boot() -> tuple:
@@ -587,11 +595,12 @@ def _boot() -> tuple:
 
 def _tree_job_left(job, how: str) -> tuple[tuple[int, bool] | None, str]:
     """After a timeout or a stop (`how`): ((how many processes the check started are still running, whether ccx could
-    look at all of them), the run record's text naming them) on Linux; (None, "") elsewhere or on any failure."""
+    look at all of them), the run record's text naming them) on Linux; (None, "") elsewhere; (None, why) when it failed
+    (the tail is then as before)."""
     if not isinstance(job, _TreeMark):
         return None, ""
     try:
-        left, done = _tree_left(job)
+        left, unfinished = _tree_left(job)
         left.sort(key=lambda x: (x[1], x[0]))
         parts = []
         if left:
@@ -608,12 +617,11 @@ def _tree_job_left(job, how: str) -> tuple[tuple[int, bool] | None, str]:
             parts.append(f"still running after the {how}, not ended by ccx (may include processes this check did "
                          f"not start, and a pid may have been reused since: check the start time and name before "
                          f"ending any): {shown}{more}")
-        if not done:
-            parts.append(f"the look for processes it started that are still running did not finish within "
-                         f"{LEFT_SCAN_SEC:g}s")
-        return (len(left), done), "; ".join(parts)
-    except Exception:  # noqa: BLE001 — no report, today's behaviour
-        return None, ""
+        if unfinished:
+            parts.append(f"the look for processes it started that are still running {unfinished}")
+        return (len(left), not unfinished), "; ".join(parts)
+    except Exception as e:  # noqa: BLE001 — no count, so the tail is today's; the record says what went wrong
+        return None, f"the look for processes it started that are still running failed ({type(e).__name__})"
 
 
 def pid_alive(pid: int | None) -> bool:

@@ -594,6 +594,22 @@ class TestRelay(Env):
         self.assertIn("timed out", out["check_result"]["tail"])
         self.assertTrue(self._relay_events()[0]["timed_out"])
 
+    def test_the_check_record_keeps_tree_job_when_the_check_has_one_959(self):
+        """#959: the tail points to `tree_job` in the check's record; a relay's record is `check_result`, so it is kept
+        there, and only when the check gave one."""
+        import os
+        from ccx import relay, workspace
+        left = "still running after the timeout, not ended by ccx (...): pid 4242 started 2026-12-11T00:00:00Z comm=x"
+        for given, kept in (({"tree_job": left}, left), ({}, None)):
+            r = {"cmd": "x", "exit": -1, "passed": False, "seconds": 1.0, "tail": "timed out after 1s", **given}
+            out = {"check": {"cmd": "x", "source": "continue-flag"}, "check_timeout_seconds": 1, "packet": "p",
+                   "to": "codex"}
+            hub = {"CCX_HUB": str(self.hub)}                            # the ledger row goes to the test's hub
+            with patch.object(workspace, "run_check", return_value=r), patch.dict(os.environ, hub):
+                relay._run_check(self.work, out)
+            self.assertEqual((out["verification"], out["check_result"].get("tree_job")), ("fail", kept))
+            self.assertEqual("tree_job" in out["check_result"], kept is not None)
+
     def test_check_with_unknown_source_is_refused_and_never_runs_522(self):
         self.enable()
         packet = self.capture()

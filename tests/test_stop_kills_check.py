@@ -437,7 +437,8 @@ def test_a_process_holding_the_pipes_does_not_delay_the_return(tmp_path, how, jo
         elif reported:
             (pid,) = recorded(leaf)
             assert pid_alive(pid), "ccx must not end what it reports (#959)"
-            said = "1 process it started is still running (ccx did not end it; see check.tree_job in run.json)"
+            said = ("at least 1 process it started is still running (ccx did not end it; pids and start times under "
+                    "tree_job in this check's record)")
             assert out["tail"].endswith("; " + said) and HINT not in out["tail"], out["tail"]
             if how == "timeout":
                 assert out["tail"] == f"timed out after 10s; {said}", out["tail"]

@@ -329,7 +329,7 @@ def _run_check(cwd: Path, out: dict) -> None:
         timed_out = r["exit"] == -1 and str(r.get("tail", "")).startswith("timed out after")
         verdict = "broken" if r.get("status") == "check_broken" else "pass" if r["passed"] else "fail"
         result = {"exit": r["exit"], "seconds": r["seconds"], "tail": r["tail"], "timed_out": timed_out,
-                  **{k: r[k] for k in ("broken", "shell_warning") if k in r}}
+                  **{k: r[k] for k in ("broken", "shell_warning", "tree_job") if k in r}}
     except Exception as exc:  # noqa: BLE001 — the child already ended; record that the check could not run
         verdict = "broken"
         result = {"exit": None, "seconds": 0, "tail": "", "timed_out": False,

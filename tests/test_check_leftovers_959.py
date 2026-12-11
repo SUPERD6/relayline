@@ -22,15 +22,16 @@ from ccx.runners import CHECK_TREE_VAR, pid_alive
 from ccx.workspace import _left_hint, run_check
 
 
-def mark(token="tok", start=100):
+def mark(token="tok", start=100, pgrp=50):
     m = runners._TreeMark()
-    m.token, m.start = token, start
+    m.token, m.start, m.pgrp = token, start, pgrp
     return m
 
 
-def stat(pid, comm, start):
-    """A /proc/<pid>/stat line: field 22 (the 20th after the comm) is the start time."""
-    return f"{pid} ({comm}) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {start} 1 1 1".encode()
+def stat(pid, comm, start, pgrp=1):
+    """A /proc/<pid>/stat line: field 5 (the 3rd after the comm) is the process group, field 22 (the 20th) the start
+    time."""
+    return f"{pid} ({comm}) S 1 {pgrp} 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {start} 1 1 1".encode()
 
 
 class FakeProc:
@@ -81,18 +82,19 @@ def test_which_environment_carries_the_token(environ, found):
 
 
 def test_the_stat_fields_are_read_after_the_last_parenthesis():
-    assert runners._stat_fields(stat(7, "a) (b", 4242)) == ("a) (b", 4242)
-    assert runners._stat_fields(stat(7, "x" * 15, 1)) == ("x" * 15, 1)
+    assert runners._stat_fields(stat(7, "a) (b", 4242, pgrp=9)) == ("a) (b", 9, 4242)
+    assert runners._stat_fields(stat(7, "x" * 15, 1)) == ("x" * 15, 1, 1)
 
 
 def test_the_token_goes_into_a_copy_of_the_environment():
+    outer = os.environ.get(CHECK_TREE_VAR)      # set when these tests run inside another ccx's check: fine
     m = mark()
     given = {"PATH": "p"}
     out = runners._tree_job_env(m, given)
     assert out == {"PATH": "p", CHECK_TREE_VAR: "tok"} and given == {"PATH": "p"}
     assert runners._tree_job_env(m, {CHECK_TREE_VAR: "outer"})[CHECK_TREE_VAR] == "outer:tok"
     assert runners._tree_job_env(None, given) is None and runners._tree_job_env(object(), given) is None
-    assert CHECK_TREE_VAR not in os.environ
+    assert os.environ.get(CHECK_TREE_VAR) == outer                  # ccx's own environment is never changed
 
 
 def test_the_look_finds_only_this_checks_processes(monkeypatch):
@@ -106,12 +108,14 @@ def test_the_look_finds_only_this_checks_processes(monkeypatch):
         15: PermissionError("another user's"),
         16: FileNotFoundError("gone"),
         17: (b"garbage", env(f"{CHECK_TREE_VAR}=tok")),
+        18: (stat(18, "killed", 150, pgrp=50), env(f"{CHECK_TREE_VAR}=tok")),  # in the group the kill reached
+        19: (stat(19, "moved", 150, pgrp=51), env(f"{CHECK_TREE_VAR}=tok")),   # left it: listed
     })
-    left, done = runners._tree_left(mark())
-    assert done and sorted(left) == [(11, 150, "leaf"), (13, 100, "same")]
+    left, why = runners._tree_left(mark())
+    assert why == "" and sorted(left) == [(11, 150, "leaf"), (13, 100, "same"), (19, 150, "moved")]
     m = mark()
-    m.start = None                                              # root's start unknown: nothing left out by it
-    assert sorted(p for p, _, _ in runners._tree_left(m)[0]) == [11, 12, 13]
+    m.start = m.pgrp = None                                     # root unknown: nothing left out by start or group
+    assert sorted(p for p, _, _ in runners._tree_left(m)[0]) == [11, 12, 13, 18, 19]
 
 
 def test_a_look_that_hangs_gives_up_in_time(monkeypatch):
@@ -124,9 +128,9 @@ def test_a_look_that_hangs_gives_up_in_time(monkeypatch):
                            23: (stat(23, "after", 200), env(f"{CHECK_TREE_VAR}=tok"))})
     try:
         t0 = time.monotonic()
-        left, done = runners._tree_left(mark(), wait=0.5)
+        left, why = runners._tree_left(mark(), wait=0.5)
         assert time.monotonic() - t0 < 3
-        assert (left, done) == ([(21, 200, "early")], False)
+        assert (left, why) == ([(21, 200, "early")], "did not finish within 0.5s")
         scan = [t for t in threading.enumerate() if t.name == "ccx-check-scan"]
         assert scan and all(t.daemon for t in scan)             # a stuck read never keeps ccx from exiting
     finally:
@@ -141,12 +145,17 @@ def test_a_look_whose_thread_cannot_start_is_unfinished(monkeypatch):
     def no_thread(self):
         raise RuntimeError("can't start new thread")
     monkeypatch.setattr(threading.Thread, "start", no_thread)
-    assert runners._tree_left(mark()) == ([], False)
+    assert runners._tree_left(mark()) == ([], "could not start (no thread: RuntimeError)")
+
+
+def test_a_look_that_fails_says_with_what(monkeypatch):
+    monkeypatch.setattr(runners, "_proc_pids", lambda: 1 / 0)
+    assert runners._tree_left(mark()) == ([], "stopped on an error (ZeroDivisionError)")
 
 
 def test_the_run_record_names_them_and_the_tail_never_does(monkeypatch):
     left = [(1000 + i, 100 + i, f"p{i}") for i in range(12)]
-    monkeypatch.setattr(runners, "_tree_left", lambda job: (list(left), True))
+    monkeypatch.setattr(runners, "_tree_left", lambda job: (list(left), ""))
     monkeypatch.setattr(runners, "_boot", lambda: (1_700_000_000, 100))
     count, note = runners._tree_job_left(mark(), "timeout")
     assert count == (12, True)
@@ -154,24 +163,27 @@ def test_the_run_record_names_them_and_the_tail_never_does(monkeypatch):
                            "did not start, and a pid may have been reused since: check the start time and name before "
                            "ending any): pid 1000 started 2023-11-14T22:13:21Z comm=p0, pid 1001 ")
     assert len(re.findall(r"pid \d+", note)) == 10 and note.endswith("comm=p9 (+2 more)")
-    monkeypatch.setattr(runners, "_tree_left", lambda job: ([], False))
+    monkeypatch.setattr(runners, "_tree_left", lambda job: ([], "did not finish within 2s"))
     assert runners._tree_job_left(mark(), "stop") == (
         (0, False), "the look for processes it started that are still running did not finish within 2s")
     monkeypatch.setattr(runners, "_boot", lambda: ())
-    monkeypatch.setattr(runners, "_tree_left", lambda job: ([(5, 1, "x")], True))
+    monkeypatch.setattr(runners, "_tree_left", lambda job: ([(5, 1, "x")], ""))
     assert runners._tree_job_left(mark(), "stop")[1].endswith("): pid 5 comm=x")      # start time unknown: left out
     assert runners._tree_job_left(None, "stop") == (None, "")
     monkeypatch.setattr(runners, "_tree_left", lambda job: 1 / 0)
-    assert runners._tree_job_left(mark(), "stop") == (None, "")                       # any failure: no report
+    assert runners._tree_job_left(mark(), "stop") == (                                # no count: the tail as before
+        None, "the look for processes it started that are still running failed (ZeroDivisionError)")
 
 
 @pytest.mark.parametrize(("left", "gave_up", "said"), [
-    ((1, True), False, "; 1 process it started is still running (ccx did not end it; see check.tree_job in run.json)"),
-    ((3, True), True, "; 3 processes it started are still running (ccx did not end them; see check.tree_job in "
-                      "run.json)"),
-    ((2, False), False, "; at least 2 processes it started are still running (ccx did not end them; see "
-                        "check.tree_job in run.json)"),
-    ((0, False), True, "; ccx could not finish checking for processes it started (see check.tree_job in run.json)"),
+    ((1, True), False, "; at least 1 process it started is still running (ccx did not end it; pids and start times "
+                       "under tree_job in this check's record)"),
+    ((3, True), True, "; at least 3 processes it started are still running (ccx did not end them; pids and start "
+                      "times under tree_job in this check's record)"),
+    ((2, False), False, "; at least 2 processes it started are still running (ccx did not end them; pids and start "
+                        "times under tree_job in this check's record)"),
+    ((0, False), True, "; ccx could not finish checking for processes it started (see tree_job in this check's "
+                       "record)"),
     ((0, True), True, "; some of its processes may still be running"),       # found none, yet a pipe is held
     ((0, True), False, ""),
     (None, True, "; some of its processes may still be running"),            # no report here: as before (#963)
@@ -184,7 +196,7 @@ def test_what_the_tail_says(left, gave_up, said):
 def test_the_hooks_do_nothing_with_a_mark(monkeypatch):
     monkeypatch.setattr(runners, "_start_of", lambda pid: 77)
     m = mark()
-    assert runners._tree_job_add(m, 123) == "" and m.start == 77     # never a reason: the caller's poll() is Windows only
+    assert runners._tree_job_add(m, 123) == "" and (m.start, m.pgrp) == (77, 123)   # never a reason (poll is Windows)
     assert runners._tree_job_end(m) is None and runners._tree_job_close(m) is None
 
 
@@ -264,8 +276,8 @@ def test_a_leaf_that_holds_no_pipe_is_reported_after_a_timeout(tmp_path, linux_p
         out = run_check(leaf_check(tmp_path), tmp_path, timeout=4, log_dir=tmp_path)
         (pid,) = recorded(leaf)
         assert pid_alive(pid), "ccx must not end what it reports"
-        assert out["tail"] == ("timed out after 4s; 1 process it started is still running (ccx did not end it; see "
-                               "check.tree_job in run.json)"), out
+        assert out["tail"] == ("timed out after 4s; at least 1 process it started is still running (ccx did not end "
+                               "it; pids and start times under tree_job in this check's record)"), out
         assert listed(out) == [pid] and "check-959-started" in Path(out["stdout_path"]).read_text(encoding="utf-8")
         assert out["seconds"] < 12, out
     finally:
@@ -293,8 +305,8 @@ def test_gnu_timeout_and_its_command_are_reported_after_a_stop(tmp_path, linux_p
         assert at, "the check never got going"
         leaf, parent = recorded(ready)
         assert (out["passed"], out["stopped"]) == (None, True), out
-        assert out["tail"].endswith("; 2 processes it started are still running (ccx did not end them; see "
-                                    "check.tree_job in run.json)"), out["tail"]
+        assert out["tail"].endswith("; at least 2 processes it started are still running (ccx did not end them; "
+                                    "pids and start times under tree_job in this check's record)"), out["tail"]
         assert sorted(listed(out)) == sorted([leaf, parent]) and "comm=timeout" in out["tree_job"], out
         assert pid_alive(leaf) and pid_alive(parent)
     finally:
@@ -303,8 +315,10 @@ def test_gnu_timeout_and_its_command_are_reported_after_a_stop(tmp_path, linux_p
 
 @pytest.mark.skipif(not LINUX, reason="Linux only (#959)")
 def test_two_checks_at_once_each_report_only_their_own(tmp_path, linux_proc_scan):
-    """Two real run_check calls in one process (as `ccx ui` may run them): neither lists the other's leaf, and the
-    token never leaks into os.environ or into the env the caller passed."""
+    """Two real run_check calls in one process (as `ccx ui` may run them): neither lists the other's leaf (one that
+    started after the other check's root is left out by the token alone), and neither token reaches os.environ.
+    `given == before` only guards the caller's mapping (run_check copies it before the token goes in)."""
+    outer = os.environ.get(CHECK_TREE_VAR)      # set when these tests run inside another ccx's check: fine
     given = dict(os.environ)
     before = dict(given)
     outs: dict[str, dict] = {}
@@ -321,7 +335,7 @@ def test_two_checks_at_once_each_report_only_their_own(tmp_path, linux_proc_scan
         (a,), (b,) = recorded(tmp_path / "a" / "leaf-959.pid"), recorded(tmp_path / "b" / "leaf-959.pid")
         assert listed(outs["a"]) == [a] and listed(outs["b"]) == [b], outs
         assert pid_alive(a) and pid_alive(b)
-        assert CHECK_TREE_VAR not in os.environ and given == before
+        assert os.environ.get(CHECK_TREE_VAR) == outer and given == before
     finally:
         clean_up(recorded(tmp_path / "a" / "leaf-959.pid") + recorded(tmp_path / "b" / "leaf-959.pid"))
 
@@ -337,26 +351,39 @@ os.replace("bg-959.tmp", "bg-959.pid")
 
 
 @pytest.mark.skipif(not LINUX, reason="Linux only (#959)")
-def test_others_processes_are_not_listed_and_a_normal_end_looks_at_nothing(tmp_path, linux_proc_scan):
-    """Not listed: a process of this test in a session of its own, one carrying another check's token, and what an
-    earlier check that ended normally left running (it carries that check's token). That normal end has no report."""
+def test_others_processes_are_not_listed_and_a_normal_end_reports_nothing(tmp_path, linux_proc_scan):
+    """Not listed: processes of this test in sessions of their own, without a token or with another check's, and
+    what an earlier check that ended normally left running (it carries that check's token). Those started before the
+    timed-out check are left out by their start time alone; `plain_late` and `other_late` start while it runs, so
+    they pass that step and only the token leaves them out. The normal end has no report (`tree_job`)."""
     sleep = [sys.executable, "-c", "import time; time.sleep(60)"]
     quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    plain = subprocess.Popen(sleep, start_new_session=True, **quiet)
-    other = subprocess.Popen(sleep, start_new_session=True, env={**os.environ, CHECK_TREE_VAR: "0" * 32}, **quiet)
-    bg_dir, leaf = tmp_path / "bg", tmp_path / "now" / "leaf-959.pid"
+    other_env = {**os.environ, CHECK_TREE_VAR: "0" * 32}
+    mine = [subprocess.Popen(sleep, start_new_session=True, **quiet),
+            subprocess.Popen(sleep, start_new_session=True, env=other_env, **quiet)]
+    bg_dir, now, leaf = tmp_path / "bg", tmp_path / "now", tmp_path / "now" / "leaf-959.pid"
     bg_dir.mkdir()
     (bg_dir / "bg.py").write_text(BG_CHECK, encoding="utf-8", newline="")
+    outs: dict[str, dict] = {}
+    timeout = 8
     try:
         first = run_check(f'"{sys.executable}" bg.py', bg_dir, timeout=30)
         assert first["passed"] is True and "tree_job" not in first, first
         (bg,) = recorded(bg_dir / "bg-959.pid")
-        out = run_check(leaf_check(tmp_path / "now"), tmp_path / "now", timeout=4)
+        t = threading.Thread(target=lambda: outs.update(out=run_check(leaf_check(now), now, timeout=timeout)))
+        t0 = time.monotonic()
+        t.start()
+        assert wait_for(leaf, timeout - 2), "the check never got going"
+        mine += [subprocess.Popen(sleep, start_new_session=True, **quiet),               # plain_late
+                 subprocess.Popen(sleep, start_new_session=True, env=other_env, **quiet)]  # other_late
+        started_late = time.monotonic() - t0
+        t.join(40)
+        assert started_late < timeout - 1, f"too slow to start them before the look ({started_late:.1f}s)"
         (pid,) = recorded(leaf)
-        assert listed(out) == [pid], out
-        assert all(pid_alive(x) for x in (plain.pid, other.pid, bg, pid))
+        assert listed(outs["out"]) == [pid], outs
+        assert all(pid_alive(x) for x in [p.pid for p in mine] + [bg, pid])
     finally:
-        for p in (plain, other):                    # our own children, by their Popen handles
+        for p in mine:                              # our own children, by their Popen handles
             p.kill()
             p.wait(10)
         clean_up(recorded(bg_dir / "bg-959.pid") + recorded(leaf))

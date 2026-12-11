@@ -407,25 +407,29 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
        running. If it still holds the check's output pipes, ccx stops waiting about 5 seconds after the kill: what
        the check printed until then stays in its logs (#963), and the check's `tail` says some of its processes may
        still be running (a timeout: after its usual `timed out after Ns`).
-       On Linux (#959) ccx does not end such a process either, but says it is left. Each check's environment
-       carries a variable of its own, `CCX_CHECK_TREE` (a new random value every time; a check run by a ccx
-       inside another check keeps the outer value and adds its own after a colon). After a timeout or a stop ccx
-       looks through `/proc`, read only and for at most 2 seconds, for processes started since the check began
-       that still carry this check's value, and the `tail` says how many: `N process(es) it started are still
-       running (ccx did not end them; see check.tree_job in run.json)` (`at least N`, or `ccx could not finish
-       checking`, when the 2 seconds ran out). Their pids, start times and program names (`comm`, at most 15
-       characters) are only in the run record's `check.tree_job`, never in the `tail`, which also goes into a
-       sub-agent's retry prompt. The list may hold a process this check did not start (one that a service
-       manager, or a server the check started, launched for someone else with the check's environment), and a pid
-       may have been reused since: check the start time and name (`ps -o pid,lstart,comm -p <pid>`) before ending
-       any. Costs: a timeout or a stop may take up to 2 seconds longer; the check sees one more environment
-       variable whose value changes every run (a tool that snapshots the environment or keys a cache on all of it
-       sees a change); ccx reads the environment of the same user's processes started during the check (read
-       only; with AppArmor this may log denials). A process that cleared its environment (`env -i`, `sudo`) is
-       not found; to leave one out on purpose, start it with `env -u CCX_CHECK_TREE <command>`. Where `/proc`
-       cannot be read as ccx's own (another pid namespace's `/proc`, no `NSpid` line before Linux 4.1, no
-       `dir_fd`), nothing is looked at, the `tail` is as before, and `check.tree_job` says why on every check,
-       also one that ends normally. Other POSIX systems (macOS) are as before.
+       On Linux (#959) ccx does not end such a process either, but says it is left. Each check's environment carries a
+       variable of its own, `CCX_CHECK_TREE` (a new random value every time; a check run by a ccx inside another check
+       keeps the outer value and adds its own after a colon). After a timeout or a stop ccx looks through `/proc`, read
+       only and for at most 2 seconds, for processes started since the check began that still carry this check's value
+       and are not in the process group the kill reached, and the `tail` says how many: `at least N process(es) it
+       started are still running (ccx did not end them; pids and start times under tree_job in this check's record)` (or
+       `ccx could not finish checking for processes it started`, when it found none and the look did not finish). The
+       number is a lower bound: a process is missed when it dropped the variable (`env -i`, `sudo`, a tool such as tox
+       that passes on only some variables, a unit started with `systemd-run`), when ccx may not read it (another user's,
+       or not dumpable) or when it overwrote its own initial environment. Their pids, start times and program names
+       (`comm`, at most 15 characters) are only in the check's record, never in the `tail`, which also goes into a
+       sub-agent's retry prompt: `check.tree_job` in a run's `run.json`, `check_result.tree_job` in a relay record, and
+       `check.tree_job` in the row `ccx q accept` prints and in its ledger event. The list may hold a process this check
+       did not start (one that a service manager, or a server the check started, launched for someone else with the
+       check's environment), and a pid may have been reused since: check the start time and name (`ps -o pid,lstart,comm
+       -p <pid>`) before ending any. Costs: a timeout or a stop may take up to 2 seconds longer; the check sees one more
+       environment variable whose value changes every run (a tool that snapshots the environment or keys a cache on all
+       of it sees a change); ccx reads the environment of the same user's processes started during the check (read only;
+       with AppArmor this may log denials). To leave a process out on purpose, start it with `env -u CCX_CHECK_TREE
+       <command>` (a whole shell line: `env -u CCX_CHECK_TREE sh -c '...'`). Where `/proc` cannot be read as ccx's own
+       (another pid namespace's `/proc`, no `NSpid` line before Linux 4.1, no `dir_fd`), nothing is looked at, the
+       `tail` is as before, and `check.tree_job` says why on every check, also one that ends normally. Other POSIX
+       systems (macOS) are as before.
      - No check ran and the review had not begun: the finished work stands as it was (`finished`, `ok`, exit code 0,
        result as the sub-agent gave it), no review starts, and the record says so (`stop_requested: true`,
        `review_skip.stopped`).
