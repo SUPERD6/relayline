@@ -116,10 +116,15 @@ def log_lines(text: str) -> list[str]:
 def loads_line(line: str):
     """`json.loads` for one line of `read_log_text`. A line with a byte that was not UTF-8 is damaged even when the
     rest parses (that byte could sit inside a string), so it raises `json.JSONDecodeError` like any damaged line:
-    callers skip it as they skip other damaged lines, and no surrogate reaches print, JSON output or another file."""
+    callers skip it as they skip other damaged lines, and no surrogate reaches print, JSON output or another file.
+    A line nested so deep that `json.loads` runs out of recursion (RecursionError, not a ValueError) is damaged too
+    (#1033): it raises `json.JSONDecodeError` as well, without the line's text."""
     if _BAD_BYTE.search(line):
         raise json.JSONDecodeError("not valid UTF-8", "", 0)
-    return json.loads(line)
+    try:
+        return json.loads(line)
+    except RecursionError:
+        raise json.JSONDecodeError("nested too deep", "", 0) from None
 
 
 @contextmanager
