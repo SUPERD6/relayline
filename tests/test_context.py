@@ -152,6 +152,35 @@ class TestHint(Env):
         r = self.ccx("lead", "--hint", "--as", "claude", stdin="not json")
         self.assertEqual((r.returncode, r.stdout), (0, ""))
 
+    def hint_bytes(self, raw: bytes, codepage: str = "gbk"):
+        """`lead --hint` with raw stdin bytes, in a child whose text stdin is `codepage` (a Windows console)."""
+        import subprocess
+        e = {**self.env, "PYTHONIOENCODING": codepage}
+        return subprocess.run([sys.executable, str(self.ccx_entrypoint), "lead", "--hint", "--as", "claude"],
+                              cwd=self.work, env=e, capture_output=True, input=raw)
+
+    def test_hint_reads_utf8_hook_json_whatever_the_console_code_page(self):
+        d = self.work / "项目-中文"
+        d.mkdir()
+        f = transcript(d / "t.jsonl", 5, 300_000)
+        def hook(sid):                      # a new session each time: a session is hinted once
+            return json.dumps({"session_id": sid, "transcript_path": str(f), "prompt": "你好，世界"},
+                              ensure_ascii=False).encode("utf-8")
+        for cp in ("gbk", "cp1252"):
+            with self.subTest(codepage=cp):
+                r = self.hint_bytes(hook(cp), cp)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn(b"[ccx]", r.stdout)
+        r = self.hint_bytes(b"\xef\xbb\xbf" + hook("bom"))                                # a BOM is dropped
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(b"[ccx]", r.stdout)
+
+    def test_hint_empty_or_bad_input_stays_quiet(self):
+        for raw in (b"", b"not json", b"\xef\xbb\xbf", "{\"p\": \"你\"".encode("utf-8")):
+            with self.subTest(raw=raw):
+                r = self.hint_bytes(raw)
+                self.assertEqual((r.returncode, r.stdout), (0, b""), r.stderr)
+
     def test_lead_sessions_and_uninstall(self):
         transcript(self.home_claude / "projects" / "proj" / "s1.jsonl", 4, 250_000)
         r = self.ccx("lead", "--hours", "100000")

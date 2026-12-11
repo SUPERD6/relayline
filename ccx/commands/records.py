@@ -371,7 +371,14 @@ def cmd_lead(a) -> int:
         if minimal_context_on(p):
             return 0
         try:
-            data = json.loads(sys.stdin.read() or "{}") if not sys.stdin.isatty() else {}
+            # the hook's JSON as UTF-8 bytes (a BOM dropped), as `ccx turn` reads it: on Windows sys.stdin decodes
+            # with the console code page (GBK etc.), which garbles or rejects a non-ASCII path or prompt. Read here,
+            # not in a helper: the hook-timeout log names this frame.
+            data = {}
+            if not sys.stdin.isatty():
+                raw = getattr(sys.stdin, "buffer", None)
+                data = json.loads((raw.read().decode("utf-8-sig", "replace") if raw is not None else sys.stdin.read())
+                                  or "{}")
         except ValueError as e:
             data = {}
             hooktimeout.note(e, "hook input")
