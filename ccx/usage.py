@@ -376,7 +376,8 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
 
 
 def has_codex_session(session: str, compressed: bool = False, home: Path | None = None) -> bool:
-    """Whether a session file of this id is there; with `compressed`, a .zst one counts when it can be decoded."""
+    """Whether a session file of this id is there; with `compressed`, a .zst one counts unless every one of them was
+    left unread for want of a usable decoder (one that is damaged or timed out still counts, as before)."""
     if compressed:
         from . import rolloutcache
         compressed = rolloutcache.available()
@@ -386,7 +387,7 @@ def has_codex_session(session: str, compressed: bool = False, home: Path | None 
         return True
     if not found:
         return False
-    if rolloutcache.decoded():
+    if rolloutcache.decoded() and rolloutcache.decoder_usable():
         return True
     # Only compressed ones: a Node too old for them says so only when asked to read one.
     from .config import paths

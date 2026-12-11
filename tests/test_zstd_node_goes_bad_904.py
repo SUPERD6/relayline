@@ -95,3 +95,19 @@ def test_the_notes_say_could_not_be_read_in_full_once_something_was_read(fake, c
     assert cli.main(["trial", "report", "--markdown"]) in (0, None)
     out = capsys.readouterr().out
     assert "could not be read in full" in out and "were not read" not in out
+
+
+def test_an_old_lead_file_is_unmeasured_when_the_node_went_bad_after_a_good_batch(node_layer, capsys, monkeypatch):
+    """Something was decoded in this process, then the Node failed its check: the lead's old file cannot be read."""
+    p = Paths(Path(os.environ["CCX_HUB"]))
+    t = trial.start(p, 7)
+    for_the_fake_node(1, rollout(UUID.format(1)))
+    for_the_fake_node(2, rollout(UUID.format(2)))
+    old = for_the_fake_node(3, rollout(UUID.format(3)))
+    ts = time.time() - 2 * 86400
+    os.utime(old, (ts, ts))
+    delegated(p, t, "r1", UUID.format(3))
+    goes_bad_after_the_first_batch(monkeypatch)
+    [u] = run(capsys, "trial", "report")["unmeasured"]
+    assert u["why"].startswith("no lead turns found and no session file for it")
+    assert usage.has_codex_session(UUID.format(3), True) is False
