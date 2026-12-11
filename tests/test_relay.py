@@ -608,8 +608,8 @@ class TestRelay(Env):
             packet = self.capture()
             r = {"cmd": "x", "exit": -1, "passed": False, "seconds": 1.0, "tail": tail, **given}
             with patch.object(workspace, "run_check", return_value=r), patch.dict(os.environ, self.env):
-                out = relay.continue_packet(self.work, packet, "codex", 30, True, launch=True, check="python x.py",
-                                            check_timeout=1)
+                out = relay.continue_packet(self.work.resolve(), packet, "codex", 30, True, launch=True,
+                                            check="python x.py", check_timeout=1)
             printed = json.dumps(out)
             record = json.loads(Path(out["record"]).read_text(encoding="utf-8"))
             self.assertEqual((out["verification"], record["verification"]), ("fail", "fail"))
