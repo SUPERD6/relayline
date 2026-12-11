@@ -313,6 +313,7 @@ subprocess.Popen([sys.executable, "leaf.py"], start_new_session=True)   # ignore
 """
 HOLDER_CHECK = """\
 import os, subprocess, sys, time
+print("check-963-started", flush=True)
 subprocess.run([sys.executable, "mid.py"], check=True)
 while not os.path.exists("leaf-828b.pid"):
     time.sleep(0.05)
@@ -380,9 +381,10 @@ def test_a_process_holding_the_pipes_does_not_delay_the_return(tmp_path, how, jo
         else:
             assert result["returned"] - started < 35, result["returned"] - started
             assert (out["passed"], out["exit"]) == (False, -1), out
+        # what the check and the leaf printed is kept, also when ccx gave up on the held pipes (#963)
+        assert "check-963-started" in stdout_of(out) and "leaf-911-started" in stdout_of(out), stdout_of(out)
         if ended:
             assert still_alive(recorded(leaf)) == [], "the orphan outlived the check"
-            assert "leaf-911-started" in stdout_of(out)                         # its output is kept
             assert HINT not in out["tail"], out["tail"]
             if how == "timeout":
                 assert out["tail"] == "timed out after 10s", out["tail"]

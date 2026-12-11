@@ -2,10 +2,12 @@
 before the run and `ccx undo` (from delegate.py)."""
 from __future__ import annotations
 
+import codecs
 import difflib
 import glob
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -436,21 +438,117 @@ def missing_test_paths(cmd: str, cwd: Path) -> list[dict]:
     return out
 
 
-def _reap(proc) -> None:
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        pass
-    for name in ("stdout", "stderr"):
-        pipe, reader = getattr(proc, name), getattr(proc, name + "_thread", None)
-        # Windows: communicate() reads each pipe in a thread, and close() waits for that read to end, which is when
-        # whatever still holds the pipe exits (#911). Leave such a pipe to its (daemon) thread, which closes it
-        if reader is not None and reader.is_alive():
-            continue
+def _read_chunk(fd: int) -> bytes:
+    """One blocking read of a check's pipe (its own function, so a test can make it fail without touching `os.read`,
+    which Popen itself uses)."""
+    return os.read(fd, 65536)
+
+
+class _Pipe:
+    """One of a check's output pipes, read by a daemon thread of its own (#963), instead of communicate(), whose
+    Windows reader threads ccx could only find through a private Popen attribute (#912).
+    `f` is Popen's file object for the pipe, held here as long as the thread runs, so nothing closes it in another
+    thread while a read is blocked (on Windows that close waits for the read: #911/#912). From start() on only the
+    thread touches it: it reads `f.fileno()` in chunks and closes `f` once, at EOF or after an error (POSIX also once
+    dropped). The lock covers only the dropped flag and the kept chunks, never a read. When the thread ends it sets
+    `finished` and puts itself on `done` (shared by a command's two pipes), so _wait sees either reader end at once."""
+
+    def __init__(self, f, done: queue.Queue | None = None):
+        self.f, self.chunks, self.dropped, self.error, self.started = f, [], False, None, False
+        self.finished, self.done = False, queue.Queue() if done is None else done
+        self.encoding, self.errors = getattr(f, "encoding", None), getattr(f, "errors", None)   # None: binary mode
+        self.lock = threading.Lock()
+        self.thread = threading.Thread(target=self._read, daemon=True, name="ccx-check-pipe")
+
+    def start(self) -> None:
+        self.started = True                        # set first: once the thread may run, only it closes f
         try:
-            pipe and pipe.close()
-        except OSError:
+            self.thread.start()
+        except RuntimeError:                       # "can't start new thread": no thread, so f is ours to close. Not on
+            self.started = False                   # a Ctrl-C inside start(): the thread may run already, f stays its
+            self._close()
+            raise
+
+    def _close(self) -> None:
+        try:
+            self.f.close()
+        except Exception:  # noqa: BLE001
             pass
+
+    def _read(self) -> None:
+        sel = None
+        try:
+            fd = self.f.fileno()
+            if os.name != "nt":                    # POSIX: wake up now and then, so a dropped pipe is closed, as before
+                import selectors
+                sel = (selectors.PollSelector if hasattr(selectors, "PollSelector") else selectors.SelectSelector)()
+                sel.register(fd, selectors.EVENT_READ)
+            while True:
+                if sel is not None:
+                    if self.dropped:
+                        break
+                    if not sel.select(0.2):
+                        continue
+                data = _read_chunk(fd)
+                if not data:
+                    break
+                with self.lock:
+                    if not self.dropped:           # Windows: drained to EOF after a give-up, as before, but not kept
+                        self.chunks.append(data)
+        except Exception as e:  # noqa: BLE001 — raised by the main thread (_wait), not printed by this one
+            self.error = e
+        finally:
+            try:
+                if sel is not None:
+                    sel.close()
+            finally:
+                self._close()
+                self.finished = True               # after `error` and the close: _wait reads them once it sees this
+                self.done.put(self)
+
+    def take(self) -> bytes:
+        """Everything kept so far; the list is emptied, so the chunks and the joined bytes never both stay."""
+        with self.lock:
+            data, self.chunks = b"".join(self.chunks), []
+        return data
+
+    def drop(self) -> bytes:
+        """Give up on the pipe: what was kept, and from now on nothing is. A pipe no thread reads is closed here."""
+        with self.lock:
+            self.dropped = True
+            data, self.chunks = b"".join(self.chunks), []
+        if not self.started:
+            self._close()
+        return data
+
+    def text(self, data: bytes, complete: bool):
+        """`data` as text mode gives it: decoded at once, then universal newlines (Popen._translate_newlines, and what
+        TextIOWrapper.read() gives). Output cut by a give-up (`complete` False) leaves out a character cut at its end."""
+        if self.encoding is None:
+            return data
+        if complete:
+            s = data.decode(self.encoding, self.errors)
+        else:
+            s = codecs.getincrementaldecoder(self.encoding)(self.errors).decode(data, final=False)
+        return s.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _wait(proc, pipes, end: float) -> None:
+    """communicate()'s wait: both pipes to EOF, then the process; TimeoutExpired at `end` (monotonic). Whichever reader
+    ends first is seen at once (through `done`), and its error, if any, is raised then, even while the other pipe is
+    still open. The order matters: the process is reaped only once both pipes are done, so after a timeout or a
+    reader's error it is not reaped yet and the kill that follows cannot reach a reused pid (POSIX)."""
+    while True:
+        for p in pipes:
+            if p.finished and p.error is not None:
+                raise p.error
+        if all(p.finished for p in pipes):
+            break
+        try:
+            pipes[0].done.get(timeout=max(0.0, end - time.monotonic()))
+        except queue.Empty:
+            raise subprocess.TimeoutExpired(proc.args, None) from None
+    proc.wait(max(0.0, end - time.monotonic()))
 
 
 class _Stopped(Exception):
@@ -461,22 +559,27 @@ class _Stopped(Exception):
         self.stdout, self.stderr, self.started = stdout, stderr, started
 
 
-def _end_tree(proc, job=None) -> tuple:
-    """Kill the tree under a process this `Popen` started and collect its output; (None, None) if something outside
-    the tree still holds the pipes. The tree first, while its parent links still lead from proc.pid to everything
-    under it (a child started before the job took the root is reached only that way), then the job, which also
-    holds the orphans those links no longer reach (#911)."""
+def _end_tree(proc, job, pipes) -> bool:
+    """Kill the tree under a process this `Popen` started, then wait up to 5 s for its pipes and itself; True if ccx
+    gave up on that (something outside the tree still holds a pipe, a reader failed, or the root did not exit), when
+    the output collected is what had arrived. The tree first, while its parent links still lead from proc.pid to
+    everything under it (a child started before the job took the root is reached only that way), then the job, which
+    also holds the orphans those links no longer reach (#911)."""
     from .runners import _tree_job_end, kill_tree
 
     kill_tree(proc.pid)
     if job is not None:
         _tree_job_end(job)
     try:
-        return proc.communicate(timeout=5)
-    except subprocess.TimeoutExpired:
+        _wait(proc, pipes, time.monotonic() + 5)
+        return False
+    except Exception:  # noqa: BLE001 — a timeout or a reader's error: either way the output may be incomplete
         proc.kill()
-        _reap(proc)
-        return None, None
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+        return True
 
 
 def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_file: Path | None = None,
@@ -486,27 +589,29 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_fil
     The child gets its own process group (runners.group_flags) so kill_tree can stop it and everything under it.
     Raises TimeoutExpired carrying the output collected so far, like subprocess.run. With `stop_file` (#828), the file
     appearing ends the same tree and raises _Stopped; if it is there already, nothing is started. A command that ended
-    by itself keeps its result.
+    by itself keeps its result. Output is read by ccx's own threads (_Pipe, #963), as text mode gives it; no `input`
+    and no stdin pipe.
     Windows (#911): the child is also put in a Job Object right after it starts, so ending the tree also ends an orphan
     whose parent already exited, which `taskkill /T` cannot find. A command that ends normally leaves what it started
     running. If the job cannot be made or joined, the kill is today's alone, and the returned CompletedProcess or the
     raised exception carries `tree_job` (why). Known limits: a process that left the tree before the job held the root
     (a tiny window right after the start) or that the job does not hold (POSIX: one that called setsid, #959) is not
-    killed, and if it holds the pipes the partial output is dropped (None). A root that already ended cannot join, so
-    the children it started are outside the job and no `tree_job` is left. If a join fails for another reason and the
-    root ends just before the poll() that checks for this, that real fallback is taken for an ended root and leaves no
-    `tree_job` either. A second Ctrl-C inside the `finally` below can still skip its end of the job."""
+    killed. If it holds the pipes, ccx gives up waiting about 5 s after the kill: the exception carries what had arrived
+    and `gave_up` True (also when a reader failed or the root did not exit by then). A root that already ended cannot
+    join, so the children it started are outside the job and no `tree_job` is left. If a join fails for another reason
+    and the root ends just before the poll() that checks for this, that real fallback is taken for an ended root and
+    leaves no `tree_job` either. A second Ctrl-C inside the `finally` below can still skip its end of the job."""
     from .runners import _tree_job_add, _tree_job_close, _tree_job_end, _tree_job_new, group_flags, kill_tree
 
-    assert capture_output
+    assert capture_output and "input" not in kwargs and kwargs.get("stdin") is not subprocess.PIPE
     if stop_file is not None and stop_file.exists():
         raise _Stopped(started=False)
     job, why = _tree_job_new()                     # before Popen: only the join is left between the start and the job
     finished = False
     try:
         proc = subprocess.Popen(*popen_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **group_flags(), **kwargs)
-        note, stopped = "", False
-        try:                                       # the join is inside: a Ctrl-C during it still kills and reaps
+        note, stopped, timed_out, gave_up, pipes = "", False, False, False, ()
+        try:                                       # the join and the readers are inside: a Ctrl-C still kills and reaps
             if job is not None:
                 why = _tree_job_add(job, proc.pid)
                 if why:
@@ -517,38 +622,58 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_fil
                     j, job = job, None             # cleared first: a Ctrl-C here never ends or closes it twice
                     _tree_job_close(j)
             note = f"unavailable ({why})" if why else ""
+            # the readers only after the join, so nothing comes between the start and the job (#911); until they
+            # exist, `pipes` is empty and a Ctrl-C closes the two pipes below, no thread reading them
+            done = queue.Queue()
+            pipes = (_Pipe(proc.stdout, done), _Pipe(proc.stderr, done))
+            for p in pipes:
+                p.start()
             if stop_file is None:
-                out, err = proc.communicate(timeout=timeout)
+                _wait(proc, pipes, time.monotonic() + timeout)
                 finished = True
             else:
                 end = time.monotonic() + timeout
                 while True:
                     try:
-                        out, err = proc.communicate(timeout=max(0.0, min(STOP_POLL_SEC, end - time.monotonic())))
+                        _wait(proc, pipes, time.monotonic() + max(0.0, min(STOP_POLL_SEC, end - time.monotonic())))
                         finished = True
                         break
                     except subprocess.TimeoutExpired:
                         # no poll() / wait() before the kill: until it is reaped, proc.pid is no other process's
                         if stop_file.exists():
                             stopped = True
-                            out, err = _end_tree(proc, job)
+                            gave_up = _end_tree(proc, job, pipes)
                             break
                         if time.monotonic() >= end:
                             raise
         except subprocess.TimeoutExpired:
-            out, err = _end_tree(proc, job)
-            e = subprocess.TimeoutExpired(proc.args, timeout, output=out, stderr=err)
-            e.tree_job = note
-            raise e from None
-        except BaseException:                      # e.g. Ctrl-C: the new group no longer shares our terminal
+            gave_up, timed_out = _end_tree(proc, job, pipes), True
+        except BaseException:                      # e.g. Ctrl-C (the new group no longer shares our terminal), a reader
             kill_tree(proc.pid)
             if job is not None:
                 _tree_job_end(job)
-            _reap(proc)
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                pass
+            for p in pipes:
+                p.drop()
+            if not pipes:                          # before the readers existed: nothing reads these pipes
+                for f in (proc.stdout, proc.stderr):
+                    try:
+                        f.close()
+                    except Exception:  # noqa: BLE001
+                        pass
             raise
+        # decoded only here: the process may be reaped, and an error now must not reach the kill_tree above
+        out, err = (p.text(p.drop(), False) if gave_up else p.text(p.take(), True) for p in pipes)
+        if timed_out:
+            e = subprocess.TimeoutExpired(proc.args, timeout, output=out, stderr=err)
+            e.tree_job, e.gave_up = note, gave_up
+            raise e from None
         if stopped:
             e = _Stopped(out, err)
-            e.tree_job = note
+            e.tree_job, e.gave_up = note, gave_up
             raise e
         r = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
         r.tree_job = note
@@ -751,7 +876,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
             tail = (stdout + stderr)[-tail_chars:]
     except subprocess.TimeoutExpired as e:
         tree_job = getattr(e, "tree_job", None)
-        held = e.stdout is None             # something outside the tree held the pipes: what it printed is lost
+        held = bool(getattr(e, "gave_up", False))   # ccx gave up waiting (#963): e.g. a process outside held a pipe
         stdout = e.stdout or b""
         stderr = e.stderr or b""
         stdout = stdout.decode("utf-8", errors="replace") if isinstance(stdout, bytes) else stdout
@@ -765,7 +890,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         stdout, stderr, code = e.stdout or "", e.stderr or "", -1
         after = f"after {time.perf_counter() - t0:.0f}s" if e.started else "before the check started"
         tail = f"stopped by `ccx stop` {after}: no verdict"
-        if e.started and e.stdout is None:       # the pipes stayed open: something outside the tree holds them
+        if e.started and getattr(e, "gave_up", False):   # gave up waiting (#963): e.g. something outside holds a pipe
             tail += "; some of its processes may still be running"
     except OSError as e:
         # Only the new missing-Bash case is recoverable, including an executable
