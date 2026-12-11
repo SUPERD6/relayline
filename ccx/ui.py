@@ -87,7 +87,7 @@ from . import queue as wq
 from .config import Paths, claude_home, codex_home, load_config
 from .ledger import is_eval
 from .usage import _ts
-from .workspace import UndoRecordError, _names_of, _unquote
+from .workspace import UndoRecordError, _names_of
 from .runners import exe_path
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
@@ -710,15 +710,15 @@ def undo_preview(p: Paths, run_id: str) -> dict:
                           f"touch: `ccx undo {run_id}` in a terminal lists it first")
     fold = (lambda s: s.casefold()) if os.name == "nt" else (lambda s: s)
     mine = {fold(c["path"]) for c in own}
-    touched = [_unquote(x) for x in [*dry["restore"], *dry["move_aside"]]]
+    touched = [*dry["restore"], *dry["move_aside"]]      # real names already (git -z), not C-quoted (#1034)
     extra = [x for x in touched if fold(x) not in mine]
     if extra:
         more = f" and {len(extra) - 5} more" if len(extra) > 5 else ""
         raise LookupError(f"undo would also put back files this run did not leave changed ({', '.join(extra[:5])}"
                           f"{more}): a later commit, your own edits or another run's work. `ccx undo {run_id}` in a "
                           "terminal lists everything first; undo there if that is what you want")
-    return {"restore": [_unquote(x) for x in dry["restore"]][:UNDO_LIST_MAX],
-            "move_aside": [_unquote(x) for x in dry["move_aside"]][:UNDO_LIST_MAX],
+    return {"restore": list(dry["restore"])[:UNDO_LIST_MAX],
+            "move_aside": list(dry["move_aside"])[:UNDO_LIST_MAX],
             "chain_from": dry.get("chain_from")}
 
 
