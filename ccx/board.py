@@ -18,7 +18,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ghpriv, ledger, memory
+from . import ghpriv, hooktimeout, ledger, memory
 
 VENDORS = ("claude", "codex", "deepseek")
 ALIASES = {"dsh": "deepseek", "deepseek-codex": "deepseek", "human": "user", "person": "user"}
@@ -419,13 +419,15 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS) -> str:
             out.append(ln)
             used += len(ln)
         parts.append("\n".join(out))
-    for step in (lambda: context_changes(root, reader), lambda: project.delta_text(root, vendor_of(reader))):
+    for name, step in (("shared document", lambda: context_changes(root, reader)),
+                       ("project notes", lambda: project.delta_text(root, vendor_of(reader)))):
         try:
             extra = step()
         except Exception as e:  # noqa: BLE001 — the messages above are marked read: losing them here is for good (#889)
             if not parts:
                 raise
             print(f"ccx turn: a step failed, showing the rest ({type(e).__name__})", file=sys.stderr)
+            hooktimeout.note(e, name)
             continue
         if not extra:
             continue

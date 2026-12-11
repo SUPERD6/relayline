@@ -36,6 +36,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import hooktimeout
+
 SOCK = "CLAUDE_CODE_MESSAGING_SOCKET"
 TOKEN = "CLAUDE_CODE_MESSAGING_TOKEN"
 MAX_LINE = 600                  # one line: the recap and where the rest is
@@ -243,9 +245,14 @@ def take(p, agent: str, session: str | None, cwd: Path | None = None) -> list[st
     for f in sorted(d.glob("*.json")):
         try:
             n = json.loads(f.read_text(encoding="utf-8"))
-            if not isinstance(n, dict) or now - float(n.get("ts") or 0) > KEEP_SEC:
-                raise ValueError("stale, or not a notice")
-        except (OSError, ValueError, TypeError):
+            if not isinstance(n, dict):
+                raise ValueError("not a notice")
+            stale = now - float(n["ts"]) > KEEP_SEC
+        except (OSError, ValueError, TypeError, KeyError) as e:
+            if _rm(f):                          # said only when it is gone, or it would be said every turn (#971)
+                hooktimeout.note(e, "damaged run notice")
+            continue
+        if stale:                               # the ordinary end of a notice nobody came for
             _rm(f)
             continue
         if n.get("lead") != me:                 # stored as the tool it runs in (_vendor)
@@ -261,8 +268,9 @@ def take(p, agent: str, session: str | None, cwd: Path | None = None) -> list[st
                 continue
             except TypeError as e:              # a damaged folder: dropped, or it would fail every turn (#972).
                 # Dropped on purpose, not shown to "the first lead": that could be another folder's session
-                _rm(f)
                 print(f"ccx: a damaged run notice was skipped ({type(e).__name__})", file=sys.stderr)
+                if _rm(f):
+                    hooktimeout.note(e, "damaged run notice")
                 continue
         if _rm(f):                            # shown only when it could be taken away (else it would show every turn)
             out.append(str(n.get("line") or ""))

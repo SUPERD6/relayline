@@ -440,7 +440,7 @@ def worktree_row(p: Paths) -> tuple[str, str]:
 # their state is not ok (then they say what to do). Walkthrough 2026-10-29: a new user asked what "routing prior"
 # and "tier policy" meant and whether to do something about them.
 INTERNAL_ROWS = ("python", "tiers.toml", "ccx config", "hub format", "hub layout", "routing prior", "tier policy",
-                 "hook timeouts")
+                 "hook timeouts", "hook errors")
 
 
 def shown_rows(rows: list[tuple[str, str, str]], verbose: bool) -> list[tuple[str, str, str]]:
@@ -594,6 +594,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         add("Codex SessionStart hook", "ok (trust once via /hooks)" if has else _absent("codex"), str(ct))
     from . import hooktimeout
     add("hook timeouts", *hooktimeout.doctor_row(p))
+    add("hook errors", *hooktimeout.errors_row(p))
     from . import zstdlines
     add("zstd decoder", "info", zstdlines.describe())     # which one would read compressed Codex sessions (#904)
     if find_bin("codex"):
