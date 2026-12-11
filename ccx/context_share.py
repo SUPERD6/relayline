@@ -233,13 +233,17 @@ def events_dsh(lines: list[str]) -> list[dict]:
 
 # ------------------------------------------------------------------ dsh: compressed session files
 # The script walks the zstd frame format itself (frame header, block headers, checksum, skippable frames) to find where
-# each frame ends, and decodes every frame on its own. It does not look for the magic number 28 b5 2f fd: those four
-# bytes can also sit inside a frame's compressed data, and a cut there made both halves undecodable (#994). A frame that
-# will not decode, or a file that ends inside one, is not in the output; stderr then says `ccx-bad-frames N` (a count,
-# never content), and the exit code stays 0. One line, no double quote, no newline, no percent sign and no
-# exclamation mark: a node that is a Windows .cmd shim goes through cmd.exe (tests/test_zstd_rollouts_904.py checks).
+# each frame ends, and decodes every frame on its own. It does not look for the magic number 28 b5 2f fd to cut the file:
+# those four bytes can also sit inside a frame's compressed data, and a cut there made both halves undecodable (#994).
+# Only after something has gone wrong (bytes that are not a frame, a damaged header or block length, a frame that does
+# not decode) does it look for the next magic number to go on from; failures in a row count as one. A frame that will
+# not decode, or a file that ends inside one, is not in the output; stderr then says `ccx-bad-frames N` (a count, never
+# content), and the exit code stays 0. A Node without zlib zstd exits with 3 (dsh_lines then gives None). One line, no
+# double quote, no newline, no percent sign and no exclamation mark: a node that is a Windows .cmd shim goes through
+# cmd.exe (tests/test_dsh_frames_994.py checks).
 _DECODE_JS = " ".join(x.strip() for x in r"""
 const z=require('zlib'),fs=require('fs');
+if(typeof z.zstdDecompressSync==='function'){}else process.exit(3);
 const b=fs.readFileSync(process.argv[1]);
 function end(s){
   if(s+4>b.length)return -1;
@@ -262,13 +266,21 @@ function end(s){
   }
   return -1
 }
-let p=0,bad=0,o=[];
+const M=Buffer.from([0x28,0xb5,0x2f,0xfd]);
+let p=0,bad=0,run=false,o=[];
 while(p<b.length){
   const e=end(p);
-  if(e<0){bad++;break}
-  if((b.readUInt32LE(p)>>>4)===0x184D2A5){p=e;continue}
-  try{o.push(z.zstdDecompressSync(b.subarray(p,e)))}catch(x){bad++}
-  p=e
+  let ok=e>=0;
+  if(ok){
+    if((b.readUInt32LE(p)>>>4)===0x184D2A5){p=e;continue}
+    try{o.push(z.zstdDecompressSync(b.subarray(p,e)))}catch(x){ok=false}
+  }
+  if(ok){run=false;p=e;continue}
+  if(run===false)bad++;
+  run=true;
+  const n=b.indexOf(M,p+1);
+  if(n<0)break;
+  p=n
 }
 process.stdout.write(Buffer.concat(o));
 if(bad>0)process.stderr.write('ccx-bad-frames '+bad+'\n')
@@ -508,12 +520,15 @@ def for_run(p, cfg: dict, caller: str, lead_session: str | None, cwd: Path) -> t
     if f is None or (not lead_session and time.time() - f.stat().st_mtime > RECENT_SEC):
         return "", {"source": None, "why": "the lead's session file was not found"}
     dropped: list[str] = []
-    raw_evs = read_events(caller, f) or []
-    unreadable = getattr(raw_evs, "unreadable_frames", 0)
-    evs = drop_lead_only(raw_evs, dropped)
+    raw_evs = read_events(caller, f)
+    unreadable = getattr(raw_evs, "unreadable_frames", 0)         # before `or []`: an empty Counted is falsy
+    evs = drop_lead_only(raw_evs or [], dropped)
     dropped = list(dict.fromkeys(dropped))              # an ask's sentence also comes back as its decision event
     if not evs:
-        return "", {"source": str(f), "why": "nothing readable in the lead's session", "lead_only_dropped": dropped}
+        meta0 = {"source": str(f), "why": "nothing readable in the lead's session", "lead_only_dropped": dropped}
+        if unreadable:
+            meta0["unreadable_frames"] = unreadable
+        return "", meta0
     sid = lead_session or (f.parent.name if caller == "deepseek" else f.stem)
     dedupe = setting(cfg, "dedupe", False) is True
     stats: dict = {}

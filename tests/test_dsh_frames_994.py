@@ -130,3 +130,109 @@ def test_without_a_node_nothing_changes(tmp_path, monkeypatch):
 def test_the_script_is_one_plain_line():
     s = cs._DECODE_JS
     assert not any(c in s for c in '\n"%!')
+
+# --- the frame format's other branches (header descriptor 0x24, RLE block, skippable frame, cuts) and going on after damage
+def L(n: int) -> str:
+    return jl(n).decode().rstrip("\n")
+
+
+def rle_frame(byte: bytes, n: int) -> bytes:
+    """One RLE block (type 1, one byte stands for n): the block header says n, the block itself is 1 byte long."""
+    return b"\x28\xb5\x2f\xfd\x00\x38" + (1 | 1 << 1 | n << 3).to_bytes(3, "little") + byte
+
+
+def skippable(content: bytes) -> bytes:
+    return b"\x50\x2a\x4d\x18" + len(content).to_bytes(4, "little") + content
+
+
+def checksum_frame() -> tuple[bytes, list[str]]:
+    from test_zstd_rollouts_904 import CHECKSUM_LINES, _checksum_frame     # Single_Segment frame, descriptor 0x24
+    return _checksum_frame(), CHECKSUM_LINES
+
+
+def test_a_single_segment_frame_with_a_checksum(need_node, tmp_path):
+    frame, want = checksum_frame()
+    assert frame[4] == 0x24
+    got = cs.dsh_lines(write(tmp_path, raw_zstd(jl(1)) + frame + raw_zstd(jl(3))))
+    assert list(got) == [L(1), *want, L(3)] and got.unreadable_frames == 0
+
+
+def test_an_rle_block_and_a_skippable_frame_between_good_frames(need_node, tmp_path):
+    data = raw_zstd(jl(1)) + skippable(b"made-up " + MAGIC + b" payload") + rle_frame(b"a", 5) + rle_frame(b"\n", 2) + raw_zstd(jl(3))
+    got = cs.dsh_lines(write(tmp_path, data))
+    assert list(got) == [L(1), "aaaaa", "", L(3)] and got.unreadable_frames == 0
+
+
+def test_a_cut_inside_the_checksum_or_inside_the_frame_header(need_node, tmp_path):
+    frame, want = checksum_frame()
+    got = cs.dsh_lines(write(tmp_path, raw_zstd(jl(1)) + frame[:-2]))
+    assert list(got) == [L(1)] and got.unreadable_frames == 1
+    got = cs.dsh_lines(write(tmp_path, raw_zstd(jl(1)) + MAGIC + b"\x00"))
+    assert list(got) == [L(1)] and got.unreadable_frames == 1
+
+
+def test_bytes_before_the_first_frame_do_not_hide_the_frames(need_node, tmp_path):
+    got = cs.dsh_lines(write(tmp_path, b"not a frame" + raw_zstd(jl(1)) + raw_zstd(jl(2))))
+    assert list(got) == [L(1), L(2)] and got.unreadable_frames == 1
+
+
+def test_bytes_between_two_frames_do_not_hide_the_next_one(need_node, tmp_path):
+    got = cs.dsh_lines(write(tmp_path, raw_zstd(jl(1)) + b"junk" * 5 + raw_zstd(jl(2)) + raw_zstd(jl(3))))
+    assert list(got) == [L(1), L(2), L(3)] and got.unreadable_frames == 1
+
+
+def half_frame() -> bytes:
+    """What a crash in the middle of a write leaves: a compressed block that announces 100 bytes and has 20."""
+    return b"\x28\xb5\x2f\xfd\x00\x38" + (1 | 2 << 1 | 100 << 3).to_bytes(3, "little") + b"\xff" * 20
+
+
+def test_a_half_written_frame_followed_by_later_appends(need_node, tmp_path):
+    data = raw_zstd(jl(1)) + half_frame() + raw_zstd(jl(2)) + raw_zstd(jl(3))
+    got = cs.dsh_lines(write(tmp_path, data))
+    assert list(got) == [L(1), L(2), L(3)] and got.unreadable_frames == 1
+    long_next = raw_zstd(b"".join(jl(n) for n in range(10, 30)))             # longer than what the half frame announced
+    got = cs.dsh_lines(write(tmp_path, raw_zstd(jl(1)) + half_frame() + long_next))
+    assert list(got) == [L(1), *(L(n) for n in range(10, 30))] and got.unreadable_frames == 1
+
+
+def test_a_bad_block_type_or_two_bad_stretches(need_node, tmp_path):
+    bad_type = b"\x28\xb5\x2f\xfd\x00\x38" + (1 | 3 << 1).to_bytes(3, "little")      # reserved block type
+    data = raw_zstd(jl(1)) + bad_type + raw_zstd(jl(2)) + b"xx" + raw_zstd(jl(3))
+    got = cs.dsh_lines(write(tmp_path, data))
+    assert list(got) == [L(1), L(2), L(3)] and got.unreadable_frames == 2
+    got = cs.dsh_lines(write(tmp_path, raw_zstd(jl(1)) + b"junk" + garbage_frame() + b"junk"))   # in a row: one count
+    assert list(got) == [L(1)] and got.unreadable_frames == 1
+
+
+def test_for_run_meta_has_the_count_when_every_frame_is_bad(need_node, tmp_path, monkeypatch):
+    f = write(tmp_path, garbage_frame() + garbage_frame())
+    monkeypatch.setattr(cs, "find", lambda *a, **k: f)
+    monkeypatch.setattr(cs, "_sub_sessions", lambda p: set())
+    text, meta = cs.for_run(None, {}, "dsh", "s-1", tmp_path)
+    assert text == "" and meta["why"] == "nothing readable in the lead's session"
+    assert meta["unreadable_frames"] == 1
+    f.write_bytes(raw_zstd(b""))                       # nothing wrong, nothing in it: no key
+    assert "unreadable_frames" not in cs.for_run(None, {}, "dsh", "s-1", tmp_path)[1]
+
+
+def test_a_node_without_zlib_zstd_is_no_decoder(need_node, tmp_path, monkeypatch):
+    pre = tmp_path / "nozstd.js"
+    pre.write_text("require('zlib').zstdDecompressSync=undefined;\n", encoding="ascii")
+    monkeypatch.setenv("NODE_OPTIONS", f"--require {pre.as_posix()}")
+    f = write(tmp_path, raw_zstd(jl(1)))
+    assert cs.dsh_lines(f) is None and cs.read_events("dsh", f) is None
+    monkeypatch.setattr(cs, "find", lambda *a, **k: f)
+    monkeypatch.setattr(cs, "_sub_sessions", lambda p: set())
+    out = cs.peek(None, "dsh", tmp_path)
+    assert out["ok"] is False and "no Node >= 22.15" in out["why"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a node that is a .cmd shim only exists on Windows")
+def test_a_real_node_behind_a_cmd_shim_reads_the_session(need_node, tmp_path, monkeypatch):
+    real = cs._node()[0]
+    shim = tmp_path / "shim" / "node.cmd"
+    shim.parent.mkdir()
+    shim.write_text("@" + " ".join(f'"{x}"' for x in real) + " %*\r\n", encoding="ascii")
+    monkeypatch.setattr(cs, "_node", lambda: ([str(shim)], {}))
+    got = cs.dsh_lines(write(tmp_path, raw_zstd(jl(1)) + garbage_frame() + raw_zstd(jl(3))))
+    assert list(got) == [L(1), L(3)] and got.unreadable_frames == 1
