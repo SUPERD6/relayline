@@ -24,7 +24,7 @@ mode = os.environ.get("FAKE_NODE_MODE", "")
 if mode == "silent":
     sys.exit(0)
 if mode == "nozstd":
-    out.write(b"@@nozstd\n")
+    out.write(b"@@nozstd selfcheck\n")
     out.flush()
     sys.exit(3)
 

@@ -62,7 +62,7 @@
      的 Node（>= 22.15，找法同 `context_share._node`）：一个进程解一批文件，回传带长度前缀的块（`@@data <i> <n>`、
      `@@end <i> ...`），所以行里无论写什么都不会被当成协议。`decoder_available()` 不起任何进程；
      `CCX_ZSTD_DECODER=none` 让它回答“没有”。
-   - 两条路线都把一个文件当一条流解（多个 frame 算同一个文件）、只按 `\n` 切行、留下带 needle 的行，再在 Python 里过滤
+   - 两条路线都把多个 frame 算同一个文件、只按 `\n` 切行、留下带 needle 的行，再在 Python 里过滤
      一遍，所以结果不取决于 Node 自己有没有过滤。超过 `max_line` 的行从不整行读入：前 4 KB 里有 needle 才算命中
      （`partial long_needle`），否则丢掉并计数。0 字节的文件是 `ok`、没有行；被截断的是 `partial truncated`，带截断前
      读到的整行（读到多少因解码器而异）；不是 zstd 是 `fail corrupt`；打不开是 `fail unreadable`。
@@ -71,8 +71,14 @@
      没收到 `@@end` 的文件换新进程单独再试一次（仍不行记 `fail crash`），它后面的文件换另一个进程继续；一个字节的有效输出
      都没有（第一个字节不是 `@@`、或 Node 没有 zstd）算 `no_decoder`。
      Python 路线只能在两次读之间看时钟，所以卡在一次读里永远不返回时总时限管不到（Node 的看门狗不管进程在做什么都能结束它）。
-     最后一个 frame 之后的多余字节：Node 忽略（Node v26.14.0 实测），Python 3.14.4 的 `ZstdFile` 抛 `ZstdError`（实测），
-     所以同一个文件在一条路线上是 `ok`、在另一条上是 `fail corrupt`；真实 Codex 文件里有没有这种字节没查。
+     哪些 Node 可用（#904，在 CI 上查出来的）：Node v22.23.5（Windows runner 镜像自带的就是它）的 zlib zstd 流只读
+     文件的第一个 frame、对被截断的输入也不报错（探针：`scripts/probe_node_zstd.js`；两个 frame 只出了 12 字节里的 5 个，
+     截断的 frame 没有错误），而 v24.22.3 和 v26.14.0 是对的。所以 Node 脚本两件事都不指望流：它自己按 frame 格式走
+     （frame 头、块头、校验和、可跳过的 frame；从不搜魔数，数据里可能出现魔数），每个 frame 交给一个新的流，文件在
+     frame 之间以外的任何地方结束就算 `truncated`；不是 frame 的字节算 `corrupt`，和 Python 路线一致（Python 3.14.4
+     实测：截断的文件抛 `EOFError`，末尾多余字节抛 `ZstdError`，多个 frame 读成一个）。另外它先跑一个内置的两帧样本；
+     没过的 Node 回 `@@nozstd selfcheck`，本进程里之后都当没有解码器，`describe()` 说明原因。`ccx doctor` 不起 Node，
+     所以要等第一次真解码之后才知道。CI 的 `zstd-node` 作业在 Node 22、24 和 runner 镜像自带的 Node 上跑解码测试。
      Node 路线里，一个文件等调用方取走上一个结果的时间也算进它的 300 秒。
      Node 脚本避开 `"`、`%`、`!`，因为 `.cmd` 外壳会让脚本经过 cmd.exe（开了延迟展开时 `!` 会被改）；脚本被改坏时安全地失败：
      没有输出，算 `no_decoder`。

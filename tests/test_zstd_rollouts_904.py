@@ -130,6 +130,75 @@ def test_several_frames_are_one_file(route, tmp_path):
     assert r.status == "ok" and r.lines == WANT + WANT
 
 
+def _checksum_frame() -> bytes:
+    """Made by Node's zstdCompressSync with the checksum flag on (single segment, 4 checksum bytes at the end)."""
+    return bytes.fromhex(
+        "28b52ffd2470ed0200a245131880b76dc88848fbf8bbdbeecb279118919be886ce94cb0d1666b13a52249ece706175a438f8a6b2cce2e3"
+        "2986e10aa4f3e3d8d9b188c09e88b264114787abe9c19b4b0f209f745df809615d08040047042922e01a619f68cd3104947ae5")
+
+
+CHECKSUM_LINES = ['{"type":"token_count","note":"made-up line with a checksum frame"}',
+                  '{"type":"turn_context","model":"fake-model"}']
+
+
+def _skippable(payload: bytes) -> bytes:
+    return b"\x50\x2a\x4d\x18" + len(payload).to_bytes(4, "little") + payload      # magic 0x184D2A50
+
+
+def _rle(byte: bytes, count: int) -> bytes:
+    """A frame with one RLE block: the one byte stands for `count` bytes."""
+    return b"\x28\xb5\x2f\xfd\x00\x38" + (1 | 1 << 1 | count << 3).to_bytes(3, "little") + byte
+
+
+def test_every_frame_layout_is_walked_the_same_way(route, tmp_path):
+    magic_inside = b'{"type":"token_count","m":"\x28\xb5\x2f\xfd"}\n'      # the magic number is only data here
+    parts = {
+        "checksum": (_checksum_frame(), CHECKSUM_LINES),
+        "skippable": (_skippable(b"not data at all") + FIXTURE + _skippable(b"") + FIXTURE, WANT + WANT),
+        "magic-in-data": (raw_zstd(magic_inside) + FIXTURE,
+                          [magic_inside.decode("utf-8", "replace").rstrip("\n")] + WANT),
+        "rle": (_rle(b"\n", 3) + raw_zstd(b'{"type":"token_count"}\n'), ['{"type":"token_count"}']),
+        "empty-blocks": (raw_zstd(b"") + FIXTURE, WANT),
+    }
+    paths = [write(tmp_path, k + ".zst", v[0]) for k, v in parts.items()]
+    for r, (k, (_, lines)) in zip(run(paths, decoder=route), parts.items()):
+        assert (k, r.status, r.why, r.lines) == (k, "ok", "", lines)
+
+
+def test_a_file_cut_anywhere_is_ok_only_at_a_frame_boundary(route, tmp_path):
+    first, second = raw_zstd(b'{"type":"token_count","n":1}\n{"type":"token_count","n":2}\n'), _checksum_frame()
+    data = first + _skippable(b"xyz") + second
+    cuts = range(1, len(data))
+    paths = [write(tmp_path, f"c{n}.zst", data[:n]) for n in cuts]
+    bounds = {len(first), len(first) + 11}                                 # after a frame, after the skippable one
+    whole = ['{"type":"token_count","n":1}', '{"type":"token_count","n":2}'] + CHECKSUM_LINES
+    for n, r in zip(cuts, run(paths, decoder=route)):
+        assert r.status == ("ok" if n in bounds else "partial"), n
+        assert r.why == ("" if n in bounds else "truncated"), n
+        assert r.lines == whole[:len(r.lines)], n                          # whole lines, in order, nothing invented
+    assert run([write(tmp_path, "all.zst", data)], decoder=route)[0].lines == whole
+
+
+def test_bytes_after_the_last_frame_are_corrupt(route, tmp_path):
+    [r] = run([write(tmp_path, "a.zst", FIXTURE + b"zzzzzzzz")], decoder=route)
+    assert (r.status, r.why) == ("fail", "corrupt")
+
+
+def test_a_node_whose_stream_swallows_every_error_still_gets_cut_and_corrupt_files_right(tmp_path, monkeypatch):
+    if not _node_has_zstd():
+        pytest.skip("no Node with zlib zstd")
+    quirks = ROOT / "tests" / "fakes" / "node_stream_quirks.js"
+    argv, extra = _REAL_NODE()
+    monkeypatch.setattr(context_share, "_node", lambda: ([*argv, "-r", str(quirks)], extra))
+    cut = FIXTURE[:len(FIXTURE) // 2]
+    paths = [write(tmp_path, "two.zst", FIXTURE + FIXTURE), write(tmp_path, "cut.zst", cut),
+             write(tmp_path, "cut2.zst", FIXTURE + FIXTURE[:-5]), write(tmp_path, "bad.zst", b"this is not zstd")]
+    got = run(paths, decoder="node")
+    assert [(r.status, r.why) for r in got] == [("ok", ""), ("partial", "truncated"), ("partial", "truncated"),
+                                                ("fail", "corrupt")]
+    assert got[0].lines == WANT + WANT and got[2].lines[:4] == WANT
+
+
 def test_bad_files_each_get_their_own_result_and_the_rest_still_read(route, tmp_path):
     cut = raw_zstd(b"".join(x.encode() + b"\n" for x in WANT))
     paths = [write(tmp_path, "0.zst", b"this is not zstd at all"), write(tmp_path, "1.zst", FIXTURE),
@@ -223,6 +292,7 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.delenv("FAKE_NODE_MODE", raising=False)
     monkeypatch.setenv("CCX_ZSTD_DECODER", "auto")              # a machine that has only this "Node"
     monkeypatch.setattr(zstdlines, "_py_zstd", lambda: None)
+    monkeypatch.setattr(zstdlines, "_BAD_NODES", {})             # what one test learns about this "Node" stays there
     monkeypatch.setattr(context_share, "_node", lambda: ([sys.executable, str(FAKE_NODE)], {}))
 
     class Fake:
@@ -350,6 +420,15 @@ def test_a_node_that_loses_zstd_after_starting_keeps_what_it_gave_and_the_rest_i
     assert [(r.path.name, r.status, r.why) for r in got] == [("a", "ok", ""), ("b", "fail", "no_decoder"),
                                                               ("c", "fail", "no_decoder")]
     assert got[0].lines == rows and len(fake.starts) == 1
+
+
+def test_a_node_that_fails_its_own_check_is_remembered_as_no_decoder_and_describe_says_why(fake, monkeypatch):
+    assert zstdlines.decoder_available() == "node" and "Node" in zstdlines.describe()
+    monkeypatch.setenv("FAKE_NODE_MODE", "nozstd")                 # this fake says `@@nozstd selfcheck` at once
+    assert [r.why for r in run([fake.file("a")])] == ["no_decoder"]
+    assert zstdlines.decoder_available() == "none"                # no more tries in this process
+    assert "built-in check" in zstdlines.describe() and "Node found" in zstdlines.describe()
+    assert [r.why for r in run([fake.file("b")])] == ["no_decoder"]
 
 
 def test_no_node_at_all_is_no_decoder(monkeypatch, tmp_path):

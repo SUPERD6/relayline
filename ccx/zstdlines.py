@@ -70,37 +70,137 @@ def _node():
     return find()
 
 
+# Nodes this process has found unusable, by argv, and why. A Node says so itself when it starts (`@@nozstd <word>`):
+# without zlib zstd, or when its decoder fails the built-in check of several frames. Starting no process is a rule of
+# decoder_available() and describe(), so a Node is only known to be bad after the first decode has met it.
+_BAD_NODES: dict[tuple, str] = {}
+NOZSTD_WHY = {"missing": "it has no zlib zstd (needs Node 22.15 or newer)",
+              "selfcheck": "its zstd reader failed ccx's built-in check of a two-frame sample"}
+
+
+def _bad_node() -> str:
+    node = _node()
+    return _BAD_NODES.get(tuple(node[0]), "") if node else ""
+
+
 def decoder_available() -> str:
-    """"py314", "node" or "none". Starts no process: a Node found here may still be too old, which the first
-    decode finds out (no_decoder)."""
+    """"py314", "node" or "none". Starts no process: a Node found here may still be unusable, which the first decode
+    finds out (no_decoder), and from then on this process says "none" for it."""
     if os.environ.get("CCX_ZSTD_DECODER") == "none":
         return "none"
     if _py_zstd() is not None:
         return "py314"
-    return "node" if _node() else "none"
+    return "node" if _node() and not _bad_node() else "none"
 
 
 def describe() -> str:
     """For `ccx doctor`: which decoder would be used."""
     kind = decoder_available()
     if kind == "none":
+        bad = _bad_node()
         why = "CCX_ZSTD_DECODER=none" if os.environ.get("CCX_ZSTD_DECODER") == "none" else \
-            "needs Python 3.14+ or Node 22.15+"
+            f"Node found, but {bad}" if bad else "needs Python 3.14+ or Node 22.15+"
         return f"none ({why}; compressed Codex sessions are only counted)"
     if kind == "py314":
         return "Python standard library (compression.zstd); no command uses it yet"
-    return f"Node ({Path(_node()[0][0]).name}; zstd support is checked on first use); no command uses it yet"
+    return (f"Node ({Path(_node()[0][0]).name}; checks its own zstd on first use, so a Node whose zstd reads "
+            "several frames or cut-off files wrongly is not used); no command uses it yet")
 
 
 # One line: no newline, no double quote, no percent sign and no exclamation mark, because a node that is a Windows
-# .cmd shim goes through cmd.exe, which would change them (tests/test_zstd_rollouts_904.py checks). The needles come from the request, not from here.
+# .cmd shim goes through cmd.exe, which would change them (tests/test_zstd_rollouts_904.py checks). The needles come
+# from the request, not from here. The script walks the zstd frame format itself (frame header, block headers, checksum,
+# skippable frames) and gives every frame to a fresh zlib stream, because the zlib stream of some Node versions stops
+# after the first frame and does not report a cut-off input (found on a CI runner, #904); a file that ends inside a
+# frame, or between a frame header and its last block, is `truncated` whatever the stream says.
 # Reads one JSON line from stdin: {files, needles, max_line, file_timeout_ms, out_limit}. Answers, per file i:
 #   @@hello\n first line of every run          @@data i n\n + n bytes: lines that hold a needle, each ending in \n
 #   @@end i ok LINES HITS DROPPED\n            @@end i partial truncated|long_needle LINES HITS DROPPED\n
-#   @@end i fail corrupt|unreadable|file_timeout|out_limit\n          @@nozstd\n (this Node has no zstd)
+#   @@end i fail corrupt|unreadable|file_timeout|out_limit\n          @@nozstd missing|selfcheck\n (this Node cannot be used)
 SCRIPT = " ".join(x.strip() for x in r"""
 const z=require('zlib'),fs=require('fs');
 function w(b){return new Promise(function(r){process.stdout.write(b,r)})}
+async function frames(src,onData,tick){
+  let st=0,hb=Buffer.alloc(0),need=4,d=null,derr=null,left=0,lastb=false,ck=false;
+  function start(){d=z.createZstdDecompress();d.on('data',onData);d.on('error',function(e){derr=e})}
+  function drain(){return new Promise(function(r){function g(){d.removeListener('drain',g);d.removeListener('error',g);r()}d.on('drain',g);d.on('error',g)})}
+  async function put(b){if(d&&derr===null&&b.length>0&&d.write(b)===false)await drain()}
+  async function endf(){
+    const x=d;d=null;
+    if(derr===null)await new Promise(function(r){x.on('end',r);x.on('close',r);x.on('error',r);x.end()})
+  }
+  async function after(){
+    if(lastb===false){st=3;need=3;return null}
+    if(ck){st=5;need=4;return null}
+    await endf();st=0;need=4;
+    return derr===null?null:'corrupt'
+  }
+  try{
+    for await(const c of src){
+      const t=await tick();if(t)return t;
+      let p=0;
+      while(p<c.length){
+        if(derr)return 'corrupt';
+        if(st===4||st===7){
+          const n=Math.min(left,c.length-p);
+          if(st===4)await put(c.subarray(p,p+n));
+          left-=n;p+=n;
+          if(left===0){
+            if(st===7){st=0;need=4}
+            else{const r=await after();if(r)return r}
+          }
+          continue
+        }
+        const part=c.subarray(p,p+Math.min(need-hb.length,c.length-p));
+        p+=part.length;hb=Buffer.concat([hb,part]);
+        if(st===0){
+          if(hb.length<4)continue;
+          const m=hb.readUInt32LE(0);
+          if(m===0xFD2FB528){start();await put(hb);hb=Buffer.alloc(0);st=1;need=1}
+          else if(m>>>4===0x184D2A5){hb=Buffer.alloc(0);st=6;need=4}
+          else return 'corrupt';
+          continue
+        }
+        await put(part);
+        if(hb.length<need)continue;
+        if(st===1){
+          const f=hb[0],ss=(f>>5)&1,fc=f>>6;
+          const hn=(ss===1?0:1)+[0,1,2,4][f&3]+(fc===0?ss:[0,2,4,8][fc]);
+          ck=((f>>2)&1)===1;hb=Buffer.alloc(0);
+          if(hn>0){st=2;need=hn}else{st=3;need=3}
+        }
+        else if(st===2){hb=Buffer.alloc(0);st=3;need=3}
+        else if(st===3){
+          const h=hb[0]|(hb[1]<<8)|(hb[2]<<16),ty=(h>>1)&3;
+          hb=Buffer.alloc(0);
+          if(ty===3)return 'corrupt';
+          lastb=(h&1)===1;left=ty===1?1:h>>>3;
+          if(left>0)st=4;
+          else{const r=await after();if(r)return r}
+        }
+        else if(st===5){
+          hb=Buffer.alloc(0);await endf();st=0;need=4;
+          if(derr)return 'corrupt'
+        }
+        else if(st===6){
+          const n=hb.readUInt32LE(0);hb=Buffer.alloc(0);
+          if(n>0){st=7;left=n}else{st=0;need=4}
+        }
+      }
+    }
+    if(st===0&&hb.length===0)return 'ok';
+    if(d)await endf();
+    return 'truncated'
+  }finally{if(d)d.destroy()}
+}
+function raw(t,last){const b=Buffer.from(t),n=b.length*8+(last?1:0);return Buffer.concat([Buffer.from([0x28,0xb5,0x2f,0xfd,0,0x38,n&255,(n>>8)&255,(n>>16)&255]),b])}
+async function selfcheck(){
+  let o='';
+  const a=Buffer.concat([raw('ab\n',true),raw('cd\n',true)]);
+  async function* g(){yield a.subarray(0,5);yield a.subarray(5)}
+  const r=await frames(g(),function(c){o+=c.toString()},async function(){return ''});
+  return r==='ok'&&o==='ab\ncd\n'
+}
 async function one(r,i,f,nd){
   const NL=Buffer.from('\n'),CH=1048576,t0=Date.now();
   let st;
@@ -120,37 +220,36 @@ async function one(r,i,f,nd){
     else{const b=pp.length===1?pp[0]:Buffer.concat(pp);if(hit(b)){hits++;ob.push(Buffer.from(b),NL);obl+=b.length+1;outb+=b.length+1}}
     pp=[];pl=0;head=[];hl=0;over=false
   }
+  function onData(c){
+    let p=0,k;
+    while((k=c.indexOf(10,p))>=0){add(c.subarray(p,k));fin();p=k+1}
+    add(c.subarray(p))
+  }
   async function flush(){
     if(obl===0)return;
     const b=Buffer.concat(ob);ob=[];obl=0;
     for(let o=0;o<b.length;o+=CH){const s=b.subarray(o,o+CH);await w(Buffer.concat([Buffer.from('@@data '+i+' '+s.length+'\n'),s]))}
   }
-  const rs=fs.createReadStream(f),d=z.createZstdDecompress();
-  rs.on('error',function(e){d.destroy(e)});
-  rs.pipe(d);
-  let cut=false;
-  try{
-    for await(const c of d){
-      if(Date.now()-t0>r.file_timeout_ms){rs.destroy();return w('@@end '+i+' fail file_timeout\n')}
-      let p=0,k;
-      while((k=c.indexOf(10,p))>=0){add(c.subarray(p,k));fin();p=k+1}
-      add(c.subarray(p));
-      if(outb>r.out_limit){rs.destroy();return w('@@end '+i+' fail out_limit\n')}
-      if(obl>=CH)await flush()
-    }
-  }catch(e){
-    rs.destroy();
-    if(e.code==='Z_BUF_ERROR')cut=true;
-    else return w('@@end '+i+' fail '+(/^E[A-Z]+$/.test(String(e.code))?'unreadable':'corrupt')+'\n')
+  async function tick(){
+    if(Date.now()-t0>r.file_timeout_ms)return 'file_timeout';
+    if(outb>r.out_limit)return 'out_limit';
+    if(obl>=CH)await flush();
+    return ''
   }
-  if(cut===false&&(pl>0||over))fin();
+  const rs=fs.createReadStream(f);
+  let res;
+  try{res=await frames(rs,onData,tick)}
+  catch(e){rs.destroy();return w('@@end '+i+' fail '+(/^E[A-Z]+$/.test(String(e.code))?'unreadable':'corrupt')+'\n')}
+  if(res==='file_timeout'||res==='out_limit'||res==='corrupt')return w('@@end '+i+' fail '+res+'\n');
+  if(res==='ok'&&(pl>0||over))fin();
   if(outb>r.out_limit)return w('@@end '+i+' fail out_limit\n');
   await flush();
   const tail=lines+' '+hits+' '+drop+'\n';
-  if(cut)return w('@@end '+i+' partial truncated '+tail);
+  if(res==='truncated')return w('@@end '+i+' partial truncated '+tail);
   return w('@@end '+i+(why?' partial '+why+' ':' ok ')+tail)
 }
 async function main(r){
+  if(await selfcheck()===false){await w('@@nozstd selfcheck\n');process.exitCode=3;return}
   const nd=r.needles.map(function(s){return Buffer.from(s)});
   await w('@@hello\n');
   for(let i=0;i<r.files.length;i++)await one(r,i,r.files[i],nd)
@@ -161,7 +260,7 @@ if(typeof z.createZstdDecompress==='function'){
   process.stdin.on('end',function(){main(JSON.parse(q)).catch(function(e){process.exitCode=4})});
   process.stdout.on('error',function(){process.exit(5)})
 }
-else{process.stdout.write('@@nozstd\n');process.exitCode=3}
+else{process.stdout.write('@@nozstd missing\n');process.exitCode=3}
 """.splitlines() if x.strip())
 
 
@@ -228,7 +327,7 @@ class _Batch:
                     return self._put(("bad",))
                 tag = f[0]
                 if tag == b"@@hello" or tag == b"@@nozstd":
-                    self._put((tag.decode(),))
+                    self._put((tag.decode(), f[1].decode("ascii", "replace") if len(f) > 1 else ""))
                 elif tag == b"@@data" and len(f) == 3:
                     i, n = int(f[1]), int(f[2])
                     if not 0 <= n <= FRAME_MAX:
@@ -314,6 +413,8 @@ class _Batch:
                 self.state = "expired"
                 return
             tag = ev[0]
+            if tag == "@@nozstd":
+                _BAD_NODES[tuple(argv)] = NOZSTD_WHY.get(ev[1], "its zstd stream does not work")
             if tag in ("eof", "bad", "@@nozstd"):
                 self.state = "expired" if self.expired else \
                     "no_decoder" if tag == "@@nozstd" or not started else "crashed"
