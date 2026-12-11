@@ -54,7 +54,21 @@
    - 主导自己的用量从工具自带的会话记录里读，并排除子智能体会话。
    - 节省有两个来源：每个任务的估算（附置信区间），以及约 10% 的 A/B 实测。
    - `ccx report` 生成离线单文件看板；`--publish` 提交到私有仓库。
-8. **读压缩的 Codex 会话**（`ccx/zstdlines.py`，#904 第一步；实验性，现在还没有命令调用它）：
+8. **读压缩的 Codex 会话**（`ccx/zstdlines.py` 解码，`ccx/rolloutcache.py` 缓存；#904；实验性）：
+   - 谁解码：`usage.codex_events(compressed=True)`，只有 `ccx report`、`ccx stats --summary`、`ccx lead` 列表和
+     `ccx trial report` 这样要。钩子、路由、A/B 和 relay 记账、判定、`ccx ui` 保持默认的 `False`：`.zst` 文件什么都
+     不算，也不起解码器。只解窗口内改过的文件；明文文件旁边的压缩文件从不解；文件名里是 ccx 子运行会话 id 的整个跳过
+     （明文文件是逐行过滤的，所以一个文件里还有第二个会话时两边会不同）。
+   - 两种文件用同一套折叠（`usage.RolloutFolder`）：每条用量带上它上面那条 `session_meta` 的会话和父会话（一个 rollout
+     可以有两条）；按时间和排除会话过滤放在折叠之后，所以一份缓存服务所有窗口。没有 `session_meta`（`no_meta`）或记录
+     形状不对（`bad_record`）的压缩文件算没读。
+   - 缓存：`<hub>/ccx/codex-zst-usage/<sessions/ 下相对路径的 sha1>.json`，路径、文件修改时间和大小、折叠版本、上限版本
+     都对得上才用。只有数字、会话 id、模型名和时间。逐个文件原子替换写入；条目损坏或 hub 写不了就重新解，从不报错。同一
+     文件的结果不会被更差的覆盖（ok > partial > fail）。`file_timeout` 和 `crash` 之后三条命令各重试一次，再往后每天一次；
+     `no_decoder`、`total_timeout`、`unreadable` 不写。源文件删掉后的条目留着不清。一个进程里同一文件只查一次
+     （`ccx trial report` 每个委派运行读一次用量）。
+   - 没完整读到的（`partial` 或 `fail`）仍计在 `codex_compressed_unread` 里；主导文件属于这种的运行，`trial report`
+     记为 `unmeasured`。要解的超过 20 个文件或 200 MB 时在 stderr 说一声。
    - `iter_rollouts(paths, needles)` 对每个 `rollout-*.jsonl.zst` 按顺序交回一个结果，只含带 needle 的行；状态是 `ok`、
      `partial` 或 `fail`，并带原因码。它是生成器：调用方提前停下就关掉它，`finally` 会结束自己起的那棵 Node 进程树
      （`runners.kill_tree`）。

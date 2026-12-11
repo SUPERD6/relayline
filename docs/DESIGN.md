@@ -74,7 +74,27 @@ mechanism; the content stays on their own machine.
    - The lead's own usage is read from the tools' session logs, excluding sub-agent sessions.
    - Savings come two ways: a per-run estimate with a CI, and ~10% measured A/B samples.
    - `ccx report` writes an offline one-file dashboard; `--publish` commits it to a private repo.
-8. **Reading compressed Codex sessions** (`ccx/zstdlines.py`, #904 step 1; experimental, nothing calls it yet):
+8. **Reading compressed Codex sessions** (`ccx/zstdlines.py` decodes, `ccx/rolloutcache.py` caches; #904;
+   experimental):
+   - Who decodes: `usage.codex_events(compressed=True)`, which only `ccx report`, `ccx stats --summary`, the
+     `ccx lead` list and `ccx trial report` ask for. Hooks, routing, A/B and relay accounting, verdicts and `ccx ui`
+     keep the default `False`: they count nothing from a `.zst` file and start no decoder. Only files changed inside
+     the window are decoded, never one next to its plain file, and a file named after a ccx sub-run's session is
+     left out whole (a plain file is filtered line by line, so one holding a second session would differ).
+   - One fold for both kinds of file (`usage.RolloutFolder`): each usage event carries the session and parent of the
+     `session_meta` above it (one rollout can hold two); filtering by time and excluded sessions comes after, so one
+     cached result serves every window. A compressed file with no `session_meta` (`no_meta`) or with records of
+     another shape (`bad_record`) is not read.
+   - Cache: `<hub>/ccx/codex-zst-usage/<sha1 of the path under sessions/>.json`, used while that path, the file's
+     mtime and size, the fold version and the limits version all match. Numbers, session ids, model names and times
+     only. Written file by file with an atomic replace; a damaged entry or a hub that cannot be written means
+     decoding again, never an error. A result never replaces a better one of the same file (ok > partial > fail).
+     `file_timeout` and `crash` are tried again by the next three commands, then once a day; `no_decoder`,
+     `total_timeout` and `unreadable` are not written. Entries of deleted session files are left in place. Within
+     one process a file is looked up once (`ccx trial report` reads usage once per delegated run).
+   - What is not read in full (`partial` or `fail`) is still counted in `codex_compressed_unread`, and `trial report`
+     leaves a run whose lead file is one of them `unmeasured`. More than 20 files or 200 MB to decode is announced on
+     stderr.
    - `iter_rollouts(paths, needles)` hands back one result per `rollout-*.jsonl.zst`, in order, holding only the lines
      that contain a needle; each status is `ok`, `partial` or `fail` with a reason. It is a generator: a caller that
      stops early closes it, and the `finally` ends the Node process tree it started (`runners.kill_tree`).

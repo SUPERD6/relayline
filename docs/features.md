@@ -583,24 +583,37 @@ first, and reports `billing.mode`. `ccx lead --breakdown` similarly orders its p
 per 100 turns first in subscription mode, API-equivalent USD first in API mode. Its advice follows the same
 choice; the original dollar fields and API-mode advice are retained.
 
-**Known limit: compressed Codex sessions (#904).** Codex compresses old session files to `rollout-*.jsonl.zst`,
-and ccx does not read those. (A decoder module for them exists but no command uses it yet, #904 step 1; its
-experimental off switch `CCX_ZSTD_DECODER=none` is in [advanced](advanced.md).) These outputs say how many they passed
-over (`codex_compressed_unread`):
+**Compressed Codex sessions (#904, experimental).** Codex compresses old session files to `rollout-*.jsonl.zst`.
+Four commands read them into their numbers, when the machine can decode zstd (Python 3.14+, or a Node with zlib zstd,
+22.15+, `CCX_NODE` or `node` on PATH): `ccx report`, `ccx stats --summary`, the `ccx lead` list (no `--hint`,
+`--breakdown`, `--cache` or `--suggest`) and `ccx trial report` (the lead's usage of delegated runs). So a 30- or
+90-day window can show more tokens and AE$ than before.
+
+- A file is decoded once. What it says about usage (numbers, session ids, model names, times; no session text, no
+  path) is kept in `<hub>/ccx/codex-zst-usage/`. The first read of many files is slow and says so on stderr; the
+  folder can be deleted at any time.
+- Off switch (experimental): `CCX_ZSTD_DECODER=none` ([advanced](advanced.md)). Without a decoder, or with the switch
+  set, these commands read what they read before.
+- A file that could not be read in full (damaged, cut off, over a limit, out of time, no decoder) is counted in
+  `codex_compressed_unread`; what was read of a cut-off one is used. `ccx trial report` lists a delegated run whose
+  lead session was not read in full under `unmeasured` instead.
+
+These outputs say how many compressed files they did not read in full (`codex_compressed_unread`):
 
 - `ccx report` (also a line on the dashboard), `ccx stats --summary`, `ccx lead`: files changed inside the report's
-  time window. The count is of files: it leaves out the ccx runs the ledger knows, but may include sessions a run
-  spawned itself, whose usage is already counted with that run.
+  time window. The count is of files: it leaves out the ccx runs the ledger knows. Without a decoder it may include
+  sessions a run spawned itself, whose usage is already counted with that run.
 - `ccx send --to codex --list`: files changed in the last 48 hours, headless `codex_exec` runs included.
 - `ccx handoff --from-transcript codex` and `ccx fresh` (also a line in the handoff, or in the "no session file
   found" error): only files newer than the session that was picked (all of them when none is picked; with `--session`,
-  only the ones named after it).
+  only the ones named after it). They do not decode.
 
-Only the outputs above say so. Everything else that reads Codex session files still skips compressed ones silently,
-for example `ccx trial report` and `ccx ab done` (the lead's usage), `ccx verify` of a built-in sub-agent's work,
-`ccx lead --breakdown` / `--cache` / `--suggest`, `ccx mem suggest`, `ccx skills stats`, quota readings, the Codex
-conversation `ccx say` pushes to, `ccx setup`'s look at recent sessions, usage recovery for runs that died, and
-`ccx ui`. Plain `ccx stats` reads ccx's own ledger and is not affected.
+Everything else that reads Codex session files does not decode and still skips compressed ones silently, for example
+hooks (`ccx turn`, `ccx mem delta`, `ccx lead --hint`), `ccx route --lead`, `ccx ab done` (the lead's usage), relay
+accounting, `ccx verify` of a built-in sub-agent's work, `ccx lead --breakdown` / `--cache` / `--suggest`,
+`ccx mem suggest`, `ccx skills stats`, the quota readings, finding a Codex session for `ccx say`, `ccx setup`'s look
+at recent sessions, usage recovery for a run that died, and `ccx ui`. Plain `ccx stats` reads ccx's own ledger and is
+not affected.
 
 ### Where a run's cost figure comes from (#759)
 
