@@ -316,6 +316,15 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     out["ended_at"] = state.utc_now()      # same format as started_at; only final-state writes carry it
     state.atomic_json(run_path, out)
     out["record"] = str(run_path)
+    return _printable(out)
+
+
+def _printable(out: dict) -> dict:
+    """What `ccx relay continue` prints, which the lead agent reads: the record without the check's `tree_job` (#959:
+    the pids a check left running stay in the record file; the printed `tail` keeps only how many)."""
+    chk = out.get("check_result")
+    if isinstance(chk, dict) and "tree_job" in chk:
+        return {**out, "check_result": {k: v for k, v in chk.items() if k != "tree_job"}}
     return out
 
 

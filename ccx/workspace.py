@@ -605,8 +605,8 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_fil
     (CCX_CHECK_TREE); after a timeout or a stop ccx reads /proc for at most 2 s for processes that still carry it (read
     only; not those in the group the kill reached) and puts on the exception `tree_left` = (how many, whether it
     could look at all of them), naming them (pid, start time, comm) in `tree_job`. None on other platforms, or where
-    /proc cannot be read as ours (then `tree_job` says why, on every run, as the Windows fallback does). The count is a
-    lower bound: a process that dropped the token (`env -i`, a tool passing on only some variables, `systemd-run`),
+    /proc cannot be read as ours (then `tree_job` says why, on every run, as the Windows fallback does). The count can
+    be too low: a process that dropped the token (`env -i`, a tool passing on only some variables, `systemd-run`),
     one ccx may not read (another user's, not dumpable) or one that overwrote its initial environment is missed."""
     from .runners import (_tree_job_add, _tree_job_close, _tree_job_end, _tree_job_env, _tree_job_left, _tree_job_new,
                           group_flags, kill_tree)
@@ -846,9 +846,10 @@ def _left_hint(e) -> str:
     (#959) counts them (`tree_left`), always as "at least": a process that dropped the marker or cannot be read is
     missed; otherwise, or when it found none, ccx can only say so when it gave up waiting on a held pipe (#963). Never
     a pid: the tail goes into prompts (a sub-agent's retry, accept, merge, review), where one could be taken for a
-    kill, and the list may hold a process this check did not start. The pids are under `tree_job` in the check's
-    record, wherever that record is kept: a run's run.json (`check.tree_job`), a relay record (`check_result`), the
-    `q accept` row and its ledger event (`check`)."""
+    kill, and the list may hold a process this check did not start (so the count may be high too). The pids are under
+    `tree_job` in the check's record, never in what ccx prints for an agent: a run's run.json (`check.tree_job`, also
+    for merge's checks), a relay record file (`check_result.tree_job`), the `q accept` ledger event
+    (`check.tree_job`)."""
     left = getattr(e, "tree_left", None)
     if left:
         n, done = left

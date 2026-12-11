@@ -497,7 +497,7 @@ def _proc_read(fd: int, name: str) -> bytes:
         os.close(f)
 
 
-def _stat_fields(stat: bytes) -> tuple[str, int]:
+def _stat_fields(stat: bytes) -> tuple[str, int, int]:
     """(comm, pgrp, starttime) from /proc/<pid>/stat: comm is in parentheses and may hold any byte, so the fields after
     it are read from the last ")"; pgrp is field 5, starttime field 22 (clock ticks after boot)."""
     head, _, rest = stat.rpartition(b")")

@@ -1,8 +1,9 @@
 """#959: on Linux, a check's processes that moved to a session or process group of their own outlive a timeout or a
 stop (kill_tree only reaches the check's process group). ccx does not end them (the maintainer chose "report only"):
-it says how many are left in the check's `tail`, and names them (pid, start time, comm) only in the run record's
-`check.tree_job`. Pure tests stand in for /proc and run everywhere; the real ones are Linux only. Every process a
-test starts writes its pid and is ended by that pid or by its own Popen handle, never by name."""
+it says how many are left in the check's `tail`, and names them (pid, start time, comm) only in the check's record
+(`tree_job`: run.json, a relay record file, the `q accept` ledger event), never in what ccx prints or prompts. Pure
+tests stand in for /proc and run everywhere; the real ones are Linux only. Every process a test starts writes its pid
+and is ended by that pid or by its own Popen handle, never by name."""
 import os
 import re
 import shutil
@@ -366,6 +367,7 @@ def test_others_processes_are_not_listed_and_a_normal_end_reports_nothing(tmp_pa
     (bg_dir / "bg.py").write_text(BG_CHECK, encoding="utf-8", newline="")
     outs: dict[str, dict] = {}
     timeout = 8
+    t = None
     try:
         first = run_check(f'"{sys.executable}" bg.py', bg_dir, timeout=30)
         assert first["passed"] is True and "tree_job" not in first, first
@@ -378,11 +380,14 @@ def test_others_processes_are_not_listed_and_a_normal_end_reports_nothing(tmp_pa
                  subprocess.Popen(sleep, start_new_session=True, env=other_env, **quiet)]  # other_late
         started_late = time.monotonic() - t0
         t.join(40)
+        assert not t.is_alive(), "the check did not end"
         assert started_late < timeout - 1, f"too slow to start them before the look ({started_late:.1f}s)"
         (pid,) = recorded(leaf)
         assert listed(outs["out"]) == [pid], outs
         assert all(pid_alive(x) for x in [p.pid for p in mine] + [bg, pid])
     finally:
+        if t is not None:                           # its check first, so the leaf it records is there to end
+            t.join(40)
         for p in mine:                              # our own children, by their Popen handles
             p.kill()
             p.wait(10)

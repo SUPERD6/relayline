@@ -458,16 +458,19 @@ class TestAcceptBranch(AcceptEnv):
                 self.assertFalse(out.get("plan") or out.get("accepted"))
         self.assertEqual(git(self.work, "rev-parse", "HEAD"), before)
 
-    def test_a_failed_joint_check_keeps_its_tree_job_in_the_row_and_the_ledger_959(self):
-        """#959: the check's tail points to `tree_job` in its record; for `q accept` that is the row's and the ledger
-        event's `check`, so it is kept there, and only when the check gave one."""
+    def test_a_failed_joint_check_keeps_its_tree_job_in_the_ledger_only_959(self):
+        """#959: the pids a check left running go into the ledger's `q_accept` event (`check.tree_job`); what
+        `ccx q accept` returns and prints for the lead agent has no `tree_job` and no pid, only the tail's count. A
+        check without `tree_job` adds the key nowhere."""
+        import json as _json
         from unittest import mock
         from ccx import accept as acc
         from ccx.config import load_config
         self.repo()
         q1 = self.piece("one", {"a.txt": "a\n"})
         q2 = self.piece("two", {"b.txt": "b\n"})
-        left = "still running after the timeout, not ended by ccx (...): pid 4242 started 2026-12-11T00:00:00Z comm=x"
+        left = ("still running after the timeout, not ended by ccx (...): pid 424242 started 2026-12-11T00:00:00Z "
+                "comm=x")
         tail = "timed out after 1s; at least 1 process it started is still running (...)"
         checks = [{"cmd": "x", "exit": -1, "passed": False, "seconds": 1.0, "tail": tail, "tree_job": left},
                   {"cmd": "x", "exit": 1, "passed": False, "seconds": 1.0, "tail": "boom"}]
@@ -475,8 +478,10 @@ class TestAcceptBranch(AcceptEnv):
         with mock.patch.object(acc, "run_check", side_effect=checks):
             out, code = acc.accept(p, load_config(p), self.work, [q1, q2], check="x")
         self.assertEqual(code, 2)
-        rows = {r["id"]: r["check"] for r in out["rolled_back"]}
-        self.assertEqual((rows[q1].get("tree_job"), "tree_job" in rows[q2]), (left, False))
+        printed = _json.dumps(out)
+        self.assertNotIn("tree_job", printed)
+        self.assertNotIn("424242", printed)
+        self.assertEqual({r["id"]: r["check"]["tail"] for r in out["rolled_back"]}, {q1: tail, q2: "boom"})
         events = {r["id"]: r["check"] for r in self.ledger_rows("q_accept")}
         self.assertEqual((events[q1].get("tree_job"), "tree_job" in events[q2]), (left, False))
 

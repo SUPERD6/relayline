@@ -414,22 +414,24 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
        and are not in the process group the kill reached, and the `tail` says how many: `at least N process(es) it
        started are still running (ccx did not end them; pids and start times under tree_job in this check's record)` (or
        `ccx could not finish checking for processes it started`, when it found none and the look did not finish). The
-       number is a lower bound: a process is missed when it dropped the variable (`env -i`, `sudo`, a tool such as tox
+       number can be too low: a process is missed when it dropped the variable (`env -i`, `sudo`, a tool such as tox
        that passes on only some variables, a unit started with `systemd-run`), when ccx may not read it (another user's,
        or not dumpable) or when it overwrote its own initial environment. Their pids, start times and program names
        (`comm`, at most 15 characters) are only in the check's record, never in the `tail`, which also goes into a
-       sub-agent's retry prompt: `check.tree_job` in a run's `run.json`, `check_result.tree_job` in a relay record, and
-       `check.tree_job` in the row `ccx q accept` prints and in its ledger event. The list may hold a process this check
-       did not start (one that a service manager, or a server the check started, launched for someone else with the
-       check's environment), and a pid may have been reused since: check the start time and name (`ps -o pid,lstart,comm
-       -p <pid>`) before ending any. Costs: a timeout or a stop may take up to 2 seconds longer; the check sees one more
-       environment variable whose value changes every run (a tool that snapshots the environment or keys a cache on all
-       of it sees a change); ccx reads the environment of the same user's processes started during the check (read only;
-       with AppArmor this may log denials). To leave a process out on purpose, start it with `env -u CCX_CHECK_TREE
-       <command>` (a whole shell line: `env -u CCX_CHECK_TREE sh -c '...'`). Where `/proc` cannot be read as ccx's own
-       (another pid namespace's `/proc`, no `NSpid` line before Linux 4.1, no `dir_fd`), nothing is looked at, the
-       `tail` is as before, and `check.tree_job` says why on every check, also one that ends normally. Other POSIX
-       systems (macOS) are as before.
+       sub-agent's retry prompt, and not in ccx's receipts (only `ccx show --full`, which prints the whole run record,
+       shows them): `check.tree_job` in a run's `run.json` (also for the checks `ccx merge` runs),
+       `check_result.tree_job` in the relay record file (not in what `ccx relay continue` prints), and `check.tree_job`
+       in the `q_accept` ledger event (not in what `ccx q accept` prints). The list may hold a process this check did
+       not start (one that a service manager, or a server the check started, launched for someone else with the check's
+       environment), so the count in the `tail` may be too high as well as too low, and a pid may have been reused
+       since: check the start time and name (`ps -o pid,lstart,comm -p <pid>`) before ending any. Costs: a timeout or a
+       stop may take up to 2 seconds longer; the check sees one more environment variable whose value changes every run
+       (a tool that snapshots the environment or keys a cache on all of it sees a change); ccx reads the environment of
+       the same user's processes started during the check (read only; with AppArmor this may log denials). To leave a
+       process out on purpose, start it with `env -u CCX_CHECK_TREE <command>` (a whole shell line: `env -u
+       CCX_CHECK_TREE sh -c '...'`). Where `/proc` cannot be read as ccx's own (another pid namespace's `/proc`, no
+       `NSpid` line before Linux 4.1, no `dir_fd`), nothing is looked at, the `tail` is as before, and `check.tree_job`
+       says why on every check, also one that ends normally. Other POSIX systems (macOS) are as before.
      - No check ran and the review had not begun: the finished work stands as it was (`finished`, `ok`, exit code 0,
        result as the sub-agent gave it), no review starts, and the record says so (`stop_requested: true`,
        `review_skip.stopped`).
