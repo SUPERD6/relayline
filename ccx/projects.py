@@ -194,9 +194,10 @@ def _journal_tail(d: Path, n: int = 3) -> list[str]:
     out = []
     for line in _read(d / ".ccx" / "journal.jsonl", 400000).splitlines()[-n:]:
         try:
-            t = str(json.loads(line).get("text") or "")
+            e = json.loads(line)
         except ValueError:
             continue
+        t = str(e.get("text") or "") if isinstance(e, dict) else ""
         if t:
             out.append(t[:160])
     return out

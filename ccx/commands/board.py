@@ -156,8 +156,12 @@ def cmd_reply(a) -> int:
     parent = next((e for e in board.entries(root) if e["id"] == a.id), None)
     if parent is None:
         raise ValueError(f"no board message #{a.id}")
+    sender = parent.get("from")
+    if not isinstance(sender, str) or not sender.strip():     # a damaged record: never guess whom to answer
+        raise ValueError(f"board message #{a.id} has no sender (a damaged record), so ccx reply cannot tell whom to "
+                         "answer; write with `ccx say --to claude|codex|deepseek|all` instead")
     frm, via = _writer(a)
-    to = parent["from"] if board.vendor_of(parent["from"]) != "user" else "all"
+    to = sender if board.vendor_of(sender) != "user" else "all"
     e = board.post(root, frm, to, _text(a.message), reply_to=a.id, via=via, max_machine=_max_machine())
     _out({"ok": True, "posted": e})
     return 0
@@ -201,17 +205,17 @@ def cmd_board(a) -> int:
         _out(board.sync(root, repo, host_id(), force=a.force))
         return 0
     if a.thread:
-        es = board.thread(root, a.thread)
+        es = board.readable(board.thread(root, a.thread))
         print(f"[ccx board, thread {a.thread}: {len(es)} message(s)]")
     elif a.all:
-        es = board.entries(root)[-a.limit:]
+        es = board.readable(board.entries(root)[-a.limit:])
         print(f"[ccx board: the last {len(es)} message(s)]")
     else:
         reader = board.norm(a.as_) if a.as_ else _detected()
         if reader == "unknown":
             raise ValueError("say who is reading: --as claude|codex|deepseek (or set CCX_BOARD_AS)")
         if reader == "user":
-            es = board.entries(root)[-a.limit:]
+            es = board.readable(board.entries(root)[-a.limit:])
             print(f"[ccx board: the last {len(es)} message(s)]")
         else:
             es = board.read(root, reader, advance=not a.peek)

@@ -163,8 +163,10 @@ def _ensure_ignored(root: Path) -> list[str]:
 
 def _machine_run(es: list[dict], thread: str, humans: dict) -> int:
     """Machine messages at the end of `thread` since a person last spoke: a message from `user`, or a turn a
-    person typed in a session of a vendor that takes part in the thread."""
-    msgs = [e for e in es if e.get("thread") == thread]
+    person typed in a session of a vendor that takes part in the thread. A record that does not say who wrote it
+    or whom it is for is left out of the count."""
+    msgs = [e for e in es if e.get("thread") == thread and isinstance(e.get("from"), str)
+            and isinstance(e.get("to"), str)]
     vendors = {vendor_of(e["from"]) for e in msgs} | {vendor_of(e["to"]) for e in msgs if e["to"] != "all"}
     if any(e["to"] == "all" for e in msgs):
         vendors |= set(VENDORS)
@@ -233,6 +235,19 @@ def _shown(e: dict) -> dict:
     for k in ("thread", "ts"):
         if out.get(k) is None:
             out[k] = "?"
+    return out
+
+
+def readable(es: list[dict]) -> list[dict]:
+    """Records as `ccx board` prints them (`_shown`): one without words or a recipient is left out, with one stderr
+    line."""
+    out, bad = [], []
+    for e in es:
+        try:
+            out.append(_shown(e))
+        except (KeyError, TypeError) as err:
+            bad.append(type(err).__name__)
+    memory.say_skipped("board message", bad)
     return out
 
 

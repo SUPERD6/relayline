@@ -98,6 +98,8 @@ def snapshot_seq(p: Paths) -> int:
 
 
 def entries(p: Paths) -> list[dict]:
+    """The journal's notes; a line with no place in the order (not an object, no numeric seq) is left out. It stays
+    in the file: only `compact` rewrites the journal, and it reads the lines itself."""
     f = _journal(p)
     if not f.exists():
         return []
@@ -106,9 +108,11 @@ def entries(p: Paths) -> list[dict]:
         line = line.strip()
         if line:
             try:
-                out.append(json.loads(line))
+                e = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if _placed(e):
+                out.append(e)
     return out
 
 
@@ -177,6 +181,18 @@ def say_skipped(what: str, errors: list[str]) -> None:
         print(f"ccx: {said} skipped ({name})", file=sys.stderr)
 
 
+def readable(es: list[dict]) -> list[dict]:
+    """Notes as `ccx mem show` prints them (`_shown`): one without words is left out, with one stderr line."""
+    out, bad = [], []
+    for e in es:
+        try:
+            out.append(_shown(e))
+        except (KeyError, TypeError) as err:
+            bad.append(type(err).__name__)
+    say_skipped("memory note", bad)
+    return out
+
+
 def _last_seq(p: Paths) -> int:
     es = entries(p)
     return max([snapshot_seq(p)] + [e["seq"] for e in es])
@@ -235,7 +251,7 @@ def _meta_events(p: Paths) -> list[dict]:
 
 def verified_at(p: Paths) -> dict[int, str]:
     """seq -> when it was last written or checked."""
-    out = {e["seq"]: e["ts"] if isinstance(e.get("ts"), str) else None for e in entries(p) if _placed(e)}
+    out = {e["seq"]: e["ts"] if isinstance(e.get("ts"), str) else None for e in entries(p)}
     for ev in _meta_events(p):
         try:
             if ev.get("ev") == "verify":
@@ -247,7 +263,7 @@ def verified_at(p: Paths) -> dict[int, str]:
 
 def live_entries(p: Paths) -> list[dict]:
     """Journal notes not replaced by a newer one (`--supersedes N`)."""
-    es = [e for e in entries(p) if _placed(e) and isinstance(e.get("text"), str)]
+    es = [e for e in entries(p) if isinstance(e.get("text"), str)]
     gone = {e.get("supersedes") for e in es if type(e.get("supersedes")) is int}
     return [e for e in es if e["seq"] not in gone]
 
@@ -348,7 +364,7 @@ def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None
     ensure(p)
     with _lock(p):
         es = entries(p)
-        if any(e["text"] == text for e in es):
+        if any(e.get("text") == text for e in es):
             return {"seq": None, "duplicate": True, "text": text}
         seq = _last_seq(p) + 1
         e = {"seq": seq, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "by": by,
@@ -383,7 +399,7 @@ def delta(p: Paths, me: str, advance: bool = True) -> list[dict]:
     with _lock(p):
         c = load_cursors(p)
         start = max(c.get(me, 0), snapshot_seq(p))
-        es = [e for e in entries(p) if _placed(e) and e["seq"] > start]
+        es = [e for e in entries(p) if e["seq"] > start]
         new, bad = [], []
         for e in es:
             if e.get("by") == me:
@@ -547,6 +563,11 @@ def for_brief(p: Paths, brief: str, project: str | None = None, k: int = BRIEF_N
 UNUSED_DAYS = 60
 
 
+def _written_at(e: dict) -> str:
+    """A note's time, "" when it has none that can be compared."""
+    return e["ts"] if isinstance(e.get("ts"), str) else ""
+
+
 def mark_used(p: Paths, seqs: list[int], by: str | None = None, project: str | None = None,
               via: str | None = None) -> None:
     """A note was shown at a session start, found by a search or put in a sub-agent's brief (H6: how often each one
@@ -573,21 +594,13 @@ def use_report(p: Paths, days: float = 14) -> dict:
                 old.append(json.loads(line))
             except json.JSONDecodeError:
                 continue
-    writer = {e["seq"]: e.get("by") or "unknown" for e in [*old, *entries(p)] if "seq" in e}
+    writer = {e["seq"]: e.get("by") or "unknown" for e in [*old, *entries(p)] if _placed(e)}
     matrix: dict[str, dict[str, int]] = {}
     by_project: dict[str, dict[str, dict[str, int]]] = {}
     via: dict[str, int] = {}
     used: set[int] = set()
-    try:
-        lines = _meta(p).read_text(encoding="utf-8").splitlines()
-    except OSError:
-        lines = []
-    for line in lines:
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        if ev.get("ev") != "used" or (ev.get("ts") or "") < cutoff:
+    for ev in _meta_events(p):
+        if ev.get("ev") != "used" or str(ev.get("ts") or "") < cutoff:
             continue
         w, u = writer.get(ev.get("seq"), "unknown"), ev.get("by") or "unknown"
         matrix.setdefault(w, {}).setdefault(u, 0)
@@ -596,7 +609,7 @@ def use_report(p: Paths, days: float = 14) -> dict:
         pj[u] = pj.get(u, 0) + 1
         via[ev.get("via") or "unknown"] = via.get(ev.get("via") or "unknown", 0) + 1
         used.add(ev.get("seq"))
-    new = [e for e in entries(p) if (e.get("ts") or "") >= cutoff]
+    new = [e for e in entries(p) if _written_at(e) >= cutoff]
     written: dict[str, int] = {}
     for e in new:
         written[e.get("by") or "unknown"] = written.get(e.get("by") or "unknown", 0) + 1
@@ -643,7 +656,7 @@ def unused(p: Paths, days: int = UNUSED_DAYS) -> list[dict]:
     cutoff = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - days * 86400))
     us, va = usage(p), verified_at(p)
     return [{**e, "used": us.get(e["seq"], {}).get("n", 0)} for e in live_entries(p)
-            if (e.get("ts") or "") < cutoff and max(us.get(e["seq"], {}).get("last", ""), va.get(e["seq"]) or "") < cutoff]
+            if _written_at(e) < cutoff and max(us.get(e["seq"], {}).get("last", ""), va.get(e["seq"]) or "") < cutoff]
 
 
 def _split_notes(text: str) -> tuple[str, dict[str, list[str]], str]:
@@ -666,8 +679,29 @@ def _split_notes(text: str) -> tuple[str, dict[str, list[str]], str]:
     return text[:m.start()], blocks, text[end + len(NOTES_END):]
 
 
+def _split_journal(p: Paths) -> tuple[list[dict], list[dict], list[str]]:
+    """For `compact`, which rewrites the journal: (the notes to fold as written, the same as shown, the lines that are
+    not a whole note). The last are said on stderr and have to be written back: nothing else keeps them."""
+    es, shown, left, bad = [], [], [], []
+    for line in _journal(p).read_text(encoding="utf-8").split("\n"):
+        if not line.strip():
+            continue
+        try:
+            e = json.loads(line)
+            if type(e["seq"]) is not int:
+                raise TypeError("note seq")
+            shown.append(_shown(e))
+            es.append(e)
+        except (ValueError, KeyError, TypeError) as err:
+            left.append(line)
+            bad.append(type(err).__name__)
+    say_skipped("memory note", bad)
+    return es, shown, left
+
+
 def compact(p: Paths) -> dict:
-    """Fold all journal entries into a marked notes section of the snapshot; archive the journal.
+    """Fold all journal entries into a marked notes section of the snapshot; archive the journal. A line that is not
+    a whole note (damaged or edited by hand) stays in the journal as written.
 
     The snapshot may be a file other tools also read (e.g. a shared AGENTS.md that one tool sees through
     a hard link). It is rewritten IN PLACE (same inode), never replaced, so such links keep working."""
@@ -675,24 +709,24 @@ def compact(p: Paths) -> dict:
     if not p.memory_index.exists():
         raise FileNotFoundError(f"snapshot {p.memory_index} does not exist")
     with _lock(p):
-        es = entries(p)
+        es, shown, left = _split_journal(p)
         if not es:
             return {"folded": 0, "seq": snapshot_seq(p)}
         text = p.memory_index.read_text(encoding="utf-8")
         head, blocks, tail = _split_notes(text)
         existing = {t for items in blocks.values() for t in items}
-        gone = {y.get("supersedes") for y in es if y.get("supersedes")}
+        gone = {y.get("supersedes") for y in shown if y.get("supersedes")}
         replaced = {defang(x["text"]) for x in es + archived_entries(p) if x["seq"] in gone}
         for items in blocks.values():                # a replaced note leaves the snapshot too
             items[:] = [t for t in items if t not in replaced]
-        for e in es:
+        for e in shown:
             t = defang(e["text"])
             if t in replaced:
                 continue
             if t not in existing:
-                blocks.setdefault(e["topic"], []).append(t)
+                blocks.setdefault(str(e["topic"]), []).append(t)
                 existing.add(t)
-        seq = max(e["seq"] for e in es)
+        seq = max(snapshot_seq(p), *(e["seq"] for e in es))     # never back: a number is not handed out twice
         body = "\n".join(f"### {topic}\n" + "\n".join(f"- {t}" for t in items) for topic, items in blocks.items())
         section = f"<!-- ccx:notes begin seq={seq} -->\n{NOTES_TITLE}\n\n{body}\n{NOTES_END}"
         new = head.rstrip() + "\n\n" + section + ("\n" + tail.lstrip("\n") if tail.strip() else "\n")
@@ -704,7 +738,7 @@ def compact(p: Paths) -> dict:
         with open(arch, "a", encoding="utf-8") as f:
             for e in es:
                 f.write(json.dumps(e, ensure_ascii=False) + "\n")
-        _journal(p).write_text("", encoding="utf-8")
+        _journal(p).write_text("".join(line + "\n" for line in left), encoding="utf-8")
         return {"folded": len(es), "seq": seq, "snapshot": str(p.memory_index),
                 "snapshot_bytes": len(new.encode("utf-8"))}
 
