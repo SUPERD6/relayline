@@ -429,15 +429,25 @@ def test_the_doctor_says_which_decoder_it_would_use(tmp_path):
     empty.mkdir()
     env = {**os.environ, "CCX_NO_QUOTA_PROBE": "1", "CCX_NO_BENCH_REFRESH": "1", "PYTHONUTF8": "1",
            "PATH": str(empty), "CCX_NO_LOCATE": "1"}
-    for var in ("CCX_CLAUDE_BIN", "CCX_CODEX_BIN", "CCX_GEMINI_BIN", "CCX_DSH_BIN", "CCX_DEEPSEEK_BIN", "CCX_NODE"):
+    for var in [k for k in env if k.startswith("CCX_") and k.endswith("_BIN")] + ["CCX_NODE"]:
         env.pop(var, None)
+    # before anything is started: with exactly this environment no agent CLI can be found
+    from unittest import mock
+
+    from ccx import runners
+    from ccx.agents import NAMES
+    with mock.patch.dict(os.environ, env, clear=True):
+        assert [n for n in NAMES if runners.find_bin(n) is not None] == []
 
     def row(e):
-        out = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "doctor"], cwd=tmp_path, env=e,
-                             capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL).stdout
-        out = out.splitlines()
-        assert any(x.startswith("claude CLI") and "not on PATH" in x for x in out)      # so no real CLI was run
-        assert any(x.startswith("codex CLI") and "not on PATH" in x for x in out)
+        r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "doctor"], cwd=tmp_path, env=e, timeout=120,
+                           capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL)
+        out = r.stdout.splitlines()
+        why = f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}"
+        assert any(x.startswith("claude CLI") and "not on PATH" in x for x in out), why     # so no real CLI was run
+        assert any(x.startswith("codex CLI") and "not on PATH" in x for x in out), why
+        # a CLI that was found has a row `<name> CLI [(optional)]  ok|WARN|FAIL <version>`; none may have one
+        assert [x for x in out if any(x.startswith(f"{n} CLI") and "not on PATH" not in x for n in NAMES)] == [], why
         return [x for x in out if x.startswith("zstd decoder")]
     [off] = row(env)
     assert "info" in off and "CCX_ZSTD_DECODER=none" in off
