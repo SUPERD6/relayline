@@ -68,7 +68,8 @@ def save_logs(out: dict, stdout: str, stderr: str, directory: Path, name: str) -
 
 def _git(root: Path, *args: str) -> str:
     # Read as bytes and decode here: text mode would turn a CR inside a `-z` name into LF (#1018, like #1007), so
-    # only the other commands get the newline translation text mode did.
+    # only the other commands get the newline translation text mode did. Only a separate `-z` argument counts as
+    # the `-z` kind (not `--null`, not a short option bundled as `-zs`).
     result = subprocess.run([exe_path("git"), *args], cwd=root, capture_output=True, stdin=subprocess.DEVNULL,
                             timeout=60, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
     if result.returncode:

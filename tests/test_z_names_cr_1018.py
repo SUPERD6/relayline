@@ -57,6 +57,13 @@ def test_check_baseline_git_returns_the_z_output_as_it_is_and_cleans_up_the_rest
     assert check_baseline._git(tmp_path, "rev-parse", "HEAD") == "abc"
 
 
+def test_non_z_commands_get_exactly_what_text_mode_gave(monkeypatch, tmp_path):
+    """No `-z`: CR LF and a lone CR become LF as before, then (check_baseline only) the ends are stripped."""
+    _fake_run(monkeypatch, lambda argv: b"a\rb\r\r\nc\r")
+    assert check_baseline._git(tmp_path, "rev-parse", "HEAD") == "a\nb\n\nc"
+    assert relay_state.git(tmp_path, "rev-parse", "HEAD") == "a\nb\n\nc\n"
+
+
 def test_gitstate_clean_reads_a_name_with_cr_as_it_is(monkeypatch, tmp_path):
     """A skipped file is matched by its real path: with CR turned into LF the match fails and the tree looks dirty."""
     def answers(argv):
