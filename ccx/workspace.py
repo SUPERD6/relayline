@@ -1884,14 +1884,14 @@ def undo_blocked_by(p: Paths, run_id: str) -> tuple[str, bool] | None:
 
 
 def _undo_running_text(run_id: str, busy: str, own: bool) -> str:
-    """Why `ccx undo --apply` is refused now, and the way out: `ccx stop` ends it, and also closes a record whose
-    ccx process is gone for good (a crash, a power cut, a closed window), which would say `running` forever."""
+    """Why `ccx undo --apply` is refused now, and the way out: `ccx stop` ends it. It usually closes a record whose
+    ccx process is gone too (a crash, a power cut, a closed window); a case it does not close is #1045."""
     who = (f"run {run_id} is still running" if own
            else f"run {busy}, which goes on from run {run_id}, is still running")
     return (f"{who}: putting files back or moving them aside now would change them under a working agent. "
             f"Stop it with `ccx stop {busy}`, wait until it has ended, then run `ccx undo {run_id} --apply` again. "
-            f"If its process is gone (a crash, a power cut, a closed window), `ccx stop {busy}` closes the record "
-            "too, and then the undo works")
+            f"`ccx stop {busy}` usually closes a record whose process is gone (a crash, a power cut, a closed window) "
+            "too; if it still says running although the process is gone, see #1045")
 
 
 def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None) -> dict:
@@ -1902,10 +1902,10 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     per run), and the run is not marked undone (its other pieces stand).
     #888: `apply` while the run, or a run that goes on from it, is running is refused before any file is looked at or
     touched (a dry run still works and says so); `ccx stop` first, as the page's Undo button has always required."""
-    blocked = undo_blocked_by(p, run_id)
-    if blocked and apply:
-        return {"run_id": run_id, "applied": False, "running": blocked[0],
-                "refused": "not applied, nothing was changed: " + _undo_running_text(run_id, *blocked)}
+    busy_run = undo_blocked_by(p, run_id)
+    if busy_run and apply:
+        return {"run_id": run_id, "applied": False, "running": busy_run[0],
+                "refused": "not applied, nothing was changed: " + _undo_running_text(run_id, *busy_run)}
     declared = None
     if piece is not None:
         if wrong:
@@ -1977,8 +1977,8 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
                     "is put back, later edits included (copied first)",
              "": "also reverts any edits you made to these files after the run"}[told]
     out = {"run_id": run_id, "restore": restore, "move_aside": new_files, "applied": False, "warning": scope}
-    if blocked:                                   # #888: the preview works, and says what --apply would meet now
-        out["apply_blocked"] = "--apply is refused now: " + _undo_running_text(run_id, *blocked)
+    if busy_run:                                  # #888: the preview works, and says what --apply would meet now
+        out["apply_blocked"] = "--apply is refused now: " + _undo_running_text(run_id, *busy_run)
     if left:
         out["left_alone"] = left
     if aliases:

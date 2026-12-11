@@ -79,6 +79,12 @@ def untouched(repo, p, rid=FIRST):
             and not (repo / ".ccx" / "undo").exists() and not (p.runs / rid / "undone.json").exists())
 
 
+def chain_untouched(repo, p):
+    """The same for FIRST with SECOND going on from it: SECOND's version of mine.py, both new files still there."""
+    return (text(repo / "mine.py") == f"by {SECOND}\n" and (repo / "new_a.py").exists() and (repo / "new_b.py").exists()
+            and not (repo / ".ccx" / "undo").exists() and not (p.runs / FIRST / "undone.json").exists())
+
+
 def run_cli(*argv):
     return cli.main(["undo", *argv])
 
@@ -129,6 +135,7 @@ def test_apply_when_the_run_has_no_changes_yet_is_refused_too(env):
     ledger.write_record(d, {"run_id": FIRST, "state": "running", "mode": "write", "ts": time.time()})
     assert undo(p, FIRST, apply=True)["refused"]
     assert not (d / "undone.json").exists()                        # "nothing to undo" would have written one
+    assert not (repo / ".ccx" / "undo").exists() and text(repo / "mine.py") == "orig\n"
 
 
 # ---- a run that goes on from it is running -------------------------------------------------------------------------
@@ -141,8 +148,7 @@ def test_apply_while_a_resume_runs_is_refused_and_names_the_resume_to_stop(env, 
     assert out["running"] == SECOND
     assert f"run {SECOND}, which goes on from run {FIRST}" in out["refused"]
     assert f"`ccx stop {SECOND}`" in out["refused"] and f"`ccx undo {FIRST} --apply`" in out["refused"]
-    assert (repo / "new_a.py").exists() and not (repo / ".ccx" / "undo").exists()
-    assert not (p.runs / FIRST / "undone.json").exists()
+    assert chain_untouched(repo, p)
 
 
 def test_a_running_resume_found_by_the_snapshots_chain_from_alone(env):
@@ -154,6 +160,7 @@ def test_a_running_resume_found_by_the_snapshots_chain_from_alone(env):
     ledger.write_record(p.runs / SECOND, rec)
     assert json.loads((p.runs / SECOND / "undo.json").read_text(encoding="utf-8"))["chain_from"] == FIRST
     assert undo(p, FIRST, apply=True)["running"] == SECOND
+    assert chain_untouched(repo, p)
 
 
 def test_a_finished_resume_does_not_block_and_the_chain_is_undone_as_before(env):
@@ -165,13 +172,28 @@ def test_a_finished_resume_does_not_block_and_the_chain_is_undone_as_before(env)
     assert text(repo / "mine.py") == "orig\n"
 
 
-def test_undoing_the_resume_while_the_first_run_is_finished_is_not_blocked(env):
+def test_the_preview_of_the_first_run_is_blocked_by_the_resume_and_free_when_it_has_ended(env):
     repo, p = env
     make_run(repo, p, FIRST, "finished")
     make_run(repo, p, SECOND, "running", prev=FIRST)
-    assert "running" not in undo(p, FIRST)                          # the dry run of the first: blocked by the resume
+    assert f"`ccx stop {SECOND}`" in undo(p, FIRST)["apply_blocked"]
     set_state(p, SECOND, "finished")
+    assert "apply_blocked" not in undo(p, FIRST)
     assert undo(p, FIRST, apply=True)["applied"] is True
+
+
+# ---- the refusal comes before the snapshot is read ----------------------------------------------------------------
+@pytest.mark.parametrize("snap", [None, "{", "[]"], ids=["missing", "cut", "list"])
+def test_a_running_run_is_refused_even_when_its_snapshot_is_missing_or_bad(env, snap):
+    repo, p = env
+    make_run(repo, p, FIRST, "running")
+    if snap is None:
+        (p.runs / FIRST / "undo.json").unlink()            # a read-only or worktree run has none
+    else:
+        (p.runs / FIRST / "undo.json").write_text(snap, encoding="utf-8")
+    out = undo(p, FIRST, apply=True)                       # not FileNotFoundError / ValueError from reading it
+    assert out["refused"] and out["applied"] is False
+    assert untouched(repo, p)
 
 
 # ---- when it is over, undo works as it did ------------------------------------------------------------------------
@@ -238,6 +260,7 @@ def test_ccx_stop_on_a_dead_resume_unblocks_the_first_run(env):
     make_run(repo, p, SECOND, "running", prev=FIRST, ccx_pid=dead.pid)
     blocked = undo(p, FIRST, apply=True)
     assert blocked["running"] == SECOND
+    assert chain_untouched(repo, p)
     stop(p, SECOND, wait=1)
     assert undo(p, FIRST, apply=True)["applied"] is True
 
