@@ -52,7 +52,10 @@ def _load(path: str, hub: str):
 
 
 def module(p: Paths, name: str):
-    return _load(str(_skill_file(p, name)), str(p.hub))
+    # A report call prices tens of thousands of requests: where the skill script is (a layout read plus a few stat
+    # calls) is looked up once per call (readscope: in memory, that call only; outside one, every time as before, so
+    # a long-running process never keeps an old location).
+    return readscope.held(("skill-module", str(p.hub), name), lambda: _load(str(_skill_file(p, name)), str(p.hub)))
 
 
 # ------------------------------------------------------------------ routing
