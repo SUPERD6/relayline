@@ -179,6 +179,26 @@ def test_a_file_cut_anywhere_is_ok_only_at_a_frame_boundary(route, tmp_path):
     assert run([write(tmp_path, "all.zst", data)], decoder=route)[0].lines == whole
 
 
+def _flipped(data: bytes, i: int) -> bytes:
+    b = bytearray(data)
+    b[i] ^= 0xFF
+    return bytes(b)
+
+
+def test_a_damaged_frame_is_corrupt_not_a_wrong_answer(route, tmp_path):
+    """The frame layout is fine, the content is not: the stream has to say so (the checksum is wrong, a compressed
+    block does not decode). Flipping a byte of a frame without a checksum can also give plausible garbage that no
+    decoder notices; the positions below are ones where Node 26 and Python 3.14 both report it (checked)."""
+    cases = {"checksum": _flipped(_checksum_frame(), -1),
+             "second-frame": FIXTURE + _flipped(FIXTURE, 20),
+             "second-checksum-frame": FIXTURE + _flipped(_checksum_frame(), -1)}
+    for pos in (12, 20, 40, 271):
+        cases[f"block-{pos}"] = _flipped(FIXTURE, pos)
+    paths = [write(tmp_path, k + ".zst", v) for k, v in cases.items()]
+    for k, r in zip(cases, run(paths, decoder=route)):
+        assert (k, r.status, r.why, r.lines) == (k, "fail", "corrupt", [])
+
+
 def test_bytes_after_the_last_frame_are_corrupt(route, tmp_path):
     [r] = run([write(tmp_path, "a.zst", FIXTURE + b"zzzzzzzz")], decoder=route)
     assert (r.status, r.why) == ("fail", "corrupt")
