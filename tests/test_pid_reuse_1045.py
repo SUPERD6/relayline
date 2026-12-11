@@ -86,11 +86,14 @@ class TestProcStart(unittest.TestCase):
                 mock.patch.object(runners, "_start_of") as read:
             self.assertIsNone(runners._linux_start(os.getpid()))
         read.assert_not_called()
+        # pid_alive is replaced: with os.name posix it would os.kill(pid, 0), which on Windows is a console Ctrl event.
+        # The number is not this process's, or ccx_alive would not look at the start at all
         with mock.patch.object(runners.os, "name", "posix"), mock.patch.object(runners.sys, "platform", "linux"), \
+                mock.patch.object(runners, "pid_alive", return_value=True), \
                 mock.patch.object(runners, "_proc_scan_unavailable", return_value="NSpid has two levels"):
-            self.assertIsNone(runners.proc_start(os.getpid()))
-            self.assertTrue(runners.same_process(os.getpid(), "linux:b:1:2:3"))
-            self.assertTrue(runners.ccx_alive({"ccx_pid": os.getpid(), "ccx_start": "linux:b:1:2:3",
+            self.assertIsNone(runners.proc_start(os.getpid() + 1))
+            self.assertTrue(runners.same_process(os.getpid() + 1, "linux:b:1:2:3"))
+            self.assertTrue(runners.ccx_alive({"ccx_pid": os.getpid() + 1, "ccx_start": "linux:b:1:2:3",
                                                "host": socket.gethostname()}))
 
     @unittest.skipUnless(NIX, "needs a real /proc")
@@ -118,12 +121,9 @@ class TestProcStart(unittest.TestCase):
         with now("linux:b1:1:-:101"):
             self.assertTrue(runners.same_process(5, rec))                  # time namespace unreadable now: not proof
             self.assertFalse(runners.same_process(5, "linux:b1:1:-:100"))  # ...but both unreadable: ticks decide
-        with now("linux:b1:1:7:100"):
-            self.assertTrue(runners.same_process(5, "linux:b1:1:100"))     # the first format (4 parts) still reads
-        with now("linux:b1:1:7:101"):
-            self.assertFalse(runners.same_process(5, "linux:b1:1:100"))
-        with now("linux:b2:1:7:100"):
-            self.assertFalse(runners.same_process(5, "linux:b1:1:100"))
+        for fresh in ("linux:b1:1:7:100", "linux:b1:1:7:101", "linux:b2:1:7:100"):
+            with now(fresh):
+                self.assertTrue(runners.same_process(5, "linux:b1:1:100"))   # a 4-part token (never released): cannot tell
         with now(None):
             self.assertTrue(runners.same_process(5, rec))                  # unreadable
         with now("nt:5"):

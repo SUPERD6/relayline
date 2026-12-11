@@ -677,7 +677,9 @@ def _linux_start(pid: int) -> str | None:
     namespace says whose pid numbers these are (another container's process 5 is not ours); the time namespace
     (`-` when it cannot be read) because starttime is shifted by it. Nothing is read unless /proc is this process's own
     pid namespace's (the check the leftover scan makes: /proc/self is us, NSpid has one level): a /proc mounted from
-    another namespace answers about other processes."""
+    another namespace answers about other processes. That check also wants our own `environ` and `stat` readable (it
+    was made for the leftover scan, #959): when it fails, no identity can be taken at all, and the old behaviour (judge
+    by the number) stays, the safe direction."""
     if _proc_scan_unavailable():
         return None
     with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
@@ -725,15 +727,17 @@ def same_process(pid: int | None, recorded: str | None) -> bool:
         return True
     if old[0] == "nt":
         return recorded == now
-    if old[0] == "linux" and len(old) in (4, 5) and len(new) == 5:
-        # (boot, pid ns, time ns or None, ticks); a 4-part token is the first format, without the time namespace
-        o_boot, o_ns, o_tns, o_ticks = (old[1], old[2], None, old[3]) if len(old) == 4 else (old[1], old[2], old[3], old[4])
+    if old[0] == "linux" and len(old) == 5 and len(new) == 5:
+        # (boot, pid ns, time ns, ticks); any other length (a draft 4-part format that was never released) is unknown
+        o_boot, o_ns, o_tns, o_ticks = old[1], old[2], old[3], old[4]
         if o_boot != new[1]:
-            # another boot: nothing from before it is running. Taken from a machine that kept its host name but is
-            # not the same one (shared hub) it would be wrong too, but that is the host check's job (ccx_alive).
+            # another boot: nothing from before it is running. ccx_alive only asks for records of this host name; two
+            # machines sharing one host name (a shared hub) are not told apart by that, and this answer is then wrong
+            # for a number that is free on the other machine. Known remainder: the code before this change judged
+            # such a record gone as well, whenever the number was free here.
             return False
-        if o_ns != new[2] or (o_tns is not None and o_tns != new[3]):
-            return True               # another pid or time namespace (or one known on one side only): cannot tell
+        if o_ns != new[2] or o_tns != new[3]:
+            return True               # another pid or time namespace (or one unreadable on one side): cannot tell
         return o_ticks == new[4]
     return True
 
