@@ -117,13 +117,15 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
     conversation's files gone or unreadable): such a run is shown but left out of the comparison."""
     from . import learn, usage
     skipped: list = []
+    unread: list = []                      # compressed Codex files in the window that were not read in full (#904)
     evs = (usage.claude_events(start_ts, subs, skipped=skipped) if agent == "claude"
-           else usage.codex_events(start_ts, subs, skipped=skipped, compressed=compressed)[0])
+           else usage.codex_events(start_ts, subs, skipped=skipped, unread=unread, compressed=compressed)[0])
     why = next((r for d, r in skipped if session and session in str(d)), None)
     if why is None and session and agent == "claude" and not usage.session_files(session):
         why = "files gone"                 # e.g. a temporary scratchpad's conversation, deleted with it
     if why:
-        return {"tokens": 0, "usd": 0.0, "turns": 0, "unmeasured": f"{why}: lead conversation {session}"}
+        return {"tokens": 0, "usd": 0.0, "turns": 0, "unread": unread,
+                "unmeasured": f"{why}: lead conversation {session}"}
     tok, usd, n = 0, 0.0, 0
     from .context import turn_tokens
     for e in evs:
@@ -141,8 +143,9 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
         why = "no lead turns found and no session file for it"
         if skipped:
             why += f" ({len(skipped)} other session folder(s) or file(s) could not be read)"
-        return {"tokens": 0, "usd": 0.0, "turns": 0, "unmeasured": f"{why}: lead conversation {session}"}
-    return {"tokens": tok, "usd": round(usd, 6), "turns": n}
+        return {"tokens": 0, "usd": 0.0, "turns": 0, "unread": unread,
+                "unmeasured": f"{why}: lead conversation {session}"}
+    return {"tokens": tok, "usd": round(usd, 6), "turns": n, "unread": unread}
 
 
 def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = False) -> list[dict]:
@@ -173,7 +176,8 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
                         "minutes": round((end_ts - TAIL_S - float(r["ts"])) / 60, 1), "ok": bool(ok),
                         "judged": ("soft" if v.get("soft") else "lead") if v else "none",
                         "agent": r.get("caller"), "run_id": r["run_id"],
-                        **({"unmeasured": lead["unmeasured"]} if lead.get("unmeasured") else {})})
+                        **({"unmeasured": lead["unmeasured"]} if lead.get("unmeasured") else {}),
+                        **({"unread_files": lead["unread"]} if lead.get("unread") else {})})
         elif r.get("type") == "trialtag" and r.get("trial") == t["id"]:
             out.append({k: r.get(k) for k in ("arm", "bucket", "lead_tokens", "lead_usd", "sub_usd", "minutes",
                                               "agent", "session")}
@@ -263,6 +267,11 @@ def summarize(p: Paths, t: dict | None = None, compressed: bool = False) -> dict
         {"void": t["void"]} if t.get("void") else {})
     res = {"trial": info, "running": active(p) is not None, "arms": arms,
            "buckets": sorted({s["bucket"] for s in ss}), "unmeasured": unmeasured}
+    # Compressed Codex files not read in full, whichever run's window they fell in (one count per file, the same
+    # file is in several runs' windows). Shown only when there are any, like `ccx report`'s field (#904).
+    unread = {n for s in every for n in s.get("unread_files") or []}
+    if unread:
+        res["codex_compressed_unread"] = len(unread)
     if t.get("void"):                      # the numbers stay visible; no saving and no result are claimed
         return res | {"void": t["void"], "compare": {}, "saving_per_task_usd": None, "saving_ci95": None,
                       "enough": False, "note": f"void: {t['void']} — no result is claimed from this trial"}
@@ -341,6 +350,11 @@ def markdown(s: dict) -> str:
     lines += [f"| {name} | " + " | ".join(f(x[key], k) for x in arms) + " |" for name, key, k in rows]
     for u in s.get("unmeasured") or []:
         lines += ["", f"Unmeasured, left out: {u['arm']} {u.get('run_id') or ''} ({u['bucket']}) — {u['why']}"]
+    if n := s.get("codex_compressed_unread"):
+        from . import rolloutcache
+        missed = "could not be read in full" if rolloutcache.available() else "were not read"
+        lines += ["", f"{n} compressed Codex session file(s) (.jsonl.zst) changed since the delegated runs started {missed}: "
+                  "spend by other sessions in those windows may be missing from the numbers above."]
     for arm, label in (("delegated", "Delegated with ccx"), ("native", "Claude Code's own helpers / workflow")):
         c = (s.get("compare") or {}).get(arm)
         if not c or not s["arms"].get(arm, {}).get("n"):

@@ -625,14 +625,16 @@ Four commands read them into their numbers, when the machine can decode zstd (Py
   still starts it once to find that out. Files an earlier, working decoder read are still counted from the cache then,
   so this is not quite the same as `CCX_ZSTD_DECODER=none`, which reads no cache.
 - A file that could not be read in full (damaged, cut off, over a limit, out of time, no decoder) is counted in
-  `codex_compressed_unread`; what was read of a cut-off one is used. `ccx trial report` lists a delegated run whose
-  lead session was not read in full under `unmeasured` instead.
+  `codex_compressed_unread`; what was read of a cut-off one is used. `ccx trial report` also lists a delegated run whose
+  lead session was not read in full under `unmeasured` (that file is counted in `codex_compressed_unread` too).
 
 These outputs say how many compressed files they did not read in full (`codex_compressed_unread`):
 
 - `ccx report` (also a line on the dashboard), `ccx stats --summary`, `ccx lead`: files changed inside the report's
   time window. The count is of files: it leaves out the ccx runs the ledger knows. Without a decoder it may include
   sessions a run spawned itself, whose usage is already counted with that run.
+- `ccx trial report`: files changed since the start of each delegated run, up to now (a file in several runs' windows is counted
+  once), only for runs led by Codex (a Claude-led run reads no Codex files). The field and a line in `--markdown` appear only when the count is above 0.
 - `ccx send --to codex --list`: files changed in the last 48 hours, headless `codex_exec` runs included.
 - `ccx handoff --from-transcript codex` and `ccx fresh` (also a line in the handoff, or in the "no session file
   found" error): only files newer than the session that was picked (all of them when none is picked; with `--session`,

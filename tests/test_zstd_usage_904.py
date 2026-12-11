@@ -489,6 +489,49 @@ def test_trial_report_counts_compressed_lead_sessions(fake, capsys, monkeypatch)
     assert all("no session file" in u["why"] for u in s["unmeasured"])
 
 
+def trial_without_lead_session(fake, runs=2):
+    """Delegated runs that name no lead session, and a helper's compressed file that is cut off."""
+    p = Paths(Path(os.environ["CCX_HUB"]))
+    t = trial.start(p, 7)
+    zst(1, rows=rollout(UUID.format(1), ts=time.time() - 100))
+    cut = zst(2, rows=rollout(UUID.format(2), ts=time.time() - 100))
+    fake.outcomes[cut.name] = ("partial", "truncated")
+    for n in range(runs):
+        delegated(p, t, f"r{n}", None)
+    return p
+
+
+def test_trial_report_counts_compressed_files_not_read_in_full(fake, capsys):
+    trial_without_lead_session(fake)
+    s = run(capsys, "trial", "report")
+    assert s["arms"]["delegated"]["n"] == 2 and s["unmeasured"] == []      # nothing here is unmeasured ...
+    assert s[FIELD] == 1                                                  # ... yet one file is, once for two runs
+    assert "unread_files" not in json.dumps(s) and "rollout-" not in json.dumps(s)    # names stay inside
+    cli.main(["trial", "report", "--markdown"])
+    out = capsys.readouterr().out
+    assert "1 compressed Codex session file(s) (.jsonl.zst) changed since the delegated runs started could not be read in full" in out
+    assert "rollout-" not in out and SECRET not in out and ".zst" not in out.replace("(.jsonl.zst)", "")
+
+
+def test_trial_report_says_nothing_extra_when_every_file_was_read(fake, capsys):
+    p = trial_without_lead_session(fake)
+    fake.outcomes.clear()
+    s = run(capsys, "trial", "report")
+    assert FIELD not in s and s["arms"]["delegated"]["n"] == 2
+    cli.main(["trial", "report", "--markdown"])
+    assert "compressed Codex" not in capsys.readouterr().out
+    assert trial.summarize(p, compressed=True).get(FIELD) is None
+
+
+def test_trial_report_without_a_decoder_counts_the_files_it_did_not_read(fake, capsys, monkeypatch):
+    trial_without_lead_session(fake)
+    monkeypatch.setattr(zstdlines, "decoder_available", lambda: "none")
+    assert run(capsys, "trial", "report")[FIELD] == 2
+    cli.main(["trial", "report", "--markdown"])
+    assert "2 compressed Codex session file(s) (.jsonl.zst) changed since the delegated runs started were not read" in \
+        capsys.readouterr().out
+
+
 def test_nothing_else_decodes(fake, capsys, monkeypatch):
     """Hooks, routing, A/B and relay accounting, verdicts and the UI's background summary keep their old reading."""
     p = trial_with_compressed_leads(fake)

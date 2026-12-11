@@ -341,12 +341,14 @@ Electron），四条命令会把它们算进数字里：
   命令读到的和以前一样。Node 太旧、没有 zstd 时按没有解码器算；但这几条命令每次仍要起它一次才知道。以前用能用的解码器读过、缓存还在的文件这时
   照旧算进去，所以它和 `CCX_ZSTD_DECODER=none`（完全不读缓存）并不完全一样。
 - 没能完整读完的文件（损坏、被截断、超过上限、超时、没有解码器）记在 `codex_compressed_unread` 里；被截断的文件已读到
-  的部分照用。`ccx trial report` 则把主导会话没读全的那次委派运行列在 `unmeasured` 里。
+  的部分照用。`ccx trial report` 还把主导会话没读全的那次委派运行列在 `unmeasured` 里（那个文件同时也算进 `codex_compressed_unread`）。
 
 下面这些输出会说有几个压缩文件没有完整读到（`codex_compressed_unread`）：
 
 - `ccx report`（看板页另有一行）、`ccx stats --summary`、`ccx lead`：数报表时间窗口内改过的文件。按文件数：账本里
   记着的 ccx 运行不算。没有解码器时可能包括运行自己开出的子会话，而它们的用量已经记在那次运行里。
+- `ccx trial report`：数每个委派运行开始以来（一直到现在）改过的文件（同一个文件落在几个运行的窗口里只算一次），只数
+  Codex 主导的运行（Claude 主导的运行不读 Codex 文件）。只在数量大于 0 时才有这个字段，`--markdown` 才多一行。
 - `ccx send --to codex --list`：数最近 48 小时改过的文件，包括无头的 `codex_exec` 运行。
 - `ccx handoff --from-transcript codex` 和 `ccx fresh`（交接正文或“找不到会话文件”的报错里另有一句）：只数比选中那个
   会话新的文件（一个都没选中时数全部；给了 `--session` 时只数名字里带这个 ID 的）。它们不解码。
