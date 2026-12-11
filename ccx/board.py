@@ -205,7 +205,7 @@ def post(root: Path, frm: str, to: str, text: str, thread: str | None = None, re
                                 "`ccx say` from a plain terminal")
         e = {"id": nid, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "from": frm, "via": via or frm, "to": to,
              "thread": thread, "text": text, "reply_to": reply_to}
-        with open(_file(root), "a", encoding="utf-8") as f:
+        with memory.open_append(_file(root)) as f:
             f.write(json.dumps(e, ensure_ascii=False) + "\n")
             f.flush()
             os.fsync(f.fileno())
@@ -277,7 +277,7 @@ def post_run(root: Path, record: dict, phase: str, *, via: str = "ccx") -> dict:
         e = {"id": max([x["id"] for x in es] or [0]) + 1, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
              "from": frm, "via": via, "to": "all", "thread": f"run:{rid}", "text": text, "reply_to": None,
              "kind": "run", "run_id": rid, "phase": phase}
-        with open(_file(root), "a", encoding="utf-8") as fh:
+        with memory.open_append(_file(root)) as fh:
             fh.write(json.dumps(e, ensure_ascii=False) + "\n")
             fh.flush()
             os.fsync(fh.fileno())
@@ -501,7 +501,7 @@ def sync(root: Path, repo: str, host: str, force: bool = False) -> dict:
     with _lock(root):
         es = entries(root)
         nid = max([e["id"] for e in es] or [0])
-        with open(_file(root), "a", encoding="utf-8") as f:
+        with memory.open_append(_file(root)) as f:
             for h, rid, src in pulled:
                 nid += 1
                 e = {**{k: src.get(k) for k in ("ts", "from", "via", "to", "thread", "text")}, "id": nid,
