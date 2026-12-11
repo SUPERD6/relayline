@@ -91,13 +91,14 @@ class TestMemory(Base):
         self.j = memory._journal(self.p)
 
     def test_add_and_read_back_whole(self):
-        # the note text is normalised by `add` (every white-space run becomes one space); the topic is not
+        # `add` normalises the note text and the topic (#1010); the source is written as given
         for name, ch in SEPARATORS.items():
             with self.subTest(name):
-                topic = f"t{ch}opic"
-                e = memory.add(self.p, f"note {name}", by="claude", topic=topic)
+                source = f"a{ch}file"
+                e = memory.add(self.p, f"note {name}", by="claude", topic=f"t{ch}opic", source=source)
                 got = [x for x in memory.entries(self.p) if x["seq"] == e["seq"]]
-                self.assertEqual([x["topic"] for x in got], [topic])
+                self.assertEqual([(x["topic"], x["source"]) for x in got], [("t opic", source)])
+                self.assertIn(ch.encode("utf-8"), self.j.read_bytes())      # still written as it was: no format change
 
     def test_journal_archive_and_meta_with_a_separator(self):
         put(self.j, jl(mnote(1, "a\u2028b")) + jl(mnote(2, "c\u2029d")) + jl(mnote(3, "e\u0085f")))
