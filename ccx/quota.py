@@ -19,6 +19,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+from .memory import loads_line, log_lines, read_log_text
+
 WINDOW_MIN = {"five_hour": 300, "seven_day": 10080}
 RATE_HOURS = 48
 MIN_SPAN_HOURS = 6
@@ -75,13 +77,13 @@ def save_claude(p, events: list[dict]) -> int:
 def claude_readings(p, days: float = 8) -> list[dict]:
     since = time.time() - days * 86400
     try:
-        lines = _file(p).read_text(encoding="utf-8").splitlines()
+        lines = log_lines(read_log_text(_file(p)))
     except OSError:
         return []
     out = []
     for line in lines:
         try:
-            r = json.loads(line)
+            r = loads_line(line)
         except ValueError:
             continue
         if (r.get("ts") or 0) >= since:
@@ -311,13 +313,13 @@ def log_stop(p, run_id: str, attempt: dict, evidence: dict) -> None:
 
 def recent_stops(p, n: int = 5) -> list[dict]:
     try:
-        lines = _stops_file(p).read_text(encoding="utf-8").splitlines()
+        lines = log_lines(read_log_text(_stops_file(p)))
     except OSError:
         return []
     out = []
     for line in lines[-n:]:
         try:
-            out.append(json.loads(line))
+            out.append(loads_line(line))
         except ValueError:
             continue
     return out

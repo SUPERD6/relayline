@@ -123,6 +123,21 @@ mechanism; the content stays on their own machine.
      kept, not on memory). A
      result of `no_decoder` or `total_timeout` says something about this run, not about the file: a caller must not
      remember it. The other reasons are about the file and may be remembered together with its size and mtime.
+   - dsh's own session files (`session.v4.jsonl.zstd`, `context_share.dsh_lines`, #994) are read by a smaller script
+     (the limits above do not apply to it: no needles, no line cap, whole file in memory, 30 s in all) that also
+     walks the frame format and decodes each frame on its own (`zlib.zstdDecompressSync` on one frame, so Node 22's
+     one-frame stream is not involved), instead of cutting the file at every `28 b5 2f fd`, which can occur inside a
+     frame. Only after something has gone wrong (bytes that are not a frame, a damaged header or block length, a
+     frame that does not decode, a cut-off tail) does it look for the next magic number to go on from, so a half
+     written frame followed by later appends costs that one frame, not the rest of the file; failures in a row count
+     once (so the number is of damaged stretches, not of frames). If the damaged data happens to hold `28 b5 2f fd`,
+     in rare cases it may be taken for a frame and decoded into invalid content (the old script did that at every
+     such place); the count is then at least 1. What is left out is counted: `dsh_lines` returns a list with `.unreadable_frames`, `read_events` passes it
+     on, `peek` and the shared-context meta show it as `unreadable_frames` (a number, no content). A Node without
+     zlib zstd makes the script exit 3, so `dsh_lines` gives `None` (`peek` says no Node >= 22.15 was found). The count
+     relies on Node reporting a damaged frame; this script has no self-check like `zstdlines`, and a frame without
+     a checksum whose content was changed can decode to wrong data without being counted (the old script too). It
+     does not use `zstdlines`, which keeps only lines with a needle and drops lines over 8 MB.
 
 ## The self-calibration loop
 

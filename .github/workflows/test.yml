@@ -122,7 +122,7 @@ jobs:
       - run: node --version
       - run: node scripts/probe_node_zstd.js
       - run: python -m pip install pytest
-      - run: python -m pytest -q tests/test_zstd_rollouts_904.py -rs
+      - run: python -m pytest -q tests/test_zstd_rollouts_904.py tests/test_dsh_frames_994.py -rs
 
   package:
     # build the wheel, install it into a clean venv outside the source tree, run the installed ccx
