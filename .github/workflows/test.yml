@@ -62,9 +62,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.test) }}
     runs-on: ${{ matrix.os }}
-    # a hung test otherwise holds the job for GitHub's default 6 hours (issue #373); the slowest job, Windows, takes
-    # about 50-53 minutes
-    timeout-minutes: 90
+    # a hung test otherwise holds the job for GitHub's default 6 hours (issue #373); the slowest job, Windows, now
+    # takes about 75-90 minutes for the whole suite, so the limit is 120 (issue #1003)
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
