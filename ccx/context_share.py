@@ -29,6 +29,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import tailread
+from .memory import log_lines
 from .runners import which
 from .transcript import _plan_update, _user_text, redact
 
@@ -129,10 +130,12 @@ def events_claude(path: Path) -> list[dict]:
 def events_claude_text(text: str) -> list[dict]:
     out: list[dict] = []
     plan: list[dict] = []
-    for line in text.splitlines():
+    for line in log_lines(text):   # cut at \n only: U+2028 etc. inside a text stay in it (#1016)
         try:
             e = json.loads(line)
         except ValueError:
+            continue
+        if not isinstance(e, dict):         # valid JSON but not an event: skipped like a damaged line (#1019)
             continue
         if e.get("isSidechain") or e.get("isMeta") or e.get("isCompactSummary"):
             continue
@@ -170,10 +173,12 @@ def events_codex(path: Path) -> list[dict]:
 
 def events_codex_text(text: str) -> list[dict]:
     out: list[dict] = []
-    for line in text.splitlines():
+    for line in log_lines(text):   # cut at \n only: U+2028 etc. inside a text stay in it (#1016)
         try:
             e = json.loads(line)
         except ValueError:
+            continue
+        if not isinstance(e, dict):         # (#1019)
             continue
         ts = _iso(e.get("timestamp"))
         pl = e.get("payload") or {}
@@ -207,6 +212,8 @@ def events_dsh(lines: list[str]) -> list[dict]:
         try:
             e = json.loads(line)
         except ValueError:
+            continue
+        if not isinstance(e, dict):         # (#1019)
             continue
         ts, d = (e.get("time") or 0) / 1000, e.get("data") or {}
         if e.get("type") == "user/message":
@@ -330,7 +337,7 @@ def dsh_lines(path: Path) -> list[str] | None:
         return None
     if r.returncode != 0:
         return None
-    out = Counted(r.stdout.decode("utf-8", errors="replace").splitlines())
+    out = Counted(log_lines(r.stdout.decode("utf-8", errors="replace")))
     m = re.search(rb"ccx-bad-frames (\d+)", r.stderr or b"")
     out.unreadable_frames = int(m.group(1)) if m else 0
     return out

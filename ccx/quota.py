@@ -115,7 +115,7 @@ def _tail_readings(f: Path) -> list[dict]:
             spots.append((0, SAMPLE_BYTES))
         for at, n in spots:
             fh.seek(at)
-            part = fh.read(n).decode("utf-8", errors="replace").splitlines()
+            part = log_lines(fh.read(n).decode("utf-8", errors="replace"))
             lines += part[1:] if at else part        # a piece starts in the middle of a line
     out = []
     for line in lines:
@@ -124,6 +124,8 @@ def _tail_readings(f: Path) -> list[dict]:
         try:
             e = json.loads(line)
         except ValueError:
+            continue
+        if not isinstance(e, dict):         # valid JSON but not an event (#1019)
             continue
         t = _ts(e.get("timestamp"))
         rl = (e.get("payload") or {}).get("rate_limits") or {}
@@ -249,16 +251,18 @@ def backfill(p) -> int:
     n = 0
     for f in sorted(p.runs.glob("*/events.*.log")) if p.runs.exists() else []:
         try:
-            lines = [x for x in f.read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = [x for x in log_lines(f.read_text(encoding="utf-8", errors="replace"))
                      if '"rate_limit_event"' in x]
         except OSError:
             continue
         evs = []
         for x in lines:
             try:
-                evs.append(json.loads(x))
+                ev = json.loads(x)
             except ValueError:
-                pass
+                continue
+            if isinstance(ev, dict):        # (#1019)
+                evs.append(ev)
         if evs:
             ts = f.stat().st_mtime
             for ev in evs:
