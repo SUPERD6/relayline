@@ -43,6 +43,8 @@ def _own_hub(tmp_path, monkeypatch):
     # switch it back on (tests/test_archive_after_run.py)
     monkeypatch.setenv("CCX_NO_AUTO_ARCHIVE", "1")
     monkeypatch.setenv("CCX_DSH_DESKTOP", "closed")     # whether this machine's dsh desktop app is open is no input
+    # whether this machine can read zstd (Node, Python 3.14) is no input either (#904); the tests about it set it back
+    monkeypatch.setenv("CCX_ZSTD_DECODER", "none")
     # a slow CI machine must not turn a hook test's output into nothing (L4); tests/test_hooks_skills.py sets its own
     monkeypatch.setenv("CCX_HOOK_TIMEOUT_S", "0")
     for var in ("CCX_DEPTH", "CCX_ROLE", "CCX_RUN_ID", "CCX_PARENT_RUN"):     # never inherit a live ccx run

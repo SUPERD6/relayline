@@ -594,6 +594,8 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         add("Codex SessionStart hook", "ok (trust once via /hooks)" if has else _absent("codex"), str(ct))
     from . import hooktimeout
     add("hook timeouts", *hooktimeout.doctor_row(p))
+    from . import zstdlines
+    add("zstd decoder", "info", zstdlines.describe())     # which one would read compressed Codex sessions (#904)
     if find_bin("codex"):
         lead = codex_lead_row(p, ct)
         if lead[0] == "WARN" and not codex_lead:
