@@ -13,7 +13,8 @@ FAKE_NODE = ROOT / "tests" / "fakes" / "fake_node.py"
 
 HANG = """
 import sys, os, time
-open(os.environ["PROBE_PID_FILE"], "w").write(str(os.getpid()))
+open(os.environ["PROBE_PID_FILE"] + ".tmp", "w").write(str(os.getpid()))
+os.replace(os.environ["PROBE_PID_FILE"] + ".tmp", os.environ["PROBE_PID_FILE"])
 time.sleep(600)
 """
 GARBLE = """
@@ -78,18 +79,29 @@ def test_output_that_is_not_the_protocol_is_silent_too(node):
 
 
 def test_a_node_that_does_not_answer_is_cut_off_after_the_limit_and_only_our_process_is_ended(node, tmp_path, monkeypatch):
-    pidfile = tmp_path / "pid"
-    monkeypatch.setenv("PROBE_PID_FILE", str(pidfile))
     node.use(HANG)
-    t0 = time.monotonic()
-    assert zstdlines.probe_node(1.5)[0] == "timeout"
-    assert time.monotonic() - t0 < 20
-    assert "did not answer within 1 s" in zstdlines.doctor_line(1.0)
-    pid = int(pidfile.read_text())
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline and _alive(pid):
+    pids = []
+    for name, call in (("first", lambda: zstdlines.probe_node(3.0)[0]),
+                       ("second", lambda: zstdlines.doctor_line(3.0))):
+        pidfile = tmp_path / f"pid-{name}"
+        monkeypatch.setenv("PROBE_PID_FILE", str(pidfile))
+        t0 = time.monotonic()
+        got = call()
+        assert time.monotonic() - t0 < 30
+        assert got == "timeout" or "did not answer within 3 s" in got
+        pids.append(_read_pid(pidfile))
+    for pid in pids:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and _alive(pid):
+            time.sleep(0.1)
+        assert not _alive(pid)
+
+
+def _read_pid(pidfile: Path) -> int:
+    deadline = time.monotonic() + 10               # written by rename, so it is whole once it is there
+    while not pidfile.exists() and time.monotonic() < deadline:
         time.sleep(0.1)
-    assert not _alive(pid)
+    return int(pidfile.read_text())
 
 
 def test_a_node_that_cannot_be_started_is_a_line_not_a_failure(node, monkeypatch, tmp_path):

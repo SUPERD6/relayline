@@ -115,8 +115,8 @@ PROBE_S = 8.0                        # a trial start of Node gets this long (its
 
 
 def probe_node(timeout_s: float = PROBE_S) -> tuple[str, str]:
-    """For `ccx doctor` only (#904): start our Node once, with no files, so it runs its start-up check and says
-    whether it can read zstd. Not called by decoder_available() / describe(), which start no process. Returns
+    """For `ccx doctor` (#904; the health check step of `ccx setup` calls it too): start our Node once, with no files, so it runs its start-up check and says
+    whether it can read zstd. Not called by decoder_available() / describe(), which start no process. Waits at most `timeout_s` for an answer. Returns
     (state, detail), state one of: skip (nothing to try: decoding is off, Python reads zstd itself, or no Node), ok,
     bad, silent, timeout, unstarted. Never raises; ends only the process it started."""
     if decoder_available() != "node":
