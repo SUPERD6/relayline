@@ -5,6 +5,8 @@ what to play for that file:
   lines     the lines to send as data (each gets its newline); chunks: list of line counts per @@data block
   end       the text after `@@end <i> `; default `ok <n> <n> 0` for n lines
   seq       send this sequence number instead of the real one
+  claim_delta  announce this many bytes more than the data has, then exit 1 (a block header that lies)
+  nozstd    say @@nozstd now (after the earlier files) and exit 3
   garble    send a line that is not protocol, after the data
   die       exit with code 1 after the data, no @@end (only the first time when `once` names a marker file)
   hang      sleep until killed after the data
@@ -44,8 +46,12 @@ for i, name in enumerate(req["files"]):
         body = b"".join(lines[pos:pos + n])
         pos += n
         if body:
-            out.write(b"@@data %d %d\n" % (seq, len(body)) + body)
+            out.write(b"@@data %d %d\n" % (seq, len(body) + spec.get("claim_delta", 0)) + body)
     out.flush()
+    if spec.get("claim_delta") or spec.get("nozstd"):
+        out.write(b"@@nozstd\n" if spec.get("nozstd") else b"")
+        out.flush()
+        sys.exit(3 if spec.get("nozstd") else 1)
     if spec.get("garble"):
         out.write(b"this is not the protocol\n")
         out.flush()

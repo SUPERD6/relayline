@@ -88,12 +88,12 @@ def describe() -> str:
             "needs Python 3.14+ or Node 22.15+"
         return f"none ({why}; compressed Codex sessions are only counted)"
     if kind == "py314":
-        return "Python standard library (compression.zstd)"
-    return f"Node ({Path(_node()[0][0]).name}; zstd support is checked on first use)"
+        return "Python standard library (compression.zstd); no command uses it yet"
+    return f"Node ({Path(_node()[0][0]).name}; zstd support is checked on first use); no command uses it yet"
 
 
-# One line: no newline, no double quote and no percent sign, because a node that is a Windows .cmd shim goes
-# through cmd.exe (tests/test_zstd_rollouts_904.py checks). The needles come from the request, not from here.
+# One line: no newline, no double quote, no percent sign and no exclamation mark, because a node that is a Windows
+# .cmd shim goes through cmd.exe, which would change them (tests/test_zstd_rollouts_904.py checks). The needles come from the request, not from here.
 # Reads one JSON line from stdin: {files, needles, max_line, file_timeout_ms, out_limit}. Answers, per file i:
 #   @@hello\n first line of every run          @@data i n\n + n bytes: lines that hold a needle, each ending in \n
 #   @@end i ok LINES HITS DROPPED\n            @@end i partial truncated|long_needle LINES HITS DROPPED\n
@@ -109,19 +109,19 @@ async function one(r,i,f,nd){
   let why='',lines=0,hits=0,drop=0,outb=0,ob=[],obl=0,pp=[],pl=0,head=[],hl=0,over=false;
   function hit(b){return nd.some(function(n){return b.includes(n)})}
   function add(s){
-    if(!s.length)return;
+    if(s.length===0)return;
     if(hl<4096){const h=s.subarray(0,4096-hl);head.push(h);hl+=h.length}
-    if(!over){if(pl+s.length>r.max_line){over=true;pp=[]}else pp.push(s)}
+    if(over===false){if(pl+s.length>r.max_line){over=true;pp=[]}else pp.push(s)}
     pl+=s.length
   }
   function fin(){
     lines++;
-    if(over){if(hit(Buffer.concat(head))){if(!why)why='long_needle'}else drop++}
-    else{const b=pp.length===1?pp[0]:Buffer.concat(pp);if(hit(b)){hits++;ob.push(b,NL);obl+=b.length+1;outb+=b.length+1}}
+    if(over){if(hit(Buffer.concat(head))){if(why==='')why='long_needle'}else drop++}
+    else{const b=pp.length===1?pp[0]:Buffer.concat(pp);if(hit(b)){hits++;ob.push(Buffer.from(b),NL);obl+=b.length+1;outb+=b.length+1}}
     pp=[];pl=0;head=[];hl=0;over=false
   }
   async function flush(){
-    if(!obl)return;
+    if(obl===0)return;
     const b=Buffer.concat(ob);ob=[];obl=0;
     for(let o=0;o<b.length;o+=CH){const s=b.subarray(o,o+CH);await w(Buffer.concat([Buffer.from('@@data '+i+' '+s.length+'\n'),s]))}
   }
@@ -143,7 +143,8 @@ async function one(r,i,f,nd){
     if(e.code==='Z_BUF_ERROR')cut=true;
     else return w('@@end '+i+' fail '+(/^E[A-Z]+$/.test(String(e.code))?'unreadable':'corrupt')+'\n')
   }
-  if(!cut&&(pl>0||over))fin();
+  if(cut===false&&(pl>0||over))fin();
+  if(outb>r.out_limit)return w('@@end '+i+' fail out_limit\n');
   await flush();
   const tail=lines+' '+hits+' '+drop+'\n';
   if(cut)return w('@@end '+i+' partial truncated '+tail);
@@ -154,13 +155,13 @@ async function main(r){
   await w('@@hello\n');
   for(let i=0;i<r.files.length;i++)await one(r,i,r.files[i],nd)
 }
-if(typeof z.createZstdDecompress!=='function'){process.stdout.write('@@nozstd\n');process.exitCode=3}
-else{
+if(typeof z.createZstdDecompress==='function'){
   let q='';process.stdin.setEncoding('utf8');
   process.stdin.on('data',function(c){q+=c});
   process.stdin.on('end',function(){main(JSON.parse(q)).catch(function(e){process.exitCode=4})});
   process.stdout.on('error',function(){process.exit(5)})
 }
+else{process.stdout.write('@@nozstd\n');process.exitCode=3}
 """.splitlines() if x.strip())
 
 

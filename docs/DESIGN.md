@@ -93,8 +93,16 @@ mechanism; the content stays on their own machine.
      chunks its streams give and sends blocks of at most 1 MiB; the Python route reads a line at a time. Only Node can crash, so only
      there a file without its `@@end` is tried once more alone in a new process (then `fail crash`) while the files
      after it go on in another process; output that never starts (first byte not `@@`, no Node zstd) is `no_decoder`.
+     The Python route can only look at the clock between reads, so a single read that never returns is not stopped
+     by the total time (Node's watchdog ends the process whatever it is doing). Bytes after the last frame: Node
+     ignores them (checked on Node v26.14.0), Python 3.14.4's `ZstdFile` raises `ZstdError` (checked), so the same
+     file is `ok` on one route and `fail corrupt` on the other; a Codex file with such bytes was not looked for.
+     On the Node route the time a file waits for the caller to take the previous result counts toward its 300 s.
+     The Node script avoids `"`, `%` and `!` because a `.cmd` shim passes it through cmd.exe (delayed expansion
+     would change `!`); a changed script fails safe: no output, so `no_decoder`.
    - Internal limits (they decide which files get counted, so they are written down): 200 files per Node process,
-     300 s per file, 15 minutes per call, 8 MB per line (first 4 KB looked at), 512 MB of kept lines per file. A
+     300 s per file, 15 minutes per call, 8 MB per line (first 4 KB looked at), at most 512 MB of kept lines per file (a cap on what is
+     kept, not on memory). A
      result of `no_decoder` or `total_timeout` says something about this run, not about the file: a caller must not
      remember it. The other reasons are about the file and may be remembered together with its size and mtime.
 

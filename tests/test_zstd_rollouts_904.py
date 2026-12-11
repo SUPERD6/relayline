@@ -4,7 +4,8 @@ Two kinds of test. The protocol tests run everywhere: a fake Node (tests/fakes/f
 plays whatever each file says, so the Python side (framing, failures, retry, time limit, ending our own process) is
 checked without a decoder on the machine. The decoding tests need a real decoder and skip without one: the fixtures
 are made-up lines, written out here in plain text next to their compressed bytes, and every route must give back
-exactly those lines. Nothing here reads a real session file or calls a real agent CLI."""
+exactly those lines. Nothing here reads a real session file or calls a real agent CLI (the `ccx doctor` test runs
+with an empty PATH and checks that it found no CLI)."""
 from __future__ import annotations
 
 import contextlib
@@ -75,23 +76,32 @@ def test_the_fixture_is_the_plain_text_it_claims_to_be():
     assert raw_zstd(PLAIN)[:4] == FIXTURE[:4]
 
 
-# --- which real decoders this machine has (a test using one skips without it)
+# --- which real decoders this machine has (a test using one skips without it). Looked up when a test needs it, not
+# while pytest collects the files; the Node is started the way ccx would (its own environment, a neutral folder).
+_REAL_NODE = context_share._node
+
+
 @functools.lru_cache(maxsize=None)
 def _node_has_zstd() -> bool:
-    node = context_share._node()
+    node = _REAL_NODE()
     if not node:
         return False
     try:
-        r = subprocess.run([*node[0], "-e", "process.exit(typeof require('zlib').createZstdDecompress===" "'function'?0:1)"],
-                           capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+        r = subprocess.run([*node[0], "-e", "process.exit(typeof require('zlib').createZstdDecompress==='function'?0:1)"],
+                           capture_output=True, timeout=60, stdin=subprocess.DEVNULL, cwd=str(Path.home()),
+                           env={**os.environ, **node[1]})
     except (OSError, subprocess.SubprocessError):
         return False
     return r.returncode == 0
 
 
-ROUTES = [pytest.param("node", marks=pytest.mark.skipif(not _node_has_zstd(), reason="no Node with zlib zstd")),
-          pytest.param("py314", marks=pytest.mark.skipif(zstdlines._py_zstd() is None,
-                                                           reason="no compression.zstd (Python < 3.14)"))]
+@pytest.fixture(params=["node", "py314"])
+def route(request):
+    if request.param == "node" and not _node_has_zstd():
+        pytest.skip("no Node with zlib zstd")
+    if request.param == "py314" and zstdlines._py_zstd() is None:
+        pytest.skip("no compression.zstd (Python < 3.14)")
+    return request.param
 
 
 def run(paths, needles=NEEDLES, **kw):
@@ -107,20 +117,17 @@ def write(tmp_path, name, data: bytes) -> Path:
 
 
 # --------------------------------------------------------------------------- real decoding, every available route
-@pytest.mark.parametrize("route", ROUTES)
 def test_the_fixture_decodes_to_its_plain_text(route, tmp_path):
     [r] = run([write(tmp_path, "a.jsonl.zst", FIXTURE)], decoder=route)
     assert (r.status, r.why) == ("ok", "")
     assert r.lines == WANT and r.total_lines == 5 and r.dropped_long == 0
 
 
-@pytest.mark.parametrize("route", ROUTES)
 def test_several_frames_are_one_file(route, tmp_path):
     [r] = run([write(tmp_path, "a.jsonl.zst", FIXTURE + FIXTURE)], decoder=route)
     assert r.status == "ok" and r.lines == WANT + WANT
 
 
-@pytest.mark.parametrize("route", ROUTES)
 def test_bad_files_each_get_their_own_result_and_the_rest_still_read(route, tmp_path):
     cut = raw_zstd(b"".join(x.encode() + b"\n" for x in WANT))
     paths = [write(tmp_path, "0.zst", b"this is not zstd at all"), write(tmp_path, "1.zst", FIXTURE),
@@ -150,7 +157,6 @@ def _lines_file(tmp_path, max_line):
     return write(tmp_path, "long.zst", raw_zstd(data)), [ok % 1, exact, ok % 2, rows[-1]]
 
 
-@pytest.mark.parametrize("route", ROUTES)
 def test_over_long_lines_are_judged_by_their_first_4_kb_and_never_read_whole(route, tmp_path):
     f, want = _lines_file(tmp_path, 1000)
     [r] = run([f], decoder=route, limits=Limits(max_line=1000))
@@ -159,7 +165,6 @@ def test_over_long_lines_are_judged_by_their_first_4_kb_and_never_read_whole(rou
     assert r.dropped_long == 2 and r.total_lines == 8            # the plain one and the one whose needle is too far
 
 
-@pytest.mark.parametrize("route", ROUTES)
 def test_without_a_needle_in_a_long_line_the_file_is_ok(route, tmp_path):
     rows = ['{"type":"token_count"}', '{"pad":"' + "z" * 5000 + '"}', '{"type":"token_count","n":2}']
     f = write(tmp_path, "a.zst", raw_zstd(("\n".join(rows) + "\n").encode()))
@@ -167,7 +172,6 @@ def test_without_a_needle_in_a_long_line_the_file_is_ok(route, tmp_path):
     assert (r.status, r.why, r.dropped_long) == ("ok", "", 1) and r.lines == [rows[0], rows[2]]
 
 
-@pytest.mark.parametrize("route", ROUTES)
 def test_time_and_size_limits_are_per_file_and_leave_the_next_file_alone(route, tmp_path):
     f = write(tmp_path, "a.zst", FIXTURE)
     assert [(r.status, r.why) for r in run([f], decoder=route, limits=Limits(file_s=-1))] == [
@@ -179,7 +183,13 @@ def test_time_and_size_limits_are_per_file_and_leave_the_next_file_alone(route, 
     assert run([f], decoder=route)[0].lines == WANT                # and the limits were the only reason
 
 
-@pytest.mark.parametrize("route", ROUTES)
+def test_the_size_limit_also_counts_a_last_line_without_a_newline(route, tmp_path):
+    f = write(tmp_path, "a.zst", raw_zstd(b'{"type":"token_count","pad":"0123456789"}'))
+    assert [(r.status, r.why) for r in run([f], decoder=route, limits=Limits(out_bytes=10))] == [
+        ("fail", "out_limit")]
+    assert run([f], decoder=route)[0].status == "ok"
+
+
 def test_a_big_file_comes_back_in_several_blocks_unchanged(route, tmp_path):
     rows = ['{"type":"token_count","i":%d,"pad":"%s"}' % (i, "q" * 60) for i in range(40000)]
     f = write(tmp_path, "big.zst", raw_zstd(("\n".join(rows) + "\n").encode()))      # about 3.4 MB of lines
@@ -187,15 +197,15 @@ def test_a_big_file_comes_back_in_several_blocks_unchanged(route, tmp_path):
     assert r.status == "ok" and r.lines == rows
 
 
-@pytest.mark.parametrize("route", ROUTES)
 def test_bytes_that_are_not_utf8_are_replaced_like_read_text_does(route, tmp_path):
     f = write(tmp_path, "a.zst", raw_zstd(b'{"type":"token_count","x":"\xff\xfe"}\n'))
     [r] = run([f], decoder=route)
     assert r.lines == ['{"type":"token_count","x":"��"}']
 
 
-@pytest.mark.skipif(not (_node_has_zstd() and zstdlines._py_zstd() is not None), reason="needs both routes")
 def test_both_routes_give_the_same_answer(tmp_path):
+    if not (_node_has_zstd() and zstdlines._py_zstd() is not None):
+        pytest.skip("needs both routes")
     f, _ = _lines_file(tmp_path, 1000)
     paths = [f, write(tmp_path, "a.zst", FIXTURE), write(tmp_path, "b.zst", b"not zstd")]
     lim = Limits(max_line=1000)
@@ -254,7 +264,7 @@ def gone(pid: int) -> bool:
 
 def test_the_node_script_is_safe_for_cmd_exe():
     s = zstdlines.SCRIPT
-    assert '"' not in s and "%" not in s and "\n" not in s and "\r" not in s
+    assert not any(c in s for c in '"%!\n\r')
     assert "createZstdDecompress" in s and "@@nozstd" in s
 
 
@@ -295,7 +305,8 @@ def test_a_crash_in_the_middle_retries_that_file_once_in_a_new_process(fake, tmp
 
 
 @pytest.mark.parametrize("breakage", [{"die": True}, {"garble": True}, {"seq": 7}, {"end": "what is this"},
-                                      {"end": "ok 5 9 0"}])
+                                      {"end": "ok 5 9 0"}, {"claim_delta": 10},
+                                      {"claim_delta": 5 << 20}])
 def test_a_file_that_breaks_the_output_every_time_fails_alone(fake, breakage):
     rows = ['{"type":"token_count","i":1}']
     files = [fake.file("a", lines=rows), fake.file("b", lines=rows, **breakage), fake.file("c", lines=rows)]
@@ -331,6 +342,14 @@ def test_a_node_without_zstd_or_one_that_says_nothing_is_no_decoder_and_nothing_
     assert zstdlines.RUN_WHY == ("no_decoder", "total_timeout") and "crash" in zstdlines.FILE_WHY
 
 
+def test_a_node_that_loses_zstd_after_starting_keeps_what_it_gave_and_the_rest_is_no_decoder(fake):
+    rows = ['{"type":"token_count","i":1}']
+    got = run([fake.file("a", lines=rows), fake.file("b", lines=rows, nozstd=True), fake.file("c", lines=rows)])
+    assert [(r.path.name, r.status, r.why) for r in got] == [("a", "ok", ""), ("b", "fail", "no_decoder"),
+                                                              ("c", "fail", "no_decoder")]
+    assert got[0].lines == rows and len(fake.starts) == 1
+
+
 def test_no_node_at_all_is_no_decoder(monkeypatch, tmp_path):
     monkeypatch.setattr(context_share, "_node", lambda: None)
     assert [(r.status, r.why) for r in run([tmp_path / "a"], decoder="node")] == [("fail", "no_decoder")]
@@ -356,12 +375,13 @@ def test_the_total_time_ends_our_node_keeps_what_was_read_and_marks_the_rest(fak
 def test_stopping_early_ends_the_process_we_started(fake):
     files = [fake.file("a", lines=['{"type":"token_count"}']), fake.file("b", hang=True)]
     gen = iter_rollouts(files, NEEDLES)
-    first = next(gen)
-    assert first.status == "ok"
-    [start] = fake.starts
-    assert alive(start["pid"])
-    gen.close()                                   # what a caller (or a KeyboardInterrupt unwinding it) does
-    assert gone(start["pid"])
+    with contextlib.closing(gen):                 # whatever fails below, the fake Node does not outlive the test
+        first = next(gen)
+        assert first.status == "ok"
+        [start] = fake.starts
+        assert alive(start["pid"])
+        gen.close()                               # what a caller (or a KeyboardInterrupt unwinding it) does
+        assert gone(start["pid"])
 
 
 def test_a_generator_never_started_starts_nothing(fake):
@@ -403,10 +423,22 @@ def test_the_choice_follows_what_is_there_and_starts_no_process(monkeypatch):
 
 
 def test_the_doctor_says_which_decoder_it_would_use(tmp_path):
-    env = {**os.environ, "CCX_NO_QUOTA_PROBE": "1", "CCX_NO_BENCH_REFRESH": "1", "PYTHONUTF8": "1"}
-    row = lambda e: [x for x in subprocess.run(   # noqa: E731
-        [sys.executable, str(ROOT / "ccx.py"), "doctor"], cwd=tmp_path, env=e, capture_output=True, text=True,
-        encoding="utf-8", stdin=subprocess.DEVNULL).stdout.splitlines() if x.startswith("zstd decoder")]
+    """`ccx doctor` runs `--version` and a login check on every agent CLI it finds on PATH; this one is started with an
+    empty PATH (and CCX_NO_LOCATE), so it finds none, and the test checks that it found none."""
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    env = {**os.environ, "CCX_NO_QUOTA_PROBE": "1", "CCX_NO_BENCH_REFRESH": "1", "PYTHONUTF8": "1",
+           "PATH": str(empty), "CCX_NO_LOCATE": "1"}
+    for var in ("CCX_CLAUDE_BIN", "CCX_CODEX_BIN", "CCX_GEMINI_BIN", "CCX_DSH_BIN", "CCX_DEEPSEEK_BIN", "CCX_NODE"):
+        env.pop(var, None)
+
+    def row(e):
+        out = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "doctor"], cwd=tmp_path, env=e,
+                             capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL).stdout
+        out = out.splitlines()
+        assert any(x.startswith("claude CLI") and "not on PATH" in x for x in out)      # so no real CLI was run
+        assert any(x.startswith("codex CLI") and "not on PATH" in x for x in out)
+        return [x for x in out if x.startswith("zstd decoder")]
     [off] = row(env)
     assert "info" in off and "CCX_ZSTD_DECODER=none" in off
     del env["CCX_ZSTD_DECODER"]
@@ -437,9 +469,10 @@ def test_a_cmd_shim_gets_the_script_whole_and_its_whole_tree_is_ended(fake, tmp_
 
 
 @win
-@pytest.mark.skipif(not _node_has_zstd(), reason="no Node with zlib zstd")
 def test_a_real_node_behind_a_cmd_shim_decodes_the_fixture(tmp_path, monkeypatch):
-    real = context_share._node()[0]
+    if not _node_has_zstd():
+        pytest.skip("no Node with zlib zstd")
+    real = _REAL_NODE()[0]
     monkeypatch.setattr(context_share, "_node", lambda: ([str(_shim(tmp_path, real))], {}))
     [r] = run([write(tmp_path, "a.zst", FIXTURE)], decoder="node")
     assert (r.status, r.lines) == ("ok", WANT)

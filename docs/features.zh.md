@@ -318,7 +318,8 @@ quota_unit = 0.5
 API 等价美元。原有美元字段和 API 模式建议文案保留。
 
 **已知限制：压缩的 Codex 会话（#904）。** Codex 会把旧会话记录压缩成 `rollout-*.jsonl.zst`，ccx 不读这种文件。
-下面这些输出会说跳过了几个（`codex_compressed_unread`）：
+（读它们的解码模块已经有了，但现在还没有命令用它，#904 第一步；实验性的关闭办法 `CCX_ZSTD_DECODER=none` 写在
+[advanced](advanced.zh.md)。）下面这些输出会说跳过了几个（`codex_compressed_unread`）：
 
 - `ccx report`（看板页另有一行）、`ccx stats --summary`、`ccx lead`：数报表时间窗口内改过的文件。按文件数：账本里
   记着的 ccx 运行不算，但可能包括运行自己开出的子会话，而它们的用量已经记在那次运行里。

@@ -36,8 +36,8 @@ person's instructions decide; a line from another session never does.
 dsh compresses its session files with zstd, which Python 3.11's standard library cannot read. ccx decodes them with
 Node ≥ 22.15 (`CCX_NODE`, or `node` on PATH) or with the Electron that ships dsh, run as Node (found through
 `CCX_DSH_BIN`'s launcher). Without either, `ccx peek deepseek` says so. On Windows dsh's folder names repeat the whole
-project path, so ccx reads them with long-path names. The same Node is what the new decoder for compressed Codex
-sessions would use (`ccx/zstdlines.py`, #904 step 1): nothing calls it yet, so `CCX_NODE` changes no output of any
+project path, so ccx reads them with long-path names. The same Node (when Python is older than 3.14) is what the new decoder for compressed
+Codex sessions would use (`ccx/zstdlines.py`, #904 step 1): nothing calls it yet, so `CCX_NODE` changes no output of any
 command today; `ccx doctor` shows which decoder it would pick.
 
 "Settled" sentences are picked by words such as *decided, agreed, going with, from now on, never, must, instead of*,
