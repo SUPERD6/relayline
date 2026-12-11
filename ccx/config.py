@@ -264,10 +264,13 @@ def git_auto_stage(cfg: dict) -> bool:
     return enabled
 
 
+WORKTREE_LOCATIONS = ("sibling", "inside")
+
+
 def worktree_location(cfg: dict) -> str:
     """Where new worktrees go; reject typos before creating a directory or a branch."""
     location = (cfg.get("worktree") or {}).get("location", "sibling")
-    if location not in ("sibling", "inside"):
+    if location not in WORKTREE_LOCATIONS:
         raise ValueError("worktree.location must be sibling or inside")
     return location
 
@@ -350,7 +353,61 @@ ROLE_DEFAULTS = {"mode": ("read", "write"), "review": ("auto", "on", "off"),
 # check = host-shell acceptance command, adopted only from global defaults or explicit --check.
 
 
-SETTINGS = {   # key -> (type, help). Only these can be set with `ccx config set`.
+class Setting(tuple):
+    """A SETTINGS entry that checks its value. It is still the pair (converter, help) that callers read; a key with
+    nothing to check beyond its converter is written as that plain pair. The rest of the declaration:
+      choices          the exact texts the key takes ("<key> must be a, b or c" otherwise)
+      before(key, raw) looks at the typed text ahead of the converter and returns the text to convert
+      after(key, val)  looks at the converted value
+    `before` and `after` raise ValueError."""
+
+    def __new__(cls, typ, help_text: str, *, choices: tuple[str, ...] = (), before=None, after=None):
+        self = super().__new__(cls, (typ, help_text))
+        self.choices, self.before, self.after = choices, before, after
+        return self
+
+
+def _not_negative(number, rule: str):
+    """A `before` check: number(raw) must be 0 or more. It runs ahead of the converter, so a text that is no number
+    gets Python's own message, without the "<key> needs a ..." prefix."""
+    def check(key: str, raw: str) -> str:
+        if not number(raw) >= 0:
+            raise ValueError(f"{key} must be {rule}")
+        return raw
+    return check
+
+
+def _tradeoff(key: str, raw: str) -> str:
+    """A tier name, or a knob 0..1 (kept as typed)."""
+    if raw not in ("save", "balanced", "fast", "cheapest") and not 0 <= float(raw) <= 1:
+        raise ValueError("tradeoff knob must be between 0 and 1")
+    return raw
+
+
+def _picked(key: str, raw: str) -> str:
+    """A tier name; "none" and "off" are stored as "" (nothing picked)."""
+    if raw not in ("save", "balanced", "fast", "cheapest", "none", "off", ""):
+        raise ValueError(f"{key} must be save, balanced, fast, cheapest or none")
+    return "" if raw in ("none", "off") else raw
+
+
+def _finite_positive(key: str, val: float) -> None:
+    if not 0 < val < float("inf"):
+        raise ValueError(f"{key} must be a finite positive number")
+
+
+def _fetch_timeout(key: str, val: int) -> None:
+    worktree_fetch_timeout({"worktree": {"fetch_timeout": val}})     # the rule a run reads it with
+
+
+def _expire_days(key: str, val: int) -> None:
+    if val < 0:
+        raise ValueError(f"{key} must be a non-negative integer (0 = never expire)")
+
+
+# Only these keys can be set with `ccx config set`: key -> (converter, help), or Setting(...) when the value is checked.
+# A new key is one entry here (its default goes in config/tiers.toml, its line on docs/advanced.md and .zh.md).
+SETTINGS = {
     "security.env_scrub": (_bool, "withhold other vendors' login variables from sub-agents (default true); "
                                   "false = inherit them as before"),
     "security.env_pass": (_var_names, "variable names sub-agents get although that list would withhold them, "
@@ -359,19 +416,24 @@ SETTINGS = {   # key -> (type, help). Only these can be set with `ccx config set
     "security.credential_guard": (_bool, "experimental credential directory tool denies; default false"),
     "security.credential_dirs": (path_list, "additional credential directories, separated by ';'"),
     "dispatch.cheap_first": (_bool, "experimental: cheap first attempt with independent --check; default false"),
-    "check.baseline": (str, "off (default) | on_fail: experimental clean-dispatch-tree failure comparison"),
-    "check.sensitivity": (str, "off (default) | warn | escalate: experimental dispatch-tree check sensitivity"),
+    "check.baseline": Setting(str, "off (default) | on_fail: experimental clean-dispatch-tree failure comparison",
+                              choices=("off", "on_fail")),
+    "check.sensitivity": Setting(str, "off (default) | warn | escalate: experimental dispatch-tree check sensitivity",
+                                 choices=("off", "warn", "escalate")),
     "check.no_cwd_exe": (_bool, "true | false: Windows only, for untrusted repos: a --check run by cmd.exe no longer "
                                 "finds a bare program name (git, ruff) in the task directory before PATH; a program "
                                 "in the repo root then needs .\\name (default false)"),
-    "review.mode": (str, "read (default) | tests (experimental task-derived tests); legacy auto/on/off remain valid"),
+    "review.mode": Setting(str, "read (default) | tests (experimental task-derived tests); legacy auto/on/off remain "
+                                "valid", choices=("read", "tests", "auto", "on", "off")),
     "review.tests_model": (str, "test reviewer model or vendor:model[:effort]; empty keeps the cross-vendor candidate"),
     "review.tests_effort": (str, "task-derived test reviewer effort; empty keeps the selected candidate's effort"),
     "review.contract_diag": (bool, "experimental offline contract diagnostic; default false; never changes verdicts"),
     "review.skip_when_clean": (_bool, "experimental (#427, effect Unknown): skip an automatic review when the run is "
                                       "clean (check passed and sensitive, small, no edited tests); default false"),
-    "review.skip_max_files": (int, "skip_when_clean: at most this many changed files (default 3)"),
-    "review.skip_max_lines": (int, "skip_when_clean: at most this many changed lines, added + removed (default 49)"),
+    "review.skip_max_files": Setting(int, "skip_when_clean: at most this many changed files (default 3)",
+                                     before=_not_negative(int, "0 or a positive whole number")),
+    "review.skip_max_lines": Setting(int, "skip_when_clean: at most this many changed lines, added + removed (default 49)",
+                                     before=_not_negative(int, "0 or a positive whole number")),
     "delegate.user_words": (bool, "experimental: attach the Claude lead's latest real user message (default false)"),
     "delegate.user_words_max_chars": (int, "maximum retained original-wording characters (default 8000)"),
     # Arbitrary roles.<name> and roles.defaults.<name> mode/worktree/review/check use ccx.roles
@@ -379,18 +441,24 @@ SETTINGS = {   # key -> (type, help). Only these can be set with `ccx config set
     "quota.auto_refresh_min": (_quota_minutes, "refresh existing readings older than N minutes (default 60); "
                                               "0/false disables"),
     "quota.avoid_above": (float, "used share above which quota routing prefers another subscription (default 0.8)"),
-    "quota.probe_timeout": (float, "quota probe timeout in seconds (default 15; must be positive)"),
-    "quota.routing": (str, "on | off: prefer subscriptions with available quota (default on)"),
-    "billing.mode": (str, "api | subscription: API-equivalent USD first (default), or quota units first"),
-    "defaults.tradeoff": (str, "tier: save | balanced | fast | cheapest, or a knob 0..1 (0 = cheapest, 1 = fastest)"),
-    "policy.picked": (str, "save | balanced | fast | cheapest | none: the tier YOU pick for all work in this hub. It "
-                           "pre-authorises what that tier delegates (`ccx propose` says authorized: true; project "
-                           "autonomy L0/L1 still asks before edits). none (shipped) = offer first, as before"),
-    "routing.mode": (str, "auto | off: auto (shipped) = ccx route / ccx run delegate as before; off = ccx "
-                          "delegates no new work (route and propose say do it yourself; run, batch, q run / resume "
-                          "and way refuse without --force); cross-vendor review and talk work as before: ccx ask, "
-                          "ccx discuss, ccx run --mode read, mem, board"),
-    "routing.default": (str, "auto | self_first: experimental self-first delegation gate; auto keeps existing behavior"),
+    "quota.probe_timeout": Setting(float, "quota probe timeout in seconds (default 15; must be positive)",
+                                   after=_finite_positive),
+    "quota.routing": Setting(str, "on | off: prefer subscriptions with available quota (default on)",
+                             choices=("on", "off")),
+    "billing.mode": Setting(str, "api | subscription: API-equivalent USD first (default), or quota units first",
+                            choices=("api", "subscription")),
+    "defaults.tradeoff": Setting(str, "tier: save | balanced | fast | cheapest, or a knob 0..1 (0 = cheapest, "
+                                      "1 = fastest)", before=_tradeoff),
+    "policy.picked": Setting(str, "save | balanced | fast | cheapest | none: the tier YOU pick for all work in this "
+                                  "hub. It pre-authorises what that tier delegates (`ccx propose` says authorized: "
+                                  "true; project autonomy L0/L1 still asks before edits). none (shipped) = offer "
+                                  "first, as before", before=_picked),
+    "routing.mode": Setting(str, "auto | off: auto (shipped) = ccx route / ccx run delegate as before; off = ccx "
+                                 "delegates no new work (route and propose say do it yourself; run, batch, q run / "
+                                 "resume and way refuse without --force); cross-vendor review and talk work as before: "
+                                 "ccx ask, ccx discuss, ccx run --mode read, mem, board", choices=("auto", "off")),
+    "routing.default": Setting(str, "auto | self_first: experimental self-first delegation gate; auto keeps existing "
+                                    "behavior", choices=("auto", "self_first")),
     "relay.enabled": (_bool, "true | false: experimental quota capture and explicit continuation (default false)"),
     "routing.require_ready": (_bool, "true | false: prefer installed CLIs with local login evidence (default true)"),
     "routing.small_self_run": (_bool, "true | false: experimental small-task run refusal for leads; --force bypasses (default false)"),
@@ -403,10 +471,12 @@ SETTINGS = {   # key -> (type, help). Only these can be set with `ccx config set
                                   "instead of delegating it, sized by routing.small_self_by; `ccx run` still "
                                   "delegates (default false until a measured round backs it)"),
     "routing.small_self_files": (int, "routing.small_self: the most source files a task may touch to count as small"),
-    "routing.small_self_by": (str, "files | cost: what routing.small_self sizes a task by: files (default) = at "
-                                   "most routing.small_self_files source files by your --files; cost (experimental) "
-                                   "= what doing it yourself costs (requests x your conversation's size, plus the "
-                                   "files read) below routing.small_self_overhead_usd, scaled to your conversation"),
+    "routing.small_self_by": Setting(str, "files | cost: what routing.small_self sizes a task by: files (default) = at "
+                                          "most routing.small_self_files source files by your --files; cost "
+                                          "(experimental) = what doing it yourself costs (requests x your "
+                                          "conversation's size, plus the files read) below "
+                                          "routing.small_self_overhead_usd, scaled to your conversation",
+                                     choices=("cost", "files")),
     "routing.small_self_overhead_usd": (float, "routing.small_self by cost: delegating's fixed cost on the lead's "
                                                "side (brief, wait, acceptance; default 0.035, the pg1 ledger median)"),
     "routing.small_self_quota": (float, "routing.small_self: from this share of your own quota used (0..1), small "
@@ -418,20 +488,24 @@ SETTINGS = {   # key -> (type, help). Only these can be set with `ccx config set
                                       "attempt on the same agent continues its session with the failing command and "
                                       "~2000 characters of its output, told to fix only that (default false: the "
                                       "escalation note with 400 characters, as before)"),
-    "escalate.on_self_checked": (str, "review | rung | off: when ccx's check passed only on tests the sub-agent "
-                                      "wrote or changed in the run (kind ok_self_checked, always labelled): review = "
-                                      "always reviewed against the task text (default); rung = one stronger rung "
-                                      "redoes it first while one is left; off = the label only"),
+    "escalate.on_self_checked": Setting(str, "review | rung | off: when ccx's check passed only on tests the sub-agent "
+                                             "wrote or changed in the run (kind ok_self_checked, always labelled): "
+                                             "review = always reviewed against the task text (default); rung = one "
+                                             "stronger rung redoes it first while one is left; off = the label only",
+                                        choices=("review", "rung", "off")),
     "defaults.max_parallel": (int, "parallel sub-agents in ccx batch"),
     "git.auto_stage_resolved": (_bool, "experimental: host stages resolved conflict paths after write runs; "
                                       "never commit (default false)"),
-    "worktree.location": (str, "sibling | inside: new git worktrees beside the repository (default) or in "
-                               "<repo>/.ccx/worktrees/<run_id> (ignore .ccx/ in .gitignore)"),
+    "worktree.location": Setting(str, "sibling | inside: new git worktrees beside the repository (default) or in "
+                                      "<repo>/.ccx/worktrees/<run_id> (ignore .ccx/ in .gitignore)",
+                                 choices=WORKTREE_LOCATIONS),
     "worktree.fetch": (_bool, "true | false: fetch the current upstream before a new worktree (default true; "
                               "warn only, never pull or change the local base)"),
-    "worktree.fetch_timeout": (int, "positive seconds to wait for the upstream fetch (default 15)"),
-    "worktree.base": (str, "head | upstream: a new worktree starts from the local HEAD (default) or from the current "
-                           "branch's upstream (falls back to HEAD with a note when there is none; ccx run --base)"),
+    "worktree.fetch_timeout": Setting(int, "positive seconds to wait for the upstream fetch (default 15)",
+                                      after=_fetch_timeout),
+    "worktree.base": Setting(str, "head | upstream: a new worktree starts from the local HEAD (default) or from the "
+                                  "current branch's upstream (falls back to HEAD with a note when there is none; ccx "
+                                  "run --base)", choices=WORKTREE_BASES),
     "defaults.timeout_sec": (int, "per-attempt timeout in seconds (default 1800; run/resume)"),
     "defaults.timeout_reminder": (_bool, "experimental: include the time limit and a partial-result reminder "
                                          "in every attempt's prompt (default false; no runtime injection)"),
@@ -455,9 +529,10 @@ SETTINGS = {   # key -> (type, help). Only these can be set with `ccx config set
     "run.stall_minutes": (float, "experimental: stop an attempt whose CLI printed no event (stdout line) for this "
                                  "many minutes, as a timeout marked stalled (default 0 = off; keep it above the longest "
                                  "quiet stretch: a long model step or a long tool command prints nothing)"),
-    "run.max_usd": (float, "default --max-usd of ccx run / resume: stop the delegation (its attempts, review and fix "
-                           "round together) once it has spent this many API-equivalent $ (0 = no limit, the default; "
-                           "batch, q run, way and task resume do not read it)"),
+    "run.max_usd": Setting(float, "default --max-usd of ccx run / resume: stop the delegation (its attempts, review "
+                                  "and fix round together) once it has spent this many API-equivalent $ (0 = no limit, "
+                                  "the default; batch, q run, way and task resume do not read it)",
+                           before=_not_negative(float, "0 (no limit) or a positive amount")),
     "run.preflight_files": (_bool, "true | false: ccx run stops before any agent starts when a file the brief "
                                    "(Read/Inspect/Open/Summarise...) or a git pathspec in --check names does not exist "
                                    "(default false; --no-preflight-files skips it for one run)"),
@@ -465,15 +540,17 @@ SETTINGS = {   # key -> (type, help). Only these can be set with `ccx config set
                             "else the next turn's hook) instead of the lead polling (default true)"),
     "wake.trust_socket": (_bool, "true | false: a line delivered to Claude Code's inbox is not also left for the "
                                  "next turn's hook (default true; false: a held or expired line still arrives)"),
-    "output.lead": (str, "line | full: what `ccx run` / `resume` / `show --wait` hand the lead when the check passed, "
-                         "the review passed or none ran, and nothing needs a look: one JSON line (default) or the whole result as before "
-                         "(`ccx show <id>` always gives the whole one)"),
+    "output.lead": Setting(str, "line | full: what `ccx run` / `resume` / `show --wait` hand the lead when the check "
+                                "passed, the review passed or none ran, and nothing needs a look: one JSON line (default) "
+                                "or the whole result as before (`ccx show <id>` always gives the whole one)",
+                           choices=("line", "full")),
     "lead.model_by_task": (_bool, "true | false: when ccx starts or recommends a NEW lead conversation (ccx fresh, "
                                   "ccx handoff, route/propose `new_lead`), pick its model from the task's difficulty: "
                                   "[lead_by_task] easy model up to easy_max_b, else the lead's own (default false; a "
                                   "running conversation never switches model)"),
-    "sessions.archive": (str, "after_run | hours | off: archive a sub-agent session as soon as its result is "
-                              "final (default), only after auto_archive_hours, or never by itself"),
+    "sessions.archive": Setting(str, "after_run | hours | off: archive a sub-agent session as soon as its result is "
+                                     "final (default), only after auto_archive_hours, or never by itself",
+                                choices=("after_run", "hours", "off")),
     "sessions.auto_archive_hours": (float, "archive finished sub-agent sessions after N hours (0 = off)"),
     "report.publish_dir": (str, "local clone of your private usage repo; `ccx report --publish` commits there"),
     "board.github": (str, "owner/repo of a PRIVATE repository of yours: the board's fallback between computers "
@@ -484,20 +561,20 @@ SETTINGS = {   # key -> (type, help). Only these can be set with `ccx config set
     "board.max_machine_turns": (int, "machine messages in a row in one board thread before a person must speak"),
     "projects.roots": (path_list, "folders `ccx projects scan` looks for your projects in, separated by ';' "
                                   "(the catalog stays in the hub, on this machine)"),
-    "autonomy.level": (str, "L0 | L1 | L2: how much the project manager does without asking (default L1; "
-                            "per project: `ccx autonomy set`)"),
+    "autonomy.level": Setting(str, "L0 | L1 | L2: how much the project manager does without asking (default L1; "
+                                   "per project: `ccx autonomy set`)", choices=("L0", "L1", "L2")),
     "memory.by_kind": (_bool, "true | false: kinds decide what a session start and a brief carry (preferences and "
                               "constraints at start, events by search only) and briefs pick notes by BM25 (default "
                               "false; to be decided by measurement, the confirmation run — the H11 trial was voided "
                               "on 2026-10-26)"),
     "memory.start_scene": (_bool, "true | false: a session start also carries this project's block from "
                                   "`ccx mem compact --by project` (default false)"),
-    "memory.suggest_expire_days": (int, "days before an unhandled suggestion is marked expired when read "
-                                        "(default 14; 0 = never expire; records are kept)"),
+    "memory.suggest_expire_days": Setting(int, "days before an unhandled suggestion is marked expired when read "
+                                               "(default 14; 0 = never expire; records are kept)", after=_expire_days),
     "hooks.timeout_s": (float, "seconds a session hook (ccx mem delta / turn) may run before it keeps completed hints and "
                                "exits 0; logged, shown by `ccx doctor` (0 = no limit)"),
-    "ui.lang": (str, "zh | en: language of `ccx ui` and of the lines ccx writes into conversations (unset: the "
-                     "page follows the browser, the lines stay English)"),
+    "ui.lang": Setting(str, "zh | en: language of `ccx ui` and of the lines ccx writes into conversations (unset: the "
+                            "page follows the browser, the lines stay English)", choices=("zh", "en")),
 }
 
 
@@ -522,59 +599,19 @@ def _toml_value(v) -> str:
 def set_setting(p: Paths, key: str, raw: str) -> dict:
     if key not in SETTINGS:
         raise ValueError(f"unknown setting {key!r}; known: {', '.join(SETTINGS)}")
-    typ = SETTINGS[key][0]
-    if key == "check.baseline" and raw not in ("off", "on_fail"):
-        raise ValueError("check.baseline must be off or on_fail")
-    if key == "check.sensitivity" and raw not in ("off", "warn", "escalate"):
-        raise ValueError("check.sensitivity must be off, warn or escalate")
-    if key == "billing.mode" and raw not in ("api", "subscription"):
-        raise ValueError("billing.mode must be api or subscription")
-    if key == "review.mode" and raw not in ("read", "tests", "auto", "on", "off"):
-        raise ValueError("review.mode must be read, tests, auto, on or off")
-    if key in ("review.skip_max_files", "review.skip_max_lines") and not int(raw) >= 0:
-        raise ValueError(f"{key} must be 0 or a positive whole number")
-    if key == "defaults.tradeoff" and raw not in ("save", "balanced", "fast", "cheapest"):
-        k = float(raw)
-        if not 0 <= k <= 1:
-            raise ValueError("tradeoff knob must be between 0 and 1")
-    if key == "policy.picked":
-        if raw not in ("save", "balanced", "fast", "cheapest", "none", "off", ""):
-            raise ValueError("policy.picked must be save, balanced, fast, cheapest or none")
-        raw = "" if raw in ("none", "off") else raw
-    if key == "sessions.archive" and raw not in ("after_run", "hours", "off"):
-        raise ValueError("sessions.archive must be after_run, hours or off")
-    if key == "worktree.location":
-        worktree_location({"worktree": {"location": raw}})
-    if key == "autonomy.level" and raw not in ("L0", "L1", "L2"):
-        raise ValueError("autonomy.level must be L0, L1 or L2")
-    if key == "output.lead" and raw not in ("line", "full"):
-        raise ValueError("output.lead must be line or full")
-    if key == "escalate.on_self_checked" and raw not in ("review", "rung", "off"):
-        raise ValueError("escalate.on_self_checked must be review, rung or off")
-    if key == "routing.mode" and raw not in ("auto", "off"):
-        raise ValueError("routing.mode must be auto or off")
-    if key == "routing.default" and raw not in ("auto", "self_first"):
-        raise ValueError("routing.default must be auto or self_first")
-    if key == "quota.routing" and raw not in ("on", "off"):
-        raise ValueError("quota.routing must be on or off")
-    if key == "routing.small_self_by" and raw not in ("cost", "files"):
-        raise ValueError("routing.small_self_by must be cost or files")
-    if key == "run.max_usd" and not float(raw) >= 0:
-        raise ValueError("run.max_usd must be 0 (no limit) or a positive amount")
-    if key == "worktree.base" and raw not in WORKTREE_BASES:
-        raise ValueError("worktree.base must be head or upstream")
-    if key == "ui.lang" and raw not in ("zh", "en"):
-        raise ValueError("ui.lang must be zh or en")
+    spec = SETTINGS[key]
+    spec = spec if isinstance(spec, Setting) else Setting(*spec)
+    typ = spec[0]
+    if spec.choices and raw not in spec.choices:
+        raise ValueError(f"{key} must be {', '.join(spec.choices[:-1])} or {spec.choices[-1]}")
+    if spec.before:
+        raw = spec.before(key, raw)
     try:
         val = typ(raw)
     except ValueError as e:
         raise ValueError(f"{key} needs a {typ.__name__}: {e}") from e
-    if key == "quota.probe_timeout" and not 0 < val < float("inf"):
-        raise ValueError("quota.probe_timeout must be a finite positive number")
-    if key == "worktree.fetch_timeout":
-        worktree_fetch_timeout({"worktree": {"fetch_timeout": val}})
-    if key == "memory.suggest_expire_days" and val < 0:
-        raise ValueError("memory.suggest_expire_days must be a non-negative integer (0 = never expire)")
+    if spec.after:
+        spec.after(key, val)
     cur = {}
     if p.settings.exists():
         cur = tomllib.loads(p.settings.read_text(encoding="utf-8"))
