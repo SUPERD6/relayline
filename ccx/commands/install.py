@@ -174,16 +174,20 @@ def cmd_improve(a) -> int:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         _out(row)
         return 0
-    rows = []
+    rows, bad = [], []
     for line in memory.log_lines(memory.read_log_text(f)) if f.exists() else []:
         if not line.strip():
             continue
         try:
             row = memory.loads_line(line)
-        except json.JSONDecodeError:           # a damaged line (or one with a non-UTF-8 byte) is skipped (#1000)
+        except json.JSONDecodeError as e:      # a damaged line (or one with a non-UTF-8 byte) is skipped (#1000)
+            bad.append(type(e).__name__)
             continue
         if isinstance(row, dict):
             rows.append(row)
+        else:
+            bad.append("NotAnObject")
+    memory.say_skipped("improvement", bad)     # stderr only: counts and type names, never content
     _out([r for r in rows if a.all or r.get("status") == "open"])
     return 0
 

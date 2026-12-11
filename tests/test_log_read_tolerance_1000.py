@@ -157,6 +157,12 @@ class TestImproveList(Env):
         self.assertEqual([x["target"] for x in got], ["first", "second"])
         self.assertEqual(got[1]["problem"], "a" + SEPS["U+2028"] + "b")
         self.assertNotIn("SECRET", r.stdout + r.stderr)
+        self.assertIn("3 damaged improvements were skipped", r.stderr)      # a count and type names, nothing else
+
+    def test_no_note_on_stderr_when_nothing_was_skipped(self):
+        put(paths().state / "improvements.jsonl", jl({"target": "a", "status": "open"}))
+        r = self.ccx("improve", "list")
+        self.assertEqual(r.stderr, "")
 
     def test_an_all_valid_file_lists_as_before(self):
         f = paths().state / "improvements.jsonl"
