@@ -1705,7 +1705,8 @@ def register(sub) -> None:
     se.set_defaults(fn=cmd_send)
     v = sub.add_parser("verify", help="record your verdict on a run (calibrates routing and splitting)")
     v.add_argument("run_id", nargs="?")
-    v.add_argument("--ok", type=int, choices=[0, 1], help="your verdict: 1 = right, 0 = wrong")
+    v.add_argument("--ok", type=int, choices=[0, 1], help="your verdict: 1 = right, 0 = wrong (on a run that reported partial, 1 accepts "
+                                                           "the work but does not count it as done right)")
     v.add_argument("--note", default="", help="why (kept with the verdict)")
     v.add_argument("--reason", choices=["unfinished", "wrong", "overreach", "other"],
                    help="with --ok 0: what was wrong (not finished / done wrong / changed what it shouldn't / other)")
