@@ -290,7 +290,8 @@ def claude_growth(usage: dict, cost, prior: dict | None,
 
 # Model arguments (#1081, security.allowed_models): `--model <model>` and `--fallback-model <model>` (a comma-separated
 # list to try in order), each also as --flag=value. Checked 2026-12-12 against claude 2.1.316 `claude --help`; there is
-# no short flag for the model. A model named in a --settings file or --agents JSON is not read.
+# no short flag for the model. `--settings <file-or-json>` takes a file or an inline JSON string (same --help): a model
+# set there is not read, nor one in --agents JSON or in an environment variable.
 MODEL_ARGS = finder(long=("--model",), listy=("--fallback-model",))
 
 ADAPTER = Adapter(

@@ -7,8 +7,10 @@ Spellings read: `--flag X`, `--flag=X`, a short flag as `-m X` / `-mX` / `-m=X`,
 `listy` (Claude Code's --fallback-model), and a config override `-c model=X` / `--config model=X` / `--config=model=X`
 (the key must be exactly `model`: `model_provider`, `model_reasoning_effort` and `agents.default_subagent_model`
 are other keys). A flag with no value after it counts as a model argument with the value "" (the CLI would refuse
-to start; here it is not in any list either). Not read: a model named inside a settings file or JSON that an argument
-points to (--settings, --patch, --profile), and environment variables."""
+to start; here it is not in any list either). Not read: a model set through --settings (a file or inline JSON),
+--patch or --profile; a model in an environment variable (for example [providers].<name>.env); prefixed config keys
+(-c profiles.<name>.model=..., -c profile=<name>); merged short flags such as Gemini's `-ym X` (not checked locally,
+gemini is not installed)."""
 from __future__ import annotations
 
 from typing import Callable

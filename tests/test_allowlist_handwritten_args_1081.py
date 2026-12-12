@@ -219,7 +219,7 @@ class TestStillStarts(Hand):
         self.settings(permissions={("claude", "read"): ["--model", OUT]})
         self.started_ok("claude")
 
-    def test_no_list_starts_and_nothing_is_read(self):
+    def test_no_list_starts_and_the_record_has_no_allowlist_item(self):   # "not read" is the unit test below
         self.settings(permissions={("claude", "read"): ["--model", OUT]})
         self.started_ok("claude")
         rec = self.rec(self.j("run", "--from", "user", "--to", "claude", "--tier", "T2", "--mode", "read", *QUIET,
