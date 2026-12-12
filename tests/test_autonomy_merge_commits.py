@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_autonomy import (L2, _git_identity, git, record_of, repo_with_run, resume_of, run_ccx,  # noqa: E402,F401
-                           run_env, work_repo, worktree_run)
+from test_autonomy import (L2, _git_identity, git, record_of, repo_behind_upstream, repo_with_run,  # noqa: E402,F401
+                           resume_of, run_ccx, run_env, work_repo, worktree_run)
 
 from ccx import autonomy  # noqa: E402
 from ccx.config import paths  # noqa: E402
@@ -159,12 +159,13 @@ def test_git_that_cannot_count_them_is_a_refusal(tmp_path, monkeypatch, answer, 
     assert out["can_merge"] is False and out["merged"] is False, out
     assert len(out["why_not"]) == 1 and "cannot tell whether" in out["why_not"][0], out
     assert answer[1] in out["why_not"][0] and "无法确认" in out["why_not"][0], out
+    assert "看过之后可以手动合" in out["why_not"][0] and f"--no-commit ccx/{run_id}" in out["why_not"][0], out
     assert git(repo, "rev-parse", "HEAD") == before and git(wt, "rev-parse", "HEAD") == tip   # nothing committed
     assert nothing_recorded(run_id)
 
 
 def test_the_commit_that_gets_merged_is_the_one_looked_at(tmp_path, monkeypatch):
-    """A merge commit that lands on the branch after the first look, with the content the check saw."""
+    """The commit about to be merged is looked at once more, and refused the same way."""
     repo, run_id = repo_with_run(tmp_path)
     wt = Path(record_of(run_id)["cwd"])
     before = git(repo, "rev-parse", "HEAD")
@@ -172,7 +173,7 @@ def test_the_commit_that_gets_merged_is_the_one_looked_at(tmp_path, monkeypatch)
 
     def late(w, *a, **kw):
         git(wt, "checkout", "-qb", "side")
-        git(wt, "commit", "-qam", "the checked content, on a side branch")
+        git(wt, "commit", "-qam", "the work, on a side branch")
         git(wt, "checkout", "-q", f"ccx/{run_id}")
         git(wt, "merge", "-q", "--no-ff", "-m", "Merge side", "side")
         injected.append(1)
@@ -243,10 +244,10 @@ def test_a_project_on_a_branch_without_the_runs_start_goes_to_the_person(tmp_pat
 
 
 def test_a_branch_moved_after_the_first_look_is_not_merged(tmp_path, monkeypatch):
-    """The second look, at the commit itself: the content is what the check saw, its place in the history is not."""
+    """The commit about to be merged is looked at once more, and refused the same way."""
     repo, run_id = repo_with_run(tmp_path)
     wt = Path(record_of(run_id)["cwd"])
-    git(repo, "commit", "-q", "--allow-empty", "-m", "a later commit on the target branch, no change in it")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "a later commit on the target branch")
     before = git(repo, "rev-parse", "HEAD")
     real, injected = autonomy.commit_sha, []
 
@@ -335,4 +336,113 @@ def test_git_that_cannot_say_where_the_branch_joins_is_a_refusal(tmp_path, monke
     assert hit, "the failure was not injected"
     assert out["can_merge"] is False and len(out["why_not"]) == 1, out
     assert "cannot tell whether" in out["why_not"][0] and "bad object" in out["why_not"][0], out
+    assert "看过之后可以手动合" in out["why_not"][0] and f"--no-commit ccx/{run_id}" in out["why_not"][0], out
+    assert git(repo, "rev-parse", "HEAD") == before and nothing_recorded(run_id)
+
+
+@pytest.mark.parametrize("apply", [False, True])
+@pytest.mark.parametrize("with_merge", [False, True])
+def test_a_branch_with_no_commit_in_common_gets_no_steps_that_cannot_work(tmp_path, with_merge, apply):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    before = git(repo, "rev-parse", "HEAD")
+    git(wt, "checkout", "-q", "--orphan", "fresh")
+    git(wt, "commit", "-qam", "a history of its own")
+    if with_merge:
+        merge_side_branch(wt)
+    git(wt, "checkout", "-q", "-B", f"ccx/{run_id}")
+    edit_record(run_id, checked_tree=full_tree(wt))
+    out = autonomy.merge(paths(), run_id, L2, apply=apply)
+    assert out["can_merge"] is False and out["merged"] is False, out
+    why = " ".join(out["why_not"])
+    assert "have no commit in common" in why and "没有共同的提交" in why, out
+    assert "--no-commit" not in why, out
+    assert git(repo, "rev-parse", "HEAD") == before and nothing_recorded(run_id)
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_an_upstream_run_whose_branch_was_moved_goes_to_the_person(tmp_path, apply):
+    repo, run_id = repo_behind_upstream(tmp_path)
+    git(repo, "merge", "-q", "--ff-only", "origin/work")                 # the project has pulled
+    wt, start = Path(record_of(run_id)["cwd"]), record_of(run_id)["base_sha"]
+    before = commit_file(repo, "later.py", "a later commit on the target branch")
+    git(wt, "commit", "-qam", "the work")
+    git(wt, "rebase", "-q", "work")
+    edit_record(run_id, checked_tree=full_tree(wt))
+    why = refused_as_moved(repo, run_id, before, apply)
+    assert start[:12] in why and before[:12] in why and nothing_recorded(run_id)
+
+
+@pytest.mark.parametrize("record", ["{not json", "[]", "{}", "not a merge commit"])
+def test_an_earlier_merge_that_cannot_be_read_back_is_no_new_start(tmp_path, record):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    start = git(repo, "rev-parse", "HEAD")
+    assert autonomy.merge(paths(), run_id, L2, apply=True)["merged"]
+    before = git(repo, "rev-parse", "HEAD")
+    if record == "not a merge commit":
+        record = json.dumps({"head": start})
+    (paths().runs / run_id / "merge.json").write_text(record, encoding="utf-8")
+    last = resume_of(run_id, "20261025-000100-r1")["run_id"]
+    (wt / "more.py").write_text("m = 1\n", encoding="utf-8")
+    edit_record(last, checked_tree=full_tree(wt))
+    refused_as_moved(repo, last, before, True)
+
+
+@pytest.mark.parametrize("own_branch", [False, True])
+@pytest.mark.parametrize("broken", ["missing", "{not json", "[]", "loop"])
+def test_a_resume_chain_that_breaks_is_a_refusal(tmp_path, broken, own_branch):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    resume_of(run_id, "20261025-000100-r1")
+    last = resume_of("20261025-000100-r1", "20261025-000200-r2")["run_id"]
+    snapshot(last, wt)
+    if own_branch:
+        git(wt, "checkout", "-qb", f"ccx/{last}")
+    assert autonomy._run_chain(paths(), record_of(last), last) == [last, "20261025-000100-r1", run_id]
+    middle = paths().runs / "20261025-000100-r1" / "run.json"
+    if broken == "missing":
+        middle.unlink()
+    elif broken == "loop":
+        edit_record("20261025-000100-r1", resumed_from=last)
+    else:
+        middle.write_text(broken, encoding="utf-8")
+    assert autonomy._run_chain(paths(), record_of(last), last) == []
+    before = git(repo, "rev-parse", "HEAD")
+    out = autonomy.merge(paths(), last, L2, apply=True)
+    assert out["can_merge"] is False and out["merged"] is False, out
+    assert git(repo, "rev-parse", "HEAD") == before and nothing_recorded(last)
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_resume_on_a_branch_of_its_own_counts_from_the_first_runs_start(tmp_path, moved):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    before = commit_file(repo, "later.py", "a later commit on the target branch")
+    if moved:
+        git(wt, "rebase", "-q", "--autostash", "work")
+    else:
+        git(wt, "commit", "-qam", "the work")
+    last = resume_of(run_id, "20261025-000100-r1")["run_id"]
+    snapshot(last, wt)                                  # the resume's own record: not where the branch started
+    git(wt, "checkout", "-qb", f"ccx/{last}")
+    (wt / "more.py").write_text("m = 1\n", encoding="utf-8")
+    edit_record(last, checked_tree=full_tree(wt))
+    if moved:
+        refused_as_moved(repo, last, before, True)
+    else:
+        out = autonomy.merge(paths(), last, L2, apply=True)
+        assert out["merged"] and out["branch"] == f"ccx/{last}", out
+
+
+def test_a_run_in_a_worktree_another_run_made_is_a_refusal(tmp_path):
+    repo, first = repo_with_run(tmp_path)
+    wt, run_id = Path(record_of(first)["cwd"]), "20261025-000001-abcd"
+    (paths().runs / run_id).mkdir(parents=True)
+    (paths().runs / run_id / "run.json").write_text(json.dumps({**record_of(first), "run_id": run_id}), encoding="utf-8")
+    snapshot(run_id, wt)
+    git(wt, "checkout", "-qb", f"ccx/{run_id}")
+    before = git(repo, "rev-parse", "HEAD")
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert out["can_merge"] is False and "no record of where" in " ".join(out["why_not"]), out
     assert git(repo, "rev-parse", "HEAD") == before and nothing_recorded(run_id)

@@ -232,8 +232,8 @@ def _merge_commits(repo: Path, ref: str, branch: str, wt: Path) -> list[str]:
     git that cannot count them is a refusal too."""
     rc, n = _git(repo, "rev-list", "--merges", "--count", f"HEAD..{ref}")
     if rc != 0 or not n.isdigit():
-        return [f"cannot tell whether {branch} has merge commits (无法确认分支里有没有合并提交), so the person merges it: "
-                f"{n[-200:] or 'no output'}"]
+        return [f"cannot tell whether {branch} has merge commits (无法确认分支里有没有合并提交；看过之后可以手动合), so the "
+                f"person merges it: {n[-200:] or 'no output'}. {_by_hand(repo, branch, wt)}"]
     if int(n) == 0:
         return []
     return [f"{branch} has {n} merge commit(s), and the automatic merge only takes a branch without any: what came in "
@@ -241,48 +241,61 @@ def _merge_commits(repo: Path, ref: str, branch: str, wt: Path) -> list[str]:
             + _by_hand(repo, branch, wt)]
 
 
-def _merged_before(p: Paths, rec: dict, run_id: str, repo: Path, hops: int = 20) -> set[str]:
-    """The commits ccx's own earlier merges of this run's branch brought in: the second parent of the merge commit in
-    the merge.json of the run and of the runs it resumed. A resume after such a merge goes on from there."""
-    out: set[str] = set()
-    for _ in range(hops + 1):
+def _run_chain(p: Paths, rec: dict, run_id: str, hops: int = 20) -> list[str]:
+    """`run_id` and the runs it resumed, back to the first one; [] when the records break off before it (one missing
+    or unreadable, a loop, more than `hops` resumes)."""
+    ids = [run_id]
+    while isinstance(rec, dict) and rec.get("resumed_from"):
+        if rec["resumed_from"] in ids or len(ids) > hops:
+            return []
+        ids.append(rec["resumed_from"])
         try:
-            head = json.loads((p.runs / run_id / "merge.json").read_text(encoding="utf-8"))["head"]
-            rc, sha = _git(repo, "rev-parse", "--verify", "-q", f"{head}^2")
-            out |= {sha} if rc == 0 and sha else set()
-        except (OSError, ValueError, KeyError, TypeError):
-            pass                        # never merged, or no readable record of it: it counts for nothing
-        if not isinstance(rec, dict) or not rec.get("resumed_from"):
-            break
-        run_id = rec["resumed_from"]
-        try:
-            rec = ledger.load_run(p, run_id)
+            rec = ledger.load_run(p, ids[-1])
         except (OSError, ValueError):
-            break
-    return out
+            return []
+    return ids if isinstance(rec, dict) else []
+
+
+def _run_head(p: Paths, run_id: str, name: str) -> str | None:
+    """`head` in one of the small JSON records of a run's folder, or None."""
+    try:
+        return json.loads((p.runs / run_id / name).read_text(encoding="utf-8"))["head"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _merged_before(p: Paths, chain: list[str], repo: Path) -> set[str]:
+    """The commits ccx's own earlier merges of this work brought in: the second parent of the merge commit in the
+    merge.json of the run and of the runs it resumed. A resume after such a merge goes on from there."""
+    heads = [h for h in (_run_head(p, i, "merge.json") for i in chain) if h]
+    got = [_git(repo, "rev-parse", "--verify", "-q", f"{h}^2") for h in heads]
+    return {sha for rc, sha in got if rc == 0 and sha}
 
 
 def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Path, ref: str, branch: str,
                   wt: Path) -> list[str]:
     """Why the person merges it: `ref` did not grow straight from where its run started; [] when it did. The run's
     review looked at start..ref, `git merge` brings in merge-base..ref: the same changes only when the merge-base is
-    that start (or what ccx already merged of this branch). The start: base_sha of a --base upstream run, else the
-    HEAD in the undo.json of the run the branch is named after, written when its worktree was new. Merge commits are
-    said first; what git or the records cannot answer is a refusal."""
+    that start (or what ccx already merged of this work). The start: base_sha of a --base upstream run, else the HEAD
+    in the undo.json of the first run of the resume chain, written when it made this worktree (which is named after
+    it); never the record of a resume, whatever branch that is on. Merge commits are said first; what git or the
+    records cannot answer is a refusal."""
+    rc, meet = _git(repo, "merge-base", "HEAD", ref)
+    if rc == 1 and not meet:
+        return [f"{branch} and the project's branch have no commit in common (运行分支和项目分支没有共同的提交), so it cannot "
+                "be merged as it is, by ccx or by hand: look at it with "
+                f"`git -C \"{repo}\" log {branch}` and decide what to do with its work"]
     merges = _merge_commits(repo, ref, branch, wt)
     if merges or (start and start.get("unknown")):       # an unknown start is refused with its own reason already
         return merges
-    rc, meet = _git(repo, "merge-base", "HEAD", ref)
     if rc != 0 or not meet:
-        return [f"cannot tell whether {branch} still grows from where its run started (无法确认运行分支是不是还接在原来的起点上), "
-                f"so the person merges it: {meet[-200:] or 'it shares no commit with the project branch'}"]
+        return [f"cannot tell whether {branch} still grows from where its run started (无法确认运行分支是不是还接在原来的起点上；"
+                f"看过之后可以手动合), so the person merges it: {meet[-200:] or 'no output'}. {_by_hand(repo, branch, wt)}"]
+    chain = _run_chain(p, rec, run_id)
     began = (start or {}).get("sha")
-    if not began:
-        try:
-            began = json.loads((p.runs / branch.removeprefix("ccx/") / "undo.json").read_text(encoding="utf-8"))["head"]
-        except (OSError, ValueError, KeyError, TypeError):
-            began = None
-    if meet == began or meet in _merged_before(p, rec, run_id, repo):
+    if not began and chain and wt.name == chain[-1]:
+        began = _run_head(p, chain[-1], "undo.json")
+    if meet == began or meet in _merged_before(p, chain, repo):
         return []
     rc, tip = _git(repo, "rev-parse", f"{ref}^{{commit}}")
     rc2, dirty = _git(wt, "status", "--porcelain", "--untracked-files=all")
