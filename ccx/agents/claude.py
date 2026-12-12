@@ -178,7 +178,7 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
         if line.startswith("{"):
             try:
                 events.append(json.loads(line))
-            except json.JSONDecodeError:
+            except ValueError:
                 continue
     if not events and s:
         try:

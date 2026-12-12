@@ -135,7 +135,7 @@ def _claude_file(f: Path, since: float, exclude: set[str], msgs: dict[str, dict]
             continue
         try:
             e = json.loads(line)
-        except json.JSONDecodeError:
+        except ValueError:
             continue
         if e.get("type") != "assistant":
             continue
@@ -270,7 +270,7 @@ class RolloutFolder:
     def feed(self, line: str) -> None:
         try:
             e = json.loads(line)
-        except json.JSONDecodeError:
+        except ValueError:
             return
         pl = e.get("payload") or {}
         typ = e.get("type")
@@ -444,7 +444,7 @@ def thread_activity(thread: str, home: Path | None = None, now: float | None = N
             continue
         try:
             e = json.loads(line)
-        except json.JSONDecodeError:
+        except ValueError:
             continue
         typ, t = (e.get("payload") or {}).get("type"), _ts(e.get("timestamp"))
         if t is None:
