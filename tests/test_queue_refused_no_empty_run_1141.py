@@ -78,14 +78,51 @@ class TestRefusedByTheList(Base):
 class TestOtherEarlyFailures(Base):
     """run() raising before it wrote a record, for any reason, is the same shape."""
 
-    def _run_in_process(self, boom):
+    def _run_in_process(self, boom, prepare=None, rmdir=None):
+        """`q run` in this process with run() replaced by boom; prepare(item) may change the piece first; rmdir:
+        what os.rmdir does meanwhile (None: the real one)."""
         item = self.add()
+        if prepare:
+            prepare(item)
         buf = io.StringIO()
         with mock.patch.dict("os.environ", self.env), mock.patch("ccx.commands.workqueue.run", side_effect=boom), \
                 contextlib.redirect_stdout(buf):
             from ccx.cli import main
-            main(["q", "run", "--max", "1", "--from", "claude", "--cwd", str(self.work)])
+            if rmdir:
+                with mock.patch("ccx.commands.workqueue.os.rmdir", side_effect=rmdir):
+                    main(["q", "run", "--max", "1", "--from", "claude", "--cwd", str(self.work)])
+            else:
+                main(["q", "run", "--max", "1", "--from", "claude", "--cwd", str(self.work)])
         return item, json.loads(buf.getvalue())
+
+    def test_a_rerun_keeps_naming_the_earlier_run_that_has_a_record(self):
+        from ccx import queue as wq
+        old = self.hub / "ccx" / "runs" / "20260101-000000-aaaa"
+
+        def prepare(item):
+            old.mkdir(parents=True)
+            (old / "run.json").write_text('{"run_id": "20260101-000000-aaaa", "to": "codex"}', encoding="utf-8")
+            wq.update(self.work, item["id"], run=old.name, agent="codex")
+        item, out = self._run_in_process(RuntimeError("boom on the rerun"), prepare=prepare)
+        res = out["results"][0]
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("boom on the rerun", res["error"])
+        self.assertNotIn("run", res)
+        last = self.last_update(item["id"])
+        self.assertEqual(last["status"], "failed")
+        self.assertIn("boom on the rerun", last["summary"])
+        self.assertEqual(wq.load(self.work)["items"][item["id"]]["run"], old.name)    # still the earlier run
+        self.assertTrue((old / "run.json").exists())
+        self.assertEqual(self.run_dirs(), [old.name])                                  # the new empty one is gone
+
+    def test_a_folder_that_cannot_be_removed_is_still_named(self):
+        def denied(path):
+            raise PermissionError("denied")
+        item, out = self._run_in_process(RuntimeError("boom"), rmdir=denied)
+        res = out["results"][0]
+        self.assertEqual(res["status"], "failed")
+        self.assertEqual(self.run_dirs(), [res["run"]])                                # still there, and named
+        self.assertEqual(self.last_update(item["id"])["run"], res["run"])
 
     def test_another_exception_before_any_record_leaves_no_run(self):
         item, out = self._run_in_process(RuntimeError("boom before any record"))
