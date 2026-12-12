@@ -272,9 +272,11 @@ def is_unavailable(p: Paths, agent: str, model: str) -> bool:
         return False
 
 
-def substitute(p: Paths, agent: str, model: str, effort: str) -> tuple[str, str] | None:
+def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tuple[str, str] | None:
     """Cheapest rung of the same agent, at least as able as agent:model:effort, on a model this account can use.
-    None for a model the price table has no rung for: its ability is unknown, so no rung is "at least as able" (#841)."""
+    None for a model the price table has no rung for: its ability is unknown, so no rung is "at least as able" (#841).
+    `allow` (security.allowed_models, #1059): a function model -> bool; a model it refuses is not a candidate, and the
+    order of the others is as it was. None = every model may be."""
     tr = module(p, "routing")
     pri, st = tr.load_priors(), tr.load_state()
     rows = sorted((r for r in pri["rungs"] if r["agent"] == agent), key=lambda r: r["theta"])
@@ -283,10 +285,12 @@ def substitute(p: Paths, agent: str, model: str, effort: str) -> tuple[str, str]
     if base is None:
         return None
     for r in rows:
-        if r["model"] != model and r["theta"] >= base and not tr.unavailable(st, agent, r["model"]):
+        if (r["model"] != model and r["theta"] >= base and not tr.unavailable(st, agent, r["model"])
+                and (allow is None or allow(r["model"]))):
             return r["model"], r["effort"]
     for r in reversed(rows):                       # nothing as able: the best one left
-        if r["model"] != model and not tr.unavailable(st, agent, r["model"]):
+        if (r["model"] != model and not tr.unavailable(st, agent, r["model"])
+                and (allow is None or allow(r["model"]))):
             return r["model"], r["effort"]
     return None
 
