@@ -43,7 +43,7 @@ class TestReceipt(Base):
         m = out[KEY]
         self.assertEqual((m["unknown_attempts"], m["cap"]), (1, float(LOW)))
         self.assertIn("known_usd", m)
-        self.assertIn("费用未知", m["note"])
+        self.assertIn("\u8d39\u7528\u672a\u77e5", m["note"])
         self.assertIn("cost unknown", m["note"])
         self.assertIn("cost unknown", out["recap"])
 
@@ -65,6 +65,57 @@ class TestReceipt(Base):
         self.assertNotIn("max_usd", out)
 
 
+class TestScope(Base):
+    def go2(self, model, *extra, env=None, review_seq="pass"):
+        e = {"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n", "FAKE_REVIEW": review_seq, **(env or {})}
+        r = self.ccx("run", "--to", "codex", "--model", model, "--effort", "low", "--mode", "write",
+                     "--no-fallback", *extra, "change x to 2 in a.py", env=e)
+        return json.loads(r.stdout)
+
+    def test_attempt_without_usage_is_not_unpriced(self):
+        # P2-1: an attempt that reported no usage (never started, refused, timed out) is not "the model has no
+        # price". The fakes always report a usage block, so the record is built by hand
+        from ccx.delegate import unpriced_cap
+        rec = {"max_usd_cap": 1.0, "attempts": [{"usage": None, "ae_usd": None}, {"usage": {}, "ae_usd": None},
+                                                {"usage": {"output_tokens": 5}, "ae_usd": 0.1}]}
+        self.assertIsNone(unpriced_cap(rec))
+        rec["attempts"].append({"usage": {"output_tokens": 5}, "ae_usd": None})      # used tokens, no price
+        self.assertEqual(unpriced_cap(rec)["unknown_attempts"], 1)
+
+    def test_priced_model_refused_for_quota_has_no_marker_end_to_end(self):
+        out = self.go2("gpt-6-luna", "--review", "off", "--max-usd", "50", env={"FAKE_STATUS_CODEX": "quota"})
+        self.assertFalse(out["ok"], out)
+        self.assertNotIn(KEY, out)
+    def test_one_line_view_keeps_the_marker(self):
+        # P2-2: a clean, checked run is cut to one line; the marker must survive it
+        (self.work / "test_a.py").write_text("import a\n\n\ndef test_x():\n    assert a.x == 2\n", encoding="utf-8")
+        out = self.go2(UNPRICED, "--check", f'"{sys.executable}" -m pytest -q -p no:cacheprovider test_a.py',
+                       "--max-usd", LOW, env={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"})
+        self.assertEqual(out.get("view"), "line", out)
+        self.assertEqual(out[KEY]["unknown_attempts"], 1)
+
+    def test_fix_round_counts_the_whole_chain(self):
+        # P2-3: known_usd is what the cap compared (chain before + this run); the earlier round's unknown is counted
+        out = self.go2(UNPRICED, "--review", "on", "--max-usd", "50", review_seq="issues,pass")
+        self.assertIn("fixed_after_review_of", out, out)
+        m = out[KEY]
+        self.assertEqual(m["unknown_attempts"], 2, m)                # the first build and the fix round's build
+        self.assertAlmostEqual(m["known_usd"], out["cost_chain"]["ae_usd"], delta=3e-4)   # reviews' usd are rounded to 4 places
+        self.assertGreater(m["known_usd"], 0)                        # the priced reviews are in it
+
+    def test_unpriced_reviewer_is_counted(self):
+        from ccx.delegate import unpriced_cap
+        rec = {"max_usd_cap": 1.0, "attempts": [{"usage": {"output_tokens": 5}, "ae_usd": 0.2}],
+               "review": {"usd": 0.1, "usd_unknown": 1}}
+        m = unpriced_cap(rec)
+        self.assertEqual((m["unknown_attempts"], m["known_usd"]), (1, 0.3))
+        rec["max_usd_chain"] = [0.5, 2]                              # earlier rounds of the chain
+        m = unpriced_cap(rec)
+        self.assertEqual((m["unknown_attempts"], m["known_usd"]), (3, 0.8))
+        self.assertIsNone(unpriced_cap({**rec, "max_usd_cap": None}))
+        self.assertIsNone(unpriced_cap({"max_usd_cap": 1.0, "attempts": [{"usage": {}, "ae_usd": None}]}))
+
+
 class TestDryRun(Base):
     def dry(self, model, *extra):
         r = self.ccx("run", "--dry-run", "--to", "codex", "--model", model, "--effort", "low", "--mode", "write",
@@ -76,7 +127,8 @@ class TestDryRun(Base):
         r, out = self.dry(UNPRICED, "--max-usd", LOW)
         m = out[KEY]
         self.assertIn(UNPRICED, " ".join(m["unpriced"]))
-        self.assertIn("cost unknown", m["note"])
+        self.assertIn("may", m["note"])
+        self.assertNotIn("None", " ".join(m["unpriced"]))
         self.assertTrue(out["dry_run"])
 
     def test_preview_without_cap_or_with_priced_model_is_unchanged(self):

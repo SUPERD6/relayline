@@ -88,7 +88,7 @@ cached = 1.00
 output = 50.00
 # gpt-6.3-astra: standard tier, <=272k-token prompts (developers.openai.com/api/docs/models/gpt-6.3-astra and
 # developers.openai.com/api/docs/pricing, checked 2026-12-12). Above 272k input tokens the whole request pays long-context
-# rates (16 / 0.80 / 60-80: the two pages differ on output); not modelled here, so such a request is priced low.
+# rates (16 / 0.80 / 60, both pages); not modelled here, so such a request is priced low.
 [prices.gpt-6-3-astra]
 input = 8.00
 cached = 0.40

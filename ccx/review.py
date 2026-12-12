@@ -965,7 +965,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc,
                     covers=covers or _covers(chk or None, cwd, snap, edited, diff))
-    usd, tried = 0.0, []
+    usd, tried, unknown = 0.0, [], 0          # unknown (#1060): reviewer attempts that used tokens but have no price
     for agent, model, effort in cands[:2]:
         if cancel is not None and cancel.is_set():
             return
@@ -973,6 +973,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
                           ephemeral=True, label=f"review:{record['run_id']}"), p)
         usd += sum(a.get("ae_usd") or 0 for a in rev.get("attempts", []))
+        unknown += sum(1 for a in rev.get("attempts", []) if a.get("usage") and a.get("ae_usd") is None)
         tried.append(f"{agent}:{model}:{effort}")
         v = rv.verdict(rev.get("result")) if rev.get("ok") else {"verdict": "not-run", "issues": [],
                                                                  "summary": (rev.get("error") or "")[:300],
@@ -998,6 +999,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                    brief=ctext, caller="ccx-review", escalate=False, fallback=False, review="off",
                                    allow_subagents=False, ephemeral=True, label=f"review:{record['run_id']}"), p)
                 usd += sum(a.get("ae_usd") or 0 for a in crev.get("attempts", []))
+                unknown += sum(1 for a in crev.get("attempts", []) if a.get("usage") and a.get("ae_usd") is None)
                 tried.append(f"{agent}:{model}:{effort}")
                 cv = rv.verdict(crev.get("result")) if crev.get("ok") else {
                     "verdict": "not-run", "error": (crev.get("error") or "all reviewers failed")[:300]}
@@ -1008,7 +1010,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                     adopted = (f"{agent}:{model}:{effort}", crev["run_id"])
         v = rv.downgrade(v)               # whatever still has no repro does not start a fix round
         repro_note["downgraded"] = v.get("downgraded", 0)
-    record["review"] = {**v, "reason": why, "by": first_by, "run_id": rev["run_id"], "usd": round(usd, 4)}
+    record["review"] = {**v, "reason": why, "by": first_by, "run_id": rev["run_id"], "usd": round(usd, 4),
+                        **({"usd_unknown": unknown} if unknown else {})}
     if selfc:
         record["review"]["self_checked"] = True       # told to hold the code against the task text (P0-8)
     if repro_note:

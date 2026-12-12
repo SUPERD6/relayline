@@ -103,6 +103,7 @@ class Request:
     merge_of: str | None = None     # a follow-up / spun-off run of a merged run (`ccx batch --merge`): that run's id
     max_usd: float | None = None    # P0-15 --max-usd: cap on this whole delegation (attempts, review, fix round)
     chain_usd: float = 0.0          # what the chain spent before this run (a fix round: its first run + review)
+    chain_unknown: int = 0          # #1060: attempts of those earlier runs that used tokens but have no price
     user_task: str | None = None    # original task, before role/project wrapping; explicit callers may supply it
     user_words_file: str | None = None  # explicit original wording; otherwise opt-in Claude transcript
     brief_warnings: list[dict[str, str]] | None = None  # additive, advisory dispatch diagnostics
@@ -192,22 +193,32 @@ def _capped(req: Request, record: dict, before: str) -> bool:
     return True
 
 
-UNPRICED_NOTE = ("--max-usd counts only attempts with a known price: {n} attempt(s) cost unknown (no price for the "
-                 "model), so the cap holds for the ${known:.4f} known part only / "
-                 "{n} 次尝试的费用未知（型号没有价格），上限只按已知的 ${known:.4f} 计算")
+UNPRICED_NOTE = ("--max-usd counts only attempts with a known price: {n} attempt(s) cost unknown (they used tokens, "
+                 "the model has no price), so the cap holds for the ${known:.4f} known part only / "
+                 "{n} 次尝试的费用未知（用了 token 但型号没有价格），上限只按已知的 ${known:.4f} 计算")
 
 
 KEY_UNPRICED = "max_usd_unpriced"
 
 
+def _unknown(record: dict) -> int:
+    """#1060: this run's attempts (and its review's) that used tokens but have no price (`ae_usd` None). An attempt
+    that never started or reported no usage is not "unpriced": it cost nothing we could price."""
+    return (sum(1 for a in record.get("attempts") or [] if a.get("usage") and a.get("ae_usd") is None)
+            + int((record.get("review") or {}).get("usd_unknown") or 0))
+
+
 def unpriced_cap(record: dict) -> dict | None:
-    """#1060: a cap was set (`record["max_usd_cap"]`) and some attempts have no price (`ae_usd` None, counted as 0 by
-    `_spent`): the run goes on as before, but the receipt says the cap holds for the known part only. Else None."""
+    """#1060: a cap was set (`record["max_usd_cap"]`) and some attempts have no price (counted as 0 by `_spent`): the
+    run goes on as before, but the receipt says the cap holds for the known part only. `known_usd` is the number the
+    cap compares (the chain before this run + this run's attempts and review); `unknown_attempts` counts the same
+    scope. Else None."""
     cap = record.get("max_usd_cap")
-    n = sum(1 for a in record.get("attempts") or [] if a.get("ae_usd") is None)
+    before_usd, before_n = record.get("max_usd_chain") or (0.0, 0)
+    n = int(before_n) + _unknown(record)
     if cap is None or not n:
         return None
-    known = round(_spent(record), 4)
+    known = round(float(before_usd) + _spent(record), 4)
     return {"cap": cap, "known_usd": known, "unknown_attempts": n, "note": UNPRICED_NOTE.format(n=n, known=known)}
 
 
@@ -1127,7 +1138,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # continued session (ccx run auto-continue, --seat) or a board message answered in its session is not: 0
         "resume_chain": (int(prev.get("resume_chain", 0)) + 1) if prev and not cont and not req.side_message else 0,
         "forked_from_lead": bool(req.fork_lead), "ephemeral": req.ephemeral,
-        **({"max_usd_cap": req.max_usd} if req.max_usd is not None else {}),     # #1060: unpriced_cap reads it
+        # #1060: unpriced_cap reads these: the cap, and what the chain had before this run (as `_capped` compares)
+        **({"max_usd_cap": req.max_usd, "max_usd_chain": [req.chain_usd, req.chain_unknown]}
+           if req.max_usd is not None else {}),
         "mode_source": req.mode_source, "mode_why": req.mode_why, "check_cmd": req.check, "risk": req.risk,
         "namecheck_mode": req.namecheck,
         **({"brief_warnings": req.brief_warnings} if req.brief_warnings else {}),
@@ -2011,7 +2024,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                                 or []),
                               merge_of=req.merge_of or (run_id if req.finish_note else None),
                               finish_note=req.finish_note, max_usd=req.max_usd,
-                              chain_usd=req.chain_usd + _spent(record)), p)
+                              chain_usd=req.chain_usd + _spent(record),
+                              chain_unknown=req.chain_unknown + _unknown(record)), p)
         except ModelNotAllowed as e:       # #1059: the fix round's first rung is outside security.allowed_models
             # nothing started: like a capped fix round, the review's issues stay the final result (kind review_issues)
             record["model_allowlist"] = {"step": "the fix round after the review", "agent": req.to,
@@ -2522,8 +2536,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        "run; check the work yourself, or go on with "
                        f"`ccx resume {record['run_id']} \"...\" --max-usd <USD for the follow-up>`"
                        + (f"; {out['hint']}" if out.get("hint") else ""))
-    if unpriced_cap(record):                      # #1060: the cap cannot fully hold; nothing is stopped because of it
-        out[KEY_UNPRICED] = unpriced_cap(record)
+    unpriced = unpriced_cap(record)
+    if unpriced:                                  # #1060: the cap cannot fully hold; nothing is stopped because of it
+        out[KEY_UNPRICED] = unpriced
     if record.get("first_review") and (out.get("review") or {}).get("verdict") in ("not-run", "unclear"):
         # Keep earlier cues (including a budget stop) first; this receipt cue changes no ok or gate.
         verdict = out["review"]["verdict"]
@@ -2677,6 +2692,8 @@ def human_summary(record: dict, res: dict) -> list[str]:
     cost = f"Cost: ~${_usd(record, res):.4f} on {res.get('agent')} {res.get('model')}"
     if res.get("escalated"):
         cost += f" (escalated {res['escalated']})"
+    if res.get(KEY_UNPRICED):                     # #1060: same cue as the preview's `Cap:` line
+        cost += f"; --max-usd counts only the known ${res[KEY_UNPRICED]['known_usd']:.4f} ({res[KEY_UNPRICED]['unknown_attempts']} cost unknown)"
     if (res.get("ok") and status == "done" and outcome == "ok=true"
             and (res.get("kind") != SELF_CHECKED or reviewed_ok(record))):
         nxt = f"look at the result, then record your verdict: ccx verify {rid} --ok 1   (wrong: --ok 0)"

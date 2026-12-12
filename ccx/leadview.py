@@ -193,7 +193,7 @@ def line(res: dict) -> dict:
            "status": receipt_status(res), "summary": said, "files_changed": res.get("files_changed", [])}
     for k in ("effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
               "continued_from", "chain", "escalated", "quota_fallback", "capacity_recovery", "role", "role_receipt",
-              "credential_guard", "credential_guard_warnings"):
+              "credential_guard", "credential_guard_warnings", "max_usd_unpriced"):
         if res.get(k):
             out[k] = res[k]
     if res.get("planned_first_rung") and res.get("actual_first_rung") and \

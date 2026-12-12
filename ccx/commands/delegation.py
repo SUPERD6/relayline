@@ -662,13 +662,14 @@ def _unpriced_rungs(p, req: Request, plan: list[dict]) -> dict | None:
     if req.max_usd is None:
         return None
     from .. import learn
-    bad = [f"{x['agent']}:{x.get('model')}" for x in plan
+    bad = [f"{x['agent']}:{x.get('model') or '(default)'}" for x in plan
            if learn.price_usd(p, x["agent"], x.get("model") or "", {"input_tokens": 1}) is None]
     if not bad:
         return None
     return {"cap": req.max_usd, "unpriced": bad,
-            "note": (f"--max-usd counts only priced attempts; no price for {', '.join(bad)} (cost unknown), so the "
-                     "cap cannot fully hold for them / 这些型号没有价格，费用未知，上限只按已知部分计算")}
+            "note": (f"--max-usd counts only priced attempts; no price for {', '.join(bad)}, so if a run reaches them "
+                     "their cost may be unknown and the cap may not fully hold / "
+                     "走到这些型号时费用可能未知，上限可能只按已知部分计算")}
 
 
 def cmd_send(a) -> int:
@@ -1683,9 +1684,9 @@ def register(sub) -> None:
                    "ccx resume --budget")
     adv.add_argument("--max-usd", type=float, metavar="USD", help="stop this whole delegation (rungs, review, fix "
                      "round) once it has spent USD, API-equivalent; checked between steps, so a running attempt "
-                     "finishes (default [run] max_usd, 0 = no limit); an attempt whose model has no price counts "
-                     "as unknown, not stopped: the cap then holds for the known part only, and the preview and "
-                     "receipt say so")
+                     "finishes (default [run] max_usd, 0 = no limit); an attempt that used tokens but "
+                     "has no price counts as unknown, not stopped: the cap then holds for the known part only, and "
+                     "the preview and receipt say so")
     adv.add_argument("--parallel", action="store_true", help="tell it explicitly to use sub-agents for independent "
                    "parts (only with this flag: a brief that lists several items does not add it)")
     r.add_argument("--review", choices=["auto", "on", "off"], default="auto", help="independent review of the diff "
