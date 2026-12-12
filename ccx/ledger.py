@@ -113,16 +113,21 @@ def _append_row(p: Paths, row: dict) -> None:
     line = json.dumps(row, ensure_ascii=False) + "\n"
     # final.lock only guards one run. Serialize the tail check through close across all writers.
     with ExitStack() as stack:
-        busy = False
+        why = ""
         try:
             stack.enter_context(_lock(p, name="ledger.lock"))
         except TimeoutError:
-            # A finalized run has no later retry. Only lock acquisition can fall back.
-            busy = True
+            # A finalized run has no later retry. Only lock acquisition can fall back (TimeoutError is an OSError: first).
+            why = "was busy"
+        except OSError:
+            why = "could not be opened"        # the lock file itself: the ledger may still be writable
         with open_append(p.ledger) as f:
             f.write(line)
-        if busy:
-            print("ccx: ledger lock was busy, appended row without it", file=sys.stderr)
+        if why:
+            try:
+                print(f"ccx: ledger lock {why}, appended row without it", file=sys.stderr)
+            except (OSError, ValueError):      # stderr is gone or closed: the row is written, say nothing
+                pass
 
 
 def append_event(p: Paths, event: dict) -> None:
@@ -512,7 +517,6 @@ def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
     lines = log_lines(read_log_text(p.ledger))
     bak = p.ledger.with_name(f"ledger.jsonl.bak-{time.strftime('%Y%m%d%H%M%S')}")
     write_log_text(bak, "\n".join(lines) + "\n")
-    out["unreadable_lines"] = 0
     new = []
     for line in lines:
         row = _ledger_row(line)
@@ -588,16 +592,27 @@ def repair(p: Paths, apply: bool = False) -> dict:
         cfg = load_config(p)
         # Worked out before the lock (it only needs the run.json files): the locked part below is read, apply, replace.
         slim_by_id = {rec["run_id"]: json.dumps(_slim(rec, cfg), ensure_ascii=False) for _, rec in fixed}
-        try:
-            # The same lock `_append_row` takes: a row appended between our last read and the replace would be lost.
-            # Whatever the ledger holds once we have the lock is what gets rewritten (the earlier read is not reused).
-            with _lock(p, name="ledger.lock", timeout=REPAIR_LOCK_TIMEOUT):
+        # The same lock `_append_row` takes: a row appended between our last read and the replace would be lost.
+        # Whatever the ledger holds once we have the lock is what gets rewritten (the earlier read is not reused).
+        # Only getting the lock counts as "locked"; an error from the work inside it comes out as it always did.
+        with ExitStack() as stack:
+            why = ""
+            try:
+                stack.enter_context(_lock(p, name="ledger.lock", timeout=REPAIR_LOCK_TIMEOUT))
+            except TimeoutError:
+                why = "the ledger is busy (another ccx process holds its lock)"
+            except OSError as e:
+                why = f"the ledger lock file could not be opened ({type(e).__name__}: {e})"
+            if not why:
                 _rewrite_ledger(p, slim_by_id, out)
-        except TimeoutError:
+        if why:
             # Not a closing path, so failing is safe; rewriting without the lock is what loses rows. run.json stays
             # as it was, so running `repair --apply` later recomputes the same fix.
-            out.update(applied=False, locked=True, note="the ledger is busy (another ccx process holds its lock); "
-                                                        "nothing was rewritten",
+            try:      # counted as the dry run does it (the rewrite that would have counted them did not run)
+                out["unreadable_lines"] = unreadable_lines(p)
+            except OSError:
+                pass
+            out.update(applied=False, locked=True, note=f"{why}; nothing was rewritten",
                        next="run `ccx repair --apply` again in a moment")
             return out
     for f, rec in fixed:
