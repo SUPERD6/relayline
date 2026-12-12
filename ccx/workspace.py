@@ -1891,7 +1891,9 @@ def _undo_running_text(run_id: str, busy: str, own: bool) -> str:
     return (f"{who}: putting files back or moving them aside now would change them under a working agent. "
             f"Stop it with `ccx stop {busy}`, wait until it has ended, then run `ccx undo {run_id} --apply` again. "
             f"`ccx stop {busy}` usually closes a record whose process is gone (a crash, a power cut, a closed window) "
-            "too; if it still says running although the process is gone, see #1045")
+            "too; if it still says running although the process is gone, see #1045. A run that died while still "
+            "preparing (before its sub-agent started) is closed only after 10 minutes without any change in it: "
+            "stop it again then")
 
 
 def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None) -> dict:

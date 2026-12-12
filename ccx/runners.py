@@ -769,9 +769,13 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     asked every `watch_every` seconds while it runs; a reason it returns stops the run (e.g. a spending cap).
     `on_start(pid)` gets the child's pid at once; `stop_file` appearing (`ccx stop`) stops the run the same way.
     `stall_sec` > 0 (experimental, run.stall_minutes): no stdout line for that long stops the tree too, as a
-    timeout marked `stalled`; 0 leaves the run exactly as before."""
+    timeout marked `stalled`; 0 leaves the run exactly as before. A `stop_file` that already exists starts no
+    process: the outcome is user_stopped at once (#1046)."""
     import threading
     import time
+    if stop_file and stop_file.exists():
+        # #1046: a `ccx stop` that landed while the run was getting ready: the sub-agent is not started at all
+        return Outcome(ok=False, error="stopped by `ccx stop`", kind="user_stopped"), "", ""
     try:
         from .semantic_cli import launch_argv
         argv = launch_argv(inv.argv)     # #713: a .cmd shim never gets an argument cmd.exe would re-interpret
