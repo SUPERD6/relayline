@@ -1852,6 +1852,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                           + (REVIEW_LINE if req.finish_note else ""),
                           resume_run=run_id, caller=req.caller, cwd=req.cwd, review="on", risk=req.risk,
                           review_round=req.review_round + 1, check=req.check, fallback=False, task=req.task,
+                          escalate=req.escalate,       # #1058: --no-escalate holds for the fix round too
                           step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress,
                           prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
                                             or []),
