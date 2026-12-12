@@ -470,7 +470,8 @@ def test_a_resume_on_a_branch_of_its_own_counts_from_the_first_runs_start(tmp_pa
     else:
         git(wt, "commit", "-qam", "the work")
     last = resume_of(run_id, "20261025-000100-r1")["run_id"]
-    snapshot(last, wt)                                  # the resume's own record: not where the branch started
+    if moved:
+        snapshot(last, wt)                              # the resume's own record: not where the branch started
     git(wt, "checkout", "-qb", f"ccx/{last}")
     (wt / "more.py").write_text("m = 1\n", encoding="utf-8")
     edit_record(last, checked_tree=full_tree(wt))

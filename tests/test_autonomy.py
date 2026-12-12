@@ -228,9 +228,11 @@ def repo_behind_upstream(tmp_path):
     info: dict = {}
     wt = make_worktree(repo, run_id, base="upstream", base_info=info)    # fetches origin/work first
     assert info["worktree_base"] == "upstream" and (wt / "up1.txt").is_file()
+    start = json.dumps(undo_snapshot(wt))
     (wt / "a.py").write_text("x = 1\n" + "".join(f"y{i} = {i}\n" for i in range(3)), encoding="utf-8")
     p = paths()
     (p.runs / run_id).mkdir(parents=True)
+    (p.runs / run_id / "undo.json").write_text(start, encoding="utf-8")                           # as a write run does
     rec = {"run_id": run_id, "ok": True, "kind": None, "state": "done", "cwd": str(wt), "label": "add ys",
            "check": {"cmd": "true", "passed": True, "exit": 0}, "review": {"verdict": "pass"},
            "checked_tree": full_tree(wt), **info}
@@ -347,8 +349,13 @@ def test_a_resumed_upstream_run_counts_only_the_sub_agents_change(tmp_path):
 # ---- #374: a resumed run works in the first run's worktree, so its branch is ccx/<first run_id> ----
 
 def resume_of(run_id, new_id, **extra):
-    """A record of `new_id` resuming `run_id` in the same worktree, as `ccx resume` writes it (no base of its own)."""
+    """A record of `new_id` resuming `run_id` in the same worktree, as `ccx resume` writes it: no base of its own, and
+    the start record (undo.json) of the run it resumed, as when nobody touched the worktree in between."""
     first = json.loads((paths().runs / run_id / "run.json").read_text(encoding="utf-8"))
+    start = paths().runs / run_id / "undo.json"
+    if start.exists():
+        (paths().runs / new_id).mkdir(parents=True, exist_ok=True)
+        (paths().runs / new_id / "undo.json").write_text(start.read_text(encoding="utf-8"), encoding="utf-8")
     return write_rec(new_id, ok=True, kind=None, state="done", cwd=first["cwd"], label=first["label"],
                      check=first["check"], review=first["review"], checked_tree=first["checked_tree"],
                      resumed_from=run_id, **extra)
