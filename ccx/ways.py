@@ -119,7 +119,8 @@ def opening_failed(r: dict) -> bool:
 
 def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict]:
     """One row per piece of work (a run that is not a follow-up of another): agent, tier, kind, judged,
-    first_right, rework. Evaluation runs (ledger.is_eval) only with include_evals."""
+    first_right, rework, opening_failed (the head run itself did not get it done, #1101). Evaluation runs
+    (ledger.is_eval) only with include_evals."""
     from .ledger import is_eval
     from .learn import task_kind
     recs = [r for r in _records(p, time.time() - days * 86400)
@@ -195,7 +196,8 @@ def _rates(s: dict) -> dict:
 
 def track(p: Paths, days: float = 90, include_evals: bool = False) -> dict[str, dict[str, dict]]:
     """kind -> agent -> {judged, first_right, rework, pieces, tiers: {model:effort -> the same}}: rates over judged
-    pieces only. The agent's own rates order who builds; `tiers` shows which of its tiers they come from."""
+    pieces only. The agent's own rates order who builds; `tiers` shows which of its tiers they come from.
+    first_right_strict and first_right_dropped (#1101) are shown beside first_right; nothing reads them to steer."""
     out: dict[str, dict[str, dict]] = {}
     for x in pieces(p, days, include_evals):
         s = out.setdefault(x["kind"], {}).setdefault(x["agent"], {**_new(), "tiers": {}})
