@@ -200,7 +200,7 @@ def test_a_merge_whose_place_git_cannot_tell_gives_no_undo_command(monkeypatch, 
     monkeypatch.setattr(autonomy, "_git", blind)
     out = autonomy.merge(paths(), run_id, L2, apply=True)
     assert seen and out["merged"] and out["into"] == "?" and "cannot confirm where the merge went" in out["warning"], out
-    assert "undo" not in out and "reset" not in out["warning"], out
+    assert "undo" not in out and "reset --keep" not in out["warning"], out   # the temp path may say "reset"
     assert ledger_rows()[-1]["off_target"] is True
 
 
@@ -211,12 +211,11 @@ def test_a_detached_head_in_the_window_is_not_merged(monkeypatch, tmp_path):
 
 
 def calls_in(monkeypatch, repo):
-    """Record the git commands run in the project (not the worktree), in order."""
+    """Record every git command, in order, as (run in the project?, *args): one in the worktree counts too."""
     real, calls = autonomy._git, []
 
     def spy(cwd, *args, **kw):
-        if Path(cwd) == repo:
-            calls.append(args)
+        calls.append((Path(cwd) == repo, *args))
         return real(cwd, *args, **kw)
 
     monkeypatch.setattr(autonomy, "_git", spy)
@@ -230,9 +229,9 @@ def test_between_the_last_look_and_the_merge_there_is_only_merge_branchs_own_rea
     calls = calls_in(monkeypatch, repo)
     out = autonomy.merge(paths(), run_id, L2, apply=True)
     assert out["merged"], out
-    at = next(i for i, a in enumerate(calls) if a[:1] == ("merge",))
-    last_look = max(i for i, a in enumerate(calls[:at]) if a[:1] == ("symbolic-ref",))
-    assert [a[:1] for a in calls[last_look + 1:at]] == [("rev-parse",)], calls[last_look:at + 1]
+    at = next(i for i, a in enumerate(calls) if a[:2] == (True, "merge"))
+    last_look = max(i for i, a in enumerate(calls[:at]) if a[:2] == (True, "symbolic-ref"))
+    assert [a[:2] for a in calls[last_look + 1:at]] == [(True, "rev-parse")], calls[last_look:at + 1]
 
 
 def spy_project_moved(monkeypatch, then=None):
