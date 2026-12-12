@@ -1,0 +1,150 @@
+"""#1077: the L2 merge brings in the commit it just made, and only if that commit holds what the check and review
+saw. The window between the last comparison and `git commit` is closed by comparing the committed tree. Fake
+CLIs only (none needed here), git in temp folders."""
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_autonomy import L2, _git_identity, git, record_of, repo_with_run  # noqa: E402,F401
+
+from ccx import autonomy  # noqa: E402
+from ccx.config import paths  # noqa: E402
+
+
+def write_during(monkeypatch, wt, before_step, action):
+    """Run `action()` once, right before the worktree's first git call that starts with `before_step`."""
+    real, done = autonomy._git, []
+
+    def wrapper(cwd, *args, **kw):
+        # not the throwaway-index calls of `_numstat` (they carry an env)
+        if not done and not kw.get("env") and Path(cwd) == wt and tuple(args[:len(before_step)]) == before_step:
+            done.append(1)
+            action()
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(autonomy, "_git", wrapper)
+    return done
+
+
+def test_a_write_between_the_comparison_and_the_commit_is_not_merged(tmp_path, monkeypatch):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    before = git(repo, "rev-parse", "HEAD")
+    done = write_during(monkeypatch, wt, ("add", "-A"), lambda: (wt / "late.py").write_text("z = 1\n", encoding="utf-8"))
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert done and not out["merged"] and not out["can_merge"], out
+    assert any("提交的内容和检查过的不一致" in x and "what was committed is not what the check" in x for x in out["why_not"]), out
+    assert git(repo, "rev-parse", "HEAD") == before                       # the target branch did not move
+    tip = git(wt, "rev-parse", "HEAD")
+    assert tip[:12] in " ".join(out["why_not"])                           # the commit stays, and it is named
+    assert "late.py" in git(wt, "show", "--name-only", "--format=", tip)  # nothing rolled back or deleted
+    assert not (repo / "late.py").exists()
+
+
+def test_a_write_after_the_add_stays_out_of_the_commit_and_the_merge_is_of_the_checked_content(tmp_path, monkeypatch):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    before = git(repo, "rev-parse", "HEAD")
+
+    def edit():
+        with (wt / "a.py").open("a", encoding="utf-8") as f:
+            f.write("z = 1\n")
+    write_during(monkeypatch, wt, ("commit",), edit)     # after `git add -A`: committed only if it was staged
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    # the edit came after the add, so the commit still holds the checked content: merged without it
+    assert out["merged"], out
+    assert "z = 1" not in git(repo, "show", "HEAD:a.py")
+    assert git(repo, "rev-parse", "HEAD") != before
+
+
+def test_a_failed_git_add_is_not_committed_or_merged(tmp_path, monkeypatch):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    before, tip = git(repo, "rev-parse", "HEAD"), git(wt, "rev-parse", "HEAD")
+    real = autonomy._git
+
+    def failing(cwd, *args, **kw):
+        if not kw.get("env") and Path(cwd) == wt and args[:2] == ("add", "-A"):
+            return 1, "fatal: unable to create index.lock"
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(autonomy, "_git", failing)
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert not out["merged"] and not out["can_merge"], out
+    assert any("could not commit the worktree" in x and "git add -A failed" in x for x in out["why_not"]), out
+    assert git(repo, "rev-parse", "HEAD") == before and git(wt, "rev-parse", "HEAD") == tip
+
+
+def test_only_untracked_files_are_committed_and_merged_even_when_git_hides_them(tmp_path):
+    repo, run_id = repo_with_run(tmp_path, lines=0)
+    wt = Path(record_of(run_id)["cwd"])
+    (wt / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (wt / "new.py").write_text("n = 1\n" * 5, encoding="utf-8")
+    from ccx.workspace import full_tree
+    rec = record_of(run_id)
+    rec["checked_tree"] = full_tree(wt)
+    import json
+    (paths().runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+    git(repo, "config", "status.showUntrackedFiles", "no")   # shared with the worktree through the common config
+    assert git(wt, "status", "--porcelain") == ""             # what the old check looked at: nothing to commit
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert out["merged"], out
+    assert (repo / "new.py").read_text(encoding="utf-8") == "n = 1\n" * 5
+
+
+def test_work_committed_already_is_merged_at_the_commit_that_was_checked(tmp_path, monkeypatch):
+    """A commit that lands on the branch after the one being merged was picked is not carried along."""
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    git(wt, "commit", "-qam", "the checked content, committed")
+    picked = git(wt, "rev-parse", "HEAD")
+    real = autonomy.committed_matches
+
+    def late_commit(w, sha, checked):
+        ok = real(w, sha, checked)
+        (wt / "later.py").write_text("z = 1\n", encoding="utf-8")
+        git(wt, "add", "later.py")
+        git(wt, "commit", "-qm", "someone adds a commit right after")
+        return ok
+
+    monkeypatch.setattr(autonomy, "committed_matches", late_commit)
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert out["merged"], out
+    assert not (repo / "later.py").exists()                                       # not merged
+    assert git(repo, "rev-parse", "HEAD^2") == picked                              # the merge's second parent
+    assert (wt / "later.py").exists() and git(wt, "rev-parse", "HEAD") != picked   # and it stays on the branch
+
+
+def test_work_committed_already_but_changed_by_a_later_commit_is_not_merged(tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    git(wt, "commit", "-qam", "the checked content, committed")
+    # a later commit before the merge is started: the first comparison already refuses it (#1054), and nothing moves
+    (wt / "later.py").write_text("z = 1\n", encoding="utf-8")
+    git(wt, "add", "later.py")
+    git(wt, "commit", "-qm", "after the check")
+    before = git(repo, "rev-parse", "HEAD")
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert not out["merged"], out
+    assert git(repo, "rev-parse", "HEAD") == before
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+def test_a_ccx_folder_does_not_make_the_committed_tree_look_different(tmp_path, tracked):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    if tracked:                        # a tracked .ccx/ file the run did not touch: the trees agree
+        (repo / ".ccx").mkdir()
+        (repo / ".ccx" / "notes.md").write_text("n\n", encoding="utf-8")
+        git(repo, "add", "-f", ".ccx/notes.md")
+        git(repo, "commit", "-qm", "tracked .ccx")
+        git(wt, "merge", "-q", "--ff-only", git(repo, "rev-parse", "HEAD"))
+        from ccx.workspace import full_tree
+        rec = record_of(run_id)
+        rec["checked_tree"] = full_tree(wt)
+        import json
+        (paths().runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert out["merged"], out

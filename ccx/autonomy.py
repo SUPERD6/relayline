@@ -303,10 +303,19 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     moved = _unverified(rec, wt, since, run_id)   # #1054: again, the comparison being the last step before the commit
     if moved:
         return {**out, "can_merge": False, "why_not": moved}
-    err = commit_worktree(wt, f"ccx run {run_id}: {rec.get('label') or 'sub-agent changes'}")
+    sha, err = commit_sha(wt, f"ccx run {run_id}: {rec.get('label') or 'sub-agent changes'}")
     if err:
         return {**out, "can_merge": False, "why_not": [f"could not commit the worktree: {err}"]}
-    m = merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)")
+    # #1077: the comparison above is a look at the working tree; writes landing between it and the commit are
+    # committed too. So the last word is on the commit itself, and that commit (by sha) is what gets merged. A
+    # mismatch leaves the commit on the branch: nothing is rolled back or deleted.
+    if not committed_matches(wt, sha, rec.get("checked_tree") or ""):
+        return {**out, "can_merge": False,
+                "why_not": [f"what was committed is not what the check and review saw (提交的内容和检查过的不一致，没合并): "
+                            f"the worktree changed while it was being committed; commit {sha[:12]} stays on {branch}, "
+                            f"look at it with `git -C \"{wt}\" show {sha[:12]}`, then merge it yourself, or "
+                            f"`ccx resume {run_id} \"<follow-up>\" --review on`"]}
+    m = merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
     if not m["merged"]:
         return {**out, "can_merge": False, "why_not": [f"merge failed, aborted: {m['error']}"]}
     prev, head = m["prev"], m["head"]
@@ -422,22 +431,54 @@ def _ident(repo: Path) -> list[str]:
     return [] if rc == 0 and email else ["-c", "user.name=ccx", "-c", "user.email=ccx@localhost"]
 
 
+def commit_sha(wt: Path, message: str, ident: bool = False) -> tuple[str | None, str | None]:
+    """Commit whatever the worktree still has uncommitted (a piece's work is normally committed already) and say
+    which commit that leaves it on. -> (sha of the worktree's HEAD, None), or (None, why it could not).
+    #1077: the untracked files are listed with --untracked-files=all, so `status.showUntrackedFiles=no` cannot hide a
+    new file from the commit; a failed `git add -A` stops here instead of committing what it left staged."""
+    rc, wdirty = _git(wt, "status", "--porcelain", "--untracked-files=all")
+    if rc != 0:
+        return None, f"cannot read the worktree's status: {wdirty[-300:]}"
+    if wdirty:
+        rc, msg = _git(wt, "add", "-A")
+        if rc != 0:
+            return None, f"git add -A failed: {msg[-300:]}"
+        rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", message)
+        if rc != 0:
+            return None, msg[-300:]
+    rc, sha = _git(wt, "rev-parse", "HEAD")
+    return (sha, None) if rc == 0 and sha else (None, f"cannot read the worktree's HEAD: {sha[-300:]}")
+
+
 def commit_worktree(wt: Path, message: str, ident: bool = False) -> str | None:
     """Commit whatever the worktree still has uncommitted (a piece's work is normally committed already).
     -> None, or why it could not."""
-    _, wdirty = _git(wt, "status", "--porcelain")
-    if not wdirty:
-        return None
-    _git(wt, "add", "-A")
-    rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", message)
-    return None if rc == 0 else msg[-300:]
+    return commit_sha(wt, message, ident)[1]
 
 
-def merge_branch(repo: Path, branch: str, message: str, ident: bool = False) -> dict:
+def committed_matches(wt: Path, sha: str, checked: str) -> bool:
+    """#1077: is what commit `sha` holds the content the run's check and review saw (`checked` = checked_tree)?
+    checked_tree is workspace.full_tree: the working tree with every `.ccx/` folder left out, a tracked file there
+    kept as indexed. Same tree id: yes. Otherwise the two trees may still differ under `.ccx/` alone (a tracked file
+    there, `git add -A` committing what full_tree left out); `_unverified` already refuses when anything under
+    .ccx/ changed, so the comparison that matters is the one with .ccx/ left out, which is what `git diff-tree` with
+    the same exclusion gives. No answer from git counts as no."""
+    rc, tree = _git(wt, "rev-parse", f"{sha}^{{tree}}")
+    if rc != 0 or not tree:
+        return False
+    if tree == checked:
+        return True
+    rc, diff = _git(wt, "diff-tree", "-r", "--name-only", "--no-renames", checked, tree, "--", ".",
+                    ":(exclude,glob)**/.ccx/**")
+    return rc == 0 and not diff
+
+
+def merge_branch(repo: Path, branch: str, message: str, ident: bool = False, ref: str | None = None) -> dict:
     """`git merge --no-ff branch` into what repo has checked out; on failure the merge is aborted, so the
-    project is as it was. -> {merged, prev, head, conflicts: [files], error}"""
+    project is as it was. `ref` (a commit sha) merges that commit instead of whatever the branch is at by then, the
+    message still names the branch (#1077). -> {merged, prev, head, conflicts: [files], error}"""
     _, prev = _git(repo, "rev-parse", "HEAD")
-    rc, msg = _git(repo, *(_ident(repo) if ident else []), "merge", "--no-ff", "-m", message, branch)
+    rc, msg = _git(repo, *(_ident(repo) if ident else []), "merge", "--no-ff", "-m", message, ref or branch)
     if rc != 0:
         _, unmerged = _git(repo, "diff", "--name-only", "--diff-filter=U")
         _git(repo, "merge", "--abort")
