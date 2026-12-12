@@ -487,14 +487,33 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             except Exception:  # noqa: BLE001
                 pass
             row["run"] = rec["run_id"]
+        elif live and _no_record_yet(p, live):
+            pass                                         # run() stopped before writing anything (#1141): no run to name
         elif live:
-            ran = {"run": live}                          # no record yet: still name the run it was started as
+            ran = {"run": live}                          # a record exists but cannot be read: still name the run
             row["run"] = live
         try:
             wq.update(root, it["id"], status="failed", summary=why, live=None, **ran)
         except Exception as e2:  # noqa: BLE001   writing the failure back failed too: still report, never raise
             row["not_recorded"] = f"{type(e2).__name__}: {e2}"[:300]
         return row
+
+
+def _no_record_yet(p, run_id: str) -> bool:
+    """True when run_id's folder has no run.json: run() raised before it wrote one (the model list refused its model,
+    say), so `ccx show` can never find this run and `show --wait` would wait on it to the timeout (#1141). Also removes
+    the folder if it is empty (os.rmdir refuses a folder with anything in it; if that fails it stays, quietly)."""
+    try:
+        d = Path(p.runs) / run_id
+        if (d / "run.json").exists():
+            return False
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+        return True
+    except Exception:  # noqa: BLE001 - never raise from the failure path
+        return False
 
 
 def _run_record(p, run_id: str) -> dict | None:
