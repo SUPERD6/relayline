@@ -1,6 +1,7 @@
 """#1078: a content fingerprint that cannot be taken (no space for the throwaway index, a temp folder that cannot be
 written) is a refusal like any other ("cannot tell whether the content changed"), not an exception out of
-`ccx autonomy merge`. Interrupts still get through. Fake CLIs only (none needed here), git in temp folders."""
+`ccx autonomy merge`. The same holds when the size of the change cannot be measured (`_numstat` fails): a refusal,
+not an exception. Interrupts still get through. Fake CLIs only (none needed here), git in temp folders."""
 import json
 import sys
 import tempfile
