@@ -149,7 +149,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
     from ..accept import accepted_unmerged
     p, now, lines = paths(), time.time(), []
     loose = set(accepted_unmerged(root, q))
-    on_partial = {w["id"]: w["partial"] for w in wq.waiting(q, gate) if w.get("partial")}     # #1079
+    on_partial = {w["id"]: w for w in wq.waiting(q, gate) if w.get("partial")}     # #1079
     for i in q["order"]:
         it = q["items"][i]
         st = it["status"]
@@ -175,7 +175,11 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         elif st == "blocked" and it.get("why") == PARTIAL:
             row += f" partial: only part done, next: ccx resume {it.get('run')}, then ccx q done {i} --ok 1"
         elif st == "todo" and i in on_partial:
-            row += f" waits on partial {','.join(on_partial[i])}: settle it first (ccx q done {on_partial[i][0]} --ok 1)"
+            w = on_partial[i]
+            others = [x for x in w["on"] if x not in w["partial"]]
+            row += f" waits on {','.join(w['partial'])} (only part done: see its line)"
+            if others:
+                row += f", and for {','.join(others)} to be accepted"
         elif st == "todo" and it.get("deps"):
             row += f" after {','.join(it['deps'])}"
         title = str(it.get("title") or "")
@@ -637,13 +641,20 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     waits = wq.waiting(q, gate)
     if waits:
         out["waiting"] = waits
-        out["next"] = ("they wait for your verdict on what they depend on: a piece on a worktree branch lands with "
-                       "`ccx q accept <id>` (merge + joint check), one in the project folder with "
-                       "`ccx q done <id> --ok 1`; then `ccx q run` again")
         part = list(dict.fromkeys(x for w in waits for x in w.get("partial", [])))
+        steps = []
+        if any(x not in w.get("partial", []) for w in waits for x in w["on"]):
+            steps.append("they wait for your verdict on what they depend on: a piece on a worktree branch lands with "
+                         "`ccx q accept <id>` (merge + joint check), one in the project folder with "
+                         "`ccx q done <id> --ok 1`; then `ccx q run` again")
         if part:                                       # #1079: a piece that shares a file with a partial one
-            out["next"] += (f"; {','.join(part)} is only part done and holds the pieces that share a file with it: "
-                            f"finish it (`ccx resume <run>`) or do the rest yourself, then `ccx q done {part[0]} --ok 1`")
+            first = q["items"][part[0]]
+            more = f" (also only part done: {','.join(part[1:])})" if part[1:] else ""
+            steps.append(f"{part[0]} holds the pieces that share a file with it{more}: "
+                         + _partial_next(part[0], first.get("run") or "<run>", first.get("worktree"))
+                         + ("; `ccx q done` alone already releases them, so accept the branch before `ccx q run`"
+                            if first.get("worktree") else "; then `ccx q run` again"))
+        out["next"] = "; ".join(steps)
     waited_on = {x for w in waits for x in w["on"]}
     loose = [u for u in wq.unmerged(q) if u["id"] not in waited_on]
     if loose:
