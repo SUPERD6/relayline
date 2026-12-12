@@ -208,9 +208,16 @@ def _unverified(rec: dict, wt: Path, base: str | None, run_id: str) -> list[str]
                    "nothing in the worktree), or look them over and merge it yourself")
     next_step = _next_step(wt, run_id)
     checked = rec.get("checked_tree")
-    now = full_tree(wt) if checked else None
+    now, err = None, ""
+    if checked:
+        try:        # #1078: as delegate._seen_tree does: Exception only, an interrupt still gets through
+            now = full_tree(wt)
+        except Exception as e:  # noqa: BLE001
+            err = " ".join(f"{type(e).__name__}: {e}".split())[:200]
     if not now:
-        why.append(f"cannot tell whether the content changed since the check (无法确认检查之后内容有没有变): {next_step}")
+        note = f" (read error, 读取出错: {err})" if err else ""
+        why.append(f"cannot tell whether the content changed since the check (无法确认检查之后内容有没有变){note}: "
+                   f"{next_step}")
     elif now != checked:
         why.append("the worktree changed after the run's check and review (检查之后内容变了，先重新验收): "
                    f"{next_step}")
@@ -292,9 +299,16 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
         rc, base = _git(repo, "merge-base", target or "HEAD", branch)
     since = base if rc == 0 else None
     no.extend(_unverified(rec, wt, since, run_id))
-    lines, files = _numstat(wt, base) if rc == 0 else (0, [])
-    out.update(lines=lines, files=files)
-    if not files and found and not (start and start.get("unknown")):   # an unknown branch says why already
+    lines, files, unmeasured = 0, [], False
+    if rc == 0:
+        try:        # #1078: its throwaway index can fail like full_tree's (no space, unwritable temp folder)
+            lines, files = _numstat(wt, base)
+        except Exception as e:  # noqa: BLE001
+            unmeasured = True
+            no.append("cannot measure the change (无法统计改动大小), so the person merges it: "
+                      + " ".join(f"{type(e).__name__}: {e}".split())[:200])
+    out.update(lines=lines, files=files)    # 0 and [] where it could not be measured; the reason says so
+    if not files and found and not unmeasured and not (start and start.get("unknown")):   # an unknown branch says why already
         no.append("nothing changed")
     if lines > int(st["max_lines"]) or len(files) > int(st["max_files"]):
         no.append(f"too big for a merge without the person: {lines} lines in {len(files)} files "
