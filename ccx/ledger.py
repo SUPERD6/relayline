@@ -504,6 +504,36 @@ def stats(p: Paths) -> list[dict]:
     return out
 
 
+REPAIR_LOCK_TIMEOUT = 10.0     # seconds `repair --apply` waits for the ledger lock before leaving the ledger alone
+
+
+def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
+    """Back up the ledger and put the re-counted rows in. Call with `ledger.lock` held."""
+    lines = log_lines(read_log_text(p.ledger))
+    bak = p.ledger.with_name(f"ledger.jsonl.bak-{time.strftime('%Y%m%d%H%M%S')}")
+    write_log_text(bak, "\n".join(lines) + "\n")
+    out["unreadable_lines"] = 0
+    new = []
+    for line in lines:
+        row = _ledger_row(line)
+        if row is None:
+            if line.strip():
+                out["unreadable_lines"] += 1
+            new.append(line)
+            continue
+        rid = row.get("run_id")
+        new.append(slim_by_id[rid] if not row.get("type") and rid in slim_by_id else line)
+    try:      # a row an appender wrote without the lock (it fell back after a timeout) is kept
+        now = log_lines(read_log_text(p.ledger))
+    except OSError:
+        now = lines
+    new += now[len(lines):]
+    tmp = p.ledger.with_suffix(".jsonl.tmp")
+    write_log_text(tmp, "\n".join(new) + "\n")       # a damaged line goes back as the bytes it was
+    replace(tmp, p.ledger)
+    out["ledger_backup"] = str(bak)
+
+
 def repair(p: Paths, apply: bool = False) -> dict:
     """Re-count Codex attempts written before ccx counted only the growth of a resumed session (`codex exec
     resume` reports the session's running total). Dry run unless apply; idempotent (fixed attempts carry
@@ -554,30 +584,22 @@ def repair(p: Paths, apply: bool = False) -> dict:
     # Ledger first, run.json after: if a step fails, the run.json files still hold the old numbers, so running
     # `repair --apply` again recomputes and fixes the same rows (the other order would say "nothing to fix").
     if p.ledger.exists():
-        by_id = {rec["run_id"]: rec for _, rec in fixed}
-        lines = log_lines(read_log_text(p.ledger))
-        bak = p.ledger.with_name(f"ledger.jsonl.bak-{time.strftime('%Y%m%d%H%M%S')}")
-        write_log_text(bak, "\n".join(lines) + "\n")
-        new = []
-        for line in lines:
-            row = _ledger_row(line)
-            if row is None:
-                if line.strip():
-                    out["unreadable_lines"] += 1
-                new.append(line)
-                continue
-            rid = row.get("run_id")
-            new.append(json.dumps(_slim(by_id[rid], load_config(p)), ensure_ascii=False)
-                       if not row.get("type") and rid in by_id else line)
-        try:      # rows appended while we rewrote are kept
-            now = log_lines(read_log_text(p.ledger))
-        except OSError:
-            now = lines
-        new += now[len(lines):]
-        tmp = p.ledger.with_suffix(".jsonl.tmp")
-        write_log_text(tmp, "\n".join(new) + "\n")       # a damaged line goes back as the bytes it was
-        replace(tmp, p.ledger)
-        out["ledger_backup"] = str(bak)
+        from .ability import _lock
+        cfg = load_config(p)
+        # Worked out before the lock (it only needs the run.json files): the locked part below is read, apply, replace.
+        slim_by_id = {rec["run_id"]: json.dumps(_slim(rec, cfg), ensure_ascii=False) for _, rec in fixed}
+        try:
+            # The same lock `_append_row` takes: a row appended between our last read and the replace would be lost.
+            # Whatever the ledger holds once we have the lock is what gets rewritten (the earlier read is not reused).
+            with _lock(p, name="ledger.lock", timeout=REPAIR_LOCK_TIMEOUT):
+                _rewrite_ledger(p, slim_by_id, out)
+        except TimeoutError:
+            # Not a closing path, so failing is safe; rewriting without the lock is what loses rows. run.json stays
+            # as it was, so running `repair --apply` later recomputes the same fix.
+            out.update(applied=False, locked=True, note="the ledger is busy (another ccx process holds its lock); "
+                                                        "nothing was rewritten",
+                       next="run `ccx repair --apply` again in a moment")
+            return out
     for f, rec in fixed:
         tmp = f.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")

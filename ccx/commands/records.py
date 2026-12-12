@@ -52,8 +52,9 @@ def cmd_config(a) -> int:
 
 
 def cmd_repair(a) -> int:
-    _out(ledger.repair(paths(), apply=a.apply))
-    return 0
+    out = ledger.repair(paths(), apply=a.apply)
+    _out(out)
+    return 1 if out.get("locked") else 0       # the ledger was busy and nothing was rewritten: try again
 
 
 def cmd_archive(a) -> int:
