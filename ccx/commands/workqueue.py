@@ -173,7 +173,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         elif st == "dep_blocked" and it.get("blocked_by"):
             row += f" fix {','.join(it['blocked_by'])} first"
         elif st == "blocked" and it.get("why") == PARTIAL:
-            row += f" partial: only part done, next: ccx resume {it.get('run')}, then ccx q done {i} --ok 1"
+            row += " partial: " + _partial_next(i, it.get("run") or "<run>", it.get("worktree"))     # #1080
         elif st == "todo" and i in on_partial:
             w = on_partial[i]
             others = [x for x in w["on"] if x not in w["partial"]]
