@@ -141,8 +141,14 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict
         if v is not None:
             row["ok"] = bool(v.get("ok"))
             first_v = verdicts.get(r["run_id"])
-            row["first_right"] = bool(first_v and first_v.get("ok")) and not n_follow and not review_fix
-            row["rework"] = bool(n_follow or review_fix or not v.get("ok"))
+            # a run that reported `partial` itself did not get it right in one go, even when the lead later
+            # accepted the work (#1069); `ok` stays the verdict as given
+            partial = (r.get("result") or {}).get("status") == "partial"
+            row["first_right"] = bool(first_v and first_v.get("ok")) and not n_follow and not review_fix \
+                and not partial
+            row["rework"] = bool(n_follow or review_fix or not v.get("ok") or partial)
+            if partial:
+                row["partial"] = True
         out.append(row)
     return out
 

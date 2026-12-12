@@ -142,7 +142,8 @@ def stats(p: Paths, days: float = 7.0, now: float | None = None) -> dict:
             "proposals": {"proposed": len(props), "agreed": sum(v for v in answers.values()),
                           "declined": sum(not v for v in answers.values()),
                           "unanswered": len(props) - len(answers), "delegated": len({r["proposal"] for r in sent}),
-                          "judged": len(judged), "held_up": sum(bool(verdicts[r["run_id"]].get("ok")) for r in judged),
+                          "judged": len(judged), "held_up": sum(bool(verdicts[r["run_id"]].get("ok")) and r.get("status") != "partial"
+                                       for r in judged),
                           "chain_complete_share": share(len({r["proposal"] for r in judged}), len(props)),
                           "tier_decided": len(in_window) - len(props)},
             "verdicts": {"real_runs": len(runs), "judged_by_lead_or_person": len(by_lead),
