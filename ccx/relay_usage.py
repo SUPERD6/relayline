@@ -21,7 +21,7 @@ def child_usage(target: str, stdout: str) -> dict | None:
         if line.startswith("{"):
             try:
                 events.append(json.loads(line))
-            except json.JSONDecodeError:
+            except ValueError:
                 continue
     if target == "codex":
         if not any(e.get("type") == "turn.completed" and isinstance(e.get("usage"), dict) for e in events):

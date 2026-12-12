@@ -435,7 +435,9 @@ SETTINGS = {
     "security.allowed_models": (_allowed_models, "agent:model texts separated by ';' (replaces the whole list); an agent "
                                                  "named here may only be started with its listed models, an agent not "
                                                  "named is not limited; empty (default) = no limit; no effort part; "
-                                                 "not enforced yet (#1059 step 1)"),
+                                                 "enforced for sub-agents started by ccx run / resume / ask / batch / "
+                                                 "way / q run / discuss, not yet for the quota probe, `relay "
+                                                 "continue` or a sub-agent's own sub-agents (#1059)"),
     "dispatch.cheap_first": (_bool, "experimental: cheap first attempt with independent --check; default false"),
     "check.baseline": Setting(str, "off (default) | on_fail: experimental clean-dispatch-tree failure comparison",
                               choices=("off", "on_fail")),

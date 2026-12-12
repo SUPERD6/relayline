@@ -125,6 +125,12 @@ def loads_line(line: str):
         return json.loads(line)
     except RecursionError:
         raise json.JSONDecodeError("nested too deep", "", 0) from None
+    except json.JSONDecodeError:
+        raise
+    except ValueError:
+        # An integer with more than `sys.get_int_max_str_digits()` digits (4300 by default, Python 3.11+) is a plain
+        # ValueError, not a JSONDecodeError, and most callers catch only the latter (#1087): the line is damaged too.
+        raise json.JSONDecodeError("number too long", "", 0) from None
 
 
 @contextmanager
