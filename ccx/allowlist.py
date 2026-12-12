@@ -1,0 +1,78 @@
+"""security.allowed_models (#1059): which models a sub-agent may be started with. Pure functions: nothing here reads or
+writes a file or starts a process, and (in this first step) nothing calls them yet except `ccx config set`.
+
+The key is a list of "agent:model" texts, default [] = no limit. An agent that appears in the list is limited to the
+models listed for it; an agent that does not appear is not limited. A model is compared exactly (only leading and
+trailing spaces are dropped; case matters; aliases are not expanded). Effort is not part of the list."""
+from __future__ import annotations
+
+
+class ModelNotAllowed(ValueError):
+    """A run wanted a model that security.allowed_models does not list (raised by callers, not by this module)."""
+
+
+def parse_entry(entry) -> tuple[str, str]:
+    """One "agent:model" text as (agent, model); ValueError says what is wrong with it."""
+    if not isinstance(entry, str):
+        raise ValueError(f"security.allowed_models: {entry!r} is not a text of the form agent:model")
+    parts = [x.strip() for x in entry.split(":")]
+    if len(parts) == 3:
+        raise ValueError(f"security.allowed_models: {entry!r} has three parts; write agent:model "
+                         "(this list does not limit effort)")
+    if len(parts) != 2:
+        raise ValueError(f"security.allowed_models: {entry!r} must be agent:model")
+    agent, model = parts
+    if not agent:
+        raise ValueError(f"security.allowed_models: {entry!r} has no agent before the colon")
+    if not model:
+        raise ValueError(f"security.allowed_models: {entry!r} has no model after the colon")
+    return agent, model
+
+
+def parse_list(items) -> list[tuple[str, str]]:
+    """Every entry of the list as (agent, model); the first bad entry raises ValueError."""
+    if not isinstance(items, (list, tuple)):
+        raise ValueError("security.allowed_models must be a list of agent:model texts")
+    return [parse_entry(x) for x in items]
+
+
+def _known_agents(cfg: dict) -> set[str]:
+    from .config import DELEGATE_AGENTS
+    providers = cfg.get("providers")
+    return set(DELEGATE_AGENTS) | (set(providers) if isinstance(providers, dict) else set())
+
+
+def load(cfg: dict) -> dict[str, frozenset[str]] | None:
+    """None = no limit (key missing or empty); else {agent: the models it may use}. A wrong value raises ValueError
+    that names the entry, so a hand-edited file is refused instead of being read as "no limit"."""
+    sec = cfg.get("security")
+    if sec is not None and not isinstance(sec, dict):
+        raise ValueError("[security] must be a table")
+    raw = sec.get("allowed_models") if sec else None
+    if raw is None or (isinstance(raw, (list, tuple)) and not raw):
+        return None
+    pairs = parse_list(raw)
+    known = _known_agents(cfg)
+    table: dict[str, set[str]] = {}
+    for agent, model in pairs:
+        if agent not in known:
+            raise ValueError(f"security.allowed_models: {agent!r} is not an agent ccx knows "
+                             f"(known: {', '.join(sorted(known))})")
+        table.setdefault(agent, set()).add(model)
+    return {a: frozenset(m) for a, m in table.items()}
+
+
+def verdict(cfg: dict, agent: str, model: str | None) -> dict:
+    """{"allowed": True} or {"allowed": False, "agent", "wanted", "allowed_models", "why"}. The caller adds which
+    step wanted it."""
+    table = load(cfg)
+    if table is None or agent not in table:
+        return {"allowed": True}
+    wanted = model.strip() if isinstance(model, str) else ""
+    listed = sorted(table[agent])
+    if wanted in table[agent]:
+        return {"allowed": True}
+    shown = wanted or "(no model)"
+    return {"allowed": False, "agent": agent, "wanted": wanted or None, "allowed_models": listed,
+            "why": f"wants {agent}:{shown}, which is not in security.allowed_models ({agent} allows: "
+                   f"{', '.join(listed)}); not started. Fix: use --model <a listed model>, or add it to the list."}
