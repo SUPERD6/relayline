@@ -279,6 +279,8 @@ def _first_session_id(agent: str, line: str) -> str | None:
         ev = json.loads(line)
     except ValueError:
         return None
+    if not isinstance(ev, dict):        # valid JSON but not an event (`[]`, `3`, `null`, ...): no session id (#1099)
+        return None
     if agent == "codex" and ev.get("type") == "thread.started":
         return ev.get("thread_id")
     if agent != "codex":

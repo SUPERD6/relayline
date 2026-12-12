@@ -1972,6 +1972,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               resume_run=run_id, caller=req.caller, cwd=req.cwd, review="on", risk=req.risk,
                               review_round=req.review_round + 1, check=req.check, fallback=False, task=req.task,
                               escalate=req.escalate,       # #1058: --no-escalate holds for the fix round too
+                              # #1068: so do the settings that decide what the sub-agent may start and spend. `parallel`
+                              # is left out on purpose: it only adds "use sub-agents for the parts" to a brief
+                              allow_subagents=req.allow_subagents, subagents=req.subagents,
+                              budget_usd=req.budget_usd, mcp=req.mcp,
                               step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress,
                               prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
                                                 or []),

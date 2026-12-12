@@ -32,9 +32,10 @@ there is no check or review evidence (the order `ccx q ls` shows) (merge in depe
 check after each merge, rollback when it fails), then `ccx q run` again; a piece that ran in this checkout is
 accepted with `ccx q done <id> --ok 1`.
 Pieces under `dep_blocked` wait on a piece that failed or got stuck: fix it, then accept it the same way. A piece
-whose sub-agent reported `partial` is stuck too (`blocked`, `why: partial`): go on with `ccx resume <run>` or finish
-it yourself, then give your verdict. Until then it also holds back the pieces that name a file in common with it
-(`files`, no `--dep` needed): `ccx q ls` shows them as `waits on partial <id>`. A failed or otherwise blocked piece
+whose sub-agent reported `partial` is stuck too (`blocked`, `why: partial`): go on with `ccx resume <run> "what is left"` (it needs
+the task text) or finish it yourself, then give your verdict (`ccx q done <id> --ok 1`, and `ccx q accept <id>` for
+a worktree piece). Until then it also holds back the pieces that name a file in common with it
+(`files`, no `--dep` needed): `ccx q ls` shows them as `waits on <id> (only part done: see its line)`. A failed or otherwise blocked piece
 does not hold them. It lives in `.ccx/queue/` (append-only), so a crash or a closed window loses nothing — `ccx q resume` — and
 the next lead sees it at session start. A sub-agent that finds its piece too big replies `SPLIT:` with the parts;
 they become children (at most 3 levels, each with a share of the parent's `--budget`), routed and checked like the

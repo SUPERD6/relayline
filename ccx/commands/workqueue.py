@@ -173,7 +173,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         elif st == "dep_blocked" and it.get("blocked_by"):
             row += f" fix {','.join(it['blocked_by'])} first"
         elif st == "blocked" and it.get("why") == PARTIAL:
-            row += f" partial: only part done, next: ccx resume {it.get('run')}, then ccx q done {i} --ok 1"
+            row += " partial: " + _partial_next(i, it.get("run") or "<run>", it.get("worktree"))     # #1080
         elif st == "todo" and i in on_partial:
             w = on_partial[i]
             others = [x for x in w["on"] if x not in w["partial"]]
@@ -293,7 +293,29 @@ def item_runs(p, root: Path, it: dict) -> list[dict]:
                 out.append(rec)
         except (OSError, ValueError):
             continue
-    return out
+    return _by_start(out)
+
+
+def _by_start(recs: list[dict]) -> list[dict]:
+    """Oldest first by the record's own start time (`ts`, with fractions). The run folder's name only has whole
+    seconds plus 4 random digits, so a first run and its fix round begun in the same second came out in either order.
+    Same or missing time: the run another one points to (review_of, resumed_from) goes first, then the folder name."""
+    by_id = {r.get("run_id"): r for r in recs}
+
+    def depth(r: dict) -> int:
+        n, seen = 0, set()
+        while True:
+            up = by_id.get(r.get("review_of") or r.get("resumed_from"))
+            if up is None or id(up) in seen:
+                return n
+            seen.add(id(r))
+            n, r = n + 1, up
+
+    def key(r: dict):
+        ts = r.get("ts")
+        return (float(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else 0.0, depth(r),
+                str(r.get("run_id") or ""))
+    return sorted(recs, key=key)
 
 
 @functools.lru_cache(maxsize=64)
