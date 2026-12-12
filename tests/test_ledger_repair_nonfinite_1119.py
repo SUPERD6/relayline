@@ -101,6 +101,11 @@ class TestRepairNonFiniteUsage(Env):
     def test_usage_infinite(self):
         self.check(_record("bad", 2, [_attempt(2, usage={"input_tokens": INF})]))
 
+    def test_usage_infinite_first_of_session(self):
+        """inf in the session's first run (nothing before it, so no increment is taken and no OverflowError):
+        its total used to become the session's running total; now it is skipped and counted."""
+        self.check(_record("bad", 0, [_attempt(0, usage={"input_tokens": INF})]))
+
     def test_usage_negative_infinite(self):
         self.check(_record("bad", 2, [_attempt(2, usage={"input_tokens": 300, "output_tokens": -INF})]))
 
@@ -139,6 +144,28 @@ class TestRepairNonFiniteUsage(Env):
         with self.assertRaises(ValueError):
             ledger.repair(self.p, apply=True)
         self.assertEqual(self.p.ledger.read_bytes(), before)
+
+    def test_complete_usage_shape_is_not_skipped(self):
+        """Real shape: all five usage keys as ints, and a codex_total. Fixed once, then nothing is left to fix."""
+        def usage(n):
+            return {"input_tokens": 100 * n, "cache_write_tokens": 0, "cache_write_1h_tokens": 0,
+                    "cached_input_tokens": 50 * n, "output_tokens": 10 * n}
+        for rid, n in (("r1", 1), ("r3", 3)):
+            f = self.p.runs / rid / "run.json"
+            rec = json.loads(f.read_text(encoding="utf-8"))
+            rec["attempts"][0]["usage"] = usage(n)
+            if n == 1:
+                rec["attempts"][0]["codex_total"] = {"input": 150, "cached": 50, "output": 10}
+            f.write_bytes(_dump(rec))
+        first = ledger.repair(self.p, apply=False)
+        self.assertNotIn("skipped_runs", first)
+        self.assertEqual([r["run_id"] for r in first["runs"]], ["r3"])
+        applied = ledger.repair(self.p, apply=True)
+        self.assertNotIn("skipped_runs", applied)
+        self.assertEqual([r["run_id"] for r in applied["runs"]], ["r3"])
+        again = ledger.repair(self.p, apply=False)
+        self.assertEqual(again["runs_fixed"], 0)
+        self.assertNotIn("skipped_runs", again)
 
     def test_ordinary_numbers_are_not_skipped(self):
         """A float count, a None in a key the sums skip, and extra numeric keys are as readable as before."""
