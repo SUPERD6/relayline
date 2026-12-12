@@ -83,7 +83,9 @@ class TestDirect(Base):
         rid = self.run_partial()
         f = self.hub / "ccx" / "runs" / rid / "run.json"
         rec = json.loads(f.read_text(encoding="utf-8"))
-        rec["learned"] = "auto"                              # ended with a "not right" record of its own
+        # models a partial run whose check failed at the end, so it already taught "not right" once; a real record has
+        # more fields, but `verify` reads only `ok`, `result.status` and `learned`
+        rec["learned"] = "auto"
         f.write_text(json.dumps(rec), encoding="utf-8")
         before = len(self.outcomes())
         v = self.verify(rid, "--ok", "1")
@@ -91,17 +93,27 @@ class TestDirect(Base):
         self.assertEqual(len(self.outcomes()), before)
         self.assertEqual(self.record(rid)["verdict"]["run_status"], "partial")
 
+    def split_after(self, name, status, *verdict):
+        """The same run (same --minutes, model, effort) in its own hub, judged as given: what splitting learned."""
+        hub = self.hub.parent / name
+        hub.mkdir()
+        env = {"CCX_HUB": str(hub), "FAKE_STATUS_CODEX": status}
+        out = self.j("run", "--from", "claude", "--to", "codex", "--b", "4", "--no-escalate", "--minutes", "60",
+                     "--model", "gpt-6.1-sol", "--effort", "medium", "x", env=env)
+        r = self.ccx("verify", out["run_id"], *verdict, env={"CCX_HUB": str(hub)})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads((hub / "ccx" / "split-state.json").read_text(encoding="utf-8"))
+
     def test_minutes_teach_the_split_state_not_right_too(self):
-        rid = self.run_partial("--minutes", "60", "--model", "gpt-6.1-sol", "--effort", "medium")
-        sf = self.hub / "ccx" / "split-state.json"
-        before = sf.read_text(encoding="utf-8") if sf.exists() else ""
-        self.verify(rid, "--ok", "1")
-        after = json.loads(sf.read_text(encoding="utf-8"))
-        rung = "codex:gpt-6.1-sol:medium"
-        old = json.loads(before)["ln_h50"][rung] if before else None
-        if old is not None:                                  # a failure at 60 minutes never raises the horizon
-            self.assertLessEqual(after["ln_h50"][rung], old)
-        self.assertNotEqual(sf.read_text(encoding="utf-8"), before)
+        def stable(o):                                       # no clock-dependent values
+            if isinstance(o, dict):
+                return {k: stable(v) for k, v in o.items() if "ts" not in k and "time" not in k and k != "updated"}
+            return [stable(v) for v in o] if isinstance(o, list) else o
+        partial_ok = stable(self.split_after("hub-a", "partial", "--ok", "1"))
+        partial_no = stable(self.split_after("hub-b", "partial", "--ok", "0", "--reason", "unfinished"))
+        done_ok = stable(self.split_after("hub-c", "done", "--ok", "1"))
+        self.assertEqual(partial_ok, partial_no)             # --ok 1 on a partial run teaches what --ok 0 does
+        self.assertNotEqual(partial_ok, done_ok)             # and not what a done run teaches
 
     def test_ok_0_unfinished_on_a_partial_run_is_as_before(self):
         rid = self.run_partial()
