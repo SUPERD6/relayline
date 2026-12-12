@@ -244,6 +244,33 @@ def _missing(n: int) -> dict:
     return {"missing_cost_n": n} if n else {}
 
 
+def _unpriced_attempts(p: Paths, row: dict) -> int:
+    """Attempts with no known cost behind one ledger row. The row only adds up the known ones, so ask the record."""
+    from . import ledger
+    try:
+        atts = ledger.load_run(p, str(row.get("run_id"))).get("attempts") or []
+    except (OSError, ValueError):                       # no record: all the row can say
+        return (row.get("attempts") or 1) if row.get("ae_usd") is None else 0
+    return sum(a.get("ae_usd") is None for a in atts)
+
+
+def _whole(p: Paths, ids: list[str], steps: list[dict]) -> dict:
+    """#924: what the whole task cost, when `usd` (the steps' own attempts) leaves part of it out: a review, or the
+    round before a review fix. The `cost_chain` of a fix round's record (ledger.chain_cost), over every run of the way,
+    plus `missing_cost_n` when some attempts have no known cost (`ae_usd` is then a floor, None when none has one).
+    {} when every run is a step: the output is then as before."""
+    from . import ledger
+    try:
+        labels = {f"review:{i}" for i in ids}
+        mine = [r for r in ledger.rows(p) if not r.get("type") and (r.get("run_id") in ids or r.get("label") in labels)]
+        if all(r.get("run_id") in {s["run_id"] for s in steps} for r in mine):
+            return {}
+        return {"cost_chain": {**ledger.chain_cost(p, ids),
+                               **_missing(sum(_unpriced_attempts(p, r) for r in mine))}}
+    except Exception as e:  # noqa: BLE001 — accounting only; never fails the way, but says why it is missing
+        return {"cost_chain_error": repr(e)[:300]}
+
+
 def _diff(p: Paths, rec: dict) -> str:
     from .review import changes
     f = p.runs / rec["run_id"] / "undo.json"
@@ -269,8 +296,11 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
     wid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     out = {"way": way, "roles": roles, "id": wid, "why": choice.get("why"), "steps": []}
     common = dict(cwd=cwd, caller=caller, route={"kind": kind or "code", "way": way})   # H9 counts by kind
+    ids: list[str] = []          # every run behind the steps, the rounds before a review fix too (#924)
 
     def step(name: str, rec: dict) -> dict:
+        chain = (rec.get("cost_chain") or {}).get("runs") or []
+        ids.extend(i for i in (*chain, rec.get("review_of"), rec.get("run_id")) if i and i not in ids)
         out["steps"].append({"step": name, "run_id": rec.get("run_id"), "agent": rec.get("to"),
                              "ok": rec.get("ok"), "status": (rec.get("result") or {}).get("status"),
                              "usd": round(_usd(rec), 6),
@@ -311,10 +341,10 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                                    **common))
         res = plan.get("result") or {}
         if stopped("plan", plan):
-            return _done(p, out)
+            return _done(p, out, ids)
         if not plan.get("ok") or res.get("status") != "done":
             out.update(state="failed", error=f"the planner ({roles['planner']}) did not finish")
-            return _done(p, out)
+            return _done(p, out, ids)
         items = [str(x) for x in res.get("open_questions") or []]
         plan_text = (res.get("summary") or "") + "\n" + "\n".join(f"- {x}" for x in items)
         out["plan"] = {"summary": res.get("summary"), "items": items[:12]}
@@ -388,7 +418,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                        "merge the picked branch yourself (nothing is merged automatically); remove the other "
                        "worktree with `git worktree remove`")
     out.setdefault("state", "done" if out.get("run_id") else "failed")
-    return _done(p, out)
+    return _done(p, out, ids)
 
 
 def _save_record(p: Paths, rec: dict) -> None:
@@ -412,9 +442,10 @@ def _check_words(c: dict | None) -> str:
     return "check stopped (no result)" if c.get("stopped") else f"check FAILED (exit {c.get('exit')})"
 
 
-def _done(p: Paths, out: dict) -> dict:
+def _done(p: Paths, out: dict, ids: list[str]) -> dict:
     out["usd"] = round(sum(s["usd"] for s in out["steps"]), 6)
     out.update(_missing(sum(s.get("missing_cost_n", 0) for s in out["steps"])))
+    out.update(_whole(p, ids, out["steps"]))
     d = p.state / "ways"
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{out['id']}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")

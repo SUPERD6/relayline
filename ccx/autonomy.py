@@ -365,6 +365,8 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
         return {**out, "can_merge": False, "why_not": no}
     rc, target = _git(repo, "symbolic-ref", "--short", "HEAD")
     target = target if rc == 0 else ""
+    rc, head0 = _git(repo, "rev-parse", "HEAD")      # #1086: where the project stood when the branch was confirmed
+    head0 = head0 if rc == 0 else ""
     found, why = run_branch(p, rec, wt, run_id)   # #374: a resumed run's branch is the first run's
     if found:
         branch = out["branch"] = found
@@ -407,6 +409,15 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     if lines > int(st["max_lines"]) or len(files) > int(st["max_files"]):
         no.append(f"too big for a merge without the person: {lines} lines in {len(files)} files "
                   f"(limit {st['max_lines']} lines, {st['max_files']} files)")
+    if files and found and target and head0:
+        # #1086: with nothing left to commit, --apply merges the worktree's HEAD as it is; if the project's branch
+        # has it already, --apply refuses below, and the preview says so too (an upstream-based run is measured from
+        # where it started, so `nothing changed` does not catch it)
+        rc_t, wtip = _git(wt, "rev-parse", "HEAD")
+        rc_s, wdirty = _git(wt, "status", "--porcelain", "--untracked-files=all")
+        had = already_in(repo, wtip, target, head0) if rc_t == 0 and wtip and rc_s == 0 and not wdirty else None
+        if had:
+            no.append(had)
     out["can_merge"] = not no
     if no:
         return {**out, "why_not": no}
@@ -436,17 +447,155 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
             look += (f"what came in after the check: `git -C \"{wt}\" diff {str(rec.get('checked_tree'))[:12]} "
                      f"{sha[:12]}`; ")
         return {**out, "can_merge": False, "why_not": [f"{head}; {look}{_next_step(wt, run_id)}"]}
+    # #1086: what only needs fixed values or is about the commit, not the project's checkout, is asked here, before
+    # the last look, so that nothing but merge_branch's own `rev-parse` runs between that look and `git merge`.
+    # A commit the project already has: `git merge` would say "Already up to date" and make no merge commit
+    had = already_in(repo, sha, target, head0)
+    if had:
+        return {**out, "can_merge": False, "why_not": [f"{had}; it stays on {branch}"]}
+    # the merges of this commit that exist already (merged into another branch before): never taken for this one's
+    old = merges_of(repo, sha, head0)
+    if old is None:
+        return {**out, "can_merge": False, "why_not": [
+            f"cannot tell whether the commit {sha[:12]} was merged before anywhere, so where this merge lands could "
+            f"not be told apart (无法确认这个提交以前有没有被合并过，没合并); it stays on {branch}"]}
+    # The branch, its tip and the cleanliness were looked at at the top, before the checks and the commit (which can
+    # take a while: hooks). Looked at again now, right before `git merge`; a change in between means nothing is
+    # merged, and the commit stays on the run's branch.
+    moved = project_moved(repo, target, head0)
+    if moved:
+        return {**out, "can_merge": False,
+                "why_not": [f"{moved}; the commit {sha[:12]} stays on {branch}: {_next_step(wt, run_id)}"]}
     m = merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
     if not m["merged"]:
         return {**out, "can_merge": False, "why_not": [f"merge failed, aborted: {m['error']}"]}
-    prev, head = m["prev"], m["head"]
-    row = {"type": "auto_merge", "run_id": run_id, "repo": str(repo), "into": target, "from": prev, "head": head,
-           "lines": lines, "files": len(files), "ts": time.time()}
+    # What is left of the window: after project_moved read the branch name, merge_branch's own `rev-parse` and the
+    # start of `git merge` (after the tip was read, the name's read too). Where the merge landed is read from the
+    # merge commit itself, not from what is checked out now or from merge_branch's `prev` (read before `git merge`)
+    where = landed(repo, sha, target, head0, st["protected"], m["head"], old)
+    if where is None:
+        # `--no-ff` makes a merge commit whenever there is something to merge, and there is none: what the project
+        # had checked out by then had the commit already. No branch moved, so nothing is written and nothing undone
+        return {**out, "can_merge": False, "why_not": [
+            f"git merge made no new merge commit: by then the project had moved off {target} at {head0[:12]} (as "
+            f"confirmed) to something that has the commit {sha[:12]} already, so nothing was merged and no branch "
+            f"moved (git merge 没有建新的合并提交：合并那一刻项目检出的已经包含这个提交，什么也没合并); it stays on "
+            f"{branch}: `git -C \"{repo}\" log --graph -5 --oneline --all`"]}
+    row = {"type": "auto_merge", "run_id": run_id, "repo": str(repo), "into": where["into"],
+           "from": where["from"], "head": where["head"], "lines": lines, "files": len(files), "ts": time.time()}
+    if where["warning"]:
+        row.update(confirmed_into=target, off_target=True)
     ledger.append_event(p, row)
     (p.runs / run_id / "merge.json").write_text(json.dumps(row), encoding="utf-8")
-    return {**out, "merged": True, "head": head,
-            "undo": f"git -C \"{repo}\" reset --keep {prev}",
-            "note": "merged locally only: pushing and any PR into main still follow the project's rules"}
+    note = {"note": "merged locally only: pushing and any PR into main still follow the project's rules"}
+    if not where["warning"]:     # into target on top of head0: `from` is head0, the merge's own first parent
+        return {**out, "merged": True, "head": where["head"],
+                "undo": f"git -C \"{repo}\" reset --keep {where['from']}", **note}
+    # no `undo` key then: it would be a `reset --keep` without a branch, wrong once the project is on another one
+    return {**out, "merged": True, "head": where["head"], "into": where["into"], "warning": where["warning"], **note}
+
+
+def already_in(repo: Path, sha: str, target: str, head0: str) -> str | None:
+    """#1086: is commit `sha` already in `target` at `head0`? -> why not to merge it (it is, or git cannot say), or
+    None when it is not. Both are fixed commits: the answer does not depend on what the project has checked out."""
+    rc, _ = _git(repo, "merge-base", "--is-ancestor", sha, head0)
+    if rc == 1:
+        return None
+    if rc == 0:
+        return (f"the commit {sha[:12]} is already in {target}, so there is nothing to merge "
+                f"(这个提交已经在 {target} 里，没有可合并的)")
+    return (f"cannot tell whether the commit {sha[:12]} is already in {target} "
+            f"(无法确认这个提交是不是已经在 {target} 里，没合并)")
+
+
+def merges_of(repo: Path, sha: str, head0: str) -> set[str] | None:
+    """#1086: the merge commits whose second parent is `sha` that the local branches or HEAD have now (normally
+    none: `sha` was just committed). None when git cannot say."""
+    rc, rows = _git(repo, "rev-list", "--parents", "--min-parents=2", "--branches", "HEAD", f"^{sha}", f"^{head0}")
+    if rc != 0:
+        return None
+    return {ids[0] for ids in (r.split() for r in rows.splitlines()) if len(ids) == 3 and ids[2] == sha}
+
+
+def landed(repo: Path, sha: str, target: str, head0: str, patterns: list[str], m_head: str = "",
+           old: set[str] | frozenset = frozenset()) -> dict | None:
+    """#1086: where did the merge of commit `sha` land? Only the merge commit's own facts count: its second parent
+    is `sha`, its first parent is what the branch had before, and the local branches that contain it are where it
+    went; a merge commit in `old` (there before this merge) is not this one. -> {into, from, head, warning};
+    warning None when it went into `target` on top of `head0` (the confirmed state). None when there is no new merge
+    commit of `sha` and HEAD right after the merge has `sha` already: `git merge` had nothing to merge. Nothing is
+    undone: a reset could drop a commit somebody else made there since. What git cannot answer is said so, with
+    `head` and `from` None when unknown."""
+    # `m_head` (what merge_branch read after the merge) is the merge commit unless the project was switched away
+    # first; else it is looked for among the merge commits the local branches and HEAD have and neither `sha` nor
+    # `head0` has
+    found = []
+    if m_head and m_head != head0 and m_head not in old:
+        rc, row = _git(repo, "rev-list", "--parents", "-n1", m_head)
+        ids = row.split() if rc == 0 else []
+        if len(ids) == 3 and ids[2] == sha:
+            found = [ids]
+    if not found:
+        rc, rows = _git(repo, "rev-list", "--parents", "--min-parents=2", "--branches", "HEAD", f"^{sha}",
+                        f"^{head0}")
+        found = [ids for ids in (r.split() for r in rows.splitlines())
+                 if rc == 0 and len(ids) == 3 and ids[2] == sha and ids[0] not in old]
+        # no new merge commit anywhere, and what was checked out right after `git merge` has `sha` already (it is not
+        # head0, which does not): `--no-ff` found nothing to merge there. A merge made and then reset away leaves
+        # HEAD somewhere without `sha`, and is "cannot confirm" below, not "nothing merged"
+        if rc == 0 and not found and m_head and m_head != head0:
+            if _git(repo, "merge-base", "--is-ancestor", sha, m_head)[0] == 0:
+                return None
+    log = f"`git -C \"{repo}\" log --graph -5 --oneline --all`"
+    if len(found) != 1:
+        return {"into": "?", "from": None, "head": None, "warning": (
+            f"cannot confirm where the merge went (it was meant for {target} at {head0[:12]}): git does not show "
+            f"one merge commit made by this run (无法确认合并落在哪个分支，请自己看一眼): {log}")}
+    head, p1 = found[0][0], found[0][1]
+    rc, refs = _git(repo, "for-each-ref", "--contains", head, "--format=%(refname:short)", "refs/heads/")
+    branches = [x.strip() for x in refs.splitlines() if x.strip()] if rc == 0 else []
+    if not branches:
+        return {"into": "?", "from": p1, "head": head, "warning": (
+            f"cannot confirm where the merge went (it was meant for {target} at {head0[:12]}): no branch holds the "
+            f"merge commit {head[:12]}, which sits on {p1[:12]} (无法确认合并落在哪个分支，没有分支包含这个合并提交，"
+            f"请自己看一眼): {log}")}
+    if target in branches and p1 == head0:
+        return {"into": target, "from": p1, "head": head, "warning": None}
+    into = target if target in branches else ", ".join(branches)
+    prot = [b for b in branches if protected(repo, b, patterns)] if target not in branches else []
+    check_out = f"check {into} out" if "," not in into else f"check out the one of {into} you mean"
+    return {"into": into, "from": p1, "head": head, "warning": (
+        f"the merge went into {into} on top of {p1[:12]}, not into {target} on top of {head0[:12]} as confirmed "
+        + (f"({', '.join(prot)} is protected) " if prot else "")
+        + "(合并落在的分支或提交和确认过的不一样"
+        + ("，落在了受保护的分支上" if prot else "")
+        + f"，没有自动撤回，请自己看一眼): {log}; to undo it on that branch, {check_out} first and, only if "
+        f"nothing else was committed there since, run `git -C \"{repo}\" reset --keep {p1}`")}
+
+
+def project_moved(repo: Path, target: str, head0: str) -> str | None:
+    """#1086: has the project changed since `merge` confirmed it? None when it still stands on branch `target` at
+    commit `head0` with no uncommitted change to tracked files; otherwise why not (refusing is the safe side, so a
+    git that cannot answer counts as a change)."""
+    # the slowest look first and the branch name last, so the name is read as close to `git merge` as it can be
+    rc, dirty = _git(repo, "status", "--porcelain", "--untracked-files=no")
+    if rc != 0:
+        return "cannot tell whether the project has uncommitted changes (无法确认项目有没有未提交的改动，没合并)"
+    if dirty:
+        return ("the project got uncommitted changes while the merge was being prepared "
+                "(准备合并期间项目里出现了未提交的改动，没合并)")
+    rc, tip = _git(repo, "rev-parse", "HEAD")
+    rc2, now = _git(repo, "symbolic-ref", "--short", "HEAD")
+    if rc2 != 0 or now != target:       # said first: a switch moves HEAD too, and the branch is the news
+        return (f"the project's branch changed while the merge was being prepared: it was on {target}, it is on "
+                f"{now[:80] if rc2 == 0 and now else 'no branch'} now "
+                "(准备合并期间项目检出的分支变了，没合并)")
+    if rc != 0 or not head0:
+        return "cannot tell whether the project's branch moved (无法确认项目的分支有没有动，没合并)"
+    if tip != head0:
+        return (f"{target} moved while the merge was being prepared: {head0[:12]} -> {tip[:12]} "
+                f"({target} 在准备合并期间多了提交，没合并)")
+    return None
 
 
 # ---------------------------------------------------------------- merge steps shared with `ccx q accept`
