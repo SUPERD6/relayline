@@ -194,8 +194,8 @@ def _capped(req: Request, record: dict, before: str) -> bool:
 
 
 UNPRICED_NOTE = ("--max-usd counts only attempts with a known price: {n} attempt(s) cost unknown (they used tokens, "
-                 "the model has no price), so the cap holds for the ${known:.4f} known part only / "
-                 "{n} 次尝试的费用未知（用了 token 但型号没有价格），上限只按已知的 ${known:.4f} 计算")
+                 "no price could be worked out for them), so the cap holds for the ${known:.4f} known part only / "
+                 "{n} 次尝试的费用未知（用了 token 但没算出价格），上限只按已知的 ${known:.4f} 计算")
 
 
 KEY_UNPRICED = "max_usd_unpriced"
@@ -204,7 +204,7 @@ KEY_UNPRICED = "max_usd_unpriced"
 def _unknown(record: dict) -> int:
     """#1060: this run's attempts (and its review's) that used tokens but have no price (`ae_usd` None). An attempt
     that never started or reported no usage is not "unpriced": it cost nothing we could price."""
-    return (sum(1 for a in record.get("attempts") or [] if a.get("usage") and a.get("ae_usd") is None)
+    return (sum(1 for a in record.get("attempts") or [] if learn.used_tokens_unpriced(a))
             + int((record.get("review") or {}).get("usd_unknown") or 0))
 
 

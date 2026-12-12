@@ -82,10 +82,19 @@ class TestScope(Base):
         rec["attempts"].append({"usage": {"output_tokens": 5}, "ae_usd": None})      # used tokens, no price
         self.assertEqual(unpriced_cap(rec)["unknown_attempts"], 1)
 
+    def test_all_zero_usage_is_not_unpriced(self):
+        from ccx.delegate import unpriced_cap
+        zero = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}
+        self.assertIsNone(unpriced_cap({"max_usd_cap": 1.0, "attempts": [{"usage": zero, "ae_usd": None}]}))
+        self.assertEqual(unpriced_cap({"max_usd_cap": 1.0, "attempts": [
+            {"usage": {**zero, "output_tokens": 3}, "ae_usd": None}]})["unknown_attempts"], 1)
+
     def test_priced_model_refused_for_quota_has_no_marker_end_to_end(self):
+        # a control: it passed before the fix too (the fake's quota attempt reports zero usage and a price of 0)
         out = self.go2("gpt-6-luna", "--review", "off", "--max-usd", "50", env={"FAKE_STATUS_CODEX": "quota"})
         self.assertFalse(out["ok"], out)
         self.assertNotIn(KEY, out)
+
     def test_one_line_view_keeps_the_marker(self):
         # P2-2: a clean, checked run is cut to one line; the marker must survive it
         (self.work / "test_a.py").write_text("import a\n\n\ndef test_x():\n    assert a.x == 2\n", encoding="utf-8")
