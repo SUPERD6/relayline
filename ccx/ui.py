@@ -206,7 +206,7 @@ def _verdict_rows(state: dict, line: str) -> dict:
             r = json.loads(line)
         except ValueError:
             return state
-        if r.get("type") == "verify" and r.get("run_id"):
+        if isinstance(r, dict) and r.get("type") == "verify" and r.get("run_id"):
             state[r["run_id"]] = r                  # the last one wins
     return state
 

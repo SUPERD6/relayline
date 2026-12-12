@@ -325,8 +325,9 @@ def _unaccepted(it: dict, gate: bool, q: dict) -> list[dict]:
 def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
     """Items that name a common file (task-split `files`) never run side by side, and one never starts from code
     that lacks the other's change: it waits while the other runs, while the other is finished but not accepted
-    (its work still in a worktree), or while the other is earlier in the queue and still todo. Items without
-    `files` are never held (as before)."""
+    (its work still in a worktree), while the other is `blocked` with why "partial" (only part of it is done; the
+    rest is the lead's to settle, #1079), or while the other is earlier in the queue and still todo. A failed or
+    otherwise blocked other does not hold it. Items without `files` are never held (as before)."""
     if not it.get("files"):
         return []
     out, before = [], True
@@ -338,7 +339,8 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
         if not overlaps(it, o):
             continue
         st = o["status"]
-        if st == "doing" or (st == "done" and not accepted(o, gate, q)) or (before and st == "todo"):
+        if (st == "doing" or (st == "done" and not accepted(o, gate, q)) or (before and st == "todo")
+                or (st == "blocked" and o.get("why") == "partial")):
             out.append(j)
     return out
 
@@ -352,7 +354,8 @@ def ready(q: dict, gate: bool = False) -> list[dict]:
 
 def waiting(q: dict, gate: bool = False) -> list[dict]:
     """Todo items whose dependencies are all done but not yet accepted (see accepted), or that share a file with a
-    finished piece not yet accepted (see held_by): they wait on the lead."""
+    finished piece not yet accepted or a partial one (see held_by): they wait on the lead. `partial` names, among
+    `on`, the pieces that are only part done (settle one with `ccx q done <id> --ok 1`, or run it again)."""
     items = q["items"]
     out = []
     for i in q["order"]:
@@ -361,10 +364,13 @@ def waiting(q: dict, gate: bool = False) -> list[dict]:
         if it["status"] != "todo" or not all(d.get("status") == "done" for d in deps):
             continue
         on = [x for d in deps for x in _unaccepted(d, gate, q)]
-        on += [items[j] for j in held_by(q, it, gate) if items[j]["status"] == "done"]
+        on += [items[j] for j in held_by(q, it, gate) if items[j]["status"] in ("done", "blocked")]
         if not on:
             continue
         row = {"id": i, "on": list(dict.fromkeys(x["id"] for x in on))}
+        part = list(dict.fromkeys(x["id"] for x in on if x["status"] == "blocked"))
+        if part:
+            row["partial"] = part
         trees = {x["id"]: x["worktree"] for x in on if x.get("worktree")}
         if trees:
             row["worktrees"] = trees                 # merge each branch into the project first, then accept it
@@ -378,6 +384,18 @@ def unmerged(q: dict) -> list[dict]:
     items = q["items"]
     return [{"id": i, "branch": items[i].get("branch"), "worktree": items[i]["worktree"]} for i in q["order"]
             if items[i]["status"] == "done" and items[i].get("worktree") and items[i].get("verdict") is not True]
+
+
+def unfinished(q: dict) -> list[dict]:
+    """Pieces that did not finish (failed, or blocked: partial included) but left a worktree branch, not merged and
+    not rejected by the lead (#1070). Not `unmerged`: those are done and wait for a merge; these cannot be accepted
+    as they are. Whether the branch holds any change is not known here (`workqueue._unfinished` checks)."""
+    items = q["items"]
+    return [{"id": i, "status": items[i]["status"], "branch": items[i].get("branch"),
+             "worktree": items[i]["worktree"], "run": items[i].get("run"), "why": items[i].get("why")}
+            for i in q["order"]
+            if items[i]["status"] in ("failed", "blocked") and items[i].get("worktree")
+            and not items[i].get("merged") and items[i].get("verdict") is None]
 
 
 # a dependency in one of these will not release what waits on it until the lead settles it

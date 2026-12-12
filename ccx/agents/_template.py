@@ -40,7 +40,9 @@ def parse(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> Outco
     for line in stdout.splitlines():
         try:
             ev = json.loads(line)
-        except json.JSONDecodeError:
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):        # valid JSON but not an event (#1099)
             continue
         t = ev.get("type")
         if t == "session":

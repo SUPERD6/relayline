@@ -37,7 +37,7 @@ def parse_gemini(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
             continue
         try:
             ev = json.loads(line)
-        except json.JSONDecodeError:
+        except ValueError:
             continue
         t = ev.get("type")
         if t == "init":
