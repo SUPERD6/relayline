@@ -422,18 +422,33 @@ def rows(p: Paths) -> list[dict]:
     return read(p.ledger, lambda: _read_rows(p))
 
 
+def _ledger_row(line: str) -> dict | None:
+    """Return a ledger object, or None for a blank, damaged or non-object line."""
+    try:
+        row = loads_line(line)
+    except ValueError:  # includes JSONDecodeError and integers over Python's digit limit
+        return None
+    return row if isinstance(row, dict) else None
+
+
+def unreadable_lines(p: Paths) -> int:
+    """Count skipped nonblank lines without exposing their contents or changing the file."""
+    if not p.ledger.exists():
+        return 0
+    return sum(_ledger_row(line) is None for line in log_lines(read_log_text(p.ledger)) if line.strip())
+
+
 def _read_rows(p: Paths) -> list[dict]:
     if not p.ledger.exists():
         return []
     out = []
     for line in log_lines(read_log_text(p.ledger)):     # cut at "\n" only; a line with a non-UTF-8 byte is a damaged row (#1000)
-        try:
-            row = loads_line(line)
-            if not row.get("type") or row.get("type") == "selfrun":
-                row["quota_units"] = row_quota(row)
-            out.append(row)
-        except json.JSONDecodeError:
+        row = _ledger_row(line)
+        if row is None:
             continue
+        if not row.get("type") or row.get("type") == "selfrun":
+            row["quota_units"] = row_quota(row)
+        out.append(row)
     return _mark_dismissed(out)
 
 
@@ -526,10 +541,14 @@ def repair(p: Paths, apply: bool = False) -> dict:
             after = sum(a.get("ae_usd") or 0 for a in rec["attempts"])
             changed.append({"run_id": rec["run_id"], "ae_before": round(before, 5), "ae_after": round(after, 5)})
             fixed.append((f, rec))
-    out = {"applied": apply, "runs_fixed": len(changed), "runs": changed,
+    out = {"applied": apply, "runs_fixed": len(changed), "runs": changed, "unreadable_lines": 0,
            "ae_before": round(sum(c["ae_before"] for c in changed), 5),
            "ae_after": round(sum(c["ae_after"] for c in changed), 5)}
     if not apply or not fixed:
+        try:
+            out["unreadable_lines"] = unreadable_lines(p)
+        except OSError:     # these two paths never read the ledger before the count was added: stay at 0, don't fail
+            pass
         out["note"] = "dry run: add --apply" if not apply else "nothing to fix"
         return out
     # Ledger first, run.json after: if a step fails, the run.json files still hold the old numbers, so running
@@ -541,9 +560,10 @@ def repair(p: Paths, apply: bool = False) -> dict:
         write_log_text(bak, "\n".join(lines) + "\n")
         new = []
         for line in lines:
-            try:
-                row = loads_line(line)
-            except json.JSONDecodeError:
+            row = _ledger_row(line)
+            if row is None:
+                if line.strip():
+                    out["unreadable_lines"] += 1
                 new.append(line)
                 continue
             rid = row.get("run_id")
