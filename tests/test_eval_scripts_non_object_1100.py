@@ -1,0 +1,77 @@
+"""#1100: the offline eval scripts skip a run.json / result line that is valid JSON but not an object, and read the
+other records as usual. Fake folders only; no real CLI, no model call."""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "eval"))
+import b1_skip_count as B1  # noqa: E402
+import c3_check_reuse as C3  # noqa: E402
+import common as eval_common  # noqa: E402
+import fixround_replay as F  # noqa: E402
+import offline_common as oc  # noqa: E402
+
+
+def put_run(d: Path, content) -> Path:
+    d.mkdir(parents=True)
+    f = d / "run.json"
+    f.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+    return f
+
+
+@pytest.mark.parametrize("text", ["[]", "3", '"x"', "null"])
+def test_offline_common_load_rejects_non_object(tmp_path, text):
+    f = put_run(tmp_path / "a", text)
+    with pytest.raises(ValueError):
+        oc.load(f)
+    assert oc.load(put_run(tmp_path / "b", {"run_id": "ok"})) == {"run_id": "ok"}
+
+
+def unit_runs(base: Path, tag: str, bad_text: str, good: dict) -> None:
+    runs = base / tag / "h-1-task-arm" / "ccx" / "runs"
+    put_run(runs / "bad", bad_text)
+    put_run(runs / "good", good)
+
+
+def test_b1_rows_skips_non_object_run_json(tmp_path):
+    unit_runs(tmp_path, "r5c", "[]", {"run_id": "good", "caller": "ccx-review"})
+    assert B1.rows(tmp_path, ["r5c"], None) == []      # no AttributeError; the good run is a review run, so no row
+
+
+def test_b1_rows_keeps_other_records(tmp_path):
+    unit_runs(tmp_path, "r5c", "3", {"run_id": "good", "review": {"run_id": "rv1", "verdict": "pass"}})
+    rows = B1.rows(tmp_path, ["r5c"], None)
+    assert [r["run_id"] for r in rows] == ["good"]
+
+
+def test_c3_run_rows_skips_non_object_run_json(tmp_path):
+    good = {"run_id": "good", "mode": "write", "check": {"cmd": "pytest", "passed": True, "seconds": 1}}
+    unit_runs(tmp_path, "r5c", "[]", good)
+    rows = C3.run_rows(tmp_path, ["r5c"])
+    assert [r["run_id"] for r in rows] == ["good"]
+
+
+def test_hub_runs_skips_non_object_run_json(tmp_path):
+    runs = tmp_path / "ccx" / "runs"
+    put_run(runs / "bad", "[]")
+    put_run(runs / "good", {"run_id": "good"})
+    assert list(oc.hub_runs(tmp_path)) == ["good"]
+
+
+@pytest.mark.parametrize("text", ["[]", "3"])
+def test_fixround_load_runs_skips_non_object(tmp_path, text):
+    runs = tmp_path / "ccx" / "runs"
+    put_run(runs / "bad", text)
+    put_run(runs / "good", {"run_id": "good"})
+    out = F.load_runs(tmp_path)
+    assert list(out) == ["good"]
+    assert out["good"]["_dir"].endswith("good")
+
+
+def test_common_read_jsonl_skips_non_object_lines(tmp_path, capsys):
+    f = tmp_path / "results.jsonl"
+    f.write_text('{"a": 1}\n3\n[]\n{"a": 2}\n', encoding="utf-8")
+    assert eval_common.read_jsonl(f) == [{"a": 1}, {"a": 2}]
+    assert "skipped 2" in capsys.readouterr().err

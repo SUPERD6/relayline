@@ -28,7 +28,10 @@ def temp_root() -> Path:
 
 
 def load(f: Path) -> dict:
-    return json.loads(Path(f).read_text(encoding="utf-8"))
+    data = json.loads(Path(f).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):      # valid JSON but not an object: callers already skip a ValueError
+        raise ValueError(f"{f}: not a JSON object")
+    return data
 
 
 def read_jsonl(f: Path) -> list[dict]:
