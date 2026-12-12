@@ -350,16 +350,27 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     if moved:
         return {**out, "can_merge": False,
                 "why_not": [f"{moved}; the commit {sha[:12]} stays on {branch}: {_next_step(wt, run_id)}"]}
+    # a commit the project already has: `git merge` would say "Already up to date" and make no merge commit (a run
+    # that started from the upstream is measured from there, so `nothing changed` does not catch a second --apply)
+    rc, _ = _git(repo, "merge-base", "--is-ancestor", sha, head0)
+    if rc != 1:
+        why = (f"the commit {sha[:12]} is already in {target}, so there is nothing to merge "
+               f"(这个提交已经在 {target} 里，没有可合并的)" if rc == 0 else
+               f"cannot tell whether the commit {sha[:12]} is already in {target} (无法确认这个提交是不是已经在 "
+               f"{target} 里，没合并)")
+        return {**out, "can_merge": False, "why_not": [f"{why}; it stays on {branch}"]}
     m = merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
     if not m["merged"]:
         return {**out, "can_merge": False, "why_not": [f"merge failed, aborted: {m['error']}"]}
-    prev, head = m["prev"], m["head"]
+    prev = m["prev"]
     # what is left of the window is from `project_moved`'s last read of the branch name to `git merge` (that is
     # `merge_branch`'s own `rev-parse` and the start of git: one or two git processes). Where the merge landed is
     # read from the merge commit itself, not from what is checked out now or from `prev` (read before `git merge`)
-    where = landed(repo, sha, target, head0, st["protected"])
+    where = landed(repo, sha, target, head0, st["protected"], m["head"])
+    head = where["head"] or m["head"]
     row = {"type": "auto_merge", "run_id": run_id, "repo": str(repo), "into": where["into"],
-           "from": where["from"] or prev, "head": head, "lines": lines, "files": len(files), "ts": time.time()}
+           "from": where["from"] if where["warning"] else prev, "head": head, "lines": lines,
+           "files": len(files), "ts": time.time()}
     if where["warning"]:
         row.update(confirmed_into=target, off_target=True)
     ledger.append_event(p, row)
@@ -367,41 +378,50 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     note = {"note": "merged locally only: pushing and any PR into main still follow the project's rules"}
     if not where["warning"]:
         return {**out, "merged": True, "head": head, "undo": f"git -C \"{repo}\" reset --keep {prev}", **note}
-    undo = {"undo": f"git -C \"{repo}\" reset --keep {where['from']}"} if where["from"] else {}
-    return {**out, "merged": True, "head": head, "into": where["into"], "warning": where["warning"], **undo, **note}
+    # no `undo` key then: it would be a `reset --keep` without a branch, wrong once the project is on another one
+    return {**out, "merged": True, "head": head, "into": where["into"], "warning": where["warning"], **note}
 
 
-def landed(repo: Path, sha: str, target: str, head0: str, patterns: list[str]) -> dict:
-    """#1086: where did the merge commit `head` land? Only the commit's own facts count: its second parent must be
-    `sha` (the commit that was merged), its first parent is what the project had before, and the branches that point
-    at it are where it went. -> {into, from, warning}; warning None when it went into `target` on top of `head0`
-    (the confirmed state). Nothing is undone: a reset could drop a commit somebody else made there since. What git
-    cannot answer is said so, with no undo command."""
-    # the merge commit is looked for by its second parent, not taken from `head`: merge_branch reads that after the
-    # merge, from whatever the project has checked out by then
-    rc2, rows = _git(repo, "rev-list", "--parents", "--ancestry-path", "--all", f"^{sha}")
-    found = [r.split() for r in rows.splitlines() if rc2 == 0 and len(r.split()) == 3 and r.split()[2] == sha]
-    p1 = found[0][1] if len(found) == 1 else ""
-    rc3, refs = _git(repo, "for-each-ref", "--contains", found[0][0], "--format=%(refname:short)", "refs/heads/") \
-        if len(found) == 1 else (1, "")
-    branches = [x.strip() for x in refs.splitlines() if x.strip()] if rc3 == 0 else []
+def landed(repo: Path, sha: str, target: str, head0: str, patterns: list[str], m_head: str = "") -> dict:
+    """#1086: where did the merge of commit `sha` land? Only the merge commit's own facts count: its second parent
+    is `sha`, its first parent is what the branch had before, and the local branches that contain it are where it
+    went. -> {into, from, head, warning}; warning None when it went into `target` on top of `head0` (the confirmed
+    state). Nothing is undone: a reset could drop a commit somebody else made there since. What git cannot answer
+    is said so."""
+    # `m_head` (what merge_branch read after the merge) is the merge commit unless the project was switched away
+    # first; else it is looked for among the commits the local branches have and neither `sha` nor `head0` has
+    found = []
+    rc, row = _git(repo, "rev-list", "--parents", "-n1", m_head) if m_head and m_head != head0 else (1, "")
+    if rc == 0 and len(row.split()) == 3 and row.split()[2] == sha:
+        found = [row.split()]
+    else:
+        rc, rows = _git(repo, "rev-list", "--parents", "--branches", "HEAD", f"^{sha}", f"^{head0}")
+        found = [r.split() for r in rows.splitlines() if rc == 0 and len(r.split()) == 3 and r.split()[2] == sha]
     log = f"`git -C \"{repo}\" log --graph -5 --oneline --all`"
-    if len(found) != 1 or not branches:
-        why = "one merge commit made by this run" if len(found) != 1 else "a branch at the merge"
-        return {"into": "?", "from": None, "warning": (
+    if len(found) != 1:
+        return {"into": "?", "from": None, "head": None, "warning": (
             f"cannot confirm where the merge went (it was meant for {target} at {head0[:12]}): git does not show "
-            f"{why} (无法确认合并落在哪个分支，没有给撤回命令，请自己看一眼): {log}")}
+            f"one merge commit made by this run (无法确认合并落在哪个分支，请自己看一眼): {log}")}
+    head, p1 = found[0][0], found[0][1]
+    rc, refs = _git(repo, "for-each-ref", "--contains", head, "--format=%(refname:short)", "refs/heads/")
+    branches = [x.strip() for x in refs.splitlines() if x.strip()] if rc == 0 else []
+    if not branches:
+        return {"into": "?", "from": p1, "head": head, "warning": (
+            f"cannot confirm where the merge went (it was meant for {target} at {head0[:12]}): no branch holds the "
+            f"merge commit {head[:12]}, which sits on {p1[:12]} (无法确认合并落在哪个分支，没有分支包含这个合并提交，"
+            f"请自己看一眼): {log}")}
     if target in branches and p1 == head0:
-        return {"into": target, "from": p1, "warning": None}
+        return {"into": target, "from": p1, "head": head, "warning": None}
     into = target if target in branches else ", ".join(branches)
     prot = [b for b in branches if protected(repo, b, patterns)] if target not in branches else []
-    return {"into": into, "from": p1, "warning": (
+    check_out = f"check {into} out" if "," not in into else f"check out the one of {into} you mean"
+    return {"into": into, "from": p1, "head": head, "warning": (
         f"the merge went into {into} on top of {p1[:12]}, not into {target} on top of {head0[:12]} as confirmed "
         + (f"({', '.join(prot)} is protected) " if prot else "")
         + "(合并落在的分支或提交和确认过的不一样"
         + ("，落在了受保护的分支上" if prot else "")
-        + f"，没有自动撤回，请自己看一眼): {log}; to undo it, check {into.split(', ')[0]} out and, only if nothing "
-        f"else was committed there since, `git -C \"{repo}\" reset --keep {p1}`")}
+        + f"，没有自动撤回，请自己看一眼): {log}; to undo it on that branch, {check_out} first and, only if "
+        f"nothing else was committed there since, run `git -C \"{repo}\" reset --keep {p1}`")}
 
 
 def project_moved(repo: Path, target: str, head0: str) -> str | None:

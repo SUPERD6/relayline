@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_autonomy import L2, git, record_of, repo_with_run  # noqa: E402
+from test_autonomy import L2, git, record_of, repo_behind_upstream, repo_with_run  # noqa: E402
 from test_autonomy_commit_window_1077 import write_during  # noqa: E402
 
 from ccx import autonomy  # noqa: E402
@@ -107,11 +107,14 @@ def test_a_switch_between_the_second_look_and_the_merge_is_reported_with_the_rea
     out = autonomy.merge(paths(), run_id, L2, apply=True)
     assert seen and out["merged"] and out["into"] == "other", out
     assert other_tip[:12] in out["warning"] and work_tip[:12] not in out["warning"].split("to undo")[1], out
-    assert out["undo"].endswith(f"reset --keep {other_tip}"), out                     # not the confirmed commit
+    # no bare `reset --keep` to run from wherever the project is by then; the text says which branch to check out
+    assert "undo" not in out and f"reset --keep {other_tip}" in out["warning"] and "check other out" in out["warning"], out
     assert git(repo, "rev-parse", "HEAD^1") == other_tip and git(repo, "rev-parse", "work") == work_tip
+    sha = git(Path(record_of(run_id)["cwd"]), "rev-parse", "HEAD")
+    assert out["head"] == git(repo, "rev-parse", "HEAD") and git(repo, "rev-parse", out["head"] + "^2") == sha
     row = ledger_rows()[-1]
     assert row["into"] == "other" and row["confirmed_into"] == "work" and row["off_target"] is True, row
-    assert row["from"] == other_tip
+    assert row["from"] == other_tip and row["head"] == out["head"]
 
 
 def test_a_switch_away_after_a_correct_merge_is_not_a_false_alarm(monkeypatch, tmp_path):
@@ -123,6 +126,8 @@ def test_a_switch_away_after_a_correct_merge_is_not_a_false_alarm(monkeypatch, t
     row = ledger_rows()[-1]
     assert row["into"] == "work" and "off_target" not in row and "confirmed_into" not in row, row
     assert out["undo"].endswith(f"reset --keep {row['from']}")
+    sha = git(Path(record_of(run_id)["cwd"]), "rev-parse", "HEAD")       # head is the merge, not what is out now
+    assert git(repo, "rev-parse", "work") == out["head"] == row["head"] and git(repo, "rev-parse", out["head"] + "^2") == sha
 
 
 def test_a_merge_that_landed_in_a_protected_branch_says_so(monkeypatch, tmp_path):
@@ -131,11 +136,51 @@ def test_a_merge_that_landed_in_a_protected_branch_says_so(monkeypatch, tmp_path
     (repo / "m.txt").write_text("m\n", encoding="utf-8")
     git(repo, "add", "m.txt")
     git(repo, "commit", "-qm", "main moves on")
+    main_tip = git(repo, "rev-parse", "main")
     git(repo, "checkout", "-q", "work")
     seen = around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "main"))
     out = autonomy.merge(paths(), run_id, L2, apply=True)
     assert seen and out["merged"] and out["into"] == "main", out
-    assert "main is protected" in out["warning"] and "受保护" in out["warning"], out
+    assert "main is protected" in out["warning"] and "受保护" in out["warning"] and "undo" not in out, out
+    assert ledger_rows()[-1]["from"] == main_tip
+
+
+def test_a_merge_that_landed_in_a_detached_head_has_no_branch_and_no_undo_command(monkeypatch, tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    head0 = git(repo, "rev-parse", "HEAD")
+    seen = around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "--detach"))
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert seen and out["merged"] and out["into"] == "?" and "undo" not in out, out
+    assert git(repo, "rev-parse", "work") == head0                       # the branch did not move
+    row = ledger_rows()[-1]
+    assert row["into"] == "?" and row["from"] == head0 and row["off_target"] is True, row   # the merge's first parent
+    assert row["head"] == out["head"] == git(repo, "rev-parse", "HEAD")
+
+
+def test_a_merge_that_is_on_several_branches_lists_them_all(monkeypatch, tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    branch_with_own_commit(repo, "other")
+    seen = around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "other"),
+                        after=lambda: git(repo, "branch", "dup"))
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert seen and out["merged"] and "undo" not in out, out
+    assert "dup" in out["into"] and "other" in out["into"] and "dup" in out["warning"], out
+
+
+def test_a_commit_already_in_the_target_is_not_merged_again(tmp_path):
+    """A run that started from the upstream is compared with where it started, so `nothing changed` does not stop a
+    second `--apply`; `git merge` would say `Already up to date` and the old code reported a merge that was none."""
+    repo, run_id = repo_behind_upstream(tmp_path)
+    git(repo, "merge", "-q", "--ff-only", "origin/work")
+    first = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert first["merged"] and "warning" not in first, first
+    tip, rows = git(repo, "rev-parse", "HEAD"), len(ledger_rows())
+    merge_json = (paths().runs / run_id / "merge.json").read_text(encoding="utf-8")
+    again = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert not again["merged"] and not again["can_merge"], again
+    assert any("already in work" in x and "已经在" in x for x in again["why_not"]), again
+    assert git(repo, "rev-parse", "HEAD") == tip and len(ledger_rows()) == rows      # nothing merged, nothing written
+    assert (paths().runs / run_id / "merge.json").read_text(encoding="utf-8") == merge_json
 
 
 def test_a_merge_whose_place_git_cannot_tell_gives_no_undo_command(monkeypatch, tmp_path):
