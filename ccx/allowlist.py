@@ -1,5 +1,6 @@
 """security.allowed_models (#1059): which models a sub-agent may be started with. Pure functions: nothing here reads or
-writes a file or starts a process, and (in this first step) nothing calls them yet except `ccx config set`.
+writes a file or starts a process. Callers: `ccx config set` (the shape of the value), delegate.first_plan (before a
+run starts) and delegate.run (before each attempt), plan / capacity / learn (the replacements ccx picks itself).
 
 The key is a list of "agent:model" texts, default [] = no limit. An agent that appears in the list is limited to the
 models listed for it; an agent that does not appear is not limited. A model is compared exactly (only leading and
@@ -8,7 +9,12 @@ from __future__ import annotations
 
 
 class ModelNotAllowed(ValueError):
-    """A run wanted a model that security.allowed_models does not list (raised by callers, not by this module)."""
+    """A run wanted a model that security.allowed_models does not list (raised by callers, not by this module).
+    `wanted` is that model (None when the caller did not say); str(e) is the message alone."""
+
+    def __init__(self, message: str = "", wanted: str | None = None):
+        super().__init__(message)
+        self.wanted = wanted
 
 
 def parse_entry(entry) -> tuple[str, str]:
@@ -62,10 +68,7 @@ def load(cfg: dict) -> dict[str, frozenset[str]] | None:
     return {a: frozenset(m) for a, m in table.items()}
 
 
-def verdict(cfg: dict, agent: str, model: str | None) -> dict:
-    """{"allowed": True} or {"allowed": False, "agent", "wanted", "allowed_models", "why"}. The caller adds which
-    step wanted it."""
-    table = load(cfg)
+def _judge(table: dict[str, frozenset[str]] | None, agent: str, model: str | None) -> dict:
     if table is None or agent not in table:
         return {"allowed": True}
     wanted = model.strip() if isinstance(model, str) else ""
@@ -76,3 +79,24 @@ def verdict(cfg: dict, agent: str, model: str | None) -> dict:
     return {"allowed": False, "agent": agent, "wanted": wanted or None, "allowed_models": listed,
             "why": f"wants {agent}:{shown}, which is not in security.allowed_models ({agent} allows: "
                    f"{', '.join(listed)}); not started. Fix: use --model <a listed model>, or add it to the list."}
+
+
+def verdict(cfg: dict, agent: str, model: str | None) -> dict:
+    """{"allowed": True} or {"allowed": False, "agent", "wanted", "allowed_models", "why"}. The caller adds which
+    step wanted it."""
+    return _judge(load(cfg), agent, model)
+
+
+def predicate(cfg: dict):
+    """None when nothing is limited (every filter built on this then leaves its input as it is), else a function
+    (agent, model) -> bool, the list read once. A wrong value raises ValueError, as `load` does."""
+    table = load(cfg)
+    if table is None:
+        return None
+    return lambda agent, model: _judge(table, agent, model)["allowed"]
+
+
+def limits(cfg: dict) -> dict[str, list[str]]:
+    """{agent: the models it may use} for the limited agents; {} when nothing is limited."""
+    table = load(cfg)
+    return {a: sorted(m) for a, m in sorted((table or {}).items())}

@@ -56,7 +56,7 @@ def parse_dsh(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> O
             continue
         try:
             ev = json.loads(line)
-        except json.JSONDecodeError:
+        except ValueError:
             continue
         t = ev.get("type")
         if t == "session":

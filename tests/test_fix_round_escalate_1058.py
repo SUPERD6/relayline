@@ -37,6 +37,13 @@ class TestFixRoundEscalate(Env):
         rec = self.fix_round("--no-escalate")
         self.assertEqual([a["rung"] for a in rec["attempts"]], ["codex:gpt-6-luna:low"])
 
+    def test_config_auto_escalate_false_is_kept_by_the_fix_round(self):
+        # #1068 (review of #1063): the same, when it is [defaults] auto_escalate = false and not the flag
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text("[defaults]\nauto_escalate = false\n", encoding="utf-8")
+        rec = self.fix_round()
+        self.assertEqual([a["rung"] for a in rec["attempts"]], ["codex:gpt-6-luna:low"])
+
     def test_fix_round_still_escalates_without_the_flag(self):
         rec = self.fix_round()
         rungs = [a["rung"] for a in rec["attempts"]]

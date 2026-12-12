@@ -615,6 +615,11 @@ def cmd_rescore(a) -> int:
     stays in `ok_first`. Used once: env-config's hidden test lost an assertion that the code did not support (§7)."""
     out = Path(a.file) if a.file else OUT / "results.jsonl"
     rows, changed, missing = read_jsonl(out), 0, 0
+    if out.is_file():       # read_jsonl drops non-object lines; the file is rewritten whole below, so refuse first
+        lines = sum(1 for x in out.read_text(encoding="utf-8").split("\n") if x.strip())
+        if lines != len(rows):
+            print(f"rescore: {out} has {lines - len(rows)} non-object line(s); not rewriting it", file=sys.stderr)
+            return 1
     for r in rows:
         if a.tasks and r["task"] not in a.tasks.split(","):
             continue

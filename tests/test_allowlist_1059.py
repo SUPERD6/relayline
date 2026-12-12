@@ -1,6 +1,5 @@
-"""#1059 step 1: the security.allowed_models key and the pure judgement in ccx/allowlist.py. Nothing calls the
-judgement yet, so no run changes."""
-import ast
+"""#1059: the security.allowed_models key and the pure judgement in ccx/allowlist.py (who calls it, and what
+happens then, is in test_allowlist_enforce_1059.py)."""
 import re
 import sys
 import tomllib
@@ -103,49 +102,6 @@ def test_a_hand_written_bad_value_raises_value_error(bad):
 
 def test_model_not_allowed_is_a_value_error():
     assert issubclass(allowlist.ModelNotAllowed, ValueError)
-
-
-# ---- this step changes no behaviour ---------------------------------------------------------------------------------
-
-def uses_allowlist(source: str) -> bool:
-    """Does this source import ccx.allowlist (import statements by ast, plus a plain search for import_module)?"""
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            if mod == "allowlist" or mod.endswith(".allowlist") or any(a.name == "allowlist" for a in node.names):
-                return True
-        elif isinstance(node, ast.Import):
-            if any(a.name == "allowlist" or a.name.endswith(".allowlist") for a in node.names):
-                return True
-    return bool(re.search(r"""(import_module|__import__)\(\s*['"](ccx)?\.?allowlist""", source))
-
-
-@pytest.mark.parametrize("source, hit", [
-    ("from . import allowlist\n", True),
-    ("from .allowlist import verdict\n", True),
-    ("from ..allowlist import verdict\n", True),
-    ("from .. import allowlist\n", True),
-    ("from ccx.allowlist import verdict\n", True),
-    ("from ccx import allowlist as al\n", True),
-    ("import ccx.allowlist\n", True),
-    ("import importlib\nm = importlib.import_module('ccx.allowlist')\n", True),
-    ("import importlib\nm = importlib.import_module('.allowlist', 'ccx')\n", True),
-    ("# the allowlist is not imported here\nx = 'allowlist'\nimport os\nfrom . import config\n", False),
-    ("def allowlist():\n    return 1\n", False),
-])
-def test_the_import_check_finds_what_it_should(source, hit):
-    assert uses_allowlist(source) is hit
-
-
-def test_nothing_but_config_imports_allowlist():
-    # PR1 of #1059 adds the judgement without a caller. PR2 adds callers: delete this test there.
-    users = []
-    for f in (ROOT / "ccx").rglob("*.py"):
-        if f.name == "allowlist.py" and f.parent.name == "ccx":
-            continue
-        if uses_allowlist(f.read_text(encoding="utf-8")):
-            users.append(f.relative_to(ROOT).as_posix())
-    assert users == ["ccx/config.py"]
 
 
 def test_security_that_is_not_a_table_is_refused_but_a_missing_one_is_no_limit():
