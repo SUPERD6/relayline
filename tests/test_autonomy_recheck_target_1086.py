@@ -109,8 +109,9 @@ def test_a_switch_between_the_second_look_and_the_merge_is_reported_with_the_rea
     out = autonomy.merge(paths(), run_id, L2, apply=True)
     assert seen and out["merged"] and out["into"] == "other", out
     assert other_tip[:12] in out["warning"] and work_tip[:12] not in out["warning"].split("to undo")[1], out
-    # no bare `reset --keep` to run from wherever the project is by then; the text says which branch to check out
-    assert "undo" not in out and f"reset --keep {other_tip}" in out["warning"] and "check other out" in out["warning"], out
+    # no bare `reset --keep` to run from wherever the project is by then: each line switches to the branch first (#1125)
+    assert "undo" not in out and f"switch other && git -C \"{repo}\" reset --keep {other_tip}" in out["warning"], out
+    assert f"switch other && git -C \"{repo}\" revert --no-edit -m 1 {out['head']}" in out["warning"], out
     assert git(repo, "rev-parse", "HEAD^1") == other_tip and git(repo, "rev-parse", "work") == work_tip
     sha = git(Path(record_of(run_id)["cwd"]), "rev-parse", "HEAD")
     assert out["head"] == git(repo, "rev-parse", "HEAD") and git(repo, "rev-parse", out["head"] + "^2") == sha

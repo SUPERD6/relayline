@@ -537,28 +537,44 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
 
 
 def _word(s: str) -> str:
-    """A branch name as one shell word: bare when it has only plain characters, else in double quotes (a ref name may
-    hold `$`, a backtick or a quote)."""
-    if s and not s.startswith("-") and all(c.isalnum() or c in "._/+@=:,-" for c in s):
+    """A branch name as one shell word, written for bash: bare when it has only plain characters, else in single
+    quotes (literal in bash and in PowerShell; a `'` inside is `'\\''`). A ref name may hold `$`, a backtick or a
+    quote. (A name starting with `-` cannot be made by `git branch` or `git switch -c`; if a plumbing command made
+    one, `git switch` reads it as an option and fails, which stops the `&&` line before anything else runs.)"""
+    if s and all(c.isalnum() or c in "._/+@=:,-" for c in s):
         return s
-    return '"' + "".join("\\" + c if c in '"$`\\' else c for c in s) + '"'
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def back_out_text(repo: Path, name: str, word: str, head: str, frm: str) -> str:
+    """#1125: how to take a merge back, for the person to read (nothing here runs it); shared by `undo` and by the
+    warning of a merge that landed elsewhere than confirmed. `name` is the branch for the sentences, `word` the same
+    as an argument (`<branch>` when the merge is on several and the person picks). Two lines, one of them: each is
+    one `switch && ...` line, because pasted lines run one after the other whatever the one before did, and a bare
+    `reset --keep` acts on whatever is checked out. Line 1, `revert -m 1`, drops no commit whatever came since, but
+    git counts the branch as merged afterwards, and a conflict with later commits stops it (`git revert --abort`).
+    Line 2, `reset --keep`, only while the branch still ends at the merge commit `head`, on top of `frm`."""
+    g, h = f'git -C "{repo}"', head[:12]
+    return (f"run ONE of the two lines below, not both; they use `&&`, which Windows PowerShell 5.1 does not take: "
+            f"there run the two parts one after the other, the second only when the first worked "
+            f"(只运行下面两行里的一行，二选一；用了 `&&`，Windows PowerShell 5.1 不认它，在那里分两步跑，"
+            f"前一步成功了才跑后一步). Line 1 loses no commit, also if {name} has new commits since; but git then "
+            f"still counts the merged branch as merged, so merging it again later does not bring these changes back "
+            f"until this revert is reverted (第一行不丢提交，之后有新提交也行；但之后 git 仍认为那个分支已合入，"
+            f"再合同一个分支不会带回这批改动，要先撤销这次 revert):\n"
+            f"{g} switch {word} && {g} revert --no-edit -m 1 {head}\n"
+            f"Line 2 only while {name} still ends at {h} (`{g} rev-parse {word}` prints it; nothing was committed "
+            f"there since): it goes back to before the merge and keeps uncommitted edits "
+            f"(第二行只在分支还停在这次合并提交上才用，回到合并之前，未提交的改动保留):\n"
+            f"{g} switch {word} && {g} reset --keep {frm}")
 
 
 def undo_text(repo: Path, into: str, head: str, frm: str) -> str:
-    """#1125: how to take the merge back, for the person to read (nothing here runs it). Every `git` line stands alone
-    and names the branch: a bare `reset --keep` works on whatever is checked out when it is run, and drops commits made
-    since. `revert -m 1` is always safe (a new commit that reverses the merge, nothing lost); the `reset --keep` is
-    only for a branch that still ends at the merge commit `head`, on top of `frm` (the merge's first parent)."""
-    g, b = f'git -C "{repo}"', _word(into)
-    return (f"merged into branch {into} as merge commit {head[:12]}; to take it back, run the git lines below "
-            f"(这次合并落在分支 {into} 上，合并提交 {head[:12]}；撤回就运行下面的 git 行). Always safe, adds one commit "
-            f"that reverses the merge and drops nothing, also if {into} has new commits since "
-            f"(总是安全，只新增一个提交来反向合并，分支上之后有新提交也不丢):\n"
-            f"{g} switch {b}\n{g} revert -m 1 {head}\n"
-            f"Only while {into} still ends at {head[:12]} (`{g} rev-parse {b}` prints it, nothing was committed there "
-            f"since), to go back to before the merge and keep uncommitted edits "
-            f"(只有分支还停在这次合并提交上才用，回到合并之前，未提交的改动保留):\n"
-            f"{g} switch {b}\n{g} reset --keep {frm}")
+    """#1125: the `undo` of a merge that went where it was confirmed: it names the branch and the merge commit, then
+    `back_out_text`. Ends with the `reset --keep` line."""
+    return (f"merged into branch {into} as merge commit {head[:12]} "
+            f"(这次合并落在分支 {into} 上，合并提交 {head[:12]}); to take it back, "
+            + back_out_text(repo, into, _word(into), head, frm))
 
 
 def already_in(repo: Path, sha: str, target: str, head0: str) -> str | None:
@@ -629,14 +645,17 @@ def landed(repo: Path, sha: str, target: str, head0: str, patterns: list[str], m
         return {"into": target, "from": p1, "head": head, "warning": None}
     into = target if target in branches else ", ".join(branches)
     prot = [b for b in branches if protected(repo, b, patterns)] if target not in branches else []
-    check_out = f"check {into} out" if "," not in into else f"check out the one of {into} you mean"
+    if "," not in into:
+        way = back_out_text(repo, into, _word(into), head, p1)
+    else:    # several branches hold it: the person says which, and puts its name where the lines say <branch>
+        way = (f"check out the one of {into} you mean and put its name where the lines say <branch>: "
+               + back_out_text(repo, "that branch", "<branch>", head, p1))
     return {"into": into, "from": p1, "head": head, "warning": (
         f"the merge went into {into} on top of {p1[:12]}, not into {target} on top of {head0[:12]} as confirmed "
         + (f"({', '.join(prot)} is protected) " if prot else "")
         + "(合并落在的分支或提交和确认过的不一样"
         + ("，落在了受保护的分支上" if prot else "")
-        + f"，没有自动撤回，请自己看一眼): {log}; to undo it on that branch, {check_out} first and, only if "
-        f"nothing else was committed there since, run `git -C \"{repo}\" reset --keep {p1}`")}
+        + f"，没有自动撤回，请自己看一眼): {log}; to undo it, {way}")}
 
 
 def project_moved(repo: Path, target: str, head0: str) -> str | None:
