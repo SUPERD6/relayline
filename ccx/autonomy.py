@@ -208,9 +208,16 @@ def _unverified(rec: dict, wt: Path, base: str | None, run_id: str) -> list[str]
                    "nothing in the worktree), or look them over and merge it yourself")
     next_step = _next_step(wt, run_id)
     checked = rec.get("checked_tree")
-    now = full_tree(wt) if checked else None
+    now, err = None, ""
+    if checked:
+        try:        # #1078: as delegate._seen_tree does: Exception only, an interrupt still gets through
+            now = full_tree(wt)
+        except Exception as e:  # noqa: BLE001
+            err = " ".join(f"{type(e).__name__}: {e}".split())[:200]
     if not now:
-        why.append(f"cannot tell whether the content changed since the check (无法确认检查之后内容有没有变): {next_step}")
+        note = f" (read error, 读取出错: {err})" if err else ""
+        why.append(f"cannot tell whether the content changed since the check (无法确认检查之后内容有没有变){note}: "
+                   f"{next_step}")
     elif now != checked:
         why.append("the worktree changed after the run's check and review (检查之后内容变了，先重新验收): "
                    f"{next_step}")
