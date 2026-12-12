@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -11,9 +12,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_projects import catalog, run_ccx, run_env  # noqa: E402
 
-from ccx import autonomy  # noqa: E402
+from ccx import autonomy, cli, delegate, ledger  # noqa: E402
 from ccx.config import load_config, paths, set_setting  # noqa: E402
-from ccx.workspace import make_worktree  # noqa: E402
+from ccx.workspace import full_tree, make_worktree  # noqa: E402
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
 
@@ -146,7 +147,8 @@ def repo_with_run(tmp_path, branch="work", lines=3, review="pass", check=True):
     p = paths()
     (p.runs / run_id).mkdir(parents=True)
     rec = {"run_id": run_id, "ok": True, "kind": None, "state": "done", "cwd": str(wt), "label": "add ys",
-           "check": {"cmd": "true", "passed": check, "exit": 0 if check else 1}, "review": {"verdict": review}}
+           "check": {"cmd": "true", "passed": check, "exit": 0 if check else 1}, "review": {"verdict": review},
+           "checked_tree": full_tree(wt)}
     (p.runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
     return repo, run_id
 
@@ -229,7 +231,8 @@ def repo_behind_upstream(tmp_path):
     p = paths()
     (p.runs / run_id).mkdir(parents=True)
     rec = {"run_id": run_id, "ok": True, "kind": None, "state": "done", "cwd": str(wt), "label": "add ys",
-           "check": {"cmd": "true", "passed": True, "exit": 0}, "review": {"verdict": "pass"}, **info}
+           "check": {"cmd": "true", "passed": True, "exit": 0}, "review": {"verdict": "pass"},
+           "checked_tree": full_tree(wt), **info}
     (p.runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
     return repo, run_id
 
@@ -333,7 +336,8 @@ def test_a_resumed_upstream_run_counts_only_the_sub_agents_change(tmp_path):
     p = paths()
     first = json.loads((p.runs / run_id / "run.json").read_text(encoding="utf-8"))
     resumed = write_rec("20261116-000100-up02", ok=True, kind=None, state="done", cwd=first["cwd"], label="add ys",
-                        check=first["check"], review=first["review"], resumed_from=run_id)
+                        check=first["check"], review=first["review"], checked_tree=first["checked_tree"],
+                        resumed_from=run_id)
     out = autonomy.merge(p, resumed["run_id"], L2)
     assert out["lines"] == 3 and out["files"] == ["a.py"], out
     assert any("missing 1 commit(s)" in x for x in out["why_not"]), out
@@ -345,7 +349,8 @@ def resume_of(run_id, new_id, **extra):
     """A record of `new_id` resuming `run_id` in the same worktree, as `ccx resume` writes it (no base of its own)."""
     first = json.loads((paths().runs / run_id / "run.json").read_text(encoding="utf-8"))
     return write_rec(new_id, ok=True, kind=None, state="done", cwd=first["cwd"], label=first["label"],
-                     check=first["check"], review=first["review"], resumed_from=run_id, **extra)
+                     check=first["check"], review=first["review"], checked_tree=first["checked_tree"],
+                     resumed_from=run_id, **extra)
 
 
 def test_a_resumed_run_merges_its_first_runs_branch(tmp_path):
@@ -403,3 +408,202 @@ def test_a_resume_chain_broken_before_the_branch_is_not_merged(tmp_path):
     assert any("cannot tell which branch this run worked on" in x and "is missing" in x for x in out["why_not"]), out
     assert not any("nothing changed" in x for x in out["why_not"]), out
     assert git(repo, "rev-parse", "HEAD") == before
+
+
+# ---- #1054: the check's and the review's verdicts go with the content they looked at ----
+
+def record_of(run_id):
+    return json.loads((paths().runs / run_id / "run.json").read_text(encoding="utf-8"))
+
+
+def refused(repo, run_id, why):
+    """Preview and --apply both refuse with `why`, and nothing is committed or merged."""
+    wt = Path(record_of(run_id)["cwd"])
+    before, tip = git(repo, "rev-parse", "HEAD"), git(wt, "rev-parse", "HEAD")
+    status = git(wt, "status", "--porcelain")
+    for apply in (False, True):
+        out = autonomy.merge(paths(), run_id, L2, apply=apply)
+        assert not out["can_merge"] and not out["merged"] and any(why in x for x in out["why_not"]), out
+    assert git(repo, "rev-parse", "HEAD") == before and git(wt, "rev-parse", "HEAD") == tip
+    assert git(wt, "status", "--porcelain") == status
+
+
+@pytest.mark.parametrize("change", ["edit", "new file", "delete", "commit"])
+def test_a_worktree_changed_after_the_check_is_not_merged(tmp_path, change):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    if change == "new file":
+        (wt / "later.py").write_text("z = 1\n", encoding="utf-8")
+    elif change == "delete":
+        (wt / "a.py").unlink()
+    else:
+        with (wt / "a.py").open("a", encoding="utf-8") as f:
+            f.write("z = 1\n")
+        if change == "commit":
+            git(wt, "commit", "-qam", "after the check")
+    refused(repo, run_id, "the worktree changed after the run's check and review")
+
+
+def test_the_snapshot_sees_a_same_size_edit_made_in_the_second_git_indexed_it(tmp_path):
+    git(tmp_path, "init", "-q")
+    f = tmp_path / "a.txt"
+    f.write_bytes(b"aaaa\n")
+    git(tmp_path, "add", "a.txt")
+    f.write_bytes(b"bbbb\n")          # same size, right after the index was written: only git's racy check sees it
+    time.sleep(1.1)
+    assert git(tmp_path, "ls-tree", full_tree(tmp_path), "a.txt").split()[2] == git(tmp_path, "hash-object", "a.txt")
+
+
+def test_committing_the_checked_content_unchanged_still_merges(tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    git(wt, "commit", "-qam", "the checked content, committed")
+    done = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert done["merged"], done
+
+
+def test_a_partial_result_is_not_merged(tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    write_rec(**{**record_of(run_id), "result": {"status": "partial"}})
+    refused(repo, run_id, "reported partial")
+
+
+def test_a_record_without_a_fingerprint_is_not_merged(tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    rec = record_of(run_id)
+    del rec["checked_tree"]
+    (paths().runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+    refused(repo, run_id, "cannot tell whether the content changed since the check")
+
+
+def work_repo(tmp_path):
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "work")
+    (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "init")
+    return repo
+
+
+def worktree_run(repo):
+    return ["run", "--from", "claude", "--to", "codex", "--tier", "T1", "--mode", "write", "--worktree",
+            "--cwd", str(repo), "--check", "python -c pass", "--review", "on", "add a file"]
+
+
+def test_a_run_records_the_tree_its_check_and_review_saw(tmp_path):
+    repo = work_repo(tmp_path)
+    env = run_env(tmp_path)
+    env["FAKE_TOUCH"] = "1"
+    code, out = run_ccx(env, *worktree_run(repo))
+    assert code == 0, out
+    rec = ledger.load_run(paths(), out["run_id"])
+    wt = Path(rec["cwd"])
+    assert rec["check"]["passed"] and rec["review"]["verdict"] == "pass", rec
+    assert rec["checked_tree"] and rec["checked_tree"] == full_tree(wt)
+    got = autonomy.merge(paths(), out["run_id"], L2)
+    assert got["can_merge"], got                        # a plain run is not held back by anything compared here
+    (wt / "later.py").write_text("z = 1\n", encoding="utf-8")
+    refused(repo, out["run_id"], "the worktree changed after the run's check and review")
+
+
+def run_here(tmp_path, monkeypatch, capsys):
+    """`ccx run --worktree` in this process (so a test can step into it), with the fake CLIs."""
+    repo = work_repo(tmp_path)
+    for k, v in {**run_env(tmp_path), "FAKE_TOUCH": "1"}.items():
+        if k.startswith(("CCX_", "FAKE_")):
+            monkeypatch.setenv(k, v)
+    code = cli.main(worktree_run(repo))
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0, out
+    return repo, ledger.load_run(paths(), out["run_id"])
+
+
+def test_a_change_between_the_check_and_the_end_of_the_run_is_not_verified(tmp_path, monkeypatch, capsys):
+    real = delegate.mark_run_end
+
+    def edit_then_mark(run_dir, cwd):                   # a step of the closing, after the check has passed
+        (Path(cwd) / "later.py").write_text("z = 1\n", encoding="utf-8")
+        real(run_dir, cwd)
+
+    monkeypatch.setattr(delegate, "mark_run_end", edit_then_mark)
+    repo, rec = run_here(tmp_path, monkeypatch, capsys)
+    assert rec["check"]["passed"] and "checked_tree" in rec and rec["checked_tree"] is None, rec
+    refused(repo, rec["run_id"], "cannot tell whether the content changed since the check")
+
+
+@pytest.mark.parametrize("works", [0, 1])              # fails at once, or only when the run closes
+def test_a_snapshot_that_fails_does_not_stop_the_run_from_closing(tmp_path, monkeypatch, capsys, works):
+    asked = []
+
+    def gone(cwd):
+        asked.append(cwd)
+        if len(asked) > works:
+            raise OSError("git is gone")
+        return full_tree(cwd)
+
+    monkeypatch.setattr(delegate, "full_tree", gone)
+    _, rec = run_here(tmp_path, monkeypatch, capsys)
+    assert len(asked) == works + 1, asked
+    assert rec["state"] == "finished" and rec["checked_tree"] is None, rec
+    rows = [json.loads(x) for x in paths().ledger.read_text(encoding="utf-8").splitlines()]
+    assert any(x.get("run_id") == rec["run_id"] for x in rows), rows
+
+
+@pytest.mark.parametrize("change", ["new", "edit", "delete", "committed", "nested"])
+def test_changes_under_an_unignored_ccx_folder_are_not_merged(tmp_path, change):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    f = wt / ("sub/.ccx/note.md" if change == "nested" else ".ccx/note.md")
+    if change in ("edit", "delete"):                    # the project tracks a file there
+        (repo / ".ccx").mkdir()
+        (repo / ".ccx" / "note.md").write_text("old\n", encoding="utf-8")
+        git(repo, "add", ".ccx/note.md")
+        git(repo, "commit", "-qm", "notes")
+        git(wt, "merge", "-q", "--ff-only", "work")
+    f.parent.mkdir(parents=True, exist_ok=True)
+    if change == "delete":
+        f.unlink()
+    else:
+        f.write_text("new\n", encoding="utf-8")
+    if change == "committed":
+        git(wt, "add", ".ccx/note.md")
+        git(wt, "commit", "-qm", "a note", "--", ".ccx/note.md")
+    refused(repo, run_id, "changes under .ccx/ that were not compared")
+
+
+def test_an_ignored_or_untouched_ccx_folder_does_not_hold_a_merge(tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    (repo / ".git" / "info" / "exclude").write_text(".ccx/\n", encoding="utf-8")
+    (wt / ".ccx").mkdir()
+    (wt / ".ccx" / "note.md").write_text("state\n", encoding="utf-8")
+    done = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert done["merged"], done
+    assert not (repo / ".ccx" / "note.md").exists()
+
+
+def test_a_change_made_while_apply_is_deciding_is_not_committed(tmp_path, monkeypatch):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    before, tip = git(repo, "rev-parse", "HEAD"), git(wt, "rev-parse", "HEAD")
+    real = autonomy._numstat
+
+    def count_then_edit(*a):                            # after the first comparison, before the commit
+        got = real(*a)
+        (wt / "later.py").write_text("z = 1\n", encoding="utf-8")
+        return got
+
+    monkeypatch.setattr(autonomy, "_numstat", count_then_edit)
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert not out["merged"] and not out["can_merge"], out
+    assert any("the worktree changed after" in x for x in out["why_not"]), out
+    assert git(repo, "rev-parse", "HEAD") == before and git(wt, "rev-parse", "HEAD") == tip
+
+
+def test_a_refusal_for_content_says_what_to_do_next(tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    (wt / "later.py").write_text("z = 1\n", encoding="utf-8")
+    why = " ".join(autonomy.merge(paths(), run_id, L2)["why_not"])
+    assert f'git -C "{wt}" status' in why and f"ccx resume {run_id}" in why and "#1071" in why, why

@@ -1095,9 +1095,11 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
 
 
 def full_tree(cwd: Path) -> str | None:
-    """A git tree object of the working tree as it is now, new untracked files included (.gitignore'd files and
-    .ccx/ left out), built in a throwaway index: the real index, the files and HEAD stay as they are. Used by
-    [review] fix_rereview = "focus" (end.json); undo.json is never touched by it."""
+    """A git tree object of the working tree as it is now, new untracked files included, built in a throwaway index:
+    the real index, the files and HEAD stay as they are. Left out: .gitignore'd files, and every `.ccx/` folder (an
+    untracked one is absent, a tracked file there keeps its indexed version). None when git can't answer. Used by
+    [review] fix_rereview = "focus" (end.json) and by the L2 merge's checked_tree (#1054); undo.json is never touched
+    by it."""
     import shutil
     import tempfile
     rc, top = _git(cwd, "rev-parse", "--show-toplevel")
@@ -1110,14 +1112,17 @@ def full_tree(cwd: Path) -> str | None:
         if rc == 0 and real:
             src = Path(real) if Path(real).is_absolute() else Path(top) / real
             if src.is_file():
-                shutil.copyfile(src, idx)          # its stat cache: only changed files are hashed again
+                # its stat cache: only changed files are hashed again. copy2 keeps the index's own mtime, which is
+                # how git knows to re-read a file edited in the same second the index was written (#1054)
+                shutil.copy2(src, idx)
         env = {**os.environ, "GIT_INDEX_FILE": str(idx)}
 
         def g(*args: str) -> tuple[int, str]:
             r = subprocess.run([exe_path("git"), *args], cwd=top, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", stdin=subprocess.DEVNULL, env=env)
             return r.returncode, r.stdout.strip()
-        if g("add", "-A", "--", ".", ":(exclude).ccx", ":(exclude,glob)**/.ccx/**")[0] != 0:
+        # the glob alone: a literal ":(exclude).ccx" makes `git add` exit 1 when .ccx/ is ignored (#1054)
+        if g("add", "-A", "--", ".", ":(exclude,glob)**/.ccx/**")[0] != 0:
             return None
         rc, tree = g("write-tree")
         return tree if rc == 0 and tree else None

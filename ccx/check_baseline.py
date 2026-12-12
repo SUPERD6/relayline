@@ -267,8 +267,10 @@ def sensitivity(check: dict, baseline: dict) -> dict:
 class Checks:
     """One baseline per distinct command; each actual attempt retains its own check and log paths."""
     def __init__(self, cfg: dict, cwd: Path, run_dir: Path, record: dict, runner, enabled: bool, *,
-                 start: dict | None = None, mark_attempt: bool = True, stop_file: Path | None = None):
+                 start: dict | None = None, mark_attempt: bool = True, stop_file: Path | None = None,
+                 snapshot=None):
         self.cwd, self.run_dir, self.record, self.runner = cwd, run_dir, record, runner
+        self.snapshot, self.tree = snapshot, None   # #1054: snapshot(cwd) as the latest check left it
         self.timeout = int(cfg["defaults"].get("check_timeout_sec", 900))
         self.sensitivity = (cfg.get("check") or {}).get("sensitivity", "off")
         self.on_fail = (cfg.get("check") or {}).get("baseline") == "on_fail"
@@ -289,6 +291,8 @@ class Checks:
             kwargs["stop_file"] = self.stop_file
         check = self.runner(cmd, self.cwd, self.timeout, log_dir=self.run_dir,
                             log_name=f"check.{len(checks) + 1}", **kwargs)
+        if self.snapshot is not None:        # at once: a baseline run, the review and the closing all come after
+            self.tree = self.snapshot(self.cwd)
         checks.append(check)
         # With baseline mode off, delegate retains its original failure-only timing field.
         if self.start is not None and self.mark_attempt and self.record.get("attempts"):
