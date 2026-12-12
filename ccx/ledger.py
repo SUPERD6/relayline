@@ -549,9 +549,11 @@ def repair(p: Paths, apply: bool = False) -> dict:
     recs = []
     for f in sorted(p.runs.glob("*/run.json")) if p.runs.exists() else []:
         try:
-            recs.append((f, json.loads(f.read_text(encoding="utf-8"))))
+            rec = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
+        if isinstance(rec, dict):        # valid JSON that is not an object (#1082): unreadable, left alone
+            recs.append((f, rec))
     recs.sort(key=lambda x: x[1].get("ts") or 0)
     seen, changed, fixed = {}, [], []
     for f, rec in recs:
