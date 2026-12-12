@@ -531,9 +531,34 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     note = {"note": "merged locally only: pushing and any PR into main still follow the project's rules"}
     if not where["warning"]:     # into target on top of head0: `from` is head0, the merge's own first parent
         return {**out, "merged": True, "head": where["head"],
-                "undo": f"git -C \"{repo}\" reset --keep {where['from']}", **note}
-    # no `undo` key then: it would be a `reset --keep` without a branch, wrong once the project is on another one
+                "undo": undo_text(repo, where["into"], where["head"], where["from"]), **note}
+    # no `undo` key then: where it went is not what was confirmed, and its text would name the wrong branch
     return {**out, "merged": True, "head": where["head"], "into": where["into"], "warning": where["warning"], **note}
+
+
+def _word(s: str) -> str:
+    """A branch name as one shell word: bare when it has only plain characters, else in double quotes (a ref name may
+    hold `$`, a backtick or a quote)."""
+    if s and not s.startswith("-") and all(c.isalnum() or c in "._/+@=:,-" for c in s):
+        return s
+    return '"' + "".join("\\" + c if c in '"$`\\' else c for c in s) + '"'
+
+
+def undo_text(repo: Path, into: str, head: str, frm: str) -> str:
+    """#1125: how to take the merge back, for the person to read (nothing here runs it). Every `git` line stands alone
+    and names the branch: a bare `reset --keep` works on whatever is checked out when it is run, and drops commits made
+    since. `revert -m 1` is always safe (a new commit that reverses the merge, nothing lost); the `reset --keep` is
+    only for a branch that still ends at the merge commit `head`, on top of `frm` (the merge's first parent)."""
+    g, b = f'git -C "{repo}"', _word(into)
+    return (f"merged into branch {into} as merge commit {head[:12]}; to take it back, run the git lines below "
+            f"(这次合并落在分支 {into} 上，合并提交 {head[:12]}；撤回就运行下面的 git 行). Always safe, adds one commit "
+            f"that reverses the merge and drops nothing, also if {into} has new commits since "
+            f"(总是安全，只新增一个提交来反向合并，分支上之后有新提交也不丢):\n"
+            f"{g} switch {b}\n{g} revert -m 1 {head}\n"
+            f"Only while {into} still ends at {head[:12]} (`{g} rev-parse {b}` prints it, nothing was committed there "
+            f"since), to go back to before the merge and keep uncommitted edits "
+            f"(只有分支还停在这次合并提交上才用，回到合并之前，未提交的改动保留):\n"
+            f"{g} switch {b}\n{g} reset --keep {frm}")
 
 
 def already_in(repo: Path, sha: str, target: str, head0: str) -> str | None:
