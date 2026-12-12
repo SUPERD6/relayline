@@ -133,6 +133,7 @@ class TestContinueDepthKept(Base):
     def test_a_continued_run_still_adds_one(self):
         rid = self.chain(2)                         # chain() asserts the depth of its last run (2)
         self.assertEqual(self.find(), rid)          # depth 2: the next task may still join the session
+
     def side_answer(self, rid):
         """A board message answered in the sub-session of rid (board.resume_answer's request): -> its record."""
         import os
