@@ -539,6 +539,33 @@ def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
     out["ledger_backup"] = str(bak)
 
 
+def _is_num(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _repairable(rec) -> bool:
+    """Only whether `repair`'s loop can read this run.json without raising (#1102): the fields it touches have the
+    shape it expects. It does not judge whether the record is otherwise sound. A bool is not taken as a number."""
+    if not isinstance(rec, dict):
+        return False
+    attempts = rec.get("attempts", [])
+    if not isinstance(attempts, list) or not (not rec.get("ts") or _is_num(rec["ts"])):
+        return False
+    for a in attempts:
+        if not isinstance(a, dict):
+            return False
+        if a.get("ae_usd") is not None and not _is_num(a["ae_usd"]):
+            return False
+        if a.get("session_id") is not None and not isinstance(a["session_id"], str):
+            return False
+        for key, names in (("usage", ("input_tokens", "cached_input_tokens", "output_tokens")),
+                           ("codex_total", ("input", "cached", "output"))):   # the keys the loop reads; a None would raise
+            v = a.get(key)
+            if v and (not isinstance(v, dict) or not all(_is_num(v.get(n, 0)) for n in names)):
+                return False
+    return True
+
+
 def repair(p: Paths, apply: bool = False) -> dict:
     """Re-count Codex attempts written before ccx counted only the growth of a resumed session (`codex exec
     resume` reports the session's running total). Dry run unless apply; idempotent (fixed attempts carry
@@ -550,9 +577,9 @@ def repair(p: Paths, apply: bool = False) -> dict:
     for f in sorted(p.runs.glob("*/run.json")) if p.runs.exists() else []:
         try:
             rec = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):    # ValueError: bad JSON, an over-long integer (#1087), bytes that are not UTF-8
             continue
-        if isinstance(rec, dict):        # valid JSON that is not an object (#1082): unreadable, left alone
+        if _repairable(rec):        # not an object (#1082) or fields the loop below cannot read (#1102): left alone
             recs.append((f, rec))
     recs.sort(key=lambda x: x[1].get("ts") or 0)
     seen, changed, fixed = {}, [], []
@@ -574,7 +601,7 @@ def repair(p: Paths, apply: bool = False) -> dict:
                 touched = True
             a["codex_total"] = total
             seen[sid] = total
-        if touched:
+        if touched and isinstance(rec.get("run_id"), str):     # no run_id: it cannot be matched to a row, so it is not rewritten
             after = sum(a.get("ae_usd") or 0 for a in rec["attempts"])
             changed.append({"run_id": rec["run_id"], "ae_before": round(before, 5), "ae_after": round(after, 5)})
             fixed.append((f, rec))
