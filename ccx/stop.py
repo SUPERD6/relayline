@@ -72,7 +72,9 @@ def _request(run_dir, host: str) -> None:
 
 def _no_record_yet(p: Paths, run_id: str) -> bool:
     """#1049: `run_id` names a run folder that has no run.json (yet). Only a folder of its own directly under p.runs:
-    "", "." or ".." name p.runs or its parents (on Windows trailing dots and spaces are dropped from a path too)."""
+    "", "." or ".." name p.runs or its parents (on Windows trailing dots and spaces are dropped from a path too).
+    Not ability._run_dir's test: that lets a trailing dot or space through ("<id>." opens <id> on Windows). A ":" needs
+    no rule here: after a drive letter d.name differs, otherwise it names a stream, never another run's folder."""
     d = p.runs / run_id
     return d.name == run_id == run_id.strip(" .") and d.is_dir() and not (d / "run.json").exists()
 
@@ -92,7 +94,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
                     "why": "stop requested. The run has just started (it has not written its record yet): it will not "
                            "start the sub-agent, and ends as user_stopped (or as refused / not_delegated, when it was "
                            "not going to start one anyway). If no record ever appears, its ccx process ended before "
-                           f"writing one and nothing is running. See `ccx show {run_id}` once the record is there."}
+                           f"writing one and nothing is running. Follow it with `ccx show {run_id} --wait`."}
     rec = ledger.load_run(p, run_id)
     if rec.get("state") != "running":
         fix = _running_fix_round(p, rec)

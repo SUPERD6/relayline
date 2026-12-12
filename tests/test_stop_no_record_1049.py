@@ -34,6 +34,7 @@ def test_a_folder_without_a_record_gets_the_request_and_nothing_is_closed(hub):
         out = stop(hub, RID, wait=1)
     assert (out["run_id"], out["requested"], out["stopped"], out["killed"]) == (RID, True, False, False)
     assert out["state"] == "running" and "has just started" in out["why"] and "resume" not in out
+    assert f"ccx show {RID} --wait" in out["why"]                       # plain `ccx show` needs the record
     kt.assert_not_called()
     assert (d / "stop.request").exists()
     assert sorted(f.name for f in d.iterdir()) == ["stop.request"]       # no record, no final.lock
@@ -46,6 +47,29 @@ def test_what_is_not_a_run_folder_is_still_no_run(hub, rid):
     with pytest.raises(FileNotFoundError, match="no ccx run"):
         stop(hub, rid, wait=1)
     assert list(hub.hub.rglob("stop.request")) == []
+
+
+@pytest.mark.parametrize("rid", [RID + ".", RID + " ", RID + ":x"])
+def test_another_spelling_of_an_existing_run_folder_is_no_run(hub, rid):
+    d = hub.runs / RID                   # Windows drops a trailing dot or space: these would open this folder
+    d.mkdir(parents=True)
+    with pytest.raises(FileNotFoundError, match="no ccx run"):
+        stop(hub, rid, wait=1)
+    assert not (d / "stop.request").exists()
+
+
+def printed_run(lines):
+    """The one printed line that is a JSON object with a run_id (a command may print other lines too)."""
+    found = []
+    for line in lines:
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and "run_id" in value:
+            found.append(value)
+    assert len(found) == 1, lines
+    return found[0]
 
 
 def test_a_record_written_while_the_request_goes_in_is_handled_as_a_record(hub):
@@ -68,14 +92,16 @@ class TestStopBeforeTheRecord(StopEnv):
         out = []
         with mock.patch.dict(os.environ, {**self.env, "FAKE_LOG": str(self.log)}), \
                 mock.patch.object(common, "detach") as detach, \
-                mock.patch("builtins.print", lambda *a, **k: out.append(a[0]) if not k.get("file") else None):
+                mock.patch("builtins.print",
+                           lambda *a, **k: out.append(" ".join(map(str, a))) if not k.get("file") else None):
             self.assertEqual(cli.main(["run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna",
                                        "--effort", "low", "--no-ab", "--bg", "implement x"]), 0)
-            run_id = json.loads(out.pop())["run_id"]
+            run_id = printed_run(out)["run_id"]
+            out.clear()
             self.assertFalse((self.run_dir(run_id) / "run.json").exists())     # the detached child writes it later
             code = cli.main(["stop", run_id])
         detach.assert_called_once()
-        answer = json.loads(out.pop())
+        answer = printed_run(out)
         self.assertEqual((code, answer.get("requested")), (0, True), answer)
         self.assertTrue((self.run_dir(run_id) / "stop.request").exists())
 
