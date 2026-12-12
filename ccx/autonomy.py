@@ -186,6 +186,12 @@ def _numstat(wt: Path, base: str) -> tuple[int, list[str]]:
     return lines, files
 
 
+def _next_step(wt: Path, run_id: str) -> str:
+    return (f"see what changed with `git -C \"{wt}\" status`, then merge it yourself, or `ccx resume {run_id} "
+            "\"<follow-up>\" --review on` to run the check and review again and merge that run (after an edit made "
+            "outside a run, that review sees only what the resume itself changes, #1071)")
+
+
 def _unverified(rec: dict, wt: Path, base: str | None, run_id: str) -> list[str]:
     """#1054: why the run's check and review don't speak for what a merge would bring in; [] when nothing says so."""
     from .workspace import full_tree
@@ -200,9 +206,7 @@ def _unverified(rec: dict, wt: Path, base: str | None, run_id: str) -> list[str]
         why.append("there are changes under .ccx/ that were not compared (.ccx/ 下有没被比对的改动，先忽略它或自己看过再合): "
                    "ignore it (a `.ccx/` line in the file `git rev-parse --git-path info/exclude` points to changes "
                    "nothing in the worktree), or look them over and merge it yourself")
-    next_step = (f"see what changed with `git -C \"{wt}\" status`, then merge it yourself, or `ccx resume {run_id} "
-                 "\"<follow-up>\" --review on` to run the check and review again and merge that run (after an edit made "
-                 "outside a run, that review sees only what the resume itself changes, #1071)")
+    next_step = _next_step(wt, run_id)
     checked = rec.get("checked_tree")
     now = full_tree(wt) if checked else None
     if not now:
@@ -303,10 +307,25 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     moved = _unverified(rec, wt, since, run_id)   # #1054: again, the comparison being the last step before the commit
     if moved:
         return {**out, "can_merge": False, "why_not": moved}
-    err = commit_worktree(wt, f"ccx run {run_id}: {rec.get('label') or 'sub-agent changes'}")
-    if err:
-        return {**out, "can_merge": False, "why_not": [f"could not commit the worktree: {err}"]}
-    m = merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)")
+    sha, err = commit_sha(wt, f"ccx run {run_id}: {rec.get('label') or 'sub-agent changes'}")
+    if err is not None or sha is None:
+        return {**out, "can_merge": False, "why_not": [f"could not commit the worktree: {err or 'unknown'}"]}
+    # #1077: the comparison above is a look at the working tree; writes landing between it and the commit are
+    # committed too. So the last word is on the commit itself, and that commit (by sha) is what gets merged. A
+    # mismatch leaves the commit on the branch: nothing is rolled back or deleted.
+    same = committed_matches(wt, sha, rec.get("checked_tree") or "")
+    if same is not True:
+        look = f"the commit {sha[:12]} stays on {branch}: look at it with `git -C \"{wt}\" show {sha[:12]}`; "
+        if same is None:
+            head = "cannot tell what was committed (无法确认提交的内容)"
+        else:
+            head = ("what was committed is not what the check and review saw "
+                    "(提交的内容和检查过的不一致，没合并): the worktree changed while it was being committed, or a "
+                    "commit hook changed it")
+            look += (f"what came in after the check: `git -C \"{wt}\" diff {str(rec.get('checked_tree'))[:12]} "
+                     f"{sha[:12]}`; ")
+        return {**out, "can_merge": False, "why_not": [f"{head}; {look}{_next_step(wt, run_id)}"]}
+    m = merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
     if not m["merged"]:
         return {**out, "can_merge": False, "why_not": [f"merge failed, aborted: {m['error']}"]}
     prev, head = m["prev"], m["head"]
@@ -422,22 +441,68 @@ def _ident(repo: Path) -> list[str]:
     return [] if rc == 0 and email else ["-c", "user.name=ccx", "-c", "user.email=ccx@localhost"]
 
 
+def commit_sha(wt: Path, message: str, ident: bool = False) -> tuple[str | None, str | None]:
+    """Commit whatever the worktree still has uncommitted (a piece's work is normally committed already) and say
+    which commit that leaves it on. -> (sha of the worktree's HEAD, None), or (None, why it could not: never empty).
+    #1077: the untracked files are listed with --untracked-files=all, so `status.showUntrackedFiles=no` cannot hide a
+    new file from the commit; a failed `git add -A` stops here instead of committing what it left staged. HEAD is
+    read before anything is committed: with nothing to commit that is the answer, otherwise the new commit's parent
+    must be it (a commit that came and went on the branch meanwhile would leave its history in the merge)."""
+    rc, pre = _git(wt, "rev-parse", "HEAD")
+    if rc != 0 or not pre:
+        return None, f"cannot read the worktree's HEAD: {pre[-300:] or 'no output'}"
+    rc, wdirty = _git(wt, "status", "--porcelain", "--untracked-files=all")
+    if rc != 0:
+        return None, f"cannot read the worktree's status: {wdirty[-300:] or 'no output'}"
+    if not wdirty:
+        return pre, None
+    rc, msg = _git(wt, "add", "-A")
+    if rc != 0:
+        return None, f"git add -A failed: {msg[-300:] or f'exit {rc}, no output'}"
+    rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", message)
+    if rc != 0:
+        return None, msg[-300:] or f"git commit failed (exit {rc}, no output)"
+    rc, sha = _git(wt, "rev-parse", "HEAD")
+    if rc != 0 or not sha:
+        return None, f"cannot read the worktree's HEAD after committing: {sha[-300:] or 'no output'}"
+    # the new commit must have exactly one parent, the HEAD read before committing; asked of `sha` itself, not of
+    # whatever HEAD is by now
+    rc, row = _git(wt, "rev-list", "--parents", "-n", "1", sha)
+    ids = row.split() if rc == 0 else []
+    if not ids:
+        return None, f"cannot read the new commit's parents: {row[-300:] or f'exit {rc}, no output'}"
+    if ids != [sha, pre]:
+        n = len(ids) - 1
+        what = f"the new commit has {n} parents" if n > 1 else f"the new commit {sha[:12]} does not sit on {pre[:12]}"
+        return None, (f"the branch moved while the worktree was being committed, or a commit hook made another commit "
+                      f"({what}): the commit stays, nothing is merged")
+    return sha, None
+
+
 def commit_worktree(wt: Path, message: str, ident: bool = False) -> str | None:
     """Commit whatever the worktree still has uncommitted (a piece's work is normally committed already).
     -> None, or why it could not."""
-    _, wdirty = _git(wt, "status", "--porcelain")
-    if not wdirty:
+    return commit_sha(wt, message, ident)[1]
+
+
+def committed_matches(wt: Path, sha: str, checked: str) -> bool | None:
+    """#1077: is what commit `sha` holds the content the run's check and review saw (`checked` = checked_tree)?
+    True / False, or None when git cannot say. Only the whole tree's id counts: `_unverified` has already refused
+    anything under `.ccx/` that differs (before the commit), and checked_tree keeps a tracked `.ccx/` file as
+    indexed, so a tree that passed it is the same id as the commit unless something was written since; a write under
+    `.ccx/` in that window is committed by `git add -A` and must not be excused."""
+    rc, tree = _git(wt, "rev-parse", f"{sha}^{{tree}}")
+    if rc != 0 or not tree:
         return None
-    _git(wt, "add", "-A")
-    rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", message)
-    return None if rc == 0 else msg[-300:]
+    return tree == checked
 
 
-def merge_branch(repo: Path, branch: str, message: str, ident: bool = False) -> dict:
+def merge_branch(repo: Path, branch: str, message: str, ident: bool = False, ref: str | None = None) -> dict:
     """`git merge --no-ff branch` into what repo has checked out; on failure the merge is aborted, so the
-    project is as it was. -> {merged, prev, head, conflicts: [files], error}"""
+    project is as it was. `ref` (a commit sha) merges that commit instead of whatever the branch is at by then, the
+    message still names the branch (#1077). -> {merged, prev, head, conflicts: [files], error}"""
     _, prev = _git(repo, "rev-parse", "HEAD")
-    rc, msg = _git(repo, *(_ident(repo) if ident else []), "merge", "--no-ff", "-m", message, branch)
+    rc, msg = _git(repo, *(_ident(repo) if ident else []), "merge", "--no-ff", "-m", message, ref or branch)
     if rc != 0:
         _, unmerged = _git(repo, "diff", "--name-only", "--diff-filter=U")
         _git(repo, "merge", "--abort")
