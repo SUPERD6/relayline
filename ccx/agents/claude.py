@@ -192,6 +192,8 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
             out.session_id = ev["session_id"]
         if ev.get("type") == "rate_limit_event":
             info = ev.get("rate_limit_info") or ev
+            if not isinstance(info, dict):      # a string / list there says nothing; read the event itself (#1109)
+                info = ev
             if str(info.get("status", "")).lower() in ("rejected", "exceeded", "blocked"):
                 out.kind = "quota"
             out.retry_after = info.get("resetsAt") or info.get("resets_at") or out.retry_after
