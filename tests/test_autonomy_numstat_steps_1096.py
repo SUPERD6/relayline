@@ -21,7 +21,9 @@ def fail_step(monkeypatch, step):
     def fake(cwd, *args, env=None):
         if args and args[0] == step and env and "GIT_INDEX_FILE" in env:
             hit.append(args)
-            return 128, "fatal: unable to write new index file"
+            # a long run of warnings first, the real reason last (as git prints it)
+            return 128, ("warning: LF will be replaced by CRLF in some/file.txt\n" * 12
+                         + "fatal: unable to write new index file")
         return real(cwd, *args, env=env)
 
     monkeypatch.setattr(autonomy, "_git", fake)
