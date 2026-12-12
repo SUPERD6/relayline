@@ -785,7 +785,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         v = allowlist.verdict(cfg, requested["agent"], requested["model"])
         if not v["allowed"]:
             req.allowlist_note = note
-            raise ModelNotAllowed(f"{_first_step(req, requested)} {v['why']}")
+            raise ModelNotAllowed(f"{_first_step(req, requested)} {v['why']}", v.get("wanted"))
     planned = plan
     plan, cheap_dispatch = dispatch.prepare(req, cfg, plan, max_esc)
     if allow is not None and cheap_dispatch and not allow(plan[0]["agent"], plan[0]["model"]):
@@ -800,7 +800,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
                             for x in plan if x not in kept]
         if not kept:
             v = allowlist.verdict(cfg, plan[0]["agent"], plan[0]["model"])
-            raise ModelNotAllowed(f"{_first_step(req, requested)} {v['why']}")
+            raise ModelNotAllowed(f"{_first_step(req, requested)} {v['why']}", v.get("wanted"))
         plan = kept
         # a note only when the list concerns an agent this plan uses: a Claude run under a list for Codex says nothing
         if note["removed"] or any(x["agent"] in note["limited"] for x in plan):
@@ -1981,7 +1981,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         except ModelNotAllowed as e:       # #1059: the fix round's first rung is outside security.allowed_models
             # nothing started: like a capped fix round, the review's issues stay the final result (kind review_issues)
             record["model_allowlist"] = {"step": "the fix round after the review", "agent": req.to,
-                                         "why": str(e), "action": "stop"}
+                                         "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"}
             _write_record(run_dir, record)
             return record
         fix["review_of"], fix["first_review"] = run_id, record["review"]

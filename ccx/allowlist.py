@@ -9,7 +9,12 @@ from __future__ import annotations
 
 
 class ModelNotAllowed(ValueError):
-    """A run wanted a model that security.allowed_models does not list (raised by callers, not by this module)."""
+    """A run wanted a model that security.allowed_models does not list (raised by callers, not by this module).
+    `wanted` is that model (None when the caller did not say); str(e) is the message alone."""
+
+    def __init__(self, message: str = "", wanted: str | None = None):
+        super().__init__(message)
+        self.wanted = wanted
 
 
 def parse_entry(entry) -> tuple[str, str]:

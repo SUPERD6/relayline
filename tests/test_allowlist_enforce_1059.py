@@ -344,10 +344,10 @@ class TestStrictEscalate(Base):
         self.assertEqual(rec.get("review_round", 0), 0)
         gate = rec["model_allowlist"]
         self.assertEqual((gate["action"], gate["step"]), ("stop", "the fix round after the review"))
+        self.assertEqual(gate["wanted"], SOL)
         self.assertIn("security.allowed_models", gate["why"])
         self.assertIn("strict_escalate", gate["why"])
         self.assertEqual(self.models("codex"), [self.CHEAP])             # only the outer run ever started
-
 
 
 # ---- 9: --bg ---------------------------------------------------------------------------------------------------
@@ -520,9 +520,11 @@ def _normalise(obj, roots):
 
 class TestNoListNoChange(Base):
     # The snapshot (tests/data/allowlist_dry_run_1059.json) is what `collect()` below printed on the commit before this
-    # change (8505c502, origin/main): check that commit out in a clean tree, run `collect()` there (the same fake CLIs,
-    # a fresh hub), pass the result through `_normalise` and write it with json.dumps(indent=2, ensure_ascii=False).
-    # Regenerate it only for a change of the output that is meant to happen without a list.
+    # change (8505c502, origin/main). `collect()` and `_normalise` exist only in this file, so to regenerate it: check
+    # that commit out in a clean tree, copy this test file into it, run `collect()` there (the same fake CLIs, a fresh
+    # hub), and write the result with json.dumps(indent=1, ensure_ascii=False). The file now in the repo is that raw
+    # output with the VOLATILE keys (see above) removed, which is also what `_normalise` does to the output now
+    # compared. Regenerate it only for a change of the output that is meant to happen without a list.
     COMMON = ("--no-ab", "--review", "off", "--new", "--context", "off")
 
     def dry(self, *args, env=None):
