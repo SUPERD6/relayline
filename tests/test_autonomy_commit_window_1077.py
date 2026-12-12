@@ -1,6 +1,7 @@
 """#1077: the L2 merge brings in the commit it just made, and only if that commit holds what the check and review
 saw. The window between the last comparison and `git commit` is closed by comparing the committed tree. Fake
 CLIs only (none needed here), git in temp folders."""
+import json
 import sys
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from test_autonomy import L2, _git_identity, git, record_of, repo_with_run  # no
 
 from ccx import autonomy  # noqa: E402
 from ccx.config import paths  # noqa: E402
+from ccx.workspace import full_tree  # noqa: E402
 
 
 def write_during(monkeypatch, wt, before_step, action):
@@ -51,8 +53,9 @@ def test_a_write_after_the_add_stays_out_of_the_commit_and_the_merge_is_of_the_c
     def edit():
         with (wt / "a.py").open("a", encoding="utf-8") as f:
             f.write("z = 1\n")
-    write_during(monkeypatch, wt, ("commit",), edit)     # after `git add -A`: committed only if it was staged
+    done = write_during(monkeypatch, wt, ("commit",), edit)     # after `git add -A`: committed only if it was staged
     out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert done, "the write was not injected"
     # the edit came after the add, so the commit still holds the checked content: merged without it
     assert out["merged"], out
     assert "z = 1" not in git(repo, "show", "HEAD:a.py")
@@ -63,15 +66,17 @@ def test_a_failed_git_add_is_not_committed_or_merged(tmp_path, monkeypatch):
     repo, run_id = repo_with_run(tmp_path)
     wt = Path(record_of(run_id)["cwd"])
     before, tip = git(repo, "rev-parse", "HEAD"), git(wt, "rev-parse", "HEAD")
-    real = autonomy._git
+    real, seen = autonomy._git, []
 
     def failing(cwd, *args, **kw):
         if not kw.get("env") and Path(cwd) == wt and args[:2] == ("add", "-A"):
+            seen.append(1)
             return 1, "fatal: unable to create index.lock"
         return real(cwd, *args, **kw)
 
     monkeypatch.setattr(autonomy, "_git", failing)
     out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert seen, "the failure was not injected"
     assert not out["merged"] and not out["can_merge"], out
     assert any("could not commit the worktree" in x and "git add -A failed" in x for x in out["why_not"]), out
     assert git(repo, "rev-parse", "HEAD") == before and git(wt, "rev-parse", "HEAD") == tip
@@ -100,10 +105,11 @@ def test_work_committed_already_is_merged_at_the_commit_that_was_checked(tmp_pat
     wt = Path(record_of(run_id)["cwd"])
     git(wt, "commit", "-qam", "the checked content, committed")
     picked = git(wt, "rev-parse", "HEAD")
-    real = autonomy.committed_matches
+    real, injected = autonomy.committed_matches, []
 
     def late_commit(w, sha, checked):
         ok = real(w, sha, checked)
+        injected.append(1)
         (wt / "later.py").write_text("z = 1\n", encoding="utf-8")
         git(wt, "add", "later.py")
         git(wt, "commit", "-qm", "someone adds a commit right after")
@@ -111,8 +117,9 @@ def test_work_committed_already_is_merged_at_the_commit_that_was_checked(tmp_pat
 
     monkeypatch.setattr(autonomy, "committed_matches", late_commit)
     out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert injected, "the later commit was not injected"
     assert out["merged"], out
-    assert not (repo / "later.py").exists()                                       # not merged
+    assert not (repo / "later.py").exists()                                      # not merged
     assert git(repo, "rev-parse", "HEAD^2") == picked                              # the merge's second parent
     assert (wt / "later.py").exists() and git(wt, "rev-parse", "HEAD") != picked   # and it stays on the branch
 
@@ -131,20 +138,109 @@ def test_work_committed_already_but_changed_by_a_later_commit_is_not_merged(tmp_
     assert git(repo, "rev-parse", "HEAD") == before
 
 
+def track_ccx_file(repo, run_id, wt):
+    """A `.ccx/notes.md` tracked on the project's branch (`git add -f`) and in the worktree, with the run's
+    fingerprint taken again after it."""
+    (repo / ".ccx").mkdir(exist_ok=True)
+    (repo / ".ccx" / "notes.md").write_text("n\n", encoding="utf-8")
+    git(repo, "add", "-f", ".ccx/notes.md")
+    git(repo, "commit", "-qm", "tracked .ccx")
+    git(wt, "merge", "-q", "--ff-only", git(repo, "rev-parse", "HEAD"))
+    rec = record_of(run_id)
+    rec["checked_tree"] = full_tree(wt)
+    (paths().runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+
+
 @pytest.mark.parametrize("tracked", [False, True])
-def test_a_ccx_folder_does_not_make_the_committed_tree_look_different(tmp_path, tracked):
+def test_a_ccx_folder_the_run_did_not_touch_does_not_stop_the_merge(tmp_path, tracked):
+    """The whole-tree comparison takes a tracked `.ccx/` file as indexed, so an untouched one is no difference."""
     repo, run_id = repo_with_run(tmp_path)
     wt = Path(record_of(run_id)["cwd"])
-    if tracked:                        # a tracked .ccx/ file the run did not touch: the trees agree
-        (repo / ".ccx").mkdir()
-        (repo / ".ccx" / "notes.md").write_text("n\n", encoding="utf-8")
-        git(repo, "add", "-f", ".ccx/notes.md")
-        git(repo, "commit", "-qm", "tracked .ccx")
-        git(wt, "merge", "-q", "--ff-only", git(repo, "rev-parse", "HEAD"))
-        from ccx.workspace import full_tree
-        rec = record_of(run_id)
-        rec["checked_tree"] = full_tree(wt)
-        import json
-        (paths().runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+    if tracked:
+        track_ccx_file(repo, run_id, wt)
     out = autonomy.merge(paths(), run_id, L2, apply=True)
     assert out["merged"], out
+
+
+def test_a_write_to_a_tracked_ccx_file_in_the_window_is_not_merged(tmp_path, monkeypatch):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    track_ccx_file(repo, run_id, wt)
+    before = git(repo, "rev-parse", "HEAD")
+    done = write_during(monkeypatch, wt, ("add", "-A"),
+                        lambda: (wt / ".ccx" / "notes.md").write_text("changed in the window\n", encoding="utf-8"))
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert done, "the write was not injected"
+    assert not out["merged"] and any("not what the check and review saw" in x for x in out["why_not"]), out
+    assert git(repo, "rev-parse", "HEAD") == before and git(repo, "show", "HEAD:.ccx/notes.md") == "n"
+
+
+def test_a_new_ccx_file_in_the_window_is_not_merged(tmp_path, monkeypatch):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    before = git(repo, "rev-parse", "HEAD")
+
+    def write():
+        (wt / ".ccx").mkdir(exist_ok=True)
+        (wt / ".ccx" / "autonomy.toml").write_text('level = "L2"\n', encoding="utf-8")
+    done = write_during(monkeypatch, wt, ("add", "-A"), write)
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert done, "the write was not injected"
+    assert not out["merged"] and any("not what the check and review saw" in x for x in out["why_not"]), out
+    assert git(repo, "rev-parse", "HEAD") == before and not (repo / ".ccx").exists()
+
+
+def test_a_commit_that_fails_without_a_word_is_an_error_not_a_success(tmp_path, monkeypatch):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    before, tip = git(repo, "rev-parse", "HEAD"), git(wt, "rev-parse", "HEAD")
+    real, seen = autonomy._git, []
+
+    def silent(cwd, *args, **kw):
+        if not kw.get("env") and Path(cwd) == wt and "commit" in args:
+            seen.append(1)
+            return 1, ""                   # a hook that prints nothing and exits 1
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(autonomy, "_git", silent)
+    err = autonomy.commit_worktree(wt, "x")                  # what `ccx q accept` calls
+    assert seen and err and "git commit failed" in err, err
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert len(seen) == 2, "the commit was not stubbed in the merge"
+    assert not out["merged"] and any("could not commit the worktree" in x and "git commit failed" in x
+                                     for x in out["why_not"]), out
+    assert git(repo, "rev-parse", "HEAD") == before and git(wt, "rev-parse", "HEAD") == tip
+
+
+def test_a_commit_that_came_and_went_on_the_branch_while_committing_is_not_merged(tmp_path, monkeypatch):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    before = git(repo, "rev-parse", "HEAD")
+
+    def other_commit():     # plumbing, so the staged files stay staged: an empty commit on top of HEAD
+        git(wt, "update-ref", "HEAD", git(wt, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "someone else's"))
+    done = write_during(monkeypatch, wt, ("commit",), other_commit)
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert done, "the commit was not injected"
+    assert not out["merged"] and any("the branch moved while the worktree was being committed" in x
+                                     for x in out["why_not"]), out
+    assert git(repo, "rev-parse", "HEAD") == before
+
+
+def test_the_next_step_after_a_mismatch_keeps_the_reminder_that_a_resume_does_not_review_it(tmp_path, monkeypatch):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    done = write_during(monkeypatch, wt, ("add", "-A"), lambda: (wt / "late.py").write_text("z = 1\n", encoding="utf-8"))
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    why = " ".join(out["why_not"])
+    assert done and "#1071" in why and "show " in why, out
+
+
+def test_git_that_cannot_read_the_commit_is_not_reported_as_a_change(tmp_path, monkeypatch):
+    repo, run_id = repo_with_run(tmp_path)
+    monkeypatch.setattr(autonomy, "committed_matches", lambda *a: None)
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    why = " ".join(out["why_not"])
+    assert not out["merged"] and "cannot tell what was committed" in why and "changed while" not in why, out
+    wt = Path(record_of(run_id)["cwd"])
+    assert autonomy.committed_matches(wt, "0" * 40, "x") is None     # the real function: unreadable -> None
