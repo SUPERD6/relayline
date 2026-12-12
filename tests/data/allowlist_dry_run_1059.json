@@ -1,0 +1,338 @@
+{
+ "named_codex": {
+  "exit": 0,
+  "stdout": {
+   "dry_run": true,
+   "delegated": false,
+   "to": "codex",
+   "planned_first_rung": "codex:gpt-6.1-sol:medium",
+   "first_rung": "codex:gpt-6.1-sol:medium",
+   "rungs": [
+    "codex:gpt-6.1-sol:medium",
+    "codex:gpt-6.1-sol:high"
+   ],
+   "mode": "read",
+   "rung_why": {
+    "planned_first_rung": "codex:gpt-6.1-sol:medium",
+    "first_rung": "codex:gpt-6.1-sol:medium",
+    "agent": "--to codex (named)",
+    "model": "--model (named)",
+    "effort": "--effort (named)",
+    "user_fixed": "user-fixed / 用户固定: --to codex, --model gpt-6.1-sol, --effort medium; automatic selection keeps them as given"
+   },
+   "route": {
+    "source": "explicit",
+    "mode": {
+     "mode": "read",
+     "source": "explicit",
+     "why": "--mode given"
+    }
+   },
+   "hint": "nothing ran; run the same command without --dry-run to delegate it"
+  }
+ },
+ "named_claude": {
+  "exit": 0,
+  "stdout": {
+   "dry_run": true,
+   "delegated": false,
+   "to": "claude",
+   "planned_first_rung": "claude:sonnet:medium",
+   "first_rung": "claude:sonnet:medium",
+   "rungs": [
+    "claude:sonnet:medium",
+    "claude:sonnet:high"
+   ],
+   "mode": "read",
+   "rung_why": {
+    "planned_first_rung": "claude:sonnet:medium",
+    "first_rung": "claude:sonnet:medium",
+    "agent": "--to claude (named)",
+    "model": "--model (named)",
+    "effort": "--effort (named)",
+    "user_fixed": "user-fixed / 用户固定: --to claude, --model sonnet, --effort medium; automatic selection keeps them as given"
+   },
+   "route": {
+    "source": "explicit",
+    "mode": {
+     "mode": "read",
+     "source": "explicit",
+     "why": "--mode given"
+    }
+   },
+   "hint": "nothing ran; run the same command without --dry-run to delegate it"
+  }
+ },
+ "tier_t1": {
+  "exit": 0,
+  "stdout": {
+   "dry_run": true,
+   "delegated": false,
+   "to": "codex",
+   "planned_first_rung": "codex:gpt-6-luna:low",
+   "first_rung": "codex:gpt-6-luna:low",
+   "rungs": [
+    "codex:gpt-6-luna:low",
+    "codex:gpt-6.1-sol:medium"
+   ],
+   "mode": "read",
+   "rung_why": {
+    "planned_first_rung": "codex:gpt-6-luna:low",
+    "first_rung": "codex:gpt-6-luna:low",
+    "agent": "--to codex (named)",
+    "model": "tiers.T1.codex in tiers.toml (tier T1 from --tier)",
+    "effort": "tiers.T1.codex in tiers.toml",
+    "user_fixed": "user-fixed / 用户固定: --to codex, --tier T1; automatic selection keeps them as given"
+   },
+   "route": {
+    "source": "tier",
+    "tier": "T1",
+    "why": {
+     "readiness": "codex: no login file found; keychain or env login possible"
+    },
+    "mode": {
+     "mode": "read",
+     "source": "explicit",
+     "why": "--mode given"
+    }
+   },
+   "hint": "nothing ran; run the same command without --dry-run to delegate it"
+  }
+ },
+ "tier_t2_no_escalate": {
+  "exit": 0,
+  "stdout": {
+   "dry_run": true,
+   "delegated": false,
+   "to": "codex",
+   "planned_first_rung": "codex:gpt-6.1-sol:medium",
+   "first_rung": "codex:gpt-6.1-sol:medium",
+   "rungs": [
+    "codex:gpt-6.1-sol:medium"
+   ],
+   "mode": "read",
+   "rung_why": {
+    "planned_first_rung": "codex:gpt-6.1-sol:medium",
+    "first_rung": "codex:gpt-6.1-sol:medium",
+    "agent": "--to codex (named)",
+    "model": "tiers.T2.codex in tiers.toml (tier T2 from --tier)",
+    "effort": "tiers.T2.codex in tiers.toml",
+    "user_fixed": "user-fixed / 用户固定: --to codex, --tier T2; automatic selection keeps them as given"
+   },
+   "route": {
+    "source": "tier",
+    "tier": "T2",
+    "why": {
+     "readiness": "codex: no login file found; keychain or env login possible"
+    },
+    "mode": {
+     "mode": "read",
+     "source": "explicit",
+     "why": "--mode given"
+    }
+   },
+   "hint": "nothing ran; run the same command without --dry-run to delegate it"
+  }
+ },
+ "auto": {
+  "exit": 0,
+  "stdout": {
+   "dry_run": true,
+   "delegated": false,
+   "to": "claude",
+   "planned_first_rung": "claude:haiku:low",
+   "first_rung": "claude:haiku:low",
+   "rungs": [
+    "claude:haiku:low",
+    "claude:sonnet:medium"
+   ],
+   "mode": "read",
+   "rung_why": {
+    "planned_first_rung": "claude:haiku:low",
+    "first_rung": "claude:haiku:low",
+    "agent": "task-routing (tradeoff save) among codex, claude: difficulty b=2.00, learned pass rate p=0.65",
+    "model": "task-routing pick (tradeoff save)",
+    "effort": "task-routing pick"
+   },
+   "route": {
+    "rubric": {
+     "coupling": "one",
+     "clarity": "goal",
+     "files": 2
+    },
+    "b": 2.0,
+    "difficulty": {
+     "rubric": 2.0
+    },
+    "source": "task-routing",
+    "rung": "claude:haiku:low",
+    "p": 0.646,
+    "chain_p": 0.998,
+    "stale": "priors/prices are <n> days old: check the official pricing pages and update data/priors.toml",
+    "mode": {
+     "mode": "read",
+     "source": "explicit",
+     "why": "--mode given"
+    }
+   },
+   "hint": "nothing ran; run the same command without --dry-run to delegate it"
+  }
+ },
+ "auto_other_caller": {
+  "exit": 0,
+  "stdout": {
+   "dry_run": true,
+   "delegated": false,
+   "to": "claude",
+   "planned_first_rung": "claude:sonnet:medium",
+   "first_rung": "claude:sonnet:medium",
+   "rungs": [
+    "claude:sonnet:medium",
+    "claude:opus:high"
+   ],
+   "mode": "read",
+   "rung_why": {
+    "planned_first_rung": "claude:sonnet:medium",
+    "first_rung": "claude:sonnet:medium",
+    "agent": "--to auto: codex unless the caller is codex, then claude (caller codex: claude)",
+    "model": "tiers.T2.claude in tiers.toml (tier T2 from --tier)",
+    "effort": "tiers.T2.claude in tiers.toml",
+    "user_fixed": "user-fixed / 用户固定: --tier T2; automatic selection keeps them as given"
+   },
+   "route": {
+    "source": "tier",
+    "tier": "T2",
+    "why": {
+     "readiness": "codex: no login file found; keychain or env login possible; claude: no login file found; keychain or env login possible"
+    },
+    "mode": {
+     "mode": "read",
+     "source": "explicit",
+     "why": "--mode given"
+    }
+   },
+   "hint": "nothing ran; run the same command without --dry-run to delegate it"
+  }
+ },
+ "provider": {
+  "exit": 0,
+  "stdout": {
+   "dry_run": true,
+   "delegated": false,
+   "to": "deepseek",
+   "planned_first_rung": "deepseek:deepseek-v4-pro:low",
+   "first_rung": "deepseek:deepseek-v4-pro:low",
+   "rungs": [
+    "deepseek:deepseek-v4-pro:low"
+   ],
+   "mode": "read",
+   "rung_why": {
+    "planned_first_rung": "deepseek:deepseek-v4-pro:low",
+    "first_rung": "deepseek:deepseek-v4-pro:low",
+    "agent": "--provider deepseek",
+    "model": "--model (named)",
+    "effort": "provider default (low)",
+    "user_fixed": "user-fixed / 用户固定: --model deepseek-v4-pro, --provider deepseek; automatic selection keeps them as given"
+   },
+   "route": {
+    "source": "provider:deepseek",
+    "mode": {
+     "mode": "read",
+     "source": "explicit",
+     "why": "--mode given"
+    }
+   },
+   "hint": "nothing ran; run the same command without --dry-run to delegate it"
+  }
+ },
+ "write_with_check": {
+  "exit": 0,
+  "stdout": {
+   "dry_run": true,
+   "delegated": false,
+   "to": "codex",
+   "planned_first_rung": "codex:gpt-6.1-sol:medium",
+   "first_rung": "codex:gpt-6.1-sol:medium",
+   "rungs": [
+    "codex:gpt-6.1-sol:medium",
+    "codex:gpt-6.1-sol:high"
+   ],
+   "mode": "write",
+   "rung_why": {
+    "planned_first_rung": "codex:gpt-6.1-sol:medium",
+    "first_rung": "codex:gpt-6.1-sol:medium",
+    "agent": "--to codex (named)",
+    "model": "tiers.T2.codex in tiers.toml (tier T2 from --tier)",
+    "effort": "tiers.T2.codex in tiers.toml",
+    "user_fixed": "user-fixed / 用户固定: --to codex, --tier T2; automatic selection keeps them as given"
+   },
+   "route": {
+    "source": "tier",
+    "tier": "T2",
+    "why": {
+     "readiness": "codex: no login file found; keychain or env login possible"
+    },
+    "mode": {
+     "mode": "write",
+     "source": "explicit",
+     "why": "--mode given"
+    }
+   },
+   "hint": "nothing ran; run the same command without --dry-run to delegate it"
+  }
+ },
+ "cheap_first": {
+  "exit": 0,
+  "stdout": {
+   "dry_run": true,
+   "delegated": false,
+   "to": "codex",
+   "planned_first_rung": "codex:gpt-6.1-sol:medium",
+   "first_rung": "codex:gpt-6-luna:low",
+   "rungs": [
+    "codex:gpt-6-luna:low",
+    "codex:gpt-6.1-sol:medium"
+   ],
+   "mode": "write",
+   "rung_why": {
+    "planned_first_rung": "codex:gpt-6.1-sol:medium",
+    "first_rung": "codex:gpt-6-luna:low",
+    "agent": "--to codex (named)",
+    "model": "tiers.T2.codex in tiers.toml (tier T2 from --tier)",
+    "effort": "tiers.T2.codex in tiers.toml",
+    "changes": [
+     "cheap-first dispatch: starts on codex:gpt-6-luna:low, then the planned rungs"
+    ],
+    "user_fixed": "user-fixed / 用户固定: --to codex, --tier T2; automatic selection keeps them as given"
+   },
+   "route": {
+    "source": "tier",
+    "tier": "T2",
+    "why": {
+     "readiness": "codex: no login file found; keychain or env login possible"
+    },
+    "mode": {
+     "mode": "write",
+     "source": "explicit",
+     "why": "--mode given"
+    }
+   },
+   "hint": "nothing ran; run the same command without --dry-run to delegate it"
+  }
+ },
+ "resume": {
+  "planned_first_rung": "codex:gpt-6.1-sol:medium",
+  "rung_why": {
+   "planned_first_rung": "codex:gpt-6.1-sol:medium",
+   "first_rung": "codex:gpt-6.1-sol:medium",
+   "agent": "vendor of --model gpt-6.1-sol",
+   "model": "routing; resumed: keeps the last attempt's model",
+   "effort": "default (medium) when --effort is not given"
+  },
+  "rungs": [
+   "codex:gpt-6.1-sol:medium"
+  ],
+  "ok": true,
+  "no_new_keys": []
+ }
+}

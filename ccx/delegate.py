@@ -26,10 +26,11 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as _copy_request
 from pathlib import Path
 
-from . import agents, childenv, context_share, dispatch, learn, ledger, quota, recover, subagents
+from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, quota, recover, subagents
+from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
 from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
@@ -107,6 +108,7 @@ class Request:
     brief_warnings: list[dict[str, str]] | None = None  # additive, advisory dispatch diagnostics
     given: dict | None = None       # what the person named (to/model/effort/tier/provider): rung reasons only (#379)
     explicit_session: bool = False  # `ccx resume` / --seat: the person named this session, so a claim on it refuses (#855)
+    allowlist_note: dict | None = None  # #1059: set by first_plan only when security.allowed_models limits an agent
 
 
 def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
@@ -729,18 +731,78 @@ def max_escalations(req: Request, cfg: dict) -> int:
     return int(cfg["defaults"].get("max_escalations", 1)) if escalate else 0
 
 
+def _first_step(req: Request) -> str:
+    """Which step wanted the first rung, in the words of a refusal by security.allowed_models (#1059)."""
+    given = req.given or {}
+    if req.caller == REVIEW_CALLER and req.mode == "read":
+        return "the independent review"
+    if req.resume_run and not req.continued:
+        return "the resumed run (it keeps the last attempt's model)"
+    if given.get("model"):
+        return "the first attempt (--model)"
+    if given.get("tier"):
+        return f"the first attempt (--tier {given['tier']}: tiers.{given['tier']}.{req.to} in tiers.toml)"
+    if (req.route or {}).get("source") == "task-routing":
+        return "the first attempt (task-routing's pick)"
+    if req.model:
+        return "the first attempt (a model the caller or a role fixed)"
+    return f"the first attempt (tier {req.tier}: tiers.{req.tier}.{req.to} in tiers.toml)"
+
+
+def _allowlist_changes(note: dict | None) -> list[str]:
+    """The lines rung_why adds when security.allowed_models took rungs out of the plan (#1059)."""
+    out = []
+    for x in (note or {}).get("removed") or []:
+        listed = ", ".join((note["limited"].get(x["agent"]) or []))
+        if x["role"] == "cheap-first":
+            out.append(f"cheap-first dispatch: {x['rung']} is not in security.allowed_models, so the plan stays as "
+                       f"it was ({x['agent']} allows: {listed})")
+        else:
+            out.append(f"security.allowed_models: {x['rung']} left out of the plan ({x['agent']} allows: {listed})")
+    return out
+
+
 def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[dict], dict, bool, dict, list[dict]]:
     """(rungs to try, routing's first rung, cheap-first dispatch on, provider envs, rungs before the budget): the steps run() takes before
-    anything starts, shared with `ccx run --dry-run` so both name the same first rung (#379)."""
+    anything starts, shared with `ccx run --dry-run` so both name the same first rung (#379).
+    security.allowed_models (#1059): a first rung the list does not allow is refused (ModelNotAllowed, a ValueError);
+    rungs ccx adds itself that it does not allow are left out of the plan, and req.allowlist_note says which. With no
+    list set, nothing below the `allow` lines does anything."""
     childenv.check(cfg)
+    allow = allowlist.predicate(cfg)         # a list that cannot be read stops here, before anything starts
+    req.allowlist_note = None
     if req.provider:
         req.to = req.provider                  # a provider is its own agent: own rungs, prices and learning
     elif provider_of(cfg, req.to):
         req.provider = req.to
     plan = _plan(req, p, cfg, max_esc)
     requested = plan[0]
+    note = None
+    if allow is not None:
+        note = {"limited": allowlist.limits(cfg), "removed": []}
+        v = allowlist.verdict(cfg, requested["agent"], requested["model"])
+        if not v["allowed"]:
+            req.allowlist_note = note
+            raise ModelNotAllowed(f"{_first_step(req)} {v['why']}")
+    planned = plan
     plan, cheap_dispatch = dispatch.prepare(req, cfg, plan, max_esc)
-    plan = [_usable(p, x) for x in plan]
+    if allow is not None and cheap_dispatch and not allow(plan[0]["agent"], plan[0]["model"]):
+        # cheap-first starts on a rung of ccx's own choosing; without it the plan is the one it would have been
+        note["removed"].append({"rung": plan[0]["rung"], "agent": plan[0]["agent"],
+                                "wanted": plan[0]["model"], "role": "cheap-first"})
+        plan, cheap_dispatch = planned, False
+    plan = [_usable(p, x, allow) for x in plan]
+    if allow is not None:
+        kept = [x for x in plan if allow(x["agent"], x["model"])]
+        note["removed"] += [{"rung": x["rung"], "agent": x["agent"], "wanted": x["model"], "role": "escalation"}
+                            for x in plan if x not in kept]
+        if not kept:
+            v = allowlist.verdict(cfg, plan[0]["agent"], plan[0]["model"])
+            raise ModelNotAllowed(f"{_first_step(req)} {v['why']}")
+        plan = kept
+        # a note only when the list concerns an agent this plan uses: a Claude run under a list for Codex says nothing
+        if note["removed"] or any(x["agent"] in note["limited"] for x in plan):
+            req.allowlist_note = note
     pv_env = _provider_envs(cfg, plan)       # missing key for the first rung -> clear error before anything runs
     before_budget = list(plan)
     plan = _within_budget(p, cfg, plan)
@@ -759,7 +821,7 @@ def rung_why(req: Request, plan: list[dict], requested: dict, cheap: bool,
            **pick_reasons(req.route, kw, req.caller, req.given)}
     if req.resume_run and not req.continued:
         why["model"] += "; resumed: keeps the last attempt's model"
-    changes = plan_changes(planned, plan, cheap, requested, before_budget)
+    changes = plan_changes(planned, plan, cheap, requested, before_budget) + _allowlist_changes(req.allowlist_note)
     if changes:
         why["changes"] = changes
     fixed = user_fixed_text(req.route, req.given)    # #426: what the person / a role fixed; selection leaves it alone
@@ -854,6 +916,17 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     if req.review is None:                 # nothing to inherit from (a fresh run, or a new task in an old session)
         req.review = "auto"
+
+    if allowlist.predicate(cfg) is not None:
+        # #1059: security.allowed_models refuses a first rung it does not allow before a run folder or a worktree is
+        # made. On a copy (first_plan sets fields on its request); any other refusal is raised again, in its usual
+        # place, by the real call below
+        try:
+            first_plan(_copy_request(req), p, cfg, max_esc)
+        except ModelNotAllowed:
+            raise
+        except ValueError:
+            pass
 
     # ledger.new_run_id makes the folder: two runs started in the same second never share one
     run_id = req.run_id or os.environ.pop("CCX_RUN_ID", None) or ledger.new_run_id(p)
@@ -1142,6 +1215,18 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                                               + (f"; the last one: {last}" if last else ""))[:400])
             break
         spec = plan[i]
+        # #1059: the last look before a model starts, whichever step put this rung in the plan (first_plan has already
+        # left out the ones ccx adds, so this does not fire in practice; it holds for a step added later). Not kind
+        # "model" (that asks for a replacement): the last attempt's kind stays, and with none it is "refused"
+        gate = allowlist.verdict(cfg, spec["agent"], spec["model"])
+        if not gate["allowed"]:
+            step = f"attempt {len(record['attempts']) + 1} ({spec['rung']})"
+            record["model_allowlist"] = {"step": step, "agent": gate["agent"], "wanted": gate["wanted"],
+                                         "why": gate["why"], "action": "stop"}
+            if oc is None:
+                oc = Outcome(ok=False, kind="refused", error=f"{step} {gate['why']}")
+            _write_record(run_dir, record)
+            break
         to = spec["agent"]
         record["to"] = to
         cli, extra = pv_env.get(to, (to, {}))       # a provider agent runs on another agent's CLI
@@ -1480,6 +1565,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if not prev or cont:
                 remaining, envs, fell_back = capacity.next_plan(
                     req, p, cfg, plan, i, record["attempts"], fell_back)
+            stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the target is not in the list
+            if stopped and not remaining:
+                record["model_allowlist"] = {**stopped, "step": f"the capacity switch from {spec['rung']}"}
             target = remaining[0]["rung"] if remaining else None
             record.setdefault("capacity_recovery", []).append({
                 "from": spec["rung"], "to": target, "reason": "model_at_capacity",
@@ -1498,6 +1586,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             continue
         if oc.kind == "quota" and req.fallback and not fell_back and (not prev or cont):
             fb = _fallback_plan(req, p, cfg, spec)
+            stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the fallback is not in the list
+            if stopped and not fb:
+                record["model_allowlist"] = {**stopped, "step": f"the quota fallback from {spec['rung']}"}
+                _write_record(run_dir, record)
             if fb:
                 fell_back = True
                 reset = oc.retry_after
@@ -1527,7 +1619,19 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # Fresh session (the failed one holds nothing), and drop later rungs on the same model.
             try:
                 learn.mark_unavailable(p, to, spec["model"])
-                sub = learn.substitute(p, to, spec["model"], spec["effort"])
+                listed = allowlist.predicate(cfg)
+                sub = learn.substitute(p, to, spec["model"], spec["effort"],
+                                       allow=None if listed is None else (lambda m, _to=to: listed(_to, m)))
+                if sub is None and listed is not None:
+                    # #1059: say so when the list is what left nothing to swap in (the swap without it would exist)
+                    unlimited = learn.substitute(p, to, spec["model"], spec["effort"])
+                    v = allowlist.verdict(cfg, to, unlimited[0]) if unlimited else {"allowed": True}
+                    if not v["allowed"]:
+                        record["model_allowlist"] = {
+                            "step": f"the replacement for {spec['rung']} (not available on this account)",
+                            "agent": to, "wanted": unlimited[0], "action": "stop",
+                            "why": f"would be swapped in as {to}:{unlimited[0]}, which is not in "
+                                   f"security.allowed_models ({to} allows: {', '.join(v['allowed_models'])}); not started"}
             except Exception:  # noqa: BLE001
                 sub = None
             if sub:

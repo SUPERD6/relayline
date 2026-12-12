@@ -283,9 +283,14 @@ credential_guard = false
 credential_dirs = []  # additional directories; relative paths use the task's project
 # Models sub-agents may be started with, as "agent:model" texts, e.g. ["codex:model-a", "codex:model-b"]. An agent named
 # here is limited to its listed models; an agent not named is not limited. [] = no limit. Exact match, no effort part.
-# Not enforced yet (#1059 step 1): nothing stops a run on this list so far.
-# 允许启动的子智能体型号，写成 "agent:model"；出现在表里的那一家只能用它列出的型号，没出现的不受限；[] = 不限制。
-# 这一步还没有任何地方按它拦截（#1059 第一步）。
+# Enforced where ccx starts a sub-agent (ccx run / resume / ask / batch / way / q run / discuss, review fix rounds): a
+# model you name that is not listed is refused before anything starts; a rung ccx adds itself (a climb, a cheap first
+# try, a replacement, a quota or capacity fallback) that is not listed is left out. NOT covered yet (#1059): the quota
+# probe, `ccx relay continue`, sub-agents a sub-agent starts itself; a reviewer outside the list is not started (no other
+# one is chosen in its place); automatic routing may pick an unlisted model, and the run is then refused.
+# 在 ccx 启动子智能体的地方生效（ccx run / resume / ask / batch / way / q run / discuss、审查返修轮）：你点名的型号不在表里，启动前就拒绝；
+# ccx 自己加的档（升档、便宜先试、替换、额度或容量回退）不在表里就从计划里去掉。还没覆盖（#1059）：额度探测、`ccx relay continue`、
+# 子智能体自己再起的子智能体；审查者不在表里时不会启动（不会另选一个）；自动选人可能选到表外型号，那时整次运行被拒。
 allowed_models = []
 
 [permissions.codex]
