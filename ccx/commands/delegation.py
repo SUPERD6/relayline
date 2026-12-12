@@ -948,6 +948,7 @@ def _cmd_resume(a) -> int:
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
                   user_task=read_user_text(a.user_task_file) if getattr(a, "user_task_file", None) else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
+                  lead_session=lead_session_id(_caller(a.caller)),     # #1092: none around -> run() keeps the earlier one
                   model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, check=a.check,
                   max_usd=max_usd(a, load_config(p)),
                   namecheck=getattr(a, "namecheck", None), progress=not os.environ.get("CCX_RUN_ID"))

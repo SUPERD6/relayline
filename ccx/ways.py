@@ -101,9 +101,43 @@ def _tier(r: dict) -> str:
     return rungs[-1].split(":", 1)[1] if rungs and ":" in rungs[-1] else "?"
 
 
+# a failed head run says nothing about the agent when it ended for one of these reasons: the same ones ccx/delegate.py
+# leaves out of learning (its `not in (...)` lists) plus learn.NOT_ABILITY; tests/test_first_right_strict_1101.py locks it
+NOT_THE_AGENTS = ("quota", "capacity", "auth", "timeout", "model", "policy", "needs_write", "split", "over_budget",
+                  "user_stopped", "killed", "interrupted", "max_usd", "review_issues", "review_failed", "env",
+                  "check_broken", "check_baseline_failed", "no_changes", "no_answer")
+
+
+def opening_failed(r: dict) -> bool:
+    """The head run itself did not get it done (#1101): status failed/blocked, `ok` false, or its acceptance check
+    failed, and not for a reason in NOT_THE_AGENTS. A record without those fields (an old one) is not marked."""
+    if r.get("kind") in NOT_THE_AGENTS:
+        return False
+    status = (r.get("result") or {}).get("status")
+    return status in ("failed", "blocked") or r.get("ok") in (False, 0) or r.get("kind") == "check_failed"
+
+
+def attempt_failed(r: dict) -> bool:
+    """An attempt before the last one of this run did not get it done itself (#1121): its own `ok` is false or its
+    acceptance check failed, and not for a reason in NOT_THE_AGENTS. Whether the same model tried again or another
+    took over does not matter, only why the earlier try stopped. A record without those fields (an old one) is not
+    marked. (An attempt where the agent itself said failed/blocked keeps neither: that status is not recorded per
+    attempt, only for the run's last one.)"""
+    atts = r.get("attempts")
+    if not isinstance(atts, list):
+        return False
+    for a in atts[:-1]:
+        if not isinstance(a, dict) or a.get("kind") in NOT_THE_AGENTS:
+            continue
+        if a.get("ok") in (False, 0) or a.get("kind") == "check_failed":
+            return True
+    return False
+
+
 def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict]:
     """One row per piece of work (a run that is not a follow-up of another): agent, tier, kind, judged,
-    first_right, rework. Evaluation runs (ledger.is_eval) only with include_evals."""
+    first_right, rework, opening_failed (the head run itself did not get it done, #1101), attempt_failed (an
+    earlier attempt of it did not, #1121). Evaluation runs (ledger.is_eval) only with include_evals."""
     from .ledger import is_eval
     from .learn import task_kind
     recs = [r for r in _records(p, time.time() - days * 86400)
@@ -136,8 +170,9 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict
         review_fix = (r.get("review") or {}).get("verdict") == "issues"
         row = {"run_id": r["run_id"], "agent": r.get("provider") or r.get("to"), "tier": _tier(r),
                "kind": (r.get("route") or {}).get("kind") or task_kind(r.get("mode")),
-               "judged": v is not None, "follow_ups": n_follow, "ts": r.get("ts"),
-               "p": (r.get("route") or {}).get("p"), "attempts": len(r.get("attempts") or [])}
+               "judged": v is not None, "follow_ups": n_follow, "ts": r.get("ts"), "opening_failed": opening_failed(r),
+               "attempt_failed": attempt_failed(r), "p": (r.get("route") or {}).get("p"),
+               "attempts": len(r.get("attempts") or [])}
         if v is not None:
             row["ok"] = bool(v.get("ok"))
             first_v = verdicts.get(r["run_id"])
@@ -154,7 +189,7 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict
 
 
 def _new() -> dict:
-    return {"pieces": 0, "judged": 0, "right": 0, "redo": 0}
+    return {"pieces": 0, "judged": 0, "right": 0, "redo": 0, "first_right_dropped": 0}
 
 
 def _add(s: dict, x: dict) -> None:
@@ -163,11 +198,16 @@ def _add(s: dict, x: dict) -> None:
         s["judged"] += 1
         s["right"] += x["first_right"]
         s["redo"] += x["rework"]
+        s["first_right_dropped"] += bool(x["first_right"]
+                                         and (x["opening_failed"] or x["attempt_failed"]))
 
 
 def _rates(s: dict) -> dict:
     n = s["judged"]
     s["first_right"] = round(s["right"] / n, 3) if n else None
+    # #1101, #1121: the same, but a piece whose head run, or an attempt before the last, did not get it done itself
+    # is not right the first time
+    s["first_right_strict"] = round((s["right"] - s["first_right_dropped"]) / n, 3) if n else None
     s["rework"] = round(s["redo"] / n, 3) if n else None
     s["enough"] = n >= MIN_JUDGED
     del s["right"], s["redo"]
@@ -176,7 +216,8 @@ def _rates(s: dict) -> dict:
 
 def track(p: Paths, days: float = 90, include_evals: bool = False) -> dict[str, dict[str, dict]]:
     """kind -> agent -> {judged, first_right, rework, pieces, tiers: {model:effort -> the same}}: rates over judged
-    pieces only. The agent's own rates order who builds; `tiers` shows which of its tiers they come from."""
+    pieces only. The agent's own rates order who builds; `tiers` shows which of its tiers they come from.
+    first_right_strict and first_right_dropped (#1101) are shown beside first_right; nothing reads them to steer."""
     out: dict[str, dict[str, dict]] = {}
     for x in pieces(p, days, include_evals):
         s = out.setdefault(x["kind"], {}).setdefault(x["agent"], {**_new(), "tiers": {}})

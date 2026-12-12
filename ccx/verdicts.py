@@ -139,7 +139,15 @@ def verify(p: Paths, run_id: str, ok: bool, note: str = "", reason: str = "") ->
     record.pop("dismissed", None)                     # a real verdict counts again (ledger._mark_dismissed too)
     learned = []
     how = record.get("learned")
-    auto_ok = bool(record.get("ok") and (record.get("result") or {}).get("status") == "done")
+    # #1123: what the run taught when it ended (delegate.py: `... and check_passed is not False`): a check that failed
+    # (not broken, not stopped) already taught "not right". Records without `check` count as no failed check.
+    # It only matters when the lead now says "not right" too (nothing to correct, so no second failure). For
+    # `--ok 1` the earlier reading stays, so a failed-check run is not given a "done right" it never had (not in #1123).
+    chk = record.get("check")
+    check_failed = (isinstance(chk, dict) and chk.get("passed") is False
+                    and not chk.get("broken") and not chk.get("stopped"))
+    auto_ok = bool(record.get("ok") and (record.get("result") or {}).get("status") == "done"
+                   and not (check_failed and not learn_ok))
     provisional_ok = prev.get("ok") if prev and prev.get("soft") else auto_ok
     # what the earlier lead verdict taught: an old partial record (no run_status) taught its ok; a new one taught false.
     # Known edge: judging an old partial record `--ok 1` again learns nothing but rewrites the verdict with run_status,
