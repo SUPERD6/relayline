@@ -1,7 +1,8 @@
 """#1141: a queue piece that stops before its run writes any record (the model list refuses its model, or run() raises
 for another reason) is `failed` with its reason in `summary`, and it names no run: the run folder `_one` drew up front
 holds nothing, so `ccx show <id>` could not find it and `show --wait` waited on it until the timeout. The empty folder
-is removed (only when it is empty); a run that did write its record keeps being named. Fake CLIs only."""
+is removed (only when it is empty); a folder that holds anything, a record or another file, keeps being named (#143).
+Fake CLIs only."""
 import contextlib
 import io
 import json
@@ -102,8 +103,10 @@ class TestOtherEarlyFailures(Base):
             (p.runs / req.run_id / "beat").write_text("1", encoding="utf-8")        # started, then died
             raise RuntimeError("late boom")
         item, out = self._run_in_process(boom)
-        self.assertEqual(out["results"][0]["status"], "failed")
-        self.assertEqual(len(self.run_dirs()), 1)                                    # not emptied, not deleted
+        res = out["results"][0]
+        self.assertEqual(res["status"], "failed")
+        self.assertEqual(self.run_dirs(), [res["run"]])                              # not emptied, not deleted
+        self.assertEqual(self.last_update(item["id"])["run"], res["run"])            # and still named (#143)
 
     def test_a_failure_after_the_record_was_written_still_names_the_run(self):
         from ccx.delegate import run as real_run
