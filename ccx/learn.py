@@ -314,6 +314,14 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
             + (f". CLI said: {cli_error[:400]}" if cli_error else ""))
 
 
+def used_tokens_unpriced(attempt: dict) -> bool:
+    """#1060: an attempt that used tokens (some usage number above 0) but has no API-equivalent price (`ae_usd` None).
+    One that never started, or reported no usage or only zeros, is not one: there was nothing to price."""
+    use = attempt.get("usage") or {}
+    return attempt.get("ae_usd") is None and any(
+        isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 for v in use.values())
+
+
 def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = None,
               requests: list[dict] | None = None) -> float | None:
     """API-equivalent USD for one attempt from the routing price table (None if the model is unknown); `ts` (when

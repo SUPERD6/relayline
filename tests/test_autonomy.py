@@ -14,7 +14,7 @@ from test_projects import catalog, run_ccx, run_env  # noqa: E402
 
 from ccx import autonomy, cli, delegate, ledger  # noqa: E402
 from ccx.config import load_config, paths, set_setting  # noqa: E402
-from ccx.workspace import full_tree, make_worktree  # noqa: E402
+from ccx.workspace import full_tree, make_worktree, undo_snapshot  # noqa: E402
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
 
@@ -143,9 +143,10 @@ def repo_with_run(tmp_path, branch="work", lines=3, review="pass", check=True):
         git(repo, "checkout", "-qb", branch)
     run_id = "20261025-000000-abcd"
     wt = make_worktree(repo, run_id)
-    (wt / "a.py").write_text("x = 1\n" + "".join(f"y{i} = {i}\n" for i in range(lines)), encoding="utf-8")
     p = paths()
     (p.runs / run_id).mkdir(parents=True)
+    (p.runs / run_id / "undo.json").write_text(json.dumps(undo_snapshot(wt)), encoding="utf-8")   # as a write run does
+    (wt / "a.py").write_text("x = 1\n" + "".join(f"y{i} = {i}\n" for i in range(lines)), encoding="utf-8")
     rec = {"run_id": run_id, "ok": True, "kind": None, "state": "done", "cwd": str(wt), "label": "add ys",
            "check": {"cmd": "true", "passed": check, "exit": 0 if check else 1}, "review": {"verdict": review},
            "checked_tree": full_tree(wt)}

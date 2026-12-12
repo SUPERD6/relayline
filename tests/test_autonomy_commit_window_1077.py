@@ -12,7 +12,7 @@ from test_autonomy import L2, _git_identity, git, record_of, repo_with_run  # no
 
 from ccx import autonomy  # noqa: E402
 from ccx.config import paths  # noqa: E402
-from ccx.workspace import full_tree  # noqa: E402
+from ccx.workspace import full_tree, undo_snapshot  # noqa: E402
 
 
 def write_during(monkeypatch, wt, before_step, action):
@@ -140,12 +140,13 @@ def test_work_committed_already_but_changed_by_a_later_commit_is_not_merged(tmp_
 
 def track_ccx_file(repo, run_id, wt):
     """A `.ccx/notes.md` tracked on the project's branch (`git add -f`) and in the worktree, with the run's
-    fingerprint taken again after it."""
+    fingerprint and start record taken again after it (the run is meant to have started from there)."""
     (repo / ".ccx").mkdir(exist_ok=True)
     (repo / ".ccx" / "notes.md").write_text("n\n", encoding="utf-8")
     git(repo, "add", "-f", ".ccx/notes.md")
     git(repo, "commit", "-qm", "tracked .ccx")
     git(wt, "merge", "-q", "--ff-only", git(repo, "rev-parse", "HEAD"))
+    (paths().runs / run_id / "undo.json").write_text(json.dumps(undo_snapshot(wt)), encoding="utf-8")
     rec = record_of(run_id)
     rec["checked_tree"] = full_tree(wt)
     (paths().runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
