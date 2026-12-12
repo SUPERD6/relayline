@@ -40,6 +40,9 @@ class TestUnfinishedBranch(UnfinishedEnv):
         self.assertIn(f'ccx resume {it["run"]} "what is left"', line)
         self.assertNotIn("ccx q accept", line)
         self.assertEqual(line.count("\n"), 0)
+        wt = it["worktree"]
+        self.assertIn(f'git -C "{wt}" status` and `git -C "{wt}" show --stat HEAD`', line)       # quoted paths
+        self.assertIn(f'if you do not need its changes: `git worktree remove "{wt}"` (the branch stays)', line)
         out = self.summary()
         self.assertEqual(out["unfinished"], [{"id": a, "status": "failed", "branch": it["branch"],
                                               "worktree": it["worktree"], "run": it["run"]}])

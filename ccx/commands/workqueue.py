@@ -254,9 +254,10 @@ def _unfinished_next(u: dict) -> str:
     where = f"its work is on branch {u.get('branch') or '?'} (worktree {u['worktree']})"
     if u.get("why") == PARTIAL:
         return where
-    return (f"unfinished: {where}; look with `git -C {u['worktree']} show --stat HEAD`, go on with "
-            f'`ccx resume {u.get("run") or "<run>"} "what is left"`, or drop it with `git worktree remove '
-            f"{u['worktree']}`")
+    wt = u["worktree"]
+    return (f'unfinished: {where}; look with `git -C "{wt}" status` and `git -C "{wt}" show --stat HEAD`, go on with '
+            f'`ccx resume {u.get("run") or "<run>"} "what is left"`, or if you do not need its changes: '
+            f'`git worktree remove "{wt}"` (the branch stays)')
 
 
 def _partial_next(item_id: str, run_id: str, worktree: str | None) -> str:
