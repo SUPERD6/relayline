@@ -65,6 +65,23 @@ class TestSeatSideAnswerDepth(Base):
         self.assertEqual(self.find(), rec["run_id"])
         self.assertEqual(ledger.load_run(Paths(self.hub), rec["run_id"])["continue_depth"], 2)
 
+    def test_side_answer_to_a_depth_zero_run_stays_at_zero(self):
+        rec = self.side_answer(self.chain(0))
+        self.assertEqual(rec["continue_depth"], 0)
+
+    def test_side_answer_is_not_a_resume_chain_link(self):
+        rec = self.side_answer(self.chain(2))
+        self.assertEqual(rec["resume_chain"], 0)
+
+    def test_a_seat_task_after_a_side_answer_is_depth_n_plus_one(self):
+        rid = self.chain(2)
+        side = self.side_answer(rid)["run_id"]
+        req = self.request(caller="claude", review="off", label=f"seat:{SEAT}")
+        req.resume_run, req.continued = side, True
+        with mock.patch.dict(os.environ, {"FAKE_LOG": str(self.log)}):
+            nxt = delegate.run(req, Paths(self.hub))
+        self.assertEqual(nxt["continue_depth"], 3)
+
     def test_side_answers_in_a_row_keep_the_depth(self):
         rid = self.chain(SEAT_MAX_DEPTH - 1)
         rid = self.side_answer(rid)["run_id"]

@@ -903,7 +903,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         req.label = req.label or prev.get("label") or ""
         # #1092: the lead conversation too, so the by-lead views count this run; one the caller named (a resume made
         # from another lead conversation) wins. Not for a board message answered in the session: it is no follow-up
-        # of the task, and its row (depth 0) with a lead_session would be picked by find_continuable, resetting the cap
+        # of the task, and its row with a lead_session would be picked by find_continuable as the one to continue
         if not req.side_message:
             req.lead_session = req.lead_session or prev.get("lead_session")
         req.check = req.check or prev.get("check_cmd")
