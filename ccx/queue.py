@@ -386,6 +386,18 @@ def unmerged(q: dict) -> list[dict]:
             if items[i]["status"] == "done" and items[i].get("worktree") and items[i].get("verdict") is not True]
 
 
+def unfinished(q: dict) -> list[dict]:
+    """Pieces that did not finish (failed, or blocked: partial included) but left a worktree branch, not merged and
+    not rejected by the lead (#1070). Not `unmerged`: those are done and wait for a merge; these cannot be accepted
+    as they are. Whether the branch holds any change is not known here (`workqueue._unfinished` checks)."""
+    items = q["items"]
+    return [{"id": i, "status": items[i]["status"], "branch": items[i].get("branch"),
+             "worktree": items[i]["worktree"], "run": items[i].get("run"), "why": items[i].get("why")}
+            for i in q["order"]
+            if items[i]["status"] in ("failed", "blocked") and items[i].get("worktree")
+            and not items[i].get("merged") and items[i].get("verdict") is None]
+
+
 # a dependency in one of these will not release what waits on it until the lead settles it
 STUCK = ("failed", "blocked", "needs_write")
 
