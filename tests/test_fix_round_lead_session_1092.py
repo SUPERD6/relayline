@@ -1,4 +1,4 @@
-"""#1092: the review fix round and `ccx resume` keep the lead conversation (`lead_session`) in their record and ledger
+﻿"""#1092: the review fix round and `ccx resume` keep the lead conversation (`lead_session`) in their record and ledger
 row, so the by-lead views (tokenflow's leads(), `session_runs`) count them. Fake CLIs only; the fix round is driven in
 this process with a review stub, as test_fix_round_inherits_1068.py does.
 """
@@ -79,6 +79,60 @@ class TestResumeLeadSession(Base):
         rows = [x for x in ledger.rows(Paths(self.hub)) if not x.get("type")]
         self.assertEqual(Flow.leads(rows)[0]["runs"], 2)
 
+
+class TestContinueDepthKept(Base):
+    """Review feedback on #1104: now that a fix round / resume carries the lead conversation, find_continuable can pick
+    its row; its continue_depth must be the run's it follows up (not 0), or the 5-tasks-per-session cap resets."""
+
+    def chain(self, n):
+        """A run at continue_depth n (n tasks continued in one session), lead LEAD_A; -> its run id."""
+        import os
+        from unittest import mock
+        from ccx import delegate
+        rid = None
+        with mock.patch.dict(os.environ, {"FAKE_LOG": str(self.log)}):
+            for _ in range(n + 1):
+                req = self.request(caller="claude", lead_session=LEAD_A, review="off")
+                if rid:
+                    req.resume_run, req.continued = rid, True
+                rid = delegate.run(req, Paths(self.hub))["run_id"]
+        self.assertEqual(ledger.load_run(Paths(self.hub), rid)["continue_depth"], n)
+        return rid
+
+    def find(self):
+        from ccx.commands.common import find_continuable
+        return find_continuable(Paths(self.hub), LEAD_A, self.work, "codex")
+
+    def fix_round(self, rid=None):
+        """The first round (continued from rid, when given) is reviewed, found wanting, and fixed: -> the fix record."""
+        req = self.request(caller="claude", lead_session=LEAD_A)
+        if rid:
+            req.resume_run, req.continued = rid, True
+        return self.drive(req)[0]
+
+    def test_fix_round_keeps_the_depth_of_the_run_it_fixes(self):
+        fix = self.fix_round(self.chain(2))         # the reviewed first round is at depth 3
+        self.assertEqual(fix["continue_depth"], 3)
+        row = [r for r in ledger.rows(Paths(self.hub)) if r.get("run_id") == fix["run_id"]][0]
+        self.assertEqual(row["continue_depth"], 3)
+
+    def test_resume_keeps_the_depth_of_the_run_it_follows_up(self):
+        rid = self.chain(3)
+        r = self.ccx("resume", rid, "go on", "--from", "claude", env={"CLAUDE_CODE_SESSION_ID": LEAD_A})
+        new = json.loads(r.stdout)["run_id"]
+        self.assertEqual(ledger.load_run(Paths(self.hub), new)["continue_depth"], 3)
+
+    def test_the_cap_is_not_reset_by_a_fix_round(self):
+        self.fix_round(self.chain(3))               # depth 4: the next task would be the 5th in this session
+        self.assertIsNone(self.find())              # so a new session, as without the fix round
+
+    def test_a_fix_round_at_depth_zero_leaves_the_session_open(self):
+        fix = self.fix_round()
+        self.assertEqual((fix["continue_depth"], self.find()), (0, fix["run_id"]))
+
+    def test_a_continued_run_still_adds_one(self):
+        rid = self.chain(2)                         # chain() asserts depth 0, 1, 2 on the way
+        self.assertEqual(self.find(), rid)          # depth 2: the next task may still join the session
 
 if __name__ == "__main__":
     unittest.main()

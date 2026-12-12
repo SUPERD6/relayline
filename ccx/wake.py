@@ -221,7 +221,7 @@ def after_bg(p, run_id: str):
     """Around the detached child of `--bg`: when it ends, however it ends, the lead that started it is told once."""
     from .commands.common import lead_identity, lead_session_id
     lead = lead_identity()
-    session = lead_session_id(lead)          # read before run() changes the environment; a resume's record has none
+    session = lead_session_id(lead)          # read before run() changes the environment; the environment, not the record: a resume's record may carry the earlier run's
     cwd = os.getcwd()                         # the lead's folder (the run's own may be a worktree)
     err: BaseException | None = None
     try:
