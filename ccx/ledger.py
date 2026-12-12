@@ -8,8 +8,10 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import time
 from collections import defaultdict
+from contextlib import ExitStack
 from pathlib import Path
 
 from .config import SUBAGENT_SWITCHES, Paths, load_config
@@ -110,8 +112,17 @@ def _append_row(p: Paths, row: dict) -> None:
     from .ability import _lock
     line = json.dumps(row, ensure_ascii=False) + "\n"
     # final.lock only guards one run. Serialize the tail check through close across all writers.
-    with _lock(p, name="ledger.lock"), open_append(p.ledger) as f:
-        f.write(line)
+    with ExitStack() as stack:
+        busy = False
+        try:
+            stack.enter_context(_lock(p, name="ledger.lock"))
+        except TimeoutError:
+            # A finalized run has no later retry. Only lock acquisition can fall back.
+            busy = True
+        with open_append(p.ledger) as f:
+            f.write(line)
+        if busy:
+            print("ccx: ledger lock was busy, appended row without it", file=sys.stderr)
 
 
 def append_event(p: Paths, event: dict) -> None:
