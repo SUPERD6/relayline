@@ -269,7 +269,9 @@ def backfill(p) -> int:
         if evs:
             ts = f.stat().st_mtime
             for ev in evs:
-                for win, w in ((ev.get("rate_limit_info") or {}).get("unifiedWindows") or {}).items():
+                info = ev.get("rate_limit_info") or {}
+                wins = info.get("unifiedWindows") if isinstance(info, dict) else None
+                for win, w in (wins.items() if isinstance(wins, dict) else ()):     # (#1109)
                     if isinstance(w, dict) and w.get("utilization") is not None:
                         with open(_file(p), "a", encoding="utf-8") as fh:
                             fh.write(json.dumps({"ts": ts, "agent": "claude", "window": win,

@@ -70,6 +70,24 @@ class TestSaveClaude(Base):
         self.assertEqual(quota.save_claude(self.p, events), 1)
 
 
+class TestBackfill(Base):
+    """`ccx quota --backfill` reads past run logs; one with a wrongly shaped field must not stop it."""
+
+    def run_log(self, name, info_json):
+        d = self.p.runs / name
+        d.mkdir(parents=True, exist_ok=True)
+        line = '{"type": "rate_limit_event", "rate_limit_info": %s}' % info_json
+        (d / "events.1.log").write_text(line + "\n", encoding="utf-8", newline="")
+
+    def test_wrong_shape_is_skipped_and_good_log_still_read(self):
+        self.run_log("a-bad", "UNUSED")
+        for i, bad in enumerate(BAD_INFO + ['{"unifiedWindows": "x"}', '{"unifiedWindows": [1]}']):
+            self.run_log(f"b-bad{i}", bad)
+        self.run_log("z-good", json.dumps({"unifiedWindows": {"five_hour": {"utilization": 0.5, "resetsAt": 1}}}))
+        (self.p.runs / "a-bad" / "events.1.log").unlink()
+        self.assertEqual(quota.backfill(self.p), 1)
+
+
 class TestStopEvidence(unittest.TestCase):
     REJECTED = json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 5}})
 
