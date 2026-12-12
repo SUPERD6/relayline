@@ -2,8 +2,10 @@
 import json
 import subprocess
 import sys
+import unittest
 
 from test_ccx import Env
+from ccx import review
 from ccx.config import Paths
 
 
@@ -32,7 +34,7 @@ class TestReviewerStatus(Env):
         self.assertEqual(review["summary"], "REVIEW: pass")
         self.assertEqual(review["verdict"], "unclear")
         self.assertEqual(review["verdict"], out["review"]["verdict"])
-        self.assertNotEqual(out["headline"], "DONE")
+        self.assertEqual(out["headline"], "UNVERIFIED")
         self.assertEqual(review["status"], "partial")
 
     def test_partial_pass_with_a_passing_check(self):
@@ -65,6 +67,21 @@ class TestReviewerStatus(Env):
     def test_done_status_is_recorded(self):
         _, review = self.review_receipt("done")
         self.assertEqual(review["status"], "done")
+
+
+class TestLenientVerdictStatus(unittest.TestCase):
+    """No `REVIEW:` line, only [note] items: the lenient parsing reads that as a pass, but not from an unfinished reviewer."""
+
+    def result(self, status):
+        return {"status": status, "summary": "looks fine to me", "open_questions": ["[note] naming could be nicer"]}
+
+    def test_done_is_read_as_a_lenient_pass(self):
+        v = review.verdict(self.result("done"))
+        self.assertEqual((v["verdict"], v["format"], v["status"]), ("pass", "lenient", "done"))
+
+    def test_partial_is_not_a_lenient_pass(self):
+        v = review.verdict(self.result("partial"))
+        self.assertEqual((v["verdict"], v["status"]), ("unclear", "partial"))
 
 
 class TestTestsModeReviewerStatus(Env):
