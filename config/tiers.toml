@@ -284,12 +284,14 @@ credential_dirs = []  # additional directories; relative paths use the task's pr
 # Models sub-agents may be started with, as "agent:model" texts, e.g. ["codex:model-a", "codex:model-b"]. An agent named
 # here is limited to its listed models; an agent not named is not limited. [] = no limit. Exact match, no effort part.
 # Enforced where ccx starts a sub-agent (ccx run / resume / ask / batch / way / q run / discuss, review fix rounds): a
-# model you name that is not listed is refused before anything starts; a rung ccx adds itself (a climb, a cheap first
-# try, a replacement, a quota or capacity fallback) that is not listed is left out. NOT covered yet (#1059): the quota
+# model you name that is not listed is refused before anything starts; a planned rung ccx adds itself (a climb, a
+# cheap first try) that is not listed is left out (`ccx run --dry-run` shows it). A replacement, quota fallback or
+# capacity switch to an unlisted model is not started; the run record says so. NOT covered yet (#1059): the quota
 # probe, `ccx relay continue`, sub-agents a sub-agent starts itself; a reviewer outside the list is not started (no other
 # one is chosen in its place); automatic routing may pick an unlisted model, and the run is then refused.
 # 在 ccx 启动子智能体的地方生效（ccx run / resume / ask / batch / way / q run / discuss、审查返修轮）：你点名的型号不在表里，启动前就拒绝；
-# ccx 自己加的档（升档、便宜先试、替换、额度或容量回退）不在表里就从计划里去掉。还没覆盖（#1059）：额度探测、`ccx relay continue`、
+# ccx 自己加的计划档（升档、便宜先试）不在表里就从计划里去掉（`ccx run --dry-run` 能看到）；运行中的替换、额度回退、容量切换目标不在表里就不启动，
+# 运行记录里写明。还没覆盖（#1059）：额度探测、`ccx relay continue`、
 # 子智能体自己再起的子智能体；审查者不在表里时不会启动（不会另选一个）；自动选人可能选到表外型号，那时整次运行被拒。
 allowed_models = []
 

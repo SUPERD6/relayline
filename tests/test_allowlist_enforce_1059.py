@@ -295,6 +295,61 @@ class TestFixRound(Base):
         self.assertTrue(any("security.allowed_models" in c for c in rec["rung_why"].get("changes", [])), rec["rung_why"])
 
 
+class TestStrictEscalate(Base):
+    """routing.strict_escalate lifts the first rung by itself (ccx's pick, not the caller's): outside the list it is
+    refused, and the words say so; in a review fix round it ends the chain with the review's own result."""
+
+    def setUp(self):
+        super().setUp()
+        self.j("config", "set", "routing.strict_escalate", "on")
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
+        (self.work / "a.py").write_text("x = 1\n", encoding="utf-8")
+        (self.work / "test_a.py").write_text("import a\nassert a.x < 100\n", encoding="utf-8")
+        subprocess.run([*g, "add", "a.py", "test_a.py"], cwd=self.work, check=True)
+        subprocess.run([*g, "commit", "-qm", "init"], cwd=self.work, check=True)
+
+    # the cheap tier is a model the routing skill does not rate, so lifting it goes to the configured T2 floor, a
+    # different model (with the rated luna the lift is luna:low -> luna:high, the same listed model)
+    CHEAP = "gpt-6-nano"
+
+    def cheap_tier(self):
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text(
+            f'[tiers.T1]\ncodex = {{ model = "{self.CHEAP}", effort = "low" }}\n', encoding="utf-8")
+
+    def test_a_first_rung_lifted_by_strict_escalate_is_refused_with_its_own_name(self):
+        self.cheap_tier()
+        self.allow(f"codex:{self.CHEAP}")
+        args = ("--from", "claude", "--to", "codex", "--tier", "T1", "--mode", "write", "--no-fallback", *QUIET)
+        err = self.refused_run(*args, "x")["error"]
+        self.assert_says_why(err, f"codex:{SOL}", [self.CHEAP], step="strict_escalate")
+        self.assertIn(f"codex:{self.CHEAP}:low", err)                          # what it was lifted from
+        self.assertNotIn("(--model)", err)                                      # not the first attempt's wording
+        self.assertNotIn("resumed", err)
+        self.assertEqual(self.started(), [])
+
+    def test_a_fix_round_that_wants_a_lifted_rung_outside_the_list_returns_the_outer_result(self):
+        self.cheap_tier()
+        self.allow(f"codex:{self.CHEAP}")
+        env = {"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n", "FAKE_REVIEW": "issues,pass",
+               "FAKE_REVIEW_MUST": "[must] a.py:1 — must return the exact output"}
+        r = self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--mode", "write", "--no-fallback",
+                     "--review", "on", "--check", f'"{sys.executable}" -B test_a.py', "change x to 2 in a.py", env=env)
+        out = json.loads(r.stdout)
+        self.assertNotIn("error", out, r.stdout + r.stderr)             # the outer result, not an exit-3 refusal
+        self.assertNotEqual(r.returncode, 3)
+        rec = self.rec(out["run_id"])
+        self.assertEqual(rec["kind"], "review_issues")
+        self.assertEqual(rec.get("review_round", 0), 0)
+        gate = rec["model_allowlist"]
+        self.assertEqual((gate["action"], gate["step"]), ("stop", "the fix round after the review"))
+        self.assertIn("security.allowed_models", gate["why"])
+        self.assertIn("strict_escalate", gate["why"])
+        self.assertEqual(self.models("codex"), [self.CHEAP])             # only the outer run ever started
+
+
+
 # ---- 9: --bg ---------------------------------------------------------------------------------------------------
 
 class TestBackground(Base):
@@ -395,6 +450,14 @@ def _starts_models(tree: ast.AST) -> bool:
             return True
         if isinstance(n, ast.Call):
             f = n.func
+            if isinstance(f, ast.Attribute) and f.attr == "get" and (   # BUILDERS.get("codex") / runners.BUILDERS.get(..)
+                    (isinstance(f.value, ast.Name) and f.value.id == "BUILDERS")
+                    or (isinstance(f.value, ast.Attribute) and f.value.attr == "BUILDERS")):
+                return True
+            if (isinstance(f, ast.Name) and f.id == "getattr" and len(n.args) >= 2   # getattr(runners, "execute")
+                    and isinstance(n.args[0], ast.Name) and n.args[0].id in runner_alias
+                    and isinstance(n.args[1], ast.Constant) and n.args[1].value in ("execute", "BUILDERS")):
+                return True
             if isinstance(f, ast.Name) and f.id in runner_execute:
                 return True
             if isinstance(f, ast.Attribute) and f.attr == "execute" and isinstance(f.value, ast.Name) \
@@ -415,7 +478,11 @@ def test_the_structure_check_sees_what_it_should():
         "from .runners import execute as go\ngo('c', 1)\n": True,
         "from . import runners\nrunners.execute('c', 1)\n": True,
         "from . import runners\nx = runners.BUILDERS['claude']\n": True,
-        "def execute(a):\n    return a\nexecute(1)\n": False,                 # review_tests / ui: an unrelated name
+        "from .runners import BUILDERS\nb = BUILDERS.get('codex')\n": True,
+        "from . import runners\nb = runners.BUILDERS.get('codex')\n": True,
+        "from . import runners\nrun = getattr(runners, 'execute')\n": True,
+        "d = {}\nd.get('x')\ngetattr(d, 'execute')\n": False,
+        "def execute(a):\n    return a\nexecute(1)\n": False,                # review_tests / ui: an unrelated name
         "class X:\n    def execute(self):\n        return 1\nX().execute()\n": False,
         "from .runners import bin_argv\nbin_argv('codex')\n": False,
     }
@@ -431,21 +498,31 @@ def test_runners_itself_defines_but_does_not_call_the_pair():
 
 # ---- 11: no list, no change -------------------------------------------------------------------------------------
 
+# Keys dropped from both sides before comparing: ids and times differ every run; the probabilities (`p`, `chain_p`),
+# `stale` (days since the prices were checked) and `readiness` (which login files this machine has) follow the priors,
+# the price list or the login files, so a change that has nothing to do with the list would turn the test red.
+# Everything else in the output, including the order of the keys, is still compared.
+VOLATILE = ("run_id", "ts", "p", "chain_p", "stale", "readiness")
+
+
 def _normalise(obj, roots):
-    """Drop what changes from run to run (ids, times, folders) and keep every other byte of the JSON."""
+    """Drop what changes from run to run (VOLATILE keys, folders, times) and keep every other byte of the JSON."""
     if isinstance(obj, dict):
-        return {k: _normalise(v, roots) for k, v in obj.items() if k not in ("run_id", "ts")}
+        return {k: _normalise(v, roots) for k, v in obj.items() if k not in VOLATILE}
     if isinstance(obj, list):
         return [_normalise(x, roots) for x in obj]
     if isinstance(obj, str):
         for r in roots:
             obj = obj.replace(r, "<dir>")
-        obj = re.sub(r"\b20\d\d-\d\d-\d\d[T ]\d\d:\d\d:\d\d\S*", "<time>", obj)
-        return re.sub(r"\b\d+ days old", "<n> days old", obj)       # "priors/prices are 49 days old": grows daily
+        return re.sub(r"\b20\d\d-\d\d-\d\d[T ]\d\d:\d\d:\d\d\S*", "<time>", obj)
     return obj
 
 
 class TestNoListNoChange(Base):
+    # The snapshot (tests/data/allowlist_dry_run_1059.json) is what `collect()` below printed on the commit before this
+    # change (8505c502, origin/main): check that commit out in a clean tree, run `collect()` there (the same fake CLIs,
+    # a fresh hub), pass the result through `_normalise` and write it with json.dumps(indent=2, ensure_ascii=False).
+    # Regenerate it only for a change of the output that is meant to happen without a list.
     COMMON = ("--no-ab", "--review", "off", "--new", "--context", "off")
 
     def dry(self, *args, env=None):

@@ -731,9 +731,11 @@ def max_escalations(req: Request, cfg: dict) -> int:
     return int(cfg["defaults"].get("max_escalations", 1)) if escalate else 0
 
 
-def _first_step(req: Request) -> str:
+def _first_step(req: Request, requested: dict | None = None) -> str:
     """Which step wanted the first rung, in the words of a refusal by security.allowed_models (#1059)."""
     given = req.given or {}
+    if (requested or {}).get("raised_from"):     # plan._strict_start lifted the first rung itself: not the caller's pick
+        return f"the stricter first rung ccx picked (strict_escalate, raised from {requested['raised_from']})"
     if req.caller == REVIEW_CALLER and req.mode == "read":
         return "the independent review"
     if req.resume_run and not req.continued:
@@ -783,7 +785,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         v = allowlist.verdict(cfg, requested["agent"], requested["model"])
         if not v["allowed"]:
             req.allowlist_note = note
-            raise ModelNotAllowed(f"{_first_step(req)} {v['why']}")
+            raise ModelNotAllowed(f"{_first_step(req, requested)} {v['why']}")
     planned = plan
     plan, cheap_dispatch = dispatch.prepare(req, cfg, plan, max_esc)
     if allow is not None and cheap_dispatch and not allow(plan[0]["agent"], plan[0]["model"]):
@@ -798,7 +800,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
                             for x in plan if x not in kept]
         if not kept:
             v = allowlist.verdict(cfg, plan[0]["agent"], plan[0]["model"])
-            raise ModelNotAllowed(f"{_first_step(req)} {v['why']}")
+            raise ModelNotAllowed(f"{_first_step(req, requested)} {v['why']}")
         plan = kept
         # a note only when the list concerns an agent this plan uses: a Claude run under a list for Codex says nothing
         if note["removed"] or any(x["agent"] in note["limited"] for x in plan):
@@ -1960,21 +1962,28 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         from .review import fix_rereview
         if fix_rereview(cfg.get("review") or {}) == "focus":
             write_end_tree(run_dir, cwd)       # the tree before the fix, so its review can show the fix alone
-        fix = run(Request(to=req.to, brief=f"An independent review of your change found problems:\n{issues}\n"
-                          "Fix the real ones (say which you think are wrong and why), then re-run only the tests touching "
-                          "your fix (-k NAME / one test id)"
-                          + ("; not the whole check, ccx runs that itself. " if req.check else ". ") +
-                          "Change only what the task needs; do not add checks or hardening it did not ask for."
-                          + (REVIEW_LINE if req.finish_note else ""),
-                          resume_run=run_id, caller=req.caller, cwd=req.cwd, review="on", risk=req.risk,
-                          review_round=req.review_round + 1, check=req.check, fallback=False, task=req.task,
-                          escalate=req.escalate,       # #1058: --no-escalate holds for the fix round too
-                          step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress,
-                          prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
-                                            or []),
-                          merge_of=req.merge_of or (run_id if req.finish_note else None),
-                          finish_note=req.finish_note, max_usd=req.max_usd,
-                          chain_usd=req.chain_usd + _spent(record)), p)
+        try:
+            fix = run(Request(to=req.to, brief=f"An independent review of your change found problems:\n{issues}\n"
+                              "Fix the real ones (say which you think are wrong and why), then re-run only the tests touching "
+                              "your fix (-k NAME / one test id)"
+                              + ("; not the whole check, ccx runs that itself. " if req.check else ". ") +
+                              "Change only what the task needs; do not add checks or hardening it did not ask for."
+                              + (REVIEW_LINE if req.finish_note else ""),
+                              resume_run=run_id, caller=req.caller, cwd=req.cwd, review="on", risk=req.risk,
+                              review_round=req.review_round + 1, check=req.check, fallback=False, task=req.task,
+                              escalate=req.escalate,       # #1058: --no-escalate holds for the fix round too
+                              step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress,
+                              prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
+                                                or []),
+                              merge_of=req.merge_of or (run_id if req.finish_note else None),
+                              finish_note=req.finish_note, max_usd=req.max_usd,
+                              chain_usd=req.chain_usd + _spent(record)), p)
+        except ModelNotAllowed as e:       # #1059: the fix round's first rung is outside security.allowed_models
+            # nothing started: like a capped fix round, the review's issues stay the final result (kind review_issues)
+            record["model_allowlist"] = {"step": "the fix round after the review", "agent": req.to,
+                                         "why": str(e), "action": "stop"}
+            _write_record(run_dir, record)
+            return record
         fix["review_of"], fix["first_review"] = run_id, record["review"]
         try:                               # the lead sees what the whole chain cost, not only its last run
             fix["cost_chain"] = ledger.chain_cost(p, [run_id, *((fix.get("cost_chain") or {}).get("runs")

@@ -87,9 +87,7 @@
    "route": {
     "source": "tier",
     "tier": "T1",
-    "why": {
-     "readiness": "codex: no login file found; keychain or env login possible"
-    },
+    "why": {},
     "mode": {
      "mode": "read",
      "source": "explicit",
@@ -122,9 +120,7 @@
    "route": {
     "source": "tier",
     "tier": "T2",
-    "why": {
-     "readiness": "codex: no login file found; keychain or env login possible"
-    },
+    "why": {},
     "mode": {
      "mode": "read",
      "source": "explicit",
@@ -166,9 +162,6 @@
     },
     "source": "task-routing",
     "rung": "claude:haiku:low",
-    "p": 0.646,
-    "chain_p": 0.998,
-    "stale": "priors/prices are <n> days old: check the official pricing pages and update data/priors.toml",
     "mode": {
      "mode": "read",
      "source": "explicit",
@@ -202,9 +195,7 @@
    "route": {
     "source": "tier",
     "tier": "T2",
-    "why": {
-     "readiness": "codex: no login file found; keychain or env login possible; claude: no login file found; keychain or env login possible"
-    },
+    "why": {},
     "mode": {
      "mode": "read",
      "source": "explicit",
@@ -269,9 +260,7 @@
    "route": {
     "source": "tier",
     "tier": "T2",
-    "why": {
-     "readiness": "codex: no login file found; keychain or env login possible"
-    },
+    "why": {},
     "mode": {
      "mode": "write",
      "source": "explicit",
@@ -308,9 +297,7 @@
    "route": {
     "source": "tier",
     "tier": "T2",
-    "why": {
-     "readiness": "codex: no login file found; keychain or env login possible"
-    },
+    "why": {},
     "mode": {
      "mode": "write",
      "source": "explicit",
