@@ -244,7 +244,7 @@ routing (and splitting, if `--minutes` was given) and closes the checkpoint step
 verdict after 12 h when the check or self-check and the review passed; an undone run waits for yours
 (`ccx undo --apply --wrong` records it as wrong in the same step). Your verdict always overrides it, so give one
 whenever you actually looked. On a run that reported `partial`, `--ok 1` accepts the work you finished but routing
-learns "not done right" for that run. `ccx show <id> --full` only when the compact result is not enough.
+(and splitting, if `--minutes` was given) learn "not done right" for that run. `ccx show <id> --full` only when the compact result is not enough.
 
 ## 5. Switching leads
 

@@ -141,10 +141,12 @@ def verify(p: Paths, run_id: str, ok: bool, note: str = "", reason: str = "") ->
     how = record.get("learned")
     auto_ok = bool(record.get("ok") and (record.get("result") or {}).get("status") == "done")
     provisional_ok = prev.get("ok") if prev and prev.get("soft") else auto_ok
-    # what the earlier lead verdict taught: an old partial record (no run_status) taught its ok; a new one taught false
+    # what the earlier lead verdict taught: an old partial record (no run_status) taught its ok; a new one taught false.
+    # Known edge: judging an old partial record `--ok 1` again learns nothing but rewrites the verdict with run_status,
+    # so a later `--ok 0` no longer adds the "not right" the old record never got.
     prev_learn_ok = bool(prev and prev.get("ok") and prev.get("run_status") != "partial")
     if (how is None                                   # nothing recorded yet
-            or (how in ("auto", "soft") and provisional_ok != ok)   # the provisional record was wrong: correct it
+            or (how in ("auto", "soft") and provisional_ok != learn_ok)   # the provisional record was wrong: correct it
             or (how == "lead" and prev and prev.get("ok") != ok     # the lead changed its mind (and it changes
                 and prev_learn_ok != learn_ok)):                    # what was learned: partial 0 <-> 1 does not)
         learned = learn.record_outcomes(p, record, final_ok=learn_ok)

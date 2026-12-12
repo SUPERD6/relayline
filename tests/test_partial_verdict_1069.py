@@ -70,11 +70,38 @@ class TestDirect(Base):
 
     def test_a_done_run_is_unchanged(self):
         rid = self.run_partial(status="done")
+        before = self.outcomes()
         v = self.verify(rid, "--ok", "1")
         self.assertNotIn("note", v)
         self.assertNotIn("run_status", self.record(rid)["verdict"])
         self.assertNotIn("run_status", self.verify_rows()[-1])
-        self.assertEqual([o["ok"] for o in self.outcomes()][-1], True)
+        added = self.outcomes()[len(before):]
+        self.assertTrue(added or self.record(rid)["learned"] == "auto")   # a self-checked done run learned when it ended
+        self.assertTrue(all(o["ok"] for o in added))
+
+    def test_a_partial_run_that_ended_with_an_automatic_record_is_not_learned_again(self):
+        rid = self.run_partial()
+        f = self.hub / "ccx" / "runs" / rid / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec["learned"] = "auto"                              # ended with a "not right" record of its own
+        f.write_text(json.dumps(rec), encoding="utf-8")
+        before = len(self.outcomes())
+        v = self.verify(rid, "--ok", "1")
+        self.assertEqual(v["learned"], [])
+        self.assertEqual(len(self.outcomes()), before)
+        self.assertEqual(self.record(rid)["verdict"]["run_status"], "partial")
+
+    def test_minutes_teach_the_split_state_not_right_too(self):
+        rid = self.run_partial("--minutes", "60", "--model", "gpt-6.1-sol", "--effort", "medium")
+        sf = self.hub / "ccx" / "split-state.json"
+        before = sf.read_text(encoding="utf-8") if sf.exists() else ""
+        self.verify(rid, "--ok", "1")
+        after = json.loads(sf.read_text(encoding="utf-8"))
+        rung = "codex:gpt-6.1-sol:medium"
+        old = json.loads(before)["ln_h50"][rung] if before else None
+        if old is not None:                                  # a failure at 60 minutes never raises the horizon
+            self.assertLessEqual(after["ln_h50"][rung], old)
+        self.assertNotEqual(sf.read_text(encoding="utf-8"), before)
 
     def test_ok_0_unfinished_on_a_partial_run_is_as_before(self):
         rid = self.run_partial()
@@ -95,6 +122,10 @@ class TestDirect(Base):
         self.assertEqual(flip["learned"], [])
         self.assertEqual(len(self.outcomes()), before + 1)
         self.assertIs(self.record(rid)["verdict"]["ok"], False)
+        back = self.verify(rid, "--ok", "1")                                # 0 -> 1: still the same thing learned
+        self.assertEqual(back["learned"], [])
+        self.assertEqual(len(self.outcomes()), before + 1)
+        self.assertIs(self.record(rid)["verdict"]["ok"], True)
 
     def test_a_record_judged_before_this_change_is_not_learned_again(self):
         rid = self.run_partial()
