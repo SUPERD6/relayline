@@ -198,8 +198,8 @@ def _unverified(rec: dict, wt: Path, base: str | None, run_id: str) -> list[str]
         why.append("cannot tell whether anything under .ccx/ changed: the person merges it")
     elif dirty or done:
         why.append("there are changes under .ccx/ that were not compared (.ccx/ 下有没被比对的改动，先忽略它或自己看过再合): "
-                   "ignore it (a `.ccx/` line in .git/info/exclude changes nothing in the worktree), or look them over "
-                   "and merge it yourself")
+                   "ignore it (a `.ccx/` line in the file `git rev-parse --git-path info/exclude` points to changes "
+                   "nothing in the worktree), or look them over and merge it yourself")
     next_step = (f"see what changed with `git -C \"{wt}\" status`, then merge it yourself, or `ccx resume {run_id} "
                  "\"<follow-up>\" --review on` to run the check and review again and merge that run (after an edit made "
                  "outside a run, that review sees only what the resume itself changes, #1071)")
