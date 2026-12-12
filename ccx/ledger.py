@@ -423,19 +423,19 @@ def rows(p: Paths) -> list[dict]:
 
 
 def _ledger_row(line: str) -> dict | None:
-    """The row of one ledger line, or None when the line is damaged: bad JSON and valid JSON that is not an object both count."""
+    """Return a ledger object, or None for a blank, damaged or non-object line."""
     try:
         row = loads_line(line)
-    except json.JSONDecodeError:
+    except ValueError:  # includes JSONDecodeError and integers over Python's digit limit
         return None
     return row if isinstance(row, dict) else None
 
 
 def unreadable_lines(p: Paths) -> int:
-    """How many ledger lines `_read_rows` skips (bad JSON or not an object). Only the count leaves here, never a line's text; the lines stay in the file."""
+    """Count skipped nonblank lines without exposing their contents or changing the file."""
     if not p.ledger.exists():
         return 0
-    return sum(_ledger_row(line) is None for line in log_lines(read_log_text(p.ledger)))
+    return sum(_ledger_row(line) is None for line in log_lines(read_log_text(p.ledger)) if line.strip())
 
 
 def _read_rows(p: Paths) -> list[dict]:
@@ -545,7 +545,10 @@ def repair(p: Paths, apply: bool = False) -> dict:
            "ae_before": round(sum(c["ae_before"] for c in changed), 5),
            "ae_after": round(sum(c["ae_after"] for c in changed), 5)}
     if not apply or not fixed:
-        out["unreadable_lines"] = unreadable_lines(p)
+        try:
+            out["unreadable_lines"] = unreadable_lines(p)
+        except OSError:     # these two paths never read the ledger before the count was added: stay at 0, don't fail
+            pass
         out["note"] = "dry run: add --apply" if not apply else "nothing to fix"
         return out
     # Ledger first, run.json after: if a step fails, the run.json files still hold the old numbers, so running
@@ -559,7 +562,8 @@ def repair(p: Paths, apply: bool = False) -> dict:
         for line in lines:
             row = _ledger_row(line)
             if row is None:
-                out["unreadable_lines"] += 1
+                if line.strip():
+                    out["unreadable_lines"] += 1
                 new.append(line)
                 continue
             rid = row.get("run_id")
