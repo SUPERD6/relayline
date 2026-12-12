@@ -299,9 +299,16 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
         rc, base = _git(repo, "merge-base", target or "HEAD", branch)
     since = base if rc == 0 else None
     no.extend(_unverified(rec, wt, since, run_id))
-    lines, files = _numstat(wt, base) if rc == 0 else (0, [])
-    out.update(lines=lines, files=files)
-    if not files and found and not (start and start.get("unknown")):   # an unknown branch says why already
+    lines, files, unmeasured = 0, [], False
+    if rc == 0:
+        try:        # #1078: its throwaway index can fail like full_tree's (no space, unwritable temp folder)
+            lines, files = _numstat(wt, base)
+        except Exception as e:  # noqa: BLE001
+            unmeasured = True
+            no.append("cannot measure the change (无法统计改动大小), so the person merges it: "
+                      + " ".join(f"{type(e).__name__}: {e}".split())[:200])
+    out.update(lines=lines, files=files)    # 0 and [] where it could not be measured; the reason says so
+    if not files and found and not unmeasured and not (start and start.get("unknown")):   # an unknown branch says why already
         no.append("nothing changed")
     if lines > int(st["max_lines"]) or len(files) > int(st["max_files"]):
         no.append(f"too big for a merge without the person: {lines} lines in {len(files)} files "

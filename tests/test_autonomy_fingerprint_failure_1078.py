@@ -3,6 +3,7 @@ written) is a refusal like any other ("cannot tell whether the content changed")
 `ccx autonomy merge`. Interrupts still get through. Fake CLIs only (none needed here), git in temp folders."""
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -92,6 +93,64 @@ def test_a_run_with_no_fingerprint_keeps_its_old_reason(tmp_path):
     why = " ".join(out["why_not"])
     assert not out["can_merge"] and "cannot tell whether the content changed since the check" in why, out
     assert "read error" not in why
+
+
+def unusable_temp(monkeypatch):
+    """The temp folder cannot be made: what both `full_tree` (mkdtemp) and `_numstat` (TemporaryDirectory, which
+    calls mkdtemp) really meet. Nothing of ccx is stubbed."""
+    calls = []
+
+    def broken(*a, **k):
+        calls.append(1)
+        raise OSError("temp folder is not writable")
+
+    monkeypatch.setattr(tempfile, "mkdtemp", broken)
+    return calls
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_an_unusable_temp_folder_refuses_instead_of_raising(tmp_path, monkeypatch, apply):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    before, tip = git(repo, "rev-parse", "HEAD"), git(wt, "rev-parse", "HEAD")
+    calls = unusable_temp(monkeypatch)
+    out = autonomy.merge(paths(), run_id, L2, apply=apply)
+    assert calls, "the failure was not injected"
+    why = " ".join(out["why_not"])
+    assert out["can_merge"] is False and out["merged"] is False, out
+    assert "cannot tell whether the content changed" in why and "cannot measure the change" in why, out
+    assert "nothing changed" not in why, out              # not the misleading reason
+    assert out["lines"] == 0 and out["files"] == [], out   # nothing measured: the keys stay, empty
+    assert git(repo, "rev-parse", "HEAD") == before and git(wt, "rev-parse", "HEAD") == tip
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_change_that_cannot_be_measured_is_refused_even_when_the_fingerprint_is_fine(tmp_path, monkeypatch, apply):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    before, tip = git(repo, "rev-parse", "HEAD"), git(wt, "rev-parse", "HEAD")
+
+    def broken(w, base):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(autonomy, "_numstat", broken)
+    out = autonomy.merge(paths(), run_id, L2, apply=apply)
+    why = " ".join(out["why_not"])
+    assert out["can_merge"] is False and out["merged"] is False, out
+    assert "cannot measure the change" in why and "no space left on device" in why, out
+    assert "cannot tell whether the content changed" not in why and "nothing changed" not in why, out
+    assert git(repo, "rev-parse", "HEAD") == before and git(wt, "rev-parse", "HEAD") == tip
+
+
+def test_an_interrupt_while_measuring_is_not_swallowed(tmp_path, monkeypatch):
+    repo, run_id = repo_with_run(tmp_path)
+
+    def interrupted(w, base):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(autonomy, "_numstat", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        autonomy.merge(paths(), run_id, L2)
 
 
 def test_the_command_line_refuses_with_the_usual_exit_code_and_no_traceback(tmp_path, monkeypatch, capsys):
