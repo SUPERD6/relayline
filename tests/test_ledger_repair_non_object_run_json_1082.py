@@ -36,6 +36,7 @@ class TestRepairNonObjectRunJson(Env):
         for apply in (False, True):
             with self.subTest(apply=apply):
                 out = ledger.repair(self.p, apply=apply)
+                self.assertEqual(out["applied"], apply)        # --apply really rewrote, not a silent preview
                 self.assertEqual(out["runs_fixed"], good["runs_fixed"])
                 self.assertEqual(out["runs"], good["runs"])
                 self.assertEqual({n: f.read_bytes() for n, f in bads.items()}, before)
