@@ -194,6 +194,13 @@ def _next_step(wt: Path, run_id: str) -> str:
             "run the merge is still yours: that review sees only what the resume itself changes (#1071)")
 
 
+def _retry(run_id: str) -> str:
+    """The next step where nothing is wrong with the run's own work: its commit is made, the merge did not happen."""
+    return (f"once that is settled, run `ccx autonomy merge {run_id} --apply` again (处理好之后重新合并这次运行就行). Do not "
+            "resume it for this: a resume counts from a start of its own, after that commit, and is then yours to merge "
+            "(#1071)")
+
+
 def _unverified(rec: dict, wt: Path, base: str | None, run_id: str) -> list[str]:
     """#1054: why the run's check and review don't speak for what a merge would bring in; [] when nothing says so."""
     from .workspace import full_tree
@@ -326,9 +333,11 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
                 "changes (这条分支已经自动合过一次，这次运行记录的起点不是合过的那个提交，或者读不出来，审过的改动和实际会合进去"
                 f"的改动不是同一份；看过之后可以手动合). {_by_hand(repo, branch, wt)}"]
     if meet == began:
-        return [f"the worktree of {branch} had changes before this run that its review did not look at, or the start "
-                "recorded for this run cannot be read (#1071; 续跑前 worktree 里已有这一轮审查没看过的改动，或者读不出这次运行"
-                f"的起点记录；看过之后可以手动合). {_by_hand(repo, branch, wt)}"]
+        return [f"the worktree of {branch} had changes before this run that its review did not look at (an edit, a "
+                "commit, or a new file git does not ignore), or the start recorded for this run cannot be read (#1071; "
+                "续跑前 worktree 里已有这一轮审查没看过的改动：改过、提交过，或者多了 git 没忽略的新文件；也可能是读不出这次运行"
+                "的起点记录。看过之后可以手动合). Of what the status below lists, commit only what belongs to the work, not a "
+                f"cache, say (先看一眼列出的是不是都该提交). {_by_hand(repo, branch, wt)}"]
     if not began:
         return [f"there is no record of where {branch} started (找不到运行起点的记录), so what was reviewed cannot be "
                 f"matched with what a merge would bring in. {_by_hand(repo, branch, wt)}"]
@@ -466,15 +475,16 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     same = committed_matches(wt, sha, rec.get("checked_tree") or "")
     if same is not True:
         look = f"the commit {sha[:12]} stays on {branch}: look at it with `git -C \"{wt}\" show {sha[:12]}`; "
+        step = _next_step(wt, run_id)    # merging this run again is refused as well: its content is not the checked one
         if same is None:
-            head = "cannot tell what was committed (无法确认提交的内容)"
+            head, step = "cannot tell what was committed (无法确认提交的内容)", _retry(run_id)
         else:
             head = ("what was committed is not what the check and review saw "
                     "(提交的内容和检查过的不一致，没合并): the worktree changed while it was being committed, or a "
                     "commit hook changed it")
             look += (f"what came in after the check: `git -C \"{wt}\" diff {str(rec.get('checked_tree'))[:12]} "
                      f"{sha[:12]}`; ")
-        return {**out, "can_merge": False, "why_not": [f"{head}; {look}{_next_step(wt, run_id)}"]}
+        return {**out, "can_merge": False, "why_not": [f"{head}; {look}{step}"]}
     # #1086: what only needs fixed values or is about the commit, not the project's checkout, is asked here, before
     # the last look, so that nothing but merge_branch's own `rev-parse` runs between that look and `git merge`.
     # A commit the project already has: `git merge` would say "Already up to date" and make no merge commit
@@ -493,7 +503,7 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     moved = project_moved(repo, target, head0)
     if moved:
         return {**out, "can_merge": False,
-                "why_not": [f"{moved}; the commit {sha[:12]} stays on {branch}: {_next_step(wt, run_id)}"]}
+                "why_not": [f"{moved}; the commit {sha[:12]} stays on {branch}: {_retry(run_id)}"]}
     m = merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
     if not m["merged"]:
         return {**out, "can_merge": False, "why_not": [f"merge failed, aborted: {m['error']}"]}

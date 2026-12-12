@@ -103,6 +103,8 @@ def goes_to_the_person(repo, run_id):
         assert len(out["why_not"]) == 1, out
         why = out["why_not"][0]
         assert UNSEEN in why and "续跑前 worktree 里已有这一轮审查没看过的改动" in why and "#1071" in why, out
+        assert "a new file git does not ignore" in why and "git 没忽略的新文件" in why, out
+        assert "commit only what belongs to the work" in why and "先看一眼列出的是不是都该提交" in why, out
         assert f"merge --no-ff --no-commit {branch}" in why, out                 # how to merge it by hand
     assert git(repo, "rev-parse", "HEAD") == before and git(repo, "rev-parse", branch) == tip
     assert not (paths().runs / run_id / "merge.json").exists()
@@ -159,6 +161,50 @@ def test_a_next_task_after_ccx_merged_the_branch_is_merged(tmp_path):
     assert record_of(last)["resumed_from"] == first
     out = autonomy.merge(paths(), last, L2, apply=True)
     assert out["merged"] and out["files"] == ["two.py"], out
+
+
+def test_an_answer_to_a_board_message_in_the_worktree_goes_to_the_person(tmp_path):
+    """`ccx say --resume` lets the run's session answer; a write run may edit while it does."""
+    repo, first, _ = first_run(tmp_path)
+    code, out = run_ccx(lead_env(tmp_path, FAKE_WRITE="two.py=n = 2"), "say", "--to", "codex", "--cwd", str(repo),
+                        "--resume", first, "one more file, please")
+    assert code == 0, out
+    last = out["resumed"]["run_id"]
+    assert record_of(last)["mode"] == "write" and record_of(last)["review"]["verdict"] == "pass"
+    goes_to_the_person(repo, last)
+
+
+@pytest.mark.parametrize("resume_first", [False, True])
+def test_a_merge_the_project_got_in_the_way_of_is_tried_again_not_resumed(tmp_path, monkeypatch, resume_first):
+    """ccx has committed the work, then finds that the project moved on: the same run merges the next time."""
+    repo, first, _ = first_run(tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr(autonomy, "project_moved", lambda *a, **k: "the project moved on")
+        out = autonomy.merge(paths(), first, L2, apply=True)
+    assert out["merged"] is False and len(out["why_not"]) == 1, out
+    assert f"ccx autonomy merge {first} --apply" in out["why_not"][0] and "#1071" in out["why_not"][0], out
+    if resume_first:
+        goes_to_the_person(repo, resume(tmp_path, first))
+    out = autonomy.merge(paths(), first, L2, apply=True)
+    assert out["merged"] is not resume_first, out       # after a resume the worktree is no longer what was checked
+
+
+def test_a_commit_that_is_not_what_was_checked_does_not_merge_the_next_time_either(tmp_path, monkeypatch):
+    """So the refusal does not send the person back to the same command."""
+    repo, first, wt = first_run(tmp_path)
+    real = autonomy.commit_sha
+
+    def late(w, *a, **k):
+        add(wt, "late.py")
+        return real(w, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(autonomy, "commit_sha", late)
+        out = autonomy.merge(paths(), first, L2, apply=True)
+    assert out["merged"] is False and "what was committed is not what the check and review saw" in out["why_not"][0], out
+    assert "autonomy merge" not in out["why_not"][0], out
+    out = autonomy.merge(paths(), first, L2, apply=True)
+    assert out["merged"] is False and any("the worktree changed after" in x for x in out["why_not"]), out
 
 
 # ---- the records alone: what counts is the start of the run that gets merged ----
