@@ -567,6 +567,28 @@ def _repairable(rec) -> bool:
     return True
 
 
+_USAGE_CORE = ("input_tokens", "cache_write_tokens", "cached_input_tokens", "output_tokens",
+               "input", "cached", "output")
+
+
+def _usage_readable(rec: dict) -> bool:
+    """Whether every number `repair` and the ledger row take from this run is an ordinary finite one (#1119): the
+    attempts' `usage` values (all keys: the row sums every one) and `codex_total`. `inf`/`NaN` would set the session's
+    running total out of reach of every later run, a string or list raises a ValueError (not a run's shape error:
+    a wrong config is one too). A bool is not a number; None is only taken where the sums skip it."""
+    for a in rec.get("attempts", []):
+        for key in ("usage", "codex_total"):
+            v = a.get(key)
+            if not isinstance(v, dict):
+                continue
+            for k, x in v.items():
+                if x is None and key == "usage" and k not in _USAGE_CORE:
+                    continue
+                if not _is_num(x) or (isinstance(x, float) and not math.isfinite(x)):
+                    return False
+    return True
+
+
 # What a run with a shape `repair` cannot handle raises (#1111). Not ValueError: a wrong config is one (#1111).
 _SHAPE_ERRORS = (AttributeError, KeyError, TypeError, OverflowError, RecursionError)
 
@@ -578,17 +600,21 @@ def repair(p: Paths, apply: bool = False) -> dict:
     import time
     from . import learn
     from .agents.codex import _codex_growth, _codex_total
-    recs = []
+    recs, skipped = [], 0
     for f in sorted(p.runs.glob("*/run.json")) if p.runs.exists() else []:
         try:
             rec = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError, RecursionError):    # ValueError: bad JSON, an over-long integer (#1087), bytes that
             continue                                    # are not UTF-8; RecursionError: nested too deeply (#1111)
-        if _repairable(rec):        # not an object (#1082) or fields the loop below cannot read (#1102): left alone
+        if not _repairable(rec):    # not an object (#1082) or fields the loop below cannot read (#1102): left alone
+            continue
+        if _usage_readable(rec):
             recs.append((f, rec))
+        else:                       # inf / NaN / a non-number among its usage numbers (#1119): left alone, and counted
+            skipped += 1
     recs.sort(key=lambda x: x[1].get("ts") or 0)
     seen, changed, fixed = {}, [], []
-    cfg, cfg_error, skipped = None, None, 0
+    cfg, cfg_error = None, None
     for f, rec in recs:
         before = sum(a.get("ae_usd") or 0 for a in rec.get("attempts", []))
         touched = False
