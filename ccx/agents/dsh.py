@@ -15,6 +15,7 @@ from pathlib import Path
 from ..config import RESULT_SCHEMA
 from ..runners import Invocation, Outcome, _json_from_text, bin_argv, classify, usage_dict
 from .base import Adapter
+from .modelargs import finder
 
 
 def _patch(model: str, effort: str) -> str:
@@ -140,6 +141,13 @@ def dsh_home() -> Path:
     return Path(os.environ.get("DSH_HOME") or Path.home() / ".dsh")
 
 
+# Model arguments (#1081, security.allowed_models): dsh 0.2.1-rc.3 has no model flag (ccx sets the model in a patch
+# overlay), so nothing is known to be right here. NOT checked on this machine (dsh is not installed). The common
+# spellings `--model X`, `--model=X`, `-m X` are read anyway, so that a later dsh with such a flag, or one written
+# by hand into [permissions].dsh, cannot slip past a list that limits dsh. A model named in a second --patch file is
+# not read.
+MODEL_ARGS = finder(long=("--model",), short=("-m",))
+
 ADAPTER = Adapter(
     name="dsh", vendor="deepseek", support="community", tested_version="0.2.1-rc.3",
     build=dsh_invocation, parse=parse_dsh,
@@ -150,4 +158,5 @@ ADAPTER = Adapter(
     permissions="DSH_PERMISSION_MODE=read-only | workspace-write (set by ccx per run)",
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=False, quota_readable=False,
     live_cost=False, turn_hook=False, pay_per_token=True, run_env=dsh_env, locate=locate_desktop,
+    model_args=MODEL_ARGS,
 )

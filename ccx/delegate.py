@@ -1275,8 +1275,21 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         to = spec["agent"]
         record["to"] = to
         cli, extra = pv_env.get(to, (to, {}))       # a provider agent runs on another agent's CLI
-        perm = list(cfg["permissions"][cli][req.mode])
-        perm += [str(x) for x in (provider_of(cfg, to) or {}).get("args") or []]   # e.g. Codex's model provider
+        cfg_perm = list(cfg["permissions"][cli][req.mode])
+        prov_args = [str(x) for x in (provider_of(cfg, to) or {}).get("args") or []]   # e.g. Codex's model provider
+        perm = cfg_perm + prov_args
+        # #1081: a model argument written by hand in those two settings is a model the check above did not see; when
+        # the list limits this agent it is read here too (no list, or this agent not limited: nothing is read)
+        hand = allowlist.handwritten(cfg, to, [(f"[permissions].{cli}.{req.mode}", cfg_perm),
+                                               (f"[providers].{to}.args", prov_args)], agents.get(cli).model_args)
+        if not hand["allowed"]:
+            step = f"attempt {len(record['attempts']) + 1} ({spec['rung']})"
+            record["model_allowlist"] = {"step": step, "agent": hand["agent"], "wanted": hand["wanted"],
+                                         "why": hand["why"], "action": "stop"}
+            if oc is None:
+                oc = Outcome(ok=False, kind="refused", error=f"{step} {hand['why']}")
+            _write_record(run_dir, record)
+            break
         run_env = agents.get(cli).run_env
         if cli == "claude" and req.check and "--allowed-tools" in perm:
             # the acceptance command itself must be runnable, whatever its spelling (a full python.exe path is not

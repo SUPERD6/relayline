@@ -12,6 +12,7 @@ from ..config import RESULT_SCHEMA, codex_home
 from ..runners import (AUTH_HINTS, Invocation, Outcome, _json_from_text, bin_argv, classify, decode_output,
                        match_hint, usage_dict)
 from .base import Adapter
+from .modelargs import finder
 
 # Settings a lean start (--ignore-user-config) must still carry over from the user's config.toml.
 # windows.sandbox: without the user's "elevated" sandbox, codex-cli 0.164 rejects every shell command
@@ -188,6 +189,13 @@ def _codex_seen(prev: dict | None) -> dict:
     return seen
 
 
+# Model arguments (#1081, security.allowed_models): `-m <model>` / `--model <model>` (also -mX, --model=X) and the
+# override `-c model=<model>` / `--config model=<model>` (also --config=model=X, -cmodel=X); only the key `model`
+# itself (not model_provider, model_reasoning_effort or agents.default_subagent_model). Checked 2026-12-12 against
+# codex-cli 0.177.3 `codex --help`, `codex exec --help` and `codex exec resume --help` (all list -m, --model and
+# -c, --config). A model set by a profile (-p) or in config.toml is not read.
+MODEL_ARGS = finder(long=("--model",), short=("-m",), config=("-c", "--config"), key="model")
+
 ADAPTER = Adapter(
     name="codex", vendor="openai", support="official", tested_version="0.164.0",
     build=codex_invocation, parse=parse_codex,
@@ -198,5 +206,5 @@ ADAPTER = Adapter(
     context_file="AGENTS.md", start_hook="config.toml [hooks] SessionStart (trust once in /hooks)",
     permissions='-c sandbox_mode="read-only" | --sandbox workspace-write (config [permissions.codex])',
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True,
-    live_cost=True, turn_hook=False,
+    live_cost=True, turn_hook=False, model_args=MODEL_ARGS,
 )

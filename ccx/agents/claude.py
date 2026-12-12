@@ -11,6 +11,7 @@ from pathlib import Path
 from ..config import RESULT_SCHEMA, claude_home
 from ..runners import AUTH_HINTS, Invocation, Outcome, _json_from_text, bin_argv, classify, match_hint, usage_dict
 from .base import Adapter
+from .modelargs import finder
 
 def claude_schema() -> dict:
     """The result schema with only status and summary required. Claude Code rejects a structured output that misses a
@@ -287,6 +288,12 @@ def claude_growth(usage: dict, cost, prior: dict | None,
                       cached=d["cached_input_tokens"], out=d["output_tokens"]), new_cost
 
 
+# Model arguments (#1081, security.allowed_models): `--model <model>` and `--fallback-model <model>` (a comma-separated
+# list to try in order), each also as --flag=value. Checked 2026-12-12 against claude 2.1.316 `claude --help`; there is
+# no short flag for the model. `--settings <file-or-json>` takes a file or an inline JSON string (same --help): a model
+# set there is not read, nor one in --agents JSON or in an environment variable.
+MODEL_ARGS = finder(long=("--model",), listy=("--fallback-model",))
+
 ADAPTER = Adapter(
     name="claude", vendor="anthropic", support="official", tested_version="2.1.309",
     build=claude_invocation, parse=parse_claude,
@@ -298,4 +305,5 @@ ADAPTER = Adapter(
     permissions="--permission-mode / --allowedTools (config [permissions.claude])",
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True,
     live_cost=True, turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
+    model_args=MODEL_ARGS,
 )

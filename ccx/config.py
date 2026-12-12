@@ -437,7 +437,10 @@ SETTINGS = {
                                                  "named is not limited; empty (default) = no limit; no effort part; "
                                                  "enforced for sub-agents started by ccx run / resume / ask / batch / "
                                                  "way / q run / discuss, not yet for the quota probe, `relay "
-                                                 "continue` or a sub-agent's own sub-agents (#1059)"),
+                                                 "continue` or a sub-agent's own sub-agents (#1059); also reads "
+                                                 "model arguments written by hand in [permissions] and "
+                                                 "[providers].args: an unlisted one means the attempt is not "
+                                                 "started (#1081)"),
     "dispatch.cheap_first": (_bool, "experimental: cheap first attempt with independent --check; default false"),
     "check.baseline": Setting(str, "off (default) | on_fail: experimental clean-dispatch-tree failure comparison",
                               choices=("off", "on_fail")),
