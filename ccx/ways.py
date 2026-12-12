@@ -95,9 +95,16 @@ def _verdicts(p: Paths) -> dict[str, dict]:
     return v
 
 
+def _attempts(r: dict) -> list[dict]:
+    """The attempts of a run record that can be read (#1131): `attempts` that is not a list counts as none, and an item
+    that is not an object is left out, so a damaged record does not stop the table. A normal record comes out as is."""
+    atts = r.get("attempts")
+    return [a for a in atts if isinstance(a, dict)] if isinstance(atts, list) else []
+
+
 def _tier(r: dict) -> str:
     """model:effort of the attempt that finished the piece (its last rung)."""
-    rungs = [a.get("rung") for a in r.get("attempts") or [] if a.get("rung")]
+    rungs = [a.get("rung") for a in _attempts(r) if a.get("rung")]
     return rungs[-1].split(":", 1)[1] if rungs and ":" in rungs[-1] else "?"
 
 
@@ -176,7 +183,7 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict
                "kind": (r.get("route") or {}).get("kind") or task_kind(r.get("mode")),
                "judged": v is not None, "follow_ups": n_follow, "ts": r.get("ts"), "opening_failed": opening_failed(r),
                "attempt_failed": attempt_failed(r), "p": (r.get("route") or {}).get("p"),
-               "attempts": len(r.get("attempts") or [])}
+               "attempts": len(_attempts(r))}
         if v is not None:
             row["ok"] = bool(v.get("ok"))
             first_v = verdicts.get(r["run_id"])
@@ -281,7 +288,7 @@ def choose(risk: str, kind: str, stats: dict, candidates: list[str], cfg: dict |
 # ------------------------------------------------------------------ running a way
 
 def _usd(rec: dict) -> float:
-    return sum(a.get("ae_usd") or 0 for a in rec.get("attempts") or [])
+    return sum(a.get("ae_usd") or 0 for a in _attempts(rec))
 
 
 def _missing(n: int) -> dict:
@@ -293,7 +300,7 @@ def _unpriced_attempts(p: Paths, row: dict) -> int:
     """Attempts with no known cost behind one ledger row. The row only adds up the known ones, so ask the record."""
     from . import ledger
     try:
-        atts = ledger.load_run(p, str(row.get("run_id"))).get("attempts") or []
+        atts = _attempts(ledger.load_run(p, str(row.get("run_id"))))
     except (OSError, ValueError):                       # no record: all the row can say
         return (row.get("attempts") or 1) if row.get("ae_usd") is None else 0
     return sum(a.get("ae_usd") is None for a in atts)
@@ -349,7 +356,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
         out["steps"].append({"step": name, "run_id": rec.get("run_id"), "agent": rec.get("to"),
                              "ok": rec.get("ok"), "status": (rec.get("result") or {}).get("status"),
                              "usd": round(_usd(rec), 6),
-                             **_missing(sum(a.get("ae_usd") is None for a in rec.get("attempts") or []))})
+                             **_missing(sum(a.get("ae_usd") is None for a in _attempts(rec)))})
         return rec
 
     def stopped(name: str, rec: dict) -> bool:
