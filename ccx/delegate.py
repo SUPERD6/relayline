@@ -192,6 +192,25 @@ def _capped(req: Request, record: dict, before: str) -> bool:
     return True
 
 
+UNPRICED_NOTE = ("--max-usd counts only attempts with a known price: {n} attempt(s) cost unknown (no price for the "
+                 "model), so the cap holds for the ${known:.4f} known part only / "
+                 "{n} 次尝试的费用未知（型号没有价格），上限只按已知的 ${known:.4f} 计算")
+
+
+KEY_UNPRICED = "max_usd_unpriced"
+
+
+def unpriced_cap(record: dict) -> dict | None:
+    """#1060: a cap was set (`record["max_usd_cap"]`) and some attempts have no price (`ae_usd` None, counted as 0 by
+    `_spent`): the run goes on as before, but the receipt says the cap holds for the known part only. Else None."""
+    cap = record.get("max_usd_cap")
+    n = sum(1 for a in record.get("attempts") or [] if a.get("ae_usd") is None)
+    if cap is None or not n:
+        return None
+    known = round(_spent(record), 4)
+    return {"cap": cap, "known_usd": known, "unknown_attempts": n, "note": UNPRICED_NOTE.format(n=n, known=known)}
+
+
 def _mark_stopped(oc: Outcome, record: dict) -> Outcome:
     """#828: the run ends as stopped by `ccx stop` after the sub-agent: the check and review results stay in the record."""
     record.update(ok=False, kind="user_stopped", state="stopped", error="stopped by `ccx stop`", stop_requested=True)
@@ -1108,6 +1127,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # continued session (ccx run auto-continue, --seat) or a board message answered in its session is not: 0
         "resume_chain": (int(prev.get("resume_chain", 0)) + 1) if prev and not cont and not req.side_message else 0,
         "forked_from_lead": bool(req.fork_lead), "ephemeral": req.ephemeral,
+        **({"max_usd_cap": req.max_usd} if req.max_usd is not None else {}),     # #1060: unpriced_cap reads it
         "mode_source": req.mode_source, "mode_why": req.mode_why, "check_cmd": req.check, "risk": req.risk,
         "namecheck_mode": req.namecheck,
         **({"brief_warnings": req.brief_warnings} if req.brief_warnings else {}),
@@ -2502,6 +2522,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        "run; check the work yourself, or go on with "
                        f"`ccx resume {record['run_id']} \"...\" --max-usd <USD for the follow-up>`"
                        + (f"; {out['hint']}" if out.get("hint") else ""))
+    if unpriced_cap(record):                      # #1060: the cap cannot fully hold; nothing is stopped because of it
+        out[KEY_UNPRICED] = unpriced_cap(record)
     if record.get("first_review") and (out.get("review") or {}).get("verdict") in ("not-run", "unclear"):
         # Keep earlier cues (including a budget stop) first; this receipt cue changes no ok or gate.
         verdict = out["review"]["verdict"]
@@ -2598,6 +2620,9 @@ def recap(record: dict, res: dict) -> str:
         notes.append("check not independently verified (self-checked)")
     if receipt.get("kind") == BASELINE_FAILED:
         notes.append("baseline already fails; no check repair or escalation")
+    if res.get(KEY_UNPRICED):                     # #1060
+        notes.append(f"--max-usd: {res[KEY_UNPRICED]['unknown_attempts']} attempt(s) cost unknown, cap counts the "
+                     f"known ${res[KEY_UNPRICED]['known_usd']:.4f} only")
     return (f"ccx run {record['run_id']}: status={receipt_status(receipt)} {receipt_outcome(receipt)} "
             f"check={check} review={review}{lead} cost=~${usd:.4f}{_cli_cost_suffix(record)}"
             + (f" ({len(cc['runs'])} runs + {cc.get('reviews', 0)} reviews)" if cc.get("ae_usd") is not None else "")
