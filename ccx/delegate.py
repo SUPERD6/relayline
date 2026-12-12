@@ -16,6 +16,7 @@ Token rules baked in here:
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -769,8 +770,35 @@ def actual_first_rung(attempts: list[dict]) -> str | None:
     return next((a.get("rung") for a in attempts if a.get("kind") not in _REPLACED), None)
 
 
+def _with_beat(fn):
+    """#1050: `run` is called as run(req, p); the heartbeat's stop signal is made here and handed to the body, and set on
+    every way out (return, exception, Ctrl+C), so the thread started right after the record is written never outlives
+    the call. Each call, also a fix round called from inside `run`, has its own event."""
+    @functools.wraps(fn)           # inspect.getsource(delegate.run) follows __wrapped__ to the body
+    def wrapper(req, p):
+        beat = threading.Event()
+        try:
+            return fn(req, p, beat)
+        finally:
+            beat.set()
+    return wrapper
+
+
+def _closed_by_another(p: Paths, run_id: str, run_dir: Path) -> dict:
+    """The run was closed by another writer (`ccx stop`, the sweep) while its own ccx was alive: that writer's record
+    and ledger row stand. Returns the record as it is now."""
+    closed = ledger.load_run(p, run_id)
+    if closed.get("state") == "running":
+        # nobody wrote a final state although the lock is taken: say so instead of an empty "not ok"
+        closed.update(ok=False, error=closed.get("error") or "final.lock was already taken by "
+                      + ((run_dir / "final.lock").read_text(encoding="utf-8", errors="replace")[:200]))
+    board_run(closed, "finished")
+    return closed
+
+
 @quota.reading_scope()
-def run(req: Request, p: Paths) -> dict:
+@_with_beat
+def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     cfg = load_config(p)
     depth_guard(cfg)
     if req.subagents == "off":
@@ -1012,6 +1040,20 @@ def run(req: Request, p: Paths) -> dict:
             record["quota_fallback"] = dict(prev["quota_fallback"])
     from .sessionguard import start
     start(p, record, lambda: _write_record(run_dir, record))
+
+    # heartbeat: where the pid can't be checked (another machine, or before the sub-agent has started and `ccx_pid` is
+    # written), a stale one tells the run is gone. Started with the record (#1050): the steps below (undo snapshot, the
+    # check baseline) can take longer than recover.STALE_SEC, and a record with no sign of life is closed by the sweep
+    # and `ccx stop`; `beat` is set by _with_beat on every way out of this function
+    def _beat():
+        while True:
+            try:
+                (run_dir / "beat").write_text(str(time.time()), encoding="utf-8")
+            except OSError:
+                pass
+            if beat.wait(float(os.environ.get("CCX_BEAT_SEC", "60"))):
+                return
+    threading.Thread(target=_beat, name=f"ccx-beat-{run_id}", daemon=True).start()
     board_run({**record, "label": req.label or req.brief}, "started")      # as the UI shows it: what was asked
     if req.mode == "write":
         # a fresh task takes its own snapshot; a resume or review fix round inherits the one of the run it goes on
@@ -1072,19 +1114,12 @@ def run(req: Request, p: Paths) -> dict:
                 record.pop(key, None)
         _write_record(run_dir, record)
 
-    beat = threading.Event()        # heartbeat: where the pid can't be checked (another machine), a stale one tells
-
-    def _beat():
-        while True:
-            try:
-                (run_dir / "beat").write_text(str(time.time()), encoding="utf-8")
-            except OSError:
-                pass
-            if beat.wait(float(os.environ.get("CCX_BEAT_SEC", "60"))):
-                return
-    threading.Thread(target=_beat, daemon=True).start()
     if req.progress and _progress_wanted():
         threading.Thread(target=_progress, args=(record, beat), daemon=True).start()
+    if not record["attempts"] and (run_dir / "final.lock").exists():
+        # #1050: while this run prepared, another writer (the sweep, `ccx stop`) closed it and wrote its ledger row:
+        # start no sub-agent whose work would be written over that record and never counted; its record stands
+        return _closed_by_another(p, run_id, run_dir)
 
     mcp_warned = False                            # #778: the MCP warning once per run, not per attempt
     while i < len(plan):
@@ -1263,7 +1298,6 @@ def run(req: Request, p: Paths) -> dict:
         try:
             guard = protect(cli, inv, cfg, req.cwd, child_env)
         except ValueError as e:
-            beat.set()
             record.update(state="finished", ok=False, kind="error", error=f"credential guard configuration: {e}")
             _write_record(run_dir, record)
             raise ValueError(record["error"]) from e
@@ -1291,7 +1325,6 @@ def run(req: Request, p: Paths) -> dict:
         except BaseException:
             # Ctrl+C or a crash in ccx itself (execute has killed the tree): count what was spent, keep it resumable
             hb.close()
-            beat.set()
             try:
                 recover.close_dead(p, run_id, "killed", "interrupted",
                                    f"ccx itself was interrupted; continue with `ccx resume {run_id}`", "run")
@@ -1778,13 +1811,7 @@ def run(req: Request, p: Paths) -> dict:
     if not ledger.claim_final(run_dir, "run"):
         # `ccx stop` found this process gone and closed the run already: its record and ledger row stand.
         # Do not inspect/mutate Git or overwrite git_pending after another finalizer owns this receipt.
-        closed = ledger.load_run(p, run_id)
-        if closed.get("state") == "running":
-            # nobody wrote a final state although the lock is taken: say so instead of an empty "not ok"
-            closed.update(ok=False, error=closed.get("error") or "final.lock was already taken by "
-                          + ((run_dir / "final.lock").read_text(encoding="utf-8", errors="replace")[:200]))
-        board_run(closed, "finished")
-        return closed
+        return _closed_by_another(p, run_id, run_dir)
     record["git_pending"] = git_pending.finish(cwd, cfg, git_before, write=req.mode == "write", scratch=git_scratch)
     if stop_file.exists():
         # also when it came during the review (#828), and (#849) as late as possible: git_pending.finish above is the

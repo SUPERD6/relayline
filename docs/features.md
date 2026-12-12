@@ -473,6 +473,14 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      writes the request and answers `requested: true`, and it starts no sub-agent; no record is closed here. If no
      record ever appears, its ccx ended before writing one and nothing is running. The `stop.request` left in that
      folder also stops a later run given the same id by hand (`CCX_RUN_ID`) as soon as it starts.
+     The `beat` file is written from the moment the record is, also while the run prepares (#1050), so a slow
+     preparing step (the undo snapshot, a check baseline) is not taken for a dead run after 10 minutes, as long as the
+     heartbeat can be written (if the machine sleeps for more than 10 minutes, the sweep can still run before the
+     next beat and close the record as `interrupted`; the run then starts no sub-agent); the
+     "10 minutes without any change" above is counted from the last heartbeat, which stops when the ccx process
+     ends or the run is left. The tradeoff: a ccx process that is still there but stuck (git hanging, say) keeps
+     the run alive; end that process first, and 10 minutes later `ccx stop` or the sweep closes the record. A run
+     the sweep closed while it prepared starts no sub-agent.
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
      limit) stops the whole delegation once its attempts, review and fix round together have spent that much
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,
