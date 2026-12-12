@@ -190,7 +190,7 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
           apply: bool = False) -> dict:
     """L2: merge run `run_id`'s worktree branch (ccx/<run_id>; ccx/<first run_id> for a resume, #374) into the
     branch the project is on, if every condition holds. Dry run unless apply. Any condition that fails is listed and nothing is merged."""
-    from .workspace import worktree_repo
+    from .workspace import full_tree, worktree_repo
     cfg = cfg if cfg is not None else load_config(p)
     st = settings(cfg)
     rec = ledger.load_run(p, run_id)
@@ -224,6 +224,8 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
         no.append("the independent review was skipped as clean ([review] skip_when_clean): use --review on")
     elif rv != "pass":
         no.append(f"the independent review did not pass ({rv or 'none ran'}): use --review on")
+    if (rec.get("result") or {}).get("status") == "partial":
+        no.append("the sub-agent reported partial: the work is not finished")
     if rec.get("risk") in ("visible", "critical"):
         no.append(f"risk is {rec['risk']}")
     out = {"run_id": run_id, "branch": branch, "merged": False}
@@ -239,6 +241,15 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     else:
         no.append(why)
     out.update(repo=str(repo), into=target)
+    # #1054: the check's and the review's verdicts hold for the tree they looked at, not for what is there now
+    checked = rec.get("checked_tree")
+    now = full_tree(wt) if checked else None
+    if not now:
+        no.append("cannot tell whether the content changed since the check (无法确认检查之后内容有没有变): "
+                  "the person merges it")
+    elif now != checked:
+        no.append("the worktree changed after the run's check and review (检查之后内容变了，先重新验收): "
+                  "the person verifies it and merges it")
     if not target:
         no.append("the project is not on a branch")
     elif protected(repo, target, st["protected"]):

@@ -1110,7 +1110,9 @@ def full_tree(cwd: Path) -> str | None:
         if rc == 0 and real:
             src = Path(real) if Path(real).is_absolute() else Path(top) / real
             if src.is_file():
-                shutil.copyfile(src, idx)          # its stat cache: only changed files are hashed again
+                # its stat cache: only changed files are hashed again. copy2 keeps the index's own mtime, which is
+                # how git knows to re-read a file edited in the same second the index was written (#1054)
+                shutil.copy2(src, idx)
         env = {**os.environ, "GIT_INDEX_FILE": str(idx)}
 
         def g(*args: str) -> tuple[int, str]:

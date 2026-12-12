@@ -93,10 +93,11 @@ it yourself. `ccx run --project` (and any run with `--autonomy`) applies it; whe
 | L2 | read and write runs; with `--worktree --check "CMD" --review on` ccx merges the branch itself (below) | a merge ccx refused: report the branch and `autonomy.merge.why_not`; it gets merged only when the person says so |
 
 The L2 merge (ccx checks all of it; `ccx autonomy merge <run_id>` shows the same check without merging): the
-person allowed merging for this project; the run ended ok; `--check` passed and is not marked weak; the independent
-review said pass; at most `max_lines` changed lines in `max_files` files (80 / 5 by default); the project has no
-approval rules; risk is not visible or critical; the project's branch is not protected (`main`, `master`, `trunk`,
-`release/*` and the remote's default branch). It merges locally into the branch the project is on; pushing and any
+person allowed merging for this project; the run ended ok; the sub-agent did not report partial; `--check` passed and
+is not marked weak; the worktree has not changed since that run's check and review (ignored files and `.ccx/` are not
+compared; a run without that record is refused); the independent review said pass; at most `max_lines` changed lines in
+`max_files` files (80 / 5 by default); the project has no approval rules; risk is not visible or critical; the
+project's branch is not protected (`main`, `master`, `trunk`, `release/*` and the remote's default branch). It merges locally into the branch the project is on; pushing and any
 PR into the main branch stay with the person. Undo: the `undo` line in the answer.
 A resumed run merges the branch of the run it resumed (`ccx/<first run_id>`, the worktree it works in); a
 worktree moved off that branch is refused.

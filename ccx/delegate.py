@@ -50,7 +50,7 @@ from .review import review_run as _review  # noqa: F401
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
 from .workspace import (_git, bash_form, chain_snapshot, commit_state, diffstat, make_worktree, mark_run_end,  # noqa: F401
-                        run_check, run_snapshot, undo, undo_snapshot, worktree_repo, write_end_tree)
+                        full_tree, run_check, run_snapshot, undo, undo_snapshot, worktree_repo, write_end_tree)
 
 AGENTS = DELEGATE_AGENTS
 
@@ -1778,6 +1778,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if cs and (cs["uncommitted"] or cs["committed"]):
             record["commit_state"] = cs
         mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
+        if worktree_repo(cwd) is not None:   # #1054: what the check and review saw; `ccx autonomy merge` compares it
+            record["checked_tree"] = full_tree(cwd)
         chk = record.get("check") or {}
         want_cov = bool(chk.get("cmd")) and chk.get("reason") != "namecheck"
         if snap and ("edited_tests" not in record or want_cov):
