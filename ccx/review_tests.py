@@ -290,12 +290,19 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                                                    for c in costs) else None
                 out["native_usd"] = (round(out["native_usd"] + native, 6)
                                      if native is not None and out["native_usd"] is not None else None)
+                result = rev.get("result") or {}
+                status = result.get("status")
                 out["reviewer_calls"].append({"model": model, "effort": effort, "mode": permission,
+                                              "status": status,
                                               "run_id": rev.get("run_id"), "ok": bool(rev.get("ok")),
                                               "error": rev.get("error"), "native_usd": native})
                 out["run_id"] = rev.get("run_id")
+                if rev.get("ok") and "status" in result and status != "done":
+                    unfinished.append(f"{'writing the tests' if permission == 'write' else 'confirming the failures'}"
+                                      f" ({status})")
                 return rev
 
+            unfinished = []
             rev = ask(WRITE.format(task=task_display, contract=contract), "write")
             if not rev.get("ok"):
                 out["unknown_reasons"] = ["reviewer could not write tests"]
@@ -333,5 +340,9 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                     out["unknown_reasons"].append("assertion failures not confirmed as correct, in-scope tests")
             elif out["tests_run"] and not out["unknown_reasons"]:
                 out["verdict"] = "pass"
+            if unfinished and out["verdict"] == "pass":
+                # #1055: a reviewer that did not finish cannot certify; a failure it confirmed still counts
+                out["verdict"] = "unknown"
+                out["unknown_reasons"].append("reviewer did not finish " + "; ".join(unfinished))
         except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
             out["unknown_reasons"] = [f"test review unavailable ({type(exc).__name__})"]

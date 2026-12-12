@@ -844,6 +844,12 @@ def verdict(result: dict | None) -> dict:
         out["format"] = "lenient"
     if v == "pass" and notes:
         out["notes"] = notes[:3]
+    # #1055: a reviewer that did not finish cannot certify, but the problems it already named still count.
+    # Applied after lenient parsing: only [note] items can also imply a pass.
+    if "status" in r:
+        out["status"] = r["status"]
+        if r["status"] != "done" and out["verdict"] == "pass":
+            out["verdict"] = "unclear"
     return out
 
 
