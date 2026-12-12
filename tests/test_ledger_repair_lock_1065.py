@@ -50,6 +50,14 @@ class TestAppendFallback(Env):
                 ledger.append_event(self.p, self.EVENT)
             opened.return_value.__enter__.return_value.write.assert_called_once()
 
+    def test_no_stderr_prints_nothing_to_stdout(self):
+        with patch("ccx.ability._lock") as lock, patch("sys.stderr", None), \
+                patch("sys.stdout", new_callable=io.StringIO) as out:
+            lock.return_value.__enter__.side_effect = TimeoutError
+            ledger.append_event(self.p, self.EVENT)
+        self.check_row_written()
+        self.assertEqual(out.getvalue(), "")
+
     def test_dead_stderr_does_not_raise(self):
         closed = io.StringIO()
         closed.close()

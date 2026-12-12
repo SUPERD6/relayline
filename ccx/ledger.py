@@ -125,7 +125,8 @@ def _append_row(p: Paths, row: dict) -> None:
             f.write(line)
         if why:
             try:
-                print(f"ccx: ledger lock {why}, appended row without it", file=sys.stderr)
+                if sys.stderr is not None:     # print(file=None) would write to stdout, into any JSON there
+                    print(f"ccx: ledger lock {why}, appended row without it", file=sys.stderr)
             except (OSError, ValueError):      # stderr is gone or closed: the row is written, say nothing
                 pass
 
@@ -527,7 +528,7 @@ def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
             continue
         rid = row.get("run_id")
         new.append(slim_by_id[rid] if not row.get("type") and rid in slim_by_id else line)
-    try:      # a row an appender wrote without the lock (it fell back after a timeout) is kept
+    try:      # a row an appender wrote without the lock (it fell back after a lock timeout or an unopenable lock file) is kept
         now = log_lines(read_log_text(p.ledger))
     except OSError:
         now = lines
