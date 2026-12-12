@@ -13,7 +13,7 @@ from test_autonomy import (L2, _git_identity, git, record_of, repo_behind_upstre
 
 from ccx import autonomy  # noqa: E402
 from ccx.config import paths  # noqa: E402
-from ccx.workspace import full_tree, make_worktree, undo_snapshot  # noqa: E402
+from ccx.workspace import chain_snapshot, full_tree, make_worktree, mark_run_end, undo_snapshot  # noqa: E402
 
 WHY = "the automatic merge only takes a branch without any"
 MOVED = "does not grow straight from where its run started"
@@ -57,11 +57,15 @@ def merge_side_branch(d, name="side.py"):
     git(d, "merge", "-q", "--no-ff", "-m", f"Merge {side}", side)
 
 
+def merges_recorded():
+    """The runs the ledger has an automatic merge of."""
+    f = paths().ledger
+    rows = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+    return [r["run_id"] for r in rows if r.get("type") == "auto_merge"]
+
+
 def nothing_recorded(run_id):
-    p = paths()
-    rows = p.ledger.read_text(encoding="utf-8").splitlines() if p.ledger.exists() else []
-    return (not any(json.loads(x).get("type") == "auto_merge" for x in rows)
-            and not (p.runs / run_id / "merge.json").exists())
+    return not merges_recorded() and not (paths().runs / run_id / "merge.json").exists()
 
 
 def merge_target(repo, wt):
@@ -266,6 +270,7 @@ def test_a_run_resumed_after_its_branch_was_merged_is_merged_again(tmp_path):
     wt = Path(record_of(run_id)["cwd"])
     assert autonomy.merge(paths(), run_id, L2, apply=True)["merged"]
     last = resume_of(run_id, "20261025-000100-r1")["run_id"]
+    snapshot(last, wt)
     (wt / "more.py").write_text("m = 1\n", encoding="utf-8")
     edit_record(last, checked_tree=full_tree(wt))
     assert autonomy.merge(paths(), last, L2)["can_merge"] is True
@@ -487,3 +492,169 @@ def test_a_run_in_a_worktree_another_run_made_is_a_refusal(tmp_path):
     out = autonomy.merge(paths(), run_id, L2, apply=True)
     assert out["can_merge"] is False and "no record of where" in " ".join(out["why_not"]), out
     assert git(repo, "rev-parse", "HEAD") == before and nothing_recorded(run_id)
+
+
+# ---- a run resumed after ccx merged its branch once: the review has to count from the merged commit ----
+
+FROM_ELSEWHERE = "the start recorded for this run is not that commit"
+
+
+def refused_after_a_merge(repo, run_id, before, apply=True):
+    out = autonomy.merge(paths(), run_id, L2, apply=apply)
+    assert out["can_merge"] is False and out["merged"] is False, out
+    assert len(out["why_not"]) == 1, out                                # nothing else is wrong with this run
+    why = out["why_not"][0]
+    assert FROM_ELSEWHERE in why and "这条分支已经自动合过一次" in why and "不是同一份" in why, out
+    assert f"merge --no-ff --no-commit {out['branch']}" in why, out        # how to merge it by hand
+    assert git(repo, "rev-parse", "HEAD") == before and only_earlier_merges_recorded(run_id)
+
+
+def only_earlier_merges_recorded(run_id):
+    return (bool(merges_recorded()) and run_id not in merges_recorded()
+            and not (paths().runs / run_id / "merge.json").exists())
+
+
+def upstream_repo(tmp_path):
+    """A project whose `work` trails origin/work by one commit."""
+    repo = work_repo(tmp_path)
+    git(tmp_path, "init", "-q", "--bare", str(tmp_path / "remote.git"))
+    git(repo, "remote", "add", "origin", str(tmp_path / "remote.git"))
+    commit_file(repo, "upstream.py", "someone else's work")
+    git(repo, "push", "-qu", "origin", "work")
+    git(repo, "reset", "-q", "--hard", "HEAD~1")
+    return repo
+
+
+def real_run_merged_then_resumed(tmp_path, upstream, own_commit, drops):
+    """`ccx run`, an L2 merge and `ccx resume`, through the fake CLIs: the records are the ones they really write."""
+    repo = upstream_repo(tmp_path) if upstream else work_repo(tmp_path)
+    env = run_env(tmp_path)
+    first = {"FAKE_WRITE": "one.py=n = 1;two.py=n = 2", **({"FAKE_COMMIT": "the work"} if own_commit else {})}
+    args = worktree_run(repo)
+    code, out = run_ccx({**env, **first}, *args[:-1], *(["--base", "upstream"] if upstream else []), args[-1])
+    assert code == 0, out
+    if upstream:
+        assert record_of(out["run_id"])["base_sha"] == git(repo, "rev-parse", "origin/work")
+        git(repo, "merge", "-q", "--ff-only", "origin/work")            # the project has pulled
+    assert autonomy.merge(paths(), out["run_id"], L2, apply=True)["merged"]
+    assert (repo / "one.py").exists() and (repo / "two.py").exists()
+    _, more = run_ccx({**env, "FAKE_DELETE": drops}, "resume", out["run_id"], "one more thing",
+                      "--check", "python -c pass", "--review", "on")
+    return repo, more["run_id"]
+
+
+@pytest.mark.parametrize("apply", [False, True])
+@pytest.mark.parametrize("upstream", [False, True], ids=["from HEAD", "from the upstream"])
+def test_a_real_resume_reviewed_from_before_the_merged_commit_goes_to_the_person(tmp_path, upstream, apply):
+    repo, last = real_run_merged_then_resumed(tmp_path, upstream, own_commit=True, drops="two.py")
+    assert record_of(last)["review"]["verdict"] == "pass"
+    refused_after_a_merge(repo, last, git(repo, "rev-parse", "HEAD"), apply)
+    assert (repo / "two.py").exists()
+
+
+@pytest.mark.parametrize("upstream, drops", [(False, "two.py"), (False, "one.py;two.py"), (True, "two.py")],
+                         ids=["from HEAD", "from HEAD, all of it", "from the upstream"])
+def test_a_real_resume_reviewed_from_the_merged_commit_is_merged_again(tmp_path, upstream, drops):
+    repo, last = real_run_merged_then_resumed(tmp_path, upstream, own_commit=False, drops=drops)
+    assert record_of(last)["review"]["verdict"] == "pass"
+    assert autonomy.merge(paths(), last, L2)["can_merge"] is True
+    out = autonomy.merge(paths(), last, L2, apply=True)
+    assert out["merged"], out
+    assert not any((repo / n).exists() for n in drops.split(";")) and (repo / "a.py").exists()
+
+
+@pytest.mark.parametrize("upstream", [False, True], ids=["from HEAD", "from the upstream"])
+def test_a_real_resume_that_leaves_nothing_to_review_goes_to_the_person(tmp_path, upstream):
+    """Back where the first run started: there is no diff, so no review runs, and that alone is a refusal already."""
+    repo, last = real_run_merged_then_resumed(tmp_path, upstream, own_commit=True, drops="one.py;two.py")
+    before = git(repo, "rev-parse", "HEAD")
+    assert not record_of(last).get("review")
+    for apply in (False, True):
+        out = autonomy.merge(paths(), last, L2, apply=apply)
+        assert out["can_merge"] is False and out["merged"] is False, out
+        why = " ".join(out["why_not"])
+        assert "the independent review did not pass (none ran)" in why and FROM_ELSEWHERE in why, out
+    assert git(repo, "rev-parse", "HEAD") == before and only_earlier_merges_recorded(last)
+
+
+def merged_once(tmp_path, own_commit=False):
+    """(project, first run, its worktree): the run's branch merged by ccx once, records as real runs leave them."""
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    if own_commit:
+        git(wt, "commit", "-qam", "the work")
+    mark_run_end(paths().runs / run_id, wt)
+    assert autonomy.merge(paths(), run_id, L2, apply=True)["merged"]
+    return repo, run_id, wt
+
+
+def resumed(prev, n, wt, name=None, commit=False):
+    """Resume `n` of `prev` as `ccx resume` records it: its start (its predecessor's while nothing changed in
+    between), one new file `name`, its end."""
+    rid = resume_of(prev, f"20261025-00{n:02d}00-r{n}")["run_id"]
+    f = paths().runs / rid / "undo.json"
+    f.write_text(json.dumps(chain_snapshot(paths(), record_of(rid), wt, prev)), encoding="utf-8")
+    if name:
+        (wt / name).write_text("n = 1\n", encoding="utf-8")
+    if commit:
+        git(wt, "add", "-A")
+        git(wt, "commit", "-qm", f"resume {n}")
+    mark_run_end(f.parent, wt)
+    edit_record(rid, checked_tree=full_tree(wt))
+    return rid
+
+
+def test_several_resumes_after_a_merge_count_from_it_together(tmp_path):
+    """The run that gets merged is the one asked: its own record, which carries on the start of the ones before it."""
+    repo, first, wt = merged_once(tmp_path)
+    one = resumed(first, 1, wt, "one.py")
+    last = resumed(one, 2, wt, "two.py")
+    out = autonomy.merge(paths(), last, L2, apply=True)
+    assert out["merged"] and out["files"] == ["one.py", "two.py"], out
+
+
+def test_a_resume_counts_from_the_last_merge_not_an_earlier_one(tmp_path):
+    repo, first, wt = merged_once(tmp_path)
+    one = resumed(first, 1, wt, "one.py", commit=True)
+    assert autonomy.merge(paths(), one, L2, apply=True)["merged"]
+    last = resumed(one, 2, wt, "two.py")                # carries on resume 1's start: the first merge
+    refused_after_a_merge(repo, last, git(repo, "rev-parse", "HEAD"))
+
+
+@pytest.mark.parametrize("left", ["nothing", "an edit", "a new file", "a commit"])
+def test_a_start_missing_in_the_middle_counts_only_when_nothing_was_left_there(tmp_path, left):
+    """Resume 1 has no record of its start, so resume 2 counts from where it found the worktree itself: the merged
+    commit, or that plus what resume 1 left, which the review of resume 2 was then not given."""
+    repo, first, wt = merged_once(tmp_path)
+    before = git(repo, "rev-parse", "HEAD")
+    one = resumed(first, 1, wt)
+    (paths().runs / one / "undo.json").unlink()
+    if left == "an edit":
+        (wt / "a.py").write_text("x = 2\n", encoding="utf-8")
+    elif left != "nothing":
+        (wt / "one.py").write_text("n = 1\n", encoding="utf-8")
+    if left == "a commit":
+        git(wt, "add", "-A")
+        git(wt, "commit", "-qm", "resume 1")
+    last = resumed(one, 2, wt, "two.py")
+    if left == "nothing":
+        assert autonomy.merge(paths(), last, L2, apply=True)["merged"]
+    else:
+        refused_after_a_merge(repo, last, before)
+
+
+@pytest.mark.parametrize("apply", [False, True])
+@pytest.mark.parametrize("record", [None, "{not json", "[]", "{}", "no list of untracked files"])
+def test_a_resume_after_a_merge_without_its_own_start_is_a_refusal(tmp_path, record, apply):
+    """Never read from another run of the chain, also when that one has a good record."""
+    repo, first, wt = merged_once(tmp_path)
+    one = resumed(first, 1, wt, "one.py")
+    last = resumed(one, 2, wt, "two.py")
+    f = paths().runs / last / "undo.json"
+    if record is None:
+        f.unlink()
+    elif record.startswith("no list"):
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "untracked": None}), encoding="utf-8")
+    else:
+        f.write_text(record, encoding="utf-8")
+    refused_after_a_merge(repo, last, git(repo, "rev-parse", "HEAD"), apply)

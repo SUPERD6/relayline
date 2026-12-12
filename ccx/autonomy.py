@@ -266,20 +266,35 @@ def _run_head(p: Paths, run_id: str, name: str) -> str | None:
 
 def _merged_before(p: Paths, chain: list[str], repo: Path) -> set[str]:
     """The commits ccx's own earlier merges of this work brought in: the second parent of the merge commit in the
-    merge.json of the run and of the runs it resumed. A resume after such a merge goes on from there."""
+    merge.json of the run and of the runs it resumed. A resume after such a merge goes on from there, which says
+    nothing yet about what its review was given: see `_counts_from`."""
     heads = [h for h in (_run_head(p, i, "merge.json") for i in chain) if h]
     got = [_git(repo, "rev-parse", "--verify", "-q", f"{h}^2") for h in heads]
     return {sha for rc, sha in got if rc == 0 and sha}
+
+
+def _counts_from(p: Paths, run_id: str, sha: str) -> bool:
+    """Whether run `run_id`'s review looked at everything since the commit `sha`: its own undo.json, the start the
+    review is measured from, is that commit with nothing uncommitted and no untracked file beside it. With several
+    resumes it carries on the start of the ones before it while the worktree stayed as they left it, and is a new one
+    otherwise, so this one record is enough. Never read from another run of the chain instead: False when it is
+    missing or unreadable."""
+    try:
+        snap = json.loads((p.runs / run_id / "undo.json").read_text(encoding="utf-8"))
+        return snap["head"] == sha and snap["base"] == sha and snap["untracked"] == []
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Path, ref: str, branch: str,
                   wt: Path) -> list[str]:
     """Why the person merges it: `ref` did not grow straight from where its run started; [] when it did. The run's
     review looked at start..ref, `git merge` brings in merge-base..ref: the same changes only when the merge-base is
-    that start (or what ccx already merged of this work). The start: base_sha of a --base upstream run, else the HEAD
-    in the undo.json of the first run of the resume chain, written when it made this worktree (which is named after
-    it); never the record of a resume, whatever branch that is on. Merge commits are said first; what git or the
-    records cannot answer is a refusal."""
+    that start. The start: base_sha of a --base upstream run, else the HEAD in the undo.json of the first run of the
+    resume chain, written when it made this worktree (which is named after it); never the record of a resume, whatever
+    branch that is on. After ccx merged this branch once the merge-base is the commit it merged: that one counts only
+    when this run's own review was measured from it (`_counts_from`), whichever of the two the start came from. Merge
+    commits are said first; what git or the records cannot answer is a refusal."""
     rc, meet = _git(repo, "merge-base", "HEAD", ref)
     if rc == 1 and not meet:
         return [f"{branch} and the project's branch have no commit in common (运行分支和项目分支没有共同的提交), so it cannot "
@@ -295,12 +310,18 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
     began = (start or {}).get("sha")
     if not began and chain and wt.name == chain[-1]:
         began = _run_head(p, chain[-1], "undo.json")
-    if meet == began or meet in _merged_before(p, chain, repo):
+    again = meet != began and meet in _merged_before(p, chain, repo)
+    if meet == began or (again and _counts_from(p, run_id, meet)):
         return []
     rc, tip = _git(repo, "rev-parse", f"{ref}^{{commit}}")
     rc2, dirty = _git(wt, "status", "--porcelain", "--untracked-files=all")
     if rc == 0 and rc2 == 0 and tip == meet and not dirty:
         return []                       # the project has all of it: there is nothing a merge would bring in
+    if again:
+        return [f"ccx already merged {branch} once, up to {meet[:12]}, and the start recorded for this run is not that "
+                "commit (or cannot be read), so what was reviewed and what a merge would bring in are not the same "
+                "changes (这条分支已经自动合过一次，这次运行记录的起点不是合过的那个提交，或者读不出来，审过的改动和实际会合进去"
+                f"的改动不是同一份；看过之后可以手动合). {_by_hand(repo, branch, wt)}"]
     if not began:
         return [f"there is no record of where {branch} started (找不到运行起点的记录), so what was reviewed cannot be "
                 f"matched with what a merge would bring in. {_by_hand(repo, branch, wt)}"]
