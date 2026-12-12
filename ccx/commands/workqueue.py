@@ -246,6 +246,8 @@ def _cost_unknown(p, rec: dict) -> bool:
     if any(_unpriced(a) for a in rec.get("attempts") or []):
         return True
     chain = (rec.get("cost_chain") or {}).get("runs")
+    if rec.get("cost_chain_error") or (rec.get("review_of") and not chain):
+        return True                                    # a fix round whose chain was not worked out: its first run is missing
     if not chain and not (rec.get("review") or {}).get("run_id"):
         return False                                   # no review, no fix round: its attempts were all there was
     try:
