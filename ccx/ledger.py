@@ -13,7 +13,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from .config import SUBAGENT_SWITCHES, Paths, load_config
-from .memory import loads_line, log_lines, read_log_text, write_log_text
+from .memory import loads_line, log_lines, open_append, read_log_text, write_log_text
 
 
 def billing_config(cfg: dict) -> dict:
@@ -106,18 +106,21 @@ def new_run_id(p: Paths) -> str:
         return rid
 
 
+def _append_row(p: Paths, row: dict) -> None:
+    from .ability import _lock
+    line = json.dumps(row, ensure_ascii=False) + "\n"
+    # final.lock only guards one run. Serialize the tail check through close across all writers.
+    with _lock(p, name="ledger.lock"), open_append(p.ledger) as f:
+        f.write(line)
+
+
 def append_event(p: Paths, event: dict) -> None:
     """Non-run rows (e.g. the lead's verdict). Readers that aggregate runs skip rows with a 'type'."""
-    p.ledger.parent.mkdir(parents=True, exist_ok=True)
-    with open(p.ledger, "a", encoding="utf-8") as f:
-        f.write(json.dumps(event, ensure_ascii=False) + "\n")
+    _append_row(p, event)
 
 
 def append(p: Paths, record: dict) -> None:
-    slim = _slim(record, load_config(p))
-    p.ledger.parent.mkdir(parents=True, exist_ok=True)
-    with open(p.ledger, "a", encoding="utf-8") as f:
-        f.write(json.dumps(slim, ensure_ascii=False) + "\n")
+    _append_row(p, _slim(record, load_config(p)))
 
 
 def _slim(record: dict, cfg: dict | None = None) -> dict:
