@@ -63,8 +63,8 @@ class TestRefusedIsNotTheAgents(Base):
         self.assertFalse(rec.get("kind_noted"))
 
     def test_a_later_rung_stopped_by_the_list_keeps_the_last_attempts_kind_and_counts_only_that_attempt(self):
-        """The list stops a second rung: the run's kind is the first attempt's, never "refused", and only the one
-        attempt that really ran is fed back."""
+        """The list stops a second rung: the run's kind is the first attempt's, never "refused", and
+        record_outcomes feeds back only the one attempt that really ran."""
         self.allow(f"codex:{LUNA}")
         real = delegate.first_plan
 
@@ -80,3 +80,11 @@ class TestRefusedIsNotTheAgents(Base):
         self.assertEqual(len(rec["attempts"]), 1)
         self.assertNotEqual(rec["kind"], "refused")
         self.assertNotIn("refused", [a["kind"] for a in rec["attempts"]])
+        # the learning side: one result, for the rung that really ran, none for the one the list stopped
+        rec["route"] = {**(rec.get("route") or {}), "b": 5.0}
+        home = self.hub / "routing-home-1130"                  # its own state: nothing is written anywhere else
+        with mock.patch.dict(os.environ, {"TASK_ROUTING_HOME": str(home)}):
+            learned = learn.record_outcomes(Paths(self.hub), rec, final_ok=False)
+        self.assertEqual(len(learned), 1, learned)
+        self.assertIn(f"{LUNA}", rec["attempts"][0]["rung"])
+        self.assertNotIn(SOL, str(learned))
