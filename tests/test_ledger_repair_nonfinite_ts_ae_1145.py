@@ -117,18 +117,26 @@ class TestRepairNonFiniteTsAe(Env):
         self.assertEqual(out["runs_fixed"], 2)
 
     def test_ts_missing_or_none_is_not_skipped(self):
-        """A run without a usable ts is taken as before (sorted first, as ts 0)."""
-        for i, ts in enumerate((None, 0)):
-            rec = _record("bad", 2, [_attempt(2)])
-            rec["ts"] = ts
-            f = self.p.runs / f"b{i}" / "run.json"
+        """A run without a usable ts is read as before (sorted first, as ts 0): ts missing, None and 0, one session
+        (u) of three runs with running totals 100, 200, 300. m0 is the session's first; m1 and m2 are re-counted only
+        if the run before them was read in, so a run wrongly taken as unreadable would make them drop out."""
+        rows = []
+        for rid, ts, n in (("m0", "missing", 1), ("m1", None, 2), ("m2", 0, 3)):
+            rec = _record(rid, ts, [_attempt(n, session_id="u")])
+            if ts == "missing":
+                del rec["ts"]
+            f = self.p.runs / rid / "run.json"
             f.parent.mkdir(parents=True)
             f.write_bytes(_dump(rec))
-        out = ledger.repair(self.p, apply=False)
-        self.assertNotIn("skipped_runs", out)
-        gone = self.p.runs / "b0" / "run.json"
-        gone.write_bytes(json.dumps({k: v for k, v in _record("b0", 2).items() if k != "ts"}).encode("utf-8"))
-        self.assertNotIn("skipped_runs", ledger.repair(self.p, apply=False))
+            rows.append({"run_id": rid, "to": "codex", "usage": {"input": 100 * n}})
+        with self.p.ledger.open("a", encoding="utf-8", newline="") as fh:
+            fh.write("".join(json.dumps(r) + "\n" for r in rows))
+        for apply in (False, True):
+            with self.subTest(apply=apply):
+                out = ledger.repair(self.p, apply=apply)
+                self.assertEqual(out["applied"], apply)
+                self.assertNotIn("skipped_runs", out)
+                self.assertEqual([r["run_id"] for r in out["runs"]], ["m1", "m2", "r3"])
 
     def test_wrong_billing_config_still_raises(self):
         """The check is on the numbers: a wrong config still fails `--apply`, as in #1111."""
