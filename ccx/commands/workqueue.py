@@ -149,6 +149,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
     from ..accept import accepted_unmerged
     p, now, lines = paths(), time.time(), []
     loose = set(accepted_unmerged(root, q))
+    on_partial = {w["id"]: w for w in wq.waiting(q, gate) if w.get("partial")}     # #1079
     for i in q["order"]:
         it = q["items"][i]
         st = it["status"]
@@ -172,7 +173,13 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         elif st == "dep_blocked" and it.get("blocked_by"):
             row += f" fix {','.join(it['blocked_by'])} first"
         elif st == "blocked" and it.get("why") == PARTIAL:
-            row += f" partial: only part done, next: ccx resume {it.get('run')}, then ccx q done {i} --ok 1"
+            row += " partial: " + _partial_next(i, it.get("run") or "<run>", it.get("worktree"))     # #1080
+        elif st == "todo" and i in on_partial:
+            w = on_partial[i]
+            others = [x for x in w["on"] if x not in w["partial"]]
+            row += f" waits on {','.join(w['partial'])} (only part done: see its line)"
+            if others:
+                row += f", and for {','.join(others)} to be accepted"
         elif st == "todo" and it.get("deps"):
             row += f" after {','.join(it['deps'])}"
         title = str(it.get("title") or "")
@@ -286,7 +293,29 @@ def item_runs(p, root: Path, it: dict) -> list[dict]:
                 out.append(rec)
         except (OSError, ValueError):
             continue
-    return out
+    return _by_start(out)
+
+
+def _by_start(recs: list[dict]) -> list[dict]:
+    """Oldest first by the record's own start time (`ts`, with fractions). The run folder's name only has whole
+    seconds plus 4 random digits, so a first run and its fix round begun in the same second came out in either order.
+    Same or missing time: the run another one points to (review_of, resumed_from) goes first, then the folder name."""
+    by_id = {r.get("run_id"): r for r in recs}
+
+    def depth(r: dict) -> int:
+        n, seen = 0, set()
+        while True:
+            up = by_id.get(r.get("review_of") or r.get("resumed_from"))
+            if up is None or id(up) in seen:
+                return n
+            seen.add(id(r))
+            n, r = n + 1, up
+
+    def key(r: dict):
+        ts = r.get("ts")
+        return (float(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else 0.0, depth(r),
+                str(r.get("run_id") or ""))
+    return sorted(recs, key=key)
 
 
 @functools.lru_cache(maxsize=64)
@@ -680,9 +709,20 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     waits = wq.waiting(q, gate)
     if waits:
         out["waiting"] = waits
-        out["next"] = ("they wait for your verdict on what they depend on: a piece on a worktree branch lands with "
-                       "`ccx q accept <id>` (merge + joint check), one in the project folder with "
-                       "`ccx q done <id> --ok 1`; then `ccx q run` again")
+        part = list(dict.fromkeys(x for w in waits for x in w.get("partial", [])))
+        steps = []
+        if any(x not in w.get("partial", []) for w in waits for x in w["on"]):
+            steps.append("they wait for your verdict on what they depend on: a piece on a worktree branch lands with "
+                         "`ccx q accept <id>` (merge + joint check), one in the project folder with "
+                         "`ccx q done <id> --ok 1`")
+        if part:                                       # #1079: a piece that shares a file with a partial one
+            first = q["items"][part[0]]
+            more = f" (also only part done: {','.join(part[1:])})" if part[1:] else ""
+            steps.append(f"{part[0]} holds the pieces that share a file with it{more}; "
+                         + _partial_next(part[0], first.get("run") or "<run>", first.get("worktree"))
+                         + ("; `ccx q done` alone already releases them, so accept the branch first"
+                            if first.get("worktree") else ""))
+        out["next"] = "; ".join(steps) + "; then `ccx q run` again"
     waited_on = {x for w in waits for x in w["on"]}
     loose = [u for u in wq.unmerged(q) if u["id"] not in waited_on]
     if loose:

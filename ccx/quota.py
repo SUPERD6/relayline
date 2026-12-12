@@ -57,8 +57,11 @@ def save_claude(p, events: list[dict]) -> int:
     """Keep the Claude windows from a run's stream events (rate_limit_event). Returns how many were kept."""
     out = []
     for ev in events:
+        if not isinstance(ev, dict):        # a line that is JSON but not an event (#1109)
+            continue
         info = (ev.get("rate_limit_info") or {}) if ev.get("type") == "rate_limit_event" else {}
-        for win, w in (info.get("unifiedWindows") or {}).items():
+        wins = info.get("unifiedWindows") if isinstance(info, dict) else None
+        for win, w in (wins.items() if isinstance(wins, dict) else ()):
             if isinstance(w, dict) and w.get("utilization") is not None:
                 out.append({"ts": time.time(), "agent": "claude", "window": win, "used": float(w["utilization"]),
                             "resets_at": w.get("resetsAt"), "window_minutes": WINDOW_MIN.get(win)})
@@ -266,7 +269,9 @@ def backfill(p) -> int:
         if evs:
             ts = f.stat().st_mtime
             for ev in evs:
-                for win, w in ((ev.get("rate_limit_info") or {}).get("unifiedWindows") or {}).items():
+                info = ev.get("rate_limit_info") or {}
+                wins = info.get("unifiedWindows") if isinstance(info, dict) else None
+                for win, w in (wins.items() if isinstance(wins, dict) else ()):     # (#1109)
                     if isinstance(w, dict) and w.get("utilization") is not None:
                         with open(_file(p), "a", encoding="utf-8") as fh:
                             fh.write(json.dumps({"ts": ts, "agent": "claude", "window": win,
@@ -290,8 +295,11 @@ def stop_evidence(cli: str, stdout: str, stderr: str, error: str | None) -> dict
             if '"rate_limit_event"' not in line:
                 continue
             try:
-                info = json.loads(line).get("rate_limit_info") or {}
+                ev = json.loads(line)
             except ValueError:
+                continue
+            info = ev.get("rate_limit_info") if isinstance(ev, dict) else None
+            if not isinstance(info, dict):      # not an object, or no such field: nothing to read here (#1109)
                 continue
             if str(info.get("status", "")).lower() in ("rejected", "exceeded", "blocked"):
                 return {"by": "rate_limit_event", "event": {k: info.get(k) for k in (
@@ -416,9 +424,11 @@ def _probe_agent(p, agent: str) -> dict:
         events = []
         for line in r.stdout.splitlines():
             try:
-                events.append(json.loads(line))
+                ev = json.loads(line)
             except ValueError:
-                pass
+                continue
+            if isinstance(ev, dict):        # `[]`, `3`, `null` are not events (#1109)
+                events.append(ev)
         if agent == "claude":
             row["readings"] = save_claude(p, events)
             oc = parse_claude(r.stdout, r.stderr, r.returncode)
