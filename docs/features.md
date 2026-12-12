@@ -470,7 +470,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      without any change in it does `ccx stop` close it (or the sweep behind `ccx show` / `ls` / `stats` has closed it as
      `interrupted` by then): the answer says so.
      The `beat` file is written from the moment the record is, also while the run prepares (#1050), so a slow
-     preparing step (the undo snapshot, a check baseline) is not taken for a dead run after 10 minutes; the
+     preparing step (the undo snapshot, a check baseline) is not taken for a dead run after 10 minutes, as long as the
+     heartbeat can be written (if the machine sleeps for more than 10 minutes, the sweep can still run before the
+     next beat and close the record as `interrupted`; the run then starts no sub-agent); the
      "10 minutes without any change" above is counted from the last heartbeat, which stops when the ccx process
      ends or the run is left. The tradeoff: a ccx process that is still there but stuck (git hanging, say) keeps
      the run alive; end that process first, and 10 minutes later `ccx stop` or the sweep closes the record. A run

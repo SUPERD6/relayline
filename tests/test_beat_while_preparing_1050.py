@@ -15,7 +15,14 @@ from ccx.config import Paths
 
 def aged(path, seconds):
     t = time.time() - seconds
-    os.utime(path, (t, t))
+    for i in range(50):               # Windows: the heartbeat thread may have the file open for its write at this moment
+        try:
+            os.utime(path, (t, t))
+            return
+        except PermissionError:
+            if i == 49:
+                raise
+            time.sleep(0.02)
 
 
 def wait_for(pred, timeout=5.0):
@@ -118,7 +125,7 @@ class TestHeartbeatWhilePreparing(Beat1050):
         self.assertEqual(len(self.rows(run_id)), 1)
 
     def test_a_dead_preparing_record_with_no_heartbeat_at_all_is_still_swept(self):
-        run_id = "20261211-120000-d1050"
+        run_id = time.strftime("%Y%m%d-%H%M%S-") + "d1050"      # today's: the sweep skips ids older than SWEEP_DAYS
         d = self.run_dir(run_id)
         d.mkdir(parents=True)
         ledger.write_record(d, {"run_id": run_id, "to": "codex", "state": "running", "attempts": [], "ts": time.time(),
