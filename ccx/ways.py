@@ -117,10 +117,27 @@ def opening_failed(r: dict) -> bool:
     return status in ("failed", "blocked") or r.get("ok") in (False, 0) or r.get("kind") == "check_failed"
 
 
+def attempt_failed(r: dict) -> bool:
+    """An attempt before the last one of this run did not get it done itself (#1121): its own `ok` is false or its
+    acceptance check failed, and not for a reason in NOT_THE_AGENTS. Whether the same model tried again or another
+    took over does not matter, only why the earlier try stopped. A record without those fields (an old one) is not
+    marked. (An attempt where the agent itself said failed/blocked keeps neither: that status is not recorded per
+    attempt, only for the run's last one.)"""
+    atts = r.get("attempts")
+    if not isinstance(atts, list):
+        return False
+    for a in atts[:-1]:
+        if not isinstance(a, dict) or a.get("kind") in NOT_THE_AGENTS:
+            continue
+        if a.get("ok") in (False, 0) or a.get("kind") == "check_failed":
+            return True
+    return False
+
+
 def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict]:
     """One row per piece of work (a run that is not a follow-up of another): agent, tier, kind, judged,
-    first_right, rework, opening_failed (the head run itself did not get it done, #1101). Evaluation runs
-    (ledger.is_eval) only with include_evals."""
+    first_right, rework, opening_failed (the head run itself did not get it done, #1101), attempt_failed (an
+    earlier attempt of it did not, #1121). Evaluation runs (ledger.is_eval) only with include_evals."""
     from .ledger import is_eval
     from .learn import task_kind
     recs = [r for r in _records(p, time.time() - days * 86400)
@@ -154,7 +171,7 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict
         row = {"run_id": r["run_id"], "agent": r.get("provider") or r.get("to"), "tier": _tier(r),
                "kind": (r.get("route") or {}).get("kind") or task_kind(r.get("mode")),
                "judged": v is not None, "follow_ups": n_follow, "ts": r.get("ts"), "opening_failed": opening_failed(r),
-               "p": (r.get("route") or {}).get("p"), "attempts": len(r.get("attempts") or [])}
+               "attempt_failed": attempt_failed(r), "p": (r.get("route") or {}).get("p"), "attempts": len(r.get("attempts") or [])}
         if v is not None:
             row["ok"] = bool(v.get("ok"))
             first_v = verdicts.get(r["run_id"])
@@ -180,13 +197,14 @@ def _add(s: dict, x: dict) -> None:
         s["judged"] += 1
         s["right"] += x["first_right"]
         s["redo"] += x["rework"]
-        s["first_right_dropped"] += bool(x["first_right"] and x["opening_failed"])
+        s["first_right_dropped"] += bool(x["first_right"] and (x["opening_failed"] or x.get("attempt_failed")))
 
 
 def _rates(s: dict) -> dict:
     n = s["judged"]
     s["first_right"] = round(s["right"] / n, 3) if n else None
-    # #1101: the same, but a piece whose head run did not get it done itself is not right the first time
+    # #1101, #1121: the same, but a piece whose head run, or an attempt before the last, did not get it done itself
+    # is not right the first time
     s["first_right_strict"] = round((s["right"] - s["first_right_dropped"]) / n, 3) if n else None
     s["rework"] = round(s["redo"] / n, 3) if n else None
     s["enough"] = n >= MIN_JUDGED
