@@ -171,7 +171,8 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict
         row = {"run_id": r["run_id"], "agent": r.get("provider") or r.get("to"), "tier": _tier(r),
                "kind": (r.get("route") or {}).get("kind") or task_kind(r.get("mode")),
                "judged": v is not None, "follow_ups": n_follow, "ts": r.get("ts"), "opening_failed": opening_failed(r),
-               "attempt_failed": attempt_failed(r), "p": (r.get("route") or {}).get("p"), "attempts": len(r.get("attempts") or [])}
+               "attempt_failed": attempt_failed(r), "p": (r.get("route") or {}).get("p"),
+               "attempts": len(r.get("attempts") or [])}
         if v is not None:
             row["ok"] = bool(v.get("ok"))
             first_v = verdicts.get(r["run_id"])
@@ -197,7 +198,8 @@ def _add(s: dict, x: dict) -> None:
         s["judged"] += 1
         s["right"] += x["first_right"]
         s["redo"] += x["rework"]
-        s["first_right_dropped"] += bool(x["first_right"] and (x["opening_failed"] or x.get("attempt_failed")))
+        s["first_right_dropped"] += bool(x["first_right"]
+                                         and (x["opening_failed"] or x["attempt_failed"]))
 
 
 def _rates(s: dict) -> dict:
