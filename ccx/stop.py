@@ -3,7 +3,8 @@
 Stop asks, it does not take over: it writes <run>/stop.request and kills the sub-agent's process tree. The run's own
 ccx process sees its child end with the request present and writes the final state itself (state=stopped,
 kind=user_stopped), with everything it parsed so far. Only when that process is gone (killed, crashed, closed
-window) does stop close the record and write the ledger row in its place. ledger.claim_final makes sure only one
+window) does stop close the record and write the ledger row in its place. A run with no ccx_pid yet is still
+preparing (#1046): its heartbeat decides, not the missing pid. ledger.claim_final makes sure only one
 of the two ever does.
 Past the sub-agent (the run is running its check or the review) there is no process for stop itself to kill: stop
 answers `requested` after a moment, or `stopped` if the run closed by then. The run's own ccx sees the request: a
@@ -104,6 +105,12 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
                        "as user_stopped, or, when nothing was left to run, finished with stop_requested set "
                        "(no auto-merge)", "check": f"ccx show {run_id}"}
     parent = ccx_alive(rec)       # #1045: a ccx_pid some other process took over after the run's ccx ended is not it
+    # #1046: no ccx_pid and no sub-agent pid yet: the run is still preparing (worktree, snapshot, start-up), before
+    # on_start writes them. That says nothing about its ccx being gone, so the heartbeat decides (the sweep's rule):
+    # a recent one means it is there. Only a record nothing has touched for recover.STALE_SEC is closed as dead
+    preparing = (not parent and not rec.get("ccx_pid") and not rec.get("pid")
+                 and not recover._gone(rec, run_dir, time.time()))
+    parent = parent or preparing
     # #1045: never end a process number that is provably not the recorded sub-agent any more (same_process: unknown = ok)
     killed = (bool(rec.get("pid")) and same_process(rec["pid"], rec.get("pid_start"))
               and (parent or _same_image(rec["pid"], rec.get("child"))) and kill_tree(rec["pid"]))
@@ -119,7 +126,11 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
         out = {"run_id": run_id, "stopped": rec.get("state") != "running", "state": rec.get("state"),
                "kind": rec.get("kind"), "killed": killed, "closed_by": "its own ccx process"}
         if rec.get("state") == "running":
-            if rec.get("pid"):
+            if preparing:       # #1046: the request is in; the run sees it before it starts the sub-agent
+                out.update(requested=True, why=(
+                    "stop requested. The run is still preparing (the sub-agent has not started): it starts nothing "
+                    f"more and ends as user_stopped within a moment. See `ccx show {run_id}`."))
+            elif rec.get("pid"):
                 out["why"] = "stop requested; its ccx process has not closed the run yet (it will within a second)"
             else:       # the request is in and will be honoured; the run is not stopped yet (exit 0, like another machine)
                 out.update(requested=True, why=(

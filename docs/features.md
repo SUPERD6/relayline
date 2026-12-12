@@ -462,6 +462,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      another machine older than 14 days has no way out here either; this change does not give one. The same judgment
      is used by the session-busy check of `ccx resume` and by the wait for a review fix round; a record written on
      another machine is judged by its process number alone, as before.
+     A run that is still preparing (its record is on disk but has no `ccx_pid` and no sub-agent `pid` yet: those are
+     written when the sub-agent starts) is no longer taken for dead (#1046): `ccx stop` writes the request and, while
+     the run's `beat` / `run.json` is newer than 10 minutes, answers `requested: true` (exit 0) instead of closing it;
+     the run reads the request before it starts the sub-agent and ends as `user_stopped`. Only a record nothing has
+     touched for 10 minutes is closed by `ccx stop`, as the sweep does.
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
      limit) stops the whole delegation once its attempts, review and fix round together have spent that much
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,
