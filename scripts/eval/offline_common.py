@@ -28,8 +28,13 @@ def temp_root() -> Path:
 
 
 def load(f: Path) -> dict:
-    data = json.loads(Path(f).read_text(encoding="utf-8"))
-    if not isinstance(data, dict):      # valid JSON but not an object: callers already skip a ValueError
+    return json.loads(Path(f).read_text(encoding="utf-8"))
+
+
+def load_run(f: Path) -> dict:
+    """A run.json: valid JSON that is not an object raises ValueError, which the readers already skip."""
+    data = load(f)
+    if not isinstance(data, dict):
         raise ValueError(f"{f}: not a JSON object")
     return data
 
@@ -101,7 +106,7 @@ def hub_runs(hub: Path) -> dict[str, dict]:
     out = {}
     for f in sorted(Path(hub).glob("ccx/runs/*/run.json")):
         try:
-            r = load(f)
+            r = load_run(f)
         except (OSError, ValueError):
             continue
         r["_dir"] = str(f.parent)

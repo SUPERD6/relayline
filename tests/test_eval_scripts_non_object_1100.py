@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "eval"))
 import b1_skip_count as B1  # noqa: E402
+import c4_must_filter as C4  # noqa: E402
 import c3_check_reuse as C3  # noqa: E402
 import common as eval_common  # noqa: E402
 import fixround_replay as F  # noqa: E402
@@ -22,11 +23,29 @@ def put_run(d: Path, content) -> Path:
 
 
 @pytest.mark.parametrize("text", ["[]", "3", '"x"', "null"])
-def test_offline_common_load_rejects_non_object(tmp_path, text):
+def test_offline_common_load_run_rejects_non_object(tmp_path, text):
     f = put_run(tmp_path / "a", text)
     with pytest.raises(ValueError):
-        oc.load(f)
-    assert oc.load(put_run(tmp_path / "b", {"run_id": "ok"})) == {"run_id": "ok"}
+        oc.load_run(f)
+    assert oc.load_run(put_run(tmp_path / "b", {"run_id": "ok"})) == {"run_id": "ok"}
+
+
+def test_offline_common_load_stays_generic(tmp_path):
+    """load() is a plain JSON reader: c4_must_filter accepts a rows file that is a list."""
+    assert oc.load(put_run(tmp_path / "a", "[1, 2]")) == [1, 2]
+
+
+def test_c4_dry_run_accepts_list_shaped_rows_file(tmp_path):
+    hub = tmp_path / "h-1-t-ccx2"
+    for rid, rec in (("b", {"run_id": "b", "review": {"run_id": "rv", "verdict": "issues"}}),
+                     ("rv", {"run_id": "rv", "caller": "ccx-review"})):
+        put_run(hub / "ccx" / "runs" / rid, rec)
+    (hub / "ccx" / "runs" / "rv" / "prompt.md").write_text("## The task it was given\nT\n\n## Answer\nx", "utf-8")
+    rows = [{"hub": str(hub), "run": "b", "issues": ["[must] a", "[note] b"], "outcome": "pass->pass"}]
+    f = tmp_path / "rows.json"
+    f.write_text(json.dumps(rows), encoding="utf-8")
+    out = C4.main(["--rows", str(f), "--dry-run"])
+    assert out["rounds"] == 1 and out["by_outcome"] == {"pass->pass": 1}
 
 
 def unit_runs(base: Path, tag: str, bad_text: str, good: dict) -> None:
