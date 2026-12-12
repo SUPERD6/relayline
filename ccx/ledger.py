@@ -550,9 +550,13 @@ def repair(p: Paths, apply: bool = False) -> dict:
     for f in sorted(p.runs.glob("*/run.json")) if p.runs.exists() else []:
         try:
             rec = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):    # ValueError: bad JSON, an over-long integer (#1087), bytes that are not UTF-8
             continue
-        if isinstance(rec, dict):        # valid JSON that is not an object (#1082): unreadable, left alone
+        # Not an object (#1082), or fields of a shape the loop below cannot read (#1102): unreadable, left alone.
+        if (isinstance(rec, dict) and isinstance(rec.get("run_id"), str)
+                and isinstance(rec.get("attempts", []), list)
+                and all(isinstance(a, dict) for a in rec.get("attempts", []))
+                and (rec.get("ts") is None or isinstance(rec["ts"], (int, float)))):
             recs.append((f, rec))
     recs.sort(key=lambda x: x[1].get("ts") or 0)
     seen, changed, fixed = {}, [], []
