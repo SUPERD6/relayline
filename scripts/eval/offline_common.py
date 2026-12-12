@@ -31,6 +31,14 @@ def load(f: Path) -> dict:
     return json.loads(Path(f).read_text(encoding="utf-8"))
 
 
+def load_run(f: Path) -> dict:
+    """A run.json: valid JSON that is not an object raises ValueError, which the readers already skip."""
+    data = load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"{f}: not a JSON object")
+    return data
+
+
 def read_jsonl(f: Path) -> list[dict]:
     out = []
     try:
@@ -42,9 +50,11 @@ def read_jsonl(f: Path) -> list[dict]:
         if not line:
             continue
         try:
-            out.append(json.loads(line))
+            row = json.loads(line)
         except ValueError:
-            pass
+            continue
+        if isinstance(row, dict):       # valid JSON but not an object: skipped like a bad line
+            out.append(row)
     return out
 
 
@@ -98,7 +108,7 @@ def hub_runs(hub: Path) -> dict[str, dict]:
     out = {}
     for f in sorted(Path(hub).glob("ccx/runs/*/run.json")):
         try:
-            r = load(f)
+            r = load_run(f)
         except (OSError, ValueError):
             continue
         r["_dir"] = str(f.parent)

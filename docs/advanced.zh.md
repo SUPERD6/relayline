@@ -105,7 +105,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `batch` | 跑一个计划文件：`--lanes N`、`--merge`、`--no-merge`、`--force`、`--from` | 普通功能；`--merge` 实验性，`--lanes` 已测不推荐当默认 |
 | `route` | 哪个智能体、模型、强度来做，要不要派 | 普通功能 |
 | `propose` | 同上，做成一个让人点头的提议（`--no`、`--stats`、`--days`） | 普通功能 |
-| `way` | 一件事，一到两个做的人：`--with`、`--check`、`--yes`（约两倍花费）、`--dry-run`、`--stats`、`--days`、`--include-evals`、`--risk`、`--kind`、`--label`、`--brief-file`、`--cwd`、`--from`、`--force` | 普通功能；`--risk visible` 已测不推荐（[数字](features.zh.md#实验性已测不推荐)；改用 `run --review on`） |
+| `way` | 一件事，一到两个做的人：`--with`、`--check`、`--yes`（约两倍花费）、`--dry-run`、`--stats`、`--days`、`--include-evals`、`--risk`、`--kind`、`--label`、`--brief-file`、`--cwd`、`--from`、`--force`。结果里：`usd` 是列出的各步之和；ccx 另起了不算步骤的运行时（审查、审查返修前的那一轮），`cost_chain.ae_usd` 是整条任务的总花费（里面的 `missing_cost_n` 是没有价格的尝试笔数，这时金额只是下限）。`cost_chain` 这项输出是实验性的，还没用真实 CLI 跑过 | 普通功能；`--risk visible` 已测不推荐（[数字](features.zh.md#实验性已测不推荐)；改用 `run --review on`） |
 | `discuss` | 多个模型的简短讨论：`--with`、`--rounds`、`--tier`、`--dry-run`、`--confirmed`、`--bg`、`--show`、`--list`、`--context-file`、`--question-file`、`--cwd`、`--from` | 普通功能 |
 | `turn` | 每轮钩子的那一行：`--as`、`--threshold` | 普通功能 |
 | `sum` | 跑一个命令，只留一个简短摘要：`--kind`、`--max-chars`、`--shell`、`--ask` | 普通功能 |
@@ -190,7 +190,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `git.auto_stage_resolved`（`false`） | 主机暂存没有冲突标记的已解决路径；从不提交（[git-pending](git-pending.zh.md)） | 实验性 |
 | `security.env_scrub`（`true`） | 启动子智能体（以及 `ccx relay continue` 起的新主导）时按固定名单（`ccx/childenv.py`）去掉别家的登录变量：接第三方模型（DeepSeek、Kimi 等）的运行一个都不带，再叠加它自己 `env` 表里写的；原生 Claude / Codex / DSH / Gemini 保留自家的。只记变量名（run.json 的 `env_withheld`），从不记值。`false` 对所有运行恢复原来的继承方式（run.json 记 `env_scrub: "off"`）（[功能详解](features.zh.md)、[威胁模型](threat-model.zh.md)） | 实验性（作为安全修复默认开，#907 / #909；只用假 CLI 验过，没有真实运行测试） |
 | `security.env_pass`（`[]`） | 名单上本该扣下、但要照样传给子智能体的变量名；`ccx config set` 里用 `;` 分隔（整个名单被替换；只写变量名，不支持通配符）。接第三方模型的运行，以及主导跑在第三方模型上时起的 Claude 子智能体，拿不到这样放行的 Claude / OpenAI 登录和地址；`env_scrub` 为 `false` 时不起作用（[功能详解](features.zh.md)） | 实验性（同 `env_scrub`） |
-| `security.allowed_models`（`[]`） | 允许启动的子智能体型号，写成 `agent:model`；`ccx config set` 里用 `;` 分隔（整个名单被替换；`""` 清空）。出现在名单里的那一家只能用它列出的型号，没出现的不受限；`[]` 表示不限制。精确比较（区分大小写，不展开别名），不看 effort；型号名本身带冒号的写不进这张表（和仓库里现有的 `agent:model:effort` 写法一样不支持）。#1059 的第一步：键和检查已有，还没有任何地方按它拦截 | 实验性 |
+| `security.allowed_models`（`[]`） | 允许启动的子智能体型号，写成 `agent:model`；`ccx config set` 里用 `;` 分隔（整个名单被替换；`""` 清空）。出现在名单里的那一家只能用它列出的型号，没出现的不受限；`[]` 表示不限制。精确比较（区分大小写，不展开别名），不看 effort；型号名本身带冒号的写不进这张表（和仓库里现有的 `agent:model:effort` 写法一样不支持）。在 ccx 启动子智能体的地方生效（`ccx run`、`resume`、`ask`、`batch`、`way`、`q run`、`discuss`、审查返修轮）：你点名的型号不在表里，启动前就拒绝（退出码 3；`--bg` 下写一条 kind 为 `refused` 的已结束记录）；ccx 自己加进计划的档（升档、便宜先试）不在表里就从计划里去掉（`ccx run --dry-run` 的 `model_allowlist` 只显示计划阶段去掉的档）。运行中的替换（型号不可用时换一个）、额度回退、容量切换，目标不在表里时 ccx 不会启动它（和没有回退时一样停下），运行记录里的 `model_allowlist` 写明哪一步想用什么。`way`、`batch`、`discuss` 不会提前整体检查，走到要用表外型号的那一步才停。**还没覆盖**（#1059）：额度探测、`ccx relay continue`、子智能体自己再起的子智能体；审查者不在表里时不会启动（不会另选一个）；自动选人可能选到表外型号，那时整次运行被拒、不会重新选 | 实验性 |
 | `security.credential_guard`（`false`）、`security.credential_dirs`（`[]`） | 不让子智能体访问凭据目录（[凭据防护](credential-guard.zh.md)） | 实验性（Claude 是工具拒绝，不是系统级隔离；Codex 是 beta） |
 
 只能改文件的 `[review]` 键，除非点名，都是**普通功能**：`min_lines`（50）、`weak`（`true`）、`weak_daily`（20）、

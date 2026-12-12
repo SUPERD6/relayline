@@ -230,7 +230,9 @@ ccx q run [--gate] | resume | tree | done q3 --ok 1   # 就绪的块并行跑；
                                     # 依赖失败的块标成 dep_blocked，不再一直卡着
 ccx q ls [--long]                   # 一块一行：id、状态、智能体、秒数、$（worktree 里做完还没落地的块显示 `unmerged`，
                                     # 附 `next: ccx q done qN --ok 1, then ccx q accept qN`，先给结论
-                                    # 再合并；已给结论的只附 `next: ccx q accept qN`）；--long 是完整 JSON
+                                    # 再合并；已给结论的只附 `next: ccx q accept qN`；没做完（failed 或 blocked）却在
+                                    # worktree 分支上留了改动的块，显示分支和接下来怎么办，`q run` 汇总把它列在
+                                    # `unfinished`，不放进 `unmerged`）；--long 是完整 JSON
 ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # 把 worktree 里的块落地：按依赖顺序合并，每合并一块
                                     # 跑一次联合验收，失败就撤回这次合并；没做完、no_changes、没验证的块拒绝，
                                     # 冲突的块停下；从不 push，没有 --into-protected（用户同意）不合进 main；

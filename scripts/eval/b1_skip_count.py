@@ -82,7 +82,7 @@ def rows(base: Path, tags, trees: Path | None) -> list[dict]:
     for tag in tags:
         for f in sorted((Path(base) / tag).glob("h-*/ccx/runs/*/run.json")):
             try:
-                r = oc.load(f)
+                r = oc.load_run(f)
             except (OSError, ValueError):
                 continue
             rv = r.get("review") or {}

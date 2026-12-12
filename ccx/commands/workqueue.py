@@ -149,6 +149,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
     from ..accept import accepted_unmerged
     p, now, lines = paths(), time.time(), []
     loose = set(accepted_unmerged(root, q))
+    on_partial = {w["id"]: w for w in wq.waiting(q, gate) if w.get("partial")}     # #1079
+    left = {u["id"]: u for u in _unfinished(root, q)}                             # #1070
     for i in q["order"]:
         it = q["items"][i]
         st = it["status"]
@@ -159,7 +161,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             rec = _run_record(p, it["run"]) if it.get("run") else None
             secs = sum(float(x.get("seconds") or 0) for x in (rec or {}).get("attempts") or [])
         row = (f"{i} {'unmerged' if unm else st} {it.get('agent') or '-'} {int(secs)}s "
-               f"${float(it.get('cost_usd') or 0):.3f}")
+               f"${float(it.get('cost_usd') or 0):.3f}" + (" (some cost unknown)" if it.get("cost_unknown") else ""))
         if st == "doing" and it.get("live"):
             row += f" live {it['live']}"
         elif unm and it.get("verdict") is None and i not in loose:
@@ -172,7 +174,17 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         elif st == "dep_blocked" and it.get("blocked_by"):
             row += f" fix {','.join(it['blocked_by'])} first"
         elif st == "blocked" and it.get("why") == PARTIAL:
-            row += f" partial: only part done, next: ccx resume {it.get('run')}, then ccx q done {i} --ok 1"
+            row += " partial: " + _partial_next(i, it.get("run") or "<run>", it.get("worktree"))     # #1080
+            if i in left:
+                row += "; " + _unfinished_next(left[i])
+        elif i in left:
+            row += " " + _unfinished_next(left[i])
+        elif st == "todo" and i in on_partial:
+            w = on_partial[i]
+            others = [x for x in w["on"] if x not in w["partial"]]
+            row += f" waits on {','.join(w['partial'])} (only part done: see its line)"
+            if others:
+                row += f", and for {','.join(others)} to be accepted"
         elif st == "todo" and it.get("deps"):
             row += f" after {','.join(it['deps'])}"
         title = str(it.get("title") or "")
@@ -217,13 +229,85 @@ def _settle(rec: dict) -> tuple[str, str | None]:
     return "done", None
 
 
+def _unfinished(root: Path, q: dict) -> list[dict]:
+    """wq.unfinished without the pieces whose worktree is gone or whose run changed nothing there (#1070): an empty
+    branch is nothing to look at. Not known (no run record or snapshot, git cannot answer) counts as changed, so a
+    branch is never hidden for lack of an answer. The judgement is workspace.unchanged on the run's own snapshot."""
+    from ..workspace import run_snapshot, unchanged
+    p, out = paths(), []
+    for u in wq.unfinished(q):
+        if not Path(str(u["worktree"])).is_dir():
+            continue
+        rec = _run_record(p, u["run"]) if u.get("run") else None
+        try:
+            if rec is not None and unchanged(run_snapshot(p, rec)) is True:
+                continue
+        except Exception:  # noqa: BLE001 - an unreadable snapshot is "not known"
+            pass
+        out.append(u)
+    return out
+
+
+def _unfinished_next(u: dict) -> str:
+    """The `q ls` words for a failed or blocked piece that left work on a branch: where it is, how to look, the ways on.
+    A partial piece already has its steps from _partial_next, so it gets only where the work is."""
+    where = f"its work is on branch {u.get('branch') or '?'} (worktree {u['worktree']})"
+    if u.get("why") == PARTIAL:
+        return where
+    wt = u["worktree"]
+    return (f'unfinished: {where}; look with `git -C "{wt}" status` and `git -C "{wt}" show --stat HEAD`, go on with '
+            f'`ccx resume {u.get("run") or "<run>"} "what is left"`, or if you do not need its changes: '
+            f'`git worktree remove "{wt}"` (the branch stays)')
+
+
 def _partial_next(item_id: str, run_id: str, worktree: str | None) -> str:
     return (f'only part of it was done: go on with `ccx resume {run_id} "what is left"` or finish it yourself, then '
             f"`ccx q done {item_id} --ok 1`" + (f" and `ccx q accept {item_id}`" if worktree else ""))
 
 
 def _cost(rec: dict) -> float:
+    """What this one run cost: its attempts and its review (not a review's fix round, which is another run)."""
     return sum(a.get("ae_usd") or 0 for a in rec.get("attempts", [])) + ((rec.get("review") or {}).get("usd") or 0)
+
+
+def _item_cost(rec: dict) -> float:
+    """What a piece cost for the queue's budget: after a review fix round, `run()` returns the fix round's record,
+    whose own attempts are only the last round; `cost_chain` (ccx/delegate.py) holds the whole chain's total from the
+    ledger, unrounded (#1061). Without a chain it is `_cost`, as before."""
+    chain = (rec.get("cost_chain") or {}).get("ae_usd")
+    return float(chain) if chain is not None else _cost(rec)
+
+
+def _unpriced(row: dict) -> bool:
+    """A ledger row or attempt that used tokens but has no price: its cost is unknown, not zero."""
+    return row.get("ae_usd") is None and any((row.get("usage") or {}).values())
+
+
+def _cost_unknown(p, rec: dict) -> bool:
+    """Whether some part of a piece's chain (its runs, their reviews) has tokens but no price, so `_item_cost` is a
+    floor, not the whole. Only marks it (the stop for an unpriced model is #1060's); False when nothing is unpriced."""
+    if any(_unpriced(a) for a in rec.get("attempts") or []):
+        return True
+    chain = (rec.get("cost_chain") or {}).get("runs")
+    if rec.get("cost_chain_error") or (rec.get("review_of") and not chain):
+        return True                                    # a fix round whose chain was not worked out: its first run is missing
+    if not chain and not (rec.get("review") or {}).get("run_id"):
+        return False                                   # no review, no fix round: its attempts were all there was
+    try:
+        from .. import ledger
+        ids = set(chain or [rec.get("run_id")])
+        labels = {f"review:{i}" for i in ids}
+        return any(_unpriced(r) for r in ledger.rows(p)
+                   if not r.get("type") and (r.get("run_id") in ids or r.get("label") in labels))
+    except Exception:  # noqa: BLE001 — cannot tell: say so rather than count it as known
+        return True
+
+
+def _runs_cost(runs: list[dict]) -> float:
+    """What the runs of one piece cost together (`q resume`). A fix round's record already holds the chain it
+    belongs to (its first run included), so a run named in another run's chain is not added a second time."""
+    inside = {r for rec in runs for r in (rec.get("cost_chain") or {}).get("runs") or [] if r != rec.get("run_id")}
+    return sum(_item_cost(rec) for rec in runs if rec.get("run_id") not in inside)
 
 
 def item_runs(p, root: Path, it: dict) -> list[dict]:
@@ -245,7 +329,29 @@ def item_runs(p, root: Path, it: dict) -> list[dict]:
                 out.append(rec)
         except (OSError, ValueError):
             continue
-    return out
+    return _by_start(out)
+
+
+def _by_start(recs: list[dict]) -> list[dict]:
+    """Oldest first by the record's own start time (`ts`, with fractions). The run folder's name only has whole
+    seconds plus 4 random digits, so a first run and its fix round begun in the same second came out in either order.
+    Same or missing time: the run another one points to (review_of, resumed_from) goes first, then the folder name."""
+    by_id = {r.get("run_id"): r for r in recs}
+
+    def depth(r: dict) -> int:
+        n, seen = 0, set()
+        while True:
+            up = by_id.get(r.get("review_of") or r.get("resumed_from"))
+            if up is None or id(up) in seen:
+                return n
+            seen.add(id(r))
+            n, r = n + 1, up
+
+    def key(r: dict):
+        ts = r.get("ts")
+        return (float(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else 0.0, depth(r),
+                str(r.get("run_id") or ""))
+    return sorted(recs, key=key)
 
 
 @functools.lru_cache(maxsize=64)
@@ -339,9 +445,12 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             got["rec"] = rec
         res = compact(rec)
         status = res.get("status")
-        cost = _cost(rec)
+        cost = _item_cost(rec)
         fields = {"run": rec["run_id"], "agent": rec["to"], "summary": (res.get("summary") or "")[:300],
                   "cost_usd": round(float(it.get("cost_usd") or 0) + cost, 6), "resume": False, "live": None}
+        unknown = _cost_unknown(p, rec)
+        if unknown:                                      # the figure above is a floor: say so (#1061)
+            fields["cost_unknown"] = True
         where, sha = _tree_fields(rec)
         fields.update(where)
         pieces = wq.parse_split(rec.get("result")) if status == "blocked" else None
@@ -354,6 +463,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             fields["why"] = why
         wq.update(root, it["id"], **fields)
         out = {"id": it["id"], "status": fields["status"], "run": rec["run_id"]}
+        if unknown or it.get("cost_unknown"):
+            out["cost_unknown"] = True
         if why:
             out.update(why=why, next=_partial_next(it["id"], rec["run_id"], fields.get("worktree")))
         if fields.get("worktree"):
@@ -372,7 +483,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if isinstance(rec, dict) and rec.get("run_id"):   # it failed after the run: keep the run and what it cost
             ran = {"run": rec["run_id"], "agent": rec.get("to")}
             try:
-                ran["cost_usd"] = round(float(it.get("cost_usd") or 0) + _cost(rec), 6)
+                ran["cost_usd"] = round(float(it.get("cost_usd") or 0) + _item_cost(rec), 6)
             except Exception:  # noqa: BLE001
                 pass
             row["run"] = rec["run_id"]
@@ -619,7 +730,9 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
             shared: list | None = None) -> tuple[dict, int]:
     """The summary `q run` prints and its exit code. A stop adds its fields (exit 2) unless it is backpressure and
     nothing is left open: then every item is closed and the summary only notes the limit (exit 0). New keys
-    (dep_blocked, waiting, unmerged, shared_folder, restored, backpressure) only when there is something to say."""
+    (dep_blocked, waiting, unmerged, unfinished, shared_folder, restored, backpressure) only when there is something
+    to say. `unfinished` (#1070) lists failed or blocked pieces that left changes on a worktree branch; `unmerged`
+    stays the done ones."""
     wq.propagate(root)
     q = wq.load(root)
     out = {"results": done, "open": [i for i in q["order"] if q["items"][i]["status"] not in ("done", "failed")],
@@ -634,14 +747,31 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     waits = wq.waiting(q, gate)
     if waits:
         out["waiting"] = waits
-        out["next"] = ("they wait for your verdict on what they depend on: a piece on a worktree branch lands with "
-                       "`ccx q accept <id>` (merge + joint check), one in the project folder with "
-                       "`ccx q done <id> --ok 1`; then `ccx q run` again")
+        part = list(dict.fromkeys(x for w in waits for x in w.get("partial", [])))
+        steps = []
+        if any(x not in w.get("partial", []) for w in waits for x in w["on"]):
+            steps.append("they wait for your verdict on what they depend on: a piece on a worktree branch lands with "
+                         "`ccx q accept <id>` (merge + joint check), one in the project folder with "
+                         "`ccx q done <id> --ok 1`")
+        if part:                                       # #1079: a piece that shares a file with a partial one
+            first = q["items"][part[0]]
+            more = f" (also only part done: {','.join(part[1:])})" if part[1:] else ""
+            steps.append(f"{part[0]} holds the pieces that share a file with it{more}; "
+                         + _partial_next(part[0], first.get("run") or "<run>", first.get("worktree"))
+                         + ("; `ccx q done` alone already releases them, so accept the branch first"
+                            if first.get("worktree") else ""))
+        out["next"] = "; ".join(steps) + "; then `ccx q run` again"
     waited_on = {x for w in waits for x in w["on"]}
     loose = [u for u in wq.unmerged(q) if u["id"] not in waited_on]
     if loose:
         out["unmerged"] = loose          # nothing waits on them, but their work is only on these branches
         out.setdefault("next", "land the branches with `ccx q accept " + " ".join(u["id"] for u in loose) + "`")
+    unfin = [u for u in _unfinished(root, q) if u["id"] not in waited_on]
+    if unfin:                            # #1070: not done, so not for `q accept`; their work is only on these branches
+        out["unfinished"] = [{k: v for k, v in u.items() if v} for u in unfin]
+        more = ("pieces under unfinished did not finish but left work on their branches, so they are not ready to land: "
+                'look at each, then go on with `ccx resume <run> "what is left"` or drop its worktree')
+        out["next"] = f"{out['next']}; {more}" if out.get("next") else more
     if shared:
         out["shared_folder"] = {"ids": list(dict.fromkeys(shared)), "why": SHARED_WHY}
     back = {r["id"]: r["restored"] for r in done if r.get("restored")}
@@ -690,8 +820,9 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
         for it in q["items"].values():
             if it["status"] == "doing":
                 runs = item_runs(p, root, it)
-                spent = sum(_cost(r) for r in runs)                      # never reached the item: run() didn't return
+                spent = _runs_cost(runs)                     # never reached the item: run() didn't return
                 cost = round(float(it.get("cost_usd") or 0) + spent, 6)
+                unk = {"cost_unknown": True} if any(_cost_unknown(p, r) for r in runs) else {}
                 last = runs[-1] if runs else {}
                 if (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)):
@@ -701,9 +832,9 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     status, why = _settle(last)
                     wq.update(root, it["id"], status=status, run=last["run_id"], agent=last.get("to"), cost_usd=cost,
                               summary=str((last.get("result") or {}).get("summary") or "")[:300], resume=False,
-                              live=None, **({"why": why} if why else {}), **where)
+                              live=None, **({"why": why} if why else {}), **where, **unk)
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
-                           "restored": "decide" if why else "finished"}
+                           "restored": "decide" if why else "finished", **unk}
                     if why:
                         row.update(why=why, next=_partial_next(it["id"], last["run_id"], where["worktree"]))
                     if where["worktree"]:
@@ -712,7 +843,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     continue
                 # the run it was in the middle of (a review's fix round included): its session goes on
                 run_id = last["run_id"] if last.get("session_id") else it.get("run")
-                wq.update(root, it["id"], status="todo", resume=bool(run_id), run=run_id, cost_usd=cost, live=None)
+                wq.update(root, it["id"], status="todo", resume=bool(run_id), run=run_id, cost_usd=cost, live=None, **unk)
     width = int(a.max or cfg["defaults"].get("max_parallel", 3))
     gate = bool(getattr(a, "gate", False))
     shared: list[str] = []            # writers that shared the folder (uncommitted changes): see _place

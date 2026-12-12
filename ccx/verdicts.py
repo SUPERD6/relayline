@@ -130,16 +130,34 @@ def verify(p: Paths, run_id: str, ok: bool, note: str = "", reason: str = "") ->
         raise ValueError(f"--reason must be one of {', '.join(REASONS)}")
     record = ledger.load_run(p, run_id)
     prev = record.get("verdict")
-    record["verdict"] = {"ok": ok, "note": note, "reason": reason, "ts": time.time()}
+    # #1069: the run itself said "partial" and the lead accepted the work (ok): the work counts as done (verdict.ok,
+    # queue, checkpoint stay), but routing/splitting learn "this run did not get it right", like `--ok 0 --reason unfinished`
+    partial = (record.get("result") or {}).get("status") == "partial"
+    learn_ok = ok and not partial
+    record["verdict"] = {"ok": ok, "note": note, "reason": reason, "ts": time.time(),
+                         **({"run_status": "partial"} if partial else {})}
     record.pop("dismissed", None)                     # a real verdict counts again (ledger._mark_dismissed too)
     learned = []
     how = record.get("learned")
-    auto_ok = bool(record.get("ok") and (record.get("result") or {}).get("status") == "done")
+    # #1123: what the run taught when it ended (delegate.py: `... and check_passed is not False`): a check that failed
+    # (not broken, not stopped) already taught "not right". Records without `check` count as no failed check.
+    # It only matters when the lead now says "not right" too (nothing to correct, so no second failure). For
+    # `--ok 1` the earlier reading stays, so a failed-check run is not given a "done right" it never had (not in #1123).
+    chk = record.get("check")
+    check_failed = (isinstance(chk, dict) and chk.get("passed") is False
+                    and not chk.get("broken") and not chk.get("stopped"))
+    auto_ok = bool(record.get("ok") and (record.get("result") or {}).get("status") == "done"
+                   and not (check_failed and not learn_ok))
     provisional_ok = prev.get("ok") if prev and prev.get("soft") else auto_ok
+    # what the earlier lead verdict taught: an old partial record (no run_status) taught its ok; a new one taught false.
+    # Known edge: judging an old partial record `--ok 1` again learns nothing but rewrites the verdict with run_status,
+    # so a later `--ok 0` no longer adds the "not right" the old record never got.
+    prev_learn_ok = bool(prev and prev.get("ok") and prev.get("run_status") != "partial")
     if (how is None                                   # nothing recorded yet
-            or (how in ("auto", "soft") and provisional_ok != ok)   # the provisional record was wrong: correct it
-            or (how == "lead" and prev and prev.get("ok") != ok)):   # the lead changed its mind
-        learned = learn.record_outcomes(p, record, final_ok=ok)
+            or (how in ("auto", "soft") and provisional_ok != learn_ok)   # the provisional record was wrong: correct it
+            or (how == "lead" and prev and prev.get("ok") != ok     # the lead changed its mind (and it changes
+                and prev_learn_ok != learn_ok)):                    # what was learned: partial 0 <-> 1 does not)
+        learned = learn.record_outcomes(p, record, final_ok=learn_ok)
         if (record.get("route") or {}).get("b") is not None:
             record["learned"] = "lead"
     if record.get("task") and record.get("step"):
@@ -151,13 +169,16 @@ def verify(p: Paths, run_id: str, ok: bool, note: str = "", reason: str = "") ->
             learn.checkpoint(p, cwd, "fail", record["task"], str(record["step"]), "--reason", "error",
                              "--note", note or f"ccx run {run_id} failed verification")
     _write_record(p.runs / run_id, record)
-    ledger.append_event(p, {"type": "verify", "run_id": run_id, "ok": ok, "reason": reason, "ts": time.time()})
+    ledger.append_event(p, {"type": "verify", "run_id": run_id, "ok": ok, "reason": reason, "ts": time.time(),
+                            **({"run_status": "partial"} if partial else {})})
     try:                                   # judged: final now (sessions.archive = after_run)
         from . import archive
         archive.after_run(p, record)
     except Exception:  # noqa: BLE001
         pass
-    return {"run_id": run_id, "verdict": ok, "learned": learned, **({"reason": reason} if reason else {})}
+    return {"run_id": run_id, "verdict": ok, "learned": learned, **({"reason": reason} if reason else {}),
+            **({"note": "work accepted; the sub-agent reported partial, so this run is not counted as done right"}
+               if partial and ok else {})}
 
 
 def dismiss(p: Paths, run_id: str, note: str = "") -> dict:

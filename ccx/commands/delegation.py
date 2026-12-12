@@ -311,6 +311,9 @@ def _bg_refused(p, a, caller: str, error: str, cwd: str | None = None, to: str |
     ledger.write_record(p.runs / rid, rec)
 
 
+NOT_LISTED_NEXT = ("name a model that security.allowed_models lists (--model), change the tier's model in tiers.toml, "
+                   "or add this one to the list (`ccx config set security.allowed_models ...`)")
+
 _BANDS = ("small", "medium", "large")
 
 
@@ -586,12 +589,15 @@ def _cmd_run(a) -> int:
             _bg_refused(p, a, caller, err)
             raise ValueError(err)
         proposals.answer(p, a.proposal, True, source="tier")
-    from ..delegate import SessionBusy
+    from ..delegate import ModelNotAllowed, SessionBusy
     try:
         rec = run(req, p)
     except SessionBusy as e:            # a busy --seat under --bg: a record, not a silent exit (as `ccx resume`)
         _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to,
                     next_step="wait for the run or process named in the error, then run this task again")
+        raise
+    except ModelNotAllowed as e:        # #1059: under --bg a finished record too, or `ccx show --wait` would wait it out
+        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=NOT_LISTED_NEXT)
         raise
     res = compact(rec)
     role_line = roles.receipt(route) if role else None
@@ -637,6 +643,8 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     _out({"dry_run": True, "delegated": False, "to": plan[0]["agent"],
           "planned_first_rung": why["planned_first_rung"], "first_rung": why["first_rung"],
           "rungs": [x["rung"] for x in plan], "mode": req.mode, "rung_why": why,
+          # #1059: only when security.allowed_models limits an agent (without it: no such key, the output as before)
+          **({"model_allowlist": req.allowlist_note} if req.allowlist_note is not None else {}),
           "route": {k: v for k, v in route.items() if k in ROUTE_KEYS},
           "hint": "nothing ran; run the same command without --dry-run to delegate it"})
     human_tail([f"Rung: {reasons_text(why)}", "Cost: $0 (dry run, nothing ran)",
@@ -940,19 +948,24 @@ def _cmd_resume(a) -> int:
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
                   user_task=read_user_text(a.user_task_file) if getattr(a, "user_task_file", None) else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
+                  lead_session=lead_session_id(_caller(a.caller)),     # #1092: none around -> run() keeps the earlier one
                   model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, check=a.check,
                   max_usd=max_usd(a, load_config(p)),
                   namecheck=getattr(a, "namecheck", None), progress=not os.environ.get("CCX_RUN_ID"))
     if a.check:                         # replaces the stored check (one that named a missing file, say)
         prev = ledger.load_run(p, a.run_id)
         req.check = _check_names_real_tests(a.check, Path(prev.get("cwd") or os.getcwd()))
-    from ..delegate import SessionBusy
+    from ..delegate import ModelNotAllowed, SessionBusy
     try:
         rec = run(req, p)
     except SessionBusy as e:            # busy after the parent of a --bg resume checked: a record, not a silent exit
         prev = ledger.load_run(p, a.run_id)
         _bg_refused(p, a, req.caller, str(e), cwd=prev.get("cwd"), to=prev.get("to"),
                     next_step=f"wait for the run or process named in the error, then `ccx resume {a.run_id}` again")
+        raise
+    except ModelNotAllowed as e:        # #1059: the model it keeps is not in the list (the list came after the run)
+        prev = ledger.load_run(p, a.run_id)
+        _bg_refused(p, a, req.caller, str(e), cwd=prev.get("cwd"), to=prev.get("to"), next_step=NOT_LISTED_NEXT)
         raise
     res = compact(rec)
     if not res["ok"] and _session_gone(rec):     # after compact's hint (check failed, cap...), not instead of it
@@ -1705,7 +1718,8 @@ def register(sub) -> None:
     se.set_defaults(fn=cmd_send)
     v = sub.add_parser("verify", help="record your verdict on a run (calibrates routing and splitting)")
     v.add_argument("run_id", nargs="?")
-    v.add_argument("--ok", type=int, choices=[0, 1], help="your verdict: 1 = right, 0 = wrong")
+    v.add_argument("--ok", type=int, choices=[0, 1], help="your verdict: 1 = right, 0 = wrong (on a run that reported partial, 1 accepts "
+                                                           "the work but does not count it as done right)")
     v.add_argument("--note", default="", help="why (kept with the verdict)")
     v.add_argument("--reason", choices=["unfinished", "wrong", "overreach", "other"],
                    help="with --ok 0: what was wrong (not finished / done wrong / changed what it shouldn't / other)")
