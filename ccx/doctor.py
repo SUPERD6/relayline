@@ -462,8 +462,14 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     except Exception as e:  # noqa: BLE001
         add("tiers.toml", "FAIL", str(e))
     add("ccx config", *config_row(p))
-    from . import quota
+    from . import ledger, quota
     add("subscription quota", "info", quota.summary(p))
+    try:                                   # an unreadable ledger file: no row, the other rows still print
+        unreadable = ledger.unreadable_lines(p)
+    except OSError:
+        unreadable = 0
+    if unreadable:
+        add("ledger", "WARN", f"unreadable lines: {unreadable} (left unchanged)")
     add("worktree location", *worktree_row(p))
     try:                                   # a broken layout.toml: keep the table, skip the rows that read it
         lay = p.layout

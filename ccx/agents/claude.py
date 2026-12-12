@@ -178,18 +178,22 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
         if line.startswith("{"):
             try:
                 events.append(json.loads(line))
-            except json.JSONDecodeError:
+            except ValueError:
                 continue
     if not events and s:
         try:
-            events = [json.loads(s)]
-        except json.JSONDecodeError:
-            pass
+            whole = json.loads(s)
+        except ValueError:
+            whole = None
+        if isinstance(whole, dict):     # a list / number / null is not an event (#1099)
+            events = [whole]
     for ev in events:
         if ev.get("session_id") and not out.session_id:
             out.session_id = ev["session_id"]
         if ev.get("type") == "rate_limit_event":
             info = ev.get("rate_limit_info") or ev
+            if not isinstance(info, dict):      # a string / list there says nothing; read the event itself (#1109)
+                info = ev
             if str(info.get("status", "")).lower() in ("rejected", "exceeded", "blocked"):
                 out.kind = "quota"
             out.retry_after = info.get("resetsAt") or info.get("resets_at") or out.retry_after

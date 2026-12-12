@@ -209,6 +209,8 @@ ccx agents                                   # 每家命令行：厂商、能做
 ccx way "任务" --risk low|visible|critical   # 按风险选合作方式：一家做 / 规划+实现+验收 / 两版比较（--yes）
                                              # visible 已测不推荐（花费约 39 倍，只测过说明清楚的中等任务）；改用 ccx run --review on
 ccx way --stats [--include-evals]           # 每类活每家（分档位）的一次做对率和返工率，默认不算评测
+                                             # 另有 first_right_strict（不算开头那次运行自己失败、被卡住、`ok` 为假或验收没过的）和 first_right_dropped
+                                             # （因此少算了几条）；first_right 和其他数字不变
 ccx discuss "问题" [--dry-run]              # 2-3 家不同厂商讨论选错代价高的决定：出方案、挑错、裁判
 ccx verify <run_id> --ok 0 --reason wrong     # 你的判断（没人判断的，12 小时后按证据自动记“大概率对/错”）
 ccx verify --sample 5                        # 抽查本周 5 个自动判定：看改动，回答对 / 错
@@ -230,7 +232,9 @@ ccx q run [--gate] | resume | tree | done q3 --ok 1   # 就绪的块并行跑；
                                     # 依赖失败的块标成 dep_blocked，不再一直卡着
 ccx q ls [--long]                   # 一块一行：id、状态、智能体、秒数、$（worktree 里做完还没落地的块显示 `unmerged`，
                                     # 附 `next: ccx q done qN --ok 1, then ccx q accept qN`，先给结论
-                                    # 再合并；已给结论的只附 `next: ccx q accept qN`）；--long 是完整 JSON
+                                    # 再合并；已给结论的只附 `next: ccx q accept qN`；没做完（failed 或 blocked）却在
+                                    # worktree 分支上留了改动的块，显示分支和接下来怎么办，`q run` 汇总把它列在
+                                    # `unfinished`，不放进 `unmerged`）；--long 是完整 JSON
 ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # 把 worktree 里的块落地：按依赖顺序合并，每合并一块
                                     # 跑一次联合验收，失败就撤回这次合并；没做完、no_changes、没验证的块拒绝，
                                     # 冲突的块停下；从不 push，没有 --into-protected（用户同意）不合进 main；

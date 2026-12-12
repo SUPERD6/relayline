@@ -135,7 +135,7 @@ def _claude_file(f: Path, since: float, exclude: set[str], msgs: dict[str, dict]
             continue
         try:
             e = json.loads(line)
-        except json.JSONDecodeError:
+        except ValueError:
             continue
         if e.get("type") != "assistant":
             continue
@@ -241,7 +241,7 @@ def codex_children(parent: str, since: float, home: Path | None = None) -> dict[
                         continue
                     info = ((json.loads(line).get("payload") or {}).get("info") or {})
                     tot = info.get("total_token_usage") or tot
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             continue
         if tot:
             out[child] = {"input": int(tot.get("input_tokens", 0) or 0),
@@ -270,7 +270,7 @@ class RolloutFolder:
     def feed(self, line: str) -> None:
         try:
             e = json.loads(line)
-        except json.JSONDecodeError:
+        except ValueError:
             return
         pl = e.get("payload") or {}
         typ = e.get("type")
@@ -407,7 +407,7 @@ def codex_threads(hours: float = 48, limit: int = 15, home: Path | None = None,
         try:
             with f.open(encoding="utf-8", errors="replace") as fh:
                 meta = (json.loads(fh.readline()) or {}).get("payload") or {}
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             continue
         if meta.get("originator") == "codex_exec":          # headless runs, e.g. ccx's own sub-agents
             continue
@@ -444,7 +444,7 @@ def thread_activity(thread: str, home: Path | None = None, now: float | None = N
             continue
         try:
             e = json.loads(line)
-        except json.JSONDecodeError:
+        except ValueError:
             continue
         typ, t = (e.get("payload") or {}).get("type"), _ts(e.get("timestamp"))
         if t is None:

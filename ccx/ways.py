@@ -101,9 +101,26 @@ def _tier(r: dict) -> str:
     return rungs[-1].split(":", 1)[1] if rungs and ":" in rungs[-1] else "?"
 
 
+# a failed head run says nothing about the agent when it ended for one of these reasons: the same ones ccx/delegate.py
+# leaves out of learning (its `not in (...)` lists) plus learn.NOT_ABILITY; tests/test_first_right_strict_1101.py locks it
+NOT_THE_AGENTS = ("quota", "capacity", "auth", "timeout", "model", "policy", "needs_write", "split", "over_budget",
+                  "user_stopped", "killed", "interrupted", "max_usd", "review_issues", "review_failed", "env",
+                  "check_broken", "check_baseline_failed", "no_changes", "no_answer")
+
+
+def opening_failed(r: dict) -> bool:
+    """The head run itself did not get it done (#1101): status failed/blocked, `ok` false, or its acceptance check
+    failed, and not for a reason in NOT_THE_AGENTS. A record without those fields (an old one) is not marked."""
+    if r.get("kind") in NOT_THE_AGENTS:
+        return False
+    status = (r.get("result") or {}).get("status")
+    return status in ("failed", "blocked") or r.get("ok") in (False, 0) or r.get("kind") == "check_failed"
+
+
 def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict]:
     """One row per piece of work (a run that is not a follow-up of another): agent, tier, kind, judged,
-    first_right, rework. Evaluation runs (ledger.is_eval) only with include_evals."""
+    first_right, rework, opening_failed (the head run itself did not get it done, #1101). Evaluation runs
+    (ledger.is_eval) only with include_evals."""
     from .ledger import is_eval
     from .learn import task_kind
     recs = [r for r in _records(p, time.time() - days * 86400)
@@ -136,7 +153,7 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict
         review_fix = (r.get("review") or {}).get("verdict") == "issues"
         row = {"run_id": r["run_id"], "agent": r.get("provider") or r.get("to"), "tier": _tier(r),
                "kind": (r.get("route") or {}).get("kind") or task_kind(r.get("mode")),
-               "judged": v is not None, "follow_ups": n_follow, "ts": r.get("ts"),
+               "judged": v is not None, "follow_ups": n_follow, "ts": r.get("ts"), "opening_failed": opening_failed(r),
                "p": (r.get("route") or {}).get("p"), "attempts": len(r.get("attempts") or [])}
         if v is not None:
             row["ok"] = bool(v.get("ok"))
@@ -154,7 +171,7 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict
 
 
 def _new() -> dict:
-    return {"pieces": 0, "judged": 0, "right": 0, "redo": 0}
+    return {"pieces": 0, "judged": 0, "right": 0, "redo": 0, "first_right_dropped": 0}
 
 
 def _add(s: dict, x: dict) -> None:
@@ -163,11 +180,14 @@ def _add(s: dict, x: dict) -> None:
         s["judged"] += 1
         s["right"] += x["first_right"]
         s["redo"] += x["rework"]
+        s["first_right_dropped"] += bool(x["first_right"] and x["opening_failed"])
 
 
 def _rates(s: dict) -> dict:
     n = s["judged"]
     s["first_right"] = round(s["right"] / n, 3) if n else None
+    # #1101: the same, but a piece whose head run did not get it done itself is not right the first time
+    s["first_right_strict"] = round((s["right"] - s["first_right_dropped"]) / n, 3) if n else None
     s["rework"] = round(s["redo"] / n, 3) if n else None
     s["enough"] = n >= MIN_JUDGED
     del s["right"], s["redo"]
@@ -176,7 +196,8 @@ def _rates(s: dict) -> dict:
 
 def track(p: Paths, days: float = 90, include_evals: bool = False) -> dict[str, dict[str, dict]]:
     """kind -> agent -> {judged, first_right, rework, pieces, tiers: {model:effort -> the same}}: rates over judged
-    pieces only. The agent's own rates order who builds; `tiers` shows which of its tiers they come from."""
+    pieces only. The agent's own rates order who builds; `tiers` shows which of its tiers they come from.
+    first_right_strict and first_right_dropped (#1101) are shown beside first_right; nothing reads them to steer."""
     out: dict[str, dict[str, dict]] = {}
     for x in pieces(p, days, include_evals):
         s = out.setdefault(x["kind"], {}).setdefault(x["agent"], {**_new(), "tiers": {}})
@@ -244,6 +265,33 @@ def _missing(n: int) -> dict:
     return {"missing_cost_n": n} if n else {}
 
 
+def _unpriced_attempts(p: Paths, row: dict) -> int:
+    """Attempts with no known cost behind one ledger row. The row only adds up the known ones, so ask the record."""
+    from . import ledger
+    try:
+        atts = ledger.load_run(p, str(row.get("run_id"))).get("attempts") or []
+    except (OSError, ValueError):                       # no record: all the row can say
+        return (row.get("attempts") or 1) if row.get("ae_usd") is None else 0
+    return sum(a.get("ae_usd") is None for a in atts)
+
+
+def _whole(p: Paths, ids: list[str], steps: list[dict]) -> dict:
+    """#924: what the whole task cost, when `usd` (the steps' own attempts) leaves part of it out: a review, or the
+    round before a review fix. The `cost_chain` of a fix round's record (ledger.chain_cost), over every run of the way,
+    plus `missing_cost_n` when some attempts have no known cost (`ae_usd` is then a floor, None when none has one).
+    {} when every run is a step: the output is then as before."""
+    from . import ledger
+    try:
+        labels = {f"review:{i}" for i in ids}
+        mine = [r for r in ledger.rows(p) if not r.get("type") and (r.get("run_id") in ids or r.get("label") in labels)]
+        if all(r.get("run_id") in {s["run_id"] for s in steps} for r in mine):
+            return {}
+        return {"cost_chain": {**ledger.chain_cost(p, ids),
+                               **_missing(sum(_unpriced_attempts(p, r) for r in mine))}}
+    except Exception as e:  # noqa: BLE001 — accounting only; never fails the way, but says why it is missing
+        return {"cost_chain_error": repr(e)[:300]}
+
+
 def _diff(p: Paths, rec: dict) -> str:
     from .review import changes
     f = p.runs / rec["run_id"] / "undo.json"
@@ -269,8 +317,11 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
     wid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     out = {"way": way, "roles": roles, "id": wid, "why": choice.get("why"), "steps": []}
     common = dict(cwd=cwd, caller=caller, route={"kind": kind or "code", "way": way})   # H9 counts by kind
+    ids: list[str] = []          # every run behind the steps, the rounds before a review fix too (#924)
 
     def step(name: str, rec: dict) -> dict:
+        chain = (rec.get("cost_chain") or {}).get("runs") or []
+        ids.extend(i for i in (*chain, rec.get("review_of"), rec.get("run_id")) if i and i not in ids)
         out["steps"].append({"step": name, "run_id": rec.get("run_id"), "agent": rec.get("to"),
                              "ok": rec.get("ok"), "status": (rec.get("result") or {}).get("status"),
                              "usd": round(_usd(rec), 6),
@@ -311,10 +362,10 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                                    **common))
         res = plan.get("result") or {}
         if stopped("plan", plan):
-            return _done(p, out)
+            return _done(p, out, ids)
         if not plan.get("ok") or res.get("status") != "done":
             out.update(state="failed", error=f"the planner ({roles['planner']}) did not finish")
-            return _done(p, out)
+            return _done(p, out, ids)
         items = [str(x) for x in res.get("open_questions") or []]
         plan_text = (res.get("summary") or "") + "\n" + "\n".join(f"- {x}" for x in items)
         out["plan"] = {"summary": res.get("summary"), "items": items[:12]}
@@ -388,7 +439,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                        "merge the picked branch yourself (nothing is merged automatically); remove the other "
                        "worktree with `git worktree remove`")
     out.setdefault("state", "done" if out.get("run_id") else "failed")
-    return _done(p, out)
+    return _done(p, out, ids)
 
 
 def _save_record(p: Paths, rec: dict) -> None:
@@ -412,9 +463,10 @@ def _check_words(c: dict | None) -> str:
     return "check stopped (no result)" if c.get("stopped") else f"check FAILED (exit {c.get('exit')})"
 
 
-def _done(p: Paths, out: dict) -> dict:
+def _done(p: Paths, out: dict, ids: list[str]) -> dict:
     out["usd"] = round(sum(s["usd"] for s in out["steps"]), 6)
     out.update(_missing(sum(s.get("missing_cost_n", 0) for s in out["steps"])))
+    out.update(_whole(p, ids, out["steps"]))
     d = p.state / "ways"
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{out['id']}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")

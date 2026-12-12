@@ -261,13 +261,13 @@ def _json_from_text(text: str) -> dict | None:
     try:
         v = json.loads(t)
         return v if isinstance(v, dict) else None
-    except json.JSONDecodeError:
+    except ValueError:
         a, b = t.find("{"), t.rfind("}")
         if a != -1 and b > a:
             try:
                 v = json.loads(t[a:b + 1])
                 return v if isinstance(v, dict) else None
-            except json.JSONDecodeError:
+            except ValueError:
                 return None
     return None
 
@@ -277,7 +277,9 @@ def _json_from_text(text: str) -> dict | None:
 def _first_session_id(agent: str, line: str) -> str | None:
     try:
         ev = json.loads(line)
-    except json.JSONDecodeError:
+    except ValueError:
+        return None
+    if not isinstance(ev, dict):        # valid JSON but not an event (`[]`, `3`, `null`, ...): no session id (#1099)
         return None
     if agent == "codex" and ev.get("type") == "thread.started":
         return ev.get("thread_id")

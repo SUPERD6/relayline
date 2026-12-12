@@ -96,6 +96,8 @@ def load_runs(hub: Path) -> dict[str, dict]:
             j = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
+        if not isinstance(j, dict):     # valid JSON but not an object: skip
+            continue
         j["_dir"] = str(f.parent)
         out[j.get("run_id") or f.parent.name] = j
     return out
