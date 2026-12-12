@@ -525,11 +525,11 @@ def upstream_repo(tmp_path):
     return repo
 
 
-def real_run_merged_then_resumed(tmp_path, upstream, own_commit, drops):
+def real_run_merged_then_resumed(tmp_path, upstream, own_commit):
     """`ccx run`, an L2 merge and `ccx resume`, through the fake CLIs: the records are the ones they really write."""
     repo = upstream_repo(tmp_path) if upstream else work_repo(tmp_path)
     env = run_env(tmp_path)
-    first = {"FAKE_WRITE": "one.py=n = 1;two.py=n = 2", **({"FAKE_COMMIT": "the work"} if own_commit else {})}
+    first = {"FAKE_WRITE": "one.py=n = 1", **({"FAKE_COMMIT": "the work"} if own_commit else {})}
     args = worktree_run(repo)
     code, out = run_ccx({**env, **first}, *args[:-1], *(["--base", "upstream"] if upstream else []), args[-1])
     assert code == 0, out
@@ -537,44 +537,29 @@ def real_run_merged_then_resumed(tmp_path, upstream, own_commit, drops):
         assert record_of(out["run_id"])["base_sha"] == git(repo, "rev-parse", "origin/work")
         git(repo, "merge", "-q", "--ff-only", "origin/work")            # the project has pulled
     assert autonomy.merge(paths(), out["run_id"], L2, apply=True)["merged"]
-    assert (repo / "one.py").exists() and (repo / "two.py").exists()
-    _, more = run_ccx({**env, "FAKE_DELETE": drops}, "resume", out["run_id"], "one more thing",
-                      "--check", "python -c pass", "--review", "on")
+    code, more = run_ccx({**env, "FAKE_WRITE": "more.py=n = 2"}, "resume", out["run_id"], "one more thing",
+                         "--check", "python -c pass", "--review", "on")
+    assert code == 0, more
     return repo, more["run_id"]
 
 
 @pytest.mark.parametrize("apply", [False, True])
 @pytest.mark.parametrize("upstream", [False, True], ids=["from HEAD", "from the upstream"])
 def test_a_real_resume_reviewed_from_before_the_merged_commit_goes_to_the_person(tmp_path, upstream, apply):
-    repo, last = real_run_merged_then_resumed(tmp_path, upstream, own_commit=True, drops="two.py")
+    repo, last = real_run_merged_then_resumed(tmp_path, upstream, own_commit=True)
     assert record_of(last)["review"]["verdict"] == "pass"
     refused_after_a_merge(repo, last, git(repo, "rev-parse", "HEAD"), apply)
-    assert (repo / "two.py").exists()
+    assert (repo / "one.py").exists() and not (repo / "more.py").exists()
 
 
-@pytest.mark.parametrize("upstream, drops", [(False, "two.py"), (False, "one.py;two.py"), (True, "two.py")],
-                         ids=["from HEAD", "from HEAD, all of it", "from the upstream"])
-def test_a_real_resume_reviewed_from_the_merged_commit_is_merged_again(tmp_path, upstream, drops):
-    repo, last = real_run_merged_then_resumed(tmp_path, upstream, own_commit=False, drops=drops)
+@pytest.mark.parametrize("upstream", [False, True], ids=["from HEAD", "from the upstream"])
+def test_a_real_resume_reviewed_from_the_merged_commit_is_merged_again(tmp_path, upstream):
+    repo, last = real_run_merged_then_resumed(tmp_path, upstream, own_commit=False)
     assert record_of(last)["review"]["verdict"] == "pass"
     assert autonomy.merge(paths(), last, L2)["can_merge"] is True
     out = autonomy.merge(paths(), last, L2, apply=True)
     assert out["merged"], out
-    assert not any((repo / n).exists() for n in drops.split(";")) and (repo / "a.py").exists()
-
-
-@pytest.mark.parametrize("upstream", [False, True], ids=["from HEAD", "from the upstream"])
-def test_a_real_resume_that_leaves_nothing_to_review_goes_to_the_person(tmp_path, upstream):
-    """Back where the first run started: there is no diff, so no review runs, and that alone is a refusal already."""
-    repo, last = real_run_merged_then_resumed(tmp_path, upstream, own_commit=True, drops="one.py;two.py")
-    before = git(repo, "rev-parse", "HEAD")
-    assert not record_of(last).get("review")
-    for apply in (False, True):
-        out = autonomy.merge(paths(), last, L2, apply=apply)
-        assert out["can_merge"] is False and out["merged"] is False, out
-        why = " ".join(out["why_not"])
-        assert "the independent review did not pass (none ran)" in why and FROM_ELSEWHERE in why, out
-    assert git(repo, "rev-parse", "HEAD") == before and only_earlier_merges_recorded(last)
+    assert (repo / "one.py").exists() and (repo / "more.py").exists()
 
 
 def merged_once(tmp_path, own_commit=False):

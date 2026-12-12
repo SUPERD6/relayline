@@ -288,13 +288,14 @@ def _counts_from(p: Paths, run_id: str, sha: str) -> bool:
 
 def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Path, ref: str, branch: str,
                   wt: Path) -> list[str]:
-    """Why the person merges it: `ref` did not grow straight from where its run started; [] when it did. The run's
-    review looked at start..ref, `git merge` brings in merge-base..ref: the same changes only when the merge-base is
-    that start. The start: base_sha of a --base upstream run, else the HEAD in the undo.json of the first run of the
-    resume chain, written when it made this worktree (which is named after it); never the record of a resume, whatever
-    branch that is on. After ccx merged this branch once the merge-base is the commit it merged: that one counts only
-    when this run's own review was measured from it (`_counts_from`), whichever of the two the start came from. Merge
-    commits are said first; what git or the records cannot answer is a refusal."""
+    """Why the person merges it: `ref` did not grow straight from where its run started; [] when it did. What
+    `git merge` brings in is merge-base..ref; the automatic merge takes it only when the merge-base is the start, or
+    what ccx already merged of this branch (below). The start: base_sha of a --base upstream run, else the
+    HEAD in the undo.json of the first run of the resume chain, written when it made this worktree (which is named
+    after it); never the record of a resume, whatever branch that is on. After ccx merged this branch once the
+    merge-base is the commit it merged: that one counts only when the start this run itself recorded is that commit
+    too (`_counts_from`), whichever of the two the start came from. Merge commits are said first; what git or the
+    records cannot answer is a refusal."""
     rc, meet = _git(repo, "merge-base", "HEAD", ref)
     if rc == 1 and not meet:
         return [f"{branch} and the project's branch have no commit in common (运行分支和项目分支没有共同的提交), so it cannot "
