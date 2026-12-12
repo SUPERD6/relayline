@@ -10,6 +10,7 @@ from test_ccx import Env, FAKES
 from ccx import relay_state as state
 
 DETACHED = "(detached HEAD)"
+REMINDER = "The workspace is on another branch than at capture"     # the fixed sentence added when the branch changed
 OLD_KEYS = {"to": "codex", "budget_seconds": 30, "state": "prepared", "git_checked": True,
             "workspace_changed": False, "verification": "not-run", "git_timeout_seconds": 30,
             "unconfirmed_override": False}
@@ -59,6 +60,12 @@ class TestBranchInPacketAndContinue(RelayBranchBase):
         self.assertIn(json.dumps(first), out["prompt"])
         self.assertIn(json.dumps("feature/other"), out["prompt"])
         self.assertIn("Branch at capture", out["prompt"])
+        # the fixed reminder is there, and the branch names are only in the json.dumps lines, never in the reminder
+        reminder = [ln for ln in out["prompt"].split("\n") if ln.startswith(REMINDER)]
+        self.assertEqual(len(reminder), 1)
+        self.assertNotIn(first, reminder[0])
+        self.assertNotIn("feature/other", reminder[0])
+        self.assertEqual(out["prompt"].count(json.dumps("feature/other")), 1)
         # the other fields keep their meaning: same commit, nothing dirty
         self.assertIs(out["workspace_changed"], False)
 
@@ -71,6 +78,7 @@ class TestBranchInPacketAndContinue(RelayBranchBase):
         self.assertEqual(out["branch_at_capture"], out["branch_now"])
         self.assertEqual({k: out[k] for k in OLD_KEYS}, OLD_KEYS)
         self.assertIn("tracked.txt", out["prompt"])
+        self.assertNotIn(REMINDER, out["prompt"])
 
     def test_old_keys_lock_when_the_work_changed_after_capture(self):
         self.enable()
@@ -90,9 +98,11 @@ class TestBranchInPacketAndContinue(RelayBranchBase):
         self.assertIsNone(out["branch_at_capture"])
         self.assertEqual(out["branch_now"], self.branch())
         self.assertEqual({k: out[k] for k in OLD_KEYS}, OLD_KEYS)       # workspace_changed is not made true by the new key
+        self.assertNotIn(REMINDER, out["prompt"])
         self.git("switch", "-c", "later")
         again = self.cont(packet)
         self.assertEqual((again["branch_changed"], again["state"]), ("Unknown", "prepared"))
+        self.assertNotIn(REMINDER, again["prompt"])
 
     def test_detached_head(self):
         self.enable()
