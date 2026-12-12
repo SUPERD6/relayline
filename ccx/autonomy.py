@@ -238,9 +238,69 @@ def _merge_commits(repo: Path, ref: str, branch: str, wt: Path) -> list[str]:
         return []
     return [f"{branch} has {n} merge commit(s), and the automatic merge only takes a branch without any: what came in "
             "with one is not easy to review in a diff (分支里有合并提交，自动合并只接受不带合并提交的分支；看过之后可以手动合). "
-            f"To merge it yourself: commit what `git -C \"{wt}\" status` still lists, run `git -C \"{repo}\" merge "
+            + _by_hand(repo, branch, wt)]
+
+
+def _merged_before(p: Paths, rec: dict, run_id: str, repo: Path, hops: int = 20) -> set[str]:
+    """The commits ccx's own earlier merges of this run's branch brought in: the second parent of the merge commit in
+    the merge.json of the run and of the runs it resumed. A resume after such a merge goes on from there."""
+    out: set[str] = set()
+    for _ in range(hops + 1):
+        try:
+            head = json.loads((p.runs / run_id / "merge.json").read_text(encoding="utf-8"))["head"]
+            rc, sha = _git(repo, "rev-parse", "--verify", "-q", f"{head}^2")
+            out |= {sha} if rc == 0 and sha else set()
+        except (OSError, ValueError, KeyError, TypeError):
+            pass                        # never merged, or no readable record of it: it counts for nothing
+        if not isinstance(rec, dict) or not rec.get("resumed_from"):
+            break
+        run_id = rec["resumed_from"]
+        try:
+            rec = ledger.load_run(p, run_id)
+        except (OSError, ValueError):
+            break
+    return out
+
+
+def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Path, ref: str, branch: str,
+                  wt: Path) -> list[str]:
+    """Why the person merges it: `ref` did not grow straight from where its run started; [] when it did. The run's
+    review looked at start..ref, `git merge` brings in merge-base..ref: the same changes only when the merge-base is
+    that start (or what ccx already merged of this branch). The start: base_sha of a --base upstream run, else the
+    HEAD in the undo.json of the run the branch is named after, written when its worktree was new. Merge commits are
+    said first; what git or the records cannot answer is a refusal."""
+    merges = _merge_commits(repo, ref, branch, wt)
+    if merges or (start and start.get("unknown")):       # an unknown start is refused with its own reason already
+        return merges
+    rc, meet = _git(repo, "merge-base", "HEAD", ref)
+    if rc != 0 or not meet:
+        return [f"cannot tell whether {branch} still grows from where its run started (无法确认运行分支是不是还接在原来的起点上), "
+                f"so the person merges it: {meet[-200:] or 'it shares no commit with the project branch'}"]
+    began = (start or {}).get("sha")
+    if not began:
+        try:
+            began = json.loads((p.runs / branch.removeprefix("ccx/") / "undo.json").read_text(encoding="utf-8"))["head"]
+        except (OSError, ValueError, KeyError, TypeError):
+            began = None
+    if meet == began or meet in _merged_before(p, rec, run_id, repo):
+        return []
+    rc, tip = _git(repo, "rev-parse", f"{ref}^{{commit}}")
+    rc2, dirty = _git(wt, "status", "--porcelain", "--untracked-files=all")
+    if rc == 0 and rc2 == 0 and tip == meet and not dirty:
+        return []                       # the project has all of it: there is nothing a merge would bring in
+    if not began:
+        return [f"there is no record of where {branch} started (找不到运行起点的记录), so what was reviewed cannot be "
+                f"matched with what a merge would bring in. {_by_hand(repo, branch, wt)}"]
+    return [f"{branch} does not grow straight from where its run started ({str(began)[:12]}): it meets the project's "
+            f"branch at {meet[:12]}, so what was reviewed and what a merge would bring in are not the same changes "
+            "(运行分支不是从记录的起点直接往前长出来的，审过的改动和实际会合进去的改动不是同一份；看过之后可以手动合). "
+            + _by_hand(repo, branch, wt)]
+
+
+def _by_hand(repo: Path, branch: str, wt: Path) -> str:
+    return (f"To merge it yourself: commit what `git -C \"{wt}\" status` still lists, run `git -C \"{repo}\" merge "
             f"--no-ff --no-commit {branch}`, look at what it changes with `git -C \"{repo}\" diff --cached`, then "
-            f"`git -C \"{repo}\" commit`, or `git -C \"{repo}\" merge --abort` to leave it"]
+            f"`git -C \"{repo}\" commit`, or `git -C \"{repo}\" merge --abort` to leave it")
 
 
 def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: list | None = None,
@@ -318,8 +378,8 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
         rc, base = _git(repo, "merge-base", target or "HEAD", branch)
     since = base if rc == 0 else None
     no.extend(_unverified(rec, wt, since, run_id))
-    if found and not why:    # `why`: the target lacks where the run started, so the count would include the upstream's
-        no.extend(_merge_commits(repo, f"refs/heads/{branch}", branch, wt))
+    if found and not why:    # `why`: the target lacks where the run started, which says what to do first
+        no.extend(_not_straight(p, rec, run_id, start, repo, f"refs/heads/{branch}", branch, wt))
     lines, files, unmeasured = 0, [], False
     if rc == 0:
         try:        # #1078: its throwaway index can fail like full_tree's (no space, unwritable temp folder)
@@ -345,9 +405,9 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     sha, err = commit_sha(wt, f"ccx run {run_id}: {rec.get('label') or 'sub-agent changes'}")
     if err is not None or sha is None:
         return {**out, "can_merge": False, "why_not": [f"could not commit the worktree: {err or 'unknown'}"]}
-    merges = _merge_commits(repo, sha, branch, wt)   # again, on the very commit that gets merged
-    if merges:
-        return {**out, "can_merge": False, "why_not": merges}
+    bent = _not_straight(p, rec, run_id, start, repo, sha, branch, wt)   # again, on the very commit that gets merged
+    if bent:
+        return {**out, "can_merge": False, "why_not": bent}
     # #1077: the comparison above is a look at the working tree; writes landing between it and the commit are
     # committed too. So the last word is on the commit itself, and that commit (by sha) is what gets merged. A
     # mismatch leaves the commit on the branch: nothing is rolled back or deleted.
