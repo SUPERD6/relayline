@@ -114,14 +114,23 @@ class TestCalibration(Base):
 
 
 class TestAbilityUnchanged(Base):
-    def test_partial_with_ok_gives_no_success_and_no_counted_run(self):
-        ledger.append_event(self.p, {"run_id": "a1", "to": "codex", "kind": "ok", "ok": True, "mode": "write",
+    def add(self, rid, status):
+        ledger.append_event(self.p, {"run_id": rid, "to": "codex", "kind": "ok", "ok": True, "mode": "write",
                                     "brief": "Implement a parser", "rungs": ["codex:gpt-6-luna:low"],
                                     "ae_usd": 0.2, "cost_usd": None, "seconds": 10, "ts": 100})
-        _run(self.p, "a1", "partial")
-        _verify(self.p, "a1")
+        _run(self.p, rid, status)
+        _verify(self.p, rid)
+
+    def test_partial_with_ok_gives_no_success_and_no_counted_run(self):
+        self.add("a1", "partial")
         cells = ability.refresh(self.p)["cells"]
         self.assertEqual(cells, [])                    # cost only: no cell, so no success rate either
+
+    def test_the_same_run_with_status_done_does_make_a_cell(self):
+        self.add("a2", "done")                         # control: only the status differs from the test above
+        cells = ability.refresh(self.p)["cells"]
+        self.assertEqual(len(cells), 1)
+        self.assertEqual((cells[0]["n"], cells[0]["ok"]), (1, 1))
 
 
 class TestProposalHeldUp(Base):

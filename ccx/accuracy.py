@@ -52,7 +52,9 @@ def calibration(pieces: list[dict], now: float) -> dict:
     """Brier score and bins of routing's `p` per week. Outcome: judged right and done by the picked rung."""
     out = {}
     for w in ("this", "last"):
-        xs = [(float(x["p"]), 1.0 if x.get("ok") and x.get("attempts", 1) <= 1 and not x.get("partial") else 0.0) for x in pieces
+        xs = [(float(x["p"]),
+               1.0 if x.get("ok") and x.get("attempts", 1) <= 1 and not x.get("partial") else 0.0)
+              for x in pieces
               if x.get("judged") and x.get("p") is not None and _week(x.get("ts"), now) == w]
         bins = []
         for lo, hi in BINS:
