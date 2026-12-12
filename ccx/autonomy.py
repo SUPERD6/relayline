@@ -320,7 +320,10 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
             head = "cannot tell what was committed (无法确认提交的内容)"
         else:
             head = ("what was committed is not what the check and review saw "
-                    "(提交的内容和检查过的不一致，没合并): the worktree changed while it was being committed")
+                    "(提交的内容和检查过的不一致，没合并): the worktree changed while it was being committed, or a "
+                    "commit hook changed it")
+            look += (f"what came in after the check: `git -C \"{wt}\" diff {str(rec.get('checked_tree'))[:12]} "
+                     f"{sha[:12]}`; ")
         return {**out, "can_merge": False, "why_not": [f"{head}; {look}{_next_step(wt, run_id)}"]}
     m = merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
     if not m["merged"]:
@@ -462,10 +465,17 @@ def commit_sha(wt: Path, message: str, ident: bool = False) -> tuple[str | None,
     rc, sha = _git(wt, "rev-parse", "HEAD")
     if rc != 0 or not sha:
         return None, f"cannot read the worktree's HEAD after committing: {sha[-300:] or 'no output'}"
-    rc, parent = _git(wt, "rev-parse", "HEAD^")
-    if rc != 0 or parent != pre:
-        return None, (f"the branch moved while the worktree was being committed (HEAD was {pre[:12]}, the new commit "
-                      f"{sha[:12]} sits on {parent[:12] or 'nothing'}): the commit stays, nothing is merged")
+    # the new commit must have exactly one parent, the HEAD read before committing; asked of `sha` itself, not of
+    # whatever HEAD is by now
+    rc, row = _git(wt, "rev-list", "--parents", "-n", "1", sha)
+    ids = row.split() if rc == 0 else []
+    if not ids:
+        return None, f"cannot read the new commit's parents: {row[-300:] or f'exit {rc}, no output'}"
+    if ids != [sha, pre]:
+        n = len(ids) - 1
+        what = f"the new commit has {n} parents" if n > 1 else f"the new commit {sha[:12]} does not sit on {pre[:12]}"
+        return None, (f"the branch moved while the worktree was being committed, or a commit hook made another commit "
+                      f"({what}): the commit stays, nothing is merged")
     return sha, None
 
 

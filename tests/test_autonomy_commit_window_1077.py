@@ -227,20 +227,41 @@ def test_a_commit_that_came_and_went_on_the_branch_while_committing_is_not_merge
     assert git(repo, "rev-parse", "HEAD") == before
 
 
+def test_a_commit_with_two_parents_is_not_merged(tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    (repo / "later-on-target.txt").write_text("t\n", encoding="utf-8")      # on the target branch after the worktree
+    git(repo, "add", "later-on-target.txt")
+    git(repo, "commit", "-qm", "added to the target branch")
+    before = git(repo, "rev-parse", "HEAD")
+    git(wt, "merge", "-s", "ours", "--no-commit", "work")                 # an unfinished merge state in the worktree
+    assert git(wt, "status", "--porcelain") == "M a.py"                    # status still shows only the one change
+    rec = record_of(run_id)
+    rec["checked_tree"] = full_tree(wt)
+    (paths().runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert not out["merged"] and not out["can_merge"], out
+    assert any("parents" in x for x in out["why_not"]), out
+    assert git(repo, "rev-parse", "HEAD") == before
+    assert (repo / "later-on-target.txt").exists()
+
+
 def test_the_next_step_after_a_mismatch_keeps_the_reminder_that_a_resume_does_not_review_it(tmp_path, monkeypatch):
     repo, run_id = repo_with_run(tmp_path)
     wt = Path(record_of(run_id)["cwd"])
     done = write_during(monkeypatch, wt, ("add", "-A"), lambda: (wt / "late.py").write_text("z = 1\n", encoding="utf-8"))
     out = autonomy.merge(paths(), run_id, L2, apply=True)
     why = " ".join(out["why_not"])
-    assert done and "#1071" in why and "show " in why, out
+    assert done and "#1071" in why and "show " in why and " diff " in why and "commit hook" in why, out
 
 
 def test_git_that_cannot_read_the_commit_is_not_reported_as_a_change(tmp_path, monkeypatch):
     repo, run_id = repo_with_run(tmp_path)
+    real = autonomy.committed_matches                                # kept before the stand-in goes in
     monkeypatch.setattr(autonomy, "committed_matches", lambda *a: None)
     out = autonomy.merge(paths(), run_id, L2, apply=True)
     why = " ".join(out["why_not"])
     assert not out["merged"] and "cannot tell what was committed" in why and "changed while" not in why, out
+    assert " diff " not in why                                       # no diff to point at when nothing was read
     wt = Path(record_of(run_id)["cwd"])
-    assert autonomy.committed_matches(wt, "0" * 40, "x") is None     # the real function: unreadable -> None
+    assert real(wt, "0" * 40, "x") is None                           # the real function: unreadable -> None
