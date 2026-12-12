@@ -487,14 +487,30 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             except Exception:  # noqa: BLE001
                 pass
             row["run"] = rec["run_id"]
+        elif live and _dropped_empty_run(p, live):
+            pass                                         # its folder was empty and is gone (#1141): no run to name
         elif live:
-            ran = {"run": live}                          # no record yet: still name the run it was started as
+            ran = {"run": live}                          # no record yet but the folder holds something: name it
             row["run"] = live
         try:
             wq.update(root, it["id"], status="failed", summary=why, live=None, **ran)
         except Exception as e2:  # noqa: BLE001   writing the failure back failed too: still report, never raise
             row["not_recorded"] = f"{type(e2).__name__}: {e2}"[:300]
         return row
+
+
+def _dropped_empty_run(p, run_id: str) -> bool:
+    """Remove run_id's folder if it is empty and say so: True means the folder is gone (or never was), so there is no
+    run to name. run() raised before it wrote anything (the model list refused its model, say): `ccx show` could never
+    find that id and `show --wait` would wait on it to the timeout (#1141). A folder with anything in it (os.rmdir
+    refuses it), or any other error, gives False: the id stays named, as it has since #143."""
+    try:
+        os.rmdir(Path(p.runs) / run_id)
+        return True
+    except FileNotFoundError:
+        return True
+    except Exception:  # noqa: BLE001 - never raise from the failure path
+        return False
 
 
 def _run_record(p, run_id: str) -> dict | None:

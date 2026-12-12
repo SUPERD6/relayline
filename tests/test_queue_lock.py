@@ -445,7 +445,9 @@ class TestFailedRow(unittest.TestCase):
         self.assertAlmostEqual(wq.spent(wq.load(root)), 0.75)
         self.assertIsNone(got.get("live"))                             # no stale `live` for `ccx show --any --wait`
 
-    def test_run_that_raises_keeps_the_run_it_was_started_as(self):
+    def test_run_that_raises_before_any_record_names_no_run(self):
+        # #1141: this used to keep the id the piece was started as, but that folder holds no run.json: `ccx show`
+        # cannot find it and `show --wait` waits on it to the timeout. The empty folder goes too.
         root = _tmp(self)
         it = wq.add(root, "x", "look at x", to="codex", mode="read", minutes=5)
         p = SimpleNamespace(runs=root / "runs")
@@ -457,10 +459,14 @@ class TestFailedRow(unittest.TestCase):
         with mock.patch.object(workqueue, "resolve", return_value=({"to": "codex"}, {})), \
                 mock.patch.object(workqueue, "run", side_effect=boom):
             row = workqueue._one(it, root, "claude", p, {})
-        self.assertEqual((row["status"], row["run"]), ("failed", seen["run_id"]))
+        self.assertEqual(row["status"], "failed")
+        self.assertNotIn("run", row)
         got = wq.load(root)["items"][it["id"]]
-        self.assertEqual((got["status"], got["run"]), ("failed", seen["run_id"]))
+        self.assertEqual(got["status"], "failed")
+        self.assertIn("the run itself broke", got["summary"])
+        self.assertNotIn("run", got)
         self.assertIsNone(got.get("live"))
+        self.assertFalse((p.runs / seen["run_id"]).exists())
 
     def test_run_that_raises_after_writing_its_record_keeps_its_cost(self):
         root = _tmp(self)
