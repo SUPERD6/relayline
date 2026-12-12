@@ -5,6 +5,7 @@ routing can be tuned from real numbers instead of guesses.
 """
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -577,34 +578,52 @@ def repair(p: Paths, apply: bool = False) -> dict:
     for f in sorted(p.runs.glob("*/run.json")) if p.runs.exists() else []:
         try:
             rec = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):    # ValueError: bad JSON, an over-long integer (#1087), bytes that are not UTF-8
-            continue
+        except (OSError, ValueError, RecursionError):    # ValueError: bad JSON, an over-long integer (#1087), bytes that
+            continue                                    # are not UTF-8; RecursionError: nested too deeply (#1111)
         if _repairable(rec):        # not an object (#1082) or fields the loop below cannot read (#1102): left alone
             recs.append((f, rec))
     recs.sort(key=lambda x: x[1].get("ts") or 0)
     seen, changed, fixed = {}, [], []
+    cfg, cfg_error = None, None
     for f, rec in recs:
         before = sum(a.get("ae_usd") or 0 for a in rec.get("attempts", []))
         touched = False
-        for a in rec.get("attempts", []):
-            sid, u = a.get("session_id"), a.get("usage")
-            if a.get("agent") != "codex" or not sid or not u:
-                continue
-            if a.get("codex_total"):                       # counted correctly already
-                seen[sid] = a["codex_total"]
-                continue
-            total = _codex_total(u)
-            if sid in seen and all(total[k] >= seen[sid].get(k, 0) for k in total):
-                a["usage"] = _codex_growth(total, seen[sid])
-                ae = learn.price_usd(p, "codex", a.get("model"), a["usage"])
-                a["ae_usd"] = round(ae, 6) if ae is not None else None
-                touched = True
-            a["codex_total"] = total
-            seen[sid] = total
-        if touched and isinstance(rec.get("run_id"), str):     # no run_id: it cannot be matched to a row, so it is not rewritten
-            after = sum(a.get("ae_usd") or 0 for a in rec["attempts"])
+        # The loop works on copies, kept only when the whole run went through: a run it (or its ledger row, below)
+        # cannot handle is left as if it were not there, for the later runs of the same session too (#1111).
+        rec_try, seen_try = copy.deepcopy(rec), dict(seen)
+        try:
+            for a in rec_try.get("attempts", []):
+                sid, u = a.get("session_id"), a.get("usage")
+                if a.get("agent") != "codex" or not sid or not u:
+                    continue
+                if a.get("codex_total"):                       # counted correctly already
+                    seen_try[sid] = a["codex_total"]
+                    continue
+                total = _codex_total(u)
+                if sid in seen_try and all(total[k] >= seen_try[sid].get(k, 0) for k in total):
+                    a["usage"] = _codex_growth(total, seen_try[sid])
+                    ae = learn.price_usd(p, "codex", a.get("model"), a["usage"])
+                    a["ae_usd"] = round(ae, 6) if ae is not None else None
+                    touched = True
+                a["codex_total"] = total
+                seen_try[sid] = total
+            row = None
+            if touched and isinstance(rec_try.get("run_id"), str):     # no run_id: it cannot be matched to a row, so it is not rewritten
+                if cfg is None:           # the ledger row is made here, before the lock; a run that cannot make one is skipped
+                    try:
+                        cfg = load_config(p)
+                    except Exception as e:  # noqa: BLE001 — only a rewrite of the ledger needs the real config: raised below
+                        cfg, cfg_error = {}, e
+                row = json.dumps(_slim(rec_try, cfg), ensure_ascii=False)
+                after = sum(a.get("ae_usd") or 0 for a in rec_try["attempts"])
+        except Exception:  # noqa: BLE001 — a run with a shape the steps above cannot handle (#1111): skipped, file and row untouched
+            continue
+        rec, seen = rec_try, seen_try
+        if row is not None:
             changed.append({"run_id": rec["run_id"], "ae_before": round(before, 5), "ae_after": round(after, 5)})
-            fixed.append((f, rec))
+            fixed.append((f, rec, row))
+    if cfg_error is not None and apply and fixed and p.ledger.exists():
+        raise cfg_error                      # as before: the config is read for a ledger rewrite and its error comes out
     out = {"applied": apply, "runs_fixed": len(changed), "runs": changed, "unreadable_lines": 0,
            "ae_before": round(sum(c["ae_before"] for c in changed), 5),
            "ae_after": round(sum(c["ae_after"] for c in changed), 5)}
@@ -619,9 +638,9 @@ def repair(p: Paths, apply: bool = False) -> dict:
     # `repair --apply` again recomputes and fixes the same rows (the other order would say "nothing to fix").
     if p.ledger.exists():
         from .ability import _lock
-        cfg = load_config(p)
-        # Worked out before the lock (it only needs the run.json files): the locked part below is read, apply, replace.
-        slim_by_id = {rec["run_id"]: json.dumps(_slim(rec, cfg), ensure_ascii=False) for _, rec in fixed}
+        # Worked out before the lock (it only needs the run.json files; made in the loop above, so that a run whose
+        # row cannot be made is skipped): the locked part below is read, apply, replace.
+        slim_by_id = {rec["run_id"]: row for _, rec, row in fixed}
         # The same lock `_append_row` takes: a row appended between our last read and the replace would be lost.
         # Whatever the ledger holds once we have the lock is what gets rewritten (the earlier read is not reused).
         # Only getting the lock counts as "locked"; an error from the work inside it comes out as it always did.
@@ -645,7 +664,7 @@ def repair(p: Paths, apply: bool = False) -> dict:
             out.update(applied=False, locked=True, note=f"{why}; nothing was rewritten",
                        next="run `ccx repair --apply` again in a moment")
             return out
-    for f, rec in fixed:
+    for f, rec, _ in fixed:
         tmp = f.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
         replace(tmp, f)
