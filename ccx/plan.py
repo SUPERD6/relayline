@@ -446,7 +446,29 @@ def reasons_text(why: dict) -> str:
     return text
 
 
+def not_listed(req: Request, cfg: dict, spec: dict, step: str) -> bool:
+    """security.allowed_models (#1059): True when `spec`'s model is not in the list. Then the reason is left on
+    req.allowlist_note["stopped"] (the caller writes it into the run record); the step is the caller's to name."""
+    from . import allowlist
+    v = allowlist.verdict(cfg, spec["agent"], spec["model"])
+    if v["allowed"]:
+        return False
+    note = req.allowlist_note if req.allowlist_note is not None else {}
+    req.allowlist_note = note
+    note["stopped"] = {"step": step, "agent": v["agent"], "wanted": v["wanted"], "why": v["why"], "action": "stop"}
+    return True
+
+
 def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict) -> dict | None:
+    """First rung on another vendor's agent after a quota stop (also the capacity switch's last resort), but not
+    one security.allowed_models does not list: then there is no fallback (#1059)."""
+    fb = _fallback_target(req, p, cfg, failed)
+    if fb and not_listed(req, cfg, fb, "the fallback to another agent"):
+        return None
+    return fb
+
+
+def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict) -> dict | None:
     """First rung on another vendor's agent after a quota stop: routing picks the cheapest in total among the
     installed ones that can work (I4); without a difficulty, the first of them."""
     from .agents import others
@@ -475,10 +497,14 @@ def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict) -> dict | No
     return None
 
 
-def _usable(p: Paths, spec: dict) -> dict:
-    """Swap a model this account is known not to have (learned from an earlier 'not supported' error)."""
+def _usable(p: Paths, spec: dict, allow=None) -> dict:
+    """Swap a model this account is known not to have (learned from an earlier 'not supported' error).
+    `allow` (security.allowed_models, #1059): a function (agent, model) -> bool; the swap is chosen among the models it
+    allows. None = no limit, which leaves the call as it was."""
     if spec["agent"] in ("codex", "claude", "gemini", "dsh") and learn.is_unavailable(p, spec["agent"], spec["model"]):
-        sub = learn.substitute(p, spec["agent"], spec["model"], spec["effort"])
+        agent = spec["agent"]
+        sub = (learn.substitute(p, agent, spec["model"], spec["effort"]) if allow is None else
+               learn.substitute(p, agent, spec["model"], spec["effort"], allow=lambda m: allow(agent, m)))
         if sub:
             new = _rung_spec(f"{spec['agent']}:{sub[0]}:{sub[1]}")
             new["substituted_for"] = spec["rung"]
