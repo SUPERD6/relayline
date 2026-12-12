@@ -148,7 +148,7 @@ def test_git_that_cannot_count_them_is_a_refusal(tmp_path, monkeypatch, answer, 
     real, hit = autonomy._git, []
 
     def fake(cwd, *args, **kw):
-        if args[:2] == ("rev-list", "--min-parents=2"):
+        if args[:2] == ("rev-list", "--merges"):
             hit.append(args)
             return answer
         return real(cwd, *args, **kw)

@@ -230,7 +230,7 @@ def _merge_commits(repo: Path, ref: str, branch: str, wt: Path) -> list[str]:
     """Why the person merges it: `ref` (the run's branch, or the commit about to be merged) has merge commits that the
     project's HEAD does not have, and what came in with one is not easy to review in a diff; [] when there are none. A
     git that cannot count them is a refusal too."""
-    rc, n = _git(repo, "rev-list", "--min-parents=2", "--count", f"HEAD..{ref}")
+    rc, n = _git(repo, "rev-list", "--merges", "--count", f"HEAD..{ref}")
     if rc != 0 or not n.isdigit():
         return [f"cannot tell whether {branch} has merge commits (无法确认分支里有没有合并提交), so the person merges it: "
                 f"{n[-200:] or 'no output'}"]
