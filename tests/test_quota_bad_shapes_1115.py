@@ -111,7 +111,8 @@ class TestInvalidJsonLine(Base):
 
     def test_very_deeply_nested_line_does_not_stop_the_others(self):
         # json.loads raises RecursionError on this on some Pythons and parses it on others: either is fine,
-        # but the other lines' readings are kept and nothing is raised
+        # but the other lines' readings are kept and nothing is raised. This tests `rate_limit_events` alone,
+        # not the adapter's own parsing of the output (#1148)
         deep = '{"type": "rate_limit_event", "x": ' + "[" * 100000 + "]" * 100000 + "}"
         so = "\n".join([deep, event("0.25")])
         n = quota.save_claude(self.p, quota.rate_limit_events(so))
