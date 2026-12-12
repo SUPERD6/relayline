@@ -182,9 +182,11 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
                 continue
     if not events and s:
         try:
-            events = [json.loads(s)]
+            whole = json.loads(s)
         except ValueError:
-            pass
+            whole = None
+        if isinstance(whole, dict):     # a list / number / null is not an event (#1099)
+            events = [whole]
     for ev in events:
         if ev.get("session_id") and not out.session_id:
             out.session_id = ev["session_id"]
