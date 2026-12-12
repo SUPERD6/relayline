@@ -19,7 +19,8 @@ class TestQlsPartialHint(PartialEnv):
         self.assertNotIn(f"ccx resume {run},", line)                     # the old form, which exits for lack of text
         self.assertIn(f"ccx q done {a} --ok 1", line)
         self.assertNotIn("ccx q accept", line)                           # ran in the project folder
-        self.assertEqual(line.count("\n"), 0)
+        rows = [x for x in self.ccx("q", "ls").stdout.splitlines() if x.startswith(a + " ")]
+        self.assertEqual(len(rows), 1)                                   # the piece takes one line
         # the command as the line gives it, with a task text, starts the run again instead of exiting
         before = len(self.agent_runs())
         r = self.ccx("resume", run, "finish what is left")
