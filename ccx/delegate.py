@@ -309,6 +309,14 @@ def _namecheck(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path) -> di
     return namecheck.as_check(nc, req.check) if nc and nc["mode"] == "fail" and nc["hits"] else None
 
 
+def _seen_tree(cwd: Path) -> str | None:
+    """#1054: full_tree, or None where it can't be read (git gone, the worktree deleted): never fails a run."""
+    try:
+        return full_tree(cwd)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def board_run(record: dict, phase: str) -> None:
     """P2-12: a delegation's start and end (a review fix round is a run of its own) on its project's board, so
     `ccx ui` and `ccx board` show it although no UI was open. Only where the board can be written without touching
@@ -1089,7 +1097,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     stop_file = run_dir / "stop.request"         # written by `ccx stop <run_id>`
     checks = Checks(dispatch.check_config(cfg, cheap_dispatch), cwd, run_dir, record, run_check,
                     enabled=bool(req.check or str(req.label or "").startswith(("merge:", "eval-merge:"))),
-                    stop_file=stop_file)
+                    stop_file=stop_file,
+                    snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
     # #427 [review] skip_when_clean (default off): whether the run is clean needs the check's real result and
     # sensitivity, so the review then waits for the check instead of running beside it. A run that cannot be clean
@@ -1778,8 +1787,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if cs and (cs["uncommitted"] or cs["committed"]):
             record["commit_state"] = cs
         mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
-        if worktree_repo(cwd) is not None:   # #1054: what the check and review saw; `ccx autonomy merge` compares it
-            record["checked_tree"] = full_tree(cwd)
+        if checks.snapshot is not None:
+            # #1054, for `ccx autonomy merge`: the tree the check saw, only if it is still that now, after the review
+            record["checked_tree"] = checks.tree if checks.tree and _seen_tree(cwd) == checks.tree else None
         chk = record.get("check") or {}
         want_cov = bool(chk.get("cmd")) and chk.get("reason") != "namecheck"
         if snap and ("edited_tests" not in record or want_cov):

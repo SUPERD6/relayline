@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_projects import catalog, run_ccx, run_env  # noqa: E402
 
-from ccx import autonomy, ledger  # noqa: E402
+from ccx import autonomy, cli, delegate, ledger  # noqa: E402
 from ccx.config import load_config, paths, set_setting  # noqa: E402
 from ccx.workspace import full_tree, make_worktree  # noqa: E402
 
@@ -476,23 +476,134 @@ def test_a_record_without_a_fingerprint_is_not_merged(tmp_path):
     refused(repo, run_id, "cannot tell whether the content changed since the check")
 
 
-def test_a_run_records_the_tree_its_check_and_review_saw(tmp_path):
+def work_repo(tmp_path):
     repo = tmp_path / "proj"
     repo.mkdir()
     git(repo, "init", "-q", "-b", "work")
     (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "init")
+    return repo
+
+
+def worktree_run(repo):
+    return ["run", "--from", "claude", "--to", "codex", "--tier", "T1", "--mode", "write", "--worktree",
+            "--cwd", str(repo), "--check", "python -c pass", "--review", "on", "add a file"]
+
+
+def test_a_run_records_the_tree_its_check_and_review_saw(tmp_path):
+    repo = work_repo(tmp_path)
     env = run_env(tmp_path)
     env["FAKE_TOUCH"] = "1"
-    code, out = run_ccx(env, "run", "--from", "claude", "--to", "codex", "--tier", "T1", "--mode", "write",
-                        "--worktree", "--cwd", str(repo), "--check", "python -c pass", "--review", "on", "add a file")
+    code, out = run_ccx(env, *worktree_run(repo))
     assert code == 0, out
     rec = ledger.load_run(paths(), out["run_id"])
     wt = Path(rec["cwd"])
     assert rec["check"]["passed"] and rec["review"]["verdict"] == "pass", rec
     assert rec["checked_tree"] and rec["checked_tree"] == full_tree(wt)
     got = autonomy.merge(paths(), out["run_id"], L2)
-    assert not any("content changed" in x or "worktree changed" in x for x in got.get("why_not", [])), got
+    assert got["can_merge"], got                        # a plain run is not held back by anything compared here
     (wt / "later.py").write_text("z = 1\n", encoding="utf-8")
     refused(repo, out["run_id"], "the worktree changed after the run's check and review")
+
+
+def run_here(tmp_path, monkeypatch, capsys):
+    """`ccx run --worktree` in this process (so a test can step into it), with the fake CLIs."""
+    repo = work_repo(tmp_path)
+    for k, v in {**run_env(tmp_path), "FAKE_TOUCH": "1"}.items():
+        if k.startswith(("CCX_", "FAKE_")):
+            monkeypatch.setenv(k, v)
+    code = cli.main(worktree_run(repo))
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0, out
+    return repo, ledger.load_run(paths(), out["run_id"])
+
+
+def test_a_change_between_the_check_and_the_end_of_the_run_is_not_verified(tmp_path, monkeypatch, capsys):
+    real = delegate.mark_run_end
+
+    def edit_then_mark(run_dir, cwd):                   # a step of the closing, after the check has passed
+        (Path(cwd) / "later.py").write_text("z = 1\n", encoding="utf-8")
+        real(run_dir, cwd)
+
+    monkeypatch.setattr(delegate, "mark_run_end", edit_then_mark)
+    repo, rec = run_here(tmp_path, monkeypatch, capsys)
+    assert rec["check"]["passed"] and "checked_tree" in rec and rec["checked_tree"] is None, rec
+    refused(repo, rec["run_id"], "cannot tell whether the content changed since the check")
+
+
+@pytest.mark.parametrize("works", [0, 1])              # fails at once, or only when the run closes
+def test_a_snapshot_that_fails_does_not_stop_the_run_from_closing(tmp_path, monkeypatch, capsys, works):
+    asked = []
+
+    def gone(cwd):
+        asked.append(cwd)
+        if len(asked) > works:
+            raise OSError("git is gone")
+        return full_tree(cwd)
+
+    monkeypatch.setattr(delegate, "full_tree", gone)
+    _, rec = run_here(tmp_path, monkeypatch, capsys)
+    assert len(asked) == works + 1, asked
+    assert rec["state"] == "finished" and rec["checked_tree"] is None, rec
+    rows = [json.loads(x) for x in paths().ledger.read_text(encoding="utf-8").splitlines()]
+    assert any(x.get("run_id") == rec["run_id"] for x in rows), rows
+
+
+@pytest.mark.parametrize("change", ["new", "edit", "delete", "committed", "nested"])
+def test_changes_under_an_unignored_ccx_folder_are_not_merged(tmp_path, change):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    f = wt / ("sub/.ccx/note.md" if change == "nested" else ".ccx/note.md")
+    if change in ("edit", "delete"):                    # the project tracks a file there
+        (repo / ".ccx").mkdir()
+        (repo / ".ccx" / "note.md").write_text("old\n", encoding="utf-8")
+        git(repo, "add", ".ccx/note.md")
+        git(repo, "commit", "-qm", "notes")
+        git(wt, "merge", "-q", "--ff-only", "work")
+    f.parent.mkdir(parents=True, exist_ok=True)
+    if change == "delete":
+        f.unlink()
+    else:
+        f.write_text("new\n", encoding="utf-8")
+    if change == "committed":
+        git(wt, "add", ".ccx/note.md")
+        git(wt, "commit", "-qm", "a note", "--", ".ccx/note.md")
+    refused(repo, run_id, "changes under .ccx/ that were not compared")
+
+
+def test_an_ignored_or_untouched_ccx_folder_does_not_hold_a_merge(tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    (repo / ".git" / "info" / "exclude").write_text(".ccx/\n", encoding="utf-8")
+    (wt / ".ccx").mkdir()
+    (wt / ".ccx" / "note.md").write_text("state\n", encoding="utf-8")
+    done = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert done["merged"], done
+    assert not (repo / ".ccx" / "note.md").exists()
+
+
+def test_a_change_made_while_apply_is_deciding_is_not_committed(tmp_path, monkeypatch):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    before, tip = git(repo, "rev-parse", "HEAD"), git(wt, "rev-parse", "HEAD")
+    real = autonomy._numstat
+
+    def count_then_edit(*a):                            # after the first comparison, before the commit
+        got = real(*a)
+        (wt / "later.py").write_text("z = 1\n", encoding="utf-8")
+        return got
+
+    monkeypatch.setattr(autonomy, "_numstat", count_then_edit)
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert not out["merged"] and not out["can_merge"], out
+    assert any("the worktree changed after" in x for x in out["why_not"]), out
+    assert git(repo, "rev-parse", "HEAD") == before and git(wt, "rev-parse", "HEAD") == tip
+
+
+def test_a_refusal_for_content_says_what_to_do_next(tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    (wt / "later.py").write_text("z = 1\n", encoding="utf-8")
+    why = " ".join(autonomy.merge(paths(), run_id, L2)["why_not"])
+    assert f'git -C "{wt}" status' in why and f"ccx resume {run_id}" in why and "#1071" in why, why

@@ -186,11 +186,38 @@ def _numstat(wt: Path, base: str) -> tuple[int, list[str]]:
     return lines, files
 
 
+def _unverified(rec: dict, wt: Path, base: str | None, run_id: str) -> list[str]:
+    """#1054: why the run's check and review don't speak for what a merge would bring in; [] when nothing says so."""
+    from .workspace import full_tree
+    why = []
+    # `git add -A` commits what changed under a .ccx/ git does not ignore, and checked_tree leaves .ccx/ out
+    spec = ("--", ".ccx", ":(glob)**/.ccx/**")
+    rc, dirty = _git(wt, "status", "--porcelain", "--untracked-files=all", *spec)
+    rc2, done = _git(wt, "diff", "--name-only", "--no-renames", base, "HEAD", *spec) if base else (0, "")
+    if rc != 0 or rc2 != 0:
+        why.append("cannot tell whether anything under .ccx/ changed: the person merges it")
+    elif dirty or done:
+        why.append("there are changes under .ccx/ that were not compared (.ccx/ 下有没被比对的改动，先忽略它或自己看过再合): "
+                   "ignore it (a `.ccx/` line in .git/info/exclude changes nothing in the worktree), or look them over "
+                   "and merge it yourself")
+    next_step = (f"see what changed with `git -C \"{wt}\" status`, then merge it yourself, or `ccx resume {run_id} "
+                 "\"<follow-up>\" --review on` to run the check and review again and merge that run (after an edit made "
+                 "outside a run, that review sees only what the resume itself changes, #1071)")
+    checked = rec.get("checked_tree")
+    now = full_tree(wt) if checked else None
+    if not now:
+        why.append(f"cannot tell whether the content changed since the check (无法确认检查之后内容有没有变): {next_step}")
+    elif now != checked:
+        why.append("the worktree changed after the run's check and review (检查之后内容变了，先重新验收): "
+                   f"{next_step}")
+    return why
+
+
 def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: list | None = None,
           apply: bool = False) -> dict:
     """L2: merge run `run_id`'s worktree branch (ccx/<run_id>; ccx/<first run_id> for a resume, #374) into the
     branch the project is on, if every condition holds. Dry run unless apply. Any condition that fails is listed and nothing is merged."""
-    from .workspace import full_tree, worktree_repo
+    from .workspace import worktree_repo
     cfg = cfg if cfg is not None else load_config(p)
     st = settings(cfg)
     rec = ledger.load_run(p, run_id)
@@ -241,15 +268,6 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     else:
         no.append(why)
     out.update(repo=str(repo), into=target)
-    # #1054: the check's and the review's verdicts hold for the tree they looked at, not for what is there now
-    checked = rec.get("checked_tree")
-    now = full_tree(wt) if checked else None
-    if not now:
-        no.append("cannot tell whether the content changed since the check (无法确认检查之后内容有没有变): "
-                  "the person merges it")
-    elif now != checked:
-        no.append("the worktree changed after the run's check and review (检查之后内容变了，先重新验收): "
-                  "the person verifies it and merges it")
     if not target:
         no.append("the project is not on a branch")
     elif protected(repo, target, st["protected"]):
@@ -268,6 +286,8 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
             no.append(why)
     else:
         rc, base = _git(repo, "merge-base", target or "HEAD", branch)
+    since = base if rc == 0 else None
+    no.extend(_unverified(rec, wt, since, run_id))
     lines, files = _numstat(wt, base) if rc == 0 else (0, [])
     out.update(lines=lines, files=files)
     if not files and found and not (start and start.get("unknown")):   # an unknown branch says why already
@@ -280,6 +300,9 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
         return {**out, "why_not": no}
     if not apply:
         return {**out, "next": f"ccx autonomy merge {run_id} --apply"}
+    moved = _unverified(rec, wt, since, run_id)   # #1054: again, the comparison being the last step before the commit
+    if moved:
+        return {**out, "can_merge": False, "why_not": moved}
     err = commit_worktree(wt, f"ccx run {run_id}: {rec.get('label') or 'sub-agent changes'}")
     if err:
         return {**out, "can_merge": False, "why_not": [f"could not commit the worktree: {err}"]}
