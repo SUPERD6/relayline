@@ -68,6 +68,17 @@ class TestBadAttempts(Base):
             self.assertTrue(x["judged"])
             self.assertEqual(x["agent"], "codex")
 
+    def test_the_last_attempt_is_the_last_readable_one_for_attempt_failed_too(self):
+        bad = {"agent": "codex", "rung": "codex:gpt-a:low", "ok": False, "kind": "error"}
+        ok = {"agent": "codex", "rung": "codex:gpt-b:high", "ok": True, "kind": "ok"}
+        _run(self.p, "l1", "done", ok=True, ts=TS, attempts=[dict(bad), None])
+        _run(self.p, "l2", "done", ok=True, ts=TS, attempts=[dict(bad), None, dict(ok)])
+        for rid in ("l1", "l2"):
+            _verify(self.p, rid)
+        rows = _rows(self.p, {"l1", "l2"})
+        self.assertFalse(rows["l1"]["attempt_failed"])      # the failed one is the last readable attempt
+        self.assertTrue(rows["l2"]["attempt_failed"])
+
     def test_track_still_counts_them(self):
         _normal(self.p)
         _bad(self.p)

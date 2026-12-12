@@ -134,11 +134,8 @@ def attempt_failed(r: dict) -> bool:
     took over does not matter, only why the earlier try stopped. A record without those fields (an old one) is not
     marked. (An attempt where the agent itself said failed/blocked keeps neither: that status is not recorded per
     attempt, only for the run's last one.)"""
-    atts = r.get("attempts")
-    if not isinstance(atts, list):
-        return False
-    for a in atts[:-1]:
-        if not isinstance(a, dict) or a.get("kind") in NOT_THE_AGENTS:
+    for a in _attempts(r)[:-1]:         # the same "last attempt" as _tier and the count (#1131)
+        if a.get("kind") in NOT_THE_AGENTS:
             continue
         if a.get("ok") in (False, 0) or a.get("kind") == "check_failed":
             return True
