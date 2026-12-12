@@ -3,6 +3,8 @@ after the worktree commit. Git in temp folders; the commit step is stubbed to do
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import L2, git, record_of, repo_with_run  # noqa: E402
 from test_autonomy_commit_window_1077 import write_during  # noqa: E402
@@ -58,20 +60,115 @@ def test_nothing_changing_merges_as_before(monkeypatch, tmp_path):
     repo, wt, tips, out = run_with(monkeypatch, tmp_path, lambda r: None)
     assert out["merged"] and "warning" not in out, out
     assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "work" and git(repo, "rev-parse", "HEAD^1") == tips["work"]
+    row = ledger_rows()[-1]
+    assert row["into"] == "work" and "confirmed_into" not in row and "off_target" not in row   # the usual row
 
 
-def test_a_switch_after_the_second_look_is_reported_and_not_undone(monkeypatch, tmp_path):
+def ledger_rows():
+    import json
+    rows = [json.loads(x) for x in paths().ledger.read_text(encoding="utf-8").splitlines() if x.strip()]
+    return [x for x in rows if x.get("type") == "auto_merge"]
+
+
+def around_merge(monkeypatch, repo, before=None, after=None):
+    """Run `before()` once right before the project's `git merge` (after merge_branch read HEAD) and `after()` once
+    right after it: what another process could do in the few git calls the second look cannot cover."""
+    real, seen = autonomy._git, []
+
+    def wrapper(cwd, *args, **kw):
+        if not seen and Path(cwd) == repo and args[:1] == ("merge",) and "--abort" not in args:
+            seen.append(1)
+            if before:
+                before()
+            r = real(cwd, *args, **kw)
+            if after:
+                after()
+            return r
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(autonomy, "_git", wrapper)
+    return seen
+
+
+def branch_with_own_commit(repo, name):
+    git(repo, "checkout", "-q", "-b", name, "main")
+    (repo / f"{name}.txt").write_text(name + "\n", encoding="utf-8")
+    git(repo, "add", f"{name}.txt")
+    git(repo, "commit", "-qm", f"on {name}")
+    git(repo, "checkout", "-q", "work")
+    return git(repo, "rev-parse", name)
+
+
+def test_a_switch_between_the_second_look_and_the_merge_is_reported_with_the_real_undo_point(monkeypatch, tmp_path):
     repo, run_id = repo_with_run(tmp_path)
-    git(repo, "branch", "other")
-    real = autonomy.merge_branch
-
-    def switching(r, *a, **kw):         # the few milliseconds left between the second look and `git merge`
-        git(r, "checkout", "-q", "other")
-        return real(r, *a, **kw)
-
-    monkeypatch.setattr(autonomy, "merge_branch", switching)
+    other_tip = branch_with_own_commit(repo, "other")          # diverged: its tip is not work's
+    work_tip = git(repo, "rev-parse", "work")
+    seen = around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "other"))
     out = autonomy.merge(paths(), run_id, L2, apply=True)
-    assert out["merged"] and out["into"] == "other" and "没有自动撤回" in out["warning"], out
-    assert "work" in out["warning"]
-    assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "other"           # not switched back, not reset
-    assert git(repo, "rev-parse", "HEAD") == out["head"]
+    assert seen and out["merged"] and out["into"] == "other", out
+    assert other_tip[:12] in out["warning"] and work_tip[:12] not in out["warning"].split("to undo")[1], out
+    assert out["undo"].endswith(f"reset --keep {other_tip}"), out                     # not the confirmed commit
+    assert git(repo, "rev-parse", "HEAD^1") == other_tip and git(repo, "rev-parse", "work") == work_tip
+    row = ledger_rows()[-1]
+    assert row["into"] == "other" and row["confirmed_into"] == "work" and row["off_target"] is True, row
+    assert row["from"] == other_tip
+
+
+def test_a_switch_away_after_a_correct_merge_is_not_a_false_alarm(monkeypatch, tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    branch_with_own_commit(repo, "other")
+    seen = around_merge(monkeypatch, repo, after=lambda: git(repo, "checkout", "-q", "other"))
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert seen and out["merged"] and out["into"] == "work" and "warning" not in out, out
+    row = ledger_rows()[-1]
+    assert row["into"] == "work" and "off_target" not in row and "confirmed_into" not in row, row
+    assert out["undo"].endswith(f"reset --keep {row['from']}")
+
+
+def test_a_merge_that_landed_in_a_protected_branch_says_so(monkeypatch, tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    git(repo, "checkout", "-q", "main")
+    (repo / "m.txt").write_text("m\n", encoding="utf-8")
+    git(repo, "add", "m.txt")
+    git(repo, "commit", "-qm", "main moves on")
+    git(repo, "checkout", "-q", "work")
+    seen = around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "main"))
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert seen and out["merged"] and out["into"] == "main", out
+    assert "main is protected" in out["warning"] and "受保护" in out["warning"], out
+
+
+def test_a_merge_whose_place_git_cannot_tell_gives_no_undo_command(monkeypatch, tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    real, seen = autonomy._git, []
+
+    def blind(cwd, *args, **kw):
+        if args[:1] == ("for-each-ref",):
+            seen.append(1)
+            return 1, "fatal: boom"
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(autonomy, "_git", blind)
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert seen and out["merged"] and out["into"] == "?" and "cannot confirm where the merge went" in out["warning"], out
+    assert "undo" not in out and "reset" not in out["warning"], out
+    assert ledger_rows()[-1]["off_target"] is True
+
+
+def test_a_detached_head_in_the_window_is_not_merged(monkeypatch, tmp_path):
+    repo, wt, tips, out = run_with(monkeypatch, tmp_path, lambda r: git(r, "checkout", "-q", "--detach"))
+    assert not out["merged"] and any("no branch" in x and "分支变了" in x for x in out["why_not"]), out
+    assert git(repo, "rev-parse", "work") == tips["work"]
+
+
+@pytest.mark.parametrize("cmd", ["symbolic-ref", "rev-parse", "status"])
+def test_a_git_that_cannot_answer_is_a_refusal(monkeypatch, tmp_path, cmd):
+    repo, run_id = repo_with_run(tmp_path)
+    head0 = git(repo, "rev-parse", "HEAD")
+    assert autonomy.project_moved(repo, "work", head0) is None
+    real = autonomy._git
+    monkeypatch.setattr(autonomy, "_git", lambda cwd, *a, **kw: (1, "fatal: boom") if a[:1] == (cmd,)
+                        else real(cwd, *a, **kw))
+    assert autonomy.project_moved(repo, "work", head0), cmd
+
+
