@@ -14,11 +14,13 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, ledger, recover, runners
+from ccx import cli, delegate, ledger, recover, runners
+from ccx import stop as stop_mod
 from ccx.config import Paths
 from ccx.runners import Invocation, execute
 from ccx.stop import stop
 
+from test_stop import StopEnv
 from test_undo_refuses_running_888 import FIRST, env, make_run, text  # noqa: F401  (env is a fixture)
 
 RID = "20261211-120000-r1046"
@@ -73,7 +75,8 @@ def test_a_preparing_record_nothing_touched_for_long_is_closed_as_before(hub):
     assert ledger.load_run(hub, RID)["state"] == "stopped" and len(rows(hub, RID)) == 1
 
 
-def test_the_run_itself_closes_a_preparing_record_when_it_sees_the_request(hub):
+def test_stop_leaves_the_final_claim_of_a_preparing_record_to_its_own_ccx(hub):
+    # (that the run really ends as user_stopped is TestDelegateStoppedWhilePreparing below)
     d = put(hub)
     out = stop(hub, RID, wait=1)
     assert out["requested"] is True
@@ -81,11 +84,28 @@ def test_the_run_itself_closes_a_preparing_record_when_it_sees_the_request(hub):
 
 
 def test_a_record_that_has_a_pid_but_no_ccx_pid_is_still_closed(hub):
-    # an old record (before ccx_pid existed): not a preparing run, as before
-    dead = subprocess.Popen([sys.executable, "-c", "pass"])
-    dead.wait()
-    put(hub, pid=dead.pid, child="python")
-    assert stop(hub, RID, wait=1)["state"] == "stopped"
+    # an old record (before ccx_pid existed): not a preparing run, as before. No real process is touched: a number
+    # that may be anyone's by now, and no tasklist call
+    put(hub, pid=424242, child="python")
+    with mock.patch.object(stop_mod, "kill_tree", return_value=True) as kt, \
+            mock.patch.object(stop_mod, "_same_image", return_value=True):
+        assert stop(hub, RID, wait=1)["state"] == "stopped"
+    kt.assert_called_once_with(424242)
+
+
+def test_a_pid_that_shows_up_while_stop_waits_is_not_called_not_started(hub):
+    d = put(hub)
+    real = ledger.load_run
+
+    def load(p, run_id):                       # the run reached on_start while ccx stop was waiting
+        rec = real(p, run_id)
+        rec.update(pid=424242, ccx_pid=os.getpid(), host=__import__("socket").gethostname())
+        return rec
+    with mock.patch.object(stop_mod.ledger, "load_run", side_effect=[real(hub, RID), *[load(hub, RID)] * 50]), \
+            mock.patch.object(stop_mod, "kill_tree", return_value=False):
+        out = stop(hub, RID, wait=1)
+    assert "has not started" not in out.get("why", "") and "ccx process has not closed" in out["why"]
+    assert (d / "stop.request").exists()
 
 
 def test_execute_with_a_stop_request_already_there_starts_nothing(tmp_path):
@@ -117,6 +137,7 @@ def test_reused_ccx_pid_then_undo_refused_then_stop_then_undo_works(env, capsys)
         ledger.write_record(p.runs / FIRST, rec)
         # the number is alive but is another process than the one recorded: the run's ccx is gone
         with mock.patch.object(runners, "proc_start", return_value="linux:boot-1:1:7:101"):
+            # (this refusal depends on `state: running` alone, not on the number: it would come with a live ccx too)
             assert cli.main(["undo", FIRST, "--apply"]) == 2
             refused = json.loads(capsys.readouterr().out)
             assert refused["applied"] is False and refused["running"] == FIRST
