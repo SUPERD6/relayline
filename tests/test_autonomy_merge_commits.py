@@ -460,8 +460,9 @@ def test_a_run_that_names_itself_as_the_one_it_resumed_has_no_chain():
     assert autonomy._run_chain(paths(), {"run_id": "r0", "resumed_from": "r0"}, "r0") == []
 
 
+@pytest.mark.parametrize("own_start", [False, True], ids=["the first run's start", "a start of its own"])
 @pytest.mark.parametrize("moved", [False, True])
-def test_a_resume_on_a_branch_of_its_own_counts_from_the_first_runs_start(tmp_path, moved):
+def test_a_resume_on_a_branch_of_its_own_counts_from_the_first_runs_start(tmp_path, moved, own_start):
     repo, run_id = repo_with_run(tmp_path)
     wt = Path(record_of(run_id)["cwd"])
     before = commit_file(repo, "later.py", "a later commit on the target branch")
@@ -470,14 +471,20 @@ def test_a_resume_on_a_branch_of_its_own_counts_from_the_first_runs_start(tmp_pa
     else:
         git(wt, "commit", "-qam", "the work")
     last = resume_of(run_id, "20261025-000100-r1")["run_id"]
-    snapshot(last, wt)                                  # the resume's own record: not where the branch started
+    if own_start:
+        snapshot(last, wt)                              # the resume's own record: not where the branch started
     git(wt, "checkout", "-qb", f"ccx/{last}")
     (wt / "more.py").write_text("m = 1\n", encoding="utf-8")
     edit_record(last, checked_tree=full_tree(wt))
     if moved:
         refused_as_moved(repo, last, before, True)
+        return
+    out = autonomy.merge(paths(), last, L2, apply=True)
+    if own_start:                                       # #1071: its review did not look at the commit before it
+        assert out["can_merge"] is False and out["merged"] is False and len(out["why_not"]) == 1, out
+        assert "had changes before this run that its review did not look at" in out["why_not"][0], out
+        assert git(repo, "rev-parse", "HEAD") == before and nothing_recorded(last)
     else:
-        out = autonomy.merge(paths(), last, L2, apply=True)
         assert out["merged"] and out["branch"] == f"ccx/{last}", out
 
 
