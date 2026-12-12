@@ -1209,7 +1209,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   (`git -C <worktree> switch ccx/<id>`) and accept again, or to merge it by hand and `ccx q done <id> --ok 1`.
   `ccx autonomy merge` also wants that branch to grow straight from where the run started, without merge commits of its
   own, and takes a resumed run only when its worktree had no changes before it that its review did not look at; anything
-  else is refused with the steps to merge it by hand.
+  else is refused with the steps to merge it by hand. When only the project moved meanwhile, or git could not read the
+  commit's content just then, the refusal says to run the same merge again.
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.

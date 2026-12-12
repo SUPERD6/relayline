@@ -761,6 +761,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   / `the worktree is on X, not ...`），不按队列在运行结束时记下的分支名去合；`ccx q accept` 会提示把 worktree
   切回（`git -C <worktree> switch ccx/<id>`）再 accept，或手动合并后 `ccx q done <id> --ok 1`。
   `ccx autonomy merge` 还要求这条分支是从运行的起点直接往前长出来的、自己没有合并提交；续跑的运行，开始前 worktree 里不能有它那轮审查没看过的改动。不满足就拒绝，并给出手动合的步骤。
+  只是项目那边这时变了，或者 git 一时读不出提交的内容时，拒绝说明会让你把同一条合并命令再跑一次。
   运行结果、队列跟踪与接收、lane 提交、自动合并、验收可信度分组和 UI 项目归类同时识别两种布局，改设置后也能识别已有运行。
   inside 仍为实验性：已用假智能体 CLI 和 Git 验证，尚未用真实智能体 CLI 或 Codex 项目信任继承验证。
 - 子智能体不能再派子智能体（`CCX_DEPTH`）。

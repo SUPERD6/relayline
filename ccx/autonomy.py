@@ -194,9 +194,10 @@ def _next_step(wt: Path, run_id: str) -> str:
             "run the merge is still yours: that review sees only what the resume itself changes (#1071)")
 
 
-def _retry(run_id: str) -> str:
-    """The next step where nothing is wrong with the run's own work: its commit is made, the merge did not happen."""
-    return (f"once that is settled, run `ccx autonomy merge {run_id} --apply` again (处理好之后重新合并这次运行就行). Do not "
+def _retry(run_id: str, when: str = "once that is settled", when_zh: str = "处理好之后重新合并这次运行就行") -> str:
+    """The next step where ccx made the run's commit and the merge did not happen, for a reason other than that
+    commit's content: the same command again, which looks at everything anew."""
+    return (f"{when}, run `ccx autonomy merge {run_id} --apply` again ({when_zh}). Do not "
             "resume it for this: a resume counts from a start of its own, after that commit, and is then yours to merge "
             "(#1071)")
 
@@ -475,10 +476,12 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     same = committed_matches(wt, sha, rec.get("checked_tree") or "")
     if same is not True:
         look = f"the commit {sha[:12]} stays on {branch}: look at it with `git -C \"{wt}\" show {sha[:12]}`; "
-        step = _next_step(wt, run_id)    # merging this run again is refused as well: its content is not the checked one
         if same is None:
-            head, step = "cannot tell what was committed (无法确认提交的内容)", _retry(run_id)
+            head = "cannot tell what was committed (无法确认提交的内容)"
+            step = _retry(run_id, "git could not read that commit's content just now; when it can",
+                          "git 暂时读不出这次提交的内容，能读之后再合并一次这次运行就行")
         else:
+            step = _next_step(wt, run_id)    # not _retry: this content is not the checked one, so it is refused again
             head = ("what was committed is not what the check and review saw "
                     "(提交的内容和检查过的不一致，没合并): the worktree changed while it was being committed, or a "
                     "commit hook changed it")

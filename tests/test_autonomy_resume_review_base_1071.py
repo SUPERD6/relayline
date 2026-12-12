@@ -186,7 +186,27 @@ def test_a_merge_the_project_got_in_the_way_of_is_tried_again_not_resumed(tmp_pa
     if resume_first:
         goes_to_the_person(repo, resume(tmp_path, first))
     out = autonomy.merge(paths(), first, L2, apply=True)
-    assert out["merged"] is not resume_first, out       # after a resume the worktree is no longer what was checked
+    if resume_first:                                    # the worktree is no longer what this run's check saw
+        assert out["merged"] is False and len(out["why_not"]) == 1, out
+        assert "the worktree changed after the run's check and review" in out["why_not"][0], out
+    else:
+        assert out["merged"], out
+
+
+def test_a_commit_git_cannot_read_back_just_then_is_tried_again(tmp_path, monkeypatch):
+    repo, first, _ = first_run(tmp_path)
+    before = git(repo, "rev-parse", "HEAD")
+    with monkeypatch.context() as m:
+        m.setattr(autonomy, "committed_matches", lambda *a, **k: None)
+        out = autonomy.merge(paths(), first, L2, apply=True)
+    assert out["can_merge"] is False and out["merged"] is False and len(out["why_not"]) == 1, out
+    why = out["why_not"][0]
+    assert "cannot tell what was committed" in why and "git 暂时读不出这次提交的内容" in why, out
+    assert f"ccx autonomy merge {first} --apply" in why, out
+    assert "merge it yourself" not in why and "merge --no-ff" not in why, out
+    assert git(repo, "rev-parse", "HEAD") == before
+    out = autonomy.merge(paths(), first, L2, apply=True)
+    assert out["merged"], out
 
 
 def test_a_commit_that_is_not_what_was_checked_does_not_merge_the_next_time_either(tmp_path, monkeypatch):
