@@ -95,11 +95,11 @@ it yourself. `ccx run --project` (and any run with `--autonomy`) applies it; whe
 The L2 merge (ccx checks all of it; `ccx autonomy merge <run_id>` shows the same check without merging): the
 person allowed merging for this project; the run ended ok; the sub-agent did not report partial; `--check` passed and
 is not marked weak; the worktree has not changed since that run's check (ignored files are not compared; a run without
-that record is refused); nothing changed under a `.ccx/` git does not ignore; the independent review said pass; at most
-`max_lines` changed lines in `max_files` files (80 / 5 by default); the project has no approval rules; risk is not
-visible or critical; the project's branch is not protected (`main`, `master`, `trunk`, `release/*` and the remote's
-default branch). It merges locally into the branch the project is on; pushing and any
-PR into the main branch stay with the person. Undo: the `undo` line in the answer.
+that record is refused); nothing changed under a `.ccx/` git does not ignore; the run's branch has no merge commit the
+project's branch lacks; the independent review said pass; at most `max_lines` changed lines in `max_files` files
+(80 / 5 by default); the project has no approval rules; risk is not visible or critical; the project's branch is not
+protected (`main`, `master`, `trunk`, `release/*` and the remote's default branch). It merges locally into the branch
+the project is on; pushing and any PR into the main branch stay with the person. Undo: the `undo` line in the answer.
 A resumed run merges the branch of the run it resumed (`ccx/<first run_id>`, the worktree it works in); a
 worktree moved off that branch is refused.
 

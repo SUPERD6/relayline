@@ -226,6 +226,23 @@ def _unverified(rec: dict, wt: Path, base: str | None, run_id: str) -> list[str]
     return why
 
 
+def _merge_commits(repo: Path, ref: str, branch: str, wt: Path) -> list[str]:
+    """Why the person merges it: `ref` (the run's branch, or the commit about to be merged) has merge commits that the
+    project's HEAD does not have, and what came in with one is not easy to review in a diff; [] when there are none. A
+    git that cannot count them is a refusal too."""
+    rc, n = _git(repo, "rev-list", "--min-parents=2", "--count", f"HEAD..{ref}")
+    if rc != 0 or not n.isdigit():
+        return [f"cannot tell whether {branch} has merge commits (无法确认分支里有没有合并提交), so the person merges it: "
+                f"{n[-200:] or 'no output'}"]
+    if int(n) == 0:
+        return []
+    return [f"{branch} has {n} merge commit(s), and the automatic merge only takes a branch without any: what came in "
+            "with one is not easy to review in a diff (分支里有合并提交，自动合并只接受不带合并提交的分支；看过之后可以手动合). "
+            f"To merge it yourself: commit what `git -C \"{wt}\" status` still lists, run `git -C \"{repo}\" merge "
+            f"--no-ff --no-commit {branch}`, look at what it changes with `git -C \"{repo}\" diff --cached`, then "
+            f"`git -C \"{repo}\" commit`, or `git -C \"{repo}\" merge --abort` to leave it"]
+
+
 def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: list | None = None,
           apply: bool = False) -> dict:
     """L2: merge run `run_id`'s worktree branch (ccx/<run_id>; ccx/<first run_id> for a resume, #374) into the
@@ -301,6 +318,8 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
         rc, base = _git(repo, "merge-base", target or "HEAD", branch)
     since = base if rc == 0 else None
     no.extend(_unverified(rec, wt, since, run_id))
+    if found and not why:    # `why`: the target lacks where the run started, so the count would include the upstream's
+        no.extend(_merge_commits(repo, f"refs/heads/{branch}", branch, wt))
     lines, files, unmeasured = 0, [], False
     if rc == 0:
         try:        # #1078: its throwaway index can fail like full_tree's (no space, unwritable temp folder)
@@ -326,6 +345,9 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     sha, err = commit_sha(wt, f"ccx run {run_id}: {rec.get('label') or 'sub-agent changes'}")
     if err is not None or sha is None:
         return {**out, "can_merge": False, "why_not": [f"could not commit the worktree: {err or 'unknown'}"]}
+    merges = _merge_commits(repo, sha, branch, wt)   # again, on the very commit that gets merged
+    if merges:
+        return {**out, "can_merge": False, "why_not": merges}
     # #1077: the comparison above is a look at the working tree; writes landing between it and the commit are
     # committed too. So the last word is on the commit itself, and that commit (by sha) is what gets merged. A
     # mismatch leaves the commit on the branch: nothing is rolled back or deleted.
