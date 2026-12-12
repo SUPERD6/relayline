@@ -1,4 +1,4 @@
-﻿"""#1092: the review fix round and `ccx resume` keep the lead conversation (`lead_session`) in their record and ledger
+"""#1092: the review fix round and `ccx resume` keep the lead conversation (`lead_session`) in their record and ledger
 row, so the by-lead views (tokenflow's leads(), `session_runs`) count them. Fake CLIs only; the fix round is driven in
 this process with a review stub, as test_fix_round_inherits_1068.py does.
 """
@@ -131,8 +131,32 @@ class TestContinueDepthKept(Base):
         self.assertEqual((fix["continue_depth"], self.find()), (0, fix["run_id"]))
 
     def test_a_continued_run_still_adds_one(self):
-        rid = self.chain(2)                         # chain() asserts depth 0, 1, 2 on the way
+        rid = self.chain(2)                         # chain() asserts the depth of its last run (2)
         self.assertEqual(self.find(), rid)          # depth 2: the next task may still join the session
+    def side_answer(self, rid):
+        """A board message answered in the sub-session of rid (board.resume_answer's request): -> its record."""
+        import os
+        from unittest import mock
+        from ccx import delegate
+        req = delegate.Request(to="codex", brief="a board message", resume_run=rid, caller="claude", escalate=False,
+                               cwd=self.work, side_message=True)
+        with mock.patch.dict(os.environ, {"FAKE_LOG": str(self.log)}):
+            return delegate.run(req, Paths(self.hub))
+
+    def test_a_board_side_answer_does_not_reset_the_cap(self):
+        rid = self.chain(4)                         # the next task would be the 6th: a new session
+        before = self.find()
+        rec = self.side_answer(rid)
+        row = [r for r in ledger.rows(Paths(self.hub)) if r.get("run_id") == rec["run_id"]][0]
+        self.assertEqual((rec["lead_session"], row["lead_session"]), (None, None))     # as before this PR
+        self.assertEqual((before, self.find()), (None, None))
+
+    def test_a_board_side_answer_leaves_the_session_pick_as_it_was(self):
+        rid = self.chain(0)
+        rec = self.side_answer(rid)
+        self.assertIsNone(rec["lead_session"])
+        self.assertEqual(self.find(), rid)          # the first round's row, not the side answer's
+
 
 if __name__ == "__main__":
     unittest.main()
