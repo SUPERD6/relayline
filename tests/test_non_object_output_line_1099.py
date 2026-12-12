@@ -3,7 +3,11 @@
 AttributeError, which failed the whole run. Such a line now counts as "not an event" and is skipped.
 Fake data only; no real CLI."""
 import json
+import os
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 from ccx.runners import _first_session_id  # first: ccx.runners and ccx.agents import each other
 from ccx.agents.claude import parse_claude
@@ -49,9 +53,13 @@ class TestParseClaudeFallback(unittest.TestCase):
                 self.assertFalse(out.ok)
                 self.assertIsNone(out.session_id)
 
-    def test_pretty_printed_list_does_not_raise(self):
-        out = parse_claude('[\n  {"session_id": "S"}\n]\n', "", 0)
-        self.assertFalse(out.ok)
+    def test_list_without_a_line_starting_with_a_brace_does_not_raise(self):
+        # no line starts with `{`, so the per-line loop takes nothing and the whole-output fallback runs
+        for text in ("[\n  1,\n  2\n]\n", '[{"session_id":"S"}]'):
+            with self.subTest(text=text):
+                out = parse_claude(text, "", 0)
+                self.assertFalse(out.ok)
+                self.assertIsNone(out.session_id)
 
     def test_same_result_as_without_the_junk_lines(self):
         ok = json.dumps({"type": "result", "session_id": "S1", "result": json.dumps({"ok": True}),
@@ -63,6 +71,53 @@ class TestParseClaudeFallback(unittest.TestCase):
                 self.assertEqual((mixed.ok, mixed.session_id, mixed.usage, mixed.result),
                                  (clean.ok, clean.session_id, clean.usage, clean.result))
         self.assertTrue(clean.ok)
+
+
+FAKES = Path(__file__).resolve().parent / "fakes"
+# a stand-in CLI: prints two valid-JSON-but-not-object lines, then becomes the real fake (same argv, stdin, stdout)
+WRAPPER = (
+    "import subprocess, sys\n"
+    "print('[]', flush=True)\n"
+    "print('null', flush=True)\n"
+    "sys.exit(subprocess.run([sys.executable, sys.argv[1]] + sys.argv[2:]).returncode)\n"
+)
+
+
+class TestRealRunLoop(unittest.TestCase):
+    """The real read loop of `runners.execute` (not a copy of it) with a fake CLI that prints junk lines first."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.wrapper = self.root / "junk_first_1099.py"
+        self.wrapper.write_text(WRAPPER, encoding="utf-8", newline="")
+
+    def run_cli(self, agent, fake, args, junk):
+        from ccx.runners import Invocation, execute
+        argv = [sys.executable] + ([str(self.wrapper), str(FAKES / fake)] if junk else [str(FAKES / fake)]) + args
+        seen = []
+        env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
+        env["FAKE_STATUS"] = "done"
+        oc, _so, _ = execute(agent, Invocation(argv=argv, stdin="do the task", cwd=self.root), 60, env,
+                             on_session=seen.append)
+        return oc, seen
+
+    def check(self, agent, fake, args):
+        clean, clean_seen = self.run_cli(agent, fake, args, junk=False)
+        junky, junky_seen = self.run_cli(agent, fake, args, junk=True)
+        self.assertTrue(clean.ok, clean.error)
+        self.assertTrue(junky.ok, junky.error)
+        self.assertEqual(len(junky_seen), 1)
+        self.assertEqual(junky_seen, [junky.session_id])
+        self.assertTrue(junky.session_id)
+        self.assertEqual((junky.result, junky.raw_text, junky.usage), (clean.result, clean.raw_text, clean.usage))
+
+    def test_claude_run_goes_on_after_non_object_lines(self):
+        self.check("claude", "fake_claude.py", ["-p", "--output-format", "stream-json", "--verbose"])
+
+    def test_codex_run_goes_on_after_non_object_lines(self):
+        self.check("codex", "fake_codex.py", ["exec", "--json"])
 
 
 class TestOtherAdaptersAlreadySafe(unittest.TestCase):
