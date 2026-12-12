@@ -56,13 +56,14 @@ def _file(p) -> Path:
 
 def _utilization(w) -> float | None:
     """A window's utilization as a finite float, or None when it has no usable reading (missing, null, a boolean,
-    text that is not a number, a list, an object, inf, NaN): that window is skipped (#1115)."""
+    text that is not a number, a list, an object, inf, NaN, an integer too big for a float): that window is
+    skipped (#1115)."""
     u = w.get("utilization") if isinstance(w, dict) else None
     if u is None or isinstance(u, bool):
         return None
     try:
         u = float(u)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):      # OverflowError: an integer too big for a float
         return None
     return u if math.isfinite(u) else None
 
@@ -75,7 +76,7 @@ def rate_limit_events(text: str) -> list[dict]:
             continue
         try:
             ev = json.loads(x)
-        except ValueError:
+        except (ValueError, RecursionError):        # RecursionError: a line nested too deeply
             continue
         if isinstance(ev, dict):
             out.append(ev)

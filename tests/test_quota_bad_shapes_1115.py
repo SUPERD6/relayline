@@ -8,12 +8,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from test_ccx import Env
+
 from ccx import runners  # noqa: F401  first: ccx.runners and ccx.agents import each other
 from ccx import quota
 from ccx.config import Paths
 
 # JSON text of values that are not a usable utilization
-BAD_UTIL = ['"abc"', "[0.5]", '{"a": 1}', "true", "false", "null", "Infinity", "-Infinity", "NaN"]
+BAD_UTIL = ['"abc"', "[0.5]", '{"a": 1}', "true", "false", "null", "Infinity", "-Infinity", "NaN",
+            "1" + "0" * 400]       # an integer too big for a float: float() raises OverflowError
 
 
 def event(five, seven=0.5):
@@ -105,6 +108,28 @@ class TestInvalidJsonLine(Base):
 
     def test_no_events(self):
         self.assertEqual(quota.rate_limit_events("hello\n{}\n"), [])
+
+    def test_very_deeply_nested_line_does_not_stop_the_others(self):
+        # json.loads raises RecursionError on this on some Pythons and parses it on others: either is fine,
+        # but the other lines' readings are kept and nothing is raised
+        deep = '{"type": "rate_limit_event", "x": ' + "[" * 100000 + "]" * 100000 + "}"
+        so = "\n".join([deep, event("0.25")])
+        n = quota.save_claude(self.p, quota.rate_limit_events(so))
+        self.assertEqual(n, 2)
+        self.assertEqual([r["used"] for r in self.saved()][-2:], [0.25, 0.5])
+
+
+class TestThroughDelegate(Env):
+    """A whole `ccx run` with a fake claude whose output has an invalid line mentioning the event (#1115)."""
+
+    def test_run_completes_and_good_reading_is_saved(self):
+        lines = '{"type": "rate_limit_event", broken\n' + event("0.25")
+        r = self.ccx("run", "--from", "codex", "--to", "claude", "--model", "sonnet", "--effort", "low",
+                     "--no-fallback", "x", env={"FAKE_RAW_LINES_CLAUDE": lines})
+        self.assertEqual(json.loads(r.stdout)["status"], "done", r.stdout)
+        f = self.hub / "ccx" / "quota.jsonl"
+        rows = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual({x["window"]: x["used"] for x in rows}, {"five_hour": 0.25, "seven_day": 0.5})
 
 
 if __name__ == "__main__":
