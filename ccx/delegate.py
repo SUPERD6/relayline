@@ -1100,9 +1100,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "quota_at_start": quota.at_start(p),
         # prev is None for a fresh run; the finished earlier run for a continued one (+1: a new task in the same
         # session); the run being followed up for a fix round or `ccx resume` (same task: its depth, #1092, now that
-        # these rounds carry the lead conversation and find_continuable can pick them)
+        # these rounds carry the lead conversation and find_continuable can pick them); a board message answered in
+        # its session (side_message) keeps the depth too (#1105), or find_seat would pick that row and zero the cap
         "continue_depth": (int(prev.get("continue_depth") or 0) + 1) if cont
-        else (int(prev.get("continue_depth") or 0) if prev and not req.side_message else 0),
+        else (int(prev.get("continue_depth") or 0) if prev else 0),
         # follow-ups of the same task in a row (ccx resume, review fix rounds, resuming an interrupted run); a
         # continued session (ccx run auto-continue, --seat) or a board message answered in its session is not: 0
         "resume_chain": (int(prev.get("resume_chain", 0)) + 1) if prev and not cont and not req.side_message else 0,
