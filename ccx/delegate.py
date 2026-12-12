@@ -901,6 +901,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # the same task: a lead's `ccx resume` keeps its label (the queue finds a piece's runs by `q:<id>`), its
         # acceptance command (a fix nobody checks is no evidence) and its risk, as ccx's own review fix round does
         req.label = req.label or prev.get("label") or ""
+        # #1092: the lead conversation too, so the by-lead views count this run; one the caller named (a resume made
+        # from another lead conversation) wins. Not for a board message answered in the session: it is no follow-up
+        # of the task, and its row (depth 0) with a lead_session would be picked by find_continuable, resetting the cap
+        if not req.side_message:
+            req.lead_session = req.lead_session or prev.get("lead_session")
         req.check = req.check or prev.get("check_cmd")
         req.risk = req.risk or prev.get("risk")
         req.namecheck = req.namecheck or prev.get("namecheck_mode")
@@ -1093,7 +1098,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # #379: routing's first rung, the first rung that really took the task (set after each attempt), and why
         "planned_first_rung": why_rung["planned_first_rung"], "actual_first_rung": None, "rung_why": why_rung,
         "quota_at_start": quota.at_start(p),
-        "continue_depth": (int(prev.get("continue_depth", 0)) + 1) if cont else 0,
+        # prev is None for a fresh run; the finished earlier run for a continued one (+1: a new task in the same
+        # session); the run being followed up for a fix round or `ccx resume` (same task: its depth, #1092, now that
+        # these rounds carry the lead conversation and find_continuable can pick them)
+        "continue_depth": (int(prev.get("continue_depth") or 0) + 1) if cont
+        else (int(prev.get("continue_depth") or 0) if prev and not req.side_message else 0),
         # follow-ups of the same task in a row (ccx resume, review fix rounds, resuming an interrupted run); a
         # continued session (ccx run auto-continue, --seat) or a board message answered in its session is not: 0
         "resume_chain": (int(prev.get("resume_chain", 0)) + 1) if prev and not cont and not req.side_message else 0,
