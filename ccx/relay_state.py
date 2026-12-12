@@ -85,7 +85,37 @@ def snapshot(cwd: Path, *, command_timeout: float = 2, total_timeout: float = 6)
                                       f"Git {args[0]} failed: {type(exc).__name__}")
             out["retry_hint"] = "Retry manual capture/continue with --git-timeout-seconds 60; inspect git status first."
             break
+    # The branch (#1133) comes last and on its own: a failed or starved lookup only leaves the key out ("unknown"),
+    # it never turns a good snapshot into Unknown, and it only uses time that is left, so it cannot squeeze the others.
+    if "snapshot_status" not in out:
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                name = git(cwd, "branch", "--show-current", timeout=min(command_timeout, remaining)).strip()
+                out["branch"] = name[:BRANCH_MAX] if name else DETACHED
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
     return out
+
+
+# `git branch --show-current` prints nothing on a detached HEAD. A branch name cannot contain a space, so this marker
+# can never be a real branch name.
+DETACHED = "(detached HEAD)"
+BRANCH_MAX = 512
+
+
+def packet_branch(git_part) -> str | None:
+    """The branch a snapshot or a packet's `git` object recorded; None when it recorded none (a packet from before
+    #1133, a failed lookup) or the value is not a non-empty string. The file sits in the workspace, so it is data:
+    cut to BRANCH_MAX here, and callers put it into text only through json.dumps."""
+    value = git_part.get("branch") if isinstance(git_part, dict) else None
+    return value[:BRANCH_MAX] if isinstance(value, str) and value else None
+
+
+def without_branch(snap: dict) -> dict:
+    """A snapshot as it was before #1133, for the whole-snapshot comparisons: the branch has its own report, and an old
+    packet (no `branch` key) must not look changed only because a new snapshot has one."""
+    return {k: v for k, v in snap.items() if k != "branch"}
 
 
 def link_target(path: Path) -> str | None:
