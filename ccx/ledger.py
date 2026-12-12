@@ -567,6 +567,10 @@ def _repairable(rec) -> bool:
     return True
 
 
+# What a run with a shape `repair` cannot handle raises (#1111). Not ValueError: a wrong config is one (#1111).
+_SHAPE_ERRORS = (AttributeError, KeyError, TypeError, OverflowError, RecursionError)
+
+
 def repair(p: Paths, apply: bool = False) -> dict:
     """Re-count Codex attempts written before ccx counted only the growth of a resumed session (`codex exec
     resume` reports the session's running total). Dry run unless apply; idempotent (fixed attempts carry
@@ -584,14 +588,16 @@ def repair(p: Paths, apply: bool = False) -> dict:
             recs.append((f, rec))
     recs.sort(key=lambda x: x[1].get("ts") or 0)
     seen, changed, fixed = {}, [], []
-    cfg, cfg_error = None, None
+    cfg, cfg_error, skipped = None, None, 0
     for f, rec in recs:
         before = sum(a.get("ae_usd") or 0 for a in rec.get("attempts", []))
         touched = False
-        # The loop works on copies, kept only when the whole run went through: a run it (or its ledger row, below)
-        # cannot handle is left as if it were not there, for the later runs of the same session too (#1111).
-        rec_try, seen_try = copy.deepcopy(rec), dict(seen)
+        # The loop works on copies, kept only when it went through: a run it cannot handle is left as if it were not
+        # there, for the later runs of the same session too (#1111). A run only its ledger row cannot be made for
+        # still sets the session's running total (its usage is sound; counting it for the next run avoids
+        # charging that stretch to the next run), but is not rewritten.
         try:
+            rec_try, seen_try = copy.deepcopy(rec), dict(seen)
             for a in rec_try.get("attempts", []):
                 sid, u = a.get("session_id"), a.get("usage")
                 if a.get("agent") != "codex" or not sid or not u:
@@ -607,26 +613,33 @@ def repair(p: Paths, apply: bool = False) -> dict:
                     touched = True
                 a["codex_total"] = total
                 seen_try[sid] = total
-            row = None
-            if touched and isinstance(rec_try.get("run_id"), str):     # no run_id: it cannot be matched to a row, so it is not rewritten
-                if cfg is None:           # the ledger row is made here, before the lock; a run that cannot make one is skipped
-                    try:
-                        cfg = load_config(p)
-                    except Exception as e:  # noqa: BLE001 — only a rewrite of the ledger needs the real config: raised below
-                        cfg, cfg_error = {}, e
-                row = json.dumps(_slim(rec_try, cfg), ensure_ascii=False)
-                after = sum(a.get("ae_usd") or 0 for a in rec_try["attempts"])
-        except Exception:  # noqa: BLE001 — a run with a shape the steps above cannot handle (#1111): skipped, file and row untouched
+        except _SHAPE_ERRORS:      # a shape the loop cannot handle (#1111): skipped, usage not trusted, file and row untouched
+            skipped += 1
             continue
-        rec, seen = rec_try, seen_try
-        if row is not None:
-            changed.append({"run_id": rec["run_id"], "ae_before": round(before, 5), "ae_after": round(after, 5)})
-            fixed.append((f, rec, row))
+        seen = seen_try
+        if not (touched and isinstance(rec_try.get("run_id"), str)):    # no run_id: it cannot be matched to a row, so it is not rewritten
+            continue
+        if cfg is None:               # the ledger row is made here, before the lock
+            try:
+                cfg = load_config(p)
+                billing_config(cfg)   # a wrong config is not a wrong run: it must not skip every run (#1111)
+            except Exception as e:  # noqa: BLE001 — only a rewrite of the ledger needs the real config: raised below
+                cfg, cfg_error = {}, e
+        try:
+            row = json.dumps(_slim(rec_try, cfg), ensure_ascii=False)
+            after = sum(a.get("ae_usd") or 0 for a in rec_try["attempts"])
+        except _SHAPE_ERRORS:          # the row cannot be made (#1111): skipped, file and row untouched
+            skipped += 1
+            continue
+        changed.append({"run_id": rec_try["run_id"], "ae_before": round(before, 5), "ae_after": round(after, 5)})
+        fixed.append((f, rec_try, row))
     if cfg_error is not None and apply and fixed and p.ledger.exists():
         raise cfg_error                      # as before: the config is read for a ledger rewrite and its error comes out
     out = {"applied": apply, "runs_fixed": len(changed), "runs": changed, "unreadable_lines": 0,
            "ae_before": round(sum(c["ae_before"] for c in changed), 5),
            "ae_after": round(sum(c["ae_after"] for c in changed), 5)}
+    if skipped:                       # runs left alone because they could not be handled (#1111); absent when none
+        out["skipped_runs"] = skipped
     if not apply or not fixed:
         try:
             out["unreadable_lines"] = unreadable_lines(p)
