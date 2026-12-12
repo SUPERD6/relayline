@@ -5,7 +5,7 @@ ccx process sees its child end with the request present and writes the final sta
 kind=user_stopped), with everything it parsed so far. Only when that process is gone (killed, crashed, closed
 window) does stop close the record and write the ledger row in its place. A run with no ccx_pid yet is still
 preparing (#1046): its heartbeat decides, not the missing pid. ledger.claim_final makes sure only one
-of the two ever does.
+of the two ever does. A run folder with no run.json yet (#1049) only gets the request: there is nothing to close.
 Past the sub-agent (the run is running its check or the review) there is no process for stop itself to kill: stop
 answers `requested` after a moment, or `stopped` if the run closed by then. The run's own ccx sees the request: a
 running check is ended with its process tree and recorded with no verdict; a review is not interrupted; the run ends
@@ -65,8 +65,34 @@ def _fix_round_pending(p: Paths, rec: dict) -> bool:
         return False
 
 
+def _request(run_dir, host: str) -> None:
+    (run_dir / "stop.request").write_text(json.dumps({"ts": time.time(), "pid": os.getpid(), "host": host}),
+                                          encoding="utf-8")
+
+
+def _no_record_yet(p: Paths, run_id: str) -> bool:
+    """#1049: `run_id` names a run folder that has no run.json (yet). Only a folder of its own directly under p.runs:
+    "", "." or ".." name p.runs or its parents (on Windows trailing dots and spaces are dropped from a path too)."""
+    d = p.runs / run_id
+    return d.name == run_id == run_id.strip(" .") and d.is_dir() and not (d / "run.json").exists()
+
+
 def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
     run_dir = p.runs / run_id
+    host = socket.gethostname()
+    if _no_record_yet(p, run_id):
+        # #1049: the id is handed out before run.json is written (--bg prints it, `ccx q ls` shows it as `live`). The
+        # run looks for the request before it starts the sub-agent, so leave it; there is no record to close
+        _request(run_dir, host)
+        # looked at again after the request went in: still no record means the run has not looked for one yet. A
+        # record that appeared meanwhile is handled below like any other
+        if not (run_dir / "run.json").exists():
+            return {"run_id": run_id, "requested": True, "stopped": False, "state": "running", "kind": None,
+                    "killed": False, "closed_by": "its own ccx process",
+                    "why": "stop requested. The run has just started (it has not written its record yet): it will not "
+                           "start the sub-agent, and ends as user_stopped (or as refused / not_delegated, when it was "
+                           "not going to start one anyway). If no record ever appears, its ccx process ended before "
+                           f"writing one and nothing is running. See `ccx show {run_id}` once the record is there."}
     rec = ledger.load_run(p, run_id)
     if rec.get("state") != "running":
         fix = _running_fix_round(p, rec)
@@ -94,9 +120,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
                            f"watch with `ccx show {run_id} --wait`"}
         return {"run_id": run_id, "stopped": False, "state": rec.get("state"), "kind": rec.get("kind"),
                 "why": "not running: nothing to stop"}
-    host = socket.gethostname()
-    (run_dir / "stop.request").write_text(json.dumps({"ts": time.time(), "pid": os.getpid(), "host": host}),
-                                          encoding="utf-8")
+    _request(run_dir, host)
     if rec.get("host") and rec["host"] != host:
         # the run's own ccx sees the request: within about a second while the sub-agent or the check runs
         return {"run_id": run_id, "requested": True, "host": rec["host"],
