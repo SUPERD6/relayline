@@ -77,6 +77,10 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
             "(no wildcards)" for v, bad in (("X*", "X*"), ("A;1B", "1B"), ("A B", "A B"), ("A,B", "A,B"))}),
     "security.credential_guard": on_off("security.credential_guard"),
     "security.credential_dirs": folders(),
+    "security.allowed_models": (
+        {"codex:a": ["codex:a"], "codex:a; claude:b ;;": ["codex:a", "claude:b"], "": []},
+        {"codex:a:high": "security.allowed_models needs a list of agent:model: security.allowed_models: "
+                         "'codex:a:high' has three parts; write agent:model (this list does not limit effort)"}),
     "dispatch.cheap_first": on_off("dispatch.cheap_first"),
     "check.baseline": choice("check.baseline", "off or on_fail", "off", "on_fail"),
     "check.sensitivity": choice("check.sensitivity", "off, warn or escalate", "off", "warn", "escalate"),

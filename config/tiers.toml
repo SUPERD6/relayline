@@ -281,6 +281,10 @@ env_pass = []
 # on Windows only the elevated sandbox enforces it, with DENY ACLs that stay). See docs/credential-guard.md.
 credential_guard = false
 credential_dirs = []  # additional directories; relative paths use the task's project
+# Models sub-agents may be started with, as "agent:model" texts, e.g. ["codex:model-a", "codex:model-b"]. An agent named
+# here is limited to its listed models; an agent not named is not limited. [] = no limit. Exact match, no effort part.
+# 允许启动的子智能体型号，写成 "agent:model"；出现在表里的那一家只能用它列出的型号，没出现的不受限；[] = 不限制。
+allowed_models = []
 
 [permissions.codex]
 # 用 -c sandbox_mode=...，因为 `codex exec resume` 不接受 -s，用同一写法新开和续接都能用。

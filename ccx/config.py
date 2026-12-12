@@ -348,6 +348,18 @@ def _var_names(raw: str) -> list[str]:
 _var_names.__name__ = "list of variable names"
 
 
+def _allowed_models(raw: str) -> list[str]:
+    """`ccx config set` value for security.allowed_models: agent:model texts separated by ';'. Only the shape is checked
+    here (no [providers] in reach); whether the agent is one ccx knows is checked when the list is read (allowlist.load)."""
+    from . import allowlist
+    items = path_list(raw)
+    allowlist.parse_list(items)
+    return items
+
+
+_allowed_models.__name__ = "list of agent:model"
+
+
 ROLE_DEFAULTS = {"mode": ("read", "write"), "review": ("auto", "on", "off"),
                  "worktree": bool, "check": str}  # roles.defaults.<name>; no implicit defaults
 # mode = worker read/write; worktree = isolate writes; review = auto/on/off;
@@ -420,6 +432,9 @@ SETTINGS = {
                                       "or OpenAI login this way)"),
     "security.credential_guard": (_bool, "experimental credential directory tool denies; default false"),
     "security.credential_dirs": (path_list, "additional credential directories, separated by ';'"),
+    "security.allowed_models": (_allowed_models, "agent:model texts separated by ';' (replaces the whole list); an agent "
+                                                 "named here may only be started with its listed models, an agent not "
+                                                 "named is not limited; empty (default) = no limit; no effort part"),
     "dispatch.cheap_first": (_bool, "experimental: cheap first attempt with independent --check; default false"),
     "check.baseline": Setting(str, "off (default) | on_fail: experimental clean-dispatch-tree failure comparison",
                               choices=("off", "on_fail")),
