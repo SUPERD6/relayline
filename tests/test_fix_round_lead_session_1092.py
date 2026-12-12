@@ -1,0 +1,84 @@
+"""#1092: the review fix round and `ccx resume` keep the lead conversation (`lead_session`) in their record and ledger
+row, so the by-lead views (tokenflow's leads(), `session_runs`) count them. Fake CLIs only; the fix round is driven in
+this process with a review stub, as test_fix_round_inherits_1068.py does.
+"""
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from ccx import ledger  # noqa: E402
+from ccx.commands.memory import session_runs  # noqa: E402
+from ccx.config import Paths  # noqa: E402
+from ccx.tokenflow import Flow  # noqa: E402
+from test_fix_round_inherits_1068 import Base  # noqa: E402
+
+LEAD_A, LEAD_B = "lead-aaaa-1092", "lead-bbbb-1092"
+
+
+class TestFixRoundLeadSession(Base):
+    def test_fix_round_keeps_the_lead_session_in_record_and_ledger(self):
+        rec, *_ = self.drive(self.request(caller="claude", lead_session=LEAD_A))
+        self.assertEqual(rec["lead_session"], LEAD_A)
+        rows = [r for r in ledger.rows(Paths(self.hub)) if not r.get("type")]
+        self.assertEqual(len(rows), 2, rows)                       # the first round and its fix round
+        self.assertEqual([r["lead_session"] for r in rows], [LEAD_A, LEAD_A])
+
+    def test_by_lead_views_count_the_fix_round_once(self):
+        self.drive(self.request(caller="claude", lead_session=LEAD_A))
+        p = Paths(self.hub)
+        rows = [r for r in ledger.rows(p) if not r.get("type")]
+        groups = Flow.leads(rows)
+        self.assertEqual([(g["session"], g["runs"]) for g in groups], [(LEAD_A, 2)])      # both rounds, no third
+        want = round(sum(float(r.get("ae_usd") or 0.0) for r in rows), 4)                # each round's own row, once
+        self.assertEqual(groups[0]["usd"], want)
+        self.assertEqual(session_runs(p, LEAD_A).count("\n") + 1, 2)
+
+    def test_a_run_without_a_fix_round_is_unchanged(self):
+        from unittest import mock
+        import os
+        from ccx import delegate
+        env = {"FAKE_LOG": str(self.log)}
+        with mock.patch.dict(os.environ, env):
+            rec = delegate.run(self.request(caller="claude", lead_session=LEAD_A, review="off"), Paths(self.hub))
+        self.assertEqual(rec["lead_session"], LEAD_A)
+        rows = [r for r in ledger.rows(Paths(self.hub)) if not r.get("type")]
+        self.assertEqual([r["lead_session"] for r in rows], [LEAD_A])
+        self.assertEqual([(g["session"], g["runs"]) for g in Flow.leads(rows)], [(LEAD_A, 1)])
+
+
+class TestResumeLeadSession(Base):
+    FIRST = ("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--mode", "read",
+             "--review", "off", "--no-escalate", "first")
+
+    def rec(self, run_id):
+        return ledger.load_run(Paths(self.hub), run_id)
+
+    def start(self):
+        r = self.ccx(*self.FIRST, env={"CLAUDE_CODE_SESSION_ID": LEAD_A})
+        out = json.loads(r.stdout)
+        self.assertTrue(out.get("ok"), r.stdout + r.stderr)
+        self.assertEqual(self.rec(out["run_id"])["lead_session"], LEAD_A)
+        return out["run_id"]
+
+    def test_resume_from_another_lead_records_the_current_one(self):
+        rid = self.start()
+        r = self.ccx("resume", rid, "go on", "--from", "claude", env={"CLAUDE_CODE_SESSION_ID": LEAD_B})
+        new = json.loads(r.stdout)["run_id"]
+        self.assertEqual(self.rec(new)["lead_session"], LEAD_B)
+        rows = [x for x in ledger.rows(Paths(self.hub)) if x.get("run_id") == new]
+        self.assertEqual([x["lead_session"] for x in rows], [LEAD_B])
+
+    def test_resume_with_no_lead_around_keeps_the_earlier_one(self):
+        rid = self.start()
+        r = self.ccx("resume", rid, "go on", "--from", "claude")
+        new = json.loads(r.stdout)["run_id"]
+        self.assertEqual(self.rec(new)["lead_session"], LEAD_A)
+        rows = [x for x in ledger.rows(Paths(self.hub)) if not x.get("type")]
+        self.assertEqual(Flow.leads(rows)[0]["runs"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -901,6 +901,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # the same task: a lead's `ccx resume` keeps its label (the queue finds a piece's runs by `q:<id>`), its
         # acceptance command (a fix nobody checks is no evidence) and its risk, as ccx's own review fix round does
         req.label = req.label or prev.get("label") or ""
+        # #1092: the lead conversation too, so the by-lead views count this run; one the caller named (a resume made
+        # from another lead conversation) wins
+        req.lead_session = req.lead_session or prev.get("lead_session")
         req.check = req.check or prev.get("check_cmd")
         req.risk = req.risk or prev.get("risk")
         req.namecheck = req.namecheck or prev.get("namecheck_mode")
