@@ -105,7 +105,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `batch` | 跑一个计划文件：`--lanes N`、`--merge`、`--no-merge`、`--force`、`--from` | 普通功能；`--merge` 实验性，`--lanes` 已测不推荐当默认 |
 | `route` | 哪个智能体、模型、强度来做，要不要派 | 普通功能 |
 | `propose` | 同上，做成一个让人点头的提议（`--no`、`--stats`、`--days`） | 普通功能 |
-| `way` | 一件事，一到两个做的人：`--with`、`--check`、`--yes`（约两倍花费）、`--dry-run`、`--stats`、`--days`、`--include-evals`、`--risk`、`--kind`、`--label`、`--brief-file`、`--cwd`、`--from`、`--force` | 普通功能；`--risk visible` 已测不推荐（[数字](features.zh.md#实验性已测不推荐)；改用 `run --review on`） |
+| `way` | 一件事，一到两个做的人：`--with`、`--check`、`--yes`（约两倍花费）、`--dry-run`、`--stats`、`--days`、`--include-evals`、`--risk`、`--kind`、`--label`、`--brief-file`、`--cwd`、`--from`、`--force`。结果里：`usd` 是列出的各步之和；ccx 另起了不算步骤的运行时（审查、审查返修前的那一轮），`cost_chain.ae_usd` 是整条任务的总花费（里面的 `missing_cost_n` 是没有价格的尝试笔数，这时金额只是下限） | 普通功能；`--risk visible` 已测不推荐（[数字](features.zh.md#实验性已测不推荐)；改用 `run --review on`） |
 | `discuss` | 多个模型的简短讨论：`--with`、`--rounds`、`--tier`、`--dry-run`、`--confirmed`、`--bg`、`--show`、`--list`、`--context-file`、`--question-file`、`--cwd`、`--from` | 普通功能 |
 | `turn` | 每轮钩子的那一行：`--as`、`--threshold` | 普通功能 |
 | `sum` | 跑一个命令，只留一个简短摘要：`--kind`、`--max-chars`、`--shell`、`--ask` | 普通功能 |

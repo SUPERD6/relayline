@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .. import ways
 from ..config import load_config, paths
-from .common import _caller, _out, read_user_text
+from .common import _caller, _out, human_tail, read_user_text
 
 
 def _candidates(cfg: dict, caller: str, wanted: str | None) -> list[str]:
@@ -16,6 +16,22 @@ def _candidates(cfg: dict, caller: str, wanted: str | None) -> list[str]:
     # another vendor than the lead first: the lead already has its own view of the work
     return [a for a in inst if not agents.same_vendor(a, caller, cfg)] + \
         [a for a in inst if agents.same_vendor(a, caller, cfg)]
+
+
+def cost_lines(out: dict) -> list[str]:
+    """The plain line a person at a terminal reads about money (#924): only when the whole task cost more than `usd`
+    says, that is when the result carries `cost_chain`."""
+    chain = out.get("cost_chain")
+    if not chain:
+        return []
+    total, n = chain.get("ae_usd"), chain.get("missing_cost_n")
+    unknown = f"{n or 'some'} attempt(s) with no known cost"
+    if total is None:
+        words = f"unknown ({unknown})"
+    else:
+        words = f"at least ${total:.6f} ({unknown})" if n else f"${total:.6f}"
+    return [f"Whole task: {words}; `usd` ${out.get('usd') or 0:.6f} counts only the steps above, not their reviews or "
+            "the round before a review fix."]
 
 
 def cmd_way(a) -> int:
@@ -56,6 +72,7 @@ def cmd_way(a) -> int:
     if note:
         out["note"] = note
     _out(out)
+    human_tail(cost_lines(out))
     return 0 if out.get("state") == "done" else 1
 
 
