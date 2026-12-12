@@ -114,7 +114,7 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
             continue
         try:
             ev = json.loads(line)
-        except json.JSONDecodeError:
+        except ValueError:
             continue
         t = ev.get("type", "")
         if t == "thread.started":
