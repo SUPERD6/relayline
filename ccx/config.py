@@ -434,7 +434,8 @@ SETTINGS = {
     "security.credential_dirs": (path_list, "additional credential directories, separated by ';'"),
     "security.allowed_models": (_allowed_models, "agent:model texts separated by ';' (replaces the whole list); an agent "
                                                  "named here may only be started with its listed models, an agent not "
-                                                 "named is not limited; empty (default) = no limit; no effort part"),
+                                                 "named is not limited; empty (default) = no limit; no effort part; "
+                                                 "not enforced yet (#1059 step 1)"),
     "dispatch.cheap_first": (_bool, "experimental: cheap first attempt with independent --check; default false"),
     "check.baseline": Setting(str, "off (default) | on_fail: experimental clean-dispatch-tree failure comparison",
                               choices=("off", "on_fail")),

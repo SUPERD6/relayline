@@ -283,7 +283,9 @@ credential_guard = false
 credential_dirs = []  # additional directories; relative paths use the task's project
 # Models sub-agents may be started with, as "agent:model" texts, e.g. ["codex:model-a", "codex:model-b"]. An agent named
 # here is limited to its listed models; an agent not named is not limited. [] = no limit. Exact match, no effort part.
+# Not enforced yet (#1059 step 1): nothing stops a run on this list so far.
 # 允许启动的子智能体型号，写成 "agent:model"；出现在表里的那一家只能用它列出的型号，没出现的不受限；[] = 不限制。
+# 这一步还没有任何地方按它拦截（#1059 第一步）。
 allowed_models = []
 
 [permissions.codex]

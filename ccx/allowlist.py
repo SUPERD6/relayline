@@ -46,7 +46,9 @@ def load(cfg: dict) -> dict[str, frozenset[str]] | None:
     """None = no limit (key missing or empty); else {agent: the models it may use}. A wrong value raises ValueError
     that names the entry, so a hand-edited file is refused instead of being read as "no limit"."""
     sec = cfg.get("security")
-    raw = sec.get("allowed_models") if isinstance(sec, dict) else None
+    if sec is not None and not isinstance(sec, dict):
+        raise ValueError("[security] must be a table")
+    raw = sec.get("allowed_models") if sec else None
     if raw is None or (isinstance(raw, (list, tuple)) and not raw):
         return None
     pairs = parse_list(raw)
