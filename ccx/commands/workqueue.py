@@ -286,7 +286,29 @@ def item_runs(p, root: Path, it: dict) -> list[dict]:
                 out.append(rec)
         except (OSError, ValueError):
             continue
-    return out
+    return _by_start(out)
+
+
+def _by_start(recs: list[dict]) -> list[dict]:
+    """Oldest first by the record's own start time (`ts`, with fractions). The run folder's name only has whole
+    seconds plus 4 random digits, so a first run and its fix round begun in the same second came out in either order.
+    Same or missing time: the run another one points to (review_of, resumed_from) goes first, then the folder name."""
+    by_id = {r.get("run_id"): r for r in recs}
+
+    def depth(r: dict) -> int:
+        n, seen = 0, set()
+        while True:
+            up = by_id.get(r.get("review_of") or r.get("resumed_from"))
+            if up is None or id(up) in seen:
+                return n
+            seen.add(id(r))
+            n, r = n + 1, up
+
+    def key(r: dict):
+        ts = r.get("ts")
+        return (float(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else 0.0, depth(r),
+                str(r.get("run_id") or ""))
+    return sorted(recs, key=key)
 
 
 @functools.lru_cache(maxsize=64)
