@@ -468,7 +468,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      the run stops once its preparing steps are done, before it starts the sub-agent, and ends as `user_stopped`. A run
      whose ccx died while preparing (for example Ctrl+C during the snapshot) stays `running`; only after 10 minutes
      without any change in it does `ccx stop` close it (or the sweep behind `ccx show` / `ls` / `stats` has closed it as
-     `interrupted` by then): the answer says so.
+     `interrupted` by then): the answer says so. A run that has just started and has not written its record yet (its id
+     is already out: `ccx run --bg` prints it, `ccx q ls` shows it as `live`) can be stopped too (#1049): `ccx stop`
+     writes the request and answers `requested: true`, and it starts no sub-agent; no record is closed here. If no
+     record ever appears, its ccx ended before writing one and nothing is running. The `stop.request` left in that
+     folder also stops a later run given the same id by hand (`CCX_RUN_ID`) as soon as it starts.
      The `beat` file is written from the moment the record is, also while the run prepares (#1050), so a slow
      preparing step (the undo snapshot, a check baseline) is not taken for a dead run after 10 minutes, as long as the
      heartbeat can be written (if the machine sleeps for more than 10 minutes, the sweep can still run before the
