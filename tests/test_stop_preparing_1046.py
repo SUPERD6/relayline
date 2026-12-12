@@ -14,13 +14,12 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, delegate, ledger, recover, runners
+from ccx import cli, ledger, recover, runners
 from ccx import stop as stop_mod
 from ccx.config import Paths
 from ccx.runners import Invocation, execute
 from ccx.stop import stop
 
-from test_stop import StopEnv
 from test_undo_refuses_running_888 import FIRST, env, make_run, text  # noqa: F401  (env is a fixture)
 
 RID = "20261211-120000-r1046"
@@ -76,7 +75,7 @@ def test_a_preparing_record_nothing_touched_for_long_is_closed_as_before(hub):
 
 
 def test_stop_leaves_the_final_claim_of_a_preparing_record_to_its_own_ccx(hub):
-    # (that the run really ends as user_stopped is TestDelegateStoppedWhilePreparing below)
+    # (that the run really ends as user_stopped is test_stop_preparing_1046_delegate.py)
     d = put(hub)
     out = stop(hub, RID, wait=1)
     assert out["requested"] is True
@@ -104,6 +103,7 @@ def test_a_pid_that_shows_up_while_stop_waits_is_not_called_not_started(hub):
     with mock.patch.object(stop_mod.ledger, "load_run", side_effect=[real(hub, RID), *[load(hub, RID)] * 50]), \
             mock.patch.object(stop_mod, "kill_tree", return_value=False):
         out = stop(hub, RID, wait=1)
+    assert out.get("requested") is True                    # the request is in: exit 0, not a failure
     assert "has not started" not in out.get("why", "") and "ccx process has not closed" in out["why"]
     assert (d / "stop.request").exists()
 

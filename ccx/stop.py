@@ -131,10 +131,12 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
                     "stop requested. The run is still preparing (the sub-agent has not started): it stops once the "
                     "preparing steps are done, before it starts the sub-agent, and ends as user_stopped. If it is "
                     "still running after a while (its ccx process may already be gone), run `ccx stop "
-                    f"{run_id}` again once nothing has changed in it for 10 minutes: that closes it. See `ccx show "
-                    f"{run_id}`."))
+                    f"{run_id}` again once nothing has changed in it for 10 minutes: that closes it (or the sweep behind "
+                    f"`ccx show` has closed it as interrupted by then). See `ccx show {run_id}`."))
             elif rec.get("pid"):
                 out["why"] = "stop requested; its ccx process has not closed the run yet (it will within a second)"
+                if preparing:      # the run reached the sub-agent while we waited: the request is in all the same
+                    out["requested"] = True
             else:       # the request is in and will be honoured; the run is not stopped yet (exit 0, like another machine)
                 out.update(requested=True, why=(
                     "stop requested. The run is past the sub-agent (it is running the check or the review): a running "
