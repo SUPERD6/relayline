@@ -30,6 +30,29 @@ class TestCheckFailedAutoRecord(Base):
         self.assertEqual(len(self.outcomes()), before)
         self.assertIs(self.record(rid)["verdict"]["ok"], False)
 
+    def test_ok_1_after_a_failed_check_learns_nothing_and_keeps_auto(self):
+        rid = self.make({"passed": False})
+        before = len(self.outcomes())
+        v = self.verify(rid, "--ok", "1")
+        self.assertEqual(v["learned"], [])
+        self.assertEqual(len(self.outcomes()), before)
+        self.assertEqual(self.record(rid)["learned"], "auto")
+
+    def test_ok_1_then_ok_0_after_a_failed_check_learns_nothing(self):
+        rid = self.make({"passed": False})
+        before = len(self.outcomes())
+        self.verify(rid, "--ok", "1")
+        self.verify(rid, "--ok", "0")
+        self.assertEqual(len(self.outcomes()), before)
+
+    def test_ok_0_after_a_broken_or_stopped_check_still_corrects_once(self):
+        for flag in ("broken", "stopped"):
+            with self.subTest(flag=flag):
+                rid = self.make({"passed": False, flag: True})
+                before = self.outcomes()
+                self.verify(rid, "--ok", "0")
+                self.assertEqual([o["ok"] for o in self.outcomes()[len(before):]], [False])
+
     def test_ok_0_after_a_passed_check_still_corrects_once(self):
         rid = self.make({"passed": True})
         before = self.outcomes()
