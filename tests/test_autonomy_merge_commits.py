@@ -411,7 +411,48 @@ def test_a_resume_chain_that_breaks_is_a_refusal(tmp_path, broken, own_branch):
     before = git(repo, "rev-parse", "HEAD")
     out = autonomy.merge(paths(), last, L2, apply=True)
     assert out["can_merge"] is False and out["merged"] is False, out
+    reason = "cannot tell where this run started" if own_branch else "cannot tell which branch this run worked on"
+    assert any(reason in x for x in out["why_not"]), out
     assert git(repo, "rev-parse", "HEAD") == before and nothing_recorded(last)
+
+
+@pytest.mark.parametrize("broken", [None, "missing", "{not json", "[]", "loop"])
+def test_a_chain_that_breaks_past_a_record_that_names_its_base_is_a_refusal(tmp_path, broken):
+    """Only the walk back to the first run meets the break here: the branch and the base are settled before it."""
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    resume_of(run_id, "20261025-000100-r1", worktree_base="head")
+    last = resume_of("20261025-000100-r1", "20261025-000200-r2")["run_id"]
+    git(wt, "checkout", "-qb", f"ccx/{last}")
+    first = paths().runs / run_id / "run.json"
+    if broken == "missing":
+        first.unlink()
+    elif broken == "loop":
+        edit_record(run_id, resumed_from=last)
+    elif broken:
+        first.write_text(broken, encoding="utf-8")
+    before = git(repo, "rev-parse", "HEAD")
+    out = autonomy.merge(paths(), last, L2, apply=True)
+    if not broken:                                      # the same chain, whole: merged
+        assert out["merged"], out
+        return
+    assert out["can_merge"] is False and out["merged"] is False, out
+    assert len(out["why_not"]) == 1 and "no record of where" in out["why_not"][0], out
+    assert git(repo, "rev-parse", "HEAD") == before and nothing_recorded(last)
+
+
+@pytest.mark.parametrize("resumes, whole", [(0, True), (1, True), (20, True), (21, False)])
+def test_a_chain_is_followed_back_over_twenty_resumes_at_most(resumes, whole):
+    ids = [f"r{n}" for n in range(resumes + 1)]         # r0 is the first run
+    for n, i in enumerate(ids):
+        (paths().runs / i).mkdir(parents=True)
+        rec = {"run_id": i, **({"resumed_from": ids[n - 1]} if n else {})}
+        (paths().runs / i / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+    assert autonomy._run_chain(paths(), record_of(ids[-1]), ids[-1]) == (ids[::-1] if whole else [])
+
+
+def test_a_run_that_names_itself_as_the_one_it_resumed_has_no_chain():
+    assert autonomy._run_chain(paths(), {"run_id": "r0", "resumed_from": "r0"}, "r0") == []
 
 
 @pytest.mark.parametrize("moved", [False, True])
