@@ -468,7 +468,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      the run stops once its preparing steps are done, before it starts the sub-agent, and ends as `user_stopped`. A run
      whose ccx died while preparing (for example Ctrl+C during the snapshot) stays `running`; only after 10 minutes
      without any change in it does `ccx stop` close it (or the sweep behind `ccx show` / `ls` / `stats` has closed it as
-     `interrupted` by then): the answer says so.
+     `interrupted` by then): the answer says so. A run that has just started and has not written its record yet (its id
+     is already out: `ccx run --bg` prints it, `ccx q ls` shows it as `live`) can be stopped too (#1049): `ccx stop`
+     writes the request and answers `requested: true`, and it starts no sub-agent; no record is closed here. If no
+     record ever appears, its ccx ended before writing one and nothing is running. The `stop.request` left in that
+     folder also stops a later run given the same id by hand (`CCX_RUN_ID`) as soon as it starts.
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
      limit) stops the whole delegation once its attempts, review and fix round together have spent that much
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,
