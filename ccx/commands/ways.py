@@ -30,8 +30,12 @@ def cost_lines(out: dict) -> list[str]:
         words = f"unknown ({unknown})"
     else:
         words = f"at least ${total:.6f} ({unknown})" if n else f"${total:.6f}"
-    return [f"Whole task: {words}; `usd` ${out.get('usd') or 0:.6f} counts only the steps above, not their reviews or "
-            "the round before a review fix."]
+    usd = out.get("usd") or 0
+    steps = f"${usd:.6f}"
+    if out.get("missing_cost_n"):              # some steps have no price: `usd` is a floor, or nothing is known
+        steps = f"at least {steps}" if usd else "unknown"
+    return [f"Whole task: {words}; `usd` ({steps}) counts only the steps above, not their reviews or the round before "
+            "a review fix."]
 
 
 def cmd_way(a) -> int:

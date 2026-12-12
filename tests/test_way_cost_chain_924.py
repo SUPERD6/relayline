@@ -183,6 +183,15 @@ class TestWords(unittest.TestCase):
         line, = cost_lines({"usd": 0, "cost_chain": {"ae_usd": None, "missing_cost_n": 2}})
         self.assertIn("Whole task: unknown (2 attempt(s) with no known cost)", line)
 
+    def test_the_steps_figure_is_not_shown_as_exact_when_some_of_it_is_unknown(self):
+        from ccx.commands.ways import cost_lines
+
+        line, = cost_lines({"usd": 0, "missing_cost_n": 1, "cost_chain": {"ae_usd": None, "missing_cost_n": 2}})
+        self.assertIn("`usd` (unknown)", line)
+        self.assertNotIn("$", line)
+        line, = cost_lines({"usd": 0.01, "missing_cost_n": 1, "cost_chain": {"ae_usd": 0.11, "missing_cost_n": 1}})
+        self.assertIn("`usd` (at least $0.010000)", line)
+
 
 if __name__ == "__main__":
     unittest.main()
