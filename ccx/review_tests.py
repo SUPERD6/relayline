@@ -290,13 +290,22 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                                                    for c in costs) else None
                 out["native_usd"] = (round(out["native_usd"] + native, 6)
                                      if native is not None and out["native_usd"] is not None else None)
+                result = rev.get("result") or {}
+                out["status"] = result.get("status")
                 out["reviewer_calls"].append({"model": model, "effort": effort, "mode": permission,
+                                              "status": out["status"],
                                               "run_id": rev.get("run_id"), "ok": bool(rev.get("ok")),
                                               "error": rev.get("error"), "native_usd": native})
                 out["run_id"] = rev.get("run_id")
+                if rev.get("ok") and out["status"] != "done":
+                    out["summary"] = result.get("summary") or ""
+                    out["unknown_reasons"] = [f"reviewer did not finish ({out['status']})"]
+                    return None
                 return rev
 
             rev = ask(WRITE.format(task=task_display, contract=contract), "write")
+            if rev is None:
+                return
             if not rev.get("ok"):
                 out["unknown_reasons"] = ["reviewer could not write tests"]
                 return
@@ -311,6 +320,8 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                 ev = [{**e, "actual_output": Path(e["output"]).read_text(encoding="utf-8")[-12000:]}
                       for e in out["evidence"] if e["failed"]]
                 rev = ask(CONFIRM.format(task=task_display, contract=contract, evidence=json.dumps(ev)), "read")
+                if rev is None:
+                    return
                 confirmed = []
                 if rev.get("ok"):
                     for item in (rev.get("result") or {}).get("open_questions") or []:

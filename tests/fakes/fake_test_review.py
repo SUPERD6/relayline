@@ -10,6 +10,8 @@ def answer(prompt):
     scenario = os.environ.get("FAKE_TEST_REVIEW", "pass")
     out = {"status": "done", "summary": "independent test file prepared", "files_changed": [],
            "commands_run": [], "verification": "not-run", "open_questions": [], "next_step": ""}
+    if os.environ.get("FAKE_TEST_PARTIAL") == ("confirm" if "Actual test execution" in prompt else "write"):
+        out["status"] = "partial"
     if "Actual test execution" in prompt:
         if os.environ.get("FAKE_TEST_CONFIRM_INVALID"):
             out["open_questions"] = ["null", "[]", "false", "invalid JSON"]

@@ -844,6 +844,11 @@ def verdict(result: dict | None) -> dict:
         out["format"] = "lenient"
     if v == "pass" and notes:
         out["notes"] = notes[:3]
+    # Apply this after lenient parsing: notes alone can also imply a pass.
+    if "status" in r:
+        out["status"] = r["status"]
+        if r["status"] != "done":
+            out["verdict"] = "unclear"
     return out
 
 
