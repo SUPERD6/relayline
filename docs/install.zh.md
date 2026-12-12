@@ -209,6 +209,8 @@ ccx agents                                   # 每家命令行：厂商、能做
 ccx way "任务" --risk low|visible|critical   # 按风险选合作方式：一家做 / 规划+实现+验收 / 两版比较（--yes）
                                              # visible 已测不推荐（花费约 39 倍，只测过说明清楚的中等任务）；改用 ccx run --review on
 ccx way --stats [--include-evals]           # 每类活每家（分档位）的一次做对率和返工率，默认不算评测
+                                             # 另有 first_right_strict（不算开头那次运行自己失败或被卡住的）和 first_right_dropped
+                                             # （因此少算了几条）；first_right 和其他数字不变
 ccx discuss "问题" [--dry-run]              # 2-3 家不同厂商讨论选错代价高的决定：出方案、挑错、裁判
 ccx verify <run_id> --ok 0 --reason wrong     # 你的判断（没人判断的，12 小时后按证据自动记“大概率对/错”）
 ccx verify --sample 5                        # 抽查本周 5 个自动判定：看改动，回答对 / 错

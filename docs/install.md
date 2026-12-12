@@ -278,6 +278,9 @@ ccx way "brief" --risk low|visible|critical  # the risk picks the way: one agent
                                              # visible: measured, not recommended (about 39x the spend, measured on clearly
                                              # specified medium tasks only); use ccx run --review on
 ccx way --stats [--include-evals]           # per kind of work and tier: who is right the first time, how often rework
+                                             # also first_right_strict (leaves out pieces whose first run itself failed or
+                                             # was blocked) and first_right_dropped (how many that took away); first_right
+                                             # and the other numbers are unchanged
 ccx discuss "question" [--dry-run]           # 2-3 vendors talk a costly decision through: propose, find faults, judge
 ccx verify <run_id> --ok 0 --reason wrong     # your verdict (unjudged runs get a probable one after 12 h)
 ccx verify --sample 5                        # spot-check 5 probable verdicts of this week: ok / wrong
