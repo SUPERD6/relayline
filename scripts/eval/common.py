@@ -280,7 +280,11 @@ def read_jsonl(f: Path) -> list[dict]:
         return []
     # split on "\n" only: str.splitlines() also breaks at U+2028, \x1c and the like, which json.dumps(...,
     # ensure_ascii=False) leaves unescaped inside strings (a reviewer's note had one: round 2, 10/25)
-    return [json.loads(x) for x in f.read_text(encoding="utf-8").split("\n") if x.strip()]
+    rows = [json.loads(x) for x in f.read_text(encoding="utf-8").split("\n") if x.strip()]
+    kept = [r for r in rows if isinstance(r, dict)]
+    if len(kept) != len(rows):          # valid JSON but not an object: skip and say how many
+        print(f"read_jsonl: skipped {len(rows) - len(kept)} non-object line(s) in {f}", file=sys.stderr)
+    return kept
 
 
 def spent(rows: list[dict]) -> float:
