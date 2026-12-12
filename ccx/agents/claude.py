@@ -183,7 +183,7 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
     if not events and s:
         try:
             events = [json.loads(s)]
-        except json.JSONDecodeError:
+        except ValueError:
             pass
     for ev in events:
         if ev.get("session_id") and not out.session_id:

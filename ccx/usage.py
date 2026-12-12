@@ -241,7 +241,7 @@ def codex_children(parent: str, since: float, home: Path | None = None) -> dict[
                         continue
                     info = ((json.loads(line).get("payload") or {}).get("info") or {})
                     tot = info.get("total_token_usage") or tot
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             continue
         if tot:
             out[child] = {"input": int(tot.get("input_tokens", 0) or 0),
@@ -407,7 +407,7 @@ def codex_threads(hours: float = 48, limit: int = 15, home: Path | None = None,
         try:
             with f.open(encoding="utf-8", errors="replace") as fh:
                 meta = (json.loads(fh.readline()) or {}).get("payload") or {}
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             continue
         if meta.get("originator") == "codex_exec":          # headless runs, e.g. ccx's own sub-agents
             continue
