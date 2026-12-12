@@ -31,7 +31,9 @@ land each listed piece (also those under `unmerged`) with `ccx q accept <id>`, a
 there is no check or review evidence (the order `ccx q ls` shows) (merge in dependency order, joint
 check after each merge, rollback when it fails), then `ccx q run` again; a piece that ran in this checkout is
 accepted with `ccx q done <id> --ok 1`.
-Pieces under `dep_blocked` wait on a piece that failed or got stuck: fix it, then accept it the same way. It lives in `.ccx/queue/` (append-only), so a crash or a closed window loses nothing — `ccx q resume` — and
+Pieces under `dep_blocked` wait on a piece that failed or got stuck: fix it, then accept it the same way. A piece
+whose sub-agent reported `partial` is stuck too (`blocked`, `why: partial`): go on with `ccx resume <run>` or finish
+it yourself, then give your verdict. It lives in `.ccx/queue/` (append-only), so a crash or a closed window loses nothing — `ccx q resume` — and
 the next lead sees it at session start. A sub-agent that finds its piece too big replies `SPLIT:` with the parts;
 they become children (at most 3 levels, each with a share of the parent's `--budget`), routed and checked like the
 rest, and the parent is done when they all are. You decide per piece whether it needs a check or a review; the

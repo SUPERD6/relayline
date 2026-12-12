@@ -69,7 +69,8 @@ def cmd_q(a) -> int:
             it = q["items"][i]
             if it.get("run"):
                 verify(paths(), it["run"], bool(a.ok), notes[i])
-            wq.update(root, i, status="done" if a.ok else "failed", verdict=bool(a.ok))
+            settled = {"why": None} if it.get("why") else {}     # your verdict settles why it was stuck (#1053)
+            wq.update(root, i, status="done" if a.ok else "failed", verdict=bool(a.ok), **settled)
         out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
         if a.ok:
             from ..accept import branch_landed
@@ -170,6 +171,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += f" next: ccx q accept {i}"
         elif st == "dep_blocked" and it.get("blocked_by"):
             row += f" fix {','.join(it['blocked_by'])} first"
+        elif st == "blocked" and it.get("why") == PARTIAL:
+            row += f" partial: only part done, next: ccx resume {it.get('run')}, then ccx q done {i} --ok 1"
         elif st == "todo" and it.get("deps"):
             row += f" after {','.join(it['deps'])}"
         title = str(it.get("title") or "")
@@ -192,6 +195,31 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
 
 RESUME_NOTE = ("ccx was stopped while you were working on this piece. Go on from where you were: check what is "
                "already done before redoing anything.\n\n")
+
+PARTIAL = "partial"   # an item's `why`: blocked because its sub-agent reported that it did only part of it (#1053)
+
+
+def _settle(rec: dict) -> tuple[str, str | None]:
+    """(status, why) a finished run gives its item; why only when the status alone does not say it. `q run` writes
+    this and `q resume` asks it about a run that was cut off before it was written back, so both agree."""
+    status = (rec.get("result") or {}).get("status")
+    if rec.get("kind") == "needs_write":
+        return "needs_write", None
+    if rec.get("kind") == "check_baseline_failed":
+        return "blocked", None
+    if rec.get("kind") in ("check_failed", "check_broken", "review_failed", "review_issues",
+                           "no_changes", "no_answer") or not rec["ok"] or status == "failed":
+        return "failed", None
+    if status == "blocked":
+        return "blocked", None
+    if status == PARTIAL:
+        return "blocked", PARTIAL       # not done: nothing that waits on it may start
+    return "done", None
+
+
+def _partial_next(item_id: str, run_id: str, worktree: str | None) -> str:
+    return (f'only part of it was done: go on with `ccx resume {run_id} "what is left"` or finish it yourself, then '
+            f"`ccx q done {item_id} --ok 1`" + (f" and `ccx q accept {item_id}`" if worktree else ""))
 
 
 def _cost(rec: dict) -> float:
@@ -321,19 +349,13 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             wq.update(root, it["id"], **fields)
             kids = wq.add_split(root, it, pieces)
             return {"id": it["id"], "split_into": kids}
-        if rec.get("kind") == "needs_write":
-            fields["status"] = "needs_write"
-        elif rec.get("kind") == "check_baseline_failed":
-            fields["status"] = "blocked"
-        elif rec.get("kind") in ("check_failed", "check_broken", "review_failed", "review_issues",
-                                 "no_changes", "no_answer") or not rec["ok"] or status in ("failed",):
-            fields["status"] = "failed"
-        elif status == "blocked":
-            fields["status"] = "blocked"
-        else:
-            fields["status"] = "done"
+        fields["status"], why = _settle(rec)
+        if why:
+            fields["why"] = why
         wq.update(root, it["id"], **fields)
         out = {"id": it["id"], "status": fields["status"], "run": rec["run_id"]}
+        if why:
+            out.update(why=why, next=_partial_next(it["id"], rec["run_id"], fields.get("worktree")))
         if fields.get("worktree"):
             out.update(worktree=fields["worktree"], branch=fields.get("branch"))
             if sha:
@@ -672,14 +694,18 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 cost = round(float(it.get("cost_usd") or 0) + spent, 6)
                 last = runs[-1] if runs else {}
                 if (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
-                        and (last.get("result") or {}).get("status") == "done"):
+                        and (last.get("result") or {}).get("status") in ("done", PARTIAL)):
                     # it finished; only writing it back to the queue was cut off. In a worktree: commit it there
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
                     where, sha = _tree_fields(last)
-                    wq.update(root, it["id"], status="done", run=last["run_id"], agent=last.get("to"), cost_usd=cost,
+                    status, why = _settle(last)
+                    wq.update(root, it["id"], status=status, run=last["run_id"], agent=last.get("to"), cost_usd=cost,
                               summary=str((last.get("result") or {}).get("summary") or "")[:300], resume=False,
-                              live=None, **where)
-                    row = {"id": it["id"], "status": "done", "run": last["run_id"], "restored": "finished"}
+                              live=None, **({"why": why} if why else {}), **where)
+                    row = {"id": it["id"], "status": status, "run": last["run_id"],
+                           "restored": "decide" if why else "finished"}
+                    if why:
+                        row.update(why=why, next=_partial_next(it["id"], last["run_id"], where["worktree"]))
                     if where["worktree"]:
                         row.update(worktree=where["worktree"], branch=where["branch"], **({"commit": sha} if sha else {}))
                     done.append(row)

@@ -5,7 +5,8 @@ agent (or the next lead) sees the same state. Each item: id, parent, title, brie
 check, to/model (optional pins), status, run (last ccx run id), owner agent, cost, summary, depth.
 
 status: todo -> doing -> done | failed | blocked | needs_write | split (waits for its children) ; review is set by
-the lead's verdict through `ccx q done`. Ready = todo with every dependency done (and accepted by the lead when the
+the lead's verdict through `ccx q done`. A run that reports status partial leaves its item blocked with
+why "partial" (not done). Ready = todo with every dependency done (and accepted by the lead when the
 dependency's work is in a worktree, or under `q run --gate`). A todo item whose dependency did not finish (failed,
 blocked, needs_write) becomes dep_blocked, and todo again once that dependency is settled. Layered splitting: a sub-agent that
 finds its piece too big returns status blocked with a summary starting SPLIT: and the pieces as JSON in next_step;
