@@ -66,6 +66,8 @@ def test_nothing_changing_merges_as_before(monkeypatch, tmp_path):
 
 def ledger_rows():
     import json
+    if not paths().ledger.exists():
+        return []
     rows = [json.loads(x) for x in paths().ledger.read_text(encoding="utf-8").splitlines() if x.strip()]
     return [x for x in rows if x.get("type") == "auto_merge"]
 
@@ -165,6 +167,8 @@ def test_a_merge_that_is_on_several_branches_lists_them_all(monkeypatch, tmp_pat
     out = autonomy.merge(paths(), run_id, L2, apply=True)
     assert seen and out["merged"] and "undo" not in out, out
     assert "dup" in out["into"] and "other" in out["into"] and "dup" in out["warning"], out
+    # no single branch is picked for the undo: the text asks which one is meant
+    assert "check out the one of dup, other you mean" in out["warning"], out
 
 
 def test_a_commit_already_in_the_target_is_not_merged_again(tmp_path):
@@ -204,6 +208,169 @@ def test_a_detached_head_in_the_window_is_not_merged(monkeypatch, tmp_path):
     repo, wt, tips, out = run_with(monkeypatch, tmp_path, lambda r: git(r, "checkout", "-q", "--detach"))
     assert not out["merged"] and any("no branch" in x and "分支变了" in x for x in out["why_not"]), out
     assert git(repo, "rev-parse", "work") == tips["work"]
+
+
+def calls_in(monkeypatch, repo):
+    """Record the git commands run in the project (not the worktree), in order."""
+    real, calls = autonomy._git, []
+
+    def spy(cwd, *args, **kw):
+        if Path(cwd) == repo:
+            calls.append(args)
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(autonomy, "_git", spy)
+    return calls
+
+
+def test_between_the_last_look_and_the_merge_there_is_only_merge_branchs_own_read(monkeypatch, tmp_path):
+    """Third review, P2: what only needs fixed values (is the commit already in the target?) is asked before the last
+    look, so after the branch name is read the one git process before `git merge` is merge_branch's `rev-parse`."""
+    repo, run_id = repo_with_run(tmp_path)
+    calls = calls_in(monkeypatch, repo)
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert out["merged"], out
+    at = next(i for i, a in enumerate(calls) if a[:1] == ("merge",))
+    last_look = max(i for i, a in enumerate(calls[:at]) if a[:1] == ("symbolic-ref",))
+    assert [a[:1] for a in calls[last_look + 1:at]] == [("rev-parse",)], calls[last_look:at + 1]
+
+
+def spy_project_moved(monkeypatch, then=None):
+    """Count the calls of project_moved (the last look); `then()` runs right after it, before merge_branch."""
+    real, seen = autonomy.project_moved, []
+
+    def wrapper(*a, **kw):
+        seen.append(1)
+        r = real(*a, **kw)
+        if then:
+            then()
+        return r
+
+    monkeypatch.setattr(autonomy, "project_moved", wrapper)
+    return seen
+
+
+def test_a_git_that_cannot_say_whether_the_commit_is_already_in_is_a_refusal_before_the_last_look(monkeypatch, tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    tip, real = git(repo, "rev-parse", "work"), autonomy._git
+    monkeypatch.setattr(autonomy, "_git", lambda cwd, *a, **kw: (128, "fatal: boom")
+                        if a[:2] == ("merge-base", "--is-ancestor") else real(cwd, *a, **kw))
+    looked = spy_project_moved(monkeypatch)
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert not out["merged"] and not out["can_merge"], out
+    assert any("cannot tell whether the commit" in x and "无法确认" in x for x in out["why_not"]), out
+    assert not looked, "asked after the last look: it widens the window"
+    assert git(repo, "rev-parse", "work") == tip and not ledger_rows()
+
+
+def test_a_git_that_cannot_list_earlier_merges_of_the_commit_is_a_refusal(monkeypatch, tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    tip, real, merged = git(repo, "rev-parse", "work"), autonomy._git, []
+
+    def blind(cwd, *a, **kw):
+        if Path(cwd) == repo and a[:1] == ("merge",):
+            merged.append(1)
+        if Path(cwd) == repo and a[:1] == ("rev-list",) and "--min-parents=2" in a and not merged:
+            return 128, "fatal: boom"
+        return real(cwd, *a, **kw)
+
+    monkeypatch.setattr(autonomy, "_git", blind)
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert not out["merged"] and not out["can_merge"] and not merged, out
+    assert any("cannot tell whether the commit" in x and "merged before" in x for x in out["why_not"]), out
+    assert git(repo, "rev-parse", "work") == tip and not ledger_rows()
+
+
+def run_merged_before_into_x(tmp_path):
+    """The run's work is committed in the worktree and that commit was merged into a local branch `x` earlier (not
+    into `work`, the project's branch): a second merge of it into x would be `Already up to date`."""
+    repo, run_id = repo_with_run(tmp_path)
+    wt = Path(record_of(run_id)["cwd"])
+    git(wt, "commit", "-qam", "the run's work")
+    sha = git(wt, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "-b", "x")
+    git(repo, "merge", "-q", "--no-ff", "-m", "an earlier merge", sha)
+    git(repo, "checkout", "-q", "work")
+    return repo, run_id, sha
+
+
+@pytest.mark.parametrize("when", ["before merge_branch reads HEAD", "between that read and git merge"])
+def test_a_switch_to_a_branch_that_has_the_commit_already_is_no_merge(monkeypatch, tmp_path, when):
+    """Third review, P3-1: on x, `git merge --no-ff` makes no commit. The earlier merge on x is not this run's: no
+    `merged`, no ledger row, no undo hint that would take that earlier merge back out."""
+    repo, run_id, sha = run_merged_before_into_x(tmp_path)
+    tips = {b: git(repo, "rev-parse", b) for b in ("work", "x")}
+    to_x = lambda: git(repo, "checkout", "-q", "x")  # noqa: E731
+    if when.startswith("before"):
+        spy_project_moved(monkeypatch, then=to_x)
+    else:
+        around_merge(monkeypatch, repo, before=to_x)
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert not out["merged"] and not out["can_merge"] and "warning" not in out and "undo" not in out, out
+    assert any("no new merge commit" in x and "没有建新的合并提交" in x and sha[:12] in x for x in out["why_not"]), out
+    assert "reset --keep" not in " ".join(out["why_not"]), out
+    assert {b: git(repo, "rev-parse", b) for b in ("work", "x")} == tips
+    assert not ledger_rows() and not (paths().runs / run_id / "merge.json").exists()
+
+
+def test_two_merge_commits_of_the_run_mean_the_place_cannot_be_confirmed(monkeypatch, tmp_path):
+    """Third review, P3-6 and P3-3: more than one new merge of the commit, and HEAD is not one of them: which one is
+    this run's is not guessed, `head` is not what happens to be checked out, and there is no undo."""
+    repo, run_id = repo_with_run(tmp_path)
+    head0 = git(repo, "rev-parse", "HEAD")
+    wt = Path(record_of(run_id)["cwd"])
+
+    def someone_else_merges_it_too():
+        sha = git(wt, "rev-parse", "HEAD")
+        git(repo, "checkout", "-q", "-b", "y", head0)
+        git(repo, "merge", "-q", "--no-ff", "-m", "someone else's merge", sha)
+        git(repo, "checkout", "-q", "--detach", head0)
+
+    seen = around_merge(monkeypatch, repo, after=someone_else_merges_it_too)
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert seen and out["merged"] and out["into"] == "?" and "cannot confirm where the merge went" in out["warning"], out
+    assert out["head"] is None and "undo" not in out and "reset --keep" not in out["warning"], out
+    row = ledger_rows()[-1]
+    assert row["off_target"] is True and row["head"] is None and row["from"] is None, row
+
+
+def test_a_merge_reset_away_right_after_is_not_called_no_merge(monkeypatch, tmp_path):
+    """The merge was made, then the branch was put back before merge_branch read HEAD: no branch has the merge commit
+    now, but git did merge. That is "cannot confirm", not "nothing was merged"."""
+    repo, run_id = repo_with_run(tmp_path)
+    head0 = git(repo, "rev-parse", "HEAD")
+    seen = around_merge(monkeypatch, repo, after=lambda: git(repo, "reset", "-q", "--keep", head0))
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert seen and out["merged"] and out["into"] == "?" and "cannot confirm where the merge went" in out["warning"], out
+    assert out["head"] is None and "undo" not in out and "reset --keep" not in out["warning"], out
+    assert git(repo, "rev-parse", "work") == head0 and ledger_rows()[-1]["off_target"] is True
+
+
+def test_a_switch_away_and_back_before_the_merge_takes_the_undo_point_from_the_merge_commit(monkeypatch, tmp_path):
+    """Third review, P3-2: merge_branch read HEAD while the project was briefly on another branch; the merge itself
+    went into work on top of the confirmed tip, so `from` and `undo` name that tip, not what was read."""
+    repo, run_id = repo_with_run(tmp_path)
+    head0 = git(repo, "rev-parse", "HEAD")
+    other_tip = branch_with_own_commit(repo, "other")
+    spy_project_moved(monkeypatch, then=lambda: git(repo, "checkout", "-q", "other"))
+    around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "work"))
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert out["merged"] and out["into"] == "work" and "warning" not in out, out
+    assert git(repo, "rev-parse", "work^1") == head0 and git(repo, "rev-parse", "other") == other_tip
+    row = ledger_rows()[-1]
+    assert row["from"] == head0 and out["undo"].endswith(f"reset --keep {head0}"), (row, out)
+
+
+def test_the_preview_refuses_a_commit_already_in_the_target_as_apply_does(tmp_path):
+    """Third review, P3-4: what --apply refuses, the preview (no --apply) does not show as mergeable."""
+    repo, run_id = repo_behind_upstream(tmp_path)
+    git(repo, "merge", "-q", "--ff-only", "origin/work")
+    assert autonomy.merge(paths(), run_id, L2, apply=True)["merged"]
+    dry = autonomy.merge(paths(), run_id, L2)
+    again = autonomy.merge(paths(), run_id, L2, apply=True)
+    for out in (dry, again):
+        assert not out["can_merge"] and not out["merged"], out
+        assert any("already in work" in x and "已经在" in x for x in out["why_not"]), out
 
 
 @pytest.mark.parametrize("cmd", ["symbolic-ref", "rev-parse", "status"])
