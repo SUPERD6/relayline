@@ -50,9 +50,11 @@ def read_jsonl(f: Path) -> list[dict]:
         if not line:
             continue
         try:
-            out.append(json.loads(line))
+            row = json.loads(line)
         except ValueError:
-            pass
+            continue
+        if isinstance(row, dict):       # valid JSON but not an object: skipped like a bad line
+            out.append(row)
     return out
 
 

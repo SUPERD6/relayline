@@ -89,6 +89,25 @@ def test_fixround_load_runs_skips_non_object(tmp_path, text):
     assert out["good"]["_dir"].endswith("good")
 
 
+def test_offline_common_read_jsonl_skips_non_object_lines(tmp_path):
+    f = tmp_path / "results.jsonl"
+    f.write_text('{"tag": "r5c", "label": "L1"}\n3\n[]\nnot json\n{"tag": "r5c", "label": "L2"}\n', encoding="utf-8")
+    assert oc.read_jsonl(f) == [{"tag": "r5c", "label": "L1"}, {"tag": "r5c", "label": "L2"}]
+    assert sorted(oc.results(f, ["r5c"])) == ["L1", "L2"]       # no AttributeError on `3`
+
+
+def test_r3_rescore_refuses_to_rewrite_a_file_with_non_object_lines(tmp_path, capsys):
+    import argparse
+    import r3
+    f = tmp_path / "results.jsonl"
+    raw = b'3\r\n{"task": "t", "round": 1, "arm": "a", "ok": true, "error": "x"}\n'
+    f.write_bytes(raw)
+    rc = r3.cmd_rescore(argparse.Namespace(file=str(f), tasks="", workdir=str(tmp_path / "work")))
+    assert rc != 0
+    assert f.read_bytes() == raw
+    assert "non-object" in capsys.readouterr().err
+
+
 def test_common_read_jsonl_skips_non_object_lines(tmp_path, capsys):
     f = tmp_path / "results.jsonl"
     f.write_text('{"a": 1}\n3\n[]\n{"a": 2}\n', encoding="utf-8")
