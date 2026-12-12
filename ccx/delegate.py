@@ -1513,7 +1513,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if cli == "claude" and not extra and "rate_limit_event" in so:
             try:                       # Claude's quota windows only show up here: keep them for pacing
                 from . import quota
-                quota.save_claude(p, [json.loads(x) for x in so.splitlines() if '"rate_limit_event"' in x])
+                quota.save_claude(p, quota.rate_limit_events(so))
             except Exception:  # noqa: BLE001
                 pass
         if se:
