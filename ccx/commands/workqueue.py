@@ -646,15 +646,15 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         if any(x not in w.get("partial", []) for w in waits for x in w["on"]):
             steps.append("they wait for your verdict on what they depend on: a piece on a worktree branch lands with "
                          "`ccx q accept <id>` (merge + joint check), one in the project folder with "
-                         "`ccx q done <id> --ok 1`; then `ccx q run` again")
+                         "`ccx q done <id> --ok 1`")
         if part:                                       # #1079: a piece that shares a file with a partial one
             first = q["items"][part[0]]
             more = f" (also only part done: {','.join(part[1:])})" if part[1:] else ""
-            steps.append(f"{part[0]} holds the pieces that share a file with it{more}: "
+            steps.append(f"{part[0]} holds the pieces that share a file with it{more}; "
                          + _partial_next(part[0], first.get("run") or "<run>", first.get("worktree"))
-                         + ("; `ccx q done` alone already releases them, so accept the branch before `ccx q run`"
-                            if first.get("worktree") else "; then `ccx q run` again"))
-        out["next"] = "; ".join(steps)
+                         + ("; `ccx q done` alone already releases them, so accept the branch first"
+                            if first.get("worktree") else ""))
+        out["next"] = "; ".join(steps) + "; then `ccx q run` again"
     waited_on = {x for w in waits for x in w["on"]}
     loose = [u for u in wq.unmerged(q) if u["id"] not in waited_on]
     if loose:

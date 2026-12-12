@@ -36,6 +36,8 @@ class SameFileEnv(QEnv):
         self.assertNotIn("<run>", out["next"])
         self.assertNotIn("ccx q accept", out["next"])                          # a is in the project folder
         self.assertNotIn("they wait for your verdict", out["next"])            # nothing is done-but-unaccepted
+        self.assertNotIn(": only part", out["next"])                           # no two colons in a row
+        self.assertEqual(out["next"].count("then `ccx q run` again"), 1)
         line = self.ls_line(b)
         self.assertIn(f"waits on {a} (only part done: see its line)", line)
         self.assertNotIn("ccx q done", line)                                   # not a hint to mark b's dependency done
@@ -75,7 +77,8 @@ class TestPartialHoldsSameFile(SameFileEnv):
         self.assertEqual(out["waiting"], [{"id": b, "on": [a], "partial": [a], "worktrees": {a: "/w/a"}}])
         self.assertIn(f"waits on {a} (only part done: see its line)", self.ls_line(b))
         self.assertIn(f"ccx q done {a} --ok 1` and `ccx q accept {a}`", out["next"])    # the order for a worktree piece
-        self.assertIn("accept the branch before `ccx q run`", out["next"])
+        self.assertIn("so accept the branch first", out["next"])
+        self.assertEqual(out["next"].count("then `ccx q run` again"), 1)
         self.q("done", a, "--ok", "1", "--note", "finished by hand")
         self.assertEqual(self.items()[a]["verdict"], True)                   # accepted: a done and its verdict is yes
         out = self.q("run")
@@ -132,7 +135,9 @@ class TestWorktreePartialThenAccept(AcceptEnv):
         b = wq.add(self.work, "b", "look at b", files=["x.py"], to="codex")["id"]
         q = wq.load(self.work)
         self.assertEqual(wq.held_by(q, q["items"][b]), [a])
-        self.assertTrue(self.ccx("q", "accept", a).returncode != 0)           # blocked: refused until your verdict
+        r = self.ccx("q", "accept", a)                                         # blocked: refused until your verdict
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not done", r.stdout + r.stderr)
         self.q("done", a, "--ok", "1", "--note", "ok")
         q = wq.load(self.work)
         self.assertEqual([x["id"] for x in wq.ready(q)], [b])                  # released at once ...
