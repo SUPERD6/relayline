@@ -113,7 +113,9 @@ def test_snapshot_short_capture_long_continue_without_clock(tmp_path):
     assert "timed out" in short["snapshot_reason"]
     assert "--git-timeout-seconds 60" in short["retry_hint"]
     assert "snapshot_status" not in long and long["head"] == "abc123"
-    assert timeouts == [2, 30, 30, 30, 30]
+    # the short snapshot stops at its first (timed-out) command, so no branch lookup; the long one runs 4 commands
+    # and, as the 6th entry, the branch command of #1133 with the same per-command limit
+    assert timeouts == [2, 30, 30, 30, 30, 30]
 
 
 def test_unknown_snapshot_gives_reason_and_recapture_hint(relay_env):
