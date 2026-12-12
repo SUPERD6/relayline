@@ -173,8 +173,10 @@ def _numstat(wt: Path, base: str) -> tuple[int, list[str]]:
     its index: a throwaway index file."""
     with tempfile.TemporaryDirectory() as d:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(d) / "index")}
-        _git(wt, "read-tree", "HEAD", env=env)
-        _git(wt, "add", "-A", env=env)
+        for step in (("read-tree", "HEAD"), ("add", "-A")):    # #1096: a failed step leaves a too-small count
+            rc, out = _git(wt, *step, env=env)
+            if rc != 0:
+                raise RuntimeError(f"git {step[0]} failed: {' '.join(out.split())[-150:]}")   # git's fatal: comes last
         rc, out = _git(wt, "diff", "--cached", "--numstat", base, env=env)
     if rc != 0:
         return 0, []
