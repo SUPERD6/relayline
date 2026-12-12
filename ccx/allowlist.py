@@ -81,6 +81,31 @@ def _judge(table: dict[str, frozenset[str]] | None, agent: str, model: str | Non
                    f"{', '.join(listed)}); not started. Fix: use --model <a listed model>, or add it to the list."}
 
 
+def handwritten(cfg: dict, agent: str, sources, find) -> dict:
+    """#1081: a model argument written by hand into the arguments ccx appends to the command line is a model ccx did
+    not judge. `sources` is [(where, args)], `where` naming the setting ("[permissions].codex.read"); `find` is the
+    adapter's `model_args` (None = ccx does not know this CLI's spellings: nothing is judged). Returns {"allowed":
+    True}, or the same shape as `verdict` plus "where". No list, or an agent the list does not limit: {"allowed":
+    True} without reading a single argument."""
+    table = load(cfg)
+    if table is None or agent not in table or find is None:
+        return {"allowed": True}
+    for where, args in sources:
+        for model in find(args):
+            v = _judge(table, agent, model)
+            if v["allowed"]:
+                continue
+            listed = ", ".join(v["allowed_models"])
+            shown = model or "(no model)"
+            v["where"] = where
+            v["why"] = (f"{where} passes a model argument of its own ({shown}), which is not in "
+                        f"security.allowed_models ({agent} allows: {listed}); not started. Fix: take that argument "
+                        f"out of {where} (ccx picks the model itself), or use a listed model there, or add it to "
+                        "the list.")
+            return v
+    return {"allowed": True}
+
+
 def verdict(cfg: dict, agent: str, model: str | None) -> dict:
     """{"allowed": True} or {"allowed": False, "agent", "wanted", "allowed_models", "why"}. The caller adds which
     step wanted it."""

@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from ccx import agents  # noqa: E402
 from test_adapters import AdapterEnv  # noqa: E402
 from test_ccx import FAKES  # noqa: E402
 
@@ -33,10 +34,12 @@ class Base(AdapterEnv):
         """(agent, model) of every sub-agent process the fakes saw start (version probes carry no model)."""
         out = []
         for c in self.calls():
-            argv = c.get("argv") or []
-            for flag in ("-m", "--model"):
-                if flag in argv:
-                    out.append(("codex" if flag == "-m" else "claude", argv[argv.index(flag) + 1]))
+            name = c.get("agent")
+            if name not in agents.NAMES:
+                continue
+            # every model argument of the command line, read the way that CLI's adapter reads one (#1081: not only
+            # the first one, and `--fallback-model`, `-c model=...` count too)
+            out += [(name, m) for m in agents.get(name).model_args(c.get("argv") or [])]
         return [x for x in out if agent in (None, x[0])]
 
     def models(self, agent):

@@ -33,6 +33,8 @@ class Adapter:
                                       # never picked by a quota fallback or as a reviewer on its own
     run_env: Callable | None = None   # (mode) -> extra environment for one run, e.g. read-only via a variable
     locate: Callable | None = None    # () -> path of the CLI when it is installed but not on PATH (a desktop app's own)
+    model_args: Callable | None = None  # (args) -> every model value hand-written in an argument list (#1081);
+                                        # build with modelargs.finder; None = ccx does not read this CLI's spellings
 
     def capabilities(self) -> dict:
         return {k: getattr(self, k) for k in ("can_lead", "can_work", "can_resume", "builtin_subagents",

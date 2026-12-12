@@ -11,6 +11,7 @@ from pathlib import Path
 from ..config import RESULT_SCHEMA
 from ..runners import Invocation, Outcome, _json_from_text, bin_argv, classify, usage_dict
 from .base import Adapter
+from .modelargs import finder
 
 GEMINI_P = "Do the task given above. Your final message must be only the JSON result object described there."
 
@@ -66,6 +67,11 @@ def gemini_home() -> Path:
     return Path.home() / ".gemini"
 
 
+# Model arguments (#1081, security.allowed_models): `-m <model>` / `--model <model>` (also -mX, --model=X). NOT
+# checked on this machine (gemini is not installed): the spelling is the one this adapter already passes, from the
+# Gemini CLI 0.65.0 source read earlier.
+MODEL_ARGS = finder(long=("--model",), short=("-m",))
+
 ADAPTER = Adapter(
     name="gemini", vendor="google", support="community", tested_version="0.65.0",
     build=gemini_invocation, parse=parse_gemini,
@@ -75,5 +81,5 @@ ADAPTER = Adapter(
     context_file="GEMINI.md", start_hook=None,
     permissions="--approval-mode plan | auto_edit (config [permissions.gemini])",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=False, quota_readable=False,
-    live_cost=False, turn_hook=False,
+    live_cost=False, turn_hook=False, model_args=MODEL_ARGS,
 )
