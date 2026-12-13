@@ -52,13 +52,32 @@ def billing_config(cfg: dict) -> dict:
             "vendors": b.get("vendors", {}), "providers": b.get("providers", {})}
 
 
+def _count(v) -> int:
+    """A token count as an int. A float `inf` / `NaN` (a damaged record or ledger line; `int()` raises on both) is
+    not a count and is taken as 0 (#1151); anything else is converted as before."""
+    if isinstance(v, float) and not math.isfinite(v):
+        return 0
+    return int(v or 0)
+
+
+def _is_finite_num(x) -> bool:
+    """A real number `inf` / `NaN` / an integer too large for a float (`math.isfinite` raises OverflowError on it)
+    is not (#1151). A bool is not a number."""
+    if not isinstance(x, (int, float)) or isinstance(x, bool):
+        return False
+    try:
+        return math.isfinite(x)
+    except OverflowError:
+        return False
+
+
 def _token_total(u: dict) -> int:
     """Normalized buckets only: the 1-hour cache-write subset must not be counted twice."""
     if any(k in u for k in ("input_tokens", "cache_write_tokens", "cached_input_tokens", "output_tokens")):
-        return sum(int(u.get(k) or 0) for k in
+        return sum(_count(u.get(k)) for k in
                    ("input_tokens", "cache_write_tokens", "cached_input_tokens", "output_tokens"))
     # Old compact usage: input already includes cache_write.
-    return sum(int(u.get(k) or 0) for k in ("input", "cached", "output"))
+    return sum(_count(u.get(k)) for k in ("input", "cached", "output"))
 
 
 def quota_units(cfg: dict, agent: str, model: str, u: dict) -> float:
@@ -217,7 +236,7 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     u4: dict[str, int] = {}
     for a in record["attempts"]:
         for k, v in (a.get("usage") or {}).items():
-            u4[k] = u4.get(k, 0) + int(v or 0)
+            u4[k] = u4.get(k, 0) + _count(v)
     slim["usage4"] = u4
     slim["seconds"] = round(sum(a["seconds"] for a in record["attempts"]), 1)
     if "check_baseline_seconds" in record:
@@ -289,10 +308,10 @@ def sum_usage(attempts: list[dict]) -> dict:
     tot = {"input": 0, "cache_write": 0, "cached": 0, "output": 0}
     for a in attempts:
         u = a.get("usage") or {}
-        tot["input"] += int(u.get("input_tokens", 0)) + int(u.get("cache_write_tokens", 0))
-        tot["cache_write"] += int(u.get("cache_write_tokens", 0))
-        tot["cached"] += int(u.get("cached_input_tokens", 0))
-        tot["output"] += int(u.get("output_tokens", 0))
+        tot["input"] += _count(u.get("input_tokens", 0)) + _count(u.get("cache_write_tokens", 0))
+        tot["cache_write"] += _count(u.get("cache_write_tokens", 0))
+        tot["cached"] += _count(u.get("cached_input_tokens", 0))
+        tot["output"] += _count(u.get("output_tokens", 0))
     return tot
 
 
@@ -339,7 +358,11 @@ def spent_today(p: Paths, agent: str) -> float:
     """USD this agent's attempts cost since local midnight (for a daily cap on pay-per-token providers)."""
     t = time.localtime()
     midnight = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
-    return sum((r.get("ae_by_agent") or {}).get(agent, 0.0) for r in rows(p) if (r.get("ts") or 0) >= midnight)
+    # A row whose `ts` is not a finite number (it cannot be dated: `inf` would count as today) and an amount that is
+    # `inf` / `NaN` / too large for a float (it would make the sum `inf` / `NaN`, or raise) are left out (#1151).
+    amounts = ((r.get("ae_by_agent") or {}).get(agent, 0.0) for r in rows(p)
+               if _is_finite_num(r.get("ts")) and r["ts"] >= midnight)
+    return sum(v for v in amounts if _is_finite_num(v))
 
 
 EVAL_PREFIX = "eval-"                       # runs an evaluation script made (scripts/eval, A/B rounds)
@@ -609,11 +632,14 @@ def _usage_readable(rec: dict) -> bool:
     (a NaN makes the sort by it unreliable) and each attempt's `ae_usd` (it reaches `ae_before`/`ae_after` as
     Infinity/NaN) are not to be `inf`/`NaN` either (#1145); a missing or None `ts` and `ae_usd: None` are as before."""
     ts = rec.get("ts")
-    if isinstance(ts, float) and not math.isfinite(ts):
+    if _is_num(ts) and not _is_finite_num(ts):      # inf / NaN, or an integer too large for a float (#1151)
         return False
     for a in rec.get("attempts", []):
-        ae = a.get("ae_usd")
-        if isinstance(ae, float) and not math.isfinite(ae):
+        ae = a.get("ae_usd")                        # an integer too large for a float raised in the sums (#1151)
+        if _is_num(ae) and not _is_finite_num(ae):
+            return False
+        sec = a.get("seconds")                      # the row's "seconds" would be written as Infinity / NaN (#1151)
+        if _is_num(sec) and not _is_finite_num(sec):
             return False
         for key in ("usage", "codex_total"):
             v = a.get(key)
@@ -690,9 +716,14 @@ def repair(p: Paths, apply: bool = False) -> dict:
             except Exception as e:  # noqa: BLE001 — only a rewrite of the ledger needs the real config: raised below
                 cfg, cfg_error = {}, e
         try:
-            row = json.dumps(_slim(rec_try, cfg), ensure_ascii=False)
+            slim = _slim(rec_try, cfg)
             after = sum(a.get("ae_usd") or 0 for a in rec_try["attempts"])
         except _SHAPE_ERRORS:          # the row cannot be made (#1111): skipped, file and row untouched
+            skipped += 1
+            continue
+        try:                           # an Infinity / NaN anywhere in the row is not valid JSON: not written (#1151)
+            row = json.dumps(slim, ensure_ascii=False, allow_nan=False)
+        except ValueError:
             skipped += 1
             continue
         changed.append({"run_id": rec_try["run_id"], "ae_before": round(before, 5), "ae_after": round(after, 5)})
