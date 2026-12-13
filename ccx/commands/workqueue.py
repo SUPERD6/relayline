@@ -280,13 +280,15 @@ def _item_cost(rec: dict) -> float:
 
 
 def _unpriced(row: dict) -> bool:
-    """A ledger row or attempt that used tokens but has no price: its cost is unknown, not zero."""
+    """A ledger row or attempt with no price that used tokens, or ran and reported no usage: its cost is unknown, not
+    zero (`learn.cost_unknown`: not one that never started or that the service refused on the spot)."""
     return cost_unknown(row)                            # #1124: the one rule, shared with `ccx way` and the receipt
 
 
 def _cost_unknown(p, rec: dict) -> bool:
-    """Whether some part of a piece's chain (its runs, their reviews) has tokens but no price, so `_item_cost` is a
-    floor, not the whole. Only marks it (the stop for an unpriced model is #1060's); False when nothing is unpriced."""
+    """Whether some part of a piece's chain (its runs, their reviews) has an attempt of unknown cost (`_unpriced`), so
+    `_item_cost` is a floor, not the whole. Only marks it (the stop for an unpriced model is #1060's); False when
+    nothing is unpriced."""
     if any(_unpriced(a) for a in rec.get("attempts") or []):
         return True
     chain = (rec.get("cost_chain") or {}).get("runs")

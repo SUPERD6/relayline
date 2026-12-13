@@ -73,8 +73,9 @@ class TestScope(Base):
         return json.loads(r.stdout)
 
     def test_attempt_without_usage_is_not_unpriced(self):
-        # P2-1: an attempt that reported no usage (never started, refused, timed out) is not "the model has no
-        # price". The fakes always report a usage block, so the record is built by hand
+        # P2-1: an attempt that never started (no `started_at`) and reported no usage is not "the model has no
+        # price" (#1124: one that ran and reported none is, tests/test_unpriced_one_rule_1124.py). The fakes always
+        # report a usage block, so the record is built by hand
         from ccx.delegate import unpriced_cap
         rec = {"max_usd_cap": 1.0, "attempts": [{"usage": None, "ae_usd": None}, {"usage": {}, "ae_usd": None},
                                                 {"usage": {"output_tokens": 5}, "ae_usd": 0.1}]}

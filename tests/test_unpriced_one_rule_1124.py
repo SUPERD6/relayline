@@ -1,6 +1,6 @@
 """#1124: one rule for "this attempt's cost is unknown" (`learn.cost_unknown`): no price (`ae_usd` None) and either
-usage above 0, or the attempt ran (`started_at`, or `recovered`) and was not refused on the spot (kind quota, auth,
-model). `ccx way` (`missing_cost_n`), the queue's mark and the `--max-usd` receipt all use it. Fakes only."""
+usage above 0, or the attempt ran (`started_at`, or `recovered`) and was not refused on the spot (kind quota or
+auth). `ccx way` (`missing_cost_n`), the queue's mark and the `--max-usd` receipt all use it. Fakes only."""
 import json
 import sys
 import tempfile
@@ -30,7 +30,12 @@ TABLE = [
     ("recovered, usage None", {"kind": "interrupted", "usage": None, "recovered": True}, True),
     ("quota on the spot", {"kind": "quota", "usage": ZEROS, **EVENT}, False),
     ("auth on the spot", {"kind": "auth", "usage": {}, **EVENT}, False),
-    ("model refused on the spot", {"kind": "model", "usage": ZEROS, **EVENT}, False),
+    ("model refused (a keyword match: not trusted)", {"kind": "model", "usage": ZEROS, **EVENT}, True),
+    ("ran, no kind, no usage", {"usage": {}, **STARTED}, True),
+    ("ran, no kind, usage missing", dict(STARTED), True),
+    ("ran, usage value None", {"usage": {"input_tokens": None}, **STARTED}, True),
+    ("ran, usage value text", {"usage": {"input_tokens": "abc"}, **STARTED}, True),
+    ("ran, usage value NaN", {"usage": {"input_tokens": float("nan")}, **STARTED}, True),
     ("launch failed", {"kind": "error", "usage": {}}, False),
     ("`ccx stop` before launch", {"kind": "user_stopped", "usage": {}}, False),
     ("nothing at all", {}, False),
@@ -122,7 +127,7 @@ class TestChain(unittest.TestCase):
     """`cost_chain` (the whole task: a review beside the step) counts from the run record, or from the ledger row when
     the record is gone; and its amount and count never disagree."""
 
-    def _way_with_review(self, review_extra, with_record, step_priced=True):
+    def _way_with_review(self, review_extra, with_record, step_priced=True, step_extra=None):
         with tempfile.TemporaryDirectory(prefix="c1124-") as t:
             p = Paths(Path(t) / "hub")
 
@@ -137,7 +142,7 @@ class TestChain(unittest.TestCase):
 
             def runner(**kw):
                 put("r2", review_extra, None, label="review:r1")
-                return put("r1", {"usage": TOKENS, **STARTED}, 0.1 if step_priced else None)
+                return put("r1", step_extra or {"usage": TOKENS, **STARTED}, 0.1 if step_priced else None)
 
             return ways.run(p, "task", {"way": "solo", "roles": {"builder": "codex"}}, cwd=Path(t), runner=runner)
 
@@ -158,12 +163,14 @@ class TestChain(unittest.TestCase):
 
     def test_no_price_anywhere_means_unknown_total_and_a_count_of_at_least_one(self):
         """The invariant: `cost_chain.ae_usd` None means `missing_cost_n` >= 1, even when no attempt reads as unknown
-        (a refused review beside a step that never started)."""
+        (a review refused on the spot beside a step that never started, whose run records are there: the count
+        from the attempts is 0 and `_whole` fills it in by ledger rows)."""
         for with_record in (True, False):
             with self.subTest(record=with_record):
-                out = self._way_with_review({"kind": "quota", "usage": ZEROS, **EVENT}, with_record, step_priced=False)
+                out = self._way_with_review({"kind": "quota", "usage": ZEROS, **EVENT}, with_record,
+                                            step_priced=False, step_extra={"usage": {}})
                 self.assertIsNone(out["cost_chain"]["ae_usd"])
-                self.assertGreaterEqual(out["cost_chain"]["missing_cost_n"], 1)
+                self.assertEqual(out["cost_chain"]["missing_cost_n"], 2)       # both rows of the chain
 
     def test_a_priced_chain_adds_no_count_for_a_refused_review(self):
         out = self._way_with_review({"kind": "quota", "usage": ZEROS, **EVENT}, with_record=True)

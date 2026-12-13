@@ -297,15 +297,16 @@ def _missing(n: int) -> dict:
 def _unknown_n(attempts: list[dict]) -> int:
     """#1124: attempts whose cost is unknown by `learn.cost_unknown`, the one rule shared with the queue and the
     `--max-usd` receipt. An attempt that never started (a launch that failed, a `ccx stop` before launch) or that the
-    service refused on the spot (quota, auth, model) with no usage is not counted: there was nothing to price."""
+    service refused on the spot (quota, auth) with no usage is not counted: there was nothing to price."""
     from .learn import cost_unknown
     return sum(cost_unknown(a) for a in attempts)
 
 
 def _unpriced_attempts(p: Paths, row: dict) -> int:
     """Attempts with an unknown cost behind one ledger row. The row only adds up the known ones, so ask the record.
-    With no record only the row is left: it has no `kind` or `started_at`, so it counts as before, by its own `ae_usd`
-    (None: no attempt of it has a price), which is the conservative side."""
+    With no record only the row is left: it has no `kind` of each attempt (the one on it is the whole run's) and no
+    `started_at`, so it counts as before, by its own `ae_usd` (None: no attempt of it has a price), which is the
+    conservative side and may count an attempt that never started."""
     from . import ledger
     try:
         atts = _attempts(ledger.load_run(p, str(row.get("run_id"))))
