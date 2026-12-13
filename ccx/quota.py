@@ -14,6 +14,7 @@ hours of readings it is too early to project and the current share is used as it
 from __future__ import annotations
 
 import json
+import math
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -53,6 +54,35 @@ def _file(p) -> Path:
     return p.state / "quota.jsonl"
 
 
+def _utilization(w) -> float | None:
+    """A window's utilization as a finite float, or None when it has no usable reading (missing, null, a boolean,
+    text that is not a number, a list, an object, inf, NaN, an integer too big for a float): that window is
+    skipped (#1115)."""
+    u = w.get("utilization") if isinstance(w, dict) else None
+    if u is None or isinstance(u, bool):
+        return None
+    try:
+        u = float(u)
+    except (TypeError, ValueError, OverflowError):      # OverflowError: an integer too big for a float
+        return None
+    return u if math.isfinite(u) else None
+
+
+def rate_limit_events(text: str) -> list[dict]:
+    """The rate_limit_event objects in a run's output; a line not valid JSON or not an object is skipped (#1115)."""
+    out = []
+    for x in text.splitlines():
+        if '"rate_limit_event"' not in x:
+            continue
+        try:
+            ev = json.loads(x)
+        except (ValueError, RecursionError):        # RecursionError: a line nested too deeply
+            continue
+        if isinstance(ev, dict):
+            out.append(ev)
+    return out
+
+
 def save_claude(p, events: list[dict]) -> int:
     """Keep the Claude windows from a run's stream events (rate_limit_event). Returns how many were kept."""
     out = []
@@ -62,8 +92,9 @@ def save_claude(p, events: list[dict]) -> int:
         info = (ev.get("rate_limit_info") or {}) if ev.get("type") == "rate_limit_event" else {}
         wins = info.get("unifiedWindows") if isinstance(info, dict) else None
         for win, w in (wins.items() if isinstance(wins, dict) else ()):
-            if isinstance(w, dict) and w.get("utilization") is not None:
-                out.append({"ts": time.time(), "agent": "claude", "window": win, "used": float(w["utilization"]),
+            used = _utilization(w)
+            if used is not None:
+                out.append({"ts": time.time(), "agent": "claude", "window": win, "used": used,
                             "resets_at": w.get("resetsAt"), "window_minutes": WINDOW_MIN.get(win)})
     if out:
         f = _file(p)
@@ -272,10 +303,11 @@ def backfill(p) -> int:
                 info = ev.get("rate_limit_info") or {}
                 wins = info.get("unifiedWindows") if isinstance(info, dict) else None
                 for win, w in (wins.items() if isinstance(wins, dict) else ()):     # (#1109)
-                    if isinstance(w, dict) and w.get("utilization") is not None:
+                    used = _utilization(w)
+                    if used is not None:
                         with open(_file(p), "a", encoding="utf-8") as fh:
                             fh.write(json.dumps({"ts": ts, "agent": "claude", "window": win,
-                                                 "used": float(w["utilization"]), "resets_at": w.get("resetsAt"),
+                                                 "used": used, "resets_at": w.get("resetsAt"),
                                                  "window_minutes": WINDOW_MIN.get(win)}) + "\n")
                         n += 1
     return n

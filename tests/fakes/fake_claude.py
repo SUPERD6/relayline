@@ -67,6 +67,8 @@ if stream:
     if os.environ.get("FAKE_QUOTA_CLAUDE"):
         print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {
             "unifiedWindows": json.loads(os.environ["FAKE_QUOTA_CLAUDE"])}}))
+    for raw in filter(None, os.environ.get("FAKE_RAW_LINES_CLAUDE", "").split("\n")):   # lines printed as they are
+        print(raw, flush=True)
 if mode == "real_quota":
     sys.stdout.reconfigure(encoding="utf-8")
     fixture = Path(__file__).resolve().parents[1] / "data/real_signals/claude_rate_limit_20261031.jsonl"
