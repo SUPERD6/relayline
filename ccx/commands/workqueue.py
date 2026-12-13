@@ -11,7 +11,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import lanes, ledger, queue as wq
+from .. import lanes, ledger, printed, queue as wq
 from ..config import load_config, paths
 from ..delegate import Request, compact, run, verify
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
@@ -252,7 +252,10 @@ def _unfinished(root: Path, q: dict) -> list[dict]:
 def _unfinished_next(u: dict) -> str:
     """The `q ls` words for a failed or blocked piece that left work on a branch: where it is, how to look, the ways on.
     A partial piece already has its steps from _partial_next, so it gets only where the work is."""
-    where = f"its work is on branch {u.get('branch') or '?'} (worktree {u['worktree']})"
+    branch = str(u.get("branch") or "?")
+    name = printed.shown(branch)     # this line also has commands to copy
+    masked = "" if name == branch else " (other characters show as ?, the worktree has the exact name)"
+    where = f"its work is on branch {name}{masked} (worktree {u['worktree']})"
     if u.get("why") == PARTIAL:
         return where
     wt = u["worktree"]
