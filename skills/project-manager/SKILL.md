@@ -101,7 +101,8 @@ run's worktree had no changes before it that its review did not look at (an edit
 independent review said pass; at most `max_lines` changed lines in `max_files` files (80 / 5 by default); the project
 has no approval rules; risk is not visible or critical; the project's branch is not protected (`main`, `master`,
 `trunk`, `release/*` and the remote's default branch). It merges locally into the branch the project is on; pushing
-and any PR into the main branch stay with the person. Undo: the `undo` line in the answer.
+and any PR into the main branch stay with the person. Undo: the `undo` in the answer has two lines of commands;
+run one of them, as its text says.
 A resumed run merges the branch of the run it resumed (`ccx/<first run_id>`, the worktree it works in); a
 worktree moved off that branch is refused.
 
