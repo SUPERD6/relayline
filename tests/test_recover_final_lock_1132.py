@@ -91,7 +91,8 @@ class TestRowNeverWritten(FinalLockEnv):
 
     def test_a_claim_from_before_this_version_gets_no_row(self):
         dead = _dead_pid()
-        rid, _ = self.run_dir("finished", dead, {"by": "run", "pid": dead})        # no host: an older ccx
+        # no host: an older ccx. Aged, so that nothing but the missing `host` keeps it out
+        rid, _ = self.run_dir("finished", dead, {"by": "run", "pid": dead}, lock_age=recover.STALE_SEC + 60)
         self.assertEqual(recover.sweep(self.p), [])
         self.assertEqual(self.rows(rid), [])
 
