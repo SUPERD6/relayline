@@ -310,7 +310,9 @@ ccx q ls [--long]                     # one line a piece: id, state, agent, seco
                                       # that left changes on a worktree branch shows that branch and how to go on,
                                       # and `q run` lists it under `unfinished`, not `unmerged`); --long = the full JSON
 ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # land worktree pieces: merge in dependency order,
-                                      # joint check after each merge, roll that merge back if it fails; refuses
+                                      # joint check after each merge, take that merge back if it fails or if somebody
+                                      # switched the project or committed meanwhile (then not accepted, also when the
+                                      # check passed; features.md, Safety); refuses
                                       # unfinished / no_changes / unverified pieces and stops a piece at a conflict;
                                       # never pushes, never into main without --into-protected (the person's yes);
                                       # refuses a run you rejected (verify --ok 0); stops the batch when a rollback

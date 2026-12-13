@@ -142,7 +142,9 @@ sub-agent. The extra requests came from the habits below.
   `ccx q accept <id>` (or `--all-ready`; `--dry-run` shows the plan; with no check or review evidence, give
   the verdict first, `ccx q done <id> --ok 1`, as `ccx q ls` says). It merges in dependency order, runs the
   joint check after each merge (`--check "<union of the checks>"`, else the piece's own), rolls back a merge
-  whose check fails, and says why it refused a piece (no_changes, failed, review failed or still running, not
+  whose check fails or during which somebody switched the project or committed (leave the project alone while it runs;
+  for `rollback_failed` do what its `warning` says),
+  and says why it refused a piece (no_changes, failed, review failed or still running, not
   verified) or stopped at a conflict. Never into main without the person. Pieces under `waiting` / `unmerged`
   in `q run`'s output are those; one that ran in this checkout: `ccx q done <id> --ok 1` (several ids at once:
   `--note "<id>: what you checked"` for each without a passed check). `dep_blocked` pieces wait on one that

@@ -2,9 +2,10 @@
 
 For each piece: merge its branch (ccx/<run>) into the branch the project has checked out (autonomy's merge steps:
 commit what the worktree still has, `git merge --no-ff`, abort on a conflict), then run the joint check on the
-merged tree (the --check given here, else the piece's own check) and roll that one merge back (`git reset --keep`)
-when it fails. A merged piece is accepted as `ccx q done <id> --ok 1` would (its run gets the lead's verdict, what
-waited on it is released) and the merge goes into the ledger (`q_accept` rows, runs/<run>/merge.json).
+merged tree (the --check given here, else the piece's own check) and take that one merge back (_take_back) when it
+fails, or when somebody switched the project or committed meanwhile (#1112). A merged piece is accepted as `ccx q
+done <id> --ok 1` would (its run gets the lead's verdict, what waited on it is released) and the merge goes into the
+ledger (`q_accept` rows, runs/<run>/merge.json).
 
 Refused, each with why: a piece that is not done (running, failed, no_changes, review_failed, blocked, still
 todo), whose review is still running, whose work is not on a branch, that is not verified (no passed check, no
@@ -283,6 +284,7 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
     joint check that leaves edits in tracked files, stops the batch: nothing more is merged on top."""
     q = wq.load(root)
     items = q["items"]
+    target, ref, tip = _confirmed(root)                   # #1112: before anything is judged against it
     if all_ready:
         asked = [u["id"] for u in wq.unmerged(q)] + accepted_unmerged(root, q)
         asked = [i for i in q["order"] if i in asked]
@@ -308,8 +310,6 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
             out["refused"].append({"id": i, "why": f"it waits on {', '.join(sorted(missing))}, not accepted yet: "
                                                   f"accept {'it' if len(missing) == 1 else 'them'} first "
                                                   f"(`ccx q accept {' '.join(sorted(missing))} {i}`)"})
-    rc, target = autonomy._git(root, "symbolic-ref", "--short", "HEAD")
-    target = target if rc == 0 else ""
     out["into"] = target
     stop = None
     if order:
@@ -360,22 +360,23 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
                                                                     "land"})
             not_landed.add(i)
             continue
-        row = _land(p, root, it, step, target, timeout)
+        row = _land(p, root, it, step, target, ref, tip, autonomy.settings(cfg)["protected"], timeout)
+        halt = row.pop("halt", None)
         if row.get("merged"):
+            tip = row["head"]
             out["accepted"].append({k: row[k] for k in ("id", "run", "head", "check") if row.get(k) is not None})
         else:
             not_landed.add(i)
             key = row.pop("key")
             out.setdefault(key, []).append({k: v for k, v in row.items()
-                                            if k in ("id", "run", "conflicts", "why", "check", "head", "prev")})
+                                            if k in ("id", "run", "conflicts", "why", "check", "head", "prev",
+                                                     "into", "project_moved", "warning")})
             if key == "rollback_failed":
-                halt = (f"stopped: the rollback of {i} did not go through, so the project is at its merge "
-                        f"({str(row.get('head'))[:12]}) with local edits; sort that out first "
-                        f"(`git reset --keep {row.get('prev')}` once the edits are kept or dropped)")
+                halt = f"stopped: the merge of {i} could not be taken back: first do what its `warning` says"
         dirty = [x for x in autonomy._git(root, "diff", "HEAD", "--name-only")[1].splitlines() if x.strip()]
         if dirty and not halt:
-            halt = (f"stopped: the joint check left changes in tracked files ({', '.join(dirty[:5])}); commit or "
-                    "discard them, then accept the rest")
+            halt = (f"stopped: the joint check, a hook or somebody left changes in tracked files "
+                    f"({', '.join(dirty[:5])}); commit or discard them, then accept the rest")
             out.setdefault("dirty_after", []).append({"id": i, "files": dirty})
     if out["accepted"]:
         wq.close_parents(root)
@@ -397,44 +398,261 @@ def _tidy(out: dict) -> dict:
     return {k: v for k, v in out.items() if v not in ([], None, "") or k in ("accepted", "into")}
 
 
-def _land(p, root: Path, it: dict, step: dict, target: str, timeout: int) -> dict:
-    """Merge one piece, run the joint check, roll back on failure; record the outcome. Never raises on git."""
+def _confirmed(root: Path) -> tuple[str, str, str]:
+    """What the project has checked out: (branch as git shortens it, full ref, its commit); empty without a branch."""
+    rc, ref = autonomy._git(root, "symbolic-ref", "-q", "HEAD")
+    _, name = autonomy._git(root, "symbolic-ref", "--short", "-q", "HEAD")
+    rc2, tip = autonomy._git(root, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}")
+    return (name, ref, tip) if rc == 0 and rc2 == 0 else ("", "", "")
+
+
+def _on(root: Path) -> str:
+    name = _confirmed(root)[0]
+    return autonomy.shown(name) if name else "no branch"
+
+
+def _look(root: Path, ref: str) -> tuple[bool, str]:
+    """(is the project on `ref`, the commit `ref` is at), from one git process."""
+    rc, out = autonomy._git(root, "for-each-ref", "--format=%(HEAD)%(objectname)", ref)
+    return (out.startswith("*"), out.lstrip("* ")) if rc == 0 else (False, "")
+
+
+def _moved(root: Path, target: str, ref: str, tip: str) -> str | None:
+    """#1112: None when the project is on `target` at `tip`, else what somebody did. Edits and `git add` are no reason
+    here: they stop the batch (`dirty_after`), like those a check or a hook leaves. No answer from git counts as one."""
+    here, now = _look(root, ref)
+    if not here:
+        return f"the project was switched from {autonomy.shown(target)} to {_on(root)} (项目被切到了别处)"
+    if now != tip:
+        return f"{autonomy.shown(target)} moved from {tip[:12]} to {now[:12] or 'nothing'} (期间有人动了这个分支)"
+    return None
+
+
+def _names(root: Path, *args) -> set[str]:
+    rc, out = autonomy._git(root, "-c", "core.quotepath=false", *args)
+    return set(out.splitlines()) if rc == 0 else set()
+
+
+def _index_still(root: Path, at: str, not_at: str) -> set[str]:
+    """The files that differ between two commits and that the index has as in `at`."""
+    if autonomy._git(root, "diff-index", "--cached", "--quiet", not_at)[0] == 0:
+        return set()
+    return (_names(root, "diff-tree", "-r", "--name-only", at, not_at)
+            & _names(root, "diff-index", "--cached", "--name-only", not_at)
+            - _names(root, "diff-index", "--cached", "--name-only", at))
+
+
+def _mixed(root: Path, ref: str, head: str, prev: str) -> set[str]:
+    """The files of the merge `head` (made on `prev`) that `ref` has as in `head`, though it does not have the merge:
+    somebody committed while they were still staged."""
+    if autonomy._git(root, "merge-base", "--is-ancestor", head, ref)[0] == 0:
+        return set()
+    return _names(root, "diff-tree", "-r", "--name-only", prev, head) - _names(root, "diff-tree", "-r", "--name-only",
+                                                                               head, ref)
+
+
+def _take_back(root: Path, target: str, ref: str, head: str, prev: str) -> tuple[str | None, str | None]:
+    """#1112: put branch `ref` back from the merge `head` to `prev`, wherever the project is by now. -> (why the merge
+    is not cleanly out, or None; what somebody did meanwhile, or None). Not `git reset --keep`: that moves whatever
+    branch is checked out, with the commits others made on it. The branch first, with its old value, so git refuses
+    when it has moved on and then no file was touched; the files after."""
+    autonomy._git(root, "update-index", "-q", "--refresh")      # a touched but unchanged file is not an edit
+    here, now = _look(root, ref)
+    if now != head:
+        return f"{target} is not at {head[:12]} any more", _moved(root, target, ref, head)
+    if not here:
+        _, out = autonomy._git(root, "worktree", "list", "--porcelain")
+        at = next((b.splitlines()[0][9:] for b in out.split("\n\n") if f"branch {ref}" in b.splitlines()), None)
+        if at or not out.startswith("worktree "):
+            return f"{target} is checked out in {at or 'another worktree, maybe'} now", _moved(root, target, ref, head)
+    rc, msg = autonomy._git(root, "update-ref", "-m", f"ccx q accept: take {head[:12]} back", ref, prev, head)
+    if rc != 0:
+        return msg[-300:], _moved(root, target, ref, head)
+    autonomy._git(root, "update-ref", "ORIG_HEAD", head)        # where `git reset` leaves what it took back
+    # asked again: switched before the branch moved = those files are the other branch's; after = the merge's files came
+    # along, staged, and are taken out there
+    if not _look(root, ref)[0] and not (_index_still(root, head, prev)
+                                        & _names(root, "diff-index", "--cached", "--name-only", "HEAD")):
+        return None, _moved(root, target, ref, prev)
+    # submodule.recurse off: `git merge` did not update submodules either
+    rc, msg = autonomy._git(root, "-c", "submodule.recurse=false", "read-tree", "-m", "-u", head, prev)
+    if rc != 0:
+        at = prev
+        if _look(root, ref) == (True, prev):                    # the branch goes back to its files
+            if autonomy._git(root, "update-ref", "-m", "ccx q accept: not taken back", ref, head, prev)[0] == 0:
+                at = head
+        return msg[-300:], _moved(root, target, ref, at)
+    mixed = _mixed(root, ref, head, prev)
+    why = f"a commit made on {target} at that moment has changes of this piece in it: {_few(mixed)}" if mixed else None
+    return why, _moved(root, target, ref, prev)
+
+
+def _few(names) -> str:
+    """Names for a text with commands in it (`autonomy.shown`: a name may come from somebody else's repo)."""
+    return ", ".join(autonomy.shown(x) for x in sorted(names)[:20]) + (
+        f" and {len(names) - 20} more" if len(names) > 20 else "")
+
+
+def _sort_files(root: Path, head: str, prev: str) -> tuple[list[str], list[str], list[str]]:
+    """What is on disk and not as in HEAD: (as in `prev` or `head`, so nothing is lost by putting HEAD's version there;
+    the same, but HEAD has no such file; somebody's own)."""
+    names = sorted(_names(root, "diff", "--name-only", "--ignore-submodules=all", "HEAD")
+                   | _names(root, "diff", "--cached", "--name-only", "--ignore-submodules=all", "HEAD")
+                   | _names(root, "diff-tree", "-r", "--name-only", prev, head))
+    now, *was = ({x.split("\t", 1)[1]: x.split()[2] for x in _names(root, "ls-tree", "-r", c)}
+                 for c in ("HEAD", prev, head))
+    files, disk = [x for x in names if (root / x).is_file()], {}
+    for part in (files[n:n + 100] for n in range(0, len(files), 100)):
+        rc, out = autonomy._git(root, "hash-object", "--", *part)
+        disk.update(zip(part, out.splitlines() if rc == 0 else ["?"] * len(part)))
+    back, over, own = [], [], []
+    for x in names:
+        if disk.get(x) != now.get(x):
+            (own if disk.get(x) not in [b.get(x) for b in was] else back if x in now else over).append(x)
+    return back, over, own
+
+
+def _by_hand(root: Path, branch: str, head: str, prev: str) -> str:
+    """How to take the merge `head` (made on `prev`) out of `branch`, as a note line that the caller began with `# `,
+    and then lines to run (see `autonomy.back_out_text`). Only what is also in a commit is to be put back or deleted;
+    no file name is written into a command."""
+    g, ref, say = f"git -C \"{root}\"", f"refs/heads/{branch}", []
+    back, over, own = _sort_files(root, head, prev)
+    if own:
+        say.append(f"somebody's own changes, not from this merge: {_few(own)}: commit them or copy them away first "
+                   "(这些是别人自己的改动，先提交或拷走)")
+    if _names(root, "diff-index", "--cached", "--name-only", "HEAD"):
+        say.append(f"`{g} reset` (it only unstages; 只是取消暂存)")
+    if back:
+        say.append(f"`{g} checkout -- FILE` for each of: {_few(back)} (what is there now is also in a commit; 放回原样)")
+    if over:
+        say.append(f"delete what git left over: {_few(over)} (also in a commit; 删掉留下的文件)")
+    if autonomy._git(root, "merge-base", "--is-ancestor", head, ref)[0] == 0:
+        say.append(f"unless `{g} branch --contains {head}` no longer lists {autonomy.shown(branch)} (it is out then; "
+                   "不再列出就不用做了), take the merge out: " + autonomy.way_back(root, branch, head, prev))
+    elif _mixed(root, ref, head, prev):
+        plain = autonomy.plain_name(branch)
+        say.append(("" if plain else autonomy._name_note(branch)) + "take this piece out of that commit (in Windows "
+                   "PowerShell 5.1 run the two parts one by one; 把这一块从那个提交里撤掉):\n"
+                   f"{g} switch --no-guess {branch if plain else autonomy.PLACEHOLDER} && "
+                   f"{g} revert --no-edit -m 1 {head}")
+    if not say:
+        return (f"{autonomy.shown(branch)} does not have the merge and no file is left to sort out "
+                "(分支上没有这次合并，文件也不用收拾)")
+    return "in this order; when git refuses, see what it names, never -f (按顺序做，git 拒绝就看它说的，不要加 -f): " \
+        + "; then ".join(say)
+
+
+def _take_out(root: Path, target: str, tip: str, mixed: set[str]) -> str:
+    """How to take a piece's files out of `target` again when no merge commit has them (so nothing to revert)."""
+    g, had = f"git -C \"{root}\"", _names(root, "ls-tree", "-r", "--name-only", tip)
+    say = [f"on {autonomy.shown(target)}, with nothing else uncommitted"]
+    for how, files in ((f"checkout {tip} --", mixed & had), ("rm --", mixed - had)):
+        if files:
+            say.append(f"`{g} {how} FILE` for each of: {_few(files)}")
+    return "; then ".join(say) + f"; then `{g} commit -m \"Take the piece out again\"` (把混进去的文件放回原样，再提交一次)"
+
+
+def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, patterns: list[str],
+          timeout: int) -> dict:
+    """Merge one piece into `target`, confirmed at `tip`; run the joint check; take the merge back when it fails or when
+    the project changed under us (#1112); record the outcome. Never raises on git. `halt` in the answer: why nothing
+    more may be landed in this batch."""
     run_id, branch, wt = it.get("run"), step["branch"], Path(it["worktree"])
     row: dict = {"id": it["id"], "run": run_id}
-    err = autonomy.commit_worktree(wt, f"ccx run {run_id}: q:{it['id']}", ident=True)
-    if err:
-        ledger.append_event(p, {"type": "q_accept", "id": it["id"], "run_id": run_id, "repo": str(root),
-                                "into": target, "branch": branch, "result": "commit_failed", "error": err,
-                                "ts": time.time()})
-        return {**row, "key": "failed", "why": f"could not commit its worktree, nothing merged: {err}"}
-    m = autonomy.merge_branch(root, branch, f"Merge {branch} (ccx q accept {it['id']})", ident=True)
+    sha, err = autonomy.commit_sha(wt, f"ccx run {run_id}: q:{it['id']}", ident=True)
     event = {"type": "q_accept", "id": it["id"], "run_id": run_id, "repo": str(root), "into": target,
-             "branch": branch, "from": m["prev"], "ts": time.time()}
-    if not m["merged"]:
-        files = m["conflicts"]
-        why = (f"conflict in {', '.join(files)} with what is already on {target}; merge aborted, nothing changed"
-               if files else f"the merge failed, aborted: {m['error']}")
-        ledger.append_event(p, {**event, "result": "conflict", "conflicts": files, "error": m["error"]})
-        return {**row, "key": "conflict", "conflicts": files, "why": why}
+             "branch": branch}
+    if err or not sha:
+        ledger.append_event(p, {**event, "result": "commit_failed", "error": err, "ts": time.time()})
+        return {**row, "key": "failed", "why": f"could not commit its worktree, nothing merged: {err}"}
+    event.update({"from": tip, "ts": time.time()})
+
+    def changed(why: str) -> str:
+        see = (f"look at `git status` in the project (on {_on(root)} now) before going on "
+               "(先在项目里看一眼 git status)")
+        row.update(project_moved=why, warning=f"# {see}", halt=f"stopped: {why}; {see}")
+        event["project_moved"] = why
+        return why
+
+    def refused(why: str) -> dict:
+        ledger.append_event(p, {**event, "result": "refused", "error": changed(why), "project_moved": why})
+        return {**row, "key": "refused", "why": f"{why}; this piece was not merged"}
+    new = autonomy._git(root, "merge-base", "--is-ancestor", sha, tip)[0] != 0    # False: target had it before
+    old = autonomy.merges_of(root, sha, tip) if new else set()
+    moved = autonomy.project_moved(root, target, tip)
+    if moved or old is None:
+        return refused(moved or "git cannot tell whether this commit was merged before")
+    head, why = tip, None
+    if new:
+        m = autonomy.merge_branch(root, branch, f"Merge {branch} (ccx q accept {it['id']})", ident=True, ref=sha)
+        if not m["merged"]:
+            moved = autonomy.project_moved(root, target, tip)
+            # somebody committed while `git merge` had the piece staged: no merge, but the piece is in that commit
+            mixed = (_names(root, "diff-tree", "-r", "--name-only", tip, ref)
+                     - _names(root, "diff-tree", "-r", "--name-only", sha, ref)) if moved else set()
+            if mixed:
+                changed(moved)
+                row["warning"] += "; " + _take_out(root, target, tip, mixed)
+                ledger.append_event(p, {**event, "result": "rollback_failed", "head": None, "check": None,
+                                        "rollback_error": f"in somebody's commit: {_few(mixed)}"})
+                return {**row, "key": "rollback_failed", "prev": tip, "why": (
+                    f"{moved}; there is no merge, but that commit has changes of this piece in it: {_few(mixed)} "
+                    "(没有合并提交，但这一块混进了那个提交); not checked, not accepted")}
+            if moved:
+                return refused(moved)
+            files = m["conflicts"]
+            why = (f"conflict in {', '.join(files)} with what is already on {target}; merge aborted, nothing changed"
+                   if files else f"the merge failed, aborted: {m['error']}")
+            ledger.append_event(p, {**event, "result": "conflict", "conflicts": files, "error": m["error"]})
+            return {**row, "key": "conflict", "conflicts": files, "why": why}
+        # what is left of the window: the project switched after project_moved looked and before `git merge` did
+        where = autonomy.landed(root, sha, target, tip, patterns, m["head"], old)
+        if where is None:
+            return refused("the project was switched to something that has this commit already")
+        if where["warning"]:
+            return _elsewhere(p, root, row, event, where, target, tip, patterns, changed)
+        head = where["head"]
+        gone = _index_still(root, tip, head)                # then a check would look at a tree without this piece
+        moved = _moved(root, target, ref, head) or (
+            f"`git reset`, `git stash` or the like took the merge's changes out of the index again: {_few(gone)} "
+            "(合并的内容被从暂存区里撤掉了)" if gone else None)
     cmd = step.get("check")
-    chk = None
-    if cmd:
-        chk = run_check(cmd, root, timeout)
-        if not chk["passed"]:
-            back = autonomy.rollback(root, m["prev"])
-            brief = {"cmd": cmd, "exit": chk["exit"], "tail": chk["tail"][-400:]}
-            # #959: the pids a check left running go only into the ledger; the row is printed for the lead agent,
-            # whose tail keeps only how many
-            logged = {**brief, **({"tree_job": chk["tree_job"]} if chk.get("tree_job") else {})}
-            ledger.append_event(p, {**event, "result": "rolled_back" if not back else "rollback_failed",
-                                    "head": m["head"], "check": logged, "rollback_error": back})
-            if not back:
-                return {**row, "key": "rolled_back", "check": brief,
-                        "why": "the joint check failed on the merged tree: this merge was rolled back"}
-            return {**row, "key": "rollback_failed", "check": brief, "head": m["head"], "prev": m["prev"],
-                    "why": f"the joint check failed and the rollback did not go through ({back}): the merge is "
-                           "still in the checked-out branch, not accepted"}
-    note = f"ccx q accept: merged {branch} into {target or 'HEAD'} at {m['head'][:12]}"
+    chk = run_check(cmd, root, timeout) if cmd and not moved else None
+    if chk:
+        moved = _moved(root, target, ref, head)
+    if moved or (chk and not chk["passed"]):
+        why = "the joint check failed on the merged tree"
+        if moved:
+            why = f"{changed(moved)} " + ("during the joint check, so its result does not speak for the merged tree"
+                                          if chk else "right after the merge, so nothing was checked")
+        back, off = _take_back(root, target, ref, head, tip) if new else (None, None)
+        if off and not moved:
+            changed(off)
+        if back:
+            steps = _by_hand(root, ref.removeprefix("refs/heads/"), head, tip)
+            row["warning"] = f"{row['warning']}; {steps}" if row.get("warning") else f"# {steps}"
+        elif row.get("project_moved"):                      # `git checkout -b` during the check takes the merge along
+            kept = _names(root, "for-each-ref", "--contains", head, "--format=%(refname:short)", "refs/heads/")
+            if kept:
+                row["warning"] += (f"; still with this merge in it, made on top of it: {_few(kept)} "
+                                   "(这些分支是在合并之后建的，里面还有这一块)")
+        brief = {"cmd": cmd, "exit": chk["exit"], "tail": chk["tail"][-400:]} if chk else None
+        # #959: the pids a check left running go only into the ledger; the row is printed for the lead agent,
+        # whose tail keeps only how many
+        logged = {**brief, **({"tree_job": chk["tree_job"]} if chk.get("tree_job") else {})} if chk else None
+        ledger.append_event(p, {**event, "result": "rolled_back" if not back else "rollback_failed",
+                                "head": head, "check": logged, "rollback_error": back})
+        if brief:
+            row["check"] = brief
+        still = autonomy._git(root, "merge-base", "--is-ancestor", head, ref)[0] == 0
+        if not back:
+            return {**row, "key": "rolled_back", "why": f"{why}: this merge was rolled back" if new else
+                    f"{why}; {target} had this commit before, so nothing was taken back"}
+        return {**row, "key": "rollback_failed", "head": head, "prev": tip,
+                "why": f"{why} and the rollback did not go through ({back}): the merge is "
+                       f"{f'still in {target}' if still else f'not cleanly out of {target}'}, not accepted"}
+    note = f"ccx q accept: merged {branch} into {target} at {head[:12]}"
     if chk:
         note += f"; joint check passed: {cmd}"
     if run_id:
@@ -443,13 +661,38 @@ def _land(p, root: Path, it: dict, step: dict, target: str, timeout: int) -> dic
             verify(p, run_id, True, note)
         except Exception:  # noqa: BLE001   the merge stands; a verdict that could not be written is not a reason
             pass
-    wq.update(Path(root), it["id"], verdict=True, merged=m["head"])
+    wq.update(Path(root), it["id"], verdict=True, merged=head)
     brief = {"cmd": cmd, "passed": True, "seconds": chk["seconds"]} if chk else None
-    rowl = {**event, "result": "merged", "head": m["head"], "check": brief}
+    rowl = {**event, "result": "merged", "head": head, "check": brief}
     ledger.append_event(p, rowl)
     if run_id:
         try:
             (Path(p.runs) / run_id / "merge.json").write_text(json.dumps(rowl), encoding="utf-8")
         except OSError:
             pass
-    return {**row, "merged": True, "head": m["head"], "check": brief}
+    return {**row, "merged": True, "head": head, "check": brief}
+
+
+def _elsewhere(p, root: Path, row: dict, event: dict, where: dict, target: str, tip: str, patterns: list[str],
+               changed) -> dict:
+    """The merge is not in `target` on top of `tip`: the project was switched (or `target` moved) in the moment before
+    `git merge` looked. Told, with how to take it out; not touched: nobody confirmed that branch."""
+    into, head, prev = where["into"], where["head"], where["from"]
+    _, ref = autonomy._git(root, "rev-parse", "--symbolic-full-name", into)     # git says heads/x when a tag x exists
+    one = head and prev and ref.startswith("refs/heads/")
+    why = (f"the merge went into {into} on top of {str(prev)[:12]}, not into {target} on top of {tip[:12]} "
+           "(合并落在了别处)" if one else
+           f"the merge is not in {target} on top of {tip[:12]}; where git has it: {into} (合并没有落在确认过的分支上)")
+    if one and autonomy.protected(root, ref[11:], patterns):
+        why += f"; {into} is protected (落在了受保护的分支上)"
+    changed(why)
+    row["warning"] += "; " + (
+        _by_hand(root, ref[11:], head, prev) if one else
+        f"no branch holds the merge {head[:12]}: switch back to {autonomy.shown(target)} and it is left behind "
+        "(没有分支带着它，切回去就行)" if head and into == "?" else
+        f"`git -C \"{root}\" log --graph -8 --oneline --all` shows where it is (请自己看一眼它在哪)")
+    # the words `ccx autonomy merge` uses for this (#1108)
+    ledger.append_event(p, {**event, "into": into, "confirmed_into": target, "off_target": True, "from": prev,
+                            "result": "rollback_failed", "head": head, "check": None, "rollback_error": "not tried"})
+    return {**row, "key": "rollback_failed", "into": into, "head": head, "prev": prev,
+            "why": f"{why}; not checked, not accepted"}
