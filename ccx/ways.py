@@ -289,42 +289,49 @@ def _usd(rec: dict) -> float:
 
 
 def _missing(n: int) -> dict:
-    """#922: n attempts have no known cost, so the `usd` beside this is only a floor. Nothing is added when n is 0."""
+    """#922: n attempts have an unknown cost (#1124: they ran, or used tokens, and no price could be worked out), so the
+    `usd` beside this is only a floor. Nothing is added when n is 0."""
     return {"missing_cost_n": n} if n else {}
 
 
 def _unknown_n(attempts: list[dict]) -> int:
-    """#1124: attempts whose cost is unknown: they used tokens but no price could be worked out (`learn.cost_unknown`,
-    the one rule shared with the queue and the `--max-usd` receipt). One that never started or reported no usage cost
-    nothing that could be priced, so it is not counted."""
+    """#1124: attempts whose cost is unknown by `learn.cost_unknown`, the one rule shared with the queue and the
+    `--max-usd` receipt. An attempt that never started (a launch that failed, a `ccx stop` before launch) or that the
+    service refused on the spot (quota, auth, model) with no usage is not counted: there was nothing to price."""
     from .learn import cost_unknown
     return sum(cost_unknown(a) for a in attempts)
 
 
 def _unpriced_attempts(p: Paths, row: dict) -> int:
-    """Attempts with no known cost behind one ledger row. The row only adds up the known ones, so ask the record."""
+    """Attempts with an unknown cost behind one ledger row. The row only adds up the known ones, so ask the record.
+    With no record only the row is left: it has no `kind` or `started_at`, so it counts as before, by its own `ae_usd`
+    (None: no attempt of it has a price), which is the conservative side."""
     from . import ledger
-    from .learn import cost_unknown
     try:
         atts = _attempts(ledger.load_run(p, str(row.get("run_id"))))
-    except (OSError, ValueError):                       # no record: all the row can say (its usage sums the attempts)
-        return (row.get("attempts") or 1) if cost_unknown(row) else 0
+    except (OSError, ValueError):                       # no record: all the row can say
+        return (row.get("attempts") or 1) if row.get("ae_usd") is None else 0
     return _unknown_n(atts)
 
 
 def _whole(p: Paths, ids: list[str], steps: list[dict]) -> dict:
     """#924: what the whole task cost, when `usd` (the steps' own attempts) leaves part of it out: a review, or the
     round before a review fix. The `cost_chain` of a fix round's record (ledger.chain_cost), over every run of the way,
-    plus `missing_cost_n` when some attempts have no known cost (`ae_usd` is then a floor, None when none has one).
-    {} when every run is a step: the output is then as before."""
+    plus `missing_cost_n` when some attempts have an unknown cost (`ae_usd` is then a floor, None when none has one).
+    The two never disagree: when `ae_usd` is None (no row of the chain has a price) `missing_cost_n` is at least 1,
+    counted by rows when the attempts themselves did not say (a conservative cell: as before #1124, it may count a
+    refused-on-the-spot attempt). {} when every run is a step: the output is then as before."""
     from . import ledger
     try:
         labels = {f"review:{i}" for i in ids}
         mine = [r for r in ledger.rows(p) if not r.get("type") and (r.get("run_id") in ids or r.get("label") in labels)]
         if all(r.get("run_id") in {s["run_id"] for s in steps} for r in mine):
             return {}
-        return {"cost_chain": {**ledger.chain_cost(p, ids),
-                               **_missing(sum(_unpriced_attempts(p, r) for r in mine))}}
+        chain = ledger.chain_cost(p, ids)
+        n = sum(_unpriced_attempts(p, r) for r in mine)
+        if chain.get("ae_usd") is None and not n:       # no row has a price: the total is unknown, so is the count
+            n = len(mine)
+        return {"cost_chain": {**chain, **_missing(n)}}
     except Exception as e:  # noqa: BLE001 — accounting only; never fails the way, but says why it is missing
         return {"cost_chain_error": repr(e)[:300]}
 

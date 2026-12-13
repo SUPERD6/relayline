@@ -322,17 +322,38 @@ def used_tokens_unpriced(attempt: dict) -> bool:
         isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 for v in use.values())
 
 
+# #1124: attempt `kind`s the service refused on the spot, so no model work was done and the real cost is 0. Read from
+# the code: `runners.classify` gives "quota" (rate / usage limit, 429, exhausted credits), "auth" (401, not logged
+# in) and "model" (this account cannot use the model: a 400 at the request) from the CLI's own error text, and the
+# Claude parser sets "quota" on a rejected rate-limit event. Not in it, so counted unknown when the attempt ran and
+# has no usage (not sure that nothing was done): "capacity" (an overloaded model can answer after some work), "error",
+# "timeout", "over_budget", "user_stopped", "killed", "interrupted" (a run was cut), "ok", "split", "needs_write",
+# "env" (a result came back). Gap: a "quota" that came after the CLI had worked for a while, whose usage was not
+# read back, looks the same as one refused on the spot and is not counted unknown.
+REFUSED_ON_THE_SPOT = ("quota", "auth", "model")
+
+
 def cost_unknown(attempt: object) -> bool:
-    """#1124: `used_tokens_unpriced` for a record read off disk, which may be damaged. The one rule for "this attempt's
-    cost is unknown" (`ccx way`'s `missing_cost_n`, the queue's mark, the `--max-usd` receipt). An item that is not an
-    object is not an attempt (False); a `usage` that is not an object cannot be read, so an attempt with no price then
-    counts as unknown (it may have used tokens) instead of stopping the caller."""
-    if not isinstance(attempt, dict):
+    """#1124: the one rule for "this attempt's cost is unknown", for a record read off disk (`ccx way`'s
+    `missing_cost_n`, the queue's mark, the `--max-usd` receipt). `ae_usd` is None (the price could not be worked out)
+    and either (a) usage has a number above 0 (`used_tokens_unpriced`), or (b) the attempt ran (`started_at`, written
+    only when the CLI was launched, or `recovered`, written by ccx for a run that died) and its `kind` is not one the
+    service refused on the spot (`REFUSED_ON_THE_SPOT`): it may have cost something we could not read back. An attempt
+    that never started (no `started_at`; a launch that failed, or a `ccx stop` before launch) is not unknown: there was
+    nothing to price. A ledger row (the queue reads rows too) has no `started_at`: its `startup_seconds` key, written
+    only when some attempt of the run started, stands for it, and its `kind` is the run's last one (a row of a run
+    that died has neither, so it is judged by its usage only). An item that is not an object is not an attempt. A
+    `usage` that is present but not an object cannot be read, so it counts as unknown (`ae_usd` None); a missing or
+    None one is read as empty usage."""
+    if not isinstance(attempt, dict) or attempt.get("ae_usd") is not None:
         return False
-    try:
-        return used_tokens_unpriced(attempt)
-    except AttributeError:
-        return attempt.get("ae_usd") is None
+    use = attempt.get("usage")
+    if use is not None and not isinstance(use, dict):
+        return True
+    if used_tokens_unpriced(attempt):
+        return True
+    ran = bool(attempt.get("started_at")) or "startup_seconds" in attempt or bool(attempt.get("recovered"))
+    return ran and attempt.get("kind") not in REFUSED_ON_THE_SPOT
 
 
 def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = None,
