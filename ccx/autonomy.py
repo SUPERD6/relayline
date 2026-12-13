@@ -537,62 +537,101 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
 
 
 PLACEHOLDER = "<branch>"
+MASK = "?"
 
 
 def plain_name(s: str) -> bool:
     """Can this branch name go into a command as it is: not empty, only ASCII letters and digits and `.`, `_`, `/`,
-    `-`, and not starting with `-`. Any other name is not written into a command at all (the lines say `<branch>`
-    and the text names the branch): no way of quoting is right in bash, PowerShell and cmd alike, and a name
-    that is taken the wrong way would run something else on the wrong branch."""
+    `-`, and not starting with `-`. Any other name is not written into a command at all (the word after
+    `--no-guess` is `<branch>`, for the person to fill in): no way of quoting is right in bash, PowerShell and cmd
+    alike, and a name that is taken the wrong way would run something else on the wrong branch."""
     return bool(s) and not s.startswith("-") and all((c.isascii() and c.isalnum()) or c in "._/-" for c in s)
+
+
+def shown(name: str) -> str:
+    """#1125: a branch name as the notes of `undo` / `warning` show it. Those strings may be pasted whole into bash,
+    cmd or PowerShell, and a branch name can come from someone else's repo, so a name that is not plain
+    (`plain_name`) shows with each character other than a letter or digit (of any script) or `.`, `_`, `/`, `-` as
+    `?`; the exact name is in the result (`into`). None of the characters kept is read by any of the three inside a
+    word: letters and digits beyond ASCII are bytes over 0x7f in UTF-8 (bash's special characters are ASCII), and
+    cmd's and PowerShell's special characters are ASCII punctuation plus, in PowerShell, Unicode dashes, quotes and
+    spaces, none of them a letter or digit. `?` is a wildcard only in a word that is run, and a line with a name in
+    it is either a note, which starts with `#` (see `back_out_text`), or a command, where only plain names go."""
+    if plain_name(name):
+        return name
+    return "".join(c if c.isalnum() or c in "._/-" else MASK for c in name) or MASK
 
 
 def back_out_text(repo: Path, name: str, word: str, head: str, frm: str) -> str:
     """#1125: how to take a merge back, for the person to read (nothing here runs it); shared by `undo` and by the
-    warning of a merge that landed elsewhere than confirmed. `name` is the branch for the sentences (never in a
-    command), `word` what the commands have (the plain name, or `<branch>` for the person to fill in). Two lines, one
-    of them: each is one line joined by `&&`, because pasted lines run one after the other whatever the one before
-    did, and a bare `reset --keep` acts on whatever is checked out; both `switch` with `--no-guess` (no tracking
-    branch made from a remote one). Line 1, `revert -m 1`, drops no commit whatever came since, but git counts the
-    branch as merged afterwards, and a conflict with later commits stops it (`git revert --abort`). Line 2,
-    `reset --keep` to `frm` (the merge's first parent), checks first that the branch is not past the merge commit
-    `head` (HEAD is an ancestor of it), so it stops after line 1 and when there are new commits."""
-    g, h = f'git -C "{repo}"', head[:12]
-    return (f"run ONE of the two lines below, not both; they join commands with `&&`, which Windows PowerShell 5.1 "
-            f"does not take: there split the line at each `&&`, run the first part, then each next part only when "
-            f"the one before worked (只运行下面两行里的一行，二选一；用了 `&&`，Windows PowerShell 5.1 不认它，"
-            f"在那里把这一行在每个 `&&` 处拆开，先跑前一段，成功了再跑后一段). Line 1 loses no commit, also if "
-            f"{name} has new commits since; but git then still counts the merged branch as merged, so merging it "
-            f"again later does not bring these changes back until this revert is reverted; if it stops on a "
-            f"conflict, `git revert --abort` goes back (第一行不丢提交，之后有新提交也行；但之后 git 仍认为那个"
-            f"分支已合入，再合同一个分支不会带回这批改动，要先撤销这次 revert；因冲突停住时用 `git revert "
-            f"--abort` 退回去):\n"
+    warning of a merge that landed elsewhere than confirmed. `name` is the branch as the notes show it (`shown`),
+    `word` what the commands have (the plain name, or `<branch>` for the person to fill in). Text and commands are
+    one string that may be pasted whole, so each note line starts with `#` (a comment in bash and PowerShell; in cmd
+    an unknown command, after which `&&` runs nothing) and has no `<`, `>`, `|`, `^`, `%`, `!` or single `&`. It
+    continues a note line the caller began with `# `. Two lines, one of them: each is one line joined by `&&`,
+    because pasted lines run one after the other whatever the one before did, and a bare `reset --keep` acts on
+    whatever is checked out; both `switch` with `--no-guess` (no tracking branch made from a remote one). Line 1,
+    `revert -m 1`, drops no commit whatever came since, but git counts the branch as merged afterwards, and a
+    conflict with later commits stops it (`git revert --abort`). Line 2, `reset --keep` to `frm` (the merge's first
+    parent), checks first that HEAD is an ancestor of the merge commit `head`: it stops at that check when the branch
+    has commits after the merge (line 1's revert is one), at the switch while line 1's revert is stopped on a
+    conflict (git refuses to switch then), and moves a branch already put back before the merge to `frm`."""
+    g, h, f = f'git -C "{repo}"', head[:12], frm[:12]
+    return (f"run ONE of the two git lines below, not both (lines starting with # are notes); they join commands "
+            f"with `&&`, which Windows PowerShell 5.1 does not take: there split the line at each `&&`, run the first "
+            f"part, then each next part only when the one before worked (只运行下面两行 git 命令里的一行，二选一，"
+            f"以 # 开头的是说明；用了 `&&`，Windows PowerShell 5.1 不认它，在那里把这一行在每个 `&&` 处拆开，"
+            f"先跑前一段，成功了再跑后一段). Line 1 loses no commit, also if {name} has new commits since; but git "
+            f"then still counts the merged branch as merged, so merging it again later does not bring these changes "
+            f"back until this revert is reverted; if it stops on a conflict, `git revert --abort` goes back "
+            f"(第一行不丢提交，{name} 之后有新提交也行；但之后 git 仍认为那个分支已合入，再合同一个分支不会带回"
+            f"这批改动，要先撤销这次 revert；因冲突停住时用 `git revert --abort` 退回去):\n"
             f"{g} switch --no-guess {word} && {g} revert --no-edit -m 1 {head}\n"
-            f"Line 2 goes back to before the merge ({h}) and keeps uncommitted edits; it stops by itself at the "
-            f"check when {name} has other commits since, or line 1 ran "
-            f"(第二行回到合并之前，未提交的改动保留；分支上之后有了别的提交、或已经跑过第一行时，它会自己停在检查处):\n"
+            f"# Line 2 puts {name} back at {f}, the commit before the merge, and keeps uncommitted edits. It checks "
+            f"first that {name} is not past the merge commit {h}: when it has commits after the merge (the revert of "
+            f"line 1 is one), the check fails and nothing is reset; while the revert of line 1 is stopped on a "
+            f"conflict, its switch fails already. If {name} was put back to before the merge already, the check "
+            f"passes and the line moves it to {f}, which drops none of its commits "
+            f"(第二行把 {name} 放回合并之前的提交 {f}，未提交的改动保留。它先检查 {name} 没有越过合并提交 {h}："
+            f"合并之后有了提交（第一行的 revert 也算）时检查不通过，什么也不重置；第一行的 revert 因冲突停着时，"
+            f"它的 switch 就会失败。{name} 已经被退回到合并之前时，检查会通过，这一行把它挪到 {f}，"
+            f"不丢它已有的提交):\n"
             f"{g} switch --no-guess {word} && {g} merge-base --is-ancestor HEAD {head} && {g} reset --keep {frm}")
 
 
 def _name_note(name: str) -> str:
-    """The sentence for a branch name that cannot go into a command (see `plain_name`)."""
-    return (f"the name of the branch ({name}) has characters that need quoting, so the lines say {PLACEHOLDER}: put "
-            f"the name there, quoted for the shell you use "
-            f"(分支名 {name} 带需要加引号的字符，命令里写成了 {PLACEHOLDER}，请把分支名按你用的 shell 加好引号填进去); ")
+    """The note for a branch name that does not go into the commands (see `plain_name`, `shown`)."""
+    odd = shown(name) != name
+    return ("the name of the branch is not only ASCII letters, digits and `. _ / -` (or it starts with `-`), so the "
+            "commands do not have it: the word after `--no-guess` is a placeholder; put the exact name there, quoted "
+            "for the shell you use; the exact name is `into` of this result"
+            + (", and here its other characters show as ?" if odd else "")
+            + " (分支名不只由 ASCII 字母、数字和 `. _ / -` 组成，或以 `-` 开头，所以没写进命令：命令里 `--no-guess` "
+            "后面那个词是占位；请把准确的分支名按你用的 shell 加好引号填进去，准确的名字就是这份结果的 `into`"
+            + ("，这里名字里的其余字符显示成 ?" if odd else "") + "); ")
+
+
+def _confirmed_note(target: str) -> str:
+    """Where the exact name of the confirmed branch is when `shown` changed it (the result's `into` is where the
+    merge went, which is not it then)."""
+    return ("" if shown(target) == target else
+            " (the exact name of the confirmed branch is `confirmed_into` in `merge.json` of this run; "
+            "确认过的分支的准确名字见这次运行 `merge.json` 里的 `confirmed_into`)")
 
 
 def way_back(repo: Path, into: str, head: str, frm: str) -> str:
     """`back_out_text` for one branch `into`: its name in the commands when it is plain, else `<branch>` and a note."""
     if plain_name(into):
         return back_out_text(repo, into, into, head, frm)
-    return _name_note(into) + back_out_text(repo, into, PLACEHOLDER, head, frm)
+    return _name_note(into) + back_out_text(repo, shown(into), PLACEHOLDER, head, frm)
 
 
 def undo_text(repo: Path, into: str, head: str, frm: str) -> str:
-    """#1125: the `undo` of a merge that went where it was confirmed: it names the branch and the merge commit, then
-    `way_back`. Ends with the `reset --keep` line."""
-    return (f"merged into branch {into} as merge commit {head[:12]} "
-            f"(这次合并落在分支 {into} 上，合并提交 {head[:12]}); to take it back, " + way_back(repo, into, head, frm))
+    """#1125: the `undo` of a merge that went where it was confirmed: it names the branch (`shown`) and the merge
+    commit, then `way_back`. Starts with `# ` (a note line, see `back_out_text`); ends with the `reset --keep` line."""
+    s = shown(into)
+    return (f"# merged into branch {s} as merge commit {head[:12]} "
+            f"(这次合并落在分支 {s} 上，合并提交 {head[:12]}); to take it back, " + way_back(repo, into, head, frm))
 
 
 def already_in(repo: Path, sha: str, target: str, head0: str) -> str | None:
@@ -646,31 +685,40 @@ def landed(repo: Path, sha: str, target: str, head0: str, patterns: list[str], m
         if rc == 0 and not found and m_head and m_head != head0:
             if _git(repo, "merge-base", "--is-ancestor", sha, m_head)[0] == 0:
                 return None
+    # #1125: each warning is one string that may be pasted whole, like `undo`: it starts with `# ` (a note line, see
+    # `back_out_text`) and shows branch names through `shown`
     log = f"`git -C \"{repo}\" log --graph -5 --oneline --all`"
+    meant = f"it was meant for {shown(target)} at {head0[:12]}"
     if len(found) != 1:
         return {"into": "?", "from": None, "head": None, "warning": (
-            f"cannot confirm where the merge went (it was meant for {target} at {head0[:12]}): git does not show "
-            f"one merge commit made by this run (无法确认合并落在哪个分支，请自己看一眼): {log}")}
+            f"# cannot confirm where the merge went ({meant}){_confirmed_note(target)}: git does not show one merge "
+            f"commit made by this run (无法确认合并落在哪个分支，请自己看一眼): {log}")}
     head, p1 = found[0][0], found[0][1]
     rc, refs = _git(repo, "for-each-ref", "--contains", head, "--format=%(refname:short)", "refs/heads/")
     branches = [x.strip() for x in refs.splitlines() if x.strip()] if rc == 0 else []
     if not branches:
         return {"into": "?", "from": p1, "head": head, "warning": (
-            f"cannot confirm where the merge went (it was meant for {target} at {head0[:12]}): no branch holds the "
-            f"merge commit {head[:12]}, which sits on {p1[:12]} (无法确认合并落在哪个分支，没有分支包含这个合并提交，"
+            f"# cannot confirm where the merge went ({meant}){_confirmed_note(target)}: no branch holds the merge "
+            f"commit {head[:12]}, which sits on {p1[:12]} (无法确认合并落在哪个分支，没有分支包含这个合并提交，"
             f"请自己看一眼): {log}")}
     if target in branches and p1 == head0:
         return {"into": target, "from": p1, "head": head, "warning": None}
-    into = target if target in branches else ", ".join(branches)
+    names = [target] if target in branches else branches
+    into = ", ".join(names)       # the result's `into`: the exact names
     prot = [b for b in branches if protected(repo, b, patterns)] if target not in branches else []
-    if "," not in into:
-        way = way_back(repo, into, head, p1)
-    else:    # several branches hold it: the person says which, and puts its name where the lines say <branch>
-        way = (f"check out the one of {into} you mean and put its name where the lines say {PLACEHOLDER}: "
-               + back_out_text(repo, "that branch", PLACEHOLDER, head, p1))
+    listed = ", ".join(shown(b) for b in names)
+    if len(names) == 1:   # by the count, not by a comma: a branch name may have one
+        way = way_back(repo, names[0], head, p1)
+    else:    # several branches hold it: the person says which, and puts its name in place of the placeholder
+        way = (f"check out the one of {listed} you mean; the word after `--no-guess` in the lines below is a "
+               f"placeholder: put the exact name of that branch there, quoted for the shell you use (the exact "
+               f"names are `into` of this result, joined by a comma and a space; 选出你指的那个分支并检出；下面命令里 "
+               f"`--no-guess` 后面那个词是占位，请把那个分支的准确名字按你用的 shell 加好引号填进去，准确的名字见"
+               f"这份结果的 `into`，用逗号加空格隔开); " + back_out_text(repo, "that branch", PLACEHOLDER, head, p1))
     return {"into": into, "from": p1, "head": head, "warning": (
-        f"the merge went into {into} on top of {p1[:12]}, not into {target} on top of {head0[:12]} as confirmed "
-        + (f"({', '.join(prot)} is protected) " if prot else "")
+        f"# the merge went into {listed} on top of {p1[:12]}, not into {shown(target)} on top of {head0[:12]} as "
+        f"confirmed" + _confirmed_note(target) + " "
+        + (f"(branch {', '.join(shown(b) for b in prot)} is protected) " if prot else "")
         + "(合并落在的分支或提交和确认过的不一样"
         + ("，落在了受保护的分支上" if prot else "")
         + f"，没有自动撤回，请自己看一眼): {log}; to undo it, {way}")}
