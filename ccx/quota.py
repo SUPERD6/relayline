@@ -293,7 +293,7 @@ def backfill(p) -> int:
         for x in lines:
             try:
                 ev = json.loads(x)
-            except ValueError:
+            except (ValueError, RecursionError):    # RecursionError: a line nested too deeply (#1148)
                 continue
             if isinstance(ev, dict):        # (#1019)
                 evs.append(ev)
@@ -457,7 +457,7 @@ def _probe_agent(p, agent: str) -> dict:
         for line in r.stdout.splitlines():
             try:
                 ev = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):    # RecursionError: a line nested too deeply (#1148)
                 continue
             if isinstance(ev, dict):        # `[]`, `3`, `null` are not events (#1109)
                 events.append(ev)

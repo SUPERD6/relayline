@@ -179,12 +179,12 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
         if line.startswith("{"):
             try:
                 events.append(json.loads(line))
-            except ValueError:
+            except (ValueError, RecursionError):    # RecursionError: a line nested too deeply (#1148)
                 continue
     if not events and s:
         try:
             whole = json.loads(s)
-        except ValueError:
+        except (ValueError, RecursionError):
             whole = None
         if isinstance(whole, dict):     # a list / number / null is not an event (#1099)
             events = [whole]
