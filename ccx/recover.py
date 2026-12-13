@@ -4,7 +4,8 @@ A sub-agent stopped mid-run (timeout, spending cap, `ccx stop`, Ctrl+C) prints n
 with turn.completed, Claude's with the result event. Its tokens were spent all the same, so they are read back from
 what is there: Claude's assistant events in the stream (or its transcript), Codex's session file (rollout). A run
 whose ccx process died leaves a record that says `running` forever; `sweep` closes it as interrupted, with that
-usage, so `ccx stats` counts it and `ccx resume` continues it.
+usage, so `ccx stats` counts it and `ccx resume` continues it. A run whose closer died after the final record but
+before its ledger row gets that row from `sweep` too (#1132).
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from pathlib import Path
 
 from . import ledger
 from .config import Paths, codex_home
-from .runners import ccx_alive, usage_dict
+from .runners import ccx_alive, pid_alive, same_process, usage_dict
 
 STALE_SEC = 600            # no heartbeat for this long, and liveness can't be checked: the run is gone
 SWEEP_DAYS = 14            # only runs this young are looked at
@@ -172,9 +173,55 @@ def _gone(rec: dict, run_dir: Path, now: float) -> bool:
     return bool(beats) and now - max(beats) > STALE_SEC
 
 
+def _holder_gone(run_dir: Path, held: Path, lock: dict, now: float) -> bool:
+    """#1132: is the process that claimed closing this run (final.lock) gone? On this machine its number and start say
+    so (#1045: a number taken over later is not it). Anything else (another machine): untouched for STALE_SEC, the
+    sweep's rule for a run that cannot be asked; for a claim of the run's own ccx (`by` run), which beats until its
+    row is written, the claim or the heartbeat, whichever is newer. A sweep's or `ccx stop`'s claim is judged by its
+    own age only (the run's heartbeat is not theirs)."""
+    pid = lock.get("pid")
+    if pid and lock.get("host") == socket.gethostname():
+        return not pid_alive(pid) or not same_process(pid, lock.get("start"))
+    try:
+        seen = [f.stat().st_mtime for f in (held, *([run_dir / "beat"] if lock.get("by") == "run" else []))
+                if f.exists()]
+    except OSError:
+        return False
+    return bool(seen) and now - max(seen) > STALE_SEC
+
+
+def _row_owed(run_dir: Path, now: float) -> bool:
+    """#1132: asked of a final record with no ledger row: did its closer claim final.lock (every closer writes the row
+    right after the record) and is it gone? A final record nobody claimed (one that never gets a row) is not owed one."""
+    held = ledger.final_holder(run_dir)
+    # only a claim made by this version (it has `host`) and no `final.row`: a closer that wrote its row marks it, so
+    # a row someone took out of the ledger, a replaced ledger or a damaged line does not make the sweep write one
+    return (bool(held) and "host" in held[1] and not (run_dir / "final.row").exists()
+            and _holder_gone(run_dir, *held, now))
+
+
+def row_missing(p: Paths, run_id: str) -> bool:
+    """#1132: a closed run that is owed its ledger row (see _row_owed) and still has none after the sweep tried: writing
+    it failed (its run.json makes the row fail, e.g. a field of the wrong shape), the ledger lock was busy, or the run
+    is older than SWEEP_DAYS."""
+    run_dir = p.runs / run_id
+    try:
+        rec = ledger.load_run(p, run_id)
+        return (rec.get("state") != "running" and _row_owed(run_dir, time.time())
+                and not any(r.get("run_id") == run_id and not r.get("type") for r in ledger.rows(p)))
+    except Exception:  # noqa: BLE001 — a hint only
+        return False
+
+
+ROW_NOTE = ("this run ended but its ledger row could not be written (its run.json may have a field of an unexpected "
+            "shape), so `ccx stats` and the spending caps do not count it; fix {dir}/run.json and run `ccx stats` again "
+            "(only runs of the last {days} days are filled in)")
+
+
 def sweep(p: Paths, now: float | None = None) -> list[str]:
     """Close every `running` record whose ccx process is gone (dead pid on this machine, or no heartbeat for
-    STALE_SEC) as interrupted. Cheap: only run folders with no ledger row are opened. Returns their ids."""
+    STALE_SEC) as interrupted, and (#1132) write the row of a closed run whose closer died before writing it. Cheap:
+    only run folders with no ledger row are opened. Returns their ids."""
     now = now or time.time()
     if not p.runs.exists():
         return []
@@ -188,9 +235,14 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
             rec = ledger.read_record(d / "run.json")
         except (OSError, ValueError):
             continue
-        if rec.get("state") != "running" or not _gone(rec, d, now):
-            continue
         try:
+            if rec.get("state") != "running":
+                # #1132: closed, but its closer died before the ledger row: write that row, once
+                if _row_owed(d, now) and _guarded(ledger.append_once, p, rec):
+                    out.append(d.name)
+                continue
+            if not _gone(rec, d, now):
+                continue
             if close_dead(p, d.name, "interrupted", "interrupted",
                           "its ccx process ended before the run finished (closed window, crash or kill); "
                           f"continue with `ccx resume {d.name}`", "sweep", attempt_kind="killed"):
@@ -198,3 +250,13 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
         except (OSError, ValueError, KeyError):
             continue
     return out
+
+
+def _guarded(fn, *args):
+    """#1132: the sweep's write of an owed row. A record whose run.json makes it fail every time (a field of the wrong
+    shape) is skipped, never the command the sweep runs inside (`ccx stats`, `show`, `resume`, `q`); `ccx show` says
+    the row is missing (`ledger_row_missing`). Ctrl+C is not caught."""
+    try:
+        return fn(*args)
+    except Exception:  # noqa: BLE001 — skip this record only; see the docstring
+        return None
