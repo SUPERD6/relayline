@@ -536,45 +536,63 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     return {**out, "merged": True, "head": where["head"], "into": where["into"], "warning": where["warning"], **note}
 
 
-def _word(s: str) -> str:
-    """A branch name as one shell word, written for bash: bare when it has only plain characters, else in single
-    quotes (literal in bash and in PowerShell; a `'` inside is `'\\''`). A ref name may hold `$`, a backtick or a
-    quote. (A name starting with `-` cannot be made by `git branch` or `git switch -c`; if a plumbing command made
-    one, `git switch` reads it as an option and fails, which stops the `&&` line before anything else runs.)"""
-    if s and all(c.isalnum() or c in "._/+@=:,-" for c in s):
-        return s
-    return "'" + s.replace("'", "'\\''") + "'"
+PLACEHOLDER = "<branch>"
+
+
+def plain_name(s: str) -> bool:
+    """Can this branch name go into a command as it is: not empty, only ASCII letters and digits and `.`, `_`, `/`,
+    `-`, and not starting with `-`. Any other name is not written into a command at all (the lines say `<branch>`
+    and the text names the branch): no way of quoting is right in bash, PowerShell and cmd alike, and a name
+    that is taken the wrong way would run something else on the wrong branch."""
+    return bool(s) and not s.startswith("-") and all((c.isascii() and c.isalnum()) or c in "._/-" for c in s)
 
 
 def back_out_text(repo: Path, name: str, word: str, head: str, frm: str) -> str:
     """#1125: how to take a merge back, for the person to read (nothing here runs it); shared by `undo` and by the
-    warning of a merge that landed elsewhere than confirmed. `name` is the branch for the sentences, `word` the same
-    as an argument (`<branch>` when the merge is on several and the person picks). Two lines, one of them: each is
-    one `switch && ...` line, because pasted lines run one after the other whatever the one before did, and a bare
-    `reset --keep` acts on whatever is checked out. Line 1, `revert -m 1`, drops no commit whatever came since, but
-    git counts the branch as merged afterwards, and a conflict with later commits stops it (`git revert --abort`).
-    Line 2, `reset --keep`, only while the branch still ends at the merge commit `head`, on top of `frm`."""
+    warning of a merge that landed elsewhere than confirmed. `name` is the branch for the sentences (never in a
+    command), `word` what the commands have (the plain name, or `<branch>` for the person to fill in). Two lines, one
+    of them: each is one line joined by `&&`, because pasted lines run one after the other whatever the one before
+    did, and a bare `reset --keep` acts on whatever is checked out; both `switch` with `--no-guess` (no tracking
+    branch made from a remote one). Line 1, `revert -m 1`, drops no commit whatever came since, but git counts the
+    branch as merged afterwards, and a conflict with later commits stops it (`git revert --abort`). Line 2,
+    `reset --keep` to `frm` (the merge's first parent), checks first that the branch is not past the merge commit
+    `head` (HEAD is an ancestor of it), so it stops after line 1 and when there are new commits."""
     g, h = f'git -C "{repo}"', head[:12]
-    return (f"run ONE of the two lines below, not both; they use `&&`, which Windows PowerShell 5.1 does not take: "
-            f"there run the two parts one after the other, the second only when the first worked "
-            f"(只运行下面两行里的一行，二选一；用了 `&&`，Windows PowerShell 5.1 不认它，在那里分两步跑，"
-            f"前一步成功了才跑后一步). Line 1 loses no commit, also if {name} has new commits since; but git then "
-            f"still counts the merged branch as merged, so merging it again later does not bring these changes back "
-            f"until this revert is reverted (第一行不丢提交，之后有新提交也行；但之后 git 仍认为那个分支已合入，"
-            f"再合同一个分支不会带回这批改动，要先撤销这次 revert):\n"
-            f"{g} switch {word} && {g} revert --no-edit -m 1 {head}\n"
-            f"Line 2 only while {name} still ends at {h} (`{g} rev-parse {word}` prints it; nothing was committed "
-            f"there since): it goes back to before the merge and keeps uncommitted edits "
-            f"(第二行只在分支还停在这次合并提交上才用，回到合并之前，未提交的改动保留):\n"
-            f"{g} switch {word} && {g} reset --keep {frm}")
+    return (f"run ONE of the two lines below, not both; they join commands with `&&`, which Windows PowerShell 5.1 "
+            f"does not take: there split the line at each `&&`, run the first part, then each next part only when "
+            f"the one before worked (只运行下面两行里的一行，二选一；用了 `&&`，Windows PowerShell 5.1 不认它，"
+            f"在那里把这一行在每个 `&&` 处拆开，先跑前一段，成功了再跑后一段). Line 1 loses no commit, also if "
+            f"{name} has new commits since; but git then still counts the merged branch as merged, so merging it "
+            f"again later does not bring these changes back until this revert is reverted; if it stops on a "
+            f"conflict, `git revert --abort` goes back (第一行不丢提交，之后有新提交也行；但之后 git 仍认为那个"
+            f"分支已合入，再合同一个分支不会带回这批改动，要先撤销这次 revert；因冲突停住时用 `git revert "
+            f"--abort` 退回去):\n"
+            f"{g} switch --no-guess {word} && {g} revert --no-edit -m 1 {head}\n"
+            f"Line 2 goes back to before the merge ({h}) and keeps uncommitted edits; it stops by itself at the "
+            f"check when {name} has other commits since, or line 1 ran "
+            f"(第二行回到合并之前，未提交的改动保留；分支上之后有了别的提交、或已经跑过第一行时，它会自己停在检查处):\n"
+            f"{g} switch --no-guess {word} && {g} merge-base --is-ancestor HEAD {head} && {g} reset --keep {frm}")
+
+
+def _name_note(name: str) -> str:
+    """The sentence for a branch name that cannot go into a command (see `plain_name`)."""
+    return (f"the name of the branch ({name}) has characters that need quoting, so the lines say {PLACEHOLDER}: put "
+            f"the name there, quoted for the shell you use "
+            f"(分支名 {name} 带需要加引号的字符，命令里写成了 {PLACEHOLDER}，请把分支名按你用的 shell 加好引号填进去); ")
+
+
+def way_back(repo: Path, into: str, head: str, frm: str) -> str:
+    """`back_out_text` for one branch `into`: its name in the commands when it is plain, else `<branch>` and a note."""
+    if plain_name(into):
+        return back_out_text(repo, into, into, head, frm)
+    return _name_note(into) + back_out_text(repo, into, PLACEHOLDER, head, frm)
 
 
 def undo_text(repo: Path, into: str, head: str, frm: str) -> str:
     """#1125: the `undo` of a merge that went where it was confirmed: it names the branch and the merge commit, then
-    `back_out_text`. Ends with the `reset --keep` line."""
+    `way_back`. Ends with the `reset --keep` line."""
     return (f"merged into branch {into} as merge commit {head[:12]} "
-            f"(这次合并落在分支 {into} 上，合并提交 {head[:12]}); to take it back, "
-            + back_out_text(repo, into, _word(into), head, frm))
+            f"(这次合并落在分支 {into} 上，合并提交 {head[:12]}); to take it back, " + way_back(repo, into, head, frm))
 
 
 def already_in(repo: Path, sha: str, target: str, head0: str) -> str | None:
@@ -646,10 +664,10 @@ def landed(repo: Path, sha: str, target: str, head0: str, patterns: list[str], m
     into = target if target in branches else ", ".join(branches)
     prot = [b for b in branches if protected(repo, b, patterns)] if target not in branches else []
     if "," not in into:
-        way = back_out_text(repo, into, _word(into), head, p1)
+        way = way_back(repo, into, head, p1)
     else:    # several branches hold it: the person says which, and puts its name where the lines say <branch>
-        way = (f"check out the one of {into} you mean and put its name where the lines say <branch>: "
-               + back_out_text(repo, "that branch", "<branch>", head, p1))
+        way = (f"check out the one of {into} you mean and put its name where the lines say {PLACEHOLDER}: "
+               + back_out_text(repo, "that branch", PLACEHOLDER, head, p1))
     return {"into": into, "from": p1, "head": head, "warning": (
         f"the merge went into {into} on top of {p1[:12]}, not into {target} on top of {head0[:12]} as confirmed "
         + (f"({', '.join(prot)} is protected) " if prot else "")
