@@ -1684,9 +1684,9 @@ def register(sub) -> None:
                    "ccx resume --budget")
     adv.add_argument("--max-usd", type=float, metavar="USD", help="stop this whole delegation (rungs, review, fix "
                      "round) once it has spent USD, API-equivalent; checked between steps, so a running attempt "
-                     "finishes (default [run] max_usd, 0 = no limit); an attempt that used tokens but "
-                     "no price could be worked out for counts as unknown, not stopped: the cap then holds for the "
-                     "known part only, and the preview and receipt say so")
+                     "finishes (default [run] max_usd, 0 = no limit); an attempt with no price that used "
+                     "tokens, or ran and reported no usage, counts as unknown, not stopped: the cap then holds for "
+                     "the known part only, and the preview and receipt say so")
     adv.add_argument("--parallel", action="store_true", help="tell it explicitly to use sub-agents for independent "
                    "parts (only with this flag: a brief that lists several items does not add it)")
     r.add_argument("--review", choices=["auto", "on", "off"], default="auto", help="independent review of the diff "

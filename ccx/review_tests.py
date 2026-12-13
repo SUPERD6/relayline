@@ -286,7 +286,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                                         fallback=False, review="off", allow_subagents=False, ephemeral=True,
                                         share_context="off", finish_note=FINISH, label=f"review:{record['run_id']}"), p)
                 out["usd"] = round(out["usd"] + sum(a.get("ae_usd") or 0 for a in rev.get("attempts", [])), 6)
-                n_unpriced = sum(1 for a in rev.get("attempts", []) if learn.used_tokens_unpriced(a))
+                n_unpriced = sum(1 for a in rev.get("attempts", []) if learn.cost_unknown(a))
                 if n_unpriced and req.max_usd is not None:          # #1060: only with a cap (the receipt's marker)
                     out["usd_unknown"] = out.get("usd_unknown", 0) + n_unpriced
                 costs = [a.get("cost_usd") for a in rev.get("attempts", [])]

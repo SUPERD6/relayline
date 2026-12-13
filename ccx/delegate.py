@@ -103,7 +103,7 @@ class Request:
     merge_of: str | None = None     # a follow-up / spun-off run of a merged run (`ccx batch --merge`): that run's id
     max_usd: float | None = None    # P0-15 --max-usd: cap on this whole delegation (attempts, review, fix round)
     chain_usd: float = 0.0          # what the chain spent before this run (a fix round: its first run + review)
-    chain_unknown: int = 0          # #1060: attempts of those earlier runs that used tokens but have no price
+    chain_unknown: int = 0          # #1060: attempts of those earlier runs whose cost is unknown (learn.cost_unknown)
     user_task: str | None = None    # original task, before role/project wrapping; explicit callers may supply it
     user_words_file: str | None = None  # explicit original wording; otherwise opt-in Claude transcript
     brief_warnings: list[dict[str, str]] | None = None  # additive, advisory dispatch diagnostics
@@ -194,17 +194,19 @@ def _capped(req: Request, record: dict, before: str) -> bool:
 
 
 UNPRICED_NOTE = ("--max-usd counts only attempts with a known price: {n} attempt(s) cost unknown (they used tokens, "
-                 "no price could be worked out for them), so the cap holds for the ${known:.4f} known part only / "
-                 "{n} 次尝试的费用未知（用了 token 但没算出价格），上限只按已知的 ${known:.4f} 计算")
+                 "or ran but no usage was read back, and no price could be worked out for them), so the cap holds "
+                 "for the ${known:.4f} known part only / "
+                 "{n} 次尝试的费用未知（用了 token，或跑过但没读到用量，且没算出价格），上限只按已知的 ${known:.4f} 计算")
 
 
 KEY_UNPRICED = "max_usd_unpriced"
 
 
 def _unknown(record: dict) -> int:
-    """#1060: this run's attempts (and its review's) that used tokens but have no price (`ae_usd` None). An attempt
-    that never started or reported no usage is not "unpriced": it cost nothing we could price."""
-    return (sum(1 for a in record.get("attempts") or [] if learn.used_tokens_unpriced(a))
+    """#1060, #1124: this run's attempts (and its review's) whose cost is unknown by `learn.cost_unknown`: no price
+    (`ae_usd` None) and tokens used, or the attempt ran and no usage was read back. One that never started, or that
+    the service refused on the spot (quota, auth) with no usage, is not counted: nothing was there to price."""
+    return (sum(1 for a in record.get("attempts") or [] if learn.cost_unknown(a))
             + int((record.get("review") or {}).get("usd_unknown") or 0))
 
 

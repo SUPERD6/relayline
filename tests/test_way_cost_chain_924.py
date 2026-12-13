@@ -139,9 +139,10 @@ class TestUnknownCost(unittest.TestCase):
             def runner(**kw):
                 for rid, label in (("r1", ""), ("r2", "review:r1")):
                     ledger.append(p, {"run_id": rid, "label": label, "attempts":
-                                      [{"agent": "codex", "ae_usd": None, "seconds": 1, "usage": {}}]})
+                                      [{"agent": "codex", "ae_usd": None, "seconds": 1, "usage": {},
+                                        "started_at": "2026-12-12T00:00:00.000+00:00"}]})   # #1124: ran, no usage
                 return {"run_id": "r1", "to": "codex", "ok": True, "result": {"status": "done"},
-                        "attempts": [{"ae_usd": None}]}
+                        "attempts": [{"ae_usd": None, "usage": {}, "started_at": "2026-12-12T00:00:00.000+00:00"}]}
 
             out = ways.run(p, "task", {"way": "solo", "roles": {"builder": "codex"}}, cwd=Path(t), runner=runner)
         self.assertEqual((out["cost_chain"]["ae_usd"], out["cost_chain"]["missing_cost_n"]), (None, 2))

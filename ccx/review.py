@@ -966,7 +966,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc,
                     covers=covers or _covers(chk or None, cwd, snap, edited, diff))
-    usd, tried, unknown = 0.0, [], 0          # unknown (#1060): reviewer attempts that used tokens but have no price
+    usd, tried, unknown = 0.0, [], 0          # unknown (#1060, #1124): attempts with no price, learn.cost_unknown
     for agent, model, effort in cands[:2]:
         if cancel is not None and cancel.is_set():
             return
@@ -974,7 +974,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
                           ephemeral=True, label=f"review:{record['run_id']}"), p)
         usd += sum(a.get("ae_usd") or 0 for a in rev.get("attempts", []))
-        unknown += sum(1 for a in rev.get("attempts", []) if learn.used_tokens_unpriced(a))
+        unknown += sum(1 for a in rev.get("attempts", []) if learn.cost_unknown(a))
         tried.append(f"{agent}:{model}:{effort}")
         v = rv.verdict(rev.get("result")) if rev.get("ok") else {"verdict": "not-run", "issues": [],
                                                                  "summary": (rev.get("error") or "")[:300],
@@ -1000,7 +1000,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                    brief=ctext, caller="ccx-review", escalate=False, fallback=False, review="off",
                                    allow_subagents=False, ephemeral=True, label=f"review:{record['run_id']}"), p)
                 usd += sum(a.get("ae_usd") or 0 for a in crev.get("attempts", []))
-                unknown += sum(1 for a in crev.get("attempts", []) if learn.used_tokens_unpriced(a))
+                unknown += sum(1 for a in crev.get("attempts", []) if learn.cost_unknown(a))
                 tried.append(f"{agent}:{model}:{effort}")
                 cv = rv.verdict(crev.get("result")) if crev.get("ok") else {
                     "verdict": "not-run", "error": (crev.get("error") or "all reviewers failed")[:300]}
