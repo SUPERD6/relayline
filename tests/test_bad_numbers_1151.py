@@ -100,8 +100,10 @@ class TestSpentToday(Base):
 
 
 class TestTokenSums(Base):
+    TS = 1_800_000_000.0          # one fixed time: two records made apart must not differ in `ts` (CI clocks are fine)
+
     def record(self, out):
-        return {"run_id": "x", "to": "codex", "ts": time.time(),
+        return {"run_id": "x", "to": "codex", "ts": self.TS,
                 "attempts": [{"agent": "codex", "rung": "codex:gpt-5", "seconds": 1.0,
                               "usage": {"input_tokens": 10, "output_tokens": out}}]}
 
