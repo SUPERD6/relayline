@@ -15,6 +15,7 @@ from .. import lanes, ledger, queue as wq
 from ..config import load_config, paths
 from ..delegate import Request, compact, run, verify
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
+from ..learn import cost_unknown
 from ..modes import resolve_mode
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve
@@ -280,7 +281,7 @@ def _item_cost(rec: dict) -> float:
 
 def _unpriced(row: dict) -> bool:
     """A ledger row or attempt that used tokens but has no price: its cost is unknown, not zero."""
-    return row.get("ae_usd") is None and any((row.get("usage") or {}).values())
+    return cost_unknown(row)                            # #1124: the one rule, shared with `ccx way` and the receipt
 
 
 def _cost_unknown(p, rec: dict) -> bool:

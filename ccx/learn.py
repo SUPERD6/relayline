@@ -322,6 +322,19 @@ def used_tokens_unpriced(attempt: dict) -> bool:
         isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 for v in use.values())
 
 
+def cost_unknown(attempt: object) -> bool:
+    """#1124: `used_tokens_unpriced` for a record read off disk, which may be damaged. The one rule for "this attempt's
+    cost is unknown" (`ccx way`'s `missing_cost_n`, the queue's mark, the `--max-usd` receipt). An item that is not an
+    object is not an attempt (False); a `usage` that is not an object cannot be read, so an attempt with no price then
+    counts as unknown (it may have used tokens) instead of stopping the caller."""
+    if not isinstance(attempt, dict):
+        return False
+    try:
+        return used_tokens_unpriced(attempt)
+    except AttributeError:
+        return attempt.get("ae_usd") is None
+
+
 def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = None,
               requests: list[dict] | None = None) -> float | None:
     """API-equivalent USD for one attempt from the routing price table (None if the model is unknown); `ts` (when

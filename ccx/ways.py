@@ -293,14 +293,23 @@ def _missing(n: int) -> dict:
     return {"missing_cost_n": n} if n else {}
 
 
+def _unknown_n(attempts: list[dict]) -> int:
+    """#1124: attempts whose cost is unknown: they used tokens but no price could be worked out (`learn.cost_unknown`,
+    the one rule shared with the queue and the `--max-usd` receipt). One that never started or reported no usage cost
+    nothing that could be priced, so it is not counted."""
+    from .learn import cost_unknown
+    return sum(cost_unknown(a) for a in attempts)
+
+
 def _unpriced_attempts(p: Paths, row: dict) -> int:
     """Attempts with no known cost behind one ledger row. The row only adds up the known ones, so ask the record."""
     from . import ledger
+    from .learn import cost_unknown
     try:
         atts = _attempts(ledger.load_run(p, str(row.get("run_id"))))
-    except (OSError, ValueError):                       # no record: all the row can say
-        return (row.get("attempts") or 1) if row.get("ae_usd") is None else 0
-    return sum(a.get("ae_usd") is None for a in atts)
+    except (OSError, ValueError):                       # no record: all the row can say (its usage sums the attempts)
+        return (row.get("attempts") or 1) if cost_unknown(row) else 0
+    return _unknown_n(atts)
 
 
 def _whole(p: Paths, ids: list[str], steps: list[dict]) -> dict:
@@ -353,7 +362,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
         out["steps"].append({"step": name, "run_id": rec.get("run_id"), "agent": rec.get("to"),
                              "ok": rec.get("ok"), "status": (rec.get("result") or {}).get("status"),
                              "usd": round(_usd(rec), 6),
-                             **_missing(sum(a.get("ae_usd") is None for a in _attempts(rec)))})
+                             **_missing(_unknown_n(_attempts(rec)))})
         return rec
 
     def stopped(name: str, rec: dict) -> bool:

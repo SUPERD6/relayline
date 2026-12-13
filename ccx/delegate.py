@@ -204,7 +204,7 @@ KEY_UNPRICED = "max_usd_unpriced"
 def _unknown(record: dict) -> int:
     """#1060: this run's attempts (and its review's) that used tokens but have no price (`ae_usd` None). An attempt
     that never started or reported no usage is not "unpriced": it cost nothing we could price."""
-    return (sum(1 for a in record.get("attempts") or [] if learn.used_tokens_unpriced(a))
+    return (sum(1 for a in record.get("attempts") or [] if learn.cost_unknown(a))
             + int((record.get("review") or {}).get("usd_unknown") or 0))
 
 

@@ -32,7 +32,7 @@ def _go(plan=(0.05,), build=(0.1,), accept=(0.02,), plan_status="done"):
             else:
                 costs, res = build, {"status": "done", "summary": "built"}
             return {"run_id": f"r{n[0]}", "to": kw["to"], "cwd": str(tmp), "ok": True, "result": res,
-                    "attempts": [{"ae_usd": c} for c in costs]}
+                    "attempts": [{"ae_usd": c, "usage": {"input_tokens": 5}} for c in costs]}   # #1124: used tokens
 
         out = ways.run(p, "task", PLAN_BUILD, cwd=tmp, runner=runner)
         saved = json.loads((p.state / "ways" / f"{out['id']}.json").read_text(encoding="utf-8"))
