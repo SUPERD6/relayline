@@ -62,6 +62,19 @@ def _ae(p: Paths, agent: str, model: str, u: dict, ts: float | None = None,
     return v or 0.0
 
 
+def _dated(ts) -> bool:
+    """Whether a ledger row's `ts` is a number `_day` can turn into a date. `inf` (it passed `>= since`), a huge integer
+    or float, a string: the row cannot be placed in a day and is left out of the report (#1151), as a missing `ts`
+    and a `NaN` always were."""
+    if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+        return False
+    try:
+        time.localtime(ts)
+    except (OverflowError, OSError, ValueError):
+        return False
+    return True
+
+
 def _day(ts: float) -> str:
     return time.strftime("%Y-%m-%d", time.localtime(ts))
 
@@ -101,7 +114,7 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
     since = time.time() - days * 86400
     cfg = load_config(p)
     billing = ledger.billing_config(cfg)
-    rows = [r for r in ledger.rows(p) if (r.get("ts") or 0) >= since]
+    rows = [r for r in ledger.rows(p) if _dated(r.get("ts")) and r["ts"] >= since]
     runs = [r for r in rows if not r.get("type")]
     verdicts = {r["run_id"]: r["ok"] for r in rows if r.get("type") == "verify"}      # the last one wins
     soft = {r["run_id"]: bool(r.get("soft")) for r in rows if r.get("type") == "verify"}
