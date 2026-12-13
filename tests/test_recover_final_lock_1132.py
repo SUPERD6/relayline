@@ -95,6 +95,15 @@ class TestRowNeverWritten(FinalLockEnv):
         self.assertEqual(recover.sweep(self.p), [])
         self.assertEqual(self.rows(rid), [])
 
+    def test_a_damaged_claim_is_left_alone(self):
+        # empty (died mid-write), not an object, or a process number that is not one: no row, and no command fails
+        for text in ("", '"host"', json.dumps({"by": "run", "pid": "x", "host": HOST})):
+            rid, d = self.run_dir("finished", _dead_pid())
+            (d / "final.lock").write_text(text, encoding="utf-8")
+            self.assertEqual(recover.sweep(self.p), [], text)
+            self.assertEqual(self.rows(rid), [], text)
+            self.assertEqual(self.ccx("show", rid).returncode, 0, text)
+
     def test_append_once_twice(self):
         rid, _ = self.run_dir("finished", _dead_pid())
         rec = ledger.load_run(self.p, rid)
