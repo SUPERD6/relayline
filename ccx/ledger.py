@@ -575,8 +575,16 @@ def _usage_readable(rec: dict) -> bool:
     """Whether every number `repair` and the ledger row take from this run is an ordinary finite one (#1119): the
     attempts' `usage` values (all keys: the row sums every one) and `codex_total`. `inf`/`NaN` would set the session's
     running total out of reach of every later run, a string or list raises a ValueError (not a run's shape error:
-    a wrong config is one too). A bool is not a number; None is only taken where the sums skip it."""
+    a wrong config is one too). A bool is not a number; None is only taken where the sums skip it. The run's `ts`
+    (a NaN makes the sort by it unreliable) and each attempt's `ae_usd` (it reaches `ae_before`/`ae_after` as
+    Infinity/NaN) are not to be `inf`/`NaN` either (#1145); a missing or None `ts` and `ae_usd: None` are as before."""
+    ts = rec.get("ts")
+    if isinstance(ts, float) and not math.isfinite(ts):
+        return False
     for a in rec.get("attempts", []):
+        ae = a.get("ae_usd")
+        if isinstance(ae, float) and not math.isfinite(ae):
+            return False
         for key in ("usage", "codex_total"):
             v = a.get(key)
             if not isinstance(v, dict):
