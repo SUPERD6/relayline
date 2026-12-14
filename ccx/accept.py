@@ -745,7 +745,7 @@ def _elsewhere(p, root: Path, row: dict, event: dict, where: dict, target: str, 
     """The merge is not in `target` on top of `tip`: the project was switched (or `target` moved) in the moment before
     `git merge` looked. Told, with how to take it out; not touched: nobody confirmed that branch."""
     into, head, prev = where["into"], where["head"], where["from"]
-    _, ref = autonomy._git(root, "rev-parse", "--symbolic-full-name", into)     # git says heads/x when a tag x exists
+    _, ref = autonomy._git(root, "rev-parse", "--symbolic-full-name", into)
     one = head and prev and ref.startswith("refs/heads/")
     why = (f"the merge went into {into} on top of {str(prev)[:12]}, not into {target} on top of {tip[:12]} "
            "(合并落在了别处)" if one else

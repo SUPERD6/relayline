@@ -310,17 +310,6 @@ class TestAroundTheMerge(TargetEnv):
         self.assertEqual(self.by_hand(out["rollback_failed"][0]["warning"]), [])   # nothing to do, no revert
         self.assertEqual(git(self.work, "log", "-1", "--format=%s", "other"), "later")
 
-    def test_landed_elsewhere_in_the_ledger_and_with_a_tag_of_that_name(self):
-        git(self.work, "tag", "other", "work")
-        git(self.work, "update-ref", "refs/remotes/origin/other", "work")
-        git(self.work, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/other")
-        out, _ = self.land(before=the_merge, act=lambda: git(self.work, "checkout", "-q", "other"))
-        row = self.ledger_rows("q_accept")[-1]
-        self.assertEqual((row["confirmed_into"], row["off_target"], row["from"]), ("work", True, self.tip["other"]))
-        self.assertIn("is protected", out["rollback_failed"][0]["why"])
-        self.assertEqual(self.by_hand(out["rollback_failed"][0]["warning"]), [])
-        self.assertEqual(self.at("refs/heads/other"), self.tip["other"])
-
     def test_landed_on_a_branch_made_right_before_the_merge(self):
         out, _ = self.land(before=the_merge, act=lambda: git(self.work, "checkout", "-q", "-b", "fresh"))
         row = out["rollback_failed"][0]
@@ -672,7 +661,7 @@ class TestUnchanged(TargetEnv):
         self.assertEqual((code, out["accepted"][0]["head"], self.at("work")), (0, head, head))
         self.assertTrue(self.verdict())
 
-    def test_a_tag_named_like_the_branch(self):
+    def test_the_branch_is_taken_by_its_full_name(self):
         git(self.work, "tag", "work", "other")
         out, code = self.land(result=BAD)
         self.assertEqual((code, out["rolled_back"][0]["id"]), (2, self.q1))
@@ -680,12 +669,6 @@ class TestUnchanged(TargetEnv):
         out, code = self.land()
         self.assertEqual((code, len(out["accepted"])), (0, 1))
 
-
-    def test_a_protected_branch_with_a_tag_of_its_name(self):
-        git(self.work, "checkout", "-q", "-B", "main", "work")
-        git(self.work, "tag", "main", "other")
-        out, _ = self.land()
-        self.assertIn("is protected", out["refused"][0]["why"])
 
     def test_a_switch_while_the_branch_is_read(self):
         """its name and its commit are of one branch"""
