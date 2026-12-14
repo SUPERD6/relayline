@@ -404,6 +404,60 @@ class TestStopOnARecordThatCannotBeClosed(FinalLockEnv):
         self.assertEqual(len(self.rows(rid)), 1)
 
 
+BOOM = ("def boom(*a, **k):\n    raise OSError(28, 'No space left on device')\n")
+
+
+class TestStopWhenTheLedgerOrTheRecordFails(FinalLockEnv):
+    """Second review of #1165: what `ccx stop` says depends on how far closing got before it failed."""
+
+    def stop_with(self, rid, patch_lines):
+        code = f"from ccx import cli, ledger\n{BOOM}{patch_lines}\nraise SystemExit(cli.main(['stop', {rid!r}]))"
+        r = subprocess.run(_py(code), cwd=self.work, env=self.env, capture_output=True, text=True, encoding="utf-8",
+                           timeout=120)
+        self.assertNotIn("Traceback", r.stderr)
+        return r.returncode, json.loads(r.stdout)
+
+    def test_the_record_was_written_and_only_the_row_failed(self):
+        for dead_holder in (True, False):          # a takeover (append_once), and ccx stop's own first claim (append)
+            dead = self.dead_pid()
+            rid, d = self.run_dir("running", dead, {"by": "run", "pid": dead, "host": HOST} if dead_holder else None)
+            rc, out = self.stop_with(rid, "ledger.append = boom\nledger.append_once = boom")
+            self.assertEqual(rc, 0, out)
+            self.assertEqual((out["stopped"], out["state"], out["kind"], out["closed_by"]),
+                             (True, "stopped", "user_stopped", "ccx stop (its ccx process was gone)"), out)
+            self.assertNotIn("closing_failed", out)
+            self.assertIn("next sweep", out["ledger_row_missing"])
+            self.assertIn(str(recover.SWEEP_DAYS), out["ledger_row_missing"])
+            self.assertEqual((ledger.load_run(self.p, rid)["state"], self.rows(rid)), ("stopped", []))
+            self.assertEqual(recover.sweep(self.p), [rid])                  # the row comes with the next sweep
+            self.assertEqual(len(self.rows(rid)), 1)
+            self.assertNotIn("ledger_row_missing", json.loads(self.ccx("show", rid).stdout))
+
+    def test_the_record_could_not_be_written_and_it_is_not_a_field_shape_problem(self):
+        dead = self.dead_pid()
+        rid, d = self.run_dir("running", dead, {"by": "run", "pid": dead, "host": HOST})
+        rc, out = self.stop_with(rid, "ledger.write_record = boom")
+        self.assertEqual((rc, out["stopped"], out["state"], out["closed_by"]), (2, False, "running",
+                                                                              "its own ccx process"), out)
+        self.assertIn("OSError", out["closing_failed"])
+        self.assertIn("tries again", out["closing_failed"])
+        self.assertNotIn("field", out["closing_failed"])
+        self.assertNotIn("ledger_row_missing", out)
+
+    def test_somebody_else_closed_it_meanwhile(self):
+        dead = self.dead_pid()
+        rid, d = self.run_dir("running", dead, {"by": "run", "pid": dead, "host": HOST})
+
+        def other_closer(p, run_id, *a, **kw):                   # another process writes the final record, then we fail
+            ledger.write_record(d, {**ledger.load_run(p, run_id), "state": "finished", "ok": True, "kind": "ok"})
+            raise OSError("late")
+        with mock.patch.object(recover, "close_dead", other_closer):
+            out = stop.stop(self.p, rid, wait=0.5)
+        self.assertEqual((out["stopped"], out["state"], out["closed_by"]), (True, "finished", "its own ccx process"))
+        self.assertNotIn("closing_failed", out)
+        self.assertNotIn("ledger_row_missing", out)
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

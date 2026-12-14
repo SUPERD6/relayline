@@ -175,18 +175,24 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
             closed = recover.close_dead(p, run_id, "user_stopped", "stopped",
                                         "stopped by `ccx stop` (its ccx process was already gone)", "ccx stop")
         except Exception as e:  # noqa: BLE001 — #1132: a record that cannot be closed (Ctrl+C is not caught): answer as
-            closed, failed = None, type(e).__name__          # before, with the old fields, and say so
+            closed, failed = None, e                         # before, with the old fields, and say so
         rec = closed or ledger.load_run(p, run_id)
+        why = type(failed).__name__ + ("" if isinstance(failed, OSError) else
+                                       "; its run.json may have a field of an unexpected shape")
+        if failed and rec.get("state") != "running" and recover.held_by_me(run_dir):
+            closed = rec                       # this stop wrote the final record; only what came after it failed
         if not closed:
             out = {"run_id": run_id, "stopped": rec.get("state") != "running", "state": rec.get("state"),
                    "kind": rec.get("kind"), "killed": killed, "closed_by": "its own ccx process"}
             if recover.closing_stuck(p, run_id):       # #1132: nobody will close it; closed_by keeps its meaning
                 out["closing_failed"] = recover.STUCK_NOTE.format(n=ledger.TAKEOVER_MAX, dir=run_dir)   # as `ccx show`
-            elif failed:
-                out["closing_failed"] = recover.TRY_AGAIN.format(why=failed, n=ledger.TAKEOVER_MAX)
+            elif failed and rec.get("state") == "running":
+                out["closing_failed"] = recover.TRY_AGAIN.format(why=why, n=ledger.TAKEOVER_MAX)
         else:
             out = {"run_id": run_id, "stopped": True, "state": "stopped", "kind": "user_stopped", "killed": killed,
                    "closed_by": "ccx stop (its ccx process was gone)"}
+            if failed:                                 # as `ccx show`'s field: the record is final, its row is not there
+                out["ledger_row_missing"] = recover.ROW_LATER.format(why=why, days=recover.SWEEP_DAYS)
     if out.get("kind") == "user_stopped" and rec.get("session_id"):
         from .delegate import stop_check_state, stopped_hint
         if stop_check_state(rec).startswith("passed"):

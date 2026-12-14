@@ -502,8 +502,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      `running`, and `ccx show <id>` and `ccx stop <id>` carry a `closing_failed` field that gives the likely cause and
      the way out: fix the field of `run.json`, delete `final.lock.2`, and the next sweep tries once more (`closed_by`
      of `ccx stop` keeps its old meaning). `ccx stop` also answers, as before (`stopped: false`, exit 2), when closing
-     fails under it, with `closing_failed` naming the error type and saying that the next sweep or `ccx stop` tries
-     again; the command whose own attempt used the last takeover shows the "no longer retries" text at once. The price:
+     fails under it before the final record is written, with `closing_failed` naming the error type and saying that
+     the next sweep or `ccx stop` tries again; the command whose own attempt used the last takeover shows the "no
+     longer retries" text at once. When the final record was written and only the ledger row failed, `ccx stop`
+     answers as for a normal stop (`stopped: true`, exit 0) and adds `ledger_row_missing` (the next sweep writes the
+     row). The price:
      a run that had in fact finished and passed its check is shown as `interrupted` (its check and review results
      lived in the dead process). A closer on another machine can be taken over while it is alive when that machine
      slept or was slow for more than 10 minutes, the two clocks differ by that much, the shared folder reports file

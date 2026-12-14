@@ -230,11 +230,16 @@ def closing_stuck(p: Paths, run_id: str) -> bool:
         held = ledger.final_holder(run_dir)
         # the last taker may be this very process (`ccx show`'s sweep or `ccx stop` just failed to close it): alive, but
         # it has finished trying
-        mine = bool(held) and held[1].get("pid") == os.getpid() and held[1].get("host") == socket.gethostname()
         return (rec.get("state") == "running" and ledger.takeovers_used_up(run_dir) and bool(held)
-                and (mine or _holder_gone(run_dir, *held, time.time(), rec)))
+                and (held_by_me(run_dir) or _holder_gone(run_dir, *held, time.time(), rec)))
     except Exception:  # noqa: BLE001 — a hint only
         return False
+
+
+def held_by_me(run_dir: Path) -> bool:
+    """#1132: the newest claim on closing this run is this process's own."""
+    held = ledger.final_holder(run_dir)
+    return bool(held) and held[1].get("pid") == os.getpid() and held[1].get("host") == socket.gethostname()
 
 
 STUCK_NOTE = ("closing this run failed at least {n} times after its ccx process ended (its run.json may have a field of "
@@ -255,8 +260,10 @@ def row_missing(p: Paths, run_id: str) -> bool:
         return False
 
 
-TRY_AGAIN = ("closing this run failed just now ({why}; its run.json may have a field of an unexpected shape); the record "
-             "stays `running`, and the next sweep or `ccx stop` tries again (at most {n} takeovers in all)")
+TRY_AGAIN = ("closing this run failed just now ({why}); the record stays `running`, and the next sweep or `ccx stop` "
+             "tries again (at most {n} takeovers in all)")
+ROW_LATER = ("this run is stopped, but its ledger row could not be written just now ({why}); the next sweep (`ccx stats`, "
+             "`show`, `resume`, `q`) writes it, for runs of the last {days} days")
 ROW_NOTE = ("this run ended but its ledger row could not be written (its run.json may have a field of an unexpected "
             "shape), so `ccx stats` and the spending caps do not count it; fix {dir}/run.json and run `ccx stats` again "
             "(only runs of the last {days} days are filled in)")
