@@ -20,7 +20,7 @@ from pathlib import Path
 from . import ledger, printed
 from .config import Paths, check_no_cwd_exe, load_config, worktree_location
 from .verdicts import _hard_verdict, verify
-from .runners import exe_path
+from .runners import exe_path, real_objects
 
 # `git worktree add` reads every worktree already registered; one another `worktree add` is creating at that moment
 # has its .git/worktrees/<name>/ but no commondir yet, and git stops: "fatal: failed to read
@@ -993,7 +993,7 @@ def _check_doubt(cmd: str, cwd: Path) -> dict:
 
 def _git(cwd: Path, *args: str) -> tuple[int, str]:
     r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       stdin=subprocess.DEVNULL)
+                       stdin=subprocess.DEVNULL, env=real_objects())
     return r.returncode, r.stdout.strip()
 
 
@@ -1009,7 +1009,7 @@ def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
     Decoded as UTF-8 (git on Windows and macOS always emits UTF-8). A POSIX name that is not valid UTF-8 still
     cannot be restored; it failed before too (it was quoted), so this is a known limit, not a regression."""
     r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd, capture_output=True,
-                       stdin=subprocess.DEVNULL)
+                       stdin=subprocess.DEVNULL, env=real_objects())
     return r.returncode, z_names(r.stdout)
 
 
@@ -1062,7 +1062,7 @@ def _untracked_record(repo: Path) -> tuple[int, list[str]]:
     (U+2028, U+0085), and the same list whatever `core.quotepath` is set to. An old snapshot wrote the C-quoted
     form of every non-ASCII name; compare through `_known`, which reads both."""
     r = subprocess.run([exe_path("git"), "ls-files", "-z", "--others", "--exclude-standard"], cwd=repo,
-                       capture_output=True, stdin=subprocess.DEVNULL)
+                       capture_output=True, stdin=subprocess.DEVNULL, env=real_objects())
     return r.returncode, [_record_name(x) for x in r.stdout.split(b"\0") if x]
 
 
@@ -1115,7 +1115,7 @@ def full_tree(cwd: Path) -> str | None:
                 # its stat cache: only changed files are hashed again. copy2 keeps the index's own mtime, which is
                 # how git knows to re-read a file edited in the same second the index was written (#1054)
                 shutil.copy2(src, idx)
-        env = {**os.environ, "GIT_INDEX_FILE": str(idx)}
+        env = real_objects({**os.environ, "GIT_INDEX_FILE": str(idx)})
 
         def g(*args: str) -> tuple[int, str]:
             r = subprocess.run([exe_path("git"), *args], cwd=top, capture_output=True, text=True, encoding="utf-8",
@@ -1159,7 +1159,7 @@ def fix_delta(p: Paths, prev_id: str | None, cwd: Path) -> str | None:
     try:
         r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", "diff", end["tree"], now],
                            cwd=top if rc == 0 and top else cwd, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", stdin=subprocess.DEVNULL)
+                           errors="replace", stdin=subprocess.DEVNULL, env=real_objects())
     except OSError:
         return None
     return r.stdout if r.returncode == 0 else None

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import learn
-from .runners import without_launcher_vars
+from .runners import real_objects, without_launcher_vars
 from .runners import exe_path
 
 if TYPE_CHECKING:
@@ -112,7 +112,7 @@ def _git(cwd: Path, *args: str) -> str:
     try:
         r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, timeout=30,
                            stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
-                           env=without_launcher_vars(os.environ))
+                           env=real_objects(without_launcher_vars(os.environ)))
         return r.stdout if r.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
         return ""
@@ -134,7 +134,7 @@ def changes(cwd: Path, snap: dict | None) -> tuple[list[str], str]:
         try:
             r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd,
                                capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
-                               env=without_launcher_vars(os.environ))
+                               env=real_objects(without_launcher_vars(os.environ)))
         except (OSError, subprocess.TimeoutExpired):
             return []
         return z_names(r.stdout) if r.returncode == 0 else []
