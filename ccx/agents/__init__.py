@@ -163,3 +163,9 @@ def others(agent: str, cfg: dict | None = None, *, need: str = "can_work", only_
         states = readiness(p, cfg, [a.name for a in out])
         out.sort(key=lambda a: not states[a.name]["installed"] or states[a.name]["logged_in"] is False)
     return [a.name for a in out]
+
+
+# Keep this last. The adapters and ccx.runners import each other (runners imports them at its very end), and that
+# only works when runners starts first. Importing a package runs its __init__ before any submodule, so loading
+# runners here makes `import ccx.agents.<name>` on its own go through the same order as `import ccx.runners`.
+from .. import runners as _runners  # noqa: E402,F401
