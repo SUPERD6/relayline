@@ -6,9 +6,12 @@ The deep line here is built so that it adds nothing when it does parse (an objec
 a line this deep instead of raising, and every assertion holds in both cases (the normal lines are read, nothing is
 raised). Fake data and fake CLIs only."""
 import json
+import os
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 from test_ccx import FAKES, Env
 
@@ -20,12 +23,23 @@ from ccx.agents.dsh import parse_dsh
 from ccx.agents.gemini import parse_gemini
 from ccx.config import Paths, loads_deep_safe
 
-DEPTH = 10000        # far above the recursion limit (1000); the line stays under Windows' 32767-character env limit
+DEPTH = 200000       # far above what any Python parses (#1033's tests use the same); in-process cases only
+ENV_DEPTH = 10000    # a line a fake CLI gets through an environment variable (Windows: 32767 characters at most)
 # keys that make the readers' cheap pre-filters ('"rate_limit_event"' in line, ...) let the line through to json.loads
 KEYS = ("rate_limit_event", "rate_limits", "assistant", "usage", "event_msg", "token_count")
-DEEP = ('{"type": "noise", ' + ", ".join(f'"{k}": 1' for k in KEYS) + ', "x": ' + "[" * DEPTH + "]" * DEPTH + "}")
+
+
+def deep_object(n):
+    return '{"type": "noise", ' + ", ".join(f'"{k}": 1' for k in KEYS) + ', "x": ' + "[" * n + "]" * n + "}"
+
+
+DEEP = deep_object(DEPTH)
+DEEP_ENV = deep_object(ENV_DEPTH)
 DEEP_ARRAY = "[" * DEPTH + "]" * DEPTH
+# one fixed moment for every file time and every "now": the readers keep only the last days / hours, so a real clock
+# would turn these tests red some day
 TS = "2026-12-12T10:00:00Z"
+NOW = datetime.fromisoformat(TS.replace("Z", "+00:00")).timestamp() + 30
 
 
 def j(**kw):
@@ -109,6 +123,7 @@ class Base(unittest.TestCase):
     def rollout(self, name, *ls):
         f = self.home / "sessions" / f"rollout-{name}.jsonl"
         f.write_text(lines(*ls), encoding="utf-8", newline="")
+        os.utime(f, (NOW, NOW))
         return f
 
 
@@ -118,18 +133,18 @@ class TestQuota(Base):
 
     def test_codex_readings_skip_the_deep_line(self):
         self.rollout("a", DEEP, self.LIMITS)
-        rows = quota.codex_readings(home=self.home, write_cache=False)
+        rows = quota.codex_readings(home=self.home, now=NOW, write_cache=False)
         self.assertEqual([(r["window"], r["used"]) for r in rows], [("primary", 0.25)])
 
     def test_codex_readings_deep_cache_file(self):
         self.rollout("a", self.LIMITS)
-        (self.p.state / "codex-quota-cache.json").write_text(DEEP_ARRAY, encoding="utf-8", newline="")
-        rows = quota.codex_readings(p=self.p, home=self.home)
+        (self.p.state / "codex-quota-cache.json").write_text(DEEP, encoding="utf-8", newline="")
+        rows = quota.codex_readings(p=self.p, home=self.home, now=NOW)
         self.assertEqual([(r["window"], r["used"]) for r in rows], [("primary", 0.25)])
 
     def test_refresh_state_deep_file(self):
-        (self.p.state / "quota-refresh.json").write_text(DEEP_ARRAY, encoding="utf-8", newline="")
-        self.assertIsInstance(quota._refresh_state(self.p), (dict, list))
+        (self.p.state / "quota-refresh.json").write_text(DEEP, encoding="utf-8", newline="")
+        self.assertIsInstance(quota._refresh_state(self.p), dict)
 
     def test_stop_evidence(self):
         rejected = j(type="rate_limit_event", rate_limit_info={"status": "rejected", "resetsAt": 1900000000})
@@ -183,12 +198,13 @@ class TestUsage(Base):
     def test_codex_threads_deep_first_line(self):
         self.rollout("a-deep", DEEP)
         self.rollout("b-ok", j(type="session_meta", payload={"id": "t-ok", "cwd": "w", "originator": "tui"}))
-        threads = usage.codex_threads(home=self.home)
+        with mock.patch("time.time", return_value=NOW):       # codex_threads keeps the last 48 hours
+            threads = usage.codex_threads(home=self.home)
         self.assertIn("t-ok", [t["thread"] for t in threads])
 
     def test_thread_activity(self):
         self.rollout("zz-thread", DEEP, j(type="event_msg", timestamp=TS, payload={"type": "task_started"}))
-        self.assertTrue(usage.thread_activity("zz-thread", home=self.home)["busy"])
+        self.assertTrue(usage.thread_activity("zz-thread", home=self.home, now=NOW)["busy"])
 
 
 class TestTranscript(Base):
@@ -236,7 +252,7 @@ class TestThroughRun(Env):
     def test_deep_line_before_the_session_line(self):
         wrap = self.hub.parent / "fake_claude_1156.py"
         wrap.write_text(WRAP, encoding="utf-8", newline="")
-        r = self.run_claude({"CCX_CLAUDE_BIN": str(wrap), "FAKE_1156_DIR": str(FAKES), "FAKE_1156_FIRST": DEEP,
+        r = self.run_claude({"CCX_CLAUDE_BIN": str(wrap), "FAKE_1156_DIR": str(FAKES), "FAKE_1156_FIRST": DEEP_ENV,
                              "FAKE_RAW_LINES_CLAUDE": self.event()})
         self.assertEqual(json.loads(r.stdout)["status"], "done", (r.stdout, r.stderr))
         f = self.hub / "ccx" / "quota.jsonl"
@@ -244,7 +260,7 @@ class TestThroughRun(Env):
         self.assertEqual({x["window"]: x["used"] for x in rows}, {"five_hour": 0.25, "seven_day": 0.5})
 
     def test_deep_line_between_normal_lines(self):
-        r = self.run_claude({"FAKE_RAW_LINES_CLAUDE": DEEP + "\n" + self.event()})
+        r = self.run_claude({"FAKE_RAW_LINES_CLAUDE": DEEP_ENV + "\n" + self.event()})
         self.assertEqual(json.loads(r.stdout)["status"], "done", (r.stdout, r.stderr))
 
 
