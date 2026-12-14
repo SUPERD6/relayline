@@ -1231,6 +1231,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   worktree and resolve it there yourself, then accept again; when a run resolved it (a `ccx resume` too), or changed a
   line again that it had taken in from the project, look at it and merge it by hand. The same goes when the record of
   the start is gone, and, with a git older than 2.38, for a sync made during the run.
+  When a part of the piece was merged before and reverted since, git would bring only what came after: it is not merged
+  either, the files are named, and the way on is to revert that revert and accept again. A part that somebody took out
+  again on purpose, with a later piece say, reads the same: then merge the rest by hand.
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
   accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch

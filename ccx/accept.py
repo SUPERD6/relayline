@@ -229,6 +229,22 @@ def _merged_own(p, root: Path, chain: list[str], start: str) -> set[str]:
     return out
 
 
+def _gone(p, root: Path, meet: set[str], chain: list[str], start: str, tip: str, landed: str) -> set[str] | None:
+    """The files of a part of this piece merged before whose changes are neither in `tip` nor in `landed`, the tree that
+    landing gives: a revert leaves the commits in. An earlier piece of that worktree does not count. None: unknown."""
+    mine = chain[:next((n for n, i in enumerate(chain, 1) if (_rec(p, i) or {}).get("continued")), None)]
+    part = autonomy._git(root, "rev-list", "--topo-order", "-n1", *(f"--grep=^ccx run {i}: " for i in mine), *meet,
+                         f"^{start}")[1] or next(
+        (x for x in autonomy._merged_before(p, mine, root) if _meet(root, x, tip) == {x}), None)
+    if not mine or not part:
+        return set()
+    base, work = _came_in(root, part, tip)
+    once = _commit(root, f"{work}^{{tree}}", base or start)
+    again = [(at, _merged(root, at, once)) for at in (tip, _commit(root, landed, tip))]
+    left = [_differ(root, at, m[0]) if m else None for at, m in again]
+    return None if None in left else (left[0] - again[0][1][1]) & (left[1] - again[1][1][1])
+
+
 def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None) -> str | None:
     """Why the lead merges it by hand: landing this piece on `tip` would change more of the project than the piece's own
     diff (from where its work started) shows, or git cannot say; None when it would not. `sha`: the commit about to be
@@ -254,6 +270,11 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None) -
     got = _merged(root, tip, sha or _commit(root, tree, own))
     if got and got[1]:
         return None                             # a conflict: `git merge` stops at it, and it is reported as one
+    gone = _gone(p, root, meet, chain, start, tip, got[0] if got else "") if meet else None
+    if gone:
+        return (f"a part of it was merged before and its changes in {_few(gone)} are not there now, nor would they be "
+                "after landing it: reverted maybe (以前合过的这部分改动不在了，可能被撤掉过). To have them, revert that "
+                f"revert first and accept it again; or land only the rest by hand. {by_hand}")
     want = _merged(root, tip, _commit(root, tree, start))
     lands, other = (_differ(root, tip, got[0]), _differ(root, want[0], got[0])) if want and got and meet else (None, None)
     if lands is None or other is None:
@@ -264,9 +285,8 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None) -
         return (f"landing it would also change what the project has now in {_few(extra)}, which the piece's own diff "
                 "does not show (合进去还会改掉项目里这些文件现在的内容). Put those files right in its worktree and "
                 f"accept it again, or merge it by hand. {by_hand}")
-    if lands is not None and (not both or meet <= _merged_own(p, root, chain, start)):
-        return None
-    if _joined_after(p, root, wt, chain, tip, own, both):
+    if gone is not None and (lands is not None and (not both or meet <= _merged_own(p, root, chain, start))
+                             or _joined_after(p, root, wt, chain, tip, own, both)):
         return None
     return (f"its run already settled files that the project changed too: {_few(both)}; look at which side it kept "
             f"(两边都改过的文件，先看留下的是哪一边). {by_hand}" if both else
@@ -599,13 +619,18 @@ def _mixed(root: Path, ref: str, head: str, prev: str) -> set[str]:
                                                                                head, ref)
 
 
-def _taken_out(p, root: Path, it: dict, sha: str, tip: str) -> str | None:
-    """`tip` has the piece's commit `sha` already: None when its changes are still there too, else why not (a revert
-    leaves the commit in). What brought it in, a merge or the run itself, is merged again and must change nothing."""
+def _came_in(root: Path, sha: str, tip: str) -> tuple[str | None, str]:
+    """What brought the commit `sha` into `tip`: (the commit before, the merge), or (None, sha) for a fast-forward."""
     rc, out = autonomy._git(root, "rev-list", "--ancestry-path", "--parents", f"{sha}..{tip}")
     rows = [x.split() for x in out.splitlines()] if rc == 0 else []
     inside = {sha, *(x[0] for x in rows)}
-    base, work = next(((x[1], x[0]) for x in reversed(rows) if x[1] not in inside), (None, sha))
+    return next(((x[1], x[0]) for x in reversed(rows) if x[1] not in inside), (None, sha))
+
+
+def _taken_out(p, root: Path, it: dict, sha: str, tip: str) -> str | None:
+    """`tip` has the piece's commit `sha` already: None when its changes are still there too, else why not (a revert
+    leaves the commit in). What brought it in, a merge or the run itself, is merged again and must change nothing."""
+    base, work = _came_in(root, sha, tip)
     if not base:                                                # fast-forward: from where the run started
         rec = _rec(p, it.get("run")) or {}
         base = (autonomy.upstream_start(p, rec) or {}).get("sha") or autonomy._run_head(

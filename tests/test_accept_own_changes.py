@@ -97,6 +97,17 @@ class OwnEnv(AcceptEnv):
         snap = chain_snapshot(self.p, rec, Path(it["worktree"]), it["run"])
         self.play(rid, it["worktree"], steps, snap, commit=False, resumed_from=it["run"])
 
+    def another(self, q, how, steps):
+        """A second queue item whose run went on in the worktree of `q`: "resumed", or "continued" with a new task."""
+        first, wt = self.item(q), self.item(q)["worktree"]
+        q2, r2 = wq.add(self.work, "two", "two")["id"], f"{first['run']}-two"
+        rec = {"resumed_from": first["run"], "continued": how == "continued"}
+        snap = (undo_snapshot(Path(wt)) if how == "continued" else
+                chain_snapshot(self.p, {"run_id": r2, **rec}, Path(wt), first["run"]))
+        self.play(r2, wt, steps, snap, **rec)
+        wq.update(self.work, q2, status="done", run=r2, agent="codex", worktree=wt, branch=first["branch"], verdict=None)
+        return q2
+
     def item(self, q):
         return wq.load(self.work)["items"][q]
 
@@ -345,18 +356,10 @@ class TestOnceMerged(OwnEnv):
 
     def next_one(self, how):
         q, wt = self.one(save)
-        first = self.item(q)
         self.lands(q)
         line(self.work, 5, "theirs again 5")
         save(self.work, "the project changes the same line")
-        q2 = wq.add(self.work, "two", "two")["id"]
-        r2 = f"{first['run']}-two"
-        rec = {"run_id": r2, "resumed_from": first["run"], "continued": how == "continued"}
-        snap = (undo_snapshot(Path(wt)) if how == "continued" else
-                chain_snapshot(self.p, rec, Path(wt), first["run"]))
-        self.play(r2, wt, lambda wt: line(wt, 15, "second 15"), snap, **{k: v for k, v in rec.items() if k != "run_id"})
-        wq.update(self.work, q2, status="done", run=r2, agent="codex", worktree=wt, branch=first["branch"], verdict=None)
-        return q2
+        return self.another(q, how, lambda wt: line(wt, 15, "second 15"))
 
     def test_the_next_piece_of_the_worktree_lands(self):
         self.lands(self.next_one("continued"), line5="theirs again 5")
@@ -395,6 +398,142 @@ class TestOnceMerged(OwnEnv):
                   resumed_from=first["run"])
         wq.update(self.work, q2, status="done", run=r2, agent="codex", worktree=wt, branch=first["branch"], verdict=None)
         self.stops(q2, "doc.txt")
+
+
+class TestTakenOutAgain(OwnEnv):
+    """A part of the piece was merged before, and reverted since: git takes it for merged, so landing the piece again
+    would bring only what came after."""
+
+    def part(self, how="merge", steps=None):
+        """The piece, merged by hand."""
+        q, wt = self.one(steps)
+        b = self.item(q)["branch"]
+        if how == "fast-forward":
+            git(wt, "merge", "-q", "--no-edit", "work")
+            git(self.work, "merge", "-q", "--ff-only", b)
+        else:
+            git(self.work, "merge", "-q", "--no-ff", "-m", "by hand", b)
+        return q, wt
+
+    def revert(self, *how):
+        git(self.work, "revert", "--no-edit", *how, "HEAD")
+
+    def more(self, q):
+        self.resume(q, lambda wt: (Path(wt) / "more.txt").write_text("more\n", encoding="utf-8"))
+
+    def test_reverted_and_resumed_is_refused(self):
+        for how in ("merge", "fast-forward"):
+            with self.subTest(how):
+                q, _ = self.part(how)
+                self.revert("-m", "1" if how == "merge" else "2")
+                self.more(q)
+                self.stops(q, "piece.txt", "revert")
+                self.assertFalse((self.work / "more.txt").exists())
+                self.tearDown()
+                self.setUp()
+
+    def test_merged_by_ccx_and_reverted_is_refused(self):
+        q, wt = self.one(save)
+        self.lands(q)
+        self.revert("-m", "1")
+        q2 = self.another(q, "resumed", lambda wt: line(wt, 15, "second 15"))
+        self.stops(q2, "piece.txt", "revert")
+
+    def test_the_project_merged_into_the_worktree_after_the_revert_is_refused(self):
+        for more in (False, True):
+            with self.subTest(more=more):
+                q, wt = self.part()
+                self.revert("-m", "1")
+                git(wt, "merge", "-q", "--no-edit", "work")
+                if more:
+                    self.more(q)
+                self.stops(q, "piece.txt", "revert")
+                self.tearDown()
+                self.setUp()
+
+    def test_the_revert_reverted_lands(self):
+        q, _ = self.part()
+        self.revert("-m", "1")
+        self.more(q)
+        self.revert()
+        self.lands(q)
+        self.assertTrue((self.work / "more.txt").exists())
+
+    def test_made_again_in_the_worktree_lands(self):
+        q, wt = self.part()
+        self.revert("-m", "1")
+        git(wt, "merge", "-q", "--no-edit", "work")
+        line(wt, 5, "piece 5")
+        (Path(wt) / "piece.txt").write_text("piece\n", encoding="utf-8")
+        self.lands(q)
+
+    def test_not_reverted_and_the_same_file_changed_by_others_lands(self):
+        for n in (5, 6, 20):
+            with self.subTest(line=n):
+                q, _ = self.part()
+                line(self.work, n, "others")
+                save(self.work, "another piece")
+                self.more(q)
+                self.lands(q, line5="others" if n == 5 else "piece 5")
+                self.assertEqual(self.doc(n), "others")
+                self.tearDown()
+                self.setUp()
+
+    def test_the_project_has_the_same_change_already_lands(self):
+        q, wt = self.one()
+        git(self.work, "cherry-pick", self.item(q)["branch"])
+        self.more(q)
+        self.lands(q)
+        self.tearDown()
+        self.setUp()
+        q, wt = self.one(clash=True, steps=lambda wt: line(wt, 5, "theirs 5"))
+        merge(wt)
+        self.lands(q, line5="theirs 5")
+
+    def test_a_file_the_lead_left_out_while_resolving_lands(self):
+        q, wt = self.one(clash=True)
+        self.assertTrue(self.take(q)[0].get("conflict"))
+        merge(wt, line5="both 5", commit=False)
+        git(wt, "rm", "-q", "-f", "piece.txt")
+        save(wt, "merge work")
+        out, code = self.take(q)
+        self.assertEqual((code, len(out["accepted"])), (0, 1), out)
+        self.assertEqual((self.doc(5), (self.work / "piece.txt").exists()), ("both 5", False))
+
+    def test_a_commit_of_the_project_that_was_synced_and_reverted_there_lands(self):
+        def steps(wt):
+            (self.work / "third.txt").write_text("3\n", encoding="utf-8")
+            save(self.work, "third")
+            save(wt)
+            git(wt, "merge", "-q", "work")
+            self.revert()
+        q, _ = self.one(steps)
+        self.lands(q)
+        self.assertFalse((self.work / "third.txt").exists())
+
+    def test_a_part_taken_out_by_a_later_piece_is_refused_too(self):
+        """It reads like a revert of that part: the lead lands the rest by hand."""
+        q, _ = self.part()
+        git(self.work, "rm", "-q", "piece.txt")
+        save(self.work, "another piece does without it")
+        self.more(q)
+        self.assertNotIn("doc.txt", self.stops(q, "piece.txt", "revert"))
+
+    def test_a_git_without_merge_tree_does_not_let_it_through(self):
+        q, _ = self.part()
+        self.revert("-m", "1")
+        self.more(q)
+        with mock.patch.object(autonomy, "_git", lambda cwd, *a, real=autonomy._git, **kw: (
+                (128, "fatal: no") if "merge-tree" in a else real(cwd, *a, **kw))):
+            self.stops(q, "git cannot compare")
+
+    def test_the_next_piece_of_the_worktree_lands_without_the_reverted_one(self):
+        q, wt = self.part()
+        self.revert("-m", "1")
+        q2 = self.another(q, "continued", lambda wt: (Path(wt) / "more.txt").write_text("more\n", encoding="utf-8"))
+        out, code = self.take(q2)
+        self.assertEqual((code, len(out["accepted"])), (0, 1), out)
+        self.assertEqual(((self.work / "more.txt").exists(), (self.work / "piece.txt").exists()), (True, False))
 
 
 class TestGitCannotSay(OwnEnv):

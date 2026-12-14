@@ -250,7 +250,7 @@ class TestDuringTheCheck(TargetEnv):
         self.assertEqual((code, out["accepted"], self.checks, self.verdict()), (2, [], [], None))
         self.assertIn("a.txt, shared.txt", out["refused"][0]["why"])
         self.assertNotIn("project_moved", out["refused"][0])
-        self.assertEqual(out["skipped"][0]["id"], q2)                          # what waits on it is not let go
+        self.assertEqual(out["refused"][1]["id"], q2)                          # what waits on it is not let go
         git(self.work, "revert", "--no-edit", "HEAD")
         self.assertEqual([x["id"] for x in self.land(self.q1, q2)[0]["accepted"]], [self.q1, q2])
 
@@ -258,10 +258,10 @@ class TestDuringTheCheck(TargetEnv):
         sha = git(wq.load(self.work)["items"][self.q1]["worktree"], "rev-parse", "HEAD")
         run = wq.load(self.work)["items"][self.q1]["run"]
         git(self.work, "merge", "-q", "--ff-only", sha)
-        out, _ = self.land()
-        self.assertIn("cannot tell", out["refused"][0]["why"])                 # no record of where the run started
-        (self.hub / "ccx" / "runs" / run / "undo.json").write_text(json.dumps({"head": self.tip["work"]}),
-                                                                   encoding="utf-8")
+        start = self.hub / "ccx" / "runs" / run / "undo.json"
+        start.unlink()
+        self.assertIn("no record of where its work started", self.land()[0]["refused"][0]["why"])
+        start.write_text(json.dumps({"head": self.tip["work"]}), encoding="utf-8")
         git(self.work, "revert", "--no-edit", "HEAD")
         self.assertIn("a.txt, shared.txt", self.land()[0]["refused"][0]["why"])
         git(self.work, "revert", "--no-edit", "HEAD")
