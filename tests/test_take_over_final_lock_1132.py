@@ -63,6 +63,15 @@ class TestDeadHolderOfARunningRecord(FinalLockEnv):
             self.assertEqual(recover.sweep(self.p), [rid], pid)
             self.assertEqual(len(self.rows(rid)), 1, pid)
 
+    def test_an_older_claim_is_checked_against_the_record_only_for_a_possible_number(self):
+        # the record names the same impossible number: asking whether it is alive would raise, so the claim's age says
+        for pid in (10 ** 30, -5):
+            rid, d = self.run_dir("running", self.dead_pid(), {"by": "run", "pid": pid})
+            rec = {**ledger.load_run(self.p, rid), "ccx_pid": pid}
+            held = ledger.final_holder(d)
+            self.assertFalse(recover._holder_gone(d, *held, time.time(), rec), pid)
+            self.assertTrue(recover._holder_gone(d, *held, time.time() + recover.STALE_SEC + 5, rec), pid)
+
     def test_a_claim_of_another_process_waits_until_it_is_stale(self):
         # an older claim by a process that can't be asked (a sweep's, no host): only untouched for STALE_SEC is gone
         rid, d = self.run_dir("running", self.dead_pid(), {"by": "sweep", "pid": self.dead_pid()})
@@ -301,8 +310,10 @@ class TestOtherProcesses(FinalLockEnv):
         self.assertNotIn("closing_failed", stop.stop(self.p, rid, wait=0.5))
         self.assertNotIn("closing_failed", json.loads(self.ccx("show", rid).stdout))
         rid2, d2 = self.run_dir("finished", self.dead_pid(), {"by": "run", "pid": self.dead_pid(), "host": HOST})
-        for n in range(1, ledger.TAKEOVER_MAX + 1):
-            (d2 / f"final.lock.{n}").write_text("{}", encoding="utf-8")
+        for n in range(1, ledger.TAKEOVER_MAX + 1):          # every taker gone, as in a stuck record; but it is closed
+            (d2 / f"final.lock.{n}").write_text(json.dumps({"by": "sweep", "pid": self.dead_pid(), "host": HOST}),
+                                                encoding="utf-8")
+        self.assertTrue(recover._holder_gone(d2, *ledger.final_holder(d2), time.time()))
         self.assertFalse(recover.closing_stuck(self.p, rid2))
 
     def test_a_close_that_raises_skips_that_run_and_not_the_others(self):
