@@ -177,7 +177,7 @@ def protected(repo: Path, branch: str, patterns: list[str]) -> bool:
 def _numstat(wt: Path, base: str) -> tuple[int, list[str]]:
     """Changed lines and files of the worktree (committed, edited and new files) against base, without touching
     its index: a throwaway index file. The lines are counted by base's .gitattributes and by the worktree's, and the
-    larger count is taken: an attribute the change itself adds does not make it smaller."""
+    larger count is taken."""
     with tempfile.TemporaryDirectory() as d:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(d) / "index")}
         for step in (("read-tree", "HEAD"), ("add", "-A")):    # #1096: a failed step leaves a too-small count

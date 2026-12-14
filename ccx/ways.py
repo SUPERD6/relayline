@@ -341,7 +341,9 @@ def _diff(p: Paths, rec: dict, limit: int | None = None) -> str:
     from .review import changes, cut_note
     f = p.runs / rec["run_id"] / "undo.json"
     snap = json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
-    diff = changes(Path(rec.get("cwd") or "."), snap)[1]
+    diff = changes(Path(rec.get("cwd") or "."), snap, failed := [])[1]
+    if failed:
+        diff = f"(git could not give the whole change: {failed[0]}; open the files)\n{diff}"
     return diff if limit is None or len(diff) <= limit else diff[:limit] + "\n" + cut_note(len(diff), limit)
 
 

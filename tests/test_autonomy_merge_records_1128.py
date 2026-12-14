@@ -293,10 +293,10 @@ def test_what_a_run_changed_is_told_by_the_objects_themselves(tmp_path):
 
 
 def test_every_git_call_of_these_modules_reads_the_objects_themselves():
-    """The modules that make a run's worktree, record its start, compare and merge it: each git they start gets the
-    environment of `runners.real_objects`. A fetch only talks to the remote."""
+    """The modules that make a run's worktree, record its start, compare, show and merge it: each git they start gets
+    the environment of `runners.real_objects`. A fetch only talks to the remote."""
     calls = 0
-    for name in ("autonomy", "review", "timeouts", "workspace"):
+    for name in ("autonomy", "check_baseline", "review", "timeouts", "ui", "workspace"):
         source = (Path(autonomy.__file__).parent / f"{name}.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         named = {t.id for a in ast.walk(tree) if isinstance(a, ast.Assign) and "real_objects(" in ast.unparse(a.value)

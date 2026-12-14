@@ -118,19 +118,29 @@ def cut_note(total: int, shown: int) -> str:
             if total > shown else "")
 
 
-def _git(cwd: Path, *args: str, attrs: str | None = None) -> str:
+def _told(failed: list[str] | None, args: tuple, why: str) -> None:
+    if failed is not None:
+        failed.append(f"git {args[2] if args[0] == '-c' else args[0]}: {' '.join(why.split())[-150:] or 'no answer'}")
+
+
+def _git(cwd: Path, *args: str, attrs: str | None = None, failed: list[str] | None = None) -> str:
+    """What git prints; "" on any failure, and then `failed` gets why."""
     try:
         r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, timeout=30,
                            stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
                            env=real_objects(without_launcher_vars(os.environ), attrs))
-        return r.stdout if r.returncode == 0 else ""
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
+        if r.returncode == 0:
+            return r.stdout
+        _told(failed, args, r.stderr)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        _told(failed, args, type(e).__name__)
+    return ""
 
 
-def changes(cwd: Path, snap: dict | None) -> tuple[list[str], str]:
+def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None) -> tuple[list[str], str]:
     """(changed paths, diff text) since the undo snapshot: tracked edits plus files that are new since then. The
-    diff goes by the .gitattributes of the snapshot, not by what the run made of them."""
+    diff goes by the .gitattributes of the snapshot. What git could not give is missing from both, and `failed` gets
+    why: a caller that must tell "not read" from "nothing changed" passes a list."""
     if not snap:
         return [], ""
     base = snap["base"]
@@ -140,21 +150,25 @@ def changes(cwd: Path, snap: dict | None) -> tuple[list[str], str]:
     # snapshot's list by their real names: an older snapshot holds non-ASCII ones C-quoted
     from .workspace import _known, z_names
 
-    def listed(*args: str) -> list[str]:
+    def listed(*args: str, failed: list[str] | None) -> list[str]:
         """Names git lists with -z: the same 30 s limit, launcher variables and "no names on any failure" as _git."""
         try:
             r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd,
                                capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
                                env=real_objects(without_launcher_vars(os.environ)))
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as e:
+            _told(failed, args, type(e).__name__)
             return []
+        if r.returncode != 0:
+            _told(failed, args, r.stderr.decode("utf-8", "replace"))
         return z_names(r.stdout) if r.returncode == 0 else []
 
     q = ("-c", "core.quotepath=off")
-    names = [n for n in listed("diff", "--name-only", base) if not n.startswith(".ccx/")]
-    diff = _git(cwd, *q, "diff", base, "--", ".", ":(exclude).ccx", attrs=base)
+    told = failed if base != "HEAD" else None        # a project without a commit has no diff to give
+    names = [n for n in listed("diff", "--name-only", base, failed=told) if not n.startswith(".ccx/")]
+    diff = _git(cwd, *q, "diff", base, "--", ".", ":(exclude).ccx", attrs=base, failed=told)
     before = _known(snap.get("untracked"))
-    for n in listed("ls-files", "--others", "--exclude-standard", "--full-name"):
+    for n in listed("ls-files", "--others", "--exclude-standard", "--full-name", failed=failed):
         if n not in before and not n.startswith(".ccx/"):
             names.append(n)
             try:
@@ -888,7 +902,10 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     # resumed_from, so resuming a fix run reviews the whole change, not an empty diff (older records had none)
     from .workspace import run_snapshot
     snap = run_snapshot(p, record)
-    actual, diff = rv.changes(cwd, snap)
+    actual, diff = rv.changes(cwd, snap, failed := [])
+    if failed and mode != "off" and review_tests.mode(rc) != "tests":       # "tests" is not given the diff
+        record["review"] = {"verdict": "not-run", "reason": "the change could not be read", "error": failed[0]}
+        return
     res = record.get("result") or {}
     edited = rv.edited_tests(diff)
     if edited:                                # shown to the lead even when no review runs (e.g. `weak = false`)

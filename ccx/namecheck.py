@@ -354,7 +354,9 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
         out["skipped"] = "no undo snapshot (not a git repo?)"
         return out
     if names is None or diff is None:
-        names, diff = rv.changes(cwd, snap)
+        names, diff = rv.changes(cwd, snap, failed := [])
+        if failed:
+            return {**out, "skipped": f"the change could not be read: {failed[0]}"}
     per = rv._per_file(diff)
     repo = Path(snap.get("repo") or cwd)
     notes = []

@@ -1,5 +1,7 @@
 """The size of a change and the diff a review is given go by the .gitattributes the run started from; a text of which
-only the first part is given says so on its last line. Git in temp folders, no CLI but the fake ones."""
+only the first part is given says so on its last line; a diff git could not give is not reviewed as an empty one.
+Git in temp folders, no CLI but the fake ones."""
+import json
 import re
 import subprocess
 import sys
@@ -15,8 +17,9 @@ import review_replay  # noqa: E402
 from test_autonomy import L2, _git_identity, git, record_of, repo_with_run  # noqa: E402,F401
 from test_autonomy_merge_commits import edit_record  # noqa: E402
 
-from ccx import autonomy, review, ways  # noqa: E402
+from ccx import autonomy, delegate, namecheck, review, ways  # noqa: E402
 from ccx.config import paths  # noqa: E402
+from ccx.delegate import Request  # noqa: E402
 from ccx.workspace import fix_delta, full_tree, run_snapshot, undo_snapshot, write_end_tree  # noqa: E402
 
 VERSION = tuple(int(x) for x in re.findall(r"\d+", subprocess.run(["git", "--version"], capture_output=True,
@@ -45,8 +48,10 @@ def review_diff(run_id, wt):
     pytest.param("*.py -diff", NEW.encode(), marks=attrs), pytest.param("*.py binary", NEW.encode(), marks=attrs),
     ("*.py working-tree-encoding=UTF-16", NEW.encode("utf-16")), ("*.md -diff", NEW.encode())],
     ids=["-diff", "binary", "encoding", "another file"])
-def test_the_size_does_not_depend_on_attributes_the_run_added(tmp_path, line, data):
-    _, run_id, _ = run_with(tmp_path, {".gitattributes": line.encode() + b"\n", "a.py": data})
+def test_the_size_is_counted_in_lines(tmp_path, line, data):
+    _, run_id, wt = run_with(tmp_path, {".gitattributes": line.encode() + b"\n", "a.py": data})
+    if "encoding" in line and record_of(run_id)["checked_tree"] is None:
+        pytest.skip("this git was built without iconv: it cannot add such a file at all")
     out = autonomy.merge(paths(), run_id, L2, apply=True)
     assert out["merged"] is False and out["lines"] == 102, out            # 100 new lines, 1 old one, .gitattributes
     assert out["files"] == [".gitattributes", "a.py"] and any("too big" in x for x in out["why_not"]), out
@@ -76,7 +81,7 @@ def test_attributes_the_project_had_are_kept(tmp_path):
 
 @attrs
 @pytest.mark.parametrize("line", [b"*.py -diff\n", b"*.py binary\n"])
-def test_the_review_is_given_the_lines_whatever_attributes_the_run_added(tmp_path, line):
+def test_the_review_is_given_the_lines_by_the_attributes_of_the_start(tmp_path, line):
     _, run_id, wt = run_with(tmp_path, {"a.py": b"y = 1\n"})
     write_end_tree(paths().runs / run_id, wt)
     (wt / ".gitattributes").write_bytes(line)
@@ -135,3 +140,72 @@ def test_the_two_versions_of_a_way_say_so_too(tmp_path):
     whole = ways._diff(paths(), record_of(run_id))
     assert ways._diff(paths(), record_of(run_id), len(whole)) == whole
     assert ways._diff(paths(), record_of(run_id), 300) == whole[:300] + "\n" + note(300, len(whole)) + "\n"
+
+
+# ---- a diff git could not give ----
+
+def reviewed(run_id, wt, monkeypatch, mode="on"):
+    """review_run on the run's record with a reviewer that always passes -> (record["review"], the briefs it got)."""
+    briefs = []
+
+    def reviewer(req, p):
+        briefs.append(req.brief)
+        return {"ok": True, "run_id": "r", "attempts": [], "result": {"status": "done", "summary": "REVIEW: pass",
+                                                                      "open_questions": []}}
+    monkeypatch.setattr(delegate, "run", reviewer)
+    monkeypatch.setattr(review, "reviewers", lambda *a, **k: [("claude", "haiku", "low")])
+    record = {**record_of(run_id), "review": None, "result": {"status": "done", "summary": "s", "files_changed": ["n.py"]}}
+    review.review_run(Request(to="codex", brief="b", mode="write", cwd=wt, review=mode), paths(), {}, record, wt,
+                      paths().runs / run_id)
+    return record["review"], briefs
+
+
+def git_fails(monkeypatch, word, how):
+    real = subprocess.run
+
+    def run(argv, *a, **k):
+        if word in argv and "--name-only" not in argv:
+            if how == "timeout":
+                raise subprocess.TimeoutExpired(argv, 30)
+            return subprocess.CompletedProcess(argv, 128, *(("", "fatal: no") if k.get("text") else (b"", b"fatal: no")))
+        return real(argv, *a, **k)
+    monkeypatch.setattr(review.subprocess, "run", run)
+
+
+@pytest.mark.parametrize("mode", ["on", "auto"])
+@pytest.mark.parametrize("word, how", [("diff", "timeout"), ("diff", "exit"), ("ls-files", "exit"), ("diff", "no start")])
+def test_a_diff_git_could_not_give_is_not_sent_to_a_reviewer(tmp_path, monkeypatch, word, how, mode):
+    _, run_id, wt = run_with(tmp_path, {"a.py": NEW.encode(), "n.py": b"n = 1\n"})
+    if how == "no start":
+        start = paths().runs / run_id / "undo.json"
+        start.write_text(start.read_text(encoding="utf-8").replace(git(wt, "rev-parse", "HEAD"), "0" * 40), encoding="utf-8")
+    else:
+        git_fails(monkeypatch, word, how)
+    got, briefs = reviewed(run_id, wt, monkeypatch, mode)
+    assert briefs == [] and got["verdict"] == "not-run" and f"git {word}" in got["error"], got
+    names, diff = review.changes(wt, run_snapshot(paths(), record_of(run_id)))           # the same two for the others
+    assert isinstance(names, list) and isinstance(diff, str)
+
+
+def test_a_diff_git_gives_is_reviewed(tmp_path, monkeypatch):
+    _, run_id, wt = run_with(tmp_path, {"a.py": NEW.encode()})
+    got, briefs = reviewed(run_id, wt, monkeypatch)
+    assert got["verdict"] == "pass" and len(briefs) == 1 and "+z99 = 99" in briefs[0], got
+
+
+def test_a_run_in_a_project_without_a_commit_is_still_reviewed(tmp_path, monkeypatch):
+    _, run_id, _ = run_with(tmp_path, {})
+    new = tmp_path / "new"
+    new.mkdir()
+    git(new, "init", "-q")
+    (paths().runs / run_id / "undo.json").write_text(json.dumps(undo_snapshot(new)), encoding="utf-8")
+    (new / "n.py").write_text("n = 1\n", encoding="utf-8")
+    got, briefs = reviewed(run_id, new, monkeypatch)
+    assert got["verdict"] == "pass" and "+n = 1" in briefs[0], got
+
+
+def test_others_that_read_the_diff_say_it_could_not_be_read(tmp_path, monkeypatch):
+    _, run_id, wt = run_with(tmp_path, {"a.py": NEW.encode()})
+    git_fails(monkeypatch, "diff", "exit")
+    assert "git could not give the whole change: git diff: fatal: no" in ways._diff(paths(), record_of(run_id))
+    assert "git diff: fatal: no" in namecheck.scan(wt, run_snapshot(paths(), record_of(run_id)))["skipped"]
