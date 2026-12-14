@@ -136,8 +136,8 @@ def cmd_say(a) -> int:
     frm, via = _writer(a)
     root = _root(a)
     e = board.post(root, frm, a.to, _text(a.message), thread=a.thread, via=via, max_machine=_max_machine())
-    name = printed.word(str(e["thread"]))
-    follow = f"`ccx board --thread {name}`" if name else "`ccx board --thread <thread>` (the name is `posted.thread`)"
+    named = printed.option("--thread", str(e["thread"]))                    # shown inside JSON: no double quotes
+    follow = f"`ccx board {named}`" if named else "`ccx board --thread <thread>` (the name is `posted.thread`)"
     out = {"ok": True, "posted": e, "next": f"they see it on their next turn; follow the thread: {follow}"}
     if a.now:
         if board.vendor_of(e["to"]) != "codex":

@@ -2062,10 +2062,10 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         del out["warning"]
         out["nothing_to_undo"] = "this run left no changed or new files: there is nothing to undo"
     why = []
-    name = None if piece is None else printed.word(piece)
-    which = "" if piece is None else f" --piece {name or '<id>'}"
+    named = None if piece is None else printed.option("--piece", piece)      # shown inside JSON: no double quotes
+    which = "" if piece is None else f" {named or '--piece <id>'}"
     again = f"`ccx undo {run_id} --apply{which}` again"
-    if piece is not None and name is None:
+    if piece is not None and named is None:
         again += " (<id> is the value you gave --piece)"
     if foreign and foreign["dirs"]:
         # #870: a tracked path that is a folder now: `git checkout` would delete the folder and what is in it, and
