@@ -251,7 +251,8 @@ class TestOtherProcesses(FinalLockEnv):
         go.write_text("go", encoding="utf-8")
         outs = [pr.communicate(timeout=90)[0].strip() for pr in ps]
         self.assertEqual(sorted(outs), ["closed", "left", "left", "left"], outs)
-        self.assertEqual(lock_names(d), ["final.lock", "final.lock.1"])
+        # a loser that read the old state and was suspended may still make a later claim; what must not change is
+        # the outcome: one closer, one state, one row
         self.assertEqual(ledger.load_run(self.p, rid)["state"], "interrupted")
         self.assertEqual(len(self.rows(rid)), 1)
 
@@ -300,12 +301,14 @@ class TestOtherProcesses(FinalLockEnv):
         self.assertNotIn("closing_failed", json.loads(self.ccx("show", rid).stdout))
 
     def test_nothing_is_said_while_a_taker_is_alive_or_the_record_is_closed(self):
+        holder = subprocess.Popen(_py("import time; time.sleep(60)"))
+        self.addCleanup(lambda: (holder.poll() is None and holder.kill(), holder.wait()))
         rid, d = self.run_dir("running", self.dead_pid(), {"by": "run", "pid": self.dead_pid(), "host": HOST})
         for n in range(1, ledger.TAKEOVER_MAX):
             (d / f"final.lock.{n}").write_text(json.dumps({"by": "sweep", "pid": 5, "host": HOST}), encoding="utf-8")
         (d / f"final.lock.{ledger.TAKEOVER_MAX}").write_text(
-            json.dumps({"by": "sweep", "pid": os.getpid(), "host": HOST, "start": runners.proc_start(os.getpid())}),
-            encoding="utf-8")                                            # the last taker is this live process
+            json.dumps({"by": "sweep", "pid": holder.pid, "host": HOST, "start": runners.proc_start(holder.pid)}),
+            encoding="utf-8")                                            # the last taker is another live process
         self.assertFalse(recover.closing_stuck(self.p, rid))
         self.assertNotIn("closing_failed", stop.stop(self.p, rid, wait=0.5))
         self.assertNotIn("closing_failed", json.loads(self.ccx("show", rid).stdout))
@@ -329,6 +332,76 @@ class TestOtherProcesses(FinalLockEnv):
             return real(p, run_id, *a, **kw)
         with mock.patch.object(recover, "close_dead", close):
             self.assertEqual(recover.sweep(self.p), [max(ids)])
+
+
+BAD_CURRENT = {"n": None, "agent": "codex", "cli": "codex", "model": "m", "t0": 1.0}     # closing it raises every time
+
+
+class TestStopOnARecordThatCannotBeClosed(FinalLockEnv):
+    """Review of #1165: `ccx stop` ran close_dead unguarded; on main this answered {stopped: false} with exit 2."""
+
+    def stops(self, rid, times):
+        outs = []
+        for _ in range(times):
+            r = self.ccx("stop", rid)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)          # as main: stopped false, exit 2
+            out = json.loads(r.stdout)
+            self.assertEqual((out["stopped"], out["state"], out["closed_by"]), (False, "running", "its own ccx process"))
+            outs.append(out)
+        return outs
+
+    def test_a_dead_holder_then_two_stops_to_the_cap(self):
+        dead = self.dead_pid()
+        rid, d = self.run_dir("running", dead, {"by": "run", "pid": dead, "host": HOST}, current=BAD_CURRENT)
+        first, second = self.stops(rid, 2)
+        self.assertIn("tries again", first["closing_failed"])          # not at the cap yet: not the "no longer" text
+        self.assertNotIn("no longer retries", first["closing_failed"])
+        self.assertIn("TypeError", first["closing_failed"])             # the type of the error, never the record's text
+        self.assertIn("no longer retries", second["closing_failed"])    # the last takeover was this stop's own
+        self.assertIn(f"final.lock.{ledger.TAKEOVER_MAX}", second["closing_failed"])
+        third, = self.stops(rid, 1)
+        self.assertIn("no longer retries", third["closing_failed"])
+        self.assertEqual(self.rows(rid), [])
+
+    def test_no_claim_yet_so_the_stop_claims_first(self):
+        # the claim is ccx stop's own (not a takeover): the same bad record raises on main too; here it is answered
+        rid, d = self.run_dir("running", self.dead_pid(), current=BAD_CURRENT)
+        outs = self.stops(rid, 3)
+        self.assertEqual(["tries again" in o["closing_failed"] for o in outs], [True, True, False])
+        self.assertIn("no longer retries", outs[2]["closing_failed"])
+        self.assertEqual(self.rows(rid), [])
+
+    def test_the_way_out_works_after_a_stop(self):
+        dead = self.dead_pid()
+        rid, d = self.run_dir("running", dead, {"by": "run", "pid": dead, "host": HOST}, current=BAD_CURRENT)
+        self.stops(rid, 2)
+        rec = json.loads((d / "run.json").read_text(encoding="utf-8"))
+        rec["current"]["n"] = 0
+        (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        (d / f"final.lock.{ledger.TAKEOVER_MAX}").unlink()
+        r = self.ccx("stop", rid)
+        self.assertEqual((r.returncode, json.loads(r.stdout)["kind"]), (0, "user_stopped"), r.stderr)
+        self.assertEqual(len(self.rows(rid)), 1)
+
+    def test_show_that_uses_the_last_chance_says_so_at_once(self):
+        # the sweep inside `ccx show` takes the last takeover and fails: its own claim is alive, but it is done trying
+        dead = self.dead_pid()
+        rid, d = self.run_dir("running", dead, {"by": "run", "pid": dead, "host": HOST}, current=BAD_CURRENT)
+        (d / "final.lock.1").write_text(json.dumps({"by": "sweep", "pid": self.dead_pid(), "host": HOST}),
+                                        encoding="utf-8")
+        shown = self.ccx("show", rid)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("no longer retries", json.loads(shown.stdout).get("closing_failed", ""))
+
+    def test_a_takeover_row_is_not_doubled_when_final_lock_was_deleted_by_hand(self):
+        # its earlier closer wrote the row; final.lock was deleted, final.lock.1 stayed: the claim is a fresh one
+        dead = self.dead_pid()
+        rid, d = self.run_dir("running", dead)
+        (d / "final.lock.1").write_text(json.dumps({"by": "sweep", "pid": dead, "host": HOST}), encoding="utf-8")
+        ledger.append(self.p, ledger.load_run(self.p, rid))
+        self.assertIsNotNone(recover.close_dead(self.p, rid, "interrupted", "interrupted", "x", "sweep"))
+        self.assertEqual(len(self.rows(rid)), 1)
 
 
 if __name__ == "__main__":

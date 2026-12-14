@@ -499,12 +499,18 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      one (nothing is moved or removed; of several callers only one wins). The taker then closes the run as
      `interrupted` (`user_stopped` under `ccx stop`) and writes its row once. A taker that dies too can be taken over
      once more (`final.lock.2`): at most 2 takeovers per record. After that ccx stops trying, the record stays
-     `running`, and `ccx show <id>` and `ccx stop <id>` carry a `closing_failed` field that says what failed and the
-     way out: fix the field of `run.json`, delete `final.lock.2`, and the next sweep tries once more (`closed_by` of
-     `ccx stop` keeps its old meaning). The price: a run that had in fact finished and passed its check is shown as
-     `interrupted` (its check and review results lived in the dead process), and a closer on another machine that
-     was only asleep or slow for more than 10 minutes, or whose clock differs by that much, can be taken over while
-     it is alive: then the record ends as `finished` or `interrupted` and the ledger can hold two rows for it.
+     `running`, and `ccx show <id>` and `ccx stop <id>` carry a `closing_failed` field that gives the likely cause and
+     the way out: fix the field of `run.json`, delete `final.lock.2`, and the next sweep tries once more (`closed_by`
+     of `ccx stop` keeps its old meaning). `ccx stop` also answers, as before (`stopped: false`, exit 2), when closing
+     fails under it, with `closing_failed` naming the error type and saying that the next sweep or `ccx stop` tries
+     again; the command whose own attempt used the last takeover shows the "no longer retries" text at once. The price:
+     a run that had in fact finished and passed its check is shown as `interrupted` (its check and review results
+     lived in the dead process). A closer on another machine can be taken over while it is alive when that machine
+     slept or was slow for more than 10 minutes, the two clocks differ by that much, the shared folder reports file
+     times late, or it runs a version from before this change and its closing took more than 10 minutes; then the
+     record ends as `finished` and the ledger can hold two rows for it, or the record says `interrupted` while the
+     ledger says it succeeded. Only the sweep takes over another machine's run; `ccx stop` never closes a run of
+     another machine (it asks that machine's ccx to stop it).
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
      limit) stops the whole delegation once its attempts, review and fix round together have spent that much
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,

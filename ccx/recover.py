@@ -10,6 +10,7 @@ before its ledger row gets that row from `sweep` too (#1132).
 from __future__ import annotations
 
 import json
+import os
 import socket
 import time
 from pathlib import Path
@@ -172,8 +173,9 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     rec.update({key: last[key] for key in ("agent", "model", "effort") if key in last})
     rec.update(state=state, kind=kind, ok=False, error=why)
     ledger.write_record(run_dir, rec)
-    if taken_over:
-        ledger.append_once(p, rec)     # a holder taken for gone that was not must not make it two rows
+    if taken_over or (run_dir / "final.lock.1").exists():
+        ledger.append_once(p, rec)     # a holder taken for gone that was not must not make it two rows (nor one whose
+        #                                final.lock was deleted by hand while its takeovers stayed)
     else:
         ledger.append(p, rec)
     return rec
@@ -226,8 +228,11 @@ def closing_stuck(p: Paths, run_id: str) -> bool:
     try:
         rec = ledger.load_run(p, run_id)
         held = ledger.final_holder(run_dir)
+        # the last taker may be this very process (`ccx show`'s sweep or `ccx stop` just failed to close it): alive, but
+        # it has finished trying
+        mine = bool(held) and held[1].get("pid") == os.getpid() and held[1].get("host") == socket.gethostname()
         return (rec.get("state") == "running" and ledger.takeovers_used_up(run_dir) and bool(held)
-                and _holder_gone(run_dir, *held, time.time(), rec))
+                and (mine or _holder_gone(run_dir, *held, time.time(), rec)))
     except Exception:  # noqa: BLE001 — a hint only
         return False
 
@@ -250,6 +255,8 @@ def row_missing(p: Paths, run_id: str) -> bool:
         return False
 
 
+TRY_AGAIN = ("closing this run failed just now ({why}; its run.json may have a field of an unexpected shape); the record "
+             "stays `running`, and the next sweep or `ccx stop` tries again (at most {n} takeovers in all)")
 ROW_NOTE = ("this run ended but its ledger row could not be written (its run.json may have a field of an unexpected "
             "shape), so `ccx stats` and the spending caps do not count it; fix {dir}/run.json and run `ccx stats` again "
             "(only runs of the last {days} days are filled in)")

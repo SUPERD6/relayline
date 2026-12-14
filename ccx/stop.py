@@ -170,14 +170,20 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
                     "review, no fix round) and ends as user_stopped, or, when nothing was left to run, finished with "
                     f"stop_requested set (no auto-merge). See `ccx show {run_id}`."))
     else:
-        closed = recover.close_dead(p, run_id, "user_stopped", "stopped",
-                                    "stopped by `ccx stop` (its ccx process was already gone)", "ccx stop")
+        failed = None
+        try:
+            closed = recover.close_dead(p, run_id, "user_stopped", "stopped",
+                                        "stopped by `ccx stop` (its ccx process was already gone)", "ccx stop")
+        except Exception as e:  # noqa: BLE001 — #1132: a record that cannot be closed (Ctrl+C is not caught): answer as
+            closed, failed = None, type(e).__name__          # before, with the old fields, and say so
         rec = closed or ledger.load_run(p, run_id)
         if not closed:
             out = {"run_id": run_id, "stopped": rec.get("state") != "running", "state": rec.get("state"),
                    "kind": rec.get("kind"), "killed": killed, "closed_by": "its own ccx process"}
             if recover.closing_stuck(p, run_id):       # #1132: nobody will close it; closed_by keeps its meaning
                 out["closing_failed"] = recover.STUCK_NOTE.format(n=ledger.TAKEOVER_MAX, dir=run_dir)   # as `ccx show`
+            elif failed:
+                out["closing_failed"] = recover.TRY_AGAIN.format(why=failed, n=ledger.TAKEOVER_MAX)
         else:
             out = {"run_id": run_id, "stopped": True, "state": "stopped", "kind": "user_stopped", "killed": killed,
                    "closed_by": "ccx stop (its ccx process was gone)"}
