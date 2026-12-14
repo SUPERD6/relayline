@@ -921,9 +921,3 @@ def merge_branch(repo: Path, branch: str, message: str, ident: bool = False, ref
                 "conflicts": [x for x in unmerged.splitlines() if x.strip()]}
     _, head = _git(repo, "rev-parse", "HEAD")
     return {"merged": True, "prev": prev, "head": head, "error": None, "conflicts": []}
-
-
-def rollback(repo: Path, prev: str) -> str | None:
-    """Undo a merge just made (`git reset --keep prev`: never drops an uncommitted edit). -> None, or why not."""
-    rc, msg = _git(repo, "reset", "--keep", prev)
-    return None if rc == 0 else msg[-300:]

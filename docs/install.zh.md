@@ -238,7 +238,8 @@ ccx q ls [--long]                   # 一块一行：id、状态、智能体、�
                                     # worktree 分支上留了改动的块，显示分支和接下来怎么办，`q run` 汇总把它列在
                                     # `unfinished`，不放进 `unmerged`）；--long 是完整 JSON
 ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # 把 worktree 里的块落地：按依赖顺序合并，每合并一块
-                                    # 跑一次联合验收，失败就撤回这次合并；没做完、no_changes、没验证的块拒绝，
+                                    # 跑一次联合验收，失败就撤回这次合并；期间有人切走项目或提交了东西也撤回，
+                                    # 检查通过也不算验收（见 features.zh.md「安全边界」）；没做完、no_changes、没验证的块拒绝，
                                     # 冲突的块停下；从不 push，没有 --into-protected（用户同意）不合进 main；
                                     # 你否决过的 run（verify --ok 0）拒绝；撤回失败或验收改动了已跟踪文件时整批停下；
                                     # 合 worktree 当前检出的分支，detached / 被切走时拒绝（见 features.zh.md「安全边界」）

@@ -1244,6 +1244,23 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   own, and takes a resumed run only when its worktree had no changes before it that its review did not look at; anything
   else is refused with the steps to merge it by hand. When only the project moved meanwhile, or git could not read the
   commit's content just then, the refusal says to run the same merge again.
+  `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
+  is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
+  accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch
+  is moved; a commit that was in the branch before stays) and the batch stops; the row has `project_moved` (what
+  happened) and `warning` (what to do). Only edited or staged files: the piece is accepted and the batch stops, as
+  before. `rolled_back` means the merge is out; `rollback_failed` that it, or its changes, are still in a branch or
+  the files: do what `warning` says. Two short windows stay open and are told afterwards, not prevented: a switch or
+  commit in the moment before `git merge` starts (the merge then sits on that branch or commit), and a commit while
+  `git merge` or the taking back has the piece staged (its changes are then in that commit; a slow merge hook makes
+  this longer). No commit is dropped in either. One commit that a `post-merge` hook makes is part of the merge, as it
+  is there before the check (when the hook makes more than one, ccx does not know them as the hook's, and the piece is
+  `rollback_failed`); when that check fails the merge stays, under the hook's commit, with the steps to revert it.
+  After a `git revert` of a merge git still counts the piece as merged: when you run `q accept` again on a piece with
+  no new commits, it refuses it when its changes are gone (revert the revert first) or when ccx cannot tell (see for
+  yourself, then `ccx q done <id> --ok 1`; git before 2.40 cannot tell once one of its files was changed later). A
+  branch in the middle of a rebase is left as it is: finish or abort the rebase, then run `q accept` again
+  (an old rebase that was never finished: `git rebase --quit`, as an abort puts the branch back to an old commit).
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
