@@ -1243,10 +1243,13 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   the files: do what `warning` says. Two short windows stay open and are told afterwards, not prevented: a switch or
   commit in the moment before `git merge` starts (the merge then sits on that branch or commit), and a commit while
   `git merge` or the taking back has the piece staged (its changes are then in that commit; a slow merge hook makes
-  this longer). No commit is dropped in either. A commit that a `post-merge` hook makes is part of the merge, as it is
-  there before the check; when that check fails the merge stays, under the hook's commit, with the steps to revert it.
-  After a `git revert` of a merge git still counts the piece as merged: `q accept` refuses it when its changes are
-  gone (revert the revert first) or when ccx cannot tell (see for yourself, then `ccx q done <id> --ok 1`).
+  this longer). No commit is dropped in either. One commit that a `post-merge` hook makes is part of the merge, as it
+  is there before the check (when the hook makes more than one, ccx does not know them as the hook's, and the piece is
+  `rollback_failed`); when that check fails the merge stays, under the hook's commit, with the steps to revert it.
+  After a `git revert` of a merge git still counts the piece as merged: when you run `q accept` again on a piece with
+  no new commits, it refuses it when its changes are gone (revert the revert first) or when ccx cannot tell (see for
+  yourself, then `ccx q done <id> --ok 1`; git before 2.40 cannot tell once one of its files was changed later). A
+  branch in the middle of a rebase is left as it is: finish or abort the rebase, then run `q accept` again.
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
