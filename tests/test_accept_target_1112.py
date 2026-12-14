@@ -225,15 +225,30 @@ class TestDuringTheCheck(TargetEnv):
             self.leave()
             git(self.work, "worktree", "add", "-q", str(wt), "work")
             self.rebase(wt)
-        for where, act in ((self.work, lambda: self.rebase(self.work)), (wt, elsewhere)):
-            with self.subTest(where=where.name):
+        for where, act, end in [(*x, end) for end in ("--abort", "--continue") for x in (
+                (self.work, lambda: self.rebase(self.work)), (wt, elsewhere))]:
+            with self.subTest(where=where.name, end=end):
                 out, _ = self.land(during=act)
                 row = out["rollback_failed"][0]
                 self.assertIn("rebase", row["why"])
                 self.assertEqual(self.at("work"), row["head"])
-                git(where, "rebase", "--abort")
-                self.assertEqual((self.at("work"), git(where, "status", "--porcelain")), (row["head"], ""))
-                git(where, "reset", "-q", "--hard", self.tip["work"])
+                for step in ("git -C", "FILE", "delete"):                      # HEAD is the rebase's: no such steps
+                    self.assertNotIn(step, row["warning"])
+                self.assertIn("finish or abort the rebase of work first", row["warning"])
+                if end == "--continue":
+                    (where / "shared.txt").write_text("A\n", encoding="utf-8")
+                    git(where, "add", "shared.txt")
+                git(where, "-c", "core.editor=true", "rebase", end)
+                self.assertEqual(git(where, "status", "--porcelain"), "")
+                self.assertEqual((self.at("work") == row["head"], self.has_piece()), (end == "--abort", True))
+                if where == wt:
+                    git(self.work, "worktree", "remove", str(wt))
+                    git(self.work, "checkout", "-q", "work")
+                self.assertIn(f"run `ccx q accept {self.q1}` again", row["warning"])
+                self.assertEqual(self.land()[0]["accepted"][0]["id"], self.q1)
+                self.assertEqual(((self.work / "shared.txt").read_text(encoding="utf-8"), self.status()), ("A\n", []))
+                wq.update(self.work, self.q1, status="done", verdict=None, merged=None)
+                git(self.work, "reset", "-q", "--hard", self.tip["work"])
 
     def test_the_merge_kept_or_reverted_after_a_commit_on_top(self):
         """a revert leaves the piece's commit in the branch: nothing is merged any more and its changes are not there"""
@@ -258,12 +273,18 @@ class TestDuringTheCheck(TargetEnv):
         sha = git(wq.load(self.work)["items"][self.q1]["worktree"], "rev-parse", "HEAD")
         run = wq.load(self.work)["items"][self.q1]["run"]
         git(self.work, "merge", "-q", "--ff-only", sha)
-        out, _ = self.land()
-        self.assertIn("cannot tell", out["refused"][0]["why"])                 # no record of where the run started
+        self.assertEqual(self.land()[0]["accepted"][0]["id"], self.q1)         # nothing came after it
+        wq.update(self.work, self.q1, status="done", verdict=None, merged=None)
+        git(self.work, "revert", "--no-edit", "HEAD")
+        self.assertIn("cannot tell", self.land()[0]["refused"][0]["why"])      # no record of where the run started
         (self.hub / "ccx" / "runs" / run / "undo.json").write_text(json.dumps({"head": self.tip["work"]}),
                                                                    encoding="utf-8")
-        git(self.work, "revert", "--no-edit", "HEAD")
-        self.assertIn("a.txt, shared.txt", self.land()[0]["refused"][0]["why"])
+        for known in (True, False):
+            with self.subTest(known=known), mock.patch.object(acc, "_merge_tree", acc._merge_tree if known else
+                                                              lambda *a: None):
+                why = self.land()[0]["refused"][0]["why"]
+                self.assertIn("does not mean lost: a.txt, shared.txt", why)
+                self.assertEqual(("2.40" in why, "cannot tell" in why), (not known, not known))
         git(self.work, "revert", "--no-edit", "HEAD")
         self.assertEqual(self.land()[0]["accepted"][0]["id"], self.q1)
 
@@ -392,6 +413,8 @@ class TestAroundTheMerge(TargetEnv):
         (self.work.parent / "played").unlink()
         q2 = self.piece("two", {"b.txt": "b\n"})
         out, _ = self.land(q2, result=BAD)
+        self.assertIn("the post-merge hook committed", out["rollback_failed"][0]["why"])
+        self.assertNotIn("project_moved", out["rollback_failed"][0])           # nobody did anything
         self.by_hand(out["rollback_failed"][0]["warning"])
         self.assertEqual(git(self.work, "ls-tree", "--name-only", "work").split(),
                          [".gitignore", "a.txt", "shared.txt", "version.txt"])
@@ -445,6 +468,12 @@ class TestTakingBack(TargetEnv):
                 self.assertIn("switched from work to other", out["rolled_back"][0]["project_moved"])
                 self.assertEqual((self.at("work"), self.at("other")), (self.tip["work"], self.tip["other"]))
                 self.assertEqual(self.status(), [])
+
+    def test_back_again_right_before_the_branch_moves(self):
+        """then the merge's files are there again, and are the ones to take out"""
+        out, _ = self.land(during=self.leave, before=lambda a: a[0] == "update-ref",
+                           act=lambda: git(self.work, "checkout", "-q", "work"))
+        self.assertEqual((out["rolled_back"][0]["id"], self.at("work"), self.status()), (self.q1, self.tip["work"], []))
 
     def test_a_branch_made_right_before_the_branch_moves_keeps_its_files(self):
         out, _ = self.land(result=BAD, before=lambda a: a[0] == "update-ref",
