@@ -133,9 +133,19 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     from . import learn
     from .agents.codex import _codex_seen
     run_dir = p.runs / run_id
+    taken_over = False
     if not ledger.claim_final(run_dir, by):
-        return None
+        # #1132: claimed by a closer that died before it wrote the final record (the run's own ccx, a sweep, `ccx stop`):
+        # the first caller to see it gone takes the claim over; a live closer keeps it, as before
+        held, rec = ledger.final_holder(run_dir), ledger.load_run(p, run_id)
+        if not held or rec.get("state") != "running" or not _holder_gone(run_dir, *held, time.time(), rec):
+            return None                # a live closer, or one that wrote the final record (its row is _row_owed's)
+        if not ledger.take_over_final(run_dir, held[0], by):
+            return None                # another taker won, or TAKEOVER_MAX takeovers failed already (closing_stuck)
+        taken_over = True
     rec = ledger.load_run(p, run_id)
+    if taken_over and rec.get("state") != "running":
+        return None                    # closed between the look above and the takeover
     cur = rec.get("current") or {}
     if cur and len(rec.get("attempts") or []) <= int(cur.get("n", 0)):
         cli, sid = cur.get("cli") or cur.get("agent"), rec.get("session_id")
@@ -162,7 +172,10 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     rec.update({key: last[key] for key in ("agent", "model", "effort") if key in last})
     rec.update(state=state, kind=kind, ok=False, error=why)
     ledger.write_record(run_dir, rec)
-    ledger.append(p, rec)
+    if taken_over:
+        ledger.append_once(p, rec)     # a holder taken for gone that was not must not make it two rows
+    else:
+        ledger.append(p, rec)
     return rec
 
 
@@ -173,17 +186,21 @@ def _gone(rec: dict, run_dir: Path, now: float) -> bool:
     return bool(beats) and now - max(beats) > STALE_SEC
 
 
-def _holder_gone(run_dir: Path, held: Path, lock: dict, now: float) -> bool:
-    """#1132: is the process that claimed closing this run (final.lock) gone? On this machine its number and start say
-    so (#1045: a number taken over later is not it). Anything else (another machine): untouched for STALE_SEC, the
+def _holder_gone(run_dir: Path, held: Path, lock: dict, now: float, rec: dict | None = None) -> bool:
+    """#1132: is the process that claimed closing this run (final.lock, or a takeover's) gone? On this machine its number
+    and start say so (#1045: a number taken over later is not it). An older claim with no host, written by the run's own
+    ccx (needs `rec`): that process's record says. Anything else (another machine): untouched for STALE_SEC, the
     sweep's rule for a run that cannot be asked; for a claim of the run's own ccx (`by` run), which beats until its
     row is written, the claim or the heartbeat, whichever is newer. A sweep's or `ccx stop`'s claim is judged by its
     own age only (the run's heartbeat is not theirs)."""
     pid, start = lock.get("pid"), lock.get("start")
     # a number no process can have (a hand-edited or damaged claim) is not asked about: it would raise, or answer for
     # something else; such a claim is judged by its age, as one from another machine
-    if type(pid) is int and 0 < pid < 2 ** 31 and lock.get("host") == socket.gethostname():
-        return not pid_alive(pid) or not same_process(pid, start if isinstance(start, str) else None)
+    if type(pid) is int and 0 < pid < 2 ** 31:
+        if lock.get("host") == socket.gethostname():
+            return not pid_alive(pid) or not same_process(pid, start if isinstance(start, str) else None)
+        if rec and not lock.get("host") and pid == rec.get("ccx_pid") and rec.get("host") == socket.gethostname():
+            return not ccx_alive(rec)
     try:
         seen = [f.stat().st_mtime for f in (held, *([run_dir / "beat"] if lock.get("by") == "run" else []))
                 if f.exists()]
@@ -200,6 +217,24 @@ def _row_owed(run_dir: Path, now: float) -> bool:
     # a row someone took out of the ledger, a replaced ledger or a damaged line does not make the sweep write one
     return (bool(held) and "host" in held[1] and not (run_dir / "final.row").exists()
             and _holder_gone(run_dir, *held, now))
+
+
+def closing_stuck(p: Paths, run_id: str) -> bool:
+    """#1132: a `running` record whose closing was taken over ledger.TAKEOVER_MAX times and failed each time (its
+    run.json makes closing fail, e.g. a field of the wrong shape): nothing retries it any more; it needs a person."""
+    run_dir = p.runs / run_id
+    try:
+        rec = ledger.load_run(p, run_id)
+        held = ledger.final_holder(run_dir)
+        return (rec.get("state") == "running" and ledger.takeovers_used_up(run_dir) and bool(held)
+                and _holder_gone(run_dir, *held, time.time(), rec))
+    except Exception:  # noqa: BLE001 — a hint only
+        return False
+
+
+STUCK_NOTE = ("closing this run failed at least {n} times after its ccx process ended (its run.json may have a field of "
+              "an unexpected shape); ccx no longer retries it, and the record stays `running`. To let ccx try once more: "
+              "fix that field in {dir}/run.json, delete {dir}/final.lock.{n}, then run `ccx show` or `ccx stats`")
 
 
 def row_missing(p: Paths, run_id: str) -> bool:
@@ -248,20 +283,21 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
                 continue
             if not _gone(rec, d, now):
                 continue
-            if close_dead(p, d.name, "interrupted", "interrupted",
-                          "its ccx process ended before the run finished (closed window, crash or kill); "
-                          f"continue with `ccx resume {d.name}`", "sweep", attempt_kind="killed"):
-                out.append(d.name)
         except (OSError, ValueError, KeyError):
             continue
+        if _guarded(close_dead, p, d.name, "interrupted", "interrupted",
+                    "its ccx process ended before the run finished (closed window, crash or kill); "
+                    f"continue with `ccx resume {d.name}`", "sweep", attempt_kind="killed"):
+            out.append(d.name)
     return out
 
 
-def _guarded(fn, *args):
-    """#1132: the sweep's write of an owed row. A record whose run.json makes it fail every time (a field of the wrong
-    shape) is skipped, never the command the sweep runs inside (`ccx stats`, `show`, `resume`, `q`); `ccx show` says
-    the row is missing (`ledger_row_missing`). Ctrl+C is not caught."""
+def _guarded(fn, *args, **kw):
+    """#1132: the sweep's two writing steps (closing a dead run, writing an owed row). A record whose run.json makes
+    them fail every time (a field of the wrong shape) is skipped, never the command the sweep runs inside (`ccx stats`,
+    `show`, `resume`, `q`); ledger.TAKEOVER_MAX bounds how often closing is tried, and `ccx show` says what is left
+    (`closing_failed`, `ledger_row_missing`). Ctrl+C is not caught."""
     try:
-        return fn(*args)
+        return fn(*args, **kw)
     except Exception:  # noqa: BLE001 — skip this record only; see the docstring
         return False

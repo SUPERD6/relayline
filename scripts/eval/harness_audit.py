@@ -14,7 +14,7 @@ A unit is what scripts/eval/r5.py leaves in its work dir (the r5* layout):
   <work>/h-<key>/ccx/ledger.jsonl   the hub's ledger (run rows; `weak_review`, `verify` events)
   <work>/h-<key>/ccx/archived.jsonl session archiving
   <work>/h-<key>/ccx/runs/<id>/     run.json, events.N.log (one per attempt), stderr.N.log, prompt.md,
-                                    shared-context.md, undo.json, final.lock, final.row, stop.request
+                                    shared-context.md, undo.json, final.lock, final.lock.N, final.row, stop.request
   results.jsonl row                 tag, round, task, arm, ok (hidden tests), ccx_usd, leftovers ...
 
 The key is r5.unit_key (`<round>-<task>-<arm>`, plus `@<lead>` for a non-default lead and `@ccx-home`); the arm is

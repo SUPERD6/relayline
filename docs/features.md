@@ -492,8 +492,19 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      runs closed before this change get no row. If run folders are copied to another hub by a tool that drops empty
      files, those of the last 14 days that the new ledger does not have are written into it. When the row cannot be
      written (a field of `run.json` of an unexpected shape), the sweep skips that run only and `ccx show <id>`
-     (without `--wait` or `--full`) says so in `ledger_row_missing`. Not covered yet: a ccx that dies after claiming
-     `final.lock` and before the final record still leaves the record `running`.
+     (without `--wait` or `--full`) says so in `ledger_row_missing`.
+     **A run whose closer died before the final record (#1132).** If the closer dies after claiming `final.lock` and
+     before the final record, the record used to stay `running` for good. Now the sweep and `ccx stop` judge the
+     holder the same way as above and, when it is gone, take the claim over by creating `final.lock.1` beside the old
+     one (nothing is moved or removed; of several callers only one wins). The taker then closes the run as
+     `interrupted` (`user_stopped` under `ccx stop`) and writes its row once. A taker that dies too can be taken over
+     once more (`final.lock.2`): at most 2 takeovers per record. After that ccx stops trying, the record stays
+     `running`, and `ccx show <id>` and `ccx stop <id>` carry a `closing_failed` field that says what failed and the
+     way out: fix the field of `run.json`, delete `final.lock.2`, and the next sweep tries once more (`closed_by` of
+     `ccx stop` keeps its old meaning). The price: a run that had in fact finished and passed its check is shown as
+     `interrupted` (its check and review results lived in the dead process), and a closer on another machine that
+     was only asleep or slow for more than 10 minutes, or whose clock differs by that much, can be taken over while
+     it is alive: then the record ends as `finished` or `interrupted` and the ledger can hold two rows for it.
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
      limit) stops the whole delegation once its attempts, review and fix round together have spent that much
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,

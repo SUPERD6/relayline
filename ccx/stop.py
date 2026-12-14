@@ -176,6 +176,8 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
         if not closed:
             out = {"run_id": run_id, "stopped": rec.get("state") != "running", "state": rec.get("state"),
                    "kind": rec.get("kind"), "killed": killed, "closed_by": "its own ccx process"}
+            if recover.closing_stuck(p, run_id):       # #1132: nobody will close it; closed_by keeps its meaning
+                out["closing_failed"] = recover.STUCK_NOTE.format(n=ledger.TAKEOVER_MAX, dir=run_dir)   # as `ccx show`
         else:
             out = {"run_id": run_id, "stopped": True, "state": "stopped", "kind": "user_stopped", "killed": killed,
                    "closed_by": "ccx stop (its ccx process was gone)"}
