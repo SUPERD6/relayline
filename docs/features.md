@@ -1239,7 +1239,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   After a `git revert` of a merge git still counts the piece as merged: when you run `q accept` again on a piece with
   no new commits, it refuses it when its changes are gone (revert the revert first) or when ccx cannot tell (see for
   yourself, then `ccx q done <id> --ok 1`; git before 2.40 cannot tell once one of its files was changed later). A
-  branch in the middle of a rebase is left as it is: finish or abort the rebase, then run `q accept` again.
+  branch in the middle of a rebase is left as it is: finish or abort the rebase, then run `q accept` again
+  (an old rebase that was never finished: `git rebase --quit`, as an abort puts the branch back to an old commit).
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.

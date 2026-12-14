@@ -774,7 +774,8 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   钩子一次做两个以上提交时，ccx 认不出是钩子做的，会报 `rollback_failed`。
   合并被 `git revert` 过之后，git 仍认为这一块已合入：这一块没有新提交、直接重跑 `q accept` 时，
   改动不在了就拒绝（先撤销那次 revert）；看不出来在不在时也拒绝（自己看一眼，没问题就 `ccx q done <id> --ok 1`；git 低于 2.40 时，
-  它的文件后来只要改过就看不出来）。目标分支正在 rebase 时不动它：先做完或放弃那次 rebase，再重跑 `q accept`。
+  它的文件后来只要改过就看不出来）。目标分支正在 rebase 时不动它：先做完或放弃那次 rebase，再重跑 `q accept`
+  （很早以前没收尾的 rebase 用 `git rebase --quit` 结束，别 abort，它会把分支放回旧提交）。
   运行结果、队列跟踪与接收、lane 提交、自动合并、验收可信度分组和 UI 项目归类同时识别两种布局，改设置后也能识别已有运行。
   inside 仍为实验性：已用假智能体 CLI 和 Git 验证，尚未用真实智能体 CLI 或 Codex 项目信任继承验证。
 - 子智能体不能再派子智能体（`CCX_DEPTH`）。
