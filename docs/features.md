@@ -477,10 +477,23 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      preparing step (the undo snapshot, a check baseline) is not taken for a dead run after 10 minutes, as long as the
      heartbeat can be written (if the machine sleeps for more than 10 minutes, the sweep can still run before the
      next beat and close the record as `interrupted`; the run then starts no sub-agent); the
-     "10 minutes without any change" above is counted from the last heartbeat, which stops when the ccx process
-     ends or the run is left. The tradeoff: a ccx process that is still there but stuck (git hanging, say) keeps
+     "10 minutes without any change" above is counted from the last heartbeat, which goes on until the run's ledger
+     row is written (#1132) and stops when the ccx process ends or the run is left. The tradeoff: a ccx process that is still there but stuck (git hanging, say) keeps
      the run alive; end that process first, and 10 minutes later `ccx stop` or the sweep closes the record. A run
      the sweep closed while it prepared starts no sub-agent.
+     **A run that ended without its ledger row (#1132).** A run is closed by writing its final record and then its
+     ledger row. If the closer (the run's own ccx, the sweep, `ccx stop`) dies between the two, the sweep behind
+     `ccx stats` / `show` / `resume` / `q` now writes that row, once, so `ccx stats` and the spending caps count the
+     run. This is on by default. A row is written only when the run's `final.lock` is from this version (it names
+     `host` and `start`), its holder is gone, and the run folder has no `final.row` (an empty file left after the row
+     is written), so a row you take out of the ledger by hand, or a ledger you replace, does not come back. The holder
+     is gone when, on this machine, its process number and start say so; from another machine, when the claim (for the
+     run's own ccx also its `beat`) has not changed for 10 minutes. Only runs of the last 14 days are looked at, and
+     runs closed before this change get no row. If run folders are copied to another hub by a tool that drops empty
+     files, those of the last 14 days that the new ledger does not have are written into it. When the row cannot be
+     written (a field of `run.json` of an unexpected shape), the sweep skips that run only and `ccx show <id>`
+     (without `--wait` or `--full`) says so in `ledger_row_missing`. Not covered yet: a ccx that dies after claiming
+     `final.lock` and before the final record still leaves the record `running`.
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
      limit) stops the whole delegation once its attempts, review and fix round together have spent that much
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,
@@ -1221,12 +1234,16 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
   accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch
-  is moved) and the batch stops; the row has `project_moved` (what happened) and `warning` (what to do). Only edited
-  or staged files: the piece is accepted and the batch stops, as before. `rolled_back` means the merge is out;
-  `rollback_failed` that it, or its changes, are still in a branch or the files: do what `warning` says. Two short
-  windows stay open and are told afterwards, not prevented: a switch or commit in the moment before `git merge` starts
-  (the merge then sits on that branch or commit), and a commit while `git merge` or the taking back has the piece
-  staged (its changes are then in that commit; a slow merge hook makes this longer). No commit is dropped in either.
+  is moved; a commit that was in the branch before stays) and the batch stops; the row has `project_moved` (what
+  happened) and `warning` (what to do). Only edited or staged files: the piece is accepted and the batch stops, as
+  before. `rolled_back` means the merge is out; `rollback_failed` that it, or its changes, are still in a branch or
+  the files: do what `warning` says. Two short windows stay open and are told afterwards, not prevented: a switch or
+  commit in the moment before `git merge` starts (the merge then sits on that branch or commit), and a commit while
+  `git merge` or the taking back has the piece staged (its changes are then in that commit; a slow merge hook makes
+  this longer). No commit is dropped in either. A commit that a `post-merge` hook makes is part of the merge, as it is
+  there before the check; when that check fails the merge stays, under the hook's commit, with the steps to revert it.
+  After a `git revert` of a merge git still counts the piece as merged: `q accept` refuses it when its changes are
+  gone (revert the revert first) or when ccx cannot tell (see for yourself, then `ccx q done <id> --ok 1`).
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.

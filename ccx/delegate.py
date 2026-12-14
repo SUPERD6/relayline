@@ -1982,7 +1982,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     record["kind"] = SELF_CHECKED
             if ed:
                 record["edited_tests"] = ed
-    beat.set()
     record.pop("current", None)
     if not ledger.claim_final(run_dir, "run"):
         # `ccx stop` found this process gone and closed the run already: its record and ledger row stand.
@@ -1996,6 +1995,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     dispatch.receipt(record)
     _write_record(run_dir, record)
     ledger.append(p, record)
+    # #1132: the heartbeat lasts until the row is written, so a slow closing step (git_pending.finish) on another
+    # machine is not taken for a dead closer (recover._holder_gone); a way out before here stops it too (_with_beat)
+    beat.set()
     board_run(record, "finished")          # before a review fix round, which posts its own start and end
     try:                                   # sessions.archive = after_run: a final result's session leaves the apps' lists
         from . import archive
