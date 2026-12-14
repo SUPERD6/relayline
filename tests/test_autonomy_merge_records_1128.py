@@ -2,6 +2,7 @@
 readable refusal; the reasons show names in a form that can be copied with the text around them; a `--base upstream`
 run that was merged before is measured by what a merge would bring in; and the review, the check's fingerprint and the
 merge all read the objects themselves. Git in temp folders, no CLI but the fake ones."""
+import ast
 import json
 import subprocess
 import sys
@@ -11,12 +12,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import (L2, _git_identity, git, record_of, repo_behind_upstream, repo_with_run,  # noqa: E402,F401
-                           resume_of, run_ccx, run_env)
+                           resume_of, run_ccx, run_env, work_repo, worktree_run)
 from test_autonomy_merge_commits import edit_record, snapshot  # noqa: E402
 
-from ccx import autonomy, review  # noqa: E402
+from ccx import autonomy, review, timeouts  # noqa: E402
 from ccx.config import paths  # noqa: E402
-from ccx.workspace import full_tree, run_snapshot  # noqa: E402
+from ccx.workspace import full_tree, run_snapshot, unchanged, undo_snapshot  # noqa: E402
 
 ODD = "work;part&2'b"             # an ordinary git branch name, no plain word in a command
 SHOWN = "work?part?2?b"
@@ -63,7 +64,16 @@ def test_a_branch_named_after_such_a_value_is_not_taken_for_the_runs(tmp_path):
     assert not any("a;b" in x for x in out["why_not"]), out
 
 
-@pytest.mark.parametrize("value", [7, ["x"], {"a": 1}, "a;b"], ids=repr)
+def test_a_record_of_the_resumed_run_that_json_cannot_read_is_a_refusal(tmp_path):
+    _, first = repo_with_run(tmp_path)
+    last = resume_of(first, "20261025-000100-r1")["run_id"]
+    (paths().runs / first / "run.json").write_text("[" * 200_000, encoding="utf-8")
+    out = autonomy.merge(paths(), last, L2, apply=True)
+    assert out["merged"] is False and any(f"the record of run {first}, which it resumed, cannot be read" in x
+                                          for x in out["why_not"]), out
+
+
+@pytest.mark.parametrize("value", [7, ["x"], {"a": 1}, "a;b", "HEAD", "work", "ab12", "a" * 41], ids=repr)
 def test_a_base_sha_that_is_no_commit_id_is_a_readable_refusal(tmp_path, value):
     repo, run_id = repo_behind_upstream(tmp_path)
     edit_record(run_id, base_sha=value)
@@ -188,6 +198,19 @@ def test_the_limit_counts_a_rewrite_of_merged_lines_in_full(tmp_path, upstream):
     assert out["merged"] is False and any("too big" in x and "6 lines in 1 files" in x for x in out["why_not"]), out
 
 
+@pytest.mark.parametrize("asked", ["merge-base HEAD", "merge-base --is-ancestor"])
+def test_a_size_git_gives_no_start_for_is_not_guessed(tmp_path, monkeypatch, asked):
+    repo, last = merged_then_resumed(tmp_path, True, adds)
+    real = autonomy._git
+    monkeypatch.setattr(autonomy, "_git", lambda cwd, *args, **kw: (128, "fatal: no answer") if " ".join(args).startswith(
+        asked) else real(cwd, *args, **kw))
+    before = git(repo, "rev-parse", "HEAD")
+    out = autonomy.merge(paths(), last, L2, apply=True)
+    assert out["can_merge"] is False and out["merged"] is False and git(repo, "rev-parse", "HEAD") == before, out
+    assert any(x.startswith("cannot measure the change") and "fatal: no answer" in x for x in out["why_not"]), out
+    assert "nothing changed" not in out["why_not"] and out["lines"] == 0, out
+
+
 def test_an_upstream_run_that_did_nothing_is_nothing_changed(tmp_path):
     repo, run_id = repo_behind_upstream(tmp_path)
     git(repo, "merge", "-q", "--ff-only", "origin/work")
@@ -229,3 +252,75 @@ def test_a_project_that_joins_its_old_history_with_a_replace_ref_still_merges(tm
     assert git(repo, "log", "--format=%s").splitlines()[-1] == "years ago"
     out = autonomy.merge(paths(), run_id, L2, apply=True)
     assert out["merged"] and out["lines"] == 3, out
+
+
+def other_file(repo, what):
+    """A replace ref on HEAD's a.py, its tree or the commit, whose a.py has one more line -> the real HEAD."""
+    head, fake = git(repo, "rev-parse", "HEAD"), blob(repo, b"x = 1\nearlier = 1\n")
+    if what == "file":
+        git(repo, "replace", git(repo, "rev-parse", "HEAD:a.py"), fake)
+        return head
+    row = f"100644 blob {fake}\ta.py\n".encode()
+    tree = subprocess.run(["git", "mktree"], cwd=repo, input=row, capture_output=True, check=True).stdout.decode().strip()
+    if what == "tree":
+        git(repo, "replace", git(repo, "rev-parse", "HEAD^{tree}"), tree)
+    else:
+        git(repo, "replace", head, git(repo, "commit-tree", tree, "-m", "other"))
+    return head
+
+
+@pytest.mark.parametrize("what", ["file", "tree", "commit"])
+def test_a_worktree_is_made_from_the_commit_itself_with_a_replace_ref_on_it(tmp_path, what):
+    repo = work_repo(tmp_path)
+    head = other_file(repo, what)
+    code, res = run_ccx({**run_env(tmp_path), "FAKE_WRITE": "new.py=n"}, *worktree_run(repo))
+    rec = record_of(res["run_id"])
+    snap = run_snapshot(paths(), rec)
+    assert code == 0 and snap["base"] == head, (res, snap)                 # nothing uncommitted when the run began
+    out = autonomy.merge(paths(), res["run_id"], L2, apply=True)
+    assert out["merged"] and out["files"] == ["new.py"] == review.changes(Path(rec["cwd"]), snap)[0], out
+    git(repo, "replace", "-d", *git(repo, "replace", "-l").split())
+    assert git(repo, "show", "HEAD:a.py") == "x = 1"
+
+
+def test_what_a_run_changed_is_told_by_the_objects_themselves(tmp_path):
+    repo = work_repo(tmp_path)
+    snap = undo_snapshot(repo)
+    other_file(repo, "tree")
+    assert unchanged(snap) is True and timeouts.changed_paths(snap) == []
+    (repo / "a.py").write_text("x = 1\nearlier = 1\n", encoding="utf-8")
+    assert unchanged(snap) is False and timeouts.changed_paths(snap) == ["a.py"]
+
+
+def test_every_git_call_of_these_modules_reads_the_objects_themselves():
+    """The modules that make a run's worktree, record its start, compare and merge it: each git they start gets the
+    environment of `runners.real_objects`. A fetch only talks to the remote."""
+    calls = 0
+    for name in ("autonomy", "review", "timeouts", "workspace"):
+        source = (Path(autonomy.__file__).parent / f"{name}.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        named = {t.id for a in ast.walk(tree) if isinstance(a, ast.Assign) and "real_objects(" in ast.unparse(a.value)
+                 for t in a.targets if isinstance(t, ast.Name)}
+        for c in ast.walk(tree):
+            if not (isinstance(c, ast.Call) and ast.unparse(c.func) in ("subprocess.run", "subprocess.Popen")):
+                continue
+            argv = ast.unparse(c.args[0]) if c.args else ""
+            if "exe_path('git')" not in argv or "'fetch'" in argv:
+                continue
+            calls += 1
+            env = next((ast.unparse(k.value) for k in c.keywords if k.arg == "env"), "")
+            assert env.startswith("real_objects(") or env in named, f"ccx/{name}.py:{c.lineno}"
+    assert calls >= 10
+
+
+# ---- protected branches ----
+
+@pytest.mark.parametrize("name, kept", [("main", True), ("release/1.2", True), ("dev", True), ("work", False),
+                                        ("feature/main", False)])
+def test_protected_branches_are_told_by_their_name(tmp_path, name, kept):
+    repo = work_repo(tmp_path)
+    git(repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev")
+    for form in (name, f"refs/heads/{name}"):
+        assert autonomy.protected(repo, form, autonomy.DEFAULTS["protected"]) is kept, form
+    assert autonomy.protected(repo, "wip/x", ["wip/*"]) and not autonomy.protected(repo, "wip", ["wip/*"])

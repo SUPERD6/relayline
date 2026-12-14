@@ -32,7 +32,8 @@ def without_launcher_vars(env: Mapping[str, str]) -> dict[str, str]:
 def real_objects(env: Mapping[str, str] | None = None, attrs: str | None = None) -> dict[str, str]:
     """`env` (default: this process's) for a git that reads the objects themselves, not what `git replace` shows in
     their place: a run's start, what its review is given and what is merged are then the same content. `attrs`: the
-    commit whose .gitattributes a diff goes by, not the working tree's (git 2.41+; an older git ignores it)."""
+    commit whose .gitattributes a diff goes by, not the working tree's (git 2.41+; an older git ignores it). Every git
+    call that makes a run's worktree, records or compares its content, or merges it goes through here."""
     return {**(os.environ if env is None else env), "GIT_NO_REPLACE_OBJECTS": "1",
             **({"GIT_ATTR_SOURCE": attrs} if attrs else {})}
 

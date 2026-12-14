@@ -228,7 +228,7 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
     already made for it (deleting it first would read the worktrees again and meet the same race)."""
     from .config import WORKTREE_BASES, worktree_base
     cwd = canonical(cwd)
-    top = subprocess.run([exe_path("git"), "rev-parse", "--show-toplevel"], cwd=cwd,
+    top = subprocess.run([exe_path("git"), "rev-parse", "--show-toplevel"], cwd=cwd, env=real_objects(),
                          capture_output=True, text=True, encoding="utf-8", errors="replace")
     if top.returncode != 0:
         raise RuntimeError("--worktree needs a git repository")
@@ -254,7 +254,7 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
         # start is a commit, which never sets up tracking; --no-track stays as a guard (branch.autoSetupMerge)
         args = ["--no-track", "-b", branch, str(wt), start] if start else ["-b", branch, str(wt)]
         for n in range(tries):
-            r = subprocess.run([exe_path("git"), "worktree", "add", *args], cwd=root,
+            r = subprocess.run([exe_path("git"), "worktree", "add", *args], cwd=root, env=real_objects(),
                                capture_output=True, text=True, encoding="utf-8", errors="replace")
             if r.returncode == 0:
                 return wt
@@ -1333,7 +1333,7 @@ def unchanged(snap: dict | None, since: float | None = None) -> bool | None:
         if snap.get("head") and head != snap["head"]:
             return False
         r = subprocess.run([exe_path("git"), "diff", "--quiet", snap["base"], "--", ".", ":(exclude).ccx"], cwd=repo,
-                           capture_output=True, stdin=subprocess.DEVNULL)
+                           capture_output=True, stdin=subprocess.DEVNULL, env=real_objects())
         if r.returncode == 1:
             return False
         if r.returncode != 0:

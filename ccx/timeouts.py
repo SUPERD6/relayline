@@ -59,7 +59,7 @@ def last_assistant_message(agent: str, stdout: str) -> str | None:
 
 def changed_paths(snap: dict) -> list[str]:
     """Only ask Git for paths since the snapshot; never open untracked file contents."""
-    from .runners import without_launcher_vars
+    from .runners import real_objects, without_launcher_vars
     from .workspace import _unquote, z_names
 
     def git(*args: str) -> list[str]:
@@ -67,7 +67,7 @@ def changed_paths(snap: dict) -> list[str]:
         # the one the snapshot recorded (#1018, like #1007)
         result = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", *args], cwd=Path(snap["repo"]),
                                 capture_output=True, stdin=subprocess.DEVNULL, timeout=30,
-                                env=without_launcher_vars(os.environ))
+                                env=real_objects(without_launcher_vars(os.environ)))
         result.check_returncode()
         return [name for name in z_names(result.stdout) if not name.startswith(".ccx/")]
 

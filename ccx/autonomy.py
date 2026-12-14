@@ -165,9 +165,13 @@ def _repo_of(wt: Path) -> Path | None:
 
 
 def protected(repo: Path, branch: str, patterns: list[str]) -> bool:
-    rc, head = _git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-    names = list(patterns) + ([head.split("/", 1)[1]] if rc == 0 and "/" in head else [])
-    return any(fnmatch.fnmatchcase(branch, x) for x in names)
+    """Is `branch` one of `patterns` or the remote's default branch? Compared by the name its full ref has after
+    `refs/heads/`, in whatever form git gave it."""
+    rc, head = _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD")
+    parts = head.split("/", 3)          # refs/remotes/origin/<name>
+    names = list(patterns) + ([parts[3]] if rc == 0 and len(parts) == 4 and parts[1] == "remotes" else [])
+    plain = branch.removeprefix("refs/").removeprefix("heads/")
+    return any(fnmatch.fnmatchcase(b, x) for b in (branch, plain) for x in names)
 
 
 def _numstat(wt: Path, base: str) -> tuple[int, list[str]]:
@@ -269,7 +273,7 @@ def _resumed(p: Paths, child, parent) -> tuple[dict, None] | tuple[None, str]:
         rec = ledger.load_run(p, parent)
     except FileNotFoundError:
         return None, f"the record of run {name}, which it resumed, is missing"
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         return None, f"the record of run {name}, which it resumed, cannot be read ({type(e).__name__})"
     if not isinstance(rec, dict):
         return None, f"the record of run {name}, which it resumed, cannot be read (not an object)"
@@ -295,7 +299,7 @@ def _run_head(p: Paths, run_id: str, name: str) -> str | None:
     """`head` in one of the small JSON records of a run's folder, or None."""
     try:
         return json.loads((p.runs / run_id / name).read_text(encoding="utf-8"))["head"]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
 
 
@@ -317,7 +321,7 @@ def _counts_from(p: Paths, run_id: str, sha: str) -> bool:
     try:
         snap = json.loads((p.runs / run_id / "undo.json").read_text(encoding="utf-8"))
         return snap["head"] == sha and snap["base"] == sha and snap["untracked"] == []
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return False
 
 
@@ -456,7 +460,7 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     _, dirty = _git(repo, "status", "--porcelain", "--untracked-files=no")
     if dirty:
         no.append("the project has uncommitted changes")
-    start = upstream_start(p, rec)
+    start, unmeasured = upstream_start(p, rec), False
     if start and start.get("unknown"):   # #349: never fall back to the merge-base, which counts the upstream too
         rc, base = 1, ""
         no.append(unknown_start(start))
@@ -466,16 +470,21 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
         if why:
             no.append(why)
         elif found:    # ccx merged it before: what a merge would bring in starts at that commit, not at the start
-            rc_m, meet = _git(repo, "merge-base", "HEAD", f"refs/heads/{branch}")
-            if rc_m == 0 and _git(repo, "merge-base", "--is-ancestor", base, meet)[0] == 0:
+            rc, meet = _git(repo, "merge-base", "HEAD", f"refs/heads/{branch}")
+            after, said = _git(repo, "merge-base", "--is-ancestor", base, meet) if rc == 0 else (rc, meet)
+            if after == 0:
                 base = meet
+            elif rc != 0 or after != 1:      # 1: they meet before the start. No answer: the start may count too little
+                rc, unmeasured = rc or after, True
+                no.append("cannot measure the change (无法统计改动大小), so the person merges it: git merge-base gave no "
+                          f"answer ({' '.join(said.split())[-150:] or f'exit {after}'})")
     else:
         rc, base = _git(repo, "merge-base", target or "HEAD", branch)
     since = base if rc == 0 else None
     no.extend(_unverified(rec, wt, since, run_id))
     if found and not why:    # `why`: the target lacks where the run started, which says what to do first
         no.extend(_not_straight(p, rec, run_id, start, repo, f"refs/heads/{branch}", branch, wt))
-    lines, files, unmeasured = 0, [], False
+    lines, files = 0, []
     if rc == 0:
         try:        # #1078: its throwaway index can fail like full_tree's (no space, unwritable temp folder)
             lines, files = _numstat(wt, base)
@@ -784,7 +793,7 @@ def upstream_start(p: Paths, rec: dict, hops: int = 20) -> dict | None:
             sha, name = rec.get("base_sha"), shown(str(rid)[:80])
             if not sha:
                 return {"unknown": f"run {name} started from the upstream but records no base_sha"}
-            if not isinstance(sha, str) or not plain_name(sha):
+            if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", sha):
                 return {"unknown": f"run {name} started from the upstream, but the base_sha it records is not a commit "
                                    "id (记录里的起点不是一个提交编号)"}
             return {"sha": sha, "ref": rec.get("base_ref") or "the upstream"}
