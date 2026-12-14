@@ -21,12 +21,6 @@ from ccx.memory import open_append
 HOST = socket.gethostname()
 
 
-def _dead_pid() -> int:
-    pr = subprocess.Popen([sys.executable, "-c", "pass"])
-    pr.wait()
-    return pr.pid
-
-
 def _py(code: str) -> list[str]:
     """argv running `code` in a new Python with ccx importable (the hub comes from the inherited CCX_HUB)."""
     return [sys.executable, "-c", f"import sys; sys.path.insert(0, {str(ROOT)!r})\n{code}"]
@@ -40,6 +34,15 @@ class FinalLockEnv(Env):
         super().setUp()
         self.p = Paths(self.hub)
         self.n = 0
+        self.dead = []
+
+    def dead_pid(self) -> int:
+        """The number of a process that has ended. Its Popen is kept until the test ends: on Windows the open handle
+        keeps the number from being given to another process."""
+        pr = subprocess.Popen([sys.executable, "-c", "pass"])
+        pr.wait()
+        self.dead.append(pr)
+        return pr.pid
 
     def run_dir(self, state, ccx_pid, lock=None, lock_age=0.0, **extra):
         """A run record in `state` owned by `ccx_pid` on this machine; `lock` (a dict) written as its final.lock."""
@@ -68,7 +71,7 @@ class FinalLockEnv(Env):
 
 class TestRowNeverWritten(FinalLockEnv):
     def test_row_is_written_once(self):
-        dead = _dead_pid()
+        dead = self.dead_pid()
         rid, d = self.run_dir("finished", dead, {"by": "run", "pid": dead, "host": HOST})
         self.assertEqual(self.rows(rid), [])
         self.assertEqual(recover.sweep(self.p), [rid])
@@ -81,7 +84,7 @@ class TestRowNeverWritten(FinalLockEnv):
 
     def test_a_row_taken_out_by_hand_does_not_come_back(self):
         # its closer wrote the row (and final.row); the row was later removed from the ledger, or the ledger replaced
-        dead = _dead_pid()
+        dead = self.dead_pid()
         rid, d = self.run_dir("finished", dead, {"by": "run", "pid": dead, "host": HOST})
         ledger.append(self.p, ledger.load_run(self.p, rid))
         self.assertTrue((d / "final.row").exists())
@@ -90,7 +93,7 @@ class TestRowNeverWritten(FinalLockEnv):
         self.assertEqual(self.rows(rid), [])
 
     def test_a_claim_from_before_this_version_gets_no_row(self):
-        dead = _dead_pid()
+        dead = self.dead_pid()
         # no host: an older ccx. Aged, so that nothing but the missing `host` keeps it out
         rid, _ = self.run_dir("finished", dead, {"by": "run", "pid": dead}, lock_age=recover.STALE_SEC + 60)
         self.assertEqual(recover.sweep(self.p), [])
@@ -99,14 +102,55 @@ class TestRowNeverWritten(FinalLockEnv):
     def test_a_damaged_claim_is_left_alone(self):
         # empty (died mid-write), not an object, or a process number that is not one: no row, and no command fails
         for text in ("", '"host"', json.dumps({"by": "run", "pid": "x", "host": HOST})):
-            rid, d = self.run_dir("finished", _dead_pid())
+            rid, d = self.run_dir("finished", self.dead_pid())
             (d / "final.lock").write_text(text, encoding="utf-8")
             self.assertEqual(recover.sweep(self.p), [], text)
             self.assertEqual(self.rows(rid), [], text)
             self.assertEqual(self.ccx("show", rid).returncode, 0, text)
 
+    def test_a_claim_with_an_impossible_process_number_is_judged_by_its_age(self):
+        # #1160 review: int() of a list or Infinity, or a number no system call takes, raised out of `ccx stats`
+        for pid in ([1], {"a": 1}, "x", True, -1, 1.5, float("inf"), 10 ** 30):
+            rid, d = self.run_dir("finished", self.dead_pid(), {"by": "run", "pid": pid, "host": HOST})
+            self.assertEqual(recover.sweep(self.p), [], pid)                     # fresh: nobody can tell yet
+            old = time.time() - recover.STALE_SEC - 5
+            os.utime(d / "final.lock", (old, old))
+            self.assertEqual(recover.sweep(self.p), [rid], pid)
+            self.assertEqual(len(self.rows(rid)), 1, pid)
+
+    def test_a_claim_nested_too_deeply_fails_no_command(self):
+        rid, d = self.run_dir("finished", self.dead_pid())
+        (d / "final.lock").write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+        self.assertEqual(recover.sweep(self.p), [])
+        self.assertEqual(self.ccx("stats").returncode, 0)
+        self.assertEqual(self.ccx("show", rid).returncode, 0)
+
+    def test_a_start_that_is_not_text_counts_as_unknown(self):
+        self.run_dir("finished", self.dead_pid(), {"by": "run", "pid": os.getpid(), "host": HOST, "start": [["x"]]})
+        with mock.patch.object(recover, "same_process", return_value=True) as same:
+            self.assertEqual(recover.sweep(self.p), [])
+        same.assert_called_once_with(os.getpid(), None)
+
+    def test_a_busy_ledger_is_waited_for_once_a_sweep(self):
+        ids = []
+        for _ in range(3):
+            dead = self.dead_pid()
+            ids.append(self.run_dir("finished", dead, {"by": "run", "pid": dead, "host": HOST})[0])
+        with mock.patch.object(ability, "_lock", side_effect=TimeoutError("busy")) as lock:
+            self.assertEqual(recover.sweep(self.p), [])
+        self.assertEqual(lock.call_count, 1)
+        self.assertEqual(sorted(recover.sweep(self.p)), sorted(ids))             # the next sweep writes them all
+
+    def test_a_row_that_fails_does_not_stop_the_others(self):
+        for _ in range(2):
+            dead = self.dead_pid()
+            self.run_dir("finished", dead, {"by": "run", "pid": dead, "host": HOST})
+        with mock.patch.object(ledger, "append_once", side_effect=[RuntimeError("bad record"), True]) as write:
+            self.assertEqual(len(recover.sweep(self.p)), 1)
+        self.assertEqual(write.call_count, 2)
+
     def test_append_once_twice(self):
-        rid, _ = self.run_dir("finished", _dead_pid())
+        rid, _ = self.run_dir("finished", self.dead_pid())
         rec = ledger.load_run(self.p, rid)
         self.assertTrue(ledger.append_once(self.p, rec))
         self.assertFalse(ledger.append_once(self.p, rec))
@@ -114,7 +158,7 @@ class TestRowNeverWritten(FinalLockEnv):
 
     def test_append_once_looks_and_writes_inside_the_ledger_lock(self):
         # another sweep holds ledger.lock and writes the row: append_once must wait, then see it
-        rid, _ = self.run_dir("finished", _dead_pid())
+        rid, _ = self.run_dir("finished", self.dead_pid())
         rec = ledger.load_run(self.p, rid)
         got = []
         t = threading.Thread(target=lambda: got.append(ledger.append_once(self.p, rec)))
@@ -129,7 +173,7 @@ class TestRowNeverWritten(FinalLockEnv):
 
     def test_a_busy_ledger_lock_writes_nothing(self):
         # unlike `append`: the next sweep tries again, so there is no row to force in without the lock
-        rid, d = self.run_dir("finished", _dead_pid())
+        rid, d = self.run_dir("finished", self.dead_pid())
         with mock.patch.object(ability, "_lock", side_effect=TimeoutError("busy")):
             self.assertFalse(ledger.append_once(self.p, ledger.load_run(self.p, rid)))
         self.assertEqual((self.rows(rid), (d / "final.row").exists()), ([], False))
@@ -160,7 +204,7 @@ class TestWhoIsGone(FinalLockEnv):
         if not me:
             self.skipTest("no process start reader on this platform")
         other = me.rsplit(":", 1)[0] + ":1"                    # this pid, but a process that started at another time
-        rid, _ = self.run_dir("finished", _dead_pid(), {"by": "sweep", "pid": os.getpid(), "host": HOST,
+        rid, _ = self.run_dir("finished", self.dead_pid(), {"by": "sweep", "pid": os.getpid(), "host": HOST,
                                                         "start": other})
         self.assertEqual(recover.sweep(self.p), [rid])
 
@@ -201,7 +245,7 @@ class TestUnchanged(FinalLockEnv):
 
     def test_final_record_nobody_claimed(self):
         # e.g. the credential-guard error before any attempt: a final record that never gets a row
-        rid, _ = self.run_dir("finished", _dead_pid())
+        rid, _ = self.run_dir("finished", self.dead_pid())
         self.assertEqual(recover.sweep(self.p, now=time.time() + recover.STALE_SEC + 60), [])
         self.assertEqual(self.rows(rid), [])
 
@@ -230,7 +274,7 @@ class TestOtherProcesses(FinalLockEnv):
     def test_a_live_holder_in_another_process_is_left_alone(self):
         holder = subprocess.Popen(_py("import time; time.sleep(60)"))
         self.addCleanup(lambda: (holder.poll() is None and holder.kill(), holder.wait()))
-        rid, _ = self.run_dir("finished", _dead_pid(), {"by": "sweep", "pid": holder.pid, "host": HOST,
+        rid, _ = self.run_dir("finished", self.dead_pid(), {"by": "sweep", "pid": holder.pid, "host": HOST,
                                                         "start": runners.proc_start(holder.pid)})
         self.assertEqual(recover.sweep(self.p, now=time.time() + recover.STALE_SEC + 60), [])
         holder.kill()
@@ -241,7 +285,7 @@ class TestOtherProcesses(FinalLockEnv):
     def test_a_row_that_cannot_be_written_is_skipped_and_shown(self):
         # writing the row raises every time (a field of the wrong shape): every sweep skips it, no command fails, and
         # `ccx show` says the row is missing
-        dead = _dead_pid()
+        dead = self.dead_pid()
         rid, d = self.run_dir("finished", dead, {"by": "run", "pid": dead, "host": HOST}, subagent_switches="x")
         for _ in range(2):
             r = subprocess.run(_py(SWEEP), capture_output=True, text=True)
@@ -260,7 +304,7 @@ class TestOtherProcesses(FinalLockEnv):
 
     def test_a_row_that_is_there_is_not_called_missing(self):
         # the closer died between its row and final.row
-        dead = _dead_pid()
+        dead = self.dead_pid()
         rid, d = self.run_dir("finished", dead, {"by": "run", "pid": dead, "host": HOST})
         ledger.append_once(self.p, ledger.load_run(self.p, rid))
         (d / "final.row").unlink()
@@ -272,11 +316,16 @@ class TestOtherProcesses(FinalLockEnv):
     def test_errors_outside_the_row_write_still_reach_the_caller(self):
         # the catch-all is only around append_once; a bug in judging whether to write is not swallowed
         for state, name in (("running", "_gone"), ("finished", "_row_owed")):
-            rid, d = self.run_dir(state, _dead_pid())
+            rid, d = self.run_dir(state, self.dead_pid())
             with mock.patch.object(recover, name, side_effect=RuntimeError("bug")):
                 with self.assertRaises(RuntimeError, msg=name):
                     recover.sweep(self.p)
             (d / "run.json").unlink()                              # out of the next round's way
+
+    def test_an_os_error_while_judging_skips_that_run_only(self):
+        self.run_dir("finished", self.dead_pid())
+        with mock.patch.object(recover, "_row_owed", side_effect=OSError("denied")):
+            self.assertEqual(recover.sweep(self.p), [])
 
 
 class TestHeartbeatUntilTheRow(Beat1050):

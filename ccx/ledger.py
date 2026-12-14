@@ -171,10 +171,11 @@ def _mark_booked(p: Paths, record: dict) -> None:
         pass
 
 
-def append_once(p: Paths, record: dict) -> bool:
+def append_once(p: Paths, record: dict) -> bool | None:
     """#1132: the run's row, only if the ledger has none for its run_id yet, checked and written inside `ledger.lock`
-    (two sweeps at once write it once). False when it was there already, or the lock could not be had: then nothing
-    is written, and the next sweep tries again (unlike `append`, nothing here is the last chance)."""
+    (two sweeps at once write it once). True: written. False: it was there already. None: the lock could not be had
+    (or the ledger not be read or written): nothing is written, and the next sweep tries again (unlike `append`, nothing
+    here is the last chance)."""
     from .ability import _lock
     line = json.dumps(_slim(record, load_config(p)), ensure_ascii=False) + "\n"
     rid = record.get("run_id")
@@ -185,7 +186,7 @@ def append_once(p: Paths, record: dict) -> bool:
             with open_append(p.ledger) as f:
                 f.write(line)
     except OSError:                    # TimeoutError included: busy, or the lock file can't be opened
-        return False
+        return None
     _mark_booked(p, record)
     return True
 
@@ -804,7 +805,7 @@ def final_holder(run_dir: Path) -> tuple[Path, dict] | None:
         return None
     try:
         data = json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         data = {}
     return f, data if isinstance(data, dict) else {}
 

@@ -179,9 +179,11 @@ def _holder_gone(run_dir: Path, held: Path, lock: dict, now: float) -> bool:
     sweep's rule for a run that cannot be asked; for a claim of the run's own ccx (`by` run), which beats until its
     row is written, the claim or the heartbeat, whichever is newer. A sweep's or `ccx stop`'s claim is judged by its
     own age only (the run's heartbeat is not theirs)."""
-    pid = lock.get("pid")
-    if pid and lock.get("host") == socket.gethostname():
-        return not pid_alive(pid) or not same_process(pid, lock.get("start"))
+    pid, start = lock.get("pid"), lock.get("start")
+    # a number no process can have (a hand-edited or damaged claim) is not asked about: it would raise, or answer for
+    # something else; such a claim is judged by its age, as one from another machine
+    if type(pid) is int and 0 < pid < 2 ** 31 and lock.get("host") == socket.gethostname():
+        return not pid_alive(pid) or not same_process(pid, start if isinstance(start, str) else None)
     try:
         seen = [f.stat().st_mtime for f in (held, *([run_dir / "beat"] if lock.get("by") == "run" else []))
                 if f.exists()]
@@ -227,7 +229,7 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
         return []
     done = {r.get("run_id") for r in ledger.rows(p) if not r.get("type")}
     cutoff = time.strftime("%Y%m%d", time.localtime(now - SWEEP_DAYS * 86400))
-    out = []
+    out, ledger_busy = [], False
     for d in p.runs.iterdir():
         if d.name in done or d.name[:8] < cutoff or not (d / "run.json").exists():
             continue
@@ -238,8 +240,11 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
         try:
             if rec.get("state") != "running":
                 # #1132: closed, but its closer died before the ledger row: write that row, once
-                if _row_owed(d, now) and _guarded(ledger.append_once, p, rec):
-                    out.append(d.name)
+                if not ledger_busy and _row_owed(d, now):
+                    wrote = _guarded(ledger.append_once, p, rec)
+                    ledger_busy = wrote is None        # waited for it once: the other owed rows wait for the next sweep
+                    if wrote:
+                        out.append(d.name)
                 continue
             if not _gone(rec, d, now):
                 continue
@@ -259,4 +264,4 @@ def _guarded(fn, *args):
     try:
         return fn(*args)
     except Exception:  # noqa: BLE001 — skip this record only; see the docstring
-        return None
+        return False

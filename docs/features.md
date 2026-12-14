@@ -492,7 +492,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      runs closed before this change get no row. If run folders are copied to another hub by a tool that drops empty
      files, those of the last 14 days that the new ledger does not have are written into it. When the row cannot be
      written (a field of `run.json` of an unexpected shape), the sweep skips that run only and `ccx show <id>`
-     (without `--wait`) says so in `ledger_row_missing`. Not covered yet: a ccx that dies after claiming
+     (without `--wait` or `--full`) says so in `ledger_row_missing`. Not covered yet: a ccx that dies after claiming
      `final.lock` and before the final record still leaves the record `running`.
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
      limit) stops the whole delegation once its attempts, review and fix round together have spent that much
