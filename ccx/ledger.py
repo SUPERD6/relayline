@@ -784,30 +784,55 @@ def claim_final(run_dir: Path, by: str) -> bool:
     """Only one writer closes a run (its own ccx process, or `ccx stop` when that process is gone): the first to
     create final.lock writes the final state and the ledger row; the other leaves both alone. #1132: the file also
     names the machine and the process (`host`, `start`), so a closer that died before its row can be told apart."""
+    return _claim(run_dir / "final.lock", by)
+
+
+def _claim(f: Path, by: str) -> bool:
     from .runners import proc_start
     # worked out before the file exists: between creating it and writing it, a reader sees an empty claim
     text = json.dumps({"by": by, "pid": os.getpid(), "ts": time.time(), "host": socket.gethostname(),
                        "start": proc_start(os.getpid())})
     try:
-        fd = os.open(run_dir / "final.lock", os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        fd = os.open(f, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
         return False
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
     return True
 
 
 def final_holder(run_dir: Path) -> tuple[Path, dict] | None:
-    """#1132: the claim on closing this run (final.lock) and what it says ({} when unreadable: a closer that died
-    between creating and writing it). None: nobody claimed it."""
+    """#1132: the newest claim on closing this run (final.lock, or the final.lock.<n> of the latest takeover) and what it
+    says ({} when unreadable: a closer that died between creating and writing it). None: nobody claimed it."""
     f = run_dir / "final.lock"
     if not f.exists():
         return None
+    n = 1
+    while (run_dir / f"final.lock.{n}").exists():
+        f = run_dir / f"final.lock.{n}"
+        n += 1
     try:
         data = json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         data = {}
     return f, data if isinstance(data, dict) else {}
+
+
+TAKEOVER_MAX = 2      # final.lock.1 and .2: a taker that died too is taken over once; a third failure is the record's
+
+
+def take_over_final(run_dir: Path, held: Path, by: str) -> bool:
+    """#1132: claim closing after `held`'s holder was found gone, by creating the next final.lock.<n> the way final.lock
+    is created: of several callers that judged the same holder gone exactly one wins, and nothing is renamed or removed,
+    so a live claim made meanwhile is never moved aside (a takeover can itself be taken over). Not past TAKEOVER_MAX:
+    closing a record that fails every time is left alone, as before #1132, not retried by every sweep."""
+    n = 1 if held.name == "final.lock" else int(held.name.rsplit(".", 1)[1]) + 1
+    return n <= TAKEOVER_MAX and _claim(run_dir / f"final.lock.{n}", by)
+
+
+def takeovers_used_up(run_dir: Path) -> bool:
+    """#1132: closing this run was taken over TAKEOVER_MAX times and failed each time (see recover.closing_stuck)."""
+    return (run_dir / f"final.lock.{TAKEOVER_MAX}").exists()
 
 
 def write_record(run_dir: Path, record: dict) -> None:
