@@ -395,10 +395,10 @@ def _quota_units(rec: dict, cfg: dict) -> float:
 
 def _q(s: str) -> str:
     """One argument of the copied command line, for bash, PowerShell and cmd: in double quotes when a shell would not
-    keep it whole, with what they act on inside quotes stood in for (printed.inside_quotes). Only the copied text: a
-    button runs its argv."""
+    keep it whole, with look-alikes for what is not kept between quotes (printed.inside_quotes). Only the copied text:
+    a button runs its argv."""
     s = printed.inside_quotes(str(s))
-    if s and not re.search(r"\s|[&|<>^;'(){},*?\[\]]|^[#~@]", s):
+    if s and not re.search(r"\s|[&|<>^;'(){},*?\[\]\\" + printed.SINGLE_MARKS + r"]|^[#~@=]|^-.*\.", s):
         return s
     tail = len(s) - len(s.rstrip("\\"))             # a \ just before the closing quote would take it along
     return '"' + s + "\\" * tail + '"'
@@ -594,7 +594,8 @@ def fill(argv: list[str], given: dict | None) -> list[str]:
 def _diff_cmd(rec: dict) -> str:
     files = (rec.get("result") or {}).get("files_changed") or []
     cwd = rec.get("cwd") or "."
-    exact = all(printed.inside_quotes(x) == x for x in map(str, [cwd, *files[:8]]))     # a name cannot be stood in for
+    words = [str(x) for x in (cwd, *files[:8])]                        # names must stay exact, or none is written
+    exact = all(printed.inside_quotes(x) == x and "\\\\" not in x for x in words) and "".join(words).count("%") < 2
     return f"git -C {_q(cwd)} diff -- " + " ".join(_q(f) for f in files[:8]) if files and exact else \
         f"ccx show {rec['run_id']} --full"
 

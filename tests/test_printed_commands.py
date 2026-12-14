@@ -16,6 +16,7 @@ from test_adapters import AdapterEnv
 
 CLAUDE = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "c1"}
 CURLY = (chr(0x201C), chr(0x201D), chr(0x201E))
+SINGLE = tuple(map(chr, (0x2018, 0x2019, 0x201A, 0x201B)))
 
 
 # ---------------------------------------------------------------- the board's thread name
@@ -53,6 +54,20 @@ class TestSay(AdapterEnv):
         self.assertNotIn("a;b", out["next"])
         self.assertEqual(out["posted"]["thread"], "a;b")                  # the record keeps the name
 
+    def printed_next(self, thread):
+        """The `next` line exactly as the terminal shows it: the JSON text, not decoded."""
+        r = self.ccx("say", "--to", "codex", "--thread", thread, "hello", env=CLAUDE)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return next(x for x in r.stdout.splitlines() if x.lstrip().startswith('"next":'))
+
+    def test_the_terminal_shows_a_command_that_can_be_copied(self):
+        self.assertIn("`ccx board --thread=#1`", self.printed_next("#1"))
+        self.assertIn("`ccx board --thread a#2`", self.printed_next("a#2"))
+        line = self.printed_next("my thread")
+        self.assertIn("`ccx board --thread <thread>` (the name is `posted.thread`)", line)
+        self.assertNotIn(chr(92), line)
+        self.assertIn("hello", self.ccx("board", "--thread=#1", env=CLAUDE).stdout)
+
 
 # ---------------------------------------------------------------- the page's copied commands
 def _copied(*argv):
@@ -72,6 +87,17 @@ def test_ordinary_arguments_are_copied_as_before():
 
 @pytest.mark.parametrize("value", ["a(b)", "a{b}", "a,b", "it's", "[a]", "a*", "a?", "@a", "#1", "~a"])
 def test_a_value_a_shell_would_not_keep_whole_is_quoted(value):
+    assert _copied("run", value) == f'ccx run "{value}"'
+
+
+@pytest.mark.parametrize("quote", SINGLE)
+def test_a_value_with_another_single_quotation_mark_is_quoted(quote):
+    for value in (f"it{quote}s", f"{quote}a{quote}"):
+        assert _copied("run", value) == f'ccx run "{value}"'
+
+
+@pytest.mark.parametrize("value", ["C:" + chr(92) + "a" + chr(92) + "b", "=a", "-a.b"])
+def test_a_path_with_backslashes_and_a_leading_sign_are_quoted(value):
     assert _copied("run", value) == f'ccx run "{value}"'
 
 
@@ -97,14 +123,22 @@ def test_a_name_that_cannot_be_written_as_it_is_leaves_the_whole_record_command(
     assert ui._diff_cmd(files) == ui._diff_cmd(folder) == "ccx show r1 --full"
 
 
+def test_a_folder_with_two_backslashes_or_two_percent_signs_across_names_leaves_the_whole_record_command():
+    share = {"run_id": "r1", "cwd": chr(92) * 2 + "host" + chr(92) + "x", "result": {"files_changed": ["ok.py"]}}
+    both = {"run_id": "r1", "cwd": "a%", "result": {"files_changed": ["b%.py"]}}
+    one = {"run_id": "r1", "cwd": ".", "result": {"files_changed": ["b%.py"]}}
+    assert ui._diff_cmd(share) == ui._diff_cmd(both) == "ccx show r1 --full"
+    assert ui._diff_cmd(one) == "git -C . diff -- b%.py"
+
+
 # ---------------------------------------------------------------- `ccx undo --piece`
 def _git(cwd, *args):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, stdin=subprocess.DEVNULL)
 
 
-def _refused(tmp_path, piece):
-    """The words of an `undo --piece` that asks the person to move something first and run it again."""
-    repo, p, rid = tmp_path / "repo", Paths(hub=tmp_path / "hub"), "r1"
+def _moved_folder(repo, p, piece):
+    """A finished run with one piece, whose file's folder is now a file: `undo` asks to move it and run again."""
+    rid = "r1"
     (repo / "d").mkdir(parents=True)
     _git(repo, "init", "-q")
     _git(repo, "config", "user.email", "t@example.invalid")
@@ -122,18 +156,32 @@ def _refused(tmp_path, piece):
     ledger.write_record(run_dir, {"run_id": rid, "to": "codex", "attempts": [], "ts": time.time(), "state": "finished",
                                   "result": {"status": "done", "files_changed": []},
                                   "pieces": [{"id": piece, "paths": ["d/x.txt"]}]})
-    return undo(p, rid, apply=True, piece=piece)["refused"]
+    return rid
 
 
-@pytest.mark.parametrize("piece,word", [("one", "one"), ("#1", '"#1"'), ("fix the docs", '"fix the docs"')])
-def test_undo_piece_prints_a_command_that_keeps_the_piece_whole(tmp_path, piece, word):
-    assert f"`ccx undo r1 --apply --piece {word}` again" in _refused(tmp_path, piece)
+def _refused(tmp_path, piece):
+    p = Paths(hub=tmp_path / "hub")
+    return undo(p, _moved_folder(tmp_path / "repo", p, piece), apply=True, piece=piece)["refused"]
 
 
-def test_undo_piece_leaves_a_placeholder_for_another_id(tmp_path):
-    words = _refused(tmp_path, "a;b")
+@pytest.mark.parametrize("piece,option", [("one", "--piece one"), ("#1", "--piece=#1"), ("p#2", "--piece p#2")])
+def test_undo_piece_prints_a_command_that_keeps_the_piece_whole(tmp_path, piece, option):
+    assert f"`ccx undo r1 --apply {option}` again" in _refused(tmp_path, piece)
+
+
+@pytest.mark.parametrize("piece", ["a;b", "fix the docs"])
+def test_undo_piece_leaves_a_placeholder_for_another_id(tmp_path, piece):
+    words = _refused(tmp_path, piece)
     assert "`ccx undo r1 --apply --piece <id>` again" in words
-    assert "the value you gave --piece" in words and "a;b" not in words
+    assert "the value you gave --piece" in words and piece not in words
+
+
+class TestUndoPiece(AdapterEnv):
+    def test_the_command_the_terminal_shows_can_be_run_again(self):
+        _moved_folder(self.work / "moved", Paths(hub=self.hub), "#1")
+        shown = self.ccx("undo", "r1", "--apply", "--piece", "#1").stdout         # the JSON text, not decoded
+        self.assertIn("`ccx undo r1 --apply --piece=#1` again", shown)
+        self.assertIn("`ccx undo r1 --apply --piece=#1` again", self.ccx("undo", "r1", "--apply", "--piece=#1").stdout)
 
 
 # ---------------------------------------------------------------- the queue's unfinished pieces
@@ -150,6 +198,12 @@ def test_another_branch_name_is_masked_beside_the_commands(why):
     words = _unfinished("ccx/a;b", why)
     assert "a;b" not in words
     assert "its work is on branch ccx/a?b (other characters show as ?, the worktree has the exact name)" in words
+
+
+def test_an_option_of_a_command_shown_inside_json():
+    from ccx import printed
+    assert [printed.option("--x", v) for v in ("t7", "#1", "a#2", "a:b")] == ["--x t7", "--x=#1", "--x a#2", "--x a:b"]
+    assert [printed.option("--x", v) for v in ("", "-a", "a b", "a;b", 'a"b', "a" + SINGLE[0])] == [None] * 6
 
 
 # ---------------------------------------------------------------- the one set of rules
