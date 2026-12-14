@@ -1206,11 +1206,18 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   only when it is `ccx/<id>` of the run or of a run up its resume chain; a worktree on a detached HEAD or moved to
   another branch is refused (`the worktree is not on a branch` / `the worktree is on X, not ...`) rather than merged
   by the branch name the queue noted when the run ended; `ccx q accept` then says to switch the worktree back
-  (`git -C <worktree> switch ccx/<id>`) and accept again, or to merge it by hand and `ccx q done <id> --ok 1`.
+  (`git -C <worktree> switch ccx/<id>`, given only when that is the branch ccx made for this work) and accept again,
+  or to merge it by hand and `ccx q done <id> --ok 1`.
   `ccx autonomy merge` also wants that branch to grow straight from where the run started, without merge commits of its
   own, and takes a resumed run only when its worktree had no changes before it that its review did not look at; anything
   else is refused with the steps to merge it by hand. When only the project moved meanwhile, or git could not read the
   commit's content just then, the refusal says to run the same merge again.
+  `ccx q accept` first compares what landing the piece would change in the project with the piece's own diff, from where
+  its work started, and does not merge when they differ; it names the files and the steps to merge by hand (`--dry-run`
+  says so too). A clean sync or rebase in the worktree passes. After a conflict, merge the project's branch into the
+  worktree and resolve it there yourself, then accept again; when a run resolved it (a `ccx resume` too), or changed a
+  line again that it had taken in from the project, look at it and merge it by hand. The same goes when the record of
+  the start is gone, and, with a git older than 2.38, for a sync made during the run.
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
   accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch

@@ -1,0 +1,447 @@
+"""`ccx q accept` lands a piece only when what changes in the project is what the piece's own diff shows: the history of
+its branch may go another way (a sync, a rebase, a resolved conflict), the other files of the project stay as they are.
+Git in temp folders; the runs are played by their records (undo.json, as ccx writes it) and git steps in the worktree."""
+import json
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from ccx import accept as acc, autonomy, lanes, queue as wq
+from ccx.config import Paths, load_config
+from ccx.workspace import chain_snapshot, mark_run_end, undo_snapshot
+from test_queue_accept import AcceptEnv, GIT, git
+import subprocess
+
+
+def line(folder, n, text):
+    f = Path(folder) / "doc.txt"
+    rows = f.read_text(encoding="utf-8").splitlines()
+    rows[n - 1] = text
+    f.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="")
+
+
+def save(folder, msg="work"):
+    git(folder, "add", "-A")
+    git(folder, "commit", "-qm", msg)
+
+
+def merge(wt, *how, line5=None, commit=True):
+    """Merge the project's branch into the worktree; line 5 of doc.txt settled as `line5` when both sides changed it."""
+    subprocess.run([*GIT, "merge", "-q", "--no-ff", "--no-commit", *how, "work"], cwd=wt, capture_output=True)
+    if line5:
+        git(wt, "checkout", "--theirs", "doc.txt")
+        line(wt, 5, line5)
+        git(wt, "add", "doc.txt")
+    if commit:
+        save(wt, "merge work")
+
+
+class OwnEnv(AcceptEnv):
+    """The piece changes line 5 of doc.txt and adds piece.txt; meanwhile the project gets other.txt and line 25 of
+    doc.txt (and line 5 too with `clash`)."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo()
+        for k, v in (("user.name", "t"), ("user.email", "t@t"), ("core.autocrlf", "false")):
+            git(self.work, "config", k, v)
+        (self.work / "doc.txt").write_text("".join(f"line {n}\n" for n in range(1, 31)), encoding="utf-8", newline="")
+        save(self.work, "doc")
+        git(self.work, "branch", "side")
+        (self.work / "second.txt").write_text("2\n", encoding="utf-8")
+        save(self.work, "second")
+        self.p = Paths(self.hub)
+
+    def theirs(self, clash=False):
+        (self.work / "other.txt").write_text("other\n", encoding="utf-8")
+        line(self.work, 25, "theirs 25")
+        if clash:
+            line(self.work, 5, "theirs 5")
+        save(self.work, "the project goes on")
+
+    def play(self, run_id, wt, steps, snap, commit=True, **rec):
+        """One run in `wt`: its start record, its steps, its end record, and ccx's commit of what it left."""
+        d = self.p.runs / run_id
+        d.mkdir(parents=True, exist_ok=True)
+        rec = {"run_id": run_id, "cwd": str(wt), "mode": "write", "to": "codex", "ok": True, "kind": "ok",
+               "state": "finished", "check": {"cmd": "x", "passed": True}, **rec}
+        (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        (d / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
+        if steps:
+            steps(wt)
+        mark_run_end(d, Path(wt))
+        if commit:                     # the queue does this after its own runs, `ccx resume` does not
+            lanes.commit_block(rec)
+
+    def one(self, steps=None, clash=False, own=True):
+        """-> (the piece's id, its worktree). `steps`: what the run does after its own changes and after the project
+        moved on."""
+        q = self.piece("one", {})
+        wt = self.item(q)["worktree"]
+
+        def run(wt):
+            if own:
+                line(wt, 5, "piece 5")
+                (Path(wt) / "piece.txt").write_text("piece\n", encoding="utf-8")
+            self.theirs(clash)
+            if steps:
+                steps(wt)
+        self.play(self.item(q)["run"], wt, run, undo_snapshot(Path(wt)))
+        return q, wt
+
+    def resume(self, q, steps, name="r2"):
+        """`ccx resume` of the piece's run by the lead: the queue item goes on naming the first run."""
+        it = self.item(q)
+        rid = f"{it['run']}-{name}"
+        rec = {"run_id": rid, "resumed_from": it["run"]}
+        snap = chain_snapshot(self.p, rec, Path(it["worktree"]), it["run"])
+        self.play(rid, it["worktree"], steps, snap, commit=False, resumed_from=it["run"])
+
+    def item(self, q):
+        return wq.load(self.work)["items"][q]
+
+    def take(self, q, **kw):
+        with mock.patch.object(acc, "run_check", return_value={"cmd": "x", "exit": 0, "passed": True, "seconds": 0.1,
+                                                               "tail": ""}):
+            return acc.accept(self.p, load_config(self.p), self.work, [q], **kw)
+
+    def doc(self, n):
+        return (self.work / "doc.txt").read_text(encoding="utf-8").splitlines()[n - 1]
+
+    def lands(self, q, line5="piece 5", line25="theirs 25"):
+        dry, _ = self.take(q, dry_run=True)
+        self.assertTrue(dry.get("plan"), dry)
+        out, code = self.take(q)
+        self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q]), out)
+        self.assertEqual((self.doc(5), self.doc(25)), (line5, line25))
+        self.assertTrue((self.work / "other.txt").exists() and (self.work / "piece.txt").exists())
+
+    def stops(self, q, *words, dry=True):
+        before = git(self.work, "rev-parse", "HEAD")
+        for kw in ([{"dry_run": True}] if dry else []) + [{}]:
+            out, code = self.take(q, **kw)
+            self.assertEqual((code, out.get("accepted"), out.get("plan")), (2, None if kw else [], None), out)
+            why = out["refused"][0]["why"]
+            for w in (*words, f"`ccx q done {q} --ok 1`"):
+                self.assertIn(w, why)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), before)
+        self.assertEqual(git(self.work, "status", "--porcelain", "-uno"), "")
+        self.assertIsNone(self.item(q).get("verdict"))
+        return why
+
+
+class TestTheRunsOwnHistory(OwnEnv):
+    def test_plain_and_self_committed_pieces_land(self):
+        for n, steps in enumerate((None, save)):
+            with self.subTest(n):
+                q, _ = self.one(steps)
+                self.lands(q)
+                self.tearDown()
+                self.setUp()
+
+    def test_a_clean_sync_or_rebase_lands(self):
+        for how in ("merge", "rebase"):
+            with self.subTest(how):
+                def steps(wt):
+                    save(wt)
+                    git(wt, how, "-q", "work")
+                q, _ = self.one(steps)
+                self.lands(q)
+                self.tearDown()
+                self.setUp()
+
+    def test_a_branch_whose_content_does_not_have_the_projects_files_is_refused(self):
+        def keeps_own(wt):
+            save(wt)
+            merge(wt, "-s", "ours")
+
+        def on_top(wt):
+            save(wt)
+            git(wt, "reset", "-q", "--soft", "work")
+            save(wt)
+
+        def on_top_uncommitted(wt):
+            git(wt, "add", "-A")
+            git(wt, "reset", "-q", "--soft", "work")
+        for steps in (keeps_own, on_top, on_top_uncommitted):
+            with self.subTest(steps.__name__):
+                q, _ = self.one(steps)
+                why = self.stops(q, "doc.txt, other.txt", "does not show", "in its worktree and accept it again")
+                self.assertNotIn("settled", why)
+                self.tearDown()
+                self.setUp()
+
+    def test_a_verdict_given_before_is_no_answer_to_it(self):
+        q, _ = self.one(lambda wt: (save(wt), merge(wt, "-s", "ours")))
+        wq.update(self.work, q, verdict=True)
+        out, code = self.take(q)
+        self.assertEqual((code, out["accepted"]), (2, []))
+        self.assertTrue((self.work / "other.txt").exists())
+
+    def test_every_common_ancestor_counts(self):
+        """A branch from before the piece started, which the project took in as well: two common ancestors then."""
+        git(self.work, "checkout", "-q", "side")
+        (self.work / "side.txt").write_text("side\n", encoding="utf-8")
+        save(self.work, "side")
+        git(self.work, "checkout", "-q", "work")
+
+        def steps(wt):
+            save(wt)
+            git(self.work, "merge", "-q", "--no-ff", "-m", "side in", "side")
+            git(wt, "merge", "-q", "-s", "ours", "-m", "sync", "side")
+        q, _ = self.one(steps)
+        self.stops(q, "side.txt")
+
+    def test_a_file_both_sides_changed_and_the_run_settled_is_refused(self):
+        def committed(wt):
+            save(wt)
+            merge(wt, line5="piece 5")
+
+        def left_open(wt):
+            save(wt)
+            merge(wt, line5="piece 5", commit=False)
+
+        def synced_then_went_on(wt):
+            save(wt)
+            git(wt, "merge", "-q", "work")
+            line(wt, 25, "piece 25")
+        for steps, clash in ((committed, True), (left_open, True), (synced_then_went_on, False)):
+            with self.subTest(steps.__name__):
+                q, _ = self.one(steps, clash)
+                why = self.stops(q, "its run already settled", "doc.txt")
+                self.assertNotIn("accept it again", why)              # only a merge by hand helps here
+                self.tearDown()
+                self.setUp()
+
+    def test_without_a_start_record_it_is_refused(self):
+        q, _ = self.one()
+        (self.p.runs / self.item(q)["run"] / "undo.json").unlink()
+        self.stops(q, "no record of where its work started")
+
+
+class TestSettledByTheLead(OwnEnv):
+    def test_the_conflict_the_lead_resolved_lands(self):
+        for how in ("committed", "left open", "rebased"):
+            with self.subTest(how):
+                q, wt = self.one(clash=True)
+                out, _ = self.take(q)
+                self.assertEqual(out["conflict"][0]["conflicts"], ["doc.txt"])
+                self.assertIn("yourself", out["conflict_next"])
+                if how == "rebased":
+                    subprocess.run([*GIT, "rebase", "-q", "work"], cwd=wt, capture_output=True)
+                    git(wt, "checkout", "--ours", "doc.txt")             # in a rebase: what it goes on top of
+                    line(wt, 5, "both 5")
+                    git(wt, "add", "-A")
+                    git(wt, "-c", "core.editor=true", "rebase", "--continue")
+                else:
+                    merge(wt, line5="both 5", commit=how == "committed")
+                if how == "left open":                                   # ccx commits it, and asks to accept again
+                    self.assertIn("2 parents", self.take(q)[0]["failed"][0]["why"])
+                self.lands(q, line5="both 5")
+                self.tearDown()
+                self.setUp()
+
+    def test_left_open_by_the_lead_after_a_run_that_committed_itself(self):
+        q, wt = self.one(save, clash=True)
+        self.assertTrue(self.take(q)[0].get("conflict"))
+        merge(wt, line5="both 5", commit=False)
+        self.assertIn("2 parents", self.take(q)[0]["failed"][0]["why"])
+        self.lands(q, line5="both 5")
+
+    def test_a_resume_after_the_lead_resolved_it_lands(self):
+        q, wt = self.one(clash=True)
+        merge(wt, line5="both 5")
+        self.resume(q, lambda wt: line(wt, 6, "fixed 6"))
+        self.lands(q, line5="both 5")
+        self.assertEqual(self.doc(6), "fixed 6")
+
+    def test_the_lead_goes_on_after_a_clean_sync(self):
+        q, wt = self.one()
+        git(wt, "merge", "-q", "work")
+        line(wt, 25, "lead 25")
+        self.lands(q, line25="lead 25")
+
+    def test_a_merge_that_keeps_only_one_side_is_refused_whoever_made_it(self):
+        q, wt = self.one()
+        merge(wt, "-s", "ours")
+        self.stops(q, "doc.txt, other.txt")
+
+    def test_put_right_in_the_worktree_it_lands(self):
+        q, wt = self.one(lambda wt: (save(wt), merge(wt, "-s", "ours")))
+        self.stops(q, "other.txt")
+        git(wt, "checkout", "work", "--", "other.txt")
+        line(wt, 25, "theirs 25")
+        self.lands(q)
+
+    def test_merged_by_hand_and_a_verdict_settles_it(self):
+        q, wt = self.one(lambda wt: (save(wt), merge(wt, line5="both 5")), clash=True)
+        why = self.stops(q, "its run already settled")
+        self.assertIn(f"merge --no-ff --no-commit ccx/{self.item(q)['run']}`", why)
+        git(self.work, "merge", "--no-ff", "--no-commit", f"ccx/{self.item(q)['run']}")
+        git(self.work, "commit", "-qm", "by hand")
+        wq.update(self.work, q, verdict=True)
+        self.assertIn("already accepted", self.take(q)[0]["refused"][0]["why"])
+
+
+class TestSettledByAResume(OwnEnv):
+    def settle(self, commit):
+        q, wt = self.one(clash=True)
+        self.assertTrue(self.take(q)[0].get("conflict"))
+        self.resume(q, lambda wt: merge(wt, line5="piece 5", commit=commit))
+        return q, wt
+
+    def test_committed_by_the_resume(self):
+        q, _ = self.settle(commit=True)
+        self.stops(q, "its run already settled", "doc.txt")
+
+    def test_left_open_by_the_resume(self):
+        """ccx commits the open merge at the first accept (which says so and fails); the next one knows whose it is."""
+        q, _ = self.settle(commit=False)
+        self.assertIn("2 parents", self.take(q)[0]["failed"][0]["why"])
+        self.stops(q, "its run already settled", "doc.txt")
+
+    def test_left_open_with_the_conflict_not_marked_resolved(self):
+        """The end record then holds nothing of the merge: not known whose it is."""
+        q, wt = self.one(clash=True)
+
+        def steps(wt):
+            subprocess.run([*GIT, "merge", "-q", "work"], cwd=wt, capture_output=True)
+            text = git(wt, "show", "work:doc.txt")
+            (Path(wt) / "doc.txt").write_text(text + "\n", encoding="utf-8", newline="")
+            line(wt, 5, "piece 5")
+        self.resume(q, steps)
+        self.take(q)
+        self.stops(q, "its run already settled", "doc.txt")
+
+    def test_found_among_many_later_runs(self):
+        q, _ = self.settle(commit=True)
+        for n in range(90):
+            d = self.p.runs / f"20991231-{n:06d}-x"
+            d.mkdir()
+            (d / "run.json").write_text(json.dumps({"run_id": d.name, "mode": "write", "cwd": str(self.work)}),
+                                        encoding="utf-8")
+        self.stops(q, "its run already settled")
+
+    def test_a_record_that_cannot_be_read_is_no_yes(self):
+        q, _ = self.settle(commit=True)
+        (self.p.runs / f"{self.item(q)['run']}-r2" / "run.json").write_text("{", encoding="utf-8")
+        self.stops(q, "its run already settled")
+
+
+class TestOnceMerged(OwnEnv):
+    """ccx merged the branch once, and the project changed the same line of it since: the next work in that worktree
+    goes on from what was merged."""
+
+    def next_one(self, how):
+        q, wt = self.one(save)
+        first = self.item(q)
+        self.lands(q)
+        line(self.work, 5, "theirs again 5")
+        save(self.work, "the project changes the same line")
+        q2 = wq.add(self.work, "two", "two")["id"]
+        r2 = f"{first['run']}-two"
+        rec = {"run_id": r2, "resumed_from": first["run"], "continued": how == "continued"}
+        snap = (undo_snapshot(Path(wt)) if how == "continued" else
+                chain_snapshot(self.p, rec, Path(wt), first["run"]))
+        self.play(r2, wt, lambda wt: line(wt, 15, "second 15"), snap, **{k: v for k, v in rec.items() if k != "run_id"})
+        wq.update(self.work, q2, status="done", run=r2, agent="codex", worktree=wt, branch=first["branch"], verdict=None)
+        return q2
+
+    def test_the_next_piece_of_the_worktree_lands(self):
+        self.lands(self.next_one("continued"), line5="theirs again 5")
+        self.assertEqual(self.doc(15), "second 15")
+
+    def test_a_resume_of_the_merged_run_lands(self):
+        self.lands(self.next_one("resumed"), line5="theirs again 5")
+        self.assertEqual(self.doc(15), "second 15")
+
+    def test_a_resume_again_after_a_second_merge_lands(self):
+        q2 = self.next_one("resumed")
+        self.lands(q2, line5="theirs again 5")
+        wt, r2 = self.item(q2)["worktree"], self.item(q2)["run"]
+        line(self.work, 15, "theirs 15")
+        save(self.work, "the project changes that line too")
+        q3, r3 = wq.add(self.work, "three", "three")["id"], f"{r2}-three"
+        rec = {"run_id": r3, "resumed_from": r2}
+        self.play(r3, wt, lambda wt: line(wt, 10, "third 10"), chain_snapshot(self.p, rec, Path(wt), r2),
+                  resumed_from=r2)
+        wq.update(self.work, q3, status="done", run=r3, agent="codex", worktree=wt, branch=self.item(q2)["branch"],
+                  verdict=None)
+        self.lands(q3, line5="theirs again 5")
+        self.assertEqual((self.doc(10), self.doc(15)), ("third 10", "theirs 15"))
+
+    def test_a_line_taken_in_before_that_merge_and_changed_back_is_refused(self):
+        """The merged branch had the project's line 25 from a sync: a resume that writes the old one there does not show
+        it in the piece's own diff."""
+        q, wt = self.one(lambda wt: (save(wt), git(wt, "merge", "-q", "work")))
+        first = self.item(q)
+        self.lands(q)
+        line(self.work, 5, "theirs again 5")
+        save(self.work, "the project changes the piece's line")
+        q2, r2 = wq.add(self.work, "two", "two")["id"], f"{first['run']}-two"
+        rec = {"run_id": r2, "resumed_from": first["run"]}
+        self.play(r2, wt, lambda wt: line(wt, 25, "line 25"), chain_snapshot(self.p, rec, Path(wt), first["run"]),
+                  resumed_from=first["run"])
+        wq.update(self.work, q2, status="done", run=r2, agent="codex", worktree=wt, branch=first["branch"], verdict=None)
+        self.stops(q2, "doc.txt")
+
+
+class TestGitCannotSay(OwnEnv):
+    def failing(self, *words):
+        real = autonomy._git
+
+        def fake(cwd, *args, **kw):
+            return (128, "fatal: no") if all(w in args for w in words) else real(cwd, *args, **kw)
+        return mock.patch.object(autonomy, "_git", fake)
+
+    def test_a_diff_that_fails_is_a_refusal(self):
+        q, _ = self.one(lambda wt: (save(wt), merge(wt, "-s", "ours")))
+        with self.failing("diff-tree", "--name-only"):
+            self.stops(q, "git cannot compare")
+
+    def test_a_git_without_merge_tree(self):
+        """What the lead did goes through as before; a sync inside the run is the lead's to look at."""
+        with self.failing("merge-tree"):
+            q, wt = self.one(clash=True)
+            merge(wt, line5="both 5")
+            self.lands(q, line5="both 5")
+        self.tearDown()
+        self.setUp()
+        with self.failing("merge-tree"):
+            q, _ = self.one(lambda wt: (save(wt), git(wt, "merge", "-q", "work")))
+            self.stops(q, "git cannot compare", "2.38")
+
+    def test_no_common_ancestor_answer_is_a_refusal(self):
+        q, _ = self.one()
+        with self.failing("merge-base", "--all"):
+            self.stops(q, "git cannot compare")
+
+
+class TestSwitchBack(OwnEnv):
+    """The command to switch the worktree back names only a branch ccx made for this work."""
+
+    def off(self, branch, noted):
+        q, wt = self.one()
+        git(wt, "checkout", "-q", "-b", branch)
+        if noted:
+            wq.update(self.work, q, branch=branch)              # the run ended there
+        out, code = self.take(q)
+        self.assertEqual(code, 2)
+        return q, out["refused"][0]["why"]
+
+    def test_back_to_the_runs_own_branch(self):
+        q, why = self.off("elsewhere", noted=False)
+        self.assertIn(f"switch {self.item(q)['branch']}`) and accept again", why)
+
+    def test_no_command_when_the_run_ended_on_another_branch(self):
+        for name in ("ccx/mine", "ccx/a;b"):
+            with self.subTest(name):
+                q, why = self.off(name, noted=True)
+                self.assertNotIn("switch", why)
+                self.assertIn(f"merge it by hand and `ccx q done {q} --ok 1`", why)
+                self.tearDown()
+                self.setUp()
+
+
+if __name__ == "__main__":
+    unittest.main()

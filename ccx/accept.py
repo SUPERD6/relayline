@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 from . import autonomy, ledger, queue as wq
-from .workspace import canonical, run_check, worktree_repo
+from .workspace import canonical, full_tree, run_check, worktree_repo
 
 FAILED_WHY = {
     "no_changes": "its run changed nothing: there is nothing to merge",
@@ -111,7 +111,7 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path) -> str | None:
         return f"its worktree is gone ({it['worktree']})"
     branch, why = autonomy.run_branch(p, rec, Path(it["worktree"]), rec["run_id"])   # #384: what accept merges
     if not branch:
-        return off_branch(it, why)
+        return off_branch(p, it, why)
     if not joint and not evidence(rec):
         return ("not verified: no check passed, no review passed and no verdict of yours; look at the diff and "
                 f"`ccx verify {rec['run_id']} --ok 1 --note \"...\"`, or give --check here")
@@ -120,8 +120,10 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path) -> str | None:
         return autonomy.unknown_start(start)
     if start:                               # #349: a --base upstream piece on a branch that lacks where it started
         rc, here = autonomy._git(root, "symbolic-ref", "--short", "HEAD")
-        return autonomy.behind_start(root, here if rc == 0 and here else "HEAD", start)
-    return None
+        behind = autonomy.behind_start(root, here if rc == 0 and here else "HEAD", start)
+        if behind:
+            return behind
+    return more_than_shown(p, root, it, "HEAD")
 
 
 def piece_branch(p, it: dict) -> tuple[str | None, str | None]:
@@ -132,13 +134,144 @@ def piece_branch(p, it: dict) -> tuple[str | None, str | None]:
     return autonomy.run_branch(p, _rec(p, it.get("run")) or {}, Path(it["worktree"]), it.get("run"))
 
 
-def off_branch(it: dict, why: str | None) -> str:
-    """#384: run_branch's refusal (written for the unattended autonomy merge) with what to do in `ccx q accept`."""
+def off_branch(p, it: dict, why: str | None) -> str:
+    """#384: run_branch's refusal (written for the unattended autonomy merge) with what to do in `ccx q accept`. The
+    command to switch back names only a branch ccx made for this work (ccx/<id> of its run or of one it resumed); when
+    the queue noted another ccx/* branch, the work is on that one and switching would leave it behind."""
     why = (why or "its worktree is not on its run's branch").removesuffix(": the person merges it")
-    noted = it.get("branch") or ""
-    branch = noted if noted.startswith("ccx/") else f"ccx/{it.get('run')}"
-    return (f"{why}: switch it back (`git -C \"{it['worktree']}\" switch {branch}`) and accept again, or merge it "
-            f"by hand and `ccx q done {it['id']} --ok 1`")
+    noted, run = it.get("branch") or "", it.get("run")
+    ours = [f"ccx/{i}" for i in autonomy._run_chain(p, _rec(p, run) or {}, run) or [run]]
+    branch = noted if noted.startswith("ccx/") else f"ccx/{run}"
+    back = (f"switch it back (`git -C \"{it['worktree']}\" switch {branch}`) and accept again, or "
+            if branch in ours and autonomy.plain_name(branch) else "")
+    return f"{why}: {back}merge it by hand and `ccx q done {it['id']} --ok 1`"
+
+
+def _meet(root: Path, a: str, b: str) -> set[str] | None:
+    """Every best common ancestor of two commits (there can be several): what `git merge` starts from. None when git
+    cannot say."""
+    rc, out = autonomy._git(root, "merge-base", "--all", a, b)
+    return set(out.split()) if rc == 0 else set() if rc == 1 and not out else None
+
+
+def _commit(root: Path, tree: str, parent: str) -> str:
+    """A commit object no branch has, to compare merges with."""
+    return autonomy._git(root, "-c", "user.name=ccx", "-c", "user.email=ccx@localhost", "commit-tree", tree, "-p",
+                         parent, "-m", "ccx: compare")[1]
+
+
+def _merged(root: Path, tip: str, commit: str) -> tuple[str, set[str]] | None:
+    """What merging `commit` into `tip` gives, without doing it: (tree, the files that conflict). None when git cannot
+    say (`merge-tree --write-tree` needs 2.38)."""
+    rc, out = autonomy._git(root, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", tip, commit)
+    tree, *files = out.split("\0")
+    return (tree.strip(), {x for x in files if x}) if rc in (0, 1) and len(tree.strip()) >= 40 else None
+
+
+def _differ(root: Path, a: str, b: str, *files) -> set[str] | None:
+    rc, out = autonomy._git(root, "--literal-pathspecs", "diff-tree", "-r", "-z", "--name-only", "--no-renames", a, b,
+                            "--", *files)
+    return {x for x in out.split("\0") if x} if rc == 0 else None
+
+
+def _runs_in(p, wt: Path, chain: list[str]) -> list[str] | None:
+    """The write runs that worked in this worktree: the chain, and later ones the queue item does not name (after
+    `ccx resume <run>` it still names the run before). None when a record cannot be read."""
+    home, out = canonical(wt), list(chain)
+    try:
+        for d in Path(p.runs).iterdir():            # ids start with their time: no run before the first one counts
+            if d.name <= chain[-1] or d.name in chain or not (d / "run.json").is_file():
+                continue
+            rec = _rec(p, d.name)
+            if rec is None:
+                return None
+            cwd = canonical(rec.get("cwd") or ".")
+            if rec.get("mode") == "write" and home in (cwd, *cwd.parents):
+                out.append(d.name)
+    except OSError:
+        return None
+    return out
+
+
+def _joined_after(p, root: Path, wt: Path, chain: list[str], tip: str, own: str, both: set[str]) -> bool:
+    """Did the piece's branch take up the project's commits only after its runs had ended (the lead resolving a
+    conflict in the worktree, say)? Each run met the project's branch at its end where it did at its start, and left no
+    merge open: the queue commits that one right after the run (lanes.commit_block, "(ok)"), accept commits one found
+    later, and then no file of `both` is as a run left it. False when git or a record cannot say."""
+    merges = [autonomy._git(root, "rev-list", "--merges", f"--grep={x}", own, f"^{tip}")
+              for x in ("^ccx run .*)$", "^ccx run ")]
+    runs = _runs_in(p, wt, chain) if chain and [rc for rc, _ in merges] == [0, 0] and not merges[0][1] else None
+    for i in runs or []:
+        try:
+            snap = json.loads((Path(p.runs) / i / "undo.json").read_text(encoding="utf-8"))
+            was, end = _meet(root, tip, snap["head"]), snap["after"]
+            if was is None or was != _meet(root, tip, end["head"]):
+                return False
+            for m in merges[1][1].split():
+                left, since = _differ(root, end["head"], end["tree"]), _differ(root, end["tree"], m, *both)
+                # nothing left: also what is recorded of a merge with files still unmerged, which the queue commits
+                if left is None or (not left and i not in chain) or (left and (not since or both - since)):
+                    return False
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+    return bool(runs)
+
+
+def _merged_own(p, root: Path, chain: list[str], start: str) -> set[str]:
+    """The commits ccx merged of this work before that had nothing of the project's beyond what the work started from
+    (or went on from): what came after one of them is the piece's own."""
+    out: set[str] = set()
+    for i in reversed(chain):
+        h = autonomy._run_head(p, i, "merge.json")
+        was = _meet(root, f"{h}^1", f"{h}^2") if h else None
+        if was and (was <= out or was == _meet(root, f"{h}^1", start)):
+            out |= autonomy._merged_before(p, [i], root)
+    return out
+
+
+def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None) -> str | None:
+    """Why the lead merges it by hand: landing this piece on `tip` would change more of the project than the piece's own
+    diff (from where its work started) shows, or git cannot say; None when it would not. `sha`: the commit about to be
+    merged; without it, the worktree as it is now. Landing must give what one commit with the piece's content, made
+    right on its start, would give: always so when the branch meets the project at that start. Otherwise the two merges
+    are compared, so a clean sync or rebase passes; files both sides changed pass when they were settled after the runs
+    (_joined_after), or when ccx merged this branch before and it goes on from there."""
+    run, wt = it.get("run"), Path(it["worktree"])
+    own = sha or autonomy._git(wt, "rev-parse", "HEAD")[1]
+    rec = _rec(p, run) or {}
+    chain = autonomy._run_chain(p, rec, run)
+    start = (autonomy.upstream_start(p, rec) or {}).get("sha") or (
+        autonomy._run_head(p, chain[-1], "undo.json") if chain and wt.name == chain[-1] else None)
+    meet = _meet(root, tip, own)
+    if meet == set() or (start and meet and meet == _meet(root, tip, start)):
+        return None                             # nothing in common: `git merge` refuses that by itself
+    by_hand = (f"{autonomy._by_hand(root, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)}. After that, "
+               f"`ccx q done {it['id']} --ok 1`")
+    if not start:
+        return ("there is no record of where its work started, so its own diff cannot be compared with what landing it "
+                f"would change (找不到起点的记录). {by_hand}")
+    tree = f"{sha}^{{tree}}" if sha else full_tree(wt) or ""
+    got = _merged(root, tip, sha or _commit(root, tree, own))
+    if got and got[1]:
+        return None                             # a conflict: `git merge` stops at it, and it is reported as one
+    want = _merged(root, tip, _commit(root, tree, start))
+    lands, other = (_differ(root, tip, got[0]), _differ(root, want[0], got[0])) if want and got and meet else (None, None)
+    if lands is None or other is None:
+        both, extra = set(), set()
+    else:
+        both, extra = want[1] & lands, (other - want[1]) & lands
+    if extra:
+        return (f"landing it would also change what the project has now in {_few(extra)}, which the piece's own diff "
+                "does not show (合进去还会改掉项目里这些文件现在的内容). Put those files right in its worktree and "
+                f"accept it again, or merge it by hand. {by_hand}")
+    if lands is not None and (not both or meet <= _merged_own(p, root, chain, start)):
+        return None
+    if _joined_after(p, root, wt, chain, tip, own, both):
+        return None
+    return (f"its run already settled files that the project changed too: {_few(both)}; look at which side it kept "
+            f"(两边都改过的文件，先看留下的是哪一边). {by_hand}" if both else
+            "git cannot compare what landing it would change with the piece's own diff (a branch like this needs git "
+            f"2.38; 比不出合进去会改什么). {by_hand}")
 
 
 def branch_landed(root: Path, it: dict) -> bool:
@@ -338,7 +471,7 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
             continue
         lost.add(i)                 # its worktree left its branch since why_not looked: never merge a None branch
         order.remove(i)
-        out["refused"].append({"id": i, "why": off_branch(items[i], why) if not branch else
+        out["refused"].append({"id": i, "why": off_branch(p, items[i], why) if not branch else
                                f"it waits on {', '.join(held)}, which cannot land now"})
     if dry_run:
         out.pop("accepted")
@@ -387,8 +520,9 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
             out["next"] = "ccx q run: pieces that waited on these can start now"
     if out.get("conflict"):
         out["conflict_next"] = ("the other pieces were not touched; for each conflict, merge the project's branch "
-                                "into the piece's worktree and resolve it there (or redo the piece on top of what "
-                                "landed), then `ccx q accept` it again")
+                                "into the piece's worktree and resolve it there yourself (or redo the piece on top "
+                                "of what landed), then `ccx q accept` it again; when a sub-agent resolves it, the "
+                                "last merge is yours to make by hand")
     bad = (out["refused"] or out.get("conflict") or out.get("rolled_back") or out.get("rollback_failed")
            or out.get("failed") or out.get("skipped") or out.get("dirty_after"))
     return _tidy(out), (2 if bad else 0)
@@ -579,6 +713,10 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         ledger.append_event(p, {**event, "result": "refused", "error": changed(why), "project_moved": why})
         return {**row, "key": "refused", "why": f"{why}; this piece was not merged"}
     new = autonomy._git(root, "merge-base", "--is-ancestor", sha, tip)[0] != 0    # False: target had it before
+    more = more_than_shown(p, root, it, tip, sha) if new else None     # again, on the very commit that gets merged
+    if more:
+        ledger.append_event(p, {**event, "result": "refused", "error": more})
+        return {**row, "key": "refused", "why": more}
     old = autonomy.merges_of(root, sha, tip) if new else set()
     moved = autonomy.project_moved(root, target, tip)
     if moved or old is None:
