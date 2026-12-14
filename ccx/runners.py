@@ -2,7 +2,6 @@
 command line, its output, where its files are, what it can do) lives in ccx/agents/<name>.py."""
 from __future__ import annotations
 
-import json
 import locale
 import os
 import shutil
@@ -13,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from .config import loads_deep_safe
 
 
 LAUNCHER_VARS = ("CCX_RUN_ID", "CCX_LEAD_VIEW", "CCX_DISCUSS_ID")
@@ -259,13 +259,13 @@ def _json_from_text(text: str) -> dict | None:
         t = t.strip("`")
         t = t[t.find("{"):] if "{" in t else t
     try:
-        v = json.loads(t)
+        v = loads_deep_safe(t)
         return v if isinstance(v, dict) else None
     except ValueError:
         a, b = t.find("{"), t.rfind("}")
         if a != -1 and b > a:
             try:
-                v = json.loads(t[a:b + 1])
+                v = loads_deep_safe(t[a:b + 1])
                 return v if isinstance(v, dict) else None
             except ValueError:
                 return None
@@ -276,7 +276,7 @@ def _json_from_text(text: str) -> dict | None:
 
 def _first_session_id(agent: str, line: str) -> str | None:
     try:
-        ev = json.loads(line)
+        ev = loads_deep_safe(line)
     except ValueError:
         return None
     if not isinstance(ev, dict):        # valid JSON but not an event (`[]`, `3`, `null`, ...): no session id (#1099)
