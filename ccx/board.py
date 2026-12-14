@@ -18,7 +18,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ghpriv, hooktimeout, ledger, memory
+from . import ghpriv, hooktimeout, ledger, memory, printed
 
 VENDORS = ("claude", "codex", "deepseek")
 ALIASES = {"dsh": "deepseek", "deepseek-codex": "deepseek", "human": "user", "person": "user"}
@@ -373,7 +373,8 @@ def line(e: dict, whole: bool = True) -> str:
     if whole and len(text) <= WHOLE_CHARS:
         return f"{head}: {text}"
     first = text.splitlines()[0][:160] if text else ""
-    where = f"`ccx board --thread {e['thread']}`" if e["thread"] != "?" else f".ccx/board.jsonl id {e['id']}"
+    name = printed.word(str(e["thread"]))
+    where = f"`ccx board --thread {name}`" if name else f".ccx/board.jsonl id {e['id']}"
     return f"{head}: {first} … ({len(text)} chars; {where})"
 
 

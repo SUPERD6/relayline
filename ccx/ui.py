@@ -82,7 +82,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
 
-from . import agents, board, leadview
+from . import agents, board, leadview, printed
 from . import queue as wq
 from .config import Paths, claude_home, codex_home, load_config
 from .ledger import is_eval
@@ -394,9 +394,14 @@ def _quota_units(rec: dict, cfg: dict) -> float:
 
 
 def _q(s: str) -> str:
-    """Quote one argument for the copied command line (double quotes work in PowerShell, cmd and sh)."""
-    s = str(s).replace('"', "'")
-    return f'"{s}"' if re.search(r"\s|[&|<>^;]", s) or not s else s
+    """One argument of the copied command line, for bash, PowerShell and cmd: in double quotes when a shell would not
+    keep it whole, with look-alikes for what is not kept between quotes (printed.inside_quotes). Only the copied text:
+    a button runs its argv."""
+    s = printed.inside_quotes(str(s))
+    if s and not re.search(r"\s|[&|<>^;'(){},*?\[\]\\" + printed.SINGLE_MARKS + r"]|^[#~@=]|^-.*\.", s):
+        return s
+    tail = len(s) - len(s.rstrip("\\"))             # a \ just before the closing quote would take it along
+    return '"' + s + "\\" * tail + '"'
 
 
 # K6: the ccx commands a button may run from the page (`run: true`); anything else is shown to copy. Each spends
@@ -589,7 +594,9 @@ def fill(argv: list[str], given: dict | None) -> list[str]:
 def _diff_cmd(rec: dict) -> str:
     files = (rec.get("result") or {}).get("files_changed") or []
     cwd = rec.get("cwd") or "."
-    return f"git -C {_q(cwd)} diff -- " + " ".join(_q(f) for f in files[:8]) if files else \
+    words = [str(x) for x in (cwd, *files[:8])]                        # names must stay exact, or none is written
+    exact = all(printed.inside_quotes(x) == x and "\\\\" not in x for x in words) and "".join(words).count("%") < 2
+    return f"git -C {_q(cwd)} diff -- " + " ".join(_q(f) for f in files[:8]) if files and exact else \
         f"ccx show {rec['run_id']} --full"
 
 
