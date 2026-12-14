@@ -268,6 +268,9 @@ def cmd_show(a) -> int:
         # the fix round has ended; its parent adds review_of, first_review and cost_chain a moment later (the gap
         # RunWaiter's tag_due waits out)
         res.update(ok=False, fix_round="finishing", next=f"ccx show {run_id} --wait")
+    if rec.get("state") != "running" and recover.row_missing(p, rid):
+        # #1132: it ended, but its ledger row could not be written: stats and the caps do not count it
+        res["ledger_row_missing"] = recover.ROW_NOTE.format(dir=p.runs / rid, days=recover.SWEEP_DAYS)
     res["recap"] = recap(rec, res)                # pending fix-round flags must agree with the printed recap
     _out(leadview.with_headline(res))
     return 0
