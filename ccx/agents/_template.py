@@ -12,10 +12,9 @@ This file is not registered (its name starts with "_"); tests/test_agent_templat
 template itself keeps working."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-from ..config import RESULT_SCHEMA
+from ..config import RESULT_SCHEMA, loads_deep_safe
 from ..runners import Invocation, Outcome, _json_from_text, bin_argv, classify, usage_dict
 from .base import Adapter
 
@@ -39,7 +38,7 @@ def parse(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> Outco
     text, errors, usage = [], [], {}
     for line in stdout.splitlines():
         try:
-            ev = json.loads(line)
+            ev = loads_deep_safe(line)
         except ValueError:
             continue
         if not isinstance(ev, dict):        # valid JSON but not an event (#1099)

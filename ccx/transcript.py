@@ -20,6 +20,7 @@ import subprocess
 import time
 from pathlib import Path
 from .runners import exe_path
+from .config import loads_deep_safe
 
 MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to change
 _SECRET = re.compile(
@@ -87,7 +88,7 @@ def read_codex(path: Path) -> dict:
     delegated = False
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
-            e = json.loads(line)
+            e = loads_deep_safe(line)
         except ValueError:
             continue
         pl = e.get("payload") or {}
@@ -123,7 +124,7 @@ def read_codex(path: Path) -> dict:
             d["final"] = pl["message"]
         elif e.get("type") == "response_item" and typ == "function_call":
             try:
-                args = json.loads(pl.get("arguments") or "{}")
+                args = loads_deep_safe(pl.get("arguments") or "{}")
             except ValueError:
                 args = {}
             if pl.get("name") == "update_plan" and isinstance(args.get("plan"), list):
@@ -133,7 +134,7 @@ def read_codex(path: Path) -> dict:
     if not d["users"]:                        # very old format: user turns only as response_item messages
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
-                pl = (json.loads(line).get("payload") or {})
+                pl = (loads_deep_safe(line).get("payload") or {})
             except ValueError:
                 continue
             if pl.get("type") == "message" and pl.get("role") == "user":
@@ -148,7 +149,7 @@ def read_claude(path: Path) -> dict:
     delegated = False
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
-            e = json.loads(line)
+            e = loads_deep_safe(line)
         except ValueError:
             continue
         if e.get("isSidechain") or e.get("isMeta") or e.get("isCompactSummary"):

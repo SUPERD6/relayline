@@ -5,8 +5,9 @@ Ordinary model/tool prose, HTTP 429 alone, auth and transport errors are not quo
 """
 from __future__ import annotations
 
-import json
 import re
+
+from .config import loads_deep_safe
 
 
 def _usage_window(info) -> bool:
@@ -47,7 +48,7 @@ def identify(value: dict | str) -> dict:
         rows = []
         for line in value.splitlines():
             try:
-                item = json.loads(line)
+                item = loads_deep_safe(line)
             except ValueError:
                 continue
             if isinstance(item, dict):
@@ -123,7 +124,7 @@ def terminal_error(text: str) -> dict | None:
     terminal = None
     for line in text.splitlines():
         try:
-            event = json.loads(line)
+            event = loads_deep_safe(line)
         except ValueError:
             continue
         if not isinstance(event, dict):
