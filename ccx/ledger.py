@@ -9,6 +9,7 @@ import copy
 import json
 import math
 import os
+import socket
 import sys
 import time
 from collections import defaultdict
@@ -158,6 +159,36 @@ def append_event(p: Paths, event: dict) -> None:
 
 def append(p: Paths, record: dict) -> None:
     _append_row(p, _slim(record, load_config(p)))
+    _mark_booked(p, record)
+
+
+def _mark_booked(p: Paths, record: dict) -> None:
+    """#1132: `final.row` in the run's folder: its row reached the ledger. The sweep only writes the row of a run
+    without it, so a row taken out of the ledger by hand, or a ledger replaced, does not come back."""
+    try:
+        (p.runs / str(record["run_id"]) / "final.row").touch()
+    except (OSError, KeyError, TypeError):    # a stand-in hub (demo) or no run folder: nothing to mark
+        pass
+
+
+def append_once(p: Paths, record: dict) -> bool | None:
+    """#1132: the run's row, only if the ledger has none for its run_id yet, checked and written inside `ledger.lock`
+    (two sweeps at once write it once). True: written. False: it was there already. None: the lock could not be had
+    (or the ledger not be read or written): nothing is written, and the next sweep tries again (unlike `append`, nothing
+    here is the last chance)."""
+    from .ability import _lock
+    line = json.dumps(_slim(record, load_config(p)), ensure_ascii=False) + "\n"
+    rid = record.get("run_id")
+    try:
+        with _lock(p, name="ledger.lock"):
+            if any(not r.get("type") and r.get("run_id") == rid for r in _read_rows(p)):
+                return False
+            with open_append(p.ledger) as f:
+                f.write(line)
+    except OSError:                    # TimeoutError included: busy, or the lock file can't be opened
+        return None
+    _mark_booked(p, record)
+    return True
 
 
 def _slim(record: dict, cfg: dict | None = None) -> dict:
@@ -751,14 +782,32 @@ def repair(p: Paths, apply: bool = False) -> dict:
 
 def claim_final(run_dir: Path, by: str) -> bool:
     """Only one writer closes a run (its own ccx process, or `ccx stop` when that process is gone): the first to
-    create final.lock writes the final state and the ledger row; the other leaves both alone."""
+    create final.lock writes the final state and the ledger row; the other leaves both alone. #1132: the file also
+    names the machine and the process (`host`, `start`), so a closer that died before its row can be told apart."""
+    from .runners import proc_start
+    # worked out before the file exists: between creating it and writing it, a reader sees an empty claim
+    text = json.dumps({"by": by, "pid": os.getpid(), "ts": time.time(), "host": socket.gethostname(),
+                       "start": proc_start(os.getpid())})
     try:
         fd = os.open(run_dir / "final.lock", os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
         return False
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(json.dumps({"by": by, "pid": os.getpid(), "ts": time.time()}))
+        f.write(text)
     return True
+
+
+def final_holder(run_dir: Path) -> tuple[Path, dict] | None:
+    """#1132: the claim on closing this run (final.lock) and what it says ({} when unreadable: a closer that died
+    between creating and writing it). None: nobody claimed it."""
+    f = run_dir / "final.lock"
+    if not f.exists():
+        return None
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        data = {}
+    return f, data if isinstance(data, dict) else {}
 
 
 def write_record(run_dir: Path, record: dict) -> None:
