@@ -283,6 +283,17 @@ class TestSettledByTheLead(OwnEnv):
         self.assertIn("already accepted", self.take(q)[0]["refused"][0]["why"])
 
 
+class TestConflictNames(OwnEnv):
+    def test_the_names_in_the_text_are_shown_names_and_the_field_has_the_real_ones(self):
+        names = ["doc.txt", "src/a_b-1.py", "\u6587\u6863.md", "x;y&z$w.txt", "two\nlines.txt"]
+        q, _ = self.one()
+        with mock.patch.object(autonomy, "merge_branch", return_value={
+                "merged": False, "prev": None, "head": None, "conflicts": names, "error": "conflict"}):
+            row = self.take(q)[0]["conflict"][0]
+        self.assertEqual(row["conflicts"], names)
+        self.assertIn("conflict in doc.txt, src/a_b-1.py, \u6587\u6863.md, x?y?z?w.txt, two?lines.txt with what", row["why"])
+
+
 class TestSettledByAResume(OwnEnv):
     def settle(self, commit):
         q, wt = self.one(clash=True)

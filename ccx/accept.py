@@ -740,7 +740,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
             if moved:
                 return refused(moved)
             files = m["conflicts"]
-            why = (f"conflict in {', '.join(files)} with what is already on {target}; merge aborted, nothing changed"
+            why = (f"conflict in {', '.join(map(autonomy.shown, files))} with what is already on {target}; merge "
+                   "aborted, nothing changed"
                    if files else f"the merge failed, aborted: {m['error']}")
             ledger.append_event(p, {**event, "result": "conflict", "conflicts": files, "error": m["error"]})
             return {**row, "key": "conflict", "conflicts": files, "why": why}
