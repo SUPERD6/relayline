@@ -457,6 +457,12 @@ class TestTakingBack(TargetEnv):
                 self.assertEqual((self.at("work"), self.at("other")), (self.tip["work"], self.tip["other"]))
                 self.assertEqual(self.status(), [])
 
+    def test_a_branch_made_right_before_the_branch_moves_keeps_its_files(self):
+        out, _ = self.land(result=BAD, before=lambda a: a[0] == "update-ref",
+                           act=lambda: git(self.work, "checkout", "-q", "-b", "fresh"))
+        self.assertIn("switched from work to fresh", out["rolled_back"][0]["project_moved"])
+        self.assertEqual((self.at("work"), self.has_piece("fresh"), self.status()), (self.tip["work"], True, []))
+
     def test_a_commit_while_taking_back_is_kept(self):
         for name, before in (("look", lambda a: "update-index" in a), ("branch", lambda a: a[0] == "update-ref")):
             with self.subTest(before=name):
