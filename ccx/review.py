@@ -108,18 +108,29 @@ _OUT_OF_SCOPE = re.compile(r"^\s*\[must\][\s:—–-]*[(\[]?\s*(out[- ]of[- ]sco
                            re.I)
 
 
-def _git(cwd: Path, *args: str) -> str:
+UNTRACKED_READ_CHARS = 4000     # changes() puts at most this much of a new untracked file into the diff
+
+
+def cut_note(total: int, shown: int) -> str:
+    """The line after a text of `total` characters of which the first `shown` are given; "" when that is all of it.
+    It starts with a backslash, like git's own "\\ No newline at end of file": no line of the change itself does."""
+    return (f"\\ ccx: only the first {shown} of {total} characters are shown here; open the file for the rest\n"
+            if total > shown else "")
+
+
+def _git(cwd: Path, *args: str, attrs: str | None = None) -> str:
     try:
         r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, timeout=30,
                            stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
-                           env=real_objects(without_launcher_vars(os.environ)))
+                           env=real_objects(without_launcher_vars(os.environ), attrs))
         return r.stdout if r.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
         return ""
 
 
 def changes(cwd: Path, snap: dict | None) -> tuple[list[str], str]:
-    """(changed paths, diff text) since the undo snapshot: tracked edits plus files that are new since then."""
+    """(changed paths, diff text) since the undo snapshot: tracked edits plus files that are new since then. The
+    diff goes by the .gitattributes of the snapshot, not by what the run made of them."""
     if not snap:
         return [], ""
     base = snap["base"]
@@ -141,16 +152,18 @@ def changes(cwd: Path, snap: dict | None) -> tuple[list[str], str]:
 
     q = ("-c", "core.quotepath=off")
     names = [n for n in listed("diff", "--name-only", base) if not n.startswith(".ccx/")]
-    diff = _git(cwd, *q, "diff", base, "--", ".", ":(exclude).ccx")
+    diff = _git(cwd, *q, "diff", base, "--", ".", ":(exclude).ccx", attrs=base)
     before = _known(snap.get("untracked"))
     for n in listed("ls-files", "--others", "--exclude-standard", "--full-name"):
         if n not in before and not n.startswith(".ccx/"):
             names.append(n)
             try:
-                body = (Path(snap["repo"]) / n).read_text(encoding="utf-8", errors="replace")[:4000]
+                body = (Path(snap["repo"]) / n).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 body = ""
-            diff += f"\n--- /dev/null\n+++ b/{n}\n" + "".join(f"+{ln}\n" for ln in body.splitlines())
+            diff += (f"\n--- /dev/null\n+++ b/{n}\n"
+                     + "".join(f"+{ln}\n" for ln in body[:UNTRACKED_READ_CHARS].splitlines())
+                     + cut_note(len(body), UNTRACKED_READ_CHARS))
     return names, diff
 
 
@@ -672,6 +685,8 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
         task = task[:TASK_IN_BRIEF] + _task_cut_note(len(task))
     if plan:
         task += "\n\n## The plan it was given\n" + plan.rstrip()
+    if cut:
+        shown += "\n" + cut_note(len(diff), max_chars)
     return BRIEF.format(mark=MARK, run_id=run_id, task=task, summary=(summary or "")[:800],
                         diff=shown or "(empty)", cut=cut, check=ran, edited=ed + static, context=context,
                         coverage=COVERAGE_RUBRIC if rubric else NO_COVERAGE_RUBRIC)
@@ -691,7 +706,8 @@ def _focus_brief(run_id: str, task: str, summary: str, diff: str, max_chars: int
     dcut = f"; cut to {dmax} characters, open the files for the rest" if len(delta) > dmax else ""
     issues = "\n".join(f"{i}. {x}" for i, x in enumerate(focus.get("issues") or [], 1)) or "(none recorded)"
     head = FOCUS_HEAD.format(issues=issues, cut=dcut,
-                             delta=delta[:dmax] or "(empty: nothing changed since that review)")
+                             delta=(delta[:dmax] + ("\n" + cut_note(len(delta), dmax) if dcut else ""))
+                             or "(empty: nothing changed since that review)")
     before, sep, after = full.rpartition("\n## Checks\n")
     before, sep2, answer = (before + head + sep + after).rpartition("## Answer\n")
     return before + sep2 + FOCUS_ANSWER + answer
@@ -950,7 +966,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     if req.review_round and req.prior_issues and not req.continued and fix_rereview(rc) == "focus":
         from .workspace import fix_delta
         try:
-            delta = fix_delta(p, req.resume_run, cwd)
+            delta = fix_delta(p, req.resume_run, cwd, (snap or {}).get("base"))
         except Exception:  # noqa: BLE001 — without the fix alone the review is the full one
             delta = None
         if delta is not None:
@@ -1034,7 +1050,6 @@ SKIP_MAX_FILES, SKIP_MAX_LINES = 3, 49     # 49: below [review] min_lines (50), 
 # source files that steer how tests run, or what they compare against: never on the whitelist
 NOT_SOURCE_NAMES = ("conftest.py", "noxfile.py", "setup.py", "makefile")
 NOT_SOURCE_DIRS = ("testdata", "__snapshots__")
-UNTRACKED_READ_CHARS = 4000     # changes() puts at most this much of a new untracked file into the diff
 
 
 def skip_when_clean(rc: dict) -> bool:

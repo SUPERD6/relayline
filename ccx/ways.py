@@ -337,11 +337,12 @@ def _whole(p: Paths, ids: list[str], steps: list[dict]) -> dict:
         return {"cost_chain_error": repr(e)[:300]}
 
 
-def _diff(p: Paths, rec: dict) -> str:
-    from .review import changes
+def _diff(p: Paths, rec: dict, limit: int | None = None) -> str:
+    from .review import changes, cut_note
     f = p.runs / rec["run_id"] / "undo.json"
     snap = json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
-    return changes(Path(rec.get("cwd") or "."), snap)[1]
+    diff = changes(Path(rec.get("cwd") or "."), snap)[1]
+    return diff if limit is None or len(diff) <= limit else diff[:limit] + "\n" + cut_note(len(diff), limit)
 
 
 def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = None, caller: str = "unknown",
@@ -466,8 +467,8 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             text = PICK.format(wid=wid, task=brief, a=roles["builder"], b=roles["second"],
                                a_sum=(recs["A"]["result"].get("summary") or "")[:600],
                                b_sum=(recs["B"]["result"].get("summary") or "")[:600],
-                               a_diff=_diff(p, recs["A"])[: max_diff // 2] or "(empty)",
-                               b_diff=_diff(p, recs["B"])[: max_diff // 2] or "(empty)",
+                               a_diff=_diff(p, recs["A"], max_diff // 2) or "(empty)",
+                               b_diff=_diff(p, recs["B"], max_diff // 2) or "(empty)",
                                checks="; ".join(f"{k}: {_check_words(recs[k].get('check'))}" for k in ("A", "B")))
             j = step("pick", runner(to=roles["judge"], brief=text, mode="read", review="off", allow_subagents=False,
                                     fallback=False, ephemeral=True, label=f"way:{wid}:pick", **common))

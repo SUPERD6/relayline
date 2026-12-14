@@ -1143,9 +1143,9 @@ def write_end_tree(run_dir: Path, cwd: Path) -> None:
         pass
 
 
-def fix_delta(p: Paths, prev_id: str | None, cwd: Path) -> str | None:
+def fix_delta(p: Paths, prev_id: str | None, cwd: Path, attrs: str | None = None) -> str | None:
     """`git diff` from the tree run prev_id left (its end.json) to the working tree now, new files included; None
-    when there is no end.json or git can't answer."""
+    when there is no end.json or git can't answer. `attrs`: as for real_objects."""
     if not prev_id:
         return None
     try:
@@ -1159,7 +1159,7 @@ def fix_delta(p: Paths, prev_id: str | None, cwd: Path) -> str | None:
     try:
         r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", "diff", end["tree"], now],
                            cwd=top if rc == 0 and top else cwd, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", stdin=subprocess.DEVNULL, env=real_objects())
+                           errors="replace", stdin=subprocess.DEVNULL, env=real_objects(attrs=attrs))
     except OSError:
         return None
     return r.stdout if r.returncode == 0 else None

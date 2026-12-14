@@ -172,21 +172,22 @@ def protected(repo: Path, branch: str, patterns: list[str]) -> bool:
 
 def _numstat(wt: Path, base: str) -> tuple[int, list[str]]:
     """Changed lines and files of the worktree (committed, edited and new files) against base, without touching
-    its index: a throwaway index file."""
+    its index: a throwaway index file. The lines are counted by base's .gitattributes and by the worktree's, and the
+    larger count is taken: an attribute the change itself adds does not make it smaller."""
     with tempfile.TemporaryDirectory() as d:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(d) / "index")}
         for step in (("read-tree", "HEAD"), ("add", "-A")):    # #1096: a failed step leaves a too-small count
             rc, out = _git(wt, *step, env=env)
             if rc != 0:
                 raise RuntimeError(f"git {step[0]} failed: {' '.join(out.split())[-150:]}")   # git's fatal: comes last
-        rc, out = _git(wt, "diff", "--cached", "--numstat", base, env=env)
-    if rc != 0:
+        counts = [_git(wt, "diff", "--cached", "--numstat", base, env=real_objects(env, at)) for at in (None, base)]
+    if any(rc != 0 for rc, _ in counts):
         return 0, []
     lines, files = 0, []
-    for row in out.splitlines():
-        a, b, f = (row.split("\t", 2) + ["", ""])[:3]
-        lines += (int(a) if a.isdigit() else 1) + (int(b) if b.isdigit() else 0)
-        files.append(f)
+    for _, out in counts:
+        rows = [(row.split("\t", 2) + ["", ""])[:3] for row in out.splitlines()]
+        lines = max(lines, sum((int(a) if a.isdigit() else 1) + (int(b) if b.isdigit() else 0) for a, b, _ in rows))
+        files = files or [f for *_, f in rows]
     return lines, files
 
 
