@@ -929,6 +929,8 @@ def cmd_namecheck(a) -> int:
         print(nck.line(h))
     if a.json:
         _out(res)
+    elif res.get("skipped"):
+        print(f"namecheck: not checked: {res['skipped']}")
     elif not res["hits"]:
         print(f"namecheck: no undefined names ({res['files']} file{'s' if res['files'] != 1 else ''})")
     return 1 if res["hits"] else 0

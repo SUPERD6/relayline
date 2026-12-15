@@ -46,6 +46,7 @@ from .prompts import (READ_GIT_NOTE, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, 
                       with_project_notes,
                       is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
+from .assessment import positive_self_report, review_status
 from .merge import REVIEW_LINE
 from .review import review_run as _review  # noqa: F401
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, soft_verdicts, verify,  # noqa: F401
@@ -1927,7 +1928,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                              f" `ccx verify {run_id} --ok 1|0`", "--step", str(req.step))
     # provisional learning: a definite failure, or a success the sub-agent itself checked.
     # `ccx verify` (the lead's verdict) adds or corrects this later.
-    verified = check_passed is not None or (oc.result or {}).get("verification", "not-run") not in ("", "not-run")
+    # Review writes the final kind to the record. The earlier worker outcome can still say ok.
+    # Keep learning from a definite check failure, never reward an unresolved review.
+    checked = check_passed is True or (not record.get("check") and
+                                        positive_self_report((oc.result or {}).get("verification")))
+    verified = check_passed is False or (checked and not record.get("stop_requested")
+                                         and not record.get("max_usd")
+                                         and review_status(record) in ("passed", "missing", "skipped"))
     if oc.kind not in ("quota", "capacity", "auth", "timeout", "model", "needs_write", "split", "over_budget", "user_stopped",
                        "max_usd", "review_issues", "review_failed", "env") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
                                                         or (status == "done" and verified)):

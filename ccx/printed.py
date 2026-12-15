@@ -61,4 +61,9 @@ def inside_quotes(s: str) -> str:
     s = s.translate(_STAND_INS)
     if s.count("%") > 1:
         s = s.replace("%", chr(0xFF05))
+    return spaced(s)
+
+
+def spaced(s: str) -> str:
+    """`s` with line breaks and other control characters as spaces."""
     return "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c for c in s)

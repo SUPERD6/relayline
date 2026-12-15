@@ -337,11 +337,17 @@ def _whole(p: Paths, ids: list[str], steps: list[dict]) -> dict:
         return {"cost_chain_error": repr(e)[:300]}
 
 
-def _diff(p: Paths, rec: dict) -> str:
-    from .review import changes
+def _diff(p: Paths, rec: dict, limit: int | None = None, failed: list[str] | None = None) -> str:
+    """The run's change for a planner or a judge. Git could not give all of it: `failed` (when given) gets why; else
+    the text starts with a line that says so. The planner's acceptance passes `failed` and, as a review, is then
+    not run; the judge of two versions is told and picks (nothing is merged for it)."""
+    from .review import changes, cut_note
     f = p.runs / rec["run_id"] / "undo.json"
     snap = json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
-    return changes(Path(rec.get("cwd") or "."), snap)[1]
+    diff = changes(Path(rec.get("cwd") or "."), snap, told := [] if failed is None else failed)[1]
+    if told and failed is None:
+        diff = f"(git could not give the whole change: {told[0]}; open the files)\n{diff}"
+    return diff if limit is None or len(diff) <= limit else diff[:limit] + "\n" + cut_note(len(diff), limit)
 
 
 def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = None, caller: str = "unknown",
@@ -420,14 +426,15 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
         for rnd in (0, 1):
             if unfinished(("build", "fix")[rnd], build):
                 break
-            diff = _diff(p, build)
+            diff = _diff(p, build, failed=(failed := []))
             acc_brief = review.brief(build["run_id"], brief, (build.get("result") or {}).get("summary", ""), diff,
                                      max_diff, build.get("check"), covers=(build.get("check") or {}).get("covers"),
                                      plan=plan_text)
-            acc = step("accept", runner(to=roles["planner"], brief=acc_brief, mode="read", review="off",
-                                        allow_subagents=False, fallback=False, ephemeral=True,
-                                        label=f"review:{build['run_id']}", **common))
-            v = review.verdict(acc.get("result")) if acc.get("ok") else {"verdict": "not-run", "issues": []}
+            acc = {} if failed else step("accept", runner(to=roles["planner"], brief=acc_brief, mode="read",
+                                                          review="off", allow_subagents=False, fallback=False,
+                                                          ephemeral=True, label=f"review:{build['run_id']}", **common))
+            v = (review.verdict(acc.get("result")) if acc.get("ok") else
+                 {"verdict": "not-run", "issues": [], **({"error": failed[0]} if failed else {})})
             out["acceptance"] = {**v, "by": roles["planner"], "round": rnd}
             # the acceptance is this build's independent review: probable verdicts and H9 read it from the record
             build["review"] = {**v, "reason": "planner acceptance (plan_build)", "by": roles["planner"],
@@ -466,8 +473,8 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             text = PICK.format(wid=wid, task=brief, a=roles["builder"], b=roles["second"],
                                a_sum=(recs["A"]["result"].get("summary") or "")[:600],
                                b_sum=(recs["B"]["result"].get("summary") or "")[:600],
-                               a_diff=_diff(p, recs["A"])[: max_diff // 2] or "(empty)",
-                               b_diff=_diff(p, recs["B"])[: max_diff // 2] or "(empty)",
+                               a_diff=_diff(p, recs["A"], max_diff // 2) or "(empty)",
+                               b_diff=_diff(p, recs["B"], max_diff // 2) or "(empty)",
                                checks="; ".join(f"{k}: {_check_words(recs[k].get('check'))}" for k in ("A", "B")))
             j = step("pick", runner(to=roles["judge"], brief=text, mode="read", review="off", allow_subagents=False,
                                     fallback=False, ephemeral=True, label=f"way:{wid}:pick", **common))
