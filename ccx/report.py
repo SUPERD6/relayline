@@ -79,6 +79,12 @@ def _day(ts: float) -> str:
     return time.strftime("%Y-%m-%d", time.localtime(ts))
 
 
+def _difficulty(b):
+    """A row's difficulty `b`; None ("not known") when it is not a finite number (a damaged ledger row) (#1172). One
+    so large that the token figure worked out from it (1000 * b) is not finite in any price is not known either."""
+    return b if ledger._is_finite_num(b) and ledger._is_finite_num(b * 1e9) else None
+
+
 def _soft_note(st: dict | None) -> str:
     """J7: how often a probable verdict was later judged the other way (all time, not only this window)."""
     if not st or not st.get("rechecked"):
@@ -242,6 +248,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         done += bool(ok)
         verified_ok += bool(verdict)
         caller = r.get("caller")
+        b = _difficulty(r.get("b"))
         saving = None
         if caller in ("claude", "codex") and ok:      # a failed run saved nothing
             lead_model = data["lead_models"].get(caller, "")
@@ -250,7 +257,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
             # several times the spend while measured totals were about even (PM review 2026-10-29)
             self_cost = learn.price_usd(p, caller, lead_model, task_sized(e["usage"], r["to"]))
             upper = learn.price_usd(p, caller, lead_model, e["usage"])
-            bb = r.get("b") if r.get("b") is not None else 4
+            bb = b if b is not None else 4
             overhead = learn.price_usd(p, caller, lead_model,
                                        {"input_tokens": 1500 + 1000 * bb, "output_tokens": 400}) or 0.0
             if self_cost is not None:
@@ -263,7 +270,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                          "rungs": r.get("rungs") or [], "status": r.get("status"), "kind": r.get("kind"),
                          "verdict": verdict, "tokens": sum(e["usage"].values()), "ae": round(e["ae"], 5),
                          "quota_units": e.get("quota_units", ledger.row_quota(r)),
-                         "saving": None if saving is None else round(saving, 5), "b": r.get("b")})
+                         "saving": None if saving is None else round(saving, 5), "b": b})
 
     tot_in = sum(by_stream[s][k] for s in STREAMS for k in ("input_tokens", "cache_write_tokens",
                                                              "cached_input_tokens"))
@@ -292,8 +299,9 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     ab = []
     buckets: dict[int, dict] = defaultdict(lambda: {"self": [], "delegated": []})
     for s in data["selfruns"]:
-        if s.get("b") is not None:
-            buckets[round(s["b"])]["self"].append(ledger._ok_num(s.get("ae_usd"), 0.0) or 0.0)
+        b = _difficulty(s.get("b"))
+        if b is not None:
+            buckets[round(b)]["self"].append(ledger._ok_num(s.get("ae_usd"), 0.0) or 0.0)
     for rr in run_rows:
         if rr["b"] is not None:
             buckets[round(rr["b"])]["delegated"].append(rr["ae"])
