@@ -268,7 +268,10 @@ def cmd_show(a) -> int:
         # the fix round has ended; its parent adds review_of, first_review and cost_chain a moment later (the gap
         # RunWaiter's tag_due waits out)
         res.update(ok=False, fix_round="finishing", next=f"ccx show {run_id} --wait")
-    if rec.get("state") != "running" and recover.row_missing(p, rid):
+    if rec.get("state") == "running" and recover.closing_stuck(p, rid):
+        # #1132: its ccx is gone and closing it failed every time: it will not finish by itself
+        res["closing_failed"] = recover.STUCK_NOTE.format(n=ledger.TAKEOVER_MAX, dir=p.runs / rid)
+    elif rec.get("state") != "running" and recover.row_missing(p, rid):
         # #1132: it ended, but its ledger row could not be written: stats and the caps do not count it
         res["ledger_row_missing"] = recover.ROW_NOTE.format(dir=p.runs / rid, days=recover.SWEEP_DAYS)
     res["recap"] = recap(rec, res)                # pending fix-round flags must agree with the printed recap

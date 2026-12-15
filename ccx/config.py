@@ -88,6 +88,18 @@ def _warn_once(text: str) -> None:
         print(f"ccx: {text}", file=sys.stderr)
 
 
+def loads_deep_safe(text):
+    """`json.loads` for one line or one file read from outside (a CLI's output, a session log, a cache file) (#1156).
+    A document nested so deep that `json.loads` runs out of recursion raises RecursionError, which is not a
+    ValueError: the readers that skip a damaged line with `except ValueError` let it through and stopped a whole
+    run or read. Here it raises `json.JSONDecodeError` (a ValueError) instead, without the text, so the line is
+    skipped like any other damaged line. Anything else raises or returns exactly as `json.loads` does."""
+    try:
+        return json.loads(text)
+    except RecursionError:
+        raise json.JSONDecodeError("nested too deep", "", 0) from None
+
+
 def has_control_chars(value) -> bool:
     """A string (or one inside a list/dict) with a control character: usually "C:\\new" in double quotes."""
     if isinstance(value, str):

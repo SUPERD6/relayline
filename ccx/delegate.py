@@ -894,8 +894,9 @@ def _closed_by_another(p: Paths, run_id: str, run_dir: Path) -> dict:
     closed = ledger.load_run(p, run_id)
     if closed.get("state") == "running":
         # nobody wrote a final state although the lock is taken: say so instead of an empty "not ok"
-        closed.update(ok=False, error=closed.get("error") or "final.lock was already taken by "
-                      + ((run_dir / "final.lock").read_text(encoding="utf-8", errors="replace")[:200]))
+        held = ledger.final_holder(run_dir) or (run_dir / "final.lock", {})    # #1132: the newest claim, after a takeover
+        closed.update(ok=False, error=closed.get("error") or f"{held[0].name} was already taken by "
+                      + (held[0].read_text(encoding="utf-8", errors="replace")[:200]))
     board_run(closed, "finished")
     return closed
 

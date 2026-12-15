@@ -492,8 +492,28 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      runs closed before this change get no row. If run folders are copied to another hub by a tool that drops empty
      files, those of the last 14 days that the new ledger does not have are written into it. When the row cannot be
      written (a field of `run.json` of an unexpected shape), the sweep skips that run only and `ccx show <id>`
-     (without `--wait` or `--full`) says so in `ledger_row_missing`. Not covered yet: a ccx that dies after claiming
-     `final.lock` and before the final record still leaves the record `running`.
+     (without `--wait` or `--full`) says so in `ledger_row_missing`.
+     **A run whose closer died before the final record (#1132).** If the closer dies after claiming `final.lock` and
+     before the final record, the record used to stay `running` for good. Now the sweep and `ccx stop` judge the
+     holder the same way as above and, when it is gone, take the claim over by creating `final.lock.1` beside the old
+     one (nothing is moved or removed; of several callers only one wins). The taker then closes the run as
+     `interrupted` (`user_stopped` under `ccx stop`) and writes its row once. A taker that dies too can be taken over
+     once more (`final.lock.2`): at most 2 takeovers per record. After that ccx stops trying, the record stays
+     `running`, and `ccx show <id>` and `ccx stop <id>` carry a `closing_failed` field that gives the likely cause and
+     the way out: fix the field of `run.json`, delete `final.lock.2`, and the next sweep tries once more (`closed_by`
+     of `ccx stop` keeps its old meaning). `ccx stop` also answers, as before (`stopped: false`, exit 2), when closing
+     fails under it before the final record is written, with `closing_failed` naming the error type and saying that
+     the next sweep or `ccx stop` tries again; the command whose own attempt used the last takeover shows the "no
+     longer retries" text at once. When the final record was written and only the ledger row failed, `ccx stop`
+     answers as for a normal stop (`stopped: true`, exit 0) and adds `ledger_row_missing` (the next sweep writes the
+     row). The price:
+     a run that had in fact finished and passed its check is shown as `interrupted` (its check and review results
+     lived in the dead process). A closer on another machine can be taken over while it is alive when that machine
+     slept or was slow for more than 10 minutes, the two clocks differ by that much, the shared folder reports file
+     times late, or it runs a version from before this change and its closing took more than 10 minutes; then the
+     record ends as `finished` and the ledger can hold two rows for it, or the record says `interrupted` while the
+     ledger says it succeeded. Only the sweep takes over another machine's run; `ccx stop` never closes a run of
+     another machine (it asks that machine's ccx to stop it).
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
      limit) stops the whole delegation once its attempts, review and fix round together have spent that much
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,
@@ -1228,6 +1248,23 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   or newer; an older git goes by the files as they are now). The size is never less than by the current ones. A new
   file longer than the 4000 characters a review is given of it, and a diff over `[review] max_diff_chars`, end with a
   line that says how much is shown.
+  `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
+  is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
+  accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch
+  is moved; a commit that was in the branch before stays) and the batch stops; the row has `project_moved` (what
+  happened) and `warning` (what to do). Only edited or staged files: the piece is accepted and the batch stops, as
+  before. `rolled_back` means the merge is out; `rollback_failed` that it, or its changes, are still in a branch or
+  the files: do what `warning` says. Two short windows stay open and are told afterwards, not prevented: a switch or
+  commit in the moment before `git merge` starts (the merge then sits on that branch or commit), and a commit while
+  `git merge` or the taking back has the piece staged (its changes are then in that commit; a slow merge hook makes
+  this longer). No commit is dropped in either. One commit that a `post-merge` hook makes is part of the merge, as it
+  is there before the check (when the hook makes more than one, ccx does not know them as the hook's, and the piece is
+  `rollback_failed`); when that check fails the merge stays, under the hook's commit, with the steps to revert it.
+  After a `git revert` of a merge git still counts the piece as merged: when you run `q accept` again on a piece with
+  no new commits, it refuses it when its changes are gone (revert the revert first) or when ccx cannot tell (see for
+  yourself, then `ccx q done <id> --ok 1`; git before 2.40 cannot tell once one of its files was changed later). A
+  branch in the middle of a rebase is left as it is: finish or abort the rebase, then run `q accept` again
+  (an old rebase that was never finished: `git rebase --quit`, as an abort puts the branch back to an old commit).
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.

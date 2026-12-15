@@ -8,7 +8,7 @@ import os
 import tomllib
 from pathlib import Path
 
-from ..config import RESULT_SCHEMA, codex_home
+from ..config import RESULT_SCHEMA, loads_deep_safe, codex_home
 from ..runners import (AUTH_HINTS, Invocation, Outcome, _json_from_text, bin_argv, classify, decode_output,
                        match_hint, usage_dict)
 from .base import Adapter
@@ -114,7 +114,7 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
         if not line.startswith("{"):
             continue
         try:
-            ev = json.loads(line)
+            ev = loads_deep_safe(line)
         except ValueError:
             continue
         t = ev.get("type", "")
