@@ -54,13 +54,18 @@ NO_REVIEWER = "no reviewer from another vendor installed"
 # single spaces and each must be one of:
 #   - an option from this fixed set: -q -qq -x -v -vv -s --no-header --disable-warnings, --maxfail=<number>,
 #     --tb=<short|long|line|no|native|auto>. Nothing else (-k, -m, any option with a free value);
-#   - a path or node id: letters, digits, "_", ".", "-", "/", "\", "[", "]", with ":" only as "::", that has "::",
-#     or ends in ".py", or has a "/" or "\" between two non-empty parts, or is exactly test, tests, test/ or tests/.
-#     A word with only dots ("a.b.c", "e2e.timeout") or only a trailing slash ("failed/") does not count.
+#   - a path or node id: letters, digits, "_", ".", "-", "/", "\", "[", "]", with ":" only as "::". The part before
+#     any "::" must end in ".py", or have a "/" or "\" between two non-empty parts, or be exactly test, tests, test/
+#     or tests/; no part between slashes may be all digits ("8/10", "2/10").
+#     A word with only dots ("a.b.c", "e2e.timeout"), only a trailing slash ("failed/") or "a::failed" does not count.
+# Deliberately conservative: a Windows path with a drive letter ("C:\x\test_a.py"), "pytest ." and "--maxfail 1"
+# (value after a space) are also not positive. Known limit: a word that is itself a valid path, such as
+# "tests/failed" or "failed.py", cannot be told apart from a real one and still counts.
 _RAN_OPTION = re.compile(r"-(?:qq?|x|vv?|s)|--no-header|--disable-warnings|--maxfail=[0-9]+"
                          r"|--tb=(?:short|long|line|no|native|auto)")
 _RAN_PATH = re.compile(r"(?!-)[\w.\-/\\\[\]]+(?:::[\w.,\-\[\]]+)*")
 _RAN_PATH_SHAPE = re.compile(r"tests?[/\\]?|.*\.py|.*[^/\\][/\\][^/\\].*")
+_ALL_DIGITS_PART = re.compile(r"(?:^|[/\\])[0-9]+(?=[/\\]|$)")
 # pytest's own summary line: "N passed", then only outcomes that are not failures, then the duration.
 _PYTEST_SUMMARY = re.compile(
     r"(?:=+ )?[1-9][0-9]* passed"
@@ -74,7 +79,8 @@ def _ran_argument(arg: str) -> bool:
         return True
     if not _RAN_PATH.fullmatch(arg):
         return False
-    return "::" in arg or bool(_RAN_PATH_SHAPE.fullmatch(arg.split("::")[0]))
+    path = arg.split("::")[0]
+    return bool(_RAN_PATH_SHAPE.fullmatch(path)) and not _ALL_DIGITS_PART.search(path)
 
 
 def _summary_line(line: str) -> bool:

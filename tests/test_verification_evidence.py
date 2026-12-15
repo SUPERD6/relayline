@@ -42,7 +42,13 @@ def _candidate(p, rid, report, **overrides):
                                     "Ran pytest tests/ failed/: 8 passed", "Ran pytest --2-failed: 8 passed",
                                     "Ran pytest --lint=failed: 8 passed", "Ran pytest -k=failing: 8 passed",
                                     "Ran pytest -m slow: 8 passed", "Ran pytest --tb=failed: 8 passed",
-                                    "Ran pytest -p no:cacheprovider: 8 passed", "Ran pytest  -q tests/x.py: 8 passed"])
+                                    "Ran pytest -p no:cacheprovider: 8 passed", "Ran pytest  -q tests/x.py: 8 passed",
+                                    # fifth review: the part before "::" is a path too; no all-digit part
+                                    "Ran pytest a::failed: 8 passed", "Ran pytest 8/10: 8 passed",
+                                    "Ran pytest 2/10: 8 passed", "Ran pytest tests/2/10.py: 8 passed",
+                                    # conservative by design (comment in ccx/assessment.py)
+                                    "Ran pytest C:\\work\\tests\\test_a.py: 8 passed", "Ran pytest .: 8 passed",
+                                    "Ran pytest --maxfail 1 tests/: 8 passed"])
 def test_self_report_does_not_clear_pending_work(tmp_path, report):
     p = Paths(tmp_path)
     rec = _candidate(p, "one", report)
