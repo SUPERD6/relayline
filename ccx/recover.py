@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from . import ledger
-from .config import Paths, codex_home
+from .config import Paths, codex_home, loads_deep_safe
 from .runners import ccx_alive, pid_alive, same_process, usage_dict
 
 STALE_SEC = 600            # no heartbeat for this long, and liveness can't be checked: the run is gone
@@ -30,8 +30,10 @@ def _claude_usage(lines) -> dict:
         if '"usage"' not in line or '"assistant"' not in line:
             continue
         try:
-            e = json.loads(line)
+            e = loads_deep_safe(line)
         except ValueError:
+            continue
+        if not isinstance(e, dict):
             continue
         m = e.get("message") or {}
         u = m.get("usage")
@@ -63,8 +65,10 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None) -> tuple[di
         for line in lines:
             if '"token_usage_record"' in line or '"token_count"' in line:
                 try:
-                    e = json.loads(line)
+                    e = loads_deep_safe(line)
                 except ValueError:
+                    continue
+                if not isinstance(e, dict):
                     continue
                 pl = e.get("payload") or {}
                 if e.get("type") == "token_usage_record":
