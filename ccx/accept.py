@@ -668,12 +668,16 @@ def _taken_out(p, root: Path, it: dict, sha: str, tip: str) -> str | None:
         f": look, and if it is all right `ccx q done {it['id']} --ok 1`")
 
 
-def _rebasing(root: Path, ref: str) -> bool:
-    """Is `ref` in the middle of a rebase, here or in another worktree? HEAD is detached until it ends."""
+def _rebasing(root: Path, ref: str) -> str | None:
+    """Where `ref` was when a rebase of it began that has not ended, here or in another worktree (HEAD is detached until
+    then, unless somebody just left it); None without one."""
     common = Path(root, autonomy._git(root, "rev-parse", "--git-common-dir")[1])
-    return any(f.is_file() and f.read_text(encoding="utf-8", errors="replace").strip() == ref
-               for d in (common, *common.glob("worktrees/*"))
-               for f in (d / "rebase-merge" / "head-name", d / "rebase-apply" / "head-name"))
+    for d in (x / y for x in (common, *common.glob("worktrees/*")) for y in ("rebase-merge", "rebase-apply")):
+        name, was = ((d / x).read_text(encoding="utf-8", errors="replace").strip() if (d / x).is_file() else "?"
+                     for x in ("head-name", "orig-head"))
+        if name == ref:
+            return was
+    return None
 
 
 def _held(root: Path, target: str, ref: str) -> str | None:
@@ -749,7 +753,8 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
     no file name is written into a command. `keep`: the piece, when its merge may stay instead."""
     root = _top(root)
     g, ref, say = f"git -C \"{root}\"", f"refs/heads/{branch}", []
-    if keep and _rebasing(root, ref):                   # HEAD and the files are the rebase's: no steps from them
+    began = _rebasing(root, ref)
+    if keep and (False, began) == _look(root, ref):     # HEAD and the files are the rebase's: no steps from them
         return (f"finish or abort the rebase of {autonomy.shown(branch)} first, then, with the project on that branch, "
                 f"run `ccx q accept {keep}` again; either way this piece's changes are still in the branch after the "
                 "rebase, take them out yourself if you do not want them (先做完或放弃那次 rebase，再让项目回到这个分支上重跑；"
@@ -778,6 +783,10 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
     if not say:
         return (f"{autonomy.shown(branch)} does not have the merge and no file is left to sort out "
                 "(分支上没有这次合并，文件也不用收拾)")
+    if began:
+        say.insert(0, f"a rebase of {autonomy.shown(branch)} from before was never finished: end it with `{g} rebase "
+                   "--quit` (or in the worktree where it began), never --abort, which puts the branch back to an old "
+                   "commit (这个分支上有一次没收尾的旧 rebase，用 --quit 结束它，别 --abort，它会把分支放回旧提交)")
     return "in this order; when git refuses, see what it names, never -f (按顺序做，git 拒绝就看它说的，不要加 -f): " \
         + "; then ".join(say)
 
@@ -888,7 +897,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         if moved:
             why = f"{changed(moved)} " + ("during the joint check, so its result does not speak for the merged tree"
                                           if chk else "right after the merge, so nothing was checked")
-        back, off = (None, None) if not new else _take_back(root, target, ref, head, tip) if at == head else (
+        hooked = at != head and autonomy._git(root, "merge-base", "--is-ancestor", at, ref)[0] == 0
+        back, off = (None, None) if not new else _take_back(root, target, ref, head, tip) if not hooked else (
             f"{at[:12]}, which the post-merge hook committed on top of it, is kept (钩子在它上面的提交留着)", None)
         if off and not moved:
             changed(off)

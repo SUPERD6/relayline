@@ -17,7 +17,7 @@ import time
 import unicodedata
 from pathlib import Path
 
-from . import ledger
+from . import ledger, printed
 from .config import Paths, check_no_cwd_exe, load_config, worktree_location
 from .verdicts import _hard_verdict, verify
 from .runners import exe_path
@@ -2064,7 +2064,11 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         del out["warning"]
         out["nothing_to_undo"] = "this run left no changed or new files: there is nothing to undo"
     why = []
-    again = f"`ccx undo {run_id} --apply{'' if piece is None else f' --piece {piece}'}` again"
+    named = None if piece is None else printed.option("--piece", piece)      # shown inside JSON: no double quotes
+    which = "" if piece is None else f" {named or '--piece <id>'}"
+    again = f"`ccx undo {run_id} --apply{which}` again"
+    if piece is not None and named is None:
+        again += " (<id> is the value you gave --piece)"
     if foreign and foreign["dirs"]:
         # #870: a tracked path that is a folder now: `git checkout` would delete the folder and what is in it, and
         # the files inside could not be moved aside afterwards. Touch nothing, record nothing; the person moves it away

@@ -16,13 +16,12 @@ Sessions that ccx itself started as sub-agents are excluded (their usage is alre
 """
 from __future__ import annotations
 
-import json
 import os
 import time
 from datetime import datetime
 from pathlib import Path
 
-from .config import claude_home, codex_home, load_config
+from .config import claude_home, codex_home, load_config, loads_deep_safe
 from .runners import usage_dict
 
 
@@ -134,7 +133,7 @@ def _claude_file(f: Path, since: float, exclude: set[str], msgs: dict[str, dict]
         if '"assistant"' not in line or '"usage"' not in line:
             continue
         try:
-            e = json.loads(line)
+            e = loads_deep_safe(line)
         except ValueError:
             continue
         if e.get("type") != "assistant":
@@ -232,14 +231,17 @@ def codex_children(parent: str, since: float, home: Path | None = None) -> dict[
     for f in _recent(walk(root, "rollout-*.jsonl"), since):
         try:
             with f.open(encoding="utf-8", errors="replace") as fh:
-                first = json.loads(fh.readline() or "{}")
+                first = loads_deep_safe(fh.readline() or "{}")
                 if codex_parent(first.get("payload") or {}) != parent:
                     continue
                 child, tot = (first.get("payload") or {}).get("id") or f.stem, None
                 for line in fh:
                     if '"token_count"' not in line:
                         continue
-                    info = ((json.loads(line).get("payload") or {}).get("info") or {})
+                    try:
+                        info = ((loads_deep_safe(line).get("payload") or {}).get("info") or {})
+                    except ValueError:      # one damaged or too deeply nested line: the file's other lines still count (#1156)
+                        continue
                     tot = info.get("total_token_usage") or tot
         except (OSError, ValueError):
             continue
@@ -269,7 +271,7 @@ class RolloutFolder:
 
     def feed(self, line: str) -> None:
         try:
-            e = json.loads(line)
+            e = loads_deep_safe(line)
         except ValueError:
             return
         pl = e.get("payload") or {}
@@ -406,7 +408,7 @@ def codex_threads(hours: float = 48, limit: int = 15, home: Path | None = None,
     for f in _recent(walk(root, "rollout-*.jsonl", None, found), since):
         try:
             with f.open(encoding="utf-8", errors="replace") as fh:
-                meta = (json.loads(fh.readline()) or {}).get("payload") or {}
+                meta = (loads_deep_safe(fh.readline()) or {}).get("payload") or {}
         except (OSError, ValueError):
             continue
         if meta.get("originator") == "codex_exec":          # headless runs, e.g. ccx's own sub-agents
@@ -443,7 +445,7 @@ def thread_activity(thread: str, home: Path | None = None, now: float | None = N
         if '"event_msg"' not in line:
             continue
         try:
-            e = json.loads(line)
+            e = loads_deep_safe(line)
         except ValueError:
             continue
         typ, t = (e.get("payload") or {}).get("type"), _ts(e.get("timestamp"))

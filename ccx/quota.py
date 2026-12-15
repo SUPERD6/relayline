@@ -21,6 +21,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from .memory import loads_line, log_lines, read_log_text
+from .config import loads_deep_safe
 
 WINDOW_MIN = {"five_hour": 300, "seven_day": 10080}
 RATE_HOURS = 48
@@ -156,7 +157,7 @@ def _tail_readings(f: Path) -> list[dict]:
         if '"rate_limits"' not in line:
             continue
         try:
-            e = json.loads(line)
+            e = loads_deep_safe(line)
         except ValueError:
             continue
         if not isinstance(e, dict):         # valid JSON but not an event (#1019)
@@ -192,7 +193,7 @@ def codex_readings(days: float = 8, p=None, home: Path | None = None, now: float
     files.sort(reverse=True)
     cf = p.state / "codex-quota-cache.json" if p is not None else None
     try:
-        cache = json.loads(cf.read_text(encoding="utf-8")) if cf else {}
+        cache = loads_deep_safe(cf.read_text(encoding="utf-8")) if cf else {}
     except (OSError, ValueError):
         cache = {}
     new_cache, out, extra = {}, [], 0
@@ -327,7 +328,7 @@ def stop_evidence(cli: str, stdout: str, stderr: str, error: str | None) -> dict
             if '"rate_limit_event"' not in line:
                 continue
             try:
-                ev = json.loads(line)
+                ev = loads_deep_safe(line)
             except ValueError:
                 continue
             info = ev.get("rate_limit_info") if isinstance(ev, dict) else None
@@ -385,7 +386,7 @@ def _refresh_file(p) -> Path:
 
 def _refresh_state(p) -> dict:
     try:
-        return json.loads(_refresh_file(p).read_text(encoding="utf-8"))
+        return loads_deep_safe(_refresh_file(p).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
