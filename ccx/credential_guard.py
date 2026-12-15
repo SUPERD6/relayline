@@ -8,6 +8,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+from .config import loads_deep_safe
+
 
 MAX_SETTINGS_CHARS = 22000
 MAX_COMMAND_CHARS = 30000  # headroom below Windows CreateProcess's 32767 UTF-16 units
@@ -55,7 +57,7 @@ def observed_denials(cli: str, stdout: str, permission_denials: int | None) -> d
         if '"command_execution"' not in line:
             continue
         try:
-            item = json.loads(line).get("item") or {}
+            item = loads_deep_safe(line).get("item") or {}
         except (ValueError, AttributeError):
             continue
         if not isinstance(item, dict):

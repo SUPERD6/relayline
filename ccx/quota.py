@@ -196,6 +196,8 @@ def codex_readings(days: float = 8, p=None, home: Path | None = None, now: float
         cache = loads_deep_safe(cf.read_text(encoding="utf-8")) if cf else {}
     except (OSError, ValueError):
         cache = {}
+    if not isinstance(cache, dict):
+        cache = {}                 # valid JSON, but not what ccx wrote (a list, a number): start the cache over
     new_cache, out, extra = {}, [], 0
     for k, (mtime, size, f) in enumerate(files):
         recent = mtime >= now - RATE_HOURS * 3600 and k < RECENT_FILES

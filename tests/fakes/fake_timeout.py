@@ -35,17 +35,26 @@ def emit(event):
     print(json.dumps(event), flush=True)
 
 
+def emit_deep():
+    """FAKE_TIMEOUT_DEEP=<n>: one line nested n levels deep (an object of type "noise" that adds nothing if it parses)."""
+    n = int(os.environ.get("FAKE_TIMEOUT_DEEP") or 0)
+    if n:
+        print('{"type": "noise", "usage": 1, "assistant": 1, "x": ' + "[" * n + "]" * n + "}", flush=True)
+
+
 message = "Partial result: changed a.py; checks not run; next: verify the change."
 if agent == "codex":
     emit({"type": "thread.started", "thread_id": "timeout-session"})
     emit({"type": "item.completed", "item": {"type": "agent_message", "text": "Earlier message"}})
     emit({"type": "item.completed", "item": {"type": "agent_message", "text": message}})
+    emit_deep()
     emit({"type": "item.completed", "item": {"type": "command_execution", "aggregated_output": "tool output"}})
 else:
     emit({"type": "system", "session_id": "timeout-session"})
     emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "Earlier message"}]}})
     emit({"type": "assistant", "message": {"content": [{"type": "text", "text": message},
                                                        {"type": "thinking", "thinking": "private reasoning"}]}})
+    emit_deep()
     emit({"type": "user", "message": {"content": [{"type": "tool_result", "content": "tool output"}]}})
 if os.environ.get("FAKE_TIMEOUT_PARTIAL_JSON"):
     print('{"type":"item.completed","item":', end="", flush=True)
