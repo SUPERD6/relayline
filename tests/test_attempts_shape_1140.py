@@ -1,0 +1,157 @@
+"""#1140: a run.json whose `attempts` is not a list of objects (a number, a string, an object, or a list with items
+that are not objects: hand-edited or damaged) made `ccx show` of that run raise, and the sweep that `ccx stats` /
+`ccx show` / `--wait` run first leave it `running` with no ledger row (or `interrupted` with none). Its attempts are
+now read through ledger.attempts_of: a value of the wrong shape counts as no attempts, an item that is not an object
+as no attempt, the rest as before. Hand-made records on a throwaway hub; no agent CLI is run."""
+import json
+import time
+
+from test_recover_final_lock_1132 import FinalLockEnv
+
+from ccx import delegate, ledger, recover
+
+GOOD = {"agent": "codex", "rung": "codex:m:low", "model": "m", "ok": True, "kind": "ok", "seconds": 2.0,
+        "usage": {"input_tokens": 10, "cached_input_tokens": 4, "output_tokens": 5, "cache_write_tokens": 1},
+        "ae_usd": 0.001, "cost_usd": None, "session_id": "s-good"}
+# name -> (attempts, how many of them are readable attempts)
+SHAPES = {"number": (5, 0), "string": ("abc", 0), "object": ({"agent": "codex", "rung": "x"}, 0),
+          "mixed list": (["x", GOOD, None, 7, [GOOD]], 1)}
+
+
+class AttemptsEnv(FinalLockEnv):
+    def put(self, state, attempts, **extra):
+        rid, d = self.run_dir(state, self.dead_pid(), **extra)
+        rec = ledger.load_run(self.p, rid)
+        rec["attempts"] = attempts
+        ledger.write_record(d, rec)
+        return rid, d
+
+    def show(self, *args):
+        r = self.ccx("show", *args)
+        self.assertNotIn("Traceback", r.stderr, args)
+        self.assertEqual(r.returncode, 0, (args, r.stdout[-400:], r.stderr[-800:]))
+        return r
+
+
+class TestAttemptsOf(AttemptsEnv):
+    def test_shapes(self):
+        self.assertEqual(ledger.attempts_of({"attempts": [GOOD, GOOD]}), [GOOD, GOOD])
+        self.assertEqual(ledger.attempts_of({}), [])
+        self.assertEqual(ledger.attempts_of({"attempts": None}), [])
+        self.assertEqual(ledger.attempts_of("not a record"), [])
+        for name, (att, n) in SHAPES.items():
+            got = ledger.attempts_of({"attempts": att})
+            self.assertEqual(len(got), n, name)
+            self.assertTrue(all(a is GOOD for a in got), name)
+
+    def test_the_record_is_not_changed(self):
+        rec = {"attempts": ["x", GOOD]}
+        ledger.attempts_of(rec)
+        self.assertEqual(rec, {"attempts": ["x", GOOD]})
+
+
+class TestReadersOfAClosedRecord(AttemptsEnv):
+    """Entry A of #1140: the receipt (`compact`) and the ledger row (`_slim`) of a closed record."""
+
+    def test_compact_and_row(self):
+        for name, (att, n) in SHAPES.items():
+            with self.subTest(name):
+                rid, _ = self.put("finished", att)
+                rec = ledger.load_run(self.p, rid)
+                out = delegate.compact(rec)
+                want = ledger.sum_usage([GOOD] * n)
+                self.assertEqual(out["tokens"], want)
+                row = ledger._slim(rec, {})
+                self.assertEqual((row["attempts"], row["usage"]), (n, want))
+                self.assertEqual(row["rungs"], ["codex:m:low"] * n)
+                self.assertEqual(row["seconds"], 2.0 * n)
+
+    def test_ccx_show(self):
+        for name, (att, n) in SHAPES.items():
+            with self.subTest(name):
+                rid, _ = self.put("finished", att)
+                res = json.loads(self.show(rid).stdout)
+                self.assertEqual(res["tokens"]["output"], 5 * n)
+                self.show(rid, "--full")
+                self.show(rid, "--wait", "0")          # the polling path reads the record the same way
+
+
+class TestSweepClosesIt(AttemptsEnv):
+    """Entry B of #1140: the sweep claims final.lock, then must not stop half way on the attempts."""
+
+    def check_closed(self, rid, d, n):
+        rec = ledger.load_run(self.p, rid)
+        self.assertEqual((rec["state"], rec["kind"], rec["ok"]), ("interrupted", "interrupted", False))
+        rows = self.rows(rid)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["attempts"], n)
+        self.assertFalse(recover.closing_stuck(self.p, rid))
+        self.assertFalse(recover.row_missing(self.p, rid))
+        self.assertEqual(sorted(f.name for f in d.iterdir() if f.name.startswith("final.lock")), ["final.lock"])
+
+    def test_sweep(self):
+        for name, (att, n) in SHAPES.items():
+            with self.subTest(name):
+                rid, d = self.put("running", att)
+                self.assertEqual(recover.sweep(self.p), [rid])
+                self.check_closed(rid, d, n)
+                self.assertEqual(recover.sweep(self.p), [])
+
+    def test_an_attempt_in_progress_is_added(self):
+        # its ccx died in the middle of an attempt: that attempt is recorded, after the readable ones
+        for name, (att, n) in SHAPES.items():
+            with self.subTest(name):
+                cur = {"n": n, "agent": "codex", "cli": "codex", "model": "m", "rung": "codex:m:high",
+                       "t0": time.time() - 30}
+                rid, d = self.put("running", att, current=cur)
+                self.assertEqual(recover.sweep(self.p), [rid])
+                self.check_closed(rid, d, n + 1)
+                rec = ledger.load_run(self.p, rid)
+                atts = ledger.attempts_of(rec)
+                self.assertEqual(len(atts), n + 1)
+                self.assertEqual((atts[-1]["rung"], atts[-1]["recovered"]), ("codex:m:high", True))
+                self.assertEqual(self.rows(rid)[0]["rungs"], ["codex:m:low"] * n + ["codex:m:high"])
+
+    def test_commands_that_sweep_first(self):
+        good, _ = self.run_dir("finished", self.dead_pid())
+        ledger.append(self.p, ledger.load_run(self.p, good))
+        bad = []
+        for att, _n in SHAPES.values():
+            bad.append(self.put("running", att)[0])
+        self.show(good)                                  # the sweep it runs first closes every bad one
+        for rid in bad:
+            self.assertEqual(ledger.load_run(self.p, rid)["state"], "interrupted")
+            self.assertEqual(len(self.rows(rid)), 1)
+            self.show(rid)
+        r = self.ccx("stats")
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        self.assertNotIn("Traceback", r.stderr)
+
+
+class TestNormalRecordUnchanged(AttemptsEnv):
+    """The control: a record of the usual shape gives the same receipt and row as before."""
+
+    def test_two_attempts(self):
+        second = {**GOOD, "rung": "codex:m:high", "kind": "policy", "seconds": 3.0, "ae_usd": 0.002,
+                  "usage": {"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": 2, "cache_write_tokens": 0}}
+        rid, _ = self.put("finished", [GOOD, second])
+        rec = ledger.load_run(self.p, rid)
+        out = delegate.compact(rec)
+        self.assertEqual(out["tokens"], {"input": 12, "cache_write": 1, "cached": 4, "output": 7})
+        self.assertEqual(out["escalated"], "codex:m:low -> codex:m:high")
+        self.assertEqual(out["policy_blocked"], 1)
+        row = ledger._slim(rec, {})
+        self.assertEqual((row["attempts"], row["rungs"], row["seconds"], row["ae_usd"]),
+                         (2, ["codex:m:low", "codex:m:high"], 5.0, 0.003))
+        self.assertEqual(row["ae_by_agent"], {"codex": 0.003})
+        self.assertEqual(row["sessions"], ["s-good"])
+        self.assertEqual(row["usage4"], {"input_tokens": 11, "cached_input_tokens": 4, "output_tokens": 7,
+                                         "cache_write_tokens": 1})
+
+    def test_sweep_of_a_normal_record(self):
+        rid, d = self.put("running", [GOOD])
+        self.assertEqual(recover.sweep(self.p), [rid])
+        rows = self.rows(rid)
+        self.assertEqual((len(rows), rows[0]["attempts"], rows[0]["rungs"]), (1, 1, ["codex:m:low"]))
+        self.assertEqual(ledger.load_run(self.p, rid)["attempts"], [GOOD])   # left as it was
+

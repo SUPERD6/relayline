@@ -108,11 +108,20 @@ def quota_units(cfg: dict, agent: str, model: str, u: dict) -> float:
     return round(_token_total(u) * unit, 6)
 
 
+def attempts_of(record) -> list[dict]:
+    """#1140: a run's attempts that can be read. run.json's `attempts` is a list of objects; another shape (a number,
+    a string, an object: hand-edited or damaged) counts as no attempts, and an item that is not an object as no
+    attempt, so reading the record (`ccx show`, the ledger row, the sweep) does not raise on it. The record is not
+    changed; the items themselves are not checked."""
+    atts = record.get("attempts") if isinstance(record, dict) else None
+    return [a for a in atts if isinstance(a, dict)] if isinstance(atts, list) else []
+
+
 def record_quota(record: dict, cfg: dict) -> dict[str, float]:
     """Each attempt uses its own provider/model, including cross-provider fallback."""
     billing_config(cfg)
     out: dict[str, float] = {}
-    for a in record.get("attempts") or []:
+    for a in attempts_of(record):
         agent = a.get("agent") or record.get("to") or ""
         rung = (a.get("rung") or "").split(":")
         model = a.get("model") or (rung[1] if len(rung) > 1 else "")
@@ -246,14 +255,15 @@ def append_once(p: Paths, record: dict) -> bool | None:
 
 
 def _slim(record: dict, cfg: dict | None = None) -> dict:
+    atts = attempts_of(record)                # #1140: an `attempts` of another shape is no attempts
     slim = {k: record.get(k) for k in ("run_id", "label", "to", "caller", "caller_vendor", "tier", "start_tier",
                                        "mode", "ok", "ts", "kind", "task", "step", "cwd", "session_id",
                                        "lead_session", "continue_depth", "ephemeral", "mode_source")}
     slim["role"] = record.get("role") or (record.get("route") or {}).get("role")
     if record.get("merge_of"):        # a follow-up / spun-off run of a `ccx batch --merge` run: count it with that plan
         slim["merge_of"] = record["merge_of"]
-    slim["rungs"] = [a.get("rung") for a in record["attempts"]]
-    slim["sessions"] = sorted({a["session_id"] for a in record["attempts"] if a.get("session_id")})
+    slim["rungs"] = [a.get("rung") for a in atts]
+    slim["sessions"] = sorted({a["session_id"] for a in atts if a.get("session_id")})
     slim["b"] = (record.get("route") or {}).get("b")
     for k in ("trial", "bucket", "no_ab", "proposal"):  # H11: which half of a formal comparison; H12: the offer
         if (record.get("route") or {}).get(k):
@@ -279,23 +289,23 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         slim["subagent_switches"] = changed
     # an attempt's amount or seconds that is `inf` / `NaN` / too large for a float is "not known": left out of the sums,
     # not written as Infinity / NaN, and no OverflowError (#1158)
-    ae = [a["ae_usd"] for a in record["attempts"] if a.get("ae_usd") is not None and not _bad_num(a["ae_usd"])]
+    ae = [a["ae_usd"] for a in atts if a.get("ae_usd") is not None and not _bad_num(a["ae_usd"])]
     slim["ae_usd"] = round(sum(ae), 6) if ae else None
     by: dict[str, float] = {}
-    for a in record["attempts"]:
+    for a in atts:
         if a.get("ae_usd") is not None and not _bad_num(a["ae_usd"]):
             by[a["agent"]] = round(by.get(a["agent"], 0.0) + a["ae_usd"], 6)
     slim["ae_by_agent"] = by
     slim["quota_by_agent"] = record_quota(record, cfg or {})
     slim["quota_units"] = round(sum(slim["quota_by_agent"].values()), 6)
     slim["status"] = (record.get("result") or {}).get("status", "error")
-    slim["usage"] = sum_usage(record["attempts"])
+    slim["usage"] = sum_usage(atts)
     u4: dict[str, int] = {}
-    for a in record["attempts"]:
+    for a in atts:
         for k, v in (a.get("usage") or {}).items():
             u4[k] = u4.get(k, 0) + _count(v)
     slim["usage4"] = u4
-    slim["seconds"] = round(sum(_ok_num(a["seconds"]) for a in record["attempts"]), 1)
+    slim["seconds"] = round(sum(_ok_num(a["seconds"]) for a in atts), 1)
     if "check_baseline_seconds" in record:
         slim["check_baseline_seconds"] = record["check_baseline_seconds"]
     slim.update(timing_fields(record))
@@ -305,15 +315,15 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         slim["review_skipped"] = True
     if "dispatch" in record:
         slim["dispatch"] = record["dispatch"]
-    costs = [a["cost_usd"] for a in record["attempts"] if a.get("cost_usd") is not None and not _bad_num(a["cost_usd"])]
+    costs = [a["cost_usd"] for a in atts if a.get("cost_usd") is not None and not _bad_num(a["cost_usd"])]
     slim["cost_usd"] = round(sum(costs), 5) if costs else None
-    slim["attempts"] = len(record["attempts"])
+    slim["attempts"] = len(atts)
     try:                                            # requests / prefix_tokens / first_input, when an attempt recorded them
         from .reqstats import run_fields
-        slim.update(run_fields(record["attempts"]))
+        slim.update(run_fields(atts))
     except Exception:  # noqa: BLE001 — a ruler; the row is written all the same
         pass
-    den = [a["permission_denials"] for a in record["attempts"] if a.get("permission_denials") is not None]
+    den = [a["permission_denials"] for a in atts if a.get("permission_denials") is not None]
     if den:                      # tool calls the CLI refused (Claude reports them); e.g. a reviewer's shell reads
         slim["permission_denials"] = sum(den)
     if record.get("check"):                         # J7: which acceptance command passed or failed it
@@ -341,7 +351,7 @@ def timing_fields(record: dict) -> dict:
                      {"started_at", "seconds"} ([] when no check ran: its presence marks a record that has timings)
     review_timing    {"started_at", "ended_at", "seconds", "background"} of the review recorded on this run, if any
     """
-    atts = record.get("attempts") or []
+    atts = attempts_of(record)
     started = [a for a in atts if "started_at" in a]
     if not started and not any("check_started_at" in a for a in atts) and not (
             isinstance(record.get("review"), dict) and "started_at" in record["review"]):

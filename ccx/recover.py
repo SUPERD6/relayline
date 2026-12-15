@@ -152,11 +152,15 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     if taken_over and rec.get("state") != "running":
         return None                    # closed between the look above and the takeover
     cur = rec.get("current") or {}
-    if cur and len(rec.get("attempts") or []) <= int(cur.get("n", 0)):
+    # #1140: an `attempts` of another shape is read as no attempts (an item that is not an object as no attempt), so
+    # closing does not stop half way, after final.lock was claimed
+    atts = ledger.attempts_of(rec)
+    if cur and len(atts) <= int(cur.get("n", 0)):
         cli, sid = cur.get("cli") or cur.get("agent"), rec.get("session_id")
         cwd = Path(rec["cwd"]) if rec.get("cwd") else None
         since = float(cur.get("t0") or 0)         # time.time() when delegate started this attempt (wall clock)
-        u, total, lines = _partial(cli, sid, "", cwd, since, cur.get("before") or _codex_seen(rec).get(sid))
+        before = cur.get("before") or _codex_seen({**rec, "attempts": atts}).get(sid)
+        u, total, lines = _partial(cli, sid, "", cwd, since, before)
         req_usages = None
         if cli == "claude" and u:
             try:           # a request over the model's long-prompt threshold is priced higher (#759, #794)
@@ -165,7 +169,9 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
             except Exception:  # noqa: BLE001 — only refines the estimate; without it the flat price stays
                 req_usages = None
         ae = learn.price_usd(p, cur["agent"], cur["model"], u, ts=cur.get("t0"), requests=req_usages) if u else None
-        rec.setdefault("attempts", []).append({
+        if not isinstance(rec.get("attempts"), list):
+            rec["attempts"] = []        # #1140: a value of another shape (no attempt in it) gives way to this attempt
+        rec["attempts"].append({
             "agent": cur["agent"], "tier": cur.get("tier"), "rung": cur.get("rung"), "model": cur.get("model"),
             "effort": cur.get("effort"), "ok": False, "kind": attempt_kind or kind,
             "seconds": round(max(0.0, time.time() - float(cur.get("t0") or time.time())), 1), "usage": u,
@@ -173,7 +179,7 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
             "auth_problem": False, "retry_after": None, "session_id": sid, "recovered": True,
             **{k: cur[k] for k in ("credential_guard", "env_rule", "env_withheld", "env_scrub", "env_note") if k in cur},
             **({"codex_total": total} if total else {})})
-    last = (rec.get("attempts") or [{}])[-1]
+    last = (ledger.attempts_of(rec) or [{}])[-1]
     rec.update({key: last[key] for key in ("agent", "model", "effort") if key in last})
     rec.update(state=state, kind=kind, ok=False, error=why)
     ledger.write_record(run_dir, rec)

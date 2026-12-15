@@ -206,7 +206,7 @@ def _unknown(record: dict) -> int:
     """#1060, #1124: this run's attempts (and its review's) whose cost is unknown by `learn.cost_unknown`: no price
     (`ae_usd` None) and tokens used, or the attempt ran and no usage was read back. One that never started, or that
     the service refused on the spot (quota, auth) with no usage, is not counted: nothing was there to price."""
-    return (sum(1 for a in record.get("attempts") or [] if learn.cost_unknown(a))
+    return (sum(1 for a in ledger.attempts_of(record) if learn.cost_unknown(a))
             + int((record.get("review") or {}).get("usd_unknown") or 0))
 
 
@@ -2341,8 +2341,9 @@ def exit_ok(record: dict) -> bool:
 def compact(record: dict, cfg: dict | None = None) -> dict:
     """What the orchestrator actually reads. Keep it small."""
     r = record.get("result") or {}
-    tok = ledger.sum_usage(record["attempts"])
-    last = (record.get("attempts") or [{}])[-1]
+    atts = ledger.attempts_of(record)        # #1140: an `attempts` of another shape is no attempts
+    tok = ledger.sum_usage(atts)
+    last = (atts or [{}])[-1]
     out = {
         "run_id": record["run_id"], "agent": last.get("agent") or record.get("agent") or record["to"],
         "tier": record["tier"],
@@ -2364,7 +2365,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out[key] = record[key]
     if "planned_first_rung" in record:          # #379 (older records have none)
         out["planned_first_rung"] = record["planned_first_rung"]
-        out["actual_first_rung"] = record.get("actual_first_rung") or actual_first_rung(record.get("attempts") or [])
+        out["actual_first_rung"] = record.get("actual_first_rung") or actual_first_rung(atts)
         if record.get("rung_why"):
             out["rung_why"] = record["rung_why"]
     if record.get("brief_warnings"):
@@ -2398,12 +2399,11 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["relay"] = record["relay"]
     if record.get("capacity_recovery"):
         out["capacity_recovery"] = record["capacity_recovery"]
-    atts = record["attempts"]
     chain = [a.get("tier") or a.get("rung") or "?" for k, a in enumerate(atts)   # a policy retry stays on its rung
              if not (k and atts[k - 1].get("kind") == "policy" and atts[k - 1]["rung"] == a["rung"])]
     if len(chain) > 1:
         out["escalated"] = " -> ".join(chain)
-    blocked = sum(a.get("kind") == "policy" for a in record["attempts"])
+    blocked = sum(a.get("kind") == "policy" for a in atts)
     if blocked:
         out["policy_blocked"] = blocked
     if record.get("kind") and record["kind"] != "ok":
@@ -2572,7 +2572,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
     if not out["ok"] and record.get("state") != "running":
         # #907 / #909: a variable this run no longer gets may be why it did not finish
-        if cfg is None and any(a.get("env_withheld") for a in record.get("attempts") or []):
+        if cfg is None and any(a.get("env_withheld") for a in atts):
             try:
                 cfg = load_config()
             except (OSError, ValueError):      # a broken tiers.toml must not take the receipt with it
@@ -2619,7 +2619,7 @@ def _cli_cost_suffix(record: dict) -> str:
     if (record.get("cost_chain") or {}).get("ae_usd") is not None:
         return ""
     est = cli = 0.0
-    for a in record.get("attempts") or []:
+    for a in ledger.attempts_of(record):
         if a.get("ae_usd") is not None and a.get("cost_usd") is not None:
             est += float(a["ae_usd"])
             cli += float(a["cost_usd"])
@@ -2640,7 +2640,7 @@ def recap(record: dict, res: dict) -> str:
     if c and c.get("passed") and c.get("covers") and not c.get("covers_unknown"):
         check += f" ({c['covers']})"                # P1-10: "check passed (covers: ...)"; unknown: the record has it
     review = (res.get("review") or {}).get("verdict") or "none"
-    usd = sum(a.get("ae_usd") or 0 for a in record.get("attempts") or []) + ((res.get("review") or {}).get("usd") or 0)
+    usd = sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((res.get("review") or {}).get("usd") or 0)
     cc = record.get("cost_chain") or {}
     if cc.get("ae_usd") is not None:              # after a fix round: what the whole chain cost
         usd = cc["ae_usd"]
