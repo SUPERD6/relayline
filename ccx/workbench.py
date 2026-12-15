@@ -1,0 +1,444 @@
+"""Live workbench (experimental): a rebuildable, read-only index over runs, queues and project boards.
+
+A title, window or lead session is not a join key. Outside a queue only explicit resume links
+in the same project connect two runs. The browser gets opaque ids, never write authority.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import socket
+import threading
+import time
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import board, ledger, queue, runners, ui, workbench_history, workspace
+from .assessment import assess
+from .workbench_history import parent as _parent
+
+RUN_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
+ATTENTION = ("asks", "stuck", "review", "unverified", "partial", "rework", "blocked", "quota", "stale",
+             "conflict", "undo_partial", "undo_unknown")
+ORDER = (*ATTENTION, "running", "queued", "message", "answered", "accepted", "rejected", "undone", "history")
+
+
+def _digest(*values) -> str:
+    return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()[:32]
+
+
+def _project(root: Path) -> str:
+    return _digest(os.path.normcase(str(root)))
+
+
+def _number(n):
+    return n if ledger._is_finite_num(n) else None
+
+
+def _dict(x) -> dict:
+    return x if isinstance(x, dict) else {}
+
+
+def _text(x, limit=2000) -> str:
+    return ui._clip(str(x or ""), limit)
+
+
+def _modified(path):
+    try:
+        return path.stat().st_mtime
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def _recent_activity(rd, run_dir, rec):
+    """Just the last observable action. Do not fetch a vendor session or forward log text."""
+    try:
+        events = ui.run_activity(rd, run_dir, {**rec, "session_id": None})["events"]
+        for event in reversed(events):
+            if event.get("kind") not in ("change", "command", "message", "read", "tool"):
+                continue
+            stamp = _number(ui._activity_ts(event.get("ts")))
+            if stamp and stamp < (_number(rec.get("ts")) or 0):
+                continue
+            return {"ts": stamp, "kind": event["kind"], "phase": event.get("phase"),
+                    "exit": _number(event.get("exit_code"))}
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        pass
+    return None
+
+
+def _metered(attempt):
+    usage = _dict(attempt.get("usage"))
+    keys = ("input_tokens", "output_tokens", "cache_write_tokens", "cached_input_tokens")
+    return (all(k in usage for k in keys[:2])
+            and all(type(usage.get(k, 0)) is int and usage.get(k, 0) >= 0 for k in keys))
+
+
+def _totals(rec: dict) -> dict:
+    """Own attempts only. A missing meter is not a free run. Don't add cached writes twice."""
+    attempts = rec.get("attempts") or []
+    tokens = cost = seconds = None
+    if attempts and all(isinstance(a, dict) for a in attempts):
+        if all(_metered(a) for a in attempts):
+            try:
+                u = ledger.sum_usage(attempts)
+                tokens = u["input"] + u["cached"] + u["output"]
+            except (TypeError, ValueError, OverflowError):
+                pass
+        if all(_number(a.get("ae_usd")) is not None and a["ae_usd"] >= 0 for a in attempts):
+            cost = _number(round(sum(a["ae_usd"] for a in attempts), 6))
+        if all(_number(a.get("seconds")) is not None and a["seconds"] >= 0 for a in attempts):
+            seconds = _number(round(sum(a["seconds"] for a in attempts), 1))
+    return {"tokens": tokens, "ae_usd": cost, "seconds": seconds, "count": len(attempts)}
+
+
+def _state(rec, item, facts, now, beat, conflict, undone):
+    """Status, allowed decisions. Manual receipt never implies permission to merge a branch."""
+    if conflict:
+        return "conflict", []
+    if undone:
+        if undone.get("undo_unreadable"):
+            return "undo_unknown", []
+        return ("undo_partial" if undone.get("undo_left") else "undone"), []
+    if workbench_history.is_side(rec) and facts["execution"] != "running":
+        return "history", []
+    if not rec:
+        status = item.get("status")
+        if item.get("verdict") is True and status == "done":
+            return "accepted", []
+        if item.get("verdict") is False:
+            return "rejected", []
+        if status in ("blocked", "dep_blocked", "failed", "needs_write"):
+            return "blocked", []
+        return ("stale" if status == "doing" else "queued" if status in ("todo", "split") else "history"), []
+    if facts["execution"] == "running":
+        return ("running" if beat and now - beat < ui.STALE_MIN * 60 else "stale"), []
+    if facts["decision"] in ("accepted", "rejected"):
+        return facts["decision"], []
+    if rec.get("kind") in ("quota", "capacity", "over_budget", "max_usd") or rec.get("max_usd"):
+        return "quota", []
+    if (facts["execution"] != "finished" or rec.get("stop_requested")
+            or item.get("status") in ("doing", "todo", "split", "dep_blocked")):
+        return "stale", []
+    if facts["delivery"] == "partial":
+        return "partial", ["reject"]
+    if facts["delivery"] != "done":
+        return "blocked", []
+    if (facts["check"] in ("failed", "broken", "unknown") or facts["review"] in ("issues", "unknown", "not-run")
+            or rec.get("ok") is not True
+            or rec.get("kind") not in (None, "ok", "ok_self_checked")
+            or _dict(rec.get("namecheck")).get("hits")):
+        return "rework", ["reject"]
+    if item and (item.get("status") != "done" or item.get("worktree") and not item.get("merged")):
+        return "blocked", ["reject"]  # do not release a dependency whose files are still on a branch
+    if facts["check"] != "passed":
+        return "unverified", ["accept", "reject"]
+    return "review", ["accept", "reject"]
+
+
+def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
+    run_dir = rd.p.runs / rid if rec else None
+    label = str(rec.get("label") or "")
+    if label.startswith("q:") and label[2:] != item.get("id"):
+        conflict = True
+    undone = ui._undo_state(rd, rec)[1] if rec else {}
+    if run_dir and not undone and (run_dir / "undone.json").exists():
+        undone = {"undo_unreadable": True}
+    result = _dict(rec.get("result"))
+    attempts = rec.get("attempts") or []
+    last = _dict(attempts[-1]) if attempts else {}
+    v = _dict(rec.get("verdict"))
+    sources = {"run": v, "ledger": event, "queue": {"ok": item.get("verdict")}}
+    receipts = {k: d["ok"] if type(d.get("ok")) is bool and not d.get("soft") else None
+                for k, d in sources.items()}
+    decisions = [d for k, d in sources.items() if receipts[k] is not None]
+    # A write can end between run.json and the journal. Preserve the surviving evidence
+    # without presenting a one-sided receipt as a confirmed human decision.
+    uncertain = bool(rec and decisions and (receipts["ledger"] is None or
+                     (receipts["run"] is None and receipts["queue"] is None)))
+    conflict |= uncertain
+    conflict |= len({d["ok"] for d in decisions}) > 1
+    if item.get("verdict") is not None and type(item.get("verdict")) is not bool:
+        conflict = True
+    if any(d.get("ok") is not None and type(d["ok"]) is not bool for d in (event, v)):
+        conflict = True
+    if item and decisions and (item.get("verdict") is None
+                               or item.get("status") != ("done" if decisions[0]["ok"] else "failed")):
+        conflict = True
+    verdict = decisions[0] if decisions else v or event
+    facts = assess({**rec, "verdict": verdict})
+    checkpoint = workbench_history.checkpoint(rec)
+    if (checkpoint and checkpoint[1] not in ("matched", "missing")
+            and facts["execution"] != "running" and not workbench_history.is_side(rec)):
+        conflict = True
+    if conflict and decisions:
+        facts["decision"] = "unconfirmed"
+    stamp = _number(rec.get("ts")) or _number(item.get("updated")) or _number(item.get("added"))
+    beat = current = owner_alive = activity = None
+    if rec.get("state") == "running":
+        stamp = _modified(run_dir / "run.json") or stamp
+        beat = _modified(run_dir / "beat")
+        current = _dict(rec.get("current"))
+        pid = rec.get("ccx_pid")
+        if type(pid) is int and 0 < pid < 2**31 and rec.get("host") == socket.gethostname():
+            owner_alive = runners.ccx_alive(rec)
+        activity = _recent_activity(rd, run_dir, rec)
+    live = max(beat or 0, stamp or 0) if owner_alive is not False else 0
+    status, actions = _state(rec, item, facts, now, live, conflict, undone)
+    worker = current if current else last
+    title = item.get("title") or rec.get("label")
+    if not title and run_dir:
+        title = ui._brief_of(run_dir, rd)
+    pid = _project(root)
+    qid = item.get("id")
+    end = _dict(rd.json_file(run_dir / "end.json")).get("tree") if run_dir else None
+    undo = _dict(rd.json_file(run_dir / "undo.json")) if run_dir else {}
+    row = {"key": _digest(pid, "q" if qid else "run", qid or rid), "project": pid,
+           "revision": _digest(rec, item, event, undone, end, undo, conflict, checkpoint),
+           "source": "queue" if qid else "run", "checkpoint": checkpoint[1] if checkpoint else None,
+           "queue_id": qid, "run_id": rid if rec else None, "title": ui._short(str(title or rid or qid)),
+           "status": status, "actions": actions, "at": _number(verdict.get("ts")) or stamp, "heartbeat": beat,
+           "owner_alive": owner_alive, "activity": activity,
+           "worker": _text(worker.get("agent") or rec.get("to") or item.get("agent") or item.get("to"), 90),
+           "model": _text(worker.get("model") or rec.get("model"), 128), "mode": rec.get("mode") or item.get("mode"),
+           "facts": facts}
+    return Entry(root, row, rec, item, verdict=verdict, receipts=receipts, undo=undone, checkpoint=checkpoint, end=end,
+                 after=_dict(undo.get("after")))
+
+
+def _threads(rd, root, since, cfg):
+    es = [e for e in ui.board_entries(rd, root)
+          if isinstance(e.get("thread"), str) and e["thread"] and e.get("kind") != "run"
+          and isinstance(e.get("from"), str) and isinstance(e.get("to"), str)]
+    counts = Counter(e["id"] for e in es)
+    waits = {w["id"]: w["kind"] for w in ui._waits(rd, root, es, cfg)}
+    threads = defaultdict(list)
+    for e in es:
+        threads[e["thread"]].append(e)
+    pid = _project(root)
+    for thread, messages in threads.items():
+        revision = _digest(messages)
+        answers = {e["reply_to"]: e for e in messages if board.vendor_of(e["from"]) == "user"
+                   and type(e.get("reply_to")) is int and e["reply_to"] < e["id"]}
+        machine = [e for e in messages if board.vendor_of(e["from"]) != "user"]
+        if not machine:
+            continue
+        # Keep the question visible after replying, including its exact answer and receipt number.
+        for parent in machine:
+            mid = parent["id"]
+            answer = answers.get(mid)
+            status = waits.get(mid) or ("answered" if answer else "message")
+            if status == "message" and parent is not machine[-1]:
+                continue
+            at = ui._board_ts((answer or parent).get("ts"))
+            if not waits.get(mid) and at and at < since:
+                continue
+            try:
+                target = board.norm(ui._reply_address(parent))
+            except ValueError:
+                target = None
+            actions = ["reply"] if target and counts[mid] == 1 and not answer else []
+            row = {"key": _digest(pid, "message", thread, mid), "project": pid, "source": "message",
+                   "revision": _digest(revision, mid, status, actions), "status": status, "actions": actions,
+                   "title": ui._short(str(parent.get("text") or thread)), "thread": thread,
+                   "worker": _text(parent["from"], 100), "to": target, "message_id": mid, "at": at}
+            yield Entry(root, row, messages=messages, parent=parent)
+
+
+@dataclass
+class Entry:
+    root: Path
+    row: dict
+    record: dict | None = None
+    item: dict | None = None
+    verdict: dict | None = None
+    receipts: dict | None = None
+    undo: dict | None = None
+    checkpoint: tuple | None = None
+    end: str | None = None
+    after: dict | None = None
+    messages: list | None = None
+    parent: dict | None = None
+
+    def detail(self, rd: ui.Reader, entries: dict) -> dict:
+        if self.parent:
+            # Keep the parent and its last direct human receipt together, even on a long thread.
+            answer = next((m for m in reversed(self.messages) if m.get("reply_to") == self.parent["id"]
+                           and board.vendor_of(m["from"]) == "user"), None)
+            start = len(self.messages) - ui.CONV_MSGS_MAX
+            messages = [m for i, m in enumerate(self.messages) if i >= start or m is self.parent or m is answer]
+            return {**self.row, "messages": [
+                {**{k: m.get(k) for k in ("id", "from", "to", "reply_to", "ts")},
+                 "text": _text(m.get("text"), ui.CONV_MSG_CHARS)} for m in messages],
+                "omitted": len(self.messages) - len(messages)}
+        rec, item = self.record or {}, self.item or {}
+        result, review = _dict(rec.get("result")), _dict(rec.get("review"))
+        verdict = self.verdict or {}
+        related = []
+        for other in entries.values():
+            if other.root != self.root or not other.record or not rec or other is self:
+                continue
+            if (_parent(other.record) == rec["run_id"] or _parent(rec) == other.record["run_id"]
+                    or self.row.get("successor") == other.row["key"]):
+                related.append({k: other.row.get(k) for k in ("key", "run_id", "title", "worker", "at", "status")})
+        return {**self.row, "cwd": rec.get("cwd") or str(self.root), "kind": rec.get("kind"),
+                "caller": rec.get("caller"), "session": rec.get("session_id"), "started": rec.get("ts"),
+                "retry_after": _text(_dict((rec.get("attempts") or [{}])[-1]).get("retry_after"), 150),
+                "brief": _text(item.get("brief") or (ui._brief_of(rd.p.runs / rec["run_id"], rd) if rec else "")),
+                "summary": _text(result.get("summary") or rec.get("error") or item.get("summary"), 6000),
+                "next": _text(result.get("next_step") or item.get("why")),
+                "files": (result.get("files_changed") or [])[:ui.JUDGE_FILES_MAX],
+                "verification": _text(result.get("verification")), "check": ui.check_view(_dict(rec.get("check"))),
+                "reviewer": _text(review.get("by")), "issues": (review.get("issues") or [])[:50],
+                "note": _text(verdict.get("note")), "reason": verdict.get("reason"),
+                "receipts": self.receipts, "undo": self.undo,
+                "side_step": bool(self.row.get("side_step") or workbench_history.is_side(rec)),
+                "queue": {k: item.get(k) for k in ("status", "deps", "parent", "blocked_by", "worktree", "merged")},
+                "checked_tree": rec.get("checked_tree"), "end_tree": self.end, "related": related,
+                "tracked_tree": (self.after or {}).get("tree"),
+                "handoffs": ui.handoff_history(rd, self.root)[-5:],
+                "attempts": [{k: a.get(k) for k in ("agent", "model", "effort", "seconds", "ae_usd")}
+                             for a in rec.get("attempts") or [] if isinstance(a, dict)],
+                "usage": _totals(rec), "chain": _dict(rec.get("cost_chain")) or None}
+
+
+def _read_run(rd, rid, scratch, demo, locations, rec=None):
+    if not isinstance(rid, str) or not RUN_ID.fullmatch(rid):
+        return None
+    directory = rd.p.runs / rid
+    f = directory / "run.json"
+    if rec is None:
+        rec = rd.json_file(f)
+    if not isinstance(rec, dict) or rec.get("run_id") != rid or not isinstance(rec.get("cwd"), str):
+        if f.exists():
+            raise ValueError("incomplete run")
+        return None
+    if (rec.get("ephemeral") or rec.get("dismissed") or str(rec.get("label") or "").startswith(ui.INTERNAL)
+            or not demo and ledger.is_eval({**rec, "no_ab": _dict(rec.get("route")).get("no_ab")})):
+        return None
+    cwd = rec["cwd"]
+    if not Path(cwd).is_absolute() or directory.is_symlink() or f.is_symlink():
+        return None
+    # Many runs share the same checkout. Resolve it once per scan, never reuse it to authorize a later click.
+    if cwd not in locations:
+        owner = workspace.worktree_repo(cwd) or cwd
+        locations[cwd] = None if not demo and ui.is_scratch(owner, scratch) else ui.project_root(cwd)
+    root = locations[cwd]
+    return (root, rec) if root else None
+
+
+def _bound_run(item):
+    return item.get("live") if item.get("status") == "doing" else item.get("run")
+
+
+def collect(rd: ui.Reader, project: Path | None, days: float, now=None):
+    """Return a small public index plus private lookup entries. No writes, polling agents or CLI calls."""
+    from .demo import is_demo
+    now = time.time() if now is None else now
+    since = now - days * 86400
+    cfg, demo = rd.cfg(), is_demo(rd.p)
+    scope = project.resolve() if project else None
+    scratch = ui.scratch_roots(rd.p)
+    catalog = ui._catalog(rd)
+    roots = {scope} if scope else {r for r in catalog if demo or not ui.is_scratch(r, scratch)}
+    events = rd.lines(rd.p.ledger, ui._verdict_rows, {})
+    runs, observed, locations = defaultdict(dict), {}, {}
+    incomplete = 0
+    for d in rd.p.runs.iterdir() if rd.p.runs.is_dir() else ():
+        try:
+            f = d / "run.json"
+            st = f.stat()
+            record = rd.json_file(f, stat=st)
+            recent = st.st_mtime >= since
+            if not recent:
+                old = _dict(record)
+                recent = old.get("state") == "running" and (_modified(d / "beat") or 0) >= since
+                if not recent and not (old.get("resumed_from") or old.get("review_of") or old.get("task")):
+                    continue
+            found = _read_run(rd, d.name, scratch, demo, locations, record)
+            if found:
+                observed[d.name] = found
+            if found and recent and (not scope or found[0] == scope):
+                roots.add(found[0])
+                runs[found[0]][d.name] = found[1]
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            incomplete += 1
+    entries, projects, visible = {}, [], {}
+    for root in sorted(roots):
+        rows = []
+        qfile = queue.qdir(root) / "queue.jsonl"
+        try:
+            items = queue.view(queue.load(root))["items"] if qfile.is_file() else {}
+            linked = Counter(_bound_run(it) for it in items.values() if _bound_run(it))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            incomplete += 1
+            items, linked = {}, {}
+        for item in items.values():
+            rid = _bound_run(item)
+            try:
+                rec = runs[root].get(rid)
+                if rid and not rec:
+                    found = _read_run(rd, rid, scratch, demo, locations)
+                    if found and found[0] == root:
+                        observed[rid] = found
+                        rec = found[1]
+                rows.append(_run_entry(rd, root, rid, rec or {}, item, events.get(rid, {}), now,
+                                       conflict=bool(rid and (not rec or linked[rid] != 1))))
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                incomplete += 1
+        for rid, rec in runs[root].items():
+            if rid not in linked:
+                try:
+                    # A queue label alone never proves which run is bound to the item today.
+                    rows.append(_run_entry(rd, root, rid, rec, {}, events.get(rid, {}), now))
+                except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                    incomplete += 1
+        visible[root] = rows
+    workbench_history.protect((e for rows in visible.values() for e in rows), observed)
+    for root, rows in visible.items():
+        for e in rows:
+            e.row["revision"] = _digest(e.row["revision"], e.row["status"], e.row.get("successor"),
+                                        e.row.get("overlap"))
+        work = [e for e in rows if e.row["status"] != "history" and (e.item or {}).get("status") != "split"]
+        progress = {"total": len(work), "accepted": sum(e.row["status"] == "accepted" for e in work)}
+        try:
+            rows.extend(_threads(rd, root, since, cfg))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            incomplete += 1
+        meta = catalog.get(root, {})
+        projects.append({"key": _project(root), "name": meta.get("name") or root.name or str(root),
+                         "path": str(root), "last": max((t.row["at"] or 0 for t in rows), default=0),
+                         "counts": dict(Counter(t.row["status"] for t in rows)), "progress": progress})
+        entries.update((e.row["key"], e) for e in rows)
+    projects.sort(key=lambda p: (-p["last"], p["name"].casefold()))
+    tasks = sorted((e.row for e in entries.values()), key=lambda t: (ORDER.index(t["status"]), -(t["at"] or 0)))
+    return {"version": 1, "generated": now, "demo": demo, "lang": ui.ui_lang(cfg), "days": days,
+            "attention": ATTENTION, "incomplete": incomplete, "projects": projects, "tasks": tasks}, entries
+
+
+class Desk:
+    """What the workbench page reads: the index and one entry's detail. It never writes a file."""
+
+    def __init__(self, p, project, days):
+        self.p, self.project, self.days = p, project, days
+        self.reader = ui.Reader(p, keep_last=False)     # a half-written record shows as unreadable, not old
+        self.lock = threading.Lock()
+        self.entries = {}
+
+    def snapshot(self):
+        with self.lock:
+            index, self.entries = collect(self.reader, self.project, self.days)
+            return index
+
+    def detail(self, key):
+        with self.lock:
+            if key not in self.entries:
+                _, self.entries = collect(self.reader, self.project, self.days)
+            if key not in self.entries:
+                raise FileNotFoundError("changed")
+            return self.entries[key].detail(self.reader, self.entries)
