@@ -1,4 +1,5 @@
 """#1134: execution, self-reports and checked results must not share a success flag."""
+import json
 import time
 
 import pytest
@@ -97,7 +98,72 @@ def test_manual_decision_kept_separate_from_execution_check_and_revision(tmp_pat
     assert ledger.load_run(p, "one") == rec
 
 
+@pytest.mark.parametrize("changes,expected", [
+    ({}, "missing"),
+    ({"check": {"cmd": "t", "passed": True, "exit": 0}}, "passed"),
+    ({"check": {"cmd": "t", "passed": True, "exit": 0}, "kind": "ok_self_checked"}, "self_checked"),
+    ({"check": {"cmd": "t", "passed": True, "covers": {"basis_changed": True}}}, "weak"),
+    ({"check": {"cmd": "t", "passed": True, "unchanged_tree": True}}, "weak"),
+    ({"check": {"cmd": "t", "passed": False, "exit": 1}}, "failed"),
+    ({"check": {"cmd": "t", "passed": True}, "kind": "check_failed"}, "failed"),
+    ({"check": {"cmd": "t", "passed": None, "broken": "exit 5"}}, "broken"),
+    ({"check": {"cmd": "t", "passed": None, "stopped": True}}, "unknown"),
+    ({"check": "garbage"}, "unknown"),
+])
+def test_check_status_table(changes, expected):
+    from ccx.assessment import check_status
+    assert check_status({"run_id": "one", **changes}) == expected
+
+
+@pytest.mark.parametrize("changes,expected", [
+    ({}, "missing"),
+    ({"review": {"verdict": "pass"}}, "passed"),
+    ({"review": {"verdict": "issues"}}, "issues"),
+    ({"kind": "review_failed"}, "issues"),
+    ({"review": {"verdict": "skipped"}}, "skipped"),
+    ({"review": {"verdict": "not-run", "error": "boom"}}, "not-run"),
+    ({"review_skip": {"stopped": "not run"}}, "not-run"),
+    ({"review": {"verdict": "pass", "downgraded": True}}, "unknown"),
+    ({"review": {"verdict": "unclear"}}, "unknown"),
+    ({"review": []}, "unknown"),
+])
+def test_review_status_table(changes, expected):
+    from ccx.assessment import review_status
+    assert review_status({"run_id": "one", **changes}) == expected
+
+
+def test_self_checked_pass_with_task_review_still_gets_a_probable_verdict(tmp_path):
+    """Kept as before (P0-8): a pass on the sub-agent's own tests counts once a review held it against the task."""
+    p = Paths(tmp_path)
+    _candidate(p, "one", "not-run", kind="ok_self_checked",
+               check={"cmd": "pytest -q", "passed": True, "exit": 0, "covers": {"self_authored": True}},
+               review={"verdict": "pass", "self_checked": True})
+    assert [v["run_id"] for v in soft_verdicts(p)] == ["one"]
+    q = Paths(tmp_path / "other")
+    _candidate(q, "two", "not-run", kind="ok_self_checked",
+               check={"cmd": "pytest -q", "passed": True, "exit": 0, "covers": {"self_authored": True}})
+    assert soft_verdicts(q) == []      # no review that held it against the task: the person decides
+
+
 class TestSelfReport(WayEnv):
+    def test_manual_verdict_still_works_on_a_run_the_sweep_left_open(self):
+        """`ccx verify --ok` is the way to close a run with only a self-report; the sweep never overwrites it."""
+        p = Paths(self.hub)
+        r = self.j("run", "--from", "codex", "--to", "claude", "--b", "3", "--mode", "write",
+                   "--review", "off", "change a.py",
+                   env={"FAKE_WRITE": "a.py=x = 2\n", "FAKE_VERIFY": "pytest failed: 2 tests failed"})
+        run_id = r["run_id"]
+        swept = self.ccx("verify", "--sweep", "--after-h", "0", env=self.env)
+        self.assertEqual(swept.returncode, 0, swept.stderr)
+        self.assertEqual(json.loads(swept.stdout)["recorded"], [])
+        out = self.ccx("verify", run_id, "--ok", "1", "--note", "looked at the diff", env=self.env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIs(json.loads(out.stdout)["verdict"], True)
+        self.assertEqual(json.loads(self.ccx("verify", "--sweep", "--after-h", "0", env=self.env).stdout)["recorded"], [])
+        verdict = ledger.load_run(p, run_id)["verdict"]
+        self.assertTrue(verdict["ok"])
+        self.assertFalse(verdict.get("soft"))
+
     def test_review_issues_do_not_teach_a_self_reported_success(self):
         p = Paths(self.hub)
         self.j("run", "--from", "claude", "--to", "codex", "--b", "3", "--mode", "write",

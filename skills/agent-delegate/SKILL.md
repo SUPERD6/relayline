@@ -243,7 +243,7 @@ A printed result with a `run_id` means that delegation ran: do not send the same
 Then give your verdict:
 `ccx verify <run_id> --ok 1|0 [--reason unfinished|wrong|overreach|other] [--note "..."]` — this calibrates
 routing (and splitting, if `--minutes` was given) and closes the checkpoint step. Unjudged runs get a probable
-verdict after 12 h when the check or self-check and the review passed; an undone run waits for yours
+verdict after 12 h when ccx's own check and any review passed (a sub-agent's self-report alone is not enough); an undone run waits for yours
 (`ccx undo --apply --wrong` records it as wrong in the same step). Your verdict always overrides it, so give one
 whenever you actually looked. On a run that reported `partial`, `--ok 1` accepts the work you finished but routing
 (and splitting, if `--minutes` was given) learn "not done right" for that run. `ccx show <id> --full` only when
