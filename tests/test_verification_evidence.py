@@ -26,8 +26,13 @@ def _candidate(p, rid, report, **overrides):
 @pytest.mark.parametrize("report", ["pytest failed: 2 tests failed", "pytest passed but lint failed",
                                     "通过了 2 个，失败 1 个", "检查未通过", "not-run", "   ", "unknown",
                                     "pending", None, False, {"passed": True},
-                                    "0 failed, 8 passed", "8 passed, 1 error in 0.3s", "7 passed, 1 xfailed",
-                                    "tests not run", "8 passed but lint not run", "didn't run the tests"])
+                                    "0 failed, 8 passed", "8 passed, 1 error in 0.3s",
+                                    "tests not run", "8 passed but lint not run", "didn't run the tests",
+                                    # second review: none of these may read as a pass (allow-list, not deny-list)
+                                    "8/10 passed", "3 of 5 passed", "only 2 passed", "8 passed; 2 timed out",
+                                    "8 passed, 1 crashed", "8 passed, cannot run e2e", "8 passed，其余没有跑",
+                                    "8 passed，有 2 个超时", "8 passed, 1 failed", "1 error",
+                                    "8 passed in 0.1s\nlint not run", "ran pytest; 2 failed: 8 passed"])
 def test_self_report_does_not_clear_pending_work(tmp_path, report):
     p = Paths(tmp_path)
     rec = _candidate(p, "one", report)
@@ -38,7 +43,10 @@ def test_self_report_does_not_clear_pending_work(tmp_path, report):
 
 @pytest.mark.parametrize("report", ["pytest -q passed", "8 passed", "pytest 通过", "passed",
                                     "8 passed in 0.12s", "Ran pytest -q tests/x.py: 12 passed in 0.4s",
-                                    "5 passed, 2 skipped", "8 passed, 1 warning in 1.02s"])
+                                    "5 passed, 2 skipped", "8 passed, 1 warning in 1.02s",
+                                    "==== 5 passed in 1.2s ====", "7 passed, 1 xfailed, 2 deselected",
+                                    "Ran pytest tests/test_a.py::test_x: 1 passed",
+                                    "8 passed in 0.1s\n\n3 passed in 0.2s"])
 def test_positive_self_report_is_still_not_an_independent_check(tmp_path, report):
     p = Paths(tmp_path)
     rec = _candidate(p, "one", report)
@@ -190,29 +198,45 @@ def test_a_review_that_was_due_but_did_not_finish_is_not_a_pass(tmp_path, review
     assert soft_verdicts(p) == []
 
 
-@pytest.mark.parametrize("covers,kind", [
-    ({"basis_changed": True, "edited": ["tests/test_a.py"]}, "ok"),
-    ({"basis_changed": True, "edited": ["tests/test_a.py"], "self_authored": True}, "ok_self_checked"),
+EDITED = {"basis_changed": True, "edited": ["tests/test_a.py"], "files": ["tests/test_a.py", "tests/test_b.py"]}
+
+
+@pytest.mark.parametrize("name,review,recorded", [
+    ("review passed", {"verdict": "pass"}, True),
+    ("no review", None, False),
+    ("no reviewer installed", {"verdict": "not-run", "error": NO_REVIEWER}, False),
+    ("review did not run", {"verdict": "not-run", "error": "budget cap reached (--max-usd)"}, False),
+    ("review downgraded", {"verdict": "pass", "downgraded": True}, False),
 ])
-def test_edited_tests_count_only_with_a_review_against_the_task(tmp_path, covers, kind):
-    """P0-8, kept: a pass on tests the sub-agent edited is weak unless a review held it against the task."""
-    check = {"cmd": "pytest -q", "passed": True, "exit": 0, "covers": covers}
-    p = Paths(tmp_path / "reviewed")
-    _candidate(p, "one", "not-run", kind=kind, check=check, review={"verdict": "pass", "self_checked": True})
-    assert [v["run_id"] for v in soft_verdicts(p)] == ["one"]
-    for name, review in (("plain", {"verdict": "pass"}), ("none", None),
-                         ("downgraded", {"verdict": "pass", "self_checked": True, "downgraded": True})):
-        q = Paths(tmp_path / name)
-        extra = {"review": review} if review else {}
-        _candidate(q, "two", "not-run", kind=kind, check=check, **extra)
-        assert soft_verdicts(q) == [], name
+def test_edited_existing_tests_need_a_review_that_really_ran(tmp_path, name, review, recorded):
+    """A pass on existing tests the sub-agent edited (kind stays ok): probable only after a review ran and passed."""
+    p = Paths(tmp_path)
+    extra = {"review": review} if review else {}
+    _candidate(p, "one", "not-run", check={"cmd": "pytest -q", "passed": True, "exit": 0, "covers": EDITED}, **extra)
+    assert [v["run_id"] for v in soft_verdicts(p)] == (["one"] if recorded else []), name
+
+
+@pytest.mark.parametrize("name,review,recorded", [
+    ("task review passed", {"verdict": "pass", "self_checked": True}, True),
+    ("plain review passed", {"verdict": "pass"}, False),
+    ("no review", None, False),
+    ("task review downgraded", {"verdict": "pass", "self_checked": True, "downgraded": True}, False),
+])
+def test_own_and_edited_tests_keep_the_task_review_rule(tmp_path, name, review, recorded):
+    """P0-8, kept: every test the check ran was written or changed by the sub-agent (kind ok_self_checked)."""
+    p = Paths(tmp_path)
+    extra = {"review": review} if review else {}
+    covers = {**EDITED, "edited": ["tests/test_a.py"], "written": ["tests/test_b.py"], "self_authored": True}
+    _candidate(p, "one", "not-run", kind="ok_self_checked",
+               check={"cmd": "pytest -q", "passed": True, "exit": 0, "covers": covers}, **extra)
+    assert [v["run_id"] for v in soft_verdicts(p)] == (["one"] if recorded else []), name
 
 
 @pytest.mark.parametrize("check", [{"cmd": "t", "passed": True, "weak": "2/3 passed but judged wrong"},
                                    {"cmd": "t", "passed": True, "unchanged_tree": True}])
-def test_other_weak_checks_stay_open_even_with_a_task_review(tmp_path, check):
+def test_other_weak_checks_stay_open_even_with_a_passing_review(tmp_path, check):
     p = Paths(tmp_path)
-    _candidate(p, "one", "not-run", check=check, review={"verdict": "pass", "self_checked": True})
+    _candidate(p, "one", "not-run", check=check, review={"verdict": "pass"})
     assert soft_verdicts(p) == []
 
 

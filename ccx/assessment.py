@@ -3,9 +3,11 @@ changes a record or grants an action. Every function takes one run record as rea
 and never raises on a malformed one: what it cannot read is "unknown".
 
 positive_self_report(text) -> bool
-    True only for a self-report that reads as a plain passing test summary ("passed", "pytest -q passed",
-    "8 passed in 0.12s", "5 passed, 2 skipped") and names no failure or error at all ("0 failed" included).
-    For provisional routing learning and session auto-archive only: never a check result, a verdict, or
+    True only when every non-blank line of the self-report is, in full, a passing pytest summary
+    ("8 passed in 0.12s", "5 passed, 2 skipped", "==== 5 passed in 1.2s ====", "Ran pytest -q tests/x.py: 12
+    passed in 0.4s") or a bare pass word ("passed", "pytest -q passed", "pytest 通过"). An allow-list: anything
+    else is not positive, so "8/10 passed", "only 2 passed", "8 passed, 1 failed" and "8 passed; 2 timed out" are
+    not. For provisional routing learning and session auto-archive only: never a check result, a verdict, or
     permission to merge.
 
 check_status(record) -> str          the check ccx itself ran
@@ -19,7 +21,7 @@ check_status(record) -> str          the check ccx itself ran
     "unknown"       stopped, never started, or fields of the wrong type
 
 review_status(record) -> str         the independent review
-    "missing"       no review, or none could run because no reviewer from another vendor is installed
+    "missing"       no review, or none could run because no usable reviewer from another vendor exists
     "passed"        it finished and passed
     "issues"        it found issues (kind review_issues / review_failed)
     "skipped"       the review policy skipped it
@@ -41,24 +43,26 @@ from __future__ import annotations
 
 import re
 
-# ccx/review.py and ccx/review_tests.py write this when only one vendor's CLI is installed: no review was
-# possible, which is the same as no review being asked for (not a review that broke).
+# ccx/review.py and ccx/review_tests.py write this when no usable reviewer from another vendor exists (only one
+# vendor's CLI installed, or the others have no usable rung configured): no review was possible, which is the
+# same as no review being asked for (not a review that broke).
 NO_REVIEWER = "no reviewer from another vendor installed"
 
-_NOT_POSITIVE = re.compile(r"fail|error|\bnot\b|\bbut\b|n't|失败|错误|未通过|没通过|不通过|未跑|没跑|未运行|没运行|但")
-_PASSED_COUNT = re.compile(r"(?<![\w.])[1-9][0-9]* passed\b")
+# pytest's own summary line: "N passed", then only outcomes that are not failures, then the duration.
+_PYTEST_SUMMARY = re.compile(
+    r"(?:ran [^\n,;，；]+?: )?(?:=+ )?[1-9][0-9]* passed"
+    r"(?:, [0-9]+ (?:skipped|deselected|xfailed|xpassed|warnings?))*"
+    r"(?: in [0-9]+(?:\.[0-9]+)?s)?(?: =+)?")
 _PASSED_WORD = re.compile(r"(?:(?:python -m )?pytest(?: -q)? |tests? )?(?:pass(?:ed)?|ok|通过)")
 
 
 def positive_self_report(text: object) -> bool:
-    """See the module docstring. Free prose: any mention of a failure or an error rules it out, so
-    "some passed, others failed" and "0 failed, 8 passed" are both not positive (conservative)."""
+    """See the module docstring. Free prose is never read for meaning: a line either is a passing summary
+    in full, or the whole report is not positive."""
     if not isinstance(text, str):
         return False
-    t = text.strip().casefold()
-    if not t or _NOT_POSITIVE.search(t):
-        return False
-    return bool(_PASSED_WORD.fullmatch(t) or _PASSED_COUNT.search(t))
+    lines = [line.strip() for line in text.casefold().splitlines() if line.strip()]
+    return bool(lines) and all(_PYTEST_SUMMARY.fullmatch(line) or _PASSED_WORD.fullmatch(line) for line in lines)
 
 
 def check_status(record: object) -> str:
