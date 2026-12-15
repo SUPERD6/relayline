@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from .config import loads_deep_safe
 from .runners import exe_path
 
 MESSAGE_CHARS = 4000
@@ -24,7 +25,7 @@ def last_assistant_message(agent: str, stdout: str) -> str | None:
     last, gemini_text = None, ""
     for line in stdout.splitlines():
         try:
-            ev = json.loads(line)
+            ev = loads_deep_safe(line)
         except (ValueError, TypeError):
             continue
         if not isinstance(ev, dict):
