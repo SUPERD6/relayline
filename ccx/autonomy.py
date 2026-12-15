@@ -16,6 +16,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -24,7 +25,8 @@ from pathlib import Path
 
 from . import ledger, projects
 from .config import Paths, load_config, paths
-from .runners import exe_path
+from .printed import plain_name, shown
+from .runners import exe_path, real_objects
 
 LEVELS = ("L0", "L1", "L2")
 DEFAULTS = {"level": "L1", "max_lines": 80, "max_files": 5, "protected": ["main", "master", "trunk", "release/*"]}
@@ -152,7 +154,7 @@ def gate(info: dict, mode: str, approved: bool, plan: dict) -> dict | None:
 # ---------------------------------------------------------------- the L2 merge
 def _git(cwd, *args, env=None) -> tuple[int, str]:
     r = subprocess.run([exe_path("git"), *args], cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", stdin=subprocess.DEVNULL, env=env)
+                       errors="replace", stdin=subprocess.DEVNULL, env=real_objects(env))
     return r.returncode, (r.stdout if r.returncode == 0 else r.stdout + r.stderr).strip()
 
 
@@ -163,28 +165,33 @@ def _repo_of(wt: Path) -> Path | None:
 
 
 def protected(repo: Path, branch: str, patterns: list[str]) -> bool:
-    rc, head = _git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-    names = list(patterns) + ([head.split("/", 1)[1]] if rc == 0 and "/" in head else [])
-    return any(fnmatch.fnmatchcase(branch, x) for x in names)
+    """Is `branch` one of `patterns` or the remote's default branch? Compared by the name its full ref has after
+    `refs/heads/`, in whatever form git gave it."""
+    rc, head = _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD")
+    parts = head.split("/", 3)          # refs/remotes/origin/<name>
+    names = list(patterns) + ([parts[3]] if rc == 0 and len(parts) == 4 and parts[1] == "remotes" else [])
+    plain = branch.removeprefix("refs/").removeprefix("heads/")
+    return any(fnmatch.fnmatchcase(b, x) for b in (branch, plain) for x in names)
 
 
 def _numstat(wt: Path, base: str) -> tuple[int, list[str]]:
     """Changed lines and files of the worktree (committed, edited and new files) against base, without touching
-    its index: a throwaway index file."""
+    its index: a throwaway index file. The lines are counted by base's .gitattributes and by the worktree's, and the
+    larger count is taken."""
     with tempfile.TemporaryDirectory() as d:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(d) / "index")}
         for step in (("read-tree", "HEAD"), ("add", "-A")):    # #1096: a failed step leaves a too-small count
             rc, out = _git(wt, *step, env=env)
             if rc != 0:
                 raise RuntimeError(f"git {step[0]} failed: {' '.join(out.split())[-150:]}")   # git's fatal: comes last
-        rc, out = _git(wt, "diff", "--cached", "--numstat", base, env=env)
-    if rc != 0:
+        counts = [_git(wt, "diff", "--cached", "--numstat", base, env=real_objects(env, at)) for at in (None, base)]
+    if any(rc != 0 for rc, _ in counts):
         return 0, []
     lines, files = 0, []
-    for row in out.splitlines():
-        a, b, f = (row.split("\t", 2) + ["", ""])[:3]
-        lines += (int(a) if a.isdigit() else 1) + (int(b) if b.isdigit() else 0)
-        files.append(f)
+    for _, out in counts:
+        rows = [(row.split("\t", 2) + ["", ""])[:3] for row in out.splitlines()]
+        lines = max(lines, sum((int(a) if a.isdigit() else 1) + (int(b) if b.isdigit() else 0) for a, b, _ in rows))
+        files = files or [f for *_, f in rows]
     return lines, files
 
 
@@ -249,26 +256,50 @@ def _merge_commits(repo: Path, ref: str, branch: str, wt: Path) -> list[str]:
             + _by_hand(repo, branch, wt)]
 
 
+def _is_run_id(rid) -> bool:
+    """Could `rid` be a run's id: one plain name (`plain_name`), no path. Any other value in a record is not looked
+    up and not taken for a branch."""
+    return isinstance(rid, str) and plain_name(rid) and "/" not in rid and rid not in (".", "..")
+
+
+def _resumed(p: Paths, child, parent) -> tuple[dict, None] | tuple[None, str]:
+    """The record of run `parent`, which the record of run `child` says it resumed -> (record, None), or (None, why
+    there is none to go on from)."""
+    name = shown(str(parent)[:80])
+    if not _is_run_id(parent):
+        return None, (f"the record of run {shown(str(child))} says it resumed {name}, which is not a run id "
+                      "(记录里写的续跑来源不是一个运行 id)")
+    try:
+        rec = ledger.load_run(p, parent)
+    except FileNotFoundError:
+        return None, f"the record of run {name}, which it resumed, is missing"
+    except (OSError, ValueError, RecursionError) as e:
+        return None, f"the record of run {name}, which it resumed, cannot be read ({type(e).__name__})"
+    if not isinstance(rec, dict):
+        return None, f"the record of run {name}, which it resumed, cannot be read (not an object)"
+    return rec, None
+
+
 def _run_chain(p: Paths, rec: dict, run_id: str, hops: int = 20) -> list[str]:
     """`run_id` and the runs it resumed, back to the first one; [] when the records break off before it (one missing
-    or unreadable, a loop, more than `hops` resumes)."""
+    or unreadable, not a run id, a loop, more than `hops` resumes)."""
     ids = [run_id]
-    while isinstance(rec, dict) and rec.get("resumed_from"):
-        if rec["resumed_from"] in ids or len(ids) > hops:
+    while rec.get("resumed_from"):
+        parent = rec["resumed_from"]
+        if parent in ids or len(ids) > hops:
             return []
-        ids.append(rec["resumed_from"])
-        try:
-            rec = ledger.load_run(p, ids[-1])
-        except (OSError, ValueError):
+        rec, why = _resumed(p, ids[-1], parent)
+        if why:
             return []
-    return ids if isinstance(rec, dict) else []
+        ids.append(parent)
+    return ids
 
 
 def _run_head(p: Paths, run_id: str, name: str) -> str | None:
     """`head` in one of the small JSON records of a run's folder, or None."""
     try:
         return json.loads((p.runs / run_id / name).read_text(encoding="utf-8"))["head"]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
 
 
@@ -290,7 +321,7 @@ def _counts_from(p: Paths, run_id: str, sha: str) -> bool:
     try:
         snap = json.loads((p.runs / run_id / "undo.json").read_text(encoding="utf-8"))
         return snap["head"] == sha and snap["base"] == sha and snap["untracked"] == []
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return False
 
 
@@ -342,7 +373,7 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
     if not began:
         return [f"there is no record of where {branch} started (找不到运行起点的记录), so what was reviewed cannot be "
                 f"matched with what a merge would bring in. {_by_hand(repo, branch, wt)}"]
-    return [f"{branch} does not grow straight from where its run started ({str(began)[:12]}): it meets the project's "
+    return [f"{branch} does not grow straight from where its run started ({shown(str(began)[:12])}): it meets the project's "
             f"branch at {meet[:12]}, so what was reviewed and what a merge would bring in are not the same changes "
             "(运行分支不是从记录的起点直接往前长出来的，审过的改动和实际会合进去的改动不是同一份；看过之后可以手动合). "
             + _by_hand(repo, branch, wt)]
@@ -352,6 +383,17 @@ def _by_hand(repo: Path, branch: str, wt: Path) -> str:
     return (f"To merge it yourself: commit what `git -C \"{wt}\" status` still lists, run `git -C \"{repo}\" merge "
             f"--no-ff --no-commit {branch}`, look at what it changes with `git -C \"{repo}\" diff --cached`, then "
             f"`git -C \"{repo}\" commit`, or `git -C \"{repo}\" merge --abort` to leave it")
+
+
+def _failed(m: dict) -> str:
+    """Why `merge_branch` could not merge: the files in conflict by name (`shown`) with the kinds git gives
+    (`content`, `modify/delete`, as far as the end of its output that is kept has them), else git's own words as they
+    are, e.g. when an untracked file of the project would be overwritten: free text, not one of ccx's commands."""
+    if not m["conflicts"]:
+        return m["error"]
+    kinds = list(dict.fromkeys(re.findall(r"^CONFLICT \(([a-z/ -]+)\)", m["error"], re.M)))
+    return (f"conflict{' (' + ', '.join(kinds) + ')' if kinds else ''} in {', '.join(map(shown, m['conflicts']))} "
+            "(这些文件和项目里的改动冲突)")
 
 
 def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: list | None = None,
@@ -414,11 +456,11 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     if not target:
         no.append("the project is not on a branch")
     elif protected(repo, target, st["protected"]):
-        no.append(f"{target} is protected: merging into it always goes to the person")
+        no.append(f"{shown(target)} is protected: merging into it always goes to the person")
     _, dirty = _git(repo, "status", "--porcelain", "--untracked-files=no")
     if dirty:
         no.append("the project has uncommitted changes")
-    start = upstream_start(p, rec)
+    start, unmeasured = upstream_start(p, rec), False
     if start and start.get("unknown"):   # #349: never fall back to the merge-base, which counts the upstream too
         rc, base = 1, ""
         no.append(unknown_start(start))
@@ -427,13 +469,22 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
         why = behind_start(repo, target or "HEAD", start)
         if why:
             no.append(why)
+        elif found:    # ccx merged it before: what a merge would bring in starts at that commit, not at the start
+            rc, meet = _git(repo, "merge-base", "HEAD", f"refs/heads/{branch}")
+            after, said = _git(repo, "merge-base", "--is-ancestor", base, meet) if rc == 0 else (rc, meet)
+            if after == 0:
+                base = meet
+            elif rc != 0 or after != 1:      # 1: they meet before the start. No answer: the start may count too little
+                rc, unmeasured = rc or after, True
+                no.append("cannot measure the change (无法统计改动大小), so the person merges it: git merge-base gave no "
+                          f"answer ({' '.join(said.split())[-150:] or f'exit {after}'})")
     else:
         rc, base = _git(repo, "merge-base", target or "HEAD", branch)
     since = base if rc == 0 else None
     no.extend(_unverified(rec, wt, since, run_id))
     if found and not why:    # `why`: the target lacks where the run started, which says what to do first
         no.extend(_not_straight(p, rec, run_id, start, repo, f"refs/heads/{branch}", branch, wt))
-    lines, files, unmeasured = 0, [], False
+    lines, files = 0, []
     if rc == 0:
         try:        # #1078: its throwaway index can fail like full_tree's (no space, unwritable temp folder)
             lines, files = _numstat(wt, base)
@@ -442,20 +493,22 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
             no.append("cannot measure the change (无法统计改动大小), so the person merges it: "
                       + " ".join(f"{type(e).__name__}: {e}".split())[:200])
     out.update(lines=lines, files=files)    # 0 and [] where it could not be measured; the reason says so
-    if not files and found and not unmeasured and not (start and start.get("unknown")):   # an unknown branch says why already
-        no.append("nothing changed")
+    had = None
+    if found and target and head0 and (files or (start and start.get("sha"))):
+        # #1086: with nothing left to commit, --apply merges the worktree's HEAD as it is; if the project's branch
+        # has it already, --apply refuses below, and the preview says so too. An upstream-based run says so also
+        # where nothing is left to merge, unless it never had a commit of its own: that is `nothing changed`
+        rc_t, wtip = _git(wt, "rev-parse", "HEAD")
+        rc_s, wdirty = _git(wt, "status", "--porcelain", "--untracked-files=all")
+        if rc_t == 0 and wtip and rc_s == 0 and not wdirty and (files or wtip != start["sha"]):
+            had = already_in(repo, wtip, target, head0)
+    if not files and not had and found and not unmeasured and not (start and start.get("unknown")):
+        no.append("nothing changed")                     # an unknown branch or start says why already
     if lines > int(st["max_lines"]) or len(files) > int(st["max_files"]):
         no.append(f"too big for a merge without the person: {lines} lines in {len(files)} files "
                   f"(limit {st['max_lines']} lines, {st['max_files']} files)")
-    if files and found and target and head0:
-        # #1086: with nothing left to commit, --apply merges the worktree's HEAD as it is; if the project's branch
-        # has it already, --apply refuses below, and the preview says so too (an upstream-based run is measured from
-        # where it started, so `nothing changed` does not catch it)
-        rc_t, wtip = _git(wt, "rev-parse", "HEAD")
-        rc_s, wdirty = _git(wt, "status", "--porcelain", "--untracked-files=all")
-        had = already_in(repo, wtip, target, head0) if rc_t == 0 and wtip and rc_s == 0 and not wdirty else None
-        if had:
-            no.append(had)
+    if had:
+        no.append(had)
     out["can_merge"] = not no
     if no:
         return {**out, "why_not": no}
@@ -509,7 +562,7 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
                 "why_not": [f"{moved}; the commit {sha[:12]} stays on {branch}: {_retry(run_id)}"]}
     m = merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
     if not m["merged"]:
-        return {**out, "can_merge": False, "why_not": [f"merge failed, aborted: {m['error']}"]}
+        return {**out, "can_merge": False, "why_not": [f"merge failed, aborted: {_failed(m)}"]}
     # What is left of the window: after project_moved read the branch name, merge_branch's own `rev-parse` and the
     # start of `git merge` (after the tip was read, the name's read too). Where the merge landed is read from the
     # merge commit itself, not from what is checked out now or from merge_branch's `prev` (read before `git merge`)
@@ -518,7 +571,7 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
         # `--no-ff` makes a merge commit whenever there is something to merge, and there is none: what the project
         # had checked out by then had the commit already. No branch moved, so nothing is written and nothing undone
         return {**out, "can_merge": False, "why_not": [
-            f"git merge made no new merge commit: by then the project had moved off {target} at {head0[:12]} (as "
+            f"git merge made no new merge commit: by then the project had moved off {shown(target)} at {head0[:12]} (as "
             f"confirmed) to something that has the commit {sha[:12]} already, so nothing was merged and no branch "
             f"moved (git merge 没有建新的合并提交：合并那一刻项目检出的已经包含这个提交，什么也没合并); it stays on "
             f"{branch}: `git -C \"{repo}\" log --graph -5 --oneline --all`"]}
@@ -536,30 +589,7 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     return {**out, "merged": True, "head": where["head"], "into": where["into"], "warning": where["warning"], **note}
 
 
-PLACEHOLDER = "<branch>"
-MASK = "?"
-
-
-def plain_name(s: str) -> bool:
-    """Can this branch name go into a command as it is: not empty, only ASCII letters and digits and `.`, `_`, `/`,
-    `-`, and not starting with `-`. Any other name is not written into a command at all (the word after
-    `--no-guess` is `<branch>`, for the person to fill in): no way of quoting is right in bash, PowerShell and cmd
-    alike, and a name that is taken the wrong way would run something else on the wrong branch."""
-    return bool(s) and not s.startswith("-") and all((c.isascii() and c.isalnum()) or c in "._/-" for c in s)
-
-
-def shown(name: str) -> str:
-    """#1125: a branch name as the notes of `undo` / `warning` show it. Those strings may be pasted whole into bash,
-    cmd or PowerShell, and a branch name can come from someone else's repo, so a name that is not plain
-    (`plain_name`) shows with each character other than a letter or digit (of any script) or `.`, `_`, `/`, `-` as
-    `?`; the exact name is in the result (`into`). None of the characters kept is read by any of the three inside a
-    word: letters and digits beyond ASCII are bytes over 0x7f in UTF-8 (bash's special characters are ASCII), and
-    cmd's and PowerShell's special characters are ASCII punctuation plus, in PowerShell, Unicode dashes, quotes and
-    spaces, none of them a letter or digit. `?` is a wildcard only in a word that is run, and a line with a name in
-    it is either a note, which starts with `#` (see `back_out_text`), or a command, where only plain names go."""
-    if plain_name(name):
-        return name
-    return "".join(c if c.isalnum() or c in "._/-" else MASK for c in name) or MASK
+PLACEHOLDER = "<branch>"      # in a command, for a name that is not `plain_name`: no quoting is right in every shell
 
 
 def back_out_text(repo: Path, name: str, word: str, head: str, frm: str) -> str:
@@ -641,10 +671,10 @@ def already_in(repo: Path, sha: str, target: str, head0: str) -> str | None:
     if rc == 1:
         return None
     if rc == 0:
-        return (f"the commit {sha[:12]} is already in {target}, so there is nothing to merge "
-                f"(这个提交已经在 {target} 里，没有可合并的)")
-    return (f"cannot tell whether the commit {sha[:12]} is already in {target} "
-            f"(无法确认这个提交是不是已经在 {target} 里，没合并)")
+        return (f"the commit {sha[:12]} is already in {shown(target)}, so there is nothing to merge "
+                f"(这个提交已经在 {shown(target)} 里，没有可合并的)")
+    return (f"cannot tell whether the commit {sha[:12]} is already in {shown(target)} "
+            f"(无法确认这个提交是不是已经在 {shown(target)} 里，没合并)")
 
 
 def merges_of(repo: Path, sha: str, head0: str) -> set[str] | None:
@@ -738,14 +768,14 @@ def project_moved(repo: Path, target: str, head0: str) -> str | None:
     rc, tip = _git(repo, "rev-parse", "HEAD")
     rc2, now = _git(repo, "symbolic-ref", "--short", "HEAD")
     if rc2 != 0 or now != target:       # said first: a switch moves HEAD too, and the branch is the news
-        return (f"the project's branch changed while the merge was being prepared: it was on {target}, it is on "
-                f"{now[:80] if rc2 == 0 and now else 'no branch'} now "
+        return (f"the project's branch changed while the merge was being prepared: it was on {shown(target)}, it is on "
+                f"{shown(now[:80]) if rc2 == 0 and now else 'no branch'} now "
                 "(准备合并期间项目检出的分支变了，没合并)")
     if rc != 0 or not head0:
         return "cannot tell whether the project's branch moved (无法确认项目的分支有没有动，没合并)"
     if tip != head0:
-        return (f"{target} moved while the merge was being prepared: {head0[:12]} -> {tip[:12]} "
-                f"({target} 在准备合并期间多了提交，没合并)")
+        return (f"{shown(target)} moved while the merge was being prepared: {head0[:12]} -> {tip[:12]} "
+                f"({shown(target)} 在准备合并期间多了提交，没合并)")
     return None
 
 
@@ -756,29 +786,28 @@ def upstream_start(p: Paths, rec: dict, hops: int = 20) -> dict | None:
     record, or the first one up the resume chain, says head or nothing), whose merge-base with the project's branch
     is its start point as before. {unknown: why} = the chain breaks before saying (a record missing or unreadable, a
     loop, more than `hops` resumes, an upstream run without base_sha): the caller refuses instead of guessing head."""
-    seen: set = set()
+    seen: list = []       # not a set: a record can hold anything, also what has no hash
     while True:
         rid = rec.get("run_id")
         if rec.get("worktree_base") == "upstream":
-            if rec.get("base_sha"):
-                return {"sha": rec["base_sha"], "ref": rec.get("base_ref") or "the upstream"}
-            return {"unknown": f"run {rid} started from the upstream but records no base_sha"}
+            sha, name = rec.get("base_sha"), shown(str(rid)[:80])
+            if not sha:
+                return {"unknown": f"run {name} started from the upstream but records no base_sha"}
+            if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", sha):
+                return {"unknown": f"run {name} started from the upstream, but the base_sha it records is not a commit "
+                                   "id (记录里的起点不是一个提交编号)"}
+            return {"sha": sha, "ref": rec.get("base_ref") or "the upstream"}
         if rec.get("worktree_base") or not rec.get("resumed_from"):
             return None
-        seen.add(rid)
+        seen.append(rid)
         parent = rec["resumed_from"]
         if parent in seen:
-            return {"unknown": f"the resume chain loops back to run {parent}"}
+            return {"unknown": f"the resume chain loops back to run {shown(str(parent)[:80])}"}
         if len(seen) > hops:
             return {"unknown": f"the resume chain is too long (over {hops} runs)"}
-        try:
-            rec = ledger.load_run(p, parent)
-        except FileNotFoundError:
-            return {"unknown": f"the record of run {parent}, which it resumed, is missing"}
-        except (OSError, ValueError) as e:
-            return {"unknown": f"the record of run {parent}, which it resumed, cannot be read ({type(e).__name__})"}
-        if not isinstance(rec, dict):
-            return {"unknown": f"the record of run {parent}, which it resumed, cannot be read (not an object)"}
+        rec, why = _resumed(p, rid, parent)
+        if why:
+            return {"unknown": why}
 
 
 def run_branch(p: Paths, rec: dict, wt: Path, run_id: str | None = None,
@@ -796,29 +825,22 @@ def run_branch(p: Paths, rec: dict, wt: Path, run_id: str | None = None,
     while rec.get("resumed_from") and f"ccx/{ids[-1]}" != cur:
         parent = rec["resumed_from"]
         if parent in ids:
-            broken = f"the resume chain loops back to run {parent}"
+            broken = f"the resume chain loops back to run {shown(str(parent)[:80])}"
             break
         if len(ids) > hops:
             broken = f"the resume chain is too long (over {hops} runs)"
             break
-        ids.append(parent)
-        try:
-            rec = ledger.load_run(p, parent)
-        except FileNotFoundError:
-            broken = f"the record of run {parent}, which it resumed, is missing"
-            break
-        except (OSError, ValueError) as e:
-            broken = f"the record of run {parent}, which it resumed, cannot be read ({type(e).__name__})"
-            break
-        if not isinstance(rec, dict):
-            broken = f"the record of run {parent}, which it resumed, cannot be read (not an object)"
+        rec, broken = _resumed(p, ids[-1], parent)
+        if _is_run_id(parent):         # its branch counts also when its record is gone; what is no id names no branch
+            ids.append(parent)
+        if broken:
             break
     if cur in {f"ccx/{i}" for i in ids if i}:
         return cur, None
     if broken:
         return None, f"cannot tell which branch this run worked on ({broken}): the person merges it"
-    mine = ", ".join(f"ccx/{i}" for i in ids if i)
-    return None, (f"the worktree is on {cur}, not a branch of this run or of the runs it resumed ({mine}): "
+    mine = ", ".join(f"ccx/{shown(str(i))}" for i in ids if i)
+    return None, (f"the worktree is on {shown(cur)}, not a branch of this run or of the runs it resumed ({mine}): "
                   "the person merges it")
 
 
@@ -830,18 +852,18 @@ def behind_start(repo: Path, target: str, start: dict) -> str | None:
     """#349: merging an upstream-based branch into a branch that lacks the commit it started from would bring the
     commits up to that one in too: a pull nobody asked for. -> why not, or None when `target` has the start point.
     N counts the commits of the run's start point (base_sha) that `target` lacks, not the upstream as it is now."""
-    sha = start["sha"]
+    sha, name, ref = start["sha"], shown(target), shown(str(start["ref"]))
     rc, n = _git(repo, "rev-list", "--count", f"{target}..{sha}")
     if rc != 0:
-        return f"cannot tell whether {target} has {sha[:12]} ({start['ref']}), where this run started"
+        return f"cannot tell whether {name} has {sha[:12]} ({ref}), where this run started"
     if not n.isdigit() or int(n) == 0:
         return None
-    head = (f"{target} is missing {n} commit(s) that this run started from ({start['ref']} at {sha[:12]}): merging "
+    head = (f"{name} is missing {n} commit(s) that this run started from ({ref} at {sha[:12]}): merging "
             "would bring them in too; ")
     rc, mine = _git(repo, "rev-list", "--count", f"{sha}..{target}")
     if rc == 0 and mine.isdigit() and int(mine) > 0:
-        return head + (f"{target} and {start['ref']} have diverged ({mine} local commit(s) not in it): bring "
-                       f"{start['ref']} into {target} yourself (`git pull --rebase` or `git pull`), then merge")
+        return head + (f"{name} and {ref} have diverged ({mine} local commit(s) not in it): bring "
+                       f"{ref} into {name} yourself (`git pull --rebase` or `git pull`), then merge")
     return head + "pull first (`git pull`), then merge"
 
 
@@ -915,9 +937,10 @@ def merge_branch(repo: Path, branch: str, message: str, ident: bool = False, ref
     _, prev = _git(repo, "rev-parse", "HEAD")
     rc, msg = _git(repo, *(_ident(repo) if ident else []), "merge", "--no-ff", "-m", message, ref or branch)
     if rc != 0:
-        _, unmerged = _git(repo, "diff", "--name-only", "--diff-filter=U")
+        from .workspace import _git_z
+        _, unmerged = _git_z(repo, "diff", "--name-only", "--diff-filter=U")        # the real names, not C-quoted
         _git(repo, "merge", "--abort")
         return {"merged": False, "prev": prev, "head": prev, "error": msg[-300:],
-                "conflicts": [x for x in unmerged.splitlines() if x.strip()]}
+                "conflicts": unmerged}
     _, head = _git(repo, "rev-parse", "HEAD")
     return {"merged": True, "prev": prev, "head": head, "error": None, "conflicts": []}

@@ -76,6 +76,8 @@ def split_new_files(diff: str) -> tuple[str, dict[str, str]]:
             while i < len(lines) and lines[i].startswith("+") and not lines[i].startswith("+++ b/"):
                 body.append(lines[i][1:])
                 i += 1
+            if i < len(lines) and lines[i].startswith("\\ ccx: "):      # review.cut_note: no line of the file
+                i += 1
             new[path] = "".join(b + "\n" for b in body)
             continue
         patch.append(ln)
