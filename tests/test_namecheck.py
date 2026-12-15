@@ -10,10 +10,13 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ccx import Env  # noqa: E402
 
 from ccx import namecheck  # noqa: E402
+from ccx.cli import main as ccx_main  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -501,6 +504,105 @@ class TestRuns(Env):
         out, rec = self.go(self.BAD, "--namecheck", "off")
         self.assertNotIn("namecheck", rec)
         self.assertNotIn("namecheck", out)
+
+
+# ---- the text output says which files were not checked (#1176) ----
+
+def by_hand(capsys, *argv):
+    rc = ccx_main(["namecheck", *argv])
+    return rc, capsys.readouterr().out
+
+
+def unread(path) -> str:
+    """The `not_checked` entry of a file that cannot be read, in this system's words."""
+    try:
+        Path(path).read_bytes()
+    except OSError as e:
+        return f"{path}: {e.strerror or e}"
+    raise AssertionError(f"{path} can be read")
+
+
+@pytest.fixture
+def three(tmp_path):
+    good, broken, missing = tmp_path / "good.py", tmp_path / "broken.py", tmp_path / "missing.py"
+    good.write_text("def f():\n    return 1\n", encoding="utf-8")
+    broken.write_text("def f(:\n", encoding="utf-8")
+    return str(good), str(broken), str(missing)
+
+
+def test_a_file_that_cannot_be_read_is_named(three, capsys):
+    _, _, missing = three
+    assert by_hand(capsys, missing) == (0, f"namecheck: not checked: {unread(missing)}\n")
+
+
+def test_a_file_that_cannot_be_parsed_is_named(three, capsys):
+    _, broken, _ = three
+    assert by_hand(capsys, broken) == (0, f"namecheck: not checked: {broken}: unparsed: SyntaxError line 1\n")
+
+
+def test_good_and_bad_files_together(three, capsys):
+    good, broken, missing = three
+    assert by_hand(capsys, good, missing, broken) == (0, (
+        f"namecheck: not checked: {unread(missing)}\n"
+        f"namecheck: not checked: {broken}: unparsed: SyntaxError line 1\n"
+        "namecheck: no undefined names in the files that were checked\n"))
+
+
+def test_a_hit_and_a_file_not_checked(three, tmp_path, capsys):
+    _, _, missing = three
+    bad = tmp_path / "bad.py"
+    bad.write_text("def f():\n    return nowhere\n", encoding="utf-8")
+    assert by_hand(capsys, str(bad), missing) == (1, (
+        f"{bad}:2 f() uses undefined name 'nowhere'\n"
+        f"namecheck: not checked: {unread(missing)}\n"))
+
+
+def test_nothing_left_out_prints_as_before(three, capsys):
+    good, _, _ = three
+    assert by_hand(capsys, good) == (0, "namecheck: no undefined names (1 file)\n")
+    assert by_hand(capsys, good, good) == (0, "namecheck: no undefined names (2 files)\n")
+
+
+def test_json_keeps_its_shape(three, capsys):
+    good, broken, missing = three
+    rc, out = by_hand(capsys, good, missing, broken, "--json")
+    assert (rc, json.loads(out)) == (0, {"hits": [], "files": 2, "not_checked": [
+        unread(missing), f"{broken}: unparsed: SyntaxError line 1"]})
+
+
+def test_odd_characters_in_a_name_do_not_reach_the_terminal(tmp_path, capsys):
+    # ESC and a line separator, and a lone surrogate (how Python holds a name that is not UTF-8)
+    odd = str(tmp_path / ("a" + chr(0x1B) + "b" + chr(0x2028) + "c" + chr(0xDCFF) + ".py"))
+    why = unread(odd)[len(odd) + 2:]
+    assert by_hand(capsys, odd) == (0, f"namecheck: not checked: {tmp_path / ('a b c' + chr(92) + 'udcff.py')}: {why}\n")
+
+
+def changed_repo(tmp_path, monkeypatch, files):
+    w = tmp_path / "repo"
+    w.mkdir()
+    g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "init", "-q"], cwd=w, check=True)
+    subprocess.run([*g, "commit", "-qm", "init", "--allow-empty"], cwd=w, check=True)
+    for name, src in files.items():
+        (w / name).write_text(src, encoding="utf-8")
+    monkeypatch.chdir(w)
+
+
+def test_the_changes_path_names_them_too(tmp_path, monkeypatch, capsys):
+    changed_repo(tmp_path, monkeypatch, {"good.py": "x = 1\n", "broken.py": "def f(:\n"})
+    assert by_hand(capsys) == (0, (
+        "namecheck: not checked: broken.py: unparsed: SyntaxError line 1\n"
+        "namecheck: no undefined names in the files that were checked\n"))
+
+
+def test_the_changes_path_says_its_list_stops_at_ten(tmp_path, monkeypatch, capsys):
+    changed_repo(tmp_path, monkeypatch, {f"b{i:02}.py": "def f(:\n" for i in range(11)})
+    rc, out = by_hand(capsys)
+    lines = out.splitlines()
+    assert rc == 0 and len(lines) == 12, out
+    assert lines[:10] == [f"namecheck: not checked: b{i:02}.py: unparsed: SyntaxError line 1" for i in range(10)]
+    assert lines[10] == "namecheck: that list stops at 10 files; more may not have been checked"
+    assert lines[11] == "namecheck: no undefined names in the files that were checked"
 
 
 if __name__ == "__main__":
