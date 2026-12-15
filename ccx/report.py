@@ -66,7 +66,7 @@ def _dated(ts) -> bool:
     """Whether a ledger row's `ts` is a number `_day` can turn into a date. `inf` (it passed `>= since`), a huge integer
     or float, a string: the row cannot be placed in a day and is left out of the report (#1151), as a missing `ts`
     and a `NaN` always were."""
-    if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+    if not ledger._is_finite_num(ts):       # not a number (a bool is not one), `inf` / `NaN`, or an integer no float can hold
         return False
     try:
         time.localtime(ts)
@@ -131,15 +131,17 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
     events, quota_events = [], []
     for r in runs:
         model = (r.get("rungs") or ["::"])[-1].split(":")[1] if r.get("rungs") else "?"
-        u = r.get("usage4") or {"input_tokens": r["usage"].get("input", 0) - r["usage"].get("cache_write", 0),
+        ok = ledger._ok_num      # a bad number in a damaged row (`inf`, `NaN`, too large for a float) is "not known" (#1158)
+        u = r.get("usage4") or {"input_tokens": ok(r["usage"].get("input", 0)) - ok(r["usage"].get("cache_write", 0)),
                                 "cache_write_tokens": r["usage"].get("cache_write", 0),
                                 "cached_input_tokens": r["usage"].get("cached", 0),
                                 "output_tokens": r["usage"].get("output", 0)}
+        u = {k: ok(v) for k, v in u.items()}
         ae = r.get("ae_usd")
-        if ae is None:
+        if ae is None or ledger._bad_num(ae):
             ae = _ae(p, r["to"], model, u, ts=r.get("ts"))
-        by = r.get("ae_by_agent") or {}
-        qby = r.get("quota_by_agent") or {r["to"]: ledger.row_quota(r)}
+        by = {ag: ok(v, 0.0) for ag, v in (r.get("ae_by_agent") or {}).items()}
+        qby = {ag: ok(v) for ag, v in (r.get("quota_by_agent") or {r["to"]: ledger.row_quota(r)}).items()}
         quota_events.extend({"ts": r["ts"], "agent": ag, "role": "sub", "quota_units": units}
                             for ag, units in qby.items())
         if len(by) > 1:     # each agent's dollar share; preserve the existing run/token accounting
@@ -289,7 +291,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     buckets: dict[int, dict] = defaultdict(lambda: {"self": [], "delegated": []})
     for s in data["selfruns"]:
         if s.get("b") is not None:
-            buckets[round(s["b"])]["self"].append(s.get("ae_usd") or 0.0)
+            buckets[round(s["b"])]["self"].append(ledger._ok_num(s.get("ae_usd"), 0.0) or 0.0)
     for rr in run_rows:
         if rr["b"] is not None:
             buckets[round(rr["b"])]["delegated"].append(rr["ae"])
