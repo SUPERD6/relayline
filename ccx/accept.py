@@ -194,16 +194,20 @@ def _runs_in(p, wt: Path, chain: list[str]) -> list[str] | None:
     return out
 
 
-def _joined_during(p, root: Path, wt: Path, chain: list[str], tip: str) -> str | None:
+def _joined_during(p, root: Path, wt: Path, chain: list[str], tip: str, both: bool) -> str | None:
     """Why the piece's branch may have taken up the project's commits while a run of it was going; None when that came
     after its runs had ended (the lead resolving a conflict in the worktree, say): each run met the project's branch at
-    its end where it did at its start, and left no merge open (not known of a run from before ccx noted that)."""
+    its end where it did at its start, and left no merge open (when `both`, files both sides changed, it must say so)."""
     for i in (_runs_in(p, wt, chain) if chain else None) or [""]:
         try:
             snap = json.loads((Path(p.runs) / i / "undo.json").read_text(encoding="utf-8")) if i else {}
             was = _meet(root, tip, snap["head"])
-            if was is None or was != _meet(root, tip, snap["after"]["head"]) or snap.get("merging"):
+            if was is None or was != _meet(root, tip, snap["after"]["head"]):
                 return "its run already settled"
+            left = snap.get("merging")
+            if left or (both and left is None):
+                return (f"run {i} " + ("left a merge unfinished" if left else "has no record of whether it left a "
+                        "merge unfinished") + ", so it may have settled")
         except (OSError, ValueError, KeyError, TypeError):
             return (f"run {i} has no record of how it ended, so it may have settled" if i else
                     "ccx cannot read the record of every run here, so one of them may have settled")
@@ -226,7 +230,8 @@ def _piece_before(p, root: Path, chain: list[str], tip: str, landing: bool) -> s
     """The run of an earlier piece in this worktree (warm lanes) whose work is on the branch, not in `tip`, and that the
     lead rejected, or, when `landing` (the pieces before it in a batch are in then), has not judged."""
     for n, i in enumerate(chain[1:]):
-        if (_rec(p, chain[n]) or {}).get("continued"):
+        if (_rec(p, chain[n]) or {}).get("continued"):         # its verdict is on its first run, the queue's
+            i = next((x for x in chain[n + 1:] if (_rec(p, x) or {}).get("continued")), chain[-1])
             v = (_rec(p, i) or {}).get("verdict") or {}
             ok = None if v.get("soft") else v.get("ok")
             at = autonomy._run_head(p, chain[n], "undo.json")
@@ -302,7 +307,7 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None) -
                 f"accept it again, or merge it by hand. {by_hand()}")
     if known and not both:
         return None
-    during = _joined_during(p, root, wt, chain, tip) if gone is not None else ""
+    during = _joined_during(p, root, wt, chain, tip, bool(both)) if gone is not None else ""
     if during is None:
         return None
     return (f"{during} files that the project changed too: {_few(both)}; look at which side it kept "

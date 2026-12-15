@@ -1256,8 +1256,14 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   again on purpose, with a later piece say, reads the same: then merge the rest by hand.
   Two pieces in one worktree (warm lanes) share a branch: accept the first one before the second, or both in one call.
   The merge must be what git computed for it beforehand; when `branch.<name>.mergeOptions` or a merge hook made it
-  something else, it is taken back. Accepting a `--base head` piece into an older branch brings the commits up to where
-  its run started along, as a plain `git merge` of it does.
+  something else, it is taken back; the row then names it in `project_moved`, though the project did not move. This
+  check needs git 2.38 (`merge-tree --write-tree`) and is skipped with an older git. Accepting a `--base head` piece
+  into an older branch brings the commits up to where its run started along, as a plain `git merge` of it does.
+  `--dry-run` looks before anything is merged, so it can pass a piece that the real acceptance then refuses: one after
+  an earlier piece of its worktree that is not judged yet and not in the same call, say.
+  When a run left a merge unfinished in its worktree, accepting that piece is refused also after you resolved the merge
+  again yourself: merge it by hand. The same goes for a run of which ccx has no note on this point, when the piece and
+  the project both changed a file.
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
   accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch

@@ -1090,7 +1090,7 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
         if f.exists():
             snap = json.loads(f.read_text(encoding="utf-8"))
             snap["after"] = tree_state(cwd)
-            snap["merging"] = _git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0] == 0
+            snap["merging"] = {0: True, 1: False}.get(_git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0])
             f.write_text(json.dumps(snap), encoding="utf-8")
     except (OSError, ValueError, TypeError):    # best effort: without it a resume just checks HEAD
         pass

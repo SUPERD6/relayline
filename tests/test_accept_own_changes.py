@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ccx import accept as acc, autonomy, lanes, queue as wq
+from ccx import accept as acc, autonomy, lanes, queue as wq, workspace
 from ccx.config import Paths, load_config
 from ccx.workspace import chain_snapshot, mark_run_end, undo_snapshot
 from test_queue_accept import AcceptEnv, GIT, git
@@ -105,11 +105,12 @@ class OwnEnv(AcceptEnv):
         snap = chain_snapshot(self.p, rec, Path(it["worktree"]), it["run"])
         self.play(rid, it["worktree"], steps, snap, commit=False, resumed_from=it["run"])
 
-    def another(self, q, how, steps):
-        """A second queue item whose run went on in the worktree of `q`: "resumed", or "continued" with a new task."""
+    def another(self, q, how, steps, after=None):
+        """A second queue item whose run went on in the worktree of `q` (from its run `after`): "resumed", or
+        "continued" with a new task."""
         first, wt = self.item(q), self.item(q)["worktree"]
         q2, r2 = wq.add(self.work, "two", "two")["id"], f"{first['run']}-two"
-        rec = {"resumed_from": first["run"], "continued": how == "continued"}
+        rec = {"resumed_from": after or first["run"], "continued": how == "continued"}
         snap = (undo_snapshot(Path(wt)) if how == "continued" else
                 chain_snapshot(self.p, {"run_id": r2, **rec}, Path(wt), first["run"]))
         self.play(r2, wt, steps, snap, **rec)
@@ -218,7 +219,8 @@ class TestTheRunsOwnHistory(OwnEnv):
         for steps, clash in ((committed, True), (left_open, True), (synced_then_went_on, False)):
             with self.subTest(steps.__name__):
                 q, _ = self.one(steps, clash)
-                why = self.stops(q, "its run already settled", "doc.txt")
+                why = self.stops(q, "left a merge unfinished" if steps is left_open else "its run already settled",
+                                 "doc.txt")
                 self.assertNotIn("accept it again", why)              # only a merge by hand helps here
                 self.tearDown()
                 self.setUp()
@@ -258,14 +260,38 @@ class TestSettledByTheLead(OwnEnv):
         self.assertIn("2 parents", self.take(q)[0]["failed"][0]["why"])
         self.lands(q, line5="both 5")
 
-    def test_a_record_from_before_ccx_noted_open_merges_lands(self):
-        q, wt = self.one(clash=True)
+    def without_merge_note(self, q, how):
         f = self.p.runs / self.item(q)["run"] / "undo.json"
         snap = json.loads(f.read_text(encoding="utf-8"))
-        snap.pop("merging", None)
+        snap.pop("merging") if how == "missing" else snap.update(merging=None)
         f.write_text(json.dumps(snap), encoding="utf-8")
-        merge(wt, line5="both 5")
-        self.lands(q, line5="both 5")
+
+    def test_an_end_record_without_the_merge_entry(self):
+        for how in ("missing", "unknown"):
+            with self.subTest(how):
+                q, wt = self.one(clash=True)
+                self.without_merge_note(q, how)
+                merge(wt, line5="both 5")
+                why = self.stops(q, "no record of whether it left a merge unfinished", "doc.txt")
+                self.assertNotIn("already settled", why)
+                self.tearDown()
+                self.setUp()
+                q, wt = self.one()
+                self.without_merge_note(q, how)
+                merge(wt)
+                self.lands(q)
+                self.tearDown()
+                self.setUp()
+
+    def test_the_merge_entry_when_git_cannot_say(self):
+        q, wt = self.one()
+        d = self.p.runs / self.item(q)["run"]
+        real = workspace._git
+        with mock.patch.object(workspace, "_git", lambda cwd, *a: (128, "") if "MERGE_HEAD" in a else real(cwd, *a)):
+            mark_run_end(d, Path(wt))
+        self.assertIsNone(json.loads((d / "undo.json").read_text(encoding="utf-8"))["merging"])
+        mark_run_end(d, Path(wt))
+        self.assertIs(json.loads((d / "undo.json").read_text(encoding="utf-8"))["merging"], False)
 
     def test_a_run_without_an_end_record_is_named(self):
         q, wt = self.one(clash=True)
@@ -337,7 +363,8 @@ class TestSettledByAResume(OwnEnv):
         """ccx commits the open merge at the first accept, which says so and fails."""
         q, _ = self.settle(commit=False)
         self.assertIn("2 parents", self.take(q)[0]["failed"][0]["why"])
-        self.stops(q, "its run already settled", "doc.txt")
+        why = self.stops(q, "left a merge unfinished", "doc.txt")
+        self.assertNotIn("already settled", why)
 
     def test_left_open_with_the_conflict_not_marked_resolved(self):
         q, wt = self.one(clash=True)
@@ -349,12 +376,12 @@ class TestSettledByAResume(OwnEnv):
             line(wt, 5, "piece 5")
         self.resume(q, steps)
         self.take(q)
-        self.stops(q, "its run already settled", "doc.txt")
+        self.stops(q, "left a merge unfinished", "doc.txt")
 
     def test_left_open_by_the_resume_and_committed_by_the_lead(self):
         q, wt = self.settle(commit=False)
         git(wt, "commit", "-q", "--no-edit")
-        self.stops(q, "its run already settled", "doc.txt")
+        self.stops(q, "left a merge unfinished", "doc.txt")
 
     def test_found_among_many_later_runs(self):
         q, _ = self.settle(commit=True)
@@ -569,13 +596,17 @@ class TestTakenOutAgain(OwnEnv):
 class TestTwoPiecesInOneWorktree(OwnEnv):
     """Warm lanes: the second piece's branch has the first one's commits too."""
 
-    def two(self, verdict=None):
+    def two(self, verdict=None, resumed=False):
         q, _ = self.one()
         f = self.p.runs / self.item(q)["run"] / "run.json"
         if verdict is not None:
             rec = json.loads(f.read_text(encoding="utf-8"))
             f.write_text(json.dumps({**rec, "verdict": {"ok": verdict}}), encoding="utf-8")
-        return q, self.another(q, "continued", lambda wt: (Path(wt) / "more.txt").write_text("2\n", encoding="utf-8"))
+        if resumed:
+            self.resume(q, lambda wt: (Path(wt) / "fix.txt").write_text("1\n", encoding="utf-8"))
+            save(self.item(q)["worktree"])
+        return q, self.another(q, "continued", lambda wt: (Path(wt) / "more.txt").write_text("2\n", encoding="utf-8"),
+                               after=f"{self.item(q)['run']}-r2" if resumed else None)
 
     def test_the_first_one_not_accepted_or_rejected(self):
         for verdict in (None, False):
@@ -587,8 +618,12 @@ class TestTwoPiecesInOneWorktree(OwnEnv):
                 self.setUp()
 
     def test_the_first_one_verified_or_both_together(self):
-        q, q2 = self.two(True)
-        self.lands(q2)
+        for resumed in (False, True):
+            with self.subTest(resumed=resumed):
+                q, q2 = self.two(True, resumed)
+                self.lands(q2)
+                self.tearDown()
+                self.setUp()
         self.tearDown()
         self.setUp()
         q, q2 = self.two()
