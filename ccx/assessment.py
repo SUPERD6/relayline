@@ -5,8 +5,9 @@ and never raises on a malformed one: what it cannot read is "unknown".
 positive_self_report(text) -> bool
     True only when every non-blank line of the self-report is, in full, a passing pytest summary
     ("8 passed in 0.12s", "5 passed, 2 skipped", "==== 5 passed in 1.2s ====", "Ran pytest -q tests/x.py: 12
-    passed in 0.4s") or a bare pass word ("passed", "pytest -q passed", "pytest 通过"). An allow-list: anything
-    else is not positive, so "8/10 passed", "only 2 passed", "8 passed, 1 failed" and "8 passed; 2 timed out" are
+    passed in 0.4s"; the "Ran" prefix names only pytest, its options and paths or node ids) or a bare pass word
+    ("passed", "pass", "ok", "pytest -q passed", "tests passed", "pytest 通过"). An allow-list: anything else is not
+    positive, so "8/10 passed", "only 2 passed", "8 passed, 1 failed" and "8 passed; 2 timed out" are
     not. For provisional routing learning and session auto-archive only: never a check result, a verdict, or
     permission to merge.
 
@@ -48,9 +49,15 @@ import re
 # same as no review being asked for (not a review that broke).
 NO_REVIEWER = "no reviewer from another vendor installed"
 
+# "Ran pytest -q tests/x.py::test_a: " and nothing looser: each argument is an option ("-q", "--maxfail=1") or a
+# path / node id with no space that looks like one (has "/", "\", "." or "::"); a single ":" only inside "::".
+# So "ran pytest 2 failed: ", "ran pytest and lint (lint failed): " and "ran e2e then unit: " never qualify.
+_OPTION = r"-{1,2}[\w-]+(?:=[\w.,/\\-]*)?"
+_PATH = r"(?!-)(?=[^\s:]*(?:[./\\]|::))[\w.\\/\[\]-]+(?:::[\w.,/\\\[\]-]+)*"
+_RAN = rf"ran (?:python -m )?pytest(?: (?:{_OPTION}|{_PATH}))*: "
 # pytest's own summary line: "N passed", then only outcomes that are not failures, then the duration.
 _PYTEST_SUMMARY = re.compile(
-    r"(?:ran [^\n,;，；]+?: )?(?:=+ )?[1-9][0-9]* passed"
+    rf"(?:{_RAN})?(?:=+ )?[1-9][0-9]* passed"
     r"(?:, [0-9]+ (?:skipped|deselected|xfailed|xpassed|warnings?))*"
     r"(?: in [0-9]+(?:\.[0-9]+)?s)?(?: =+)?")
 _PASSED_WORD = re.compile(r"(?:(?:python -m )?pytest(?: -q)? |tests? )?(?:pass(?:ed)?|ok|通过)")

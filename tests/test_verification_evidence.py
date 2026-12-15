@@ -32,7 +32,11 @@ def _candidate(p, rid, report, **overrides):
                                     "8/10 passed", "3 of 5 passed", "only 2 passed", "8 passed; 2 timed out",
                                     "8 passed, 1 crashed", "8 passed, cannot run e2e", "8 passed，其余没有跑",
                                     "8 passed，有 2 个超时", "8 passed, 1 failed", "1 error",
-                                    "8 passed in 0.1s\nlint not run", "ran pytest; 2 failed: 8 passed"])
+                                    "8 passed in 0.1s\nlint not run", "ran pytest; 2 failed: 8 passed",
+                                    # third review: the "Ran <command>:" prefix may only name pytest and its arguments
+                                    "Ran pytest: 2 failed: 8 passed", "Ran pytest and lint (lint failed): 8 passed",
+                                    "ran pytest 2 failed: 8 passed", "Ran e2e (timed out) then unit: 8 passed",
+                                    "Ran pytest -k failing tests/x.py: 8 passed"])
 def test_self_report_does_not_clear_pending_work(tmp_path, report):
     p = Paths(tmp_path)
     rec = _candidate(p, "one", report)
@@ -46,6 +50,8 @@ def test_self_report_does_not_clear_pending_work(tmp_path, report):
                                     "5 passed, 2 skipped", "8 passed, 1 warning in 1.02s",
                                     "==== 5 passed in 1.2s ====", "7 passed, 1 xfailed, 2 deselected",
                                     "Ran pytest tests/test_a.py::test_x: 1 passed",
+                                    "Ran python -m pytest -q tests/x.py::test_a: 3 passed",
+                                    "Ran pytest --maxfail=1 -x tests/: 4 passed", "ok", "tests passed",
                                     "8 passed in 0.1s\n\n3 passed in 0.2s"])
 def test_positive_self_report_is_still_not_an_independent_check(tmp_path, report):
     p = Paths(tmp_path)
