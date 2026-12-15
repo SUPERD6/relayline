@@ -5,7 +5,8 @@ and never raises on a malformed one: what it cannot read is "unknown".
 positive_self_report(text) -> bool
     True only when every non-blank line of the self-report is, in full, a passing pytest summary
     ("8 passed in 0.12s", "5 passed, 2 skipped", "==== 5 passed in 1.2s ====", "Ran pytest -q tests/x.py: 12
-    passed in 0.4s"; the "Ran" prefix names only pytest, its options and paths or node ids) or a bare pass word
+    passed in 0.4s"; the "Ran" prefix names only pytest, options from a fixed set and paths or node ids that look
+    like real ones, see _RAN_OPTION and _RAN_PATH_SHAPE) or a bare pass word
     ("passed", "pass", "ok", "pytest -q passed", "tests passed", "pytest 通过"). An allow-list: anything else is not
     positive, so "8/10 passed", "only 2 passed", "8 passed, 1 failed" and "8 passed; 2 timed out" are
     not. For provisional routing learning and session auto-archive only: never a check result, a verdict, or
@@ -49,18 +50,41 @@ import re
 # same as no review being asked for (not a review that broke).
 NO_REVIEWER = "no reviewer from another vendor installed"
 
-# "Ran pytest -q tests/x.py::test_a: " and nothing looser: each argument is an option ("-q", "--maxfail=1") or a
-# path / node id with no space that looks like one (has "/", "\", "." or "::"); a single ":" only inside "::".
-# So "ran pytest 2 failed: ", "ran pytest and lint (lint failed): " and "ran e2e then unit: " never qualify.
-_OPTION = r"-{1,2}[\w-]+(?:=[\w.,/\\-]*)?"
-_PATH = r"(?!-)(?=[^\s:]*(?:[./\\]|::))[\w.\\/\[\]-]+(?:::[\w.,/\\\[\]-]+)*"
-_RAN = rf"ran (?:python -m )?pytest(?: (?:{_OPTION}|{_PATH}))*: "
+# The optional "Ran pytest <arguments>: " prefix (fewer accepted rather than more). Arguments are separated by
+# single spaces and each must be one of:
+#   - an option from this fixed set: -q -qq -x -v -vv -s --no-header --disable-warnings, --maxfail=<number>,
+#     --tb=<short|long|line|no|native|auto>. Nothing else (-k, -m, any option with a free value);
+#   - a path or node id: letters, digits, "_", ".", "-", "/", "\", "[", "]", with ":" only as "::", that has "::",
+#     or ends in ".py", or has a "/" or "\" between two non-empty parts, or is exactly test, tests, test/ or tests/.
+#     A word with only dots ("a.b.c", "e2e.timeout") or only a trailing slash ("failed/") does not count.
+_RAN_OPTION = re.compile(r"-(?:qq?|x|vv?|s)|--no-header|--disable-warnings|--maxfail=[0-9]+"
+                         r"|--tb=(?:short|long|line|no|native|auto)")
+_RAN_PATH = re.compile(r"(?!-)[\w.\-/\\\[\]]+(?:::[\w.,\-\[\]]+)*")
+_RAN_PATH_SHAPE = re.compile(r"tests?[/\\]?|.*\.py|.*[^/\\][/\\][^/\\].*")
 # pytest's own summary line: "N passed", then only outcomes that are not failures, then the duration.
 _PYTEST_SUMMARY = re.compile(
-    rf"(?:{_RAN})?(?:=+ )?[1-9][0-9]* passed"
+    r"(?:=+ )?[1-9][0-9]* passed"
     r"(?:, [0-9]+ (?:skipped|deselected|xfailed|xpassed|warnings?))*"
     r"(?: in [0-9]+(?:\.[0-9]+)?s)?(?: =+)?")
 _PASSED_WORD = re.compile(r"(?:(?:python -m )?pytest(?: -q)? |tests? )?(?:pass(?:ed)?|ok|通过)")
+
+
+def _ran_argument(arg: str) -> bool:
+    if _RAN_OPTION.fullmatch(arg):
+        return True
+    if not _RAN_PATH.fullmatch(arg):
+        return False
+    return "::" in arg or bool(_RAN_PATH_SHAPE.fullmatch(arg.split("::")[0]))
+
+
+def _summary_line(line: str) -> bool:
+    if line.startswith("ran ") and ": " in line:
+        prefix, line = line.split(": ", 1)          # node ids hold "::", never ": "
+        words = prefix.split(" ")[1:]
+        words = words[2:] if words[:2] == ["python", "-m"] else words
+        if not words or words[0] != "pytest" or not all(_ran_argument(w) for w in words[1:]):
+            return False
+    return bool(_PYTEST_SUMMARY.fullmatch(line))
 
 
 def positive_self_report(text: object) -> bool:
@@ -69,7 +93,7 @@ def positive_self_report(text: object) -> bool:
     if not isinstance(text, str):
         return False
     lines = [line.strip() for line in text.casefold().splitlines() if line.strip()]
-    return bool(lines) and all(_PYTEST_SUMMARY.fullmatch(line) or _PASSED_WORD.fullmatch(line) for line in lines)
+    return bool(lines) and all(_summary_line(line) or _PASSED_WORD.fullmatch(line) for line in lines)
 
 
 def check_status(record: object) -> str:

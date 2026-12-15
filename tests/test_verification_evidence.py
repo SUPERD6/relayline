@@ -36,7 +36,13 @@ def _candidate(p, rid, report, **overrides):
                                     # third review: the "Ran <command>:" prefix may only name pytest and its arguments
                                     "Ran pytest: 2 failed: 8 passed", "Ran pytest and lint (lint failed): 8 passed",
                                     "ran pytest 2 failed: 8 passed", "Ran e2e (timed out) then unit: 8 passed",
-                                    "Ran pytest -k failing tests/x.py: 8 passed"])
+                                    "Ran pytest -k failing tests/x.py: 8 passed",
+                                    # fourth review: dotted words, a trailing slash and free options say nothing
+                                    "Ran pytest a.b.c failed.: 8 passed", "Ran pytest e2e.timeout: 8 passed",
+                                    "Ran pytest tests/ failed/: 8 passed", "Ran pytest --2-failed: 8 passed",
+                                    "Ran pytest --lint=failed: 8 passed", "Ran pytest -k=failing: 8 passed",
+                                    "Ran pytest -m slow: 8 passed", "Ran pytest --tb=failed: 8 passed",
+                                    "Ran pytest -p no:cacheprovider: 8 passed", "Ran pytest  -q tests/x.py: 8 passed"])
 def test_self_report_does_not_clear_pending_work(tmp_path, report):
     p = Paths(tmp_path)
     rec = _candidate(p, "one", report)
@@ -52,6 +58,8 @@ def test_self_report_does_not_clear_pending_work(tmp_path, report):
                                     "Ran pytest tests/test_a.py::test_x: 1 passed",
                                     "Ran python -m pytest -q tests/x.py::test_a: 3 passed",
                                     "Ran pytest --maxfail=1 -x tests/: 4 passed", "ok", "tests passed",
+                                    "Ran pytest --tb=short -vv --no-header --disable-warnings tests: 2 passed",
+                                    "Ran pytest pkg\\tests\\test_a.py::test_b[1-2]: 1 passed",
                                     "8 passed in 0.1s\n\n3 passed in 0.2s"])
 def test_positive_self_report_is_still_not_an_independent_check(tmp_path, report):
     p = Paths(tmp_path)
