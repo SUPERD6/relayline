@@ -632,19 +632,30 @@ class TestTwoPiecesInOneWorktree(OwnEnv):
             out, code = acc.accept(self.p, load_config(self.p), self.work, [q, q2])
         self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q, q2]), out)
 
-    def test_the_first_one_verified_on_its_later_run(self):
+    def test_the_first_one_judged_on_its_later_run(self):
         """`ccx q resume` points the queue item at the new run, and the verdict goes there."""
-        q, wt = self.one()
-        self.resume(q, lambda wt: (Path(wt) / "fix.txt").write_text("1\n", encoding="utf-8"))
-        save(wt)
-        r2 = f"{self.item(q)['run']}-r2"
-        f = self.p.runs / r2 / "run.json"
-        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "verdict": {"ok": True}}),
-                     encoding="utf-8")
-        wq.update(self.work, q, run=r2)
-        q2 = self.another(q, "continued", lambda wt: (Path(wt) / "more.txt").write_text("2\n", encoding="utf-8"),
-                          after=r2)
-        self.lands(q2)
+        for later, earlier in (({"ok": True}, None), ({"ok": False}, None), ({"ok": True, "soft": True}, {"ok": True})):
+            with self.subTest(later=later, earlier=earlier):
+                q, wt = self.one()
+                first = self.item(q)["run"]
+                self.resume(q, lambda wt: (Path(wt) / "fix.txt").write_text("1\n", encoding="utf-8"))
+                save(wt)
+                r2 = f"{first}-r2"
+                for run, v in ((r2, later), (first, earlier)):
+                    f = self.p.runs / run / "run.json"
+                    if v:
+                        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "verdict": v}),
+                                     encoding="utf-8")
+                wq.update(self.work, q, run=r2)
+                q2 = self.another(q, "continued", lambda wt: (Path(wt) / "more.txt").write_text("2\n",
+                                                                                               encoding="utf-8"),
+                                  after=r2)
+                if later["ok"]:
+                    self.lands(q2)
+                else:
+                    self.stops(q2, f"run {r2}", "same worktree")
+                self.tearDown()
+                self.setUp()
 
 
 class TestWhatWasMerged(OwnEnv):

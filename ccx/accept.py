@@ -229,12 +229,13 @@ def _merged_own(p, root: Path, chain: list[str], start: str) -> set[str]:
 def _piece_before(p, root: Path, chain: list[str], tip: str, landing: bool) -> str | None:
     """The run of an earlier piece in this worktree (warm lanes) whose work is on the branch, not in `tip`, and that the
     lead rejected, or, when `landing` (the pieces before it in a batch are in then), has not judged."""
-    recs = [_rec(p, x) or {} for x in chain]
+    recs, named = [_rec(p, x) or {} for x in chain], {x.get("run") for x in wq.load(root)["items"].values()}
     for n, i in enumerate(chain[1:]):
-        if recs[n].get("continued"):            # its runs, latest first, back to where it began: the last verdict counts
+        if recs[n].get("continued"):            # its runs, latest first, back to where it began
             end = next((m for m in range(n + 1, len(chain)) if recs[m].get("continued")), len(chain) - 1)
-            said = [r.get("verdict") or {} for r in recs[n + 1:end + 1]]
-            i, ok = chain[end], next((v.get("ok") for v in said if "ok" in v and not v.get("soft")), None)
+            j = next((m for m in range(n + 1, end + 1) if chain[m] in named), end)      # the one its queue item names
+            said = [recs[m].get("verdict") or {} for m in (j, *range(n + 1, end + 1))]
+            i, ok = chain[j], next((v.get("ok") for v in said if "ok" in v and not v.get("soft")), None)
             at = autonomy._run_head(p, chain[n], "undo.json")
             if ok is not True and (landing or ok is False) and at and _meet(root, at, tip) != {at}:
                 return i
