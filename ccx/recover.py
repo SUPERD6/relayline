@@ -33,6 +33,8 @@ def _claude_usage(lines) -> dict:
             e = loads_deep_safe(line)
         except ValueError:
             continue
+        if not isinstance(e, dict):
+            continue
         m = e.get("message") or {}
         u = m.get("usage")
         if e.get("type") != "assistant" or not u or (m.get("id") and m.get("id") in seen):
@@ -65,6 +67,8 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None) -> tuple[di
                 try:
                     e = loads_deep_safe(line)
                 except ValueError:
+                    continue
+                if not isinstance(e, dict):
                     continue
                 pl = e.get("payload") or {}
                 if e.get("type") == "token_usage_record":

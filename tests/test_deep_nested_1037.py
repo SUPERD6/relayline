@@ -15,7 +15,7 @@ from pathlib import Path
 from test_ccx import FAKES, Env
 
 from ccx import runners  # noqa: F401  first: ccx.runners and ccx.agents import each other
-from ccx import credential_guard, quota, recover
+from ccx import credential_guard, ledger, quota, recover
 from ccx.config import Paths
 from ccx.timeouts import last_assistant_message
 
@@ -72,6 +72,16 @@ class TestRecoverUsage(unittest.TestCase):
         u = recover._claude_usage(lines(DEEP).splitlines())
         self.assertFalse(any(u.values()))
 
+    def test_lines_that_are_not_objects_are_skipped(self):
+        ok = j(type="assistant", message={"id": "m1", "usage": {"input_tokens": 7, "output_tokens": 3}})
+        u = recover._claude_usage(['["usage", "assistant"]', '"usage assistant"', ok])
+        self.assertEqual((u["input_tokens"], u["output_tokens"]), (7, 3))
+        rec = j(type="token_usage_record", timestamp=TS, payload={"usage": {"input_tokens": 5, "output_tokens": 1}})
+        (self.home / "sessions" / "rollout-x-sid1037b.jsonl").write_text(
+            lines('["token_usage_record", "token_count"]', rec), encoding="utf-8", newline="")
+        spent, _ = recover._codex_attempt("sid1037b", 0.0, self.home)
+        self.assertEqual(spent, {"input": 5, "cached": 0, "output": 1})
+
     def test_codex_attempt_skips_the_deep_line(self):
         rec = j(type="token_usage_record", timestamp=TS, payload={"usage": {
             "input_tokens": 10, "cached_input_tokens": 4, "output_tokens": 3}})
@@ -118,11 +128,19 @@ class TestQuotaCacheShape(unittest.TestCase):
                 (self.p.state / "codex-quota-cache.json").write_text(text, encoding="utf-8", newline="")
                 self.assertEqual(self.readings(), [("primary", 0.25)])
 
-    def test_a_list_cache_is_replaced_by_a_good_one(self):
+    def test_a_list_cache_is_replaced_when_there_are_new_readings(self):
         cf = self.p.state / "codex-quota-cache.json"
         cf.write_text("[]", encoding="utf-8", newline="")
         self.readings()
         self.assertIsInstance(json.loads(cf.read_text(encoding="utf-8")), dict)
+
+    def test_cache_entry_with_a_bad_shape(self):
+        f = self.home / "sessions" / "rollout-a.jsonl"
+        for entry in (5, [1], [NOW, 1], [NOW, f.stat().st_size, "x"], {"a": 1}, "abc", None):
+            with self.subTest(entry=entry):
+                (self.p.state / "codex-quota-cache.json").write_text(
+                    json.dumps({str(f): entry}), encoding="utf-8", newline="")
+                self.assertEqual(self.readings(), [("primary", 0.25)])
 
 
 class TestThroughRun(Env):
@@ -150,7 +168,9 @@ class TestThroughRun(Env):
         out = json.loads(r.stdout)
         record = json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
         self.assertEqual((out["kind"], out["ok"], out["status"]), ("timeout", False, "error"))
-        self.assertEqual(record["attempts"][-1]["kind"], "timeout")       # the attempt is in the record (and booked)
+        self.assertEqual(record["attempts"][-1]["kind"], "timeout")       # the attempt is in the record
+        rows = [x for x in ledger.rows(Paths(self.hub)) if x.get("run_id") == out["run_id"] and not x.get("type")]
+        self.assertEqual(len(rows), 1)                                    # and its one ledger row was written
         self.assertTrue(out["timeout_context"]["last_assistant_message"].startswith("Partial result:"))
         self.assertEqual(out["timeout_context"], record["attempts"][-1]["timeout_context"])
         return out, record
