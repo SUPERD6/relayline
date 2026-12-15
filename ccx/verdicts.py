@@ -80,7 +80,11 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
         if rev not in ("passed", "missing", "skipped"):
             continue
         status = check_status(record)
-        if status != "passed" and not (status == "self_checked" and rev == "passed" and reviewed_ok(record)):
+        # P0-8, kept: a pass on tests the sub-agent wrote (self_checked) or edited (basis_changed) counts once a
+        # review held it against the task text and passed. Other weak checks (J7, an unchanged tree) never do.
+        basis_only = (status == "weak" and not check.get("weak") and not check.get("unchanged_tree")
+                      and (check.get("basis_changed") or (check.get("covers") or {}).get("basis_changed")))
+        if status != "passed" and not ((status == "self_checked" or basis_only) and reviewed_ok(record)):
             continue                    # free-text verification is a report, not an executed check
         # J7: a command that passed wrong work before is no evidence: ask the person
         trust = trust if trust is not None else ledger.check_trust(rows, p)

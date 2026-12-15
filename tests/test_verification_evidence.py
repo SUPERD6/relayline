@@ -1,11 +1,12 @@
 """#1134: execution, self-reports and checked results must not share a success flag."""
 import json
 import time
+from pathlib import Path
 
 import pytest
 
 from ccx import archive, ledger
-from ccx.assessment import assess, positive_self_report
+from ccx.assessment import NO_REVIEWER, assess, positive_self_report
 from ccx.config import Paths
 from ccx.verdicts import soft_verdicts
 from test_ways import WayEnv
@@ -24,7 +25,9 @@ def _candidate(p, rid, report, **overrides):
 
 @pytest.mark.parametrize("report", ["pytest failed: 2 tests failed", "pytest passed but lint failed",
                                     "通过了 2 个，失败 1 个", "检查未通过", "not-run", "   ", "unknown",
-                                    "pending", None, False, {"passed": True}])
+                                    "pending", None, False, {"passed": True},
+                                    "0 failed, 8 passed", "8 passed, 1 error in 0.3s", "7 passed, 1 xfailed",
+                                    "tests not run", "8 passed but lint not run", "didn't run the tests"])
 def test_self_report_does_not_clear_pending_work(tmp_path, report):
     p = Paths(tmp_path)
     rec = _candidate(p, "one", report)
@@ -33,7 +36,9 @@ def test_self_report_does_not_clear_pending_work(tmp_path, report):
     assert not archive.is_final(rec)
 
 
-@pytest.mark.parametrize("report", ["pytest -q passed", "0 failed, 8 passed", "pytest 通过", "passed"])
+@pytest.mark.parametrize("report", ["pytest -q passed", "8 passed", "pytest 通过", "passed",
+                                    "8 passed in 0.12s", "Ran pytest -q tests/x.py: 12 passed in 0.4s",
+                                    "5 passed, 2 skipped", "8 passed, 1 warning in 1.02s"])
 def test_positive_self_report_is_still_not_an_independent_check(tmp_path, report):
     p = Paths(tmp_path)
     rec = _candidate(p, "one", report)
@@ -143,6 +148,85 @@ def test_self_checked_pass_with_task_review_still_gets_a_probable_verdict(tmp_pa
     _candidate(q, "two", "not-run", kind="ok_self_checked",
                check={"cmd": "pytest -q", "passed": True, "exit": 0, "covers": {"self_authored": True}})
     assert soft_verdicts(q) == []      # no review that held it against the task: the person decides
+
+
+NO_REVIEWER_REVIEWS = [
+    {"verdict": "not-run", "reason": "weak", "error": NO_REVIEWER},                      # review.py
+    {"verdict": "unknown", "issues": [], "review_mode": "tests", "unknown_reasons": [NO_REVIEWER],
+     "independent": False, "reviewer_calls": []},                                       # review_tests.py
+]
+
+
+def test_no_reviewer_text_matches_where_it_is_written():
+    """The reviews above are matched by this text: it must stay the one ccx writes."""
+    root = Path(__file__).resolve().parent.parent / "ccx"
+    for name in ("review.py", "review_tests.py"):
+        assert f'"{NO_REVIEWER}"' in (root / name).read_text(encoding="utf-8"), name
+
+
+@pytest.mark.parametrize("review", NO_REVIEWER_REVIEWS)
+def test_one_vendor_installed_still_gets_a_probable_verdict(tmp_path, review):
+    """No reviewer from another vendor is the same as no review asked for (as before #1175)."""
+    p = Paths(tmp_path)
+    rec = _candidate(p, "one", "not-run", check={"cmd": "pytest -q", "passed": True, "exit": 0}, review=review)
+    assert assess(rec)["review"] == "missing"
+    assert archive.is_final(rec)
+    assert [v["run_id"] for v in soft_verdicts(p)] == ["one"]
+
+
+@pytest.mark.parametrize("review", [
+    {"verdict": "not-run", "error": "budget cap reached (--max-usd)"},
+    {"verdict": "not-run", "error": "TimeoutError: review took too long"},
+    {"verdict": "unknown", "review_mode": "tests", "unknown_reasons": [NO_REVIEWER],
+     "reviewer_calls": [{"rung": "codex"}]},                       # a reviewer did start: not "none installed"
+    {"verdict": "unknown", "review_mode": "tests", "unknown_reasons": ["reviewer stopped"]},
+])
+def test_a_review_that_was_due_but_did_not_finish_is_not_a_pass(tmp_path, review):
+    p = Paths(tmp_path)
+    rec = _candidate(p, "one", "pytest -q passed", check={"cmd": "pytest -q", "passed": True, "exit": 0},
+                     review=review)
+    assert assess(rec)["review"] in ("not-run", "unknown")
+    assert not archive.is_final(rec)
+    assert soft_verdicts(p) == []
+
+
+@pytest.mark.parametrize("covers,kind", [
+    ({"basis_changed": True, "edited": ["tests/test_a.py"]}, "ok"),
+    ({"basis_changed": True, "edited": ["tests/test_a.py"], "self_authored": True}, "ok_self_checked"),
+])
+def test_edited_tests_count_only_with_a_review_against_the_task(tmp_path, covers, kind):
+    """P0-8, kept: a pass on tests the sub-agent edited is weak unless a review held it against the task."""
+    check = {"cmd": "pytest -q", "passed": True, "exit": 0, "covers": covers}
+    p = Paths(tmp_path / "reviewed")
+    _candidate(p, "one", "not-run", kind=kind, check=check, review={"verdict": "pass", "self_checked": True})
+    assert [v["run_id"] for v in soft_verdicts(p)] == ["one"]
+    for name, review in (("plain", {"verdict": "pass"}), ("none", None),
+                         ("downgraded", {"verdict": "pass", "self_checked": True, "downgraded": True})):
+        q = Paths(tmp_path / name)
+        extra = {"review": review} if review else {}
+        _candidate(q, "two", "not-run", kind=kind, check=check, **extra)
+        assert soft_verdicts(q) == [], name
+
+
+@pytest.mark.parametrize("check", [{"cmd": "t", "passed": True, "weak": "2/3 passed but judged wrong"},
+                                   {"cmd": "t", "passed": True, "unchanged_tree": True}])
+def test_other_weak_checks_stay_open_even_with_a_task_review(tmp_path, check):
+    p = Paths(tmp_path)
+    _candidate(p, "one", "not-run", check=check, review={"verdict": "pass", "self_checked": True})
+    assert soft_verdicts(p) == []
+
+
+@pytest.mark.parametrize("record", [None, "run", ["x"], 3])
+def test_assessment_never_raises_on_a_record_that_is_not_a_dict(record):
+    from ccx.assessment import check_status, review_status
+    assert check_status(record) == review_status(record) == "unknown"
+    assert assess(record) == {"version": 1, "execution": "unknown", "delivery": "unknown", "check": "unknown",
+                              "review": "unknown", "decision": "unknown", "revision": "unknown"}
+
+
+def test_assessment_does_not_pass_through_non_text_fields():
+    got = assess({"state": {"x": 1}, "result": {"status": ["done"]}, "checked_tree": "a"}, current_tree=5)
+    assert (got["execution"], got["delivery"], got["revision"]) == ("unknown", "unknown", "unknown")
 
 
 class TestSelfReport(WayEnv):

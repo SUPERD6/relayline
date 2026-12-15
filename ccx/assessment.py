@@ -1,25 +1,70 @@
-"""Read-only interpretation of stored run evidence. Never executes a check or grants an action."""
+"""Read-only interpretation of stored run evidence (#1134, #1175). Never executes a check, writes a file,
+changes a record or grants an action. Every function takes one run record as read from `runs/<id>/run.json`
+and never raises on a malformed one: what it cannot read is "unknown".
+
+positive_self_report(text) -> bool
+    True only for a self-report that reads as a plain passing test summary ("passed", "pytest -q passed",
+    "8 passed in 0.12s", "5 passed, 2 skipped") and names no failure or error at all ("0 failed" included).
+    For provisional routing learning and session auto-archive only: never a check result, a verdict, or
+    permission to merge.
+
+check_status(record) -> str          the check ccx itself ran
+    "missing"       no ccx check
+    "passed"        it passed
+    "self_checked"  it passed, but only on tests the sub-agent wrote or changed (kind ok_self_checked)
+    "weak"          it passed, but the check is weak: a check that passed wrong work before (J7), an unchanged
+                    tree, or tests the sub-agent edited (basis_changed)
+    "failed"        it failed (kind check_failed / check_baseline_failed, or a non-zero exit)
+    "broken"        the command tested nothing (kind check_broken)
+    "unknown"       stopped, never started, or fields of the wrong type
+
+review_status(record) -> str         the independent review
+    "missing"       no review, or none could run because no reviewer from another vendor is installed
+    "passed"        it finished and passed
+    "issues"        it found issues (kind review_issues / review_failed)
+    "skipped"       the review policy skipped it
+    "not-run"       it was due but did not run (an error, the --max-usd cap, `ccx stop`)
+    "unknown"       unclear, downgraded, partial, or fields of the wrong type
+
+assess(record, *, current_tree=None) -> dict, always these seven keys:
+    {"version": 1,
+     "execution": the record's `state` ("running", "finished", "stopped", ...) or "unknown",
+     "delivery":  the result's `status` ("done", "partial", "blocked", ...) or "unknown",
+     "check":     check_status(record),
+     "review":    review_status(record),
+     "decision":  "pending" | "provisional" (a soft verdict) | "accepted" | "rejected",
+     "revision":  "same" | "changed" | "unknown" (`checked_tree` against `current_tree`; unknown if either is
+                  missing: missing version information never means the tree matches)}
+    A record that is not a dict gives "unknown" for every key but "version".
+"""
 from __future__ import annotations
 
 import re
 
+# ccx/review.py and ccx/review_tests.py write this when only one vendor's CLI is installed: no review was
+# possible, which is the same as no review being asked for (not a review that broke).
+NO_REVIEWER = "no reviewer from another vendor installed"
+
+_NOT_POSITIVE = re.compile(r"fail|error|\bnot\b|\bbut\b|n't|失败|错误|未通过|没通过|不通过|未跑|没跑|未运行|没运行|但")
+_PASSED_COUNT = re.compile(r"(?<![\w.])[1-9][0-9]* passed\b")
+_PASSED_WORD = re.compile(r"(?:(?:python -m )?pytest(?: -q)? |tests? )?(?:pass(?:ed)?|ok|通过)")
+
 
 def positive_self_report(text: object) -> bool:
-    """Narrow compatibility rule for provisional learning and session retention only.
-
-    This field is free prose. Never use a substring (e.g. "passed" in "some passed, others failed"),
-    and never turn it into a check result, a verdict, or permission to merge.
-    """
+    """See the module docstring. Free prose: any mention of a failure or an error rules it out, so
+    "some passed, others failed" and "0 failed, 8 passed" are both not positive (conservative)."""
     if not isinstance(text, str):
         return False
-    return bool(re.fullmatch(
-        r"(?:(?:python -m )?pytest(?: -q)? |tests? )?(?:pass(?:ed)?|ok|通过)"
-        r"|(?:0 failed, )?[1-9][0-9]* passed(?:, 0 failed)?",
-        text.strip().casefold()))
+    t = text.strip().casefold()
+    if not t or _NOT_POSITIVE.search(t):
+        return False
+    return bool(_PASSED_WORD.fullmatch(t) or _PASSED_COUNT.search(t))
 
 
-def check_status(record: dict) -> str:
-    """Historical check result, independent of execution, review and the lead's decision."""
+def check_status(record: object) -> str:
+    """See the module docstring. Independent of execution, review and the lead's decision."""
+    if not isinstance(record, dict):
+        return "unknown"
     check = record.get("check")
     kind = record.get("kind")
     if kind in ("check_failed", "check_baseline_failed"):
@@ -54,7 +99,18 @@ def check_status(record: dict) -> str:
     return "passed"
 
 
-def review_status(record: dict) -> str:
+def _no_reviewer(review: dict) -> bool:
+    if review.get("verdict") == "not-run":
+        return review.get("error") == NO_REVIEWER
+    # tests-mode review (review_tests.py): starts as this "unknown" and is replaced once a reviewer runs
+    return (review.get("verdict") == "unknown" and review.get("unknown_reasons") == [NO_REVIEWER]
+            and not review.get("reviewer_calls"))
+
+
+def review_status(record: object) -> str:
+    """See the module docstring."""
+    if not isinstance(record, dict):
+        return "unknown"
     review = record.get("review")
     if record.get("kind") in ("review_issues", "review_failed"):
         return "issues"
@@ -66,6 +122,8 @@ def review_status(record: dict) -> str:
         return "unknown" if skip else "missing"
     if not isinstance(review, dict):
         return "unknown"
+    if _no_reviewer(review):
+        return "missing"
     verdict = review.get("verdict")
     if verdict in ("fail", "issues"):
         return "issues"
@@ -77,18 +135,25 @@ def review_status(record: dict) -> str:
     return "passed"
 
 
-def assess(record: dict, *, current_tree: str | None = None) -> dict:
-    """Keep separate facts for the UI. Missing version information never means that the tree matches."""
+def _text(value: object) -> str:
+    return value if isinstance(value, str) and value else "unknown"
+
+
+def assess(record: object, *, current_tree: str | None = None) -> dict:
+    """See the module docstring. Keeps separate facts for the UI."""
+    if not isinstance(record, dict):
+        return {"version": 1, "execution": "unknown", "delivery": "unknown", "check": "unknown",
+                "review": "unknown", "decision": "unknown", "revision": "unknown"}
     result = record.get("result")
-    delivery = result.get("status") if isinstance(result, dict) else None
     verdict = record.get("verdict")
     decision = "pending"
     if isinstance(verdict, dict) and isinstance(verdict.get("ok"), bool):
         decision = "provisional" if verdict.get("soft") else ("accepted" if verdict["ok"] else "rejected")
     checked = record.get("checked_tree")
     revision = "unknown"
-    if current_tree and isinstance(checked, str) and checked:
+    if isinstance(current_tree, str) and current_tree and isinstance(checked, str) and checked:
         revision = "same" if checked == current_tree else "changed"
-    return {"version": 1, "execution": record.get("state") or "unknown", "delivery": delivery or "unknown",
+    return {"version": 1, "execution": _text(record.get("state")),
+            "delivery": _text(result.get("status") if isinstance(result, dict) else None),
             "check": check_status(record), "review": review_status(record), "decision": decision,
             "revision": revision}
