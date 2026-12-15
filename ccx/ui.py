@@ -2917,7 +2917,7 @@ class UI:
                         if path == "/api/workbench" or re.fullmatch(r"/api/workbench/[0-9a-f]{32}", path):
                             out = ui.desk.snapshot() if path == "/api/workbench" else ui.desk.detail(path.rsplit("/", 1)[1])
                             return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
-                        if not path.startswith("/api/judge/"):
+                        if not re.fullmatch(r"/api/judge/[A-Za-z0-9_-]{1,64}", path):   # one run id, nothing else
                             return self._send(404, b'{"error":"not found"}')
                     if path == "/api/data":
                         with ui.lock:

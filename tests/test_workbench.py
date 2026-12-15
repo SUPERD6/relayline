@@ -92,6 +92,10 @@ def test_index_no_title_join_no_small_project_cap_and_no_writes(tmp_path, desk):
     ({"review": {"verdict": "pass", "status": "partial"}}, "rework", False),
     ({"review": {"verdict": "issues"}}, "rework", False),
     ({"review": {"verdict": "not-run"}}, "rework", False),
+    # No reviewer from another vendor installed: no review was possible, the same as none asked for (#1170).
+    ({"review": {"verdict": "not-run", "error": "no reviewer from another vendor installed"},
+      "check": {"passed": True}}, "review", True),
+    ({"review": {"verdict": "not-run", "error": "no reviewer from another vendor installed"}}, "unverified", True),
     ({"review": {"verdict": "pass"}, "review_skip": {"unmet": ["scope"]},
       "check": {"passed": True}}, "review", True),
     ({"review": {"verdict": "skipped"}, "review_skip": {"unmet": []},
@@ -481,6 +485,10 @@ def test_workbench_server_is_read_only(tmp_path, desk):
         for path in ("/api/data", "/api/quota", "/api/runs", "/api/runs/one", "/api/run/one", "/api/chat/result/x",
                      "/api/ability", "/api/roles", "/api/conv/x", "/api/tokens", "/api/leadcost", "/api/nothing"):
             assert get(srv, path)[0] == 404, path
+        # Edges of the allow-list: only "/api/judge/<one run id>" is passed on, anything else stops here.
+        for path in ("/api/workbench/", "/api/judge/..", "/api/judge/", "/api/judge/one/", "/api/judge/a/b",
+                     "/api/judge/" + "a" * 65, "/api/data?x=/api/judge/"):
+            assert get(srv, path)[:2] == (404, {"error": "not found"}), path
         for path, body in (("/api/workbench/prepare", {"key": row["key"], "action": "reply", "text": "OK"}),
                            ("/api/workbench/run", {"nonce": "x"}), ("/api/act/prepare", {}),
                            ("/api/say/prepare", {}), ("/api/chat/prepare", {}), ("/api/suggestion", {})):
