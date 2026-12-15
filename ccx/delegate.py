@@ -2664,15 +2664,16 @@ def recap(record: dict, res: dict) -> str:
 
 
 def _spent(record: dict) -> float:
-    """This run's own $: its attempts and its review (no fix round)."""
-    return sum(a.get("ae_usd") or 0 for a in record.get("attempts") or []) + ((record.get("review") or {}).get("usd") or 0)
+    """This run's own $: its attempts and its review (no fix round). An `attempts` of another shape is no attempts
+    (#1140, #1153)."""
+    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((record.get("review") or {}).get("usd") or 0)
 
 
 def _usd(record: dict, res: dict) -> float:
     cc = record.get("cost_chain") or {}
     if cc.get("ae_usd") is not None:
         return cc["ae_usd"]
-    return sum(a.get("ae_usd") or 0 for a in record.get("attempts") or []) + ((res.get("review") or {}).get("usd") or 0)
+    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((res.get("review") or {}).get("usd") or 0)
 
 
 def _next(record: dict) -> str:

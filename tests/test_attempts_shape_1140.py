@@ -118,6 +118,67 @@ class TestShowOfEveryKind(AttemptsEnv):
                                                                                "running"))
 
 
+UNPRICED = {**GOOD, "ae_usd": None}          # used tokens, no price: its cost is unknown (learn.cost_unknown)
+
+
+class TestMaxUsdPart(AttemptsEnv):
+    """#1153's last point: with a `--max-usd` cap and an attempt (or the review) whose cost is unknown, the receipt says
+    the cap holds for the known part only, and `_spent` sums that part over the attempts."""
+
+    def receipt(self, attempts, **extra):
+        rid, d = self.run_dir("finished", self.dead_pid(), max_usd_cap=1.0, **extra)
+        rec = ledger.load_run(self.p, rid)
+        rec["attempts"] = attempts
+        ledger.write_record(d, rec)
+        return delegate.compact(ledger.load_run(self.p, rid))[delegate.KEY_UNPRICED]
+
+    def test_an_unpriced_attempt_beside_an_item_that_is_not_one(self):
+        # not a resumed run: the list itself holds the unpriced attempt that turns the note on
+        got = self.receipt(["x", GOOD, None, UNPRICED])
+        self.assertEqual((got["known_usd"], got["unknown_attempts"]), (0.001, 1))
+
+    def test_a_review_whose_cost_is_unknown(self):
+        for name, (att, n) in SHAPES.items():
+            with self.subTest(name):
+                got = self.receipt(att, review={"verdict": "pass", "usd": 0.002, "usd_unknown": 1})
+                self.assertEqual((got["known_usd"], got["unknown_attempts"]), (round(0.001 * n + 0.002, 4), 1))
+
+    def test_a_usual_record_is_counted_as_before(self):
+        got = self.receipt([GOOD, UNPRICED, GOOD], review={"verdict": "pass", "usd": 0.002, "usd_unknown": 1})
+        self.assertEqual((got["known_usd"], got["unknown_attempts"]), (0.004, 2))
+
+    def test_human_summary_cost(self):
+        for name, (att, n) in {**SHAPES, "usual": ([GOOD, GOOD], 2)}.items():
+            with self.subTest(name):
+                rec = {"attempts": att, "review": {"usd": 0.002}}
+                self.assertAlmostEqual(delegate._usd(rec, rec), 0.001 * n + 0.002)
+                self.assertAlmostEqual(delegate._spent(rec), 0.001 * n + 0.002)
+
+
+class TestShowAny(AttemptsEnv):
+    def test_a_bad_record_beside_a_good_one(self):
+        import contextlib
+        import io
+        from ccx import cli
+        pid = self.dead_pid()
+        ids = {}
+        for name, (att, n) in {**SHAPES, "usual": ([GOOD], 1)}.items():
+            rid, d = self.run_dir("finished", pid)
+            rec = ledger.load_run(self.p, rid)
+            rec["attempts"] = att
+            ledger.write_record(d, rec)
+            ids[rid] = n
+        good = list(ids)[-1]
+        for bad in list(ids)[:-1]:
+            with self.subTest(bad):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(cli.main(["show", bad, good, "--any"]), 0)
+                res = json.loads(out.getvalue())
+                self.assertEqual(res["running"], [])
+                self.assertEqual(sorted(r["run_id"] for r in res["finished"]), sorted([bad, good]))
+
+
 class TestSweepClosesIt(AttemptsEnv):
     """Entry B of #1140: the sweep claims final.lock, then must not stop half way on the attempts."""
 
