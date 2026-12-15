@@ -18,7 +18,8 @@ from test_autonomy import L2, _git_identity, git, record_of, repo_with_run  # no
 from test_autonomy_merge_commits import edit_record  # noqa: E402
 
 from ccx import autonomy, delegate, namecheck, review, ways  # noqa: E402
-from ccx.config import paths  # noqa: E402
+from ccx.cli import main as ccx_main  # noqa: E402
+from ccx.config import Paths, paths  # noqa: E402
 from ccx.delegate import Request  # noqa: E402
 from ccx.workspace import fix_delta, full_tree, run_snapshot, undo_snapshot, write_end_tree  # noqa: E402
 
@@ -26,6 +27,16 @@ VERSION = tuple(int(x) for x in re.findall(r"\d+", subprocess.run(["git", "--ver
                                                                   text=True).stdout)[:2])
 attrs = pytest.mark.skipif(VERSION < (2, 41), reason="git before 2.41 reads only the working tree's .gitattributes")
 NEW = "".join(f"z{i} = {i}\n" for i in range(100))
+
+
+def git_takes_utf16(tmp_path) -> bool:
+    """Can this git add a file whose .gitattributes say working-tree-encoding=UTF-16 (a git built with iconv)?"""
+    d = tmp_path / "utf16-probe"
+    d.mkdir()
+    git(d, "init", "-q")
+    (d / ".gitattributes").write_text("*.py working-tree-encoding=UTF-16\n", encoding="utf-8")
+    (d / "a.py").write_bytes("a = 1\n".encode("utf-16"))
+    return subprocess.run(["git", "add", "-A"], cwd=d, capture_output=True).returncode == 0
 
 
 def run_with(tmp_path, files):
@@ -49,9 +60,9 @@ def review_diff(run_id, wt):
     ("*.py working-tree-encoding=UTF-16", NEW.encode("utf-16")), ("*.md -diff", NEW.encode())],
     ids=["-diff", "binary", "encoding", "another file"])
 def test_the_size_is_counted_in_lines(tmp_path, line, data):
+    if "encoding" in line and not git_takes_utf16(tmp_path):
+        pytest.skip("this git cannot add a file with working-tree-encoding=UTF-16")
     _, run_id, wt = run_with(tmp_path, {".gitattributes": line.encode() + b"\n", "a.py": data})
-    if "encoding" in line and record_of(run_id)["checked_tree"] is None:
-        pytest.skip("this git was built without iconv: it cannot add such a file at all")
     out = autonomy.merge(paths(), run_id, L2, apply=True)
     assert out["merged"] is False and out["lines"] == 102, out            # 100 new lines, 1 old one, .gitattributes
     assert out["files"] == [".gitattributes", "a.py"] and any("too big" in x for x in out["why_not"]), out
@@ -209,3 +220,36 @@ def test_others_that_read_the_diff_say_it_could_not_be_read(tmp_path, monkeypatc
     git_fails(monkeypatch, "diff", "exit")
     assert "git could not give the whole change: git diff: fatal: no" in ways._diff(paths(), record_of(run_id))
     assert "git diff: fatal: no" in namecheck.scan(wt, run_snapshot(paths(), record_of(run_id)))["skipped"]
+
+
+@pytest.mark.parametrize("how", ["git fails", "no start"])
+def test_namecheck_says_why_nothing_was_checked(tmp_path, monkeypatch, capsys, how):
+    _, run_id, wt = run_with(tmp_path, {"a.py": NEW.encode()})
+    if how == "git fails":
+        git_fails(monkeypatch, "diff", "exit")
+        why = "the change could not be read: git diff: fatal: no"
+    else:
+        (paths().runs / run_id / "undo.json").unlink()
+        why = "no undo snapshot (not a git repo?)"
+    assert ccx_main(["namecheck", "--run", run_id]) == 0
+    assert capsys.readouterr().out == f"namecheck: not checked: {why}\n"
+
+
+def test_a_way_does_not_give_its_planner_a_change_git_could_not_give(tmp_path, monkeypatch):
+    def changes(cwd, snap, failed=None):
+        failed.append("git diff: fatal: no")
+        return [], ""
+    monkeypatch.setattr(review, "changes", changes)
+    briefs = []
+
+    def runner(**kw):
+        label = kw.get("label") or ""
+        if label.startswith("review:"):
+            briefs.append(kw["brief"])
+        return {"run_id": f"r{len(briefs)}{label[-4:]}", "to": kw["to"], "attempts": [], "cwd": str(tmp_path),
+                "ok": True, "session_id": "s", "result": {"status": "done", "summary": "REVIEW: pass"}}
+    out = ways.run(Paths(tmp_path / "hub"), "task", {"way": "plan_build", "roles": {"planner": "claude",
+                                                                                      "builder": "codex"}},
+                   cwd=tmp_path, runner=runner)
+    assert briefs == [] and out["acceptance"]["verdict"] == "not-run", out
+    assert out["acceptance"]["error"] == "git diff: fatal: no", out

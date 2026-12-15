@@ -1247,7 +1247,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   The size of the change, and the diff a review is given, go by the `.gitattributes` the run started from (git 2.41
   or newer; an older git goes by the files as they are now). The size is never less than by the current ones. A new
   file longer than the 4000 characters a review is given of it, and a diff over `[review] max_diff_chars`, end with a
-  line that says how much is shown.
+  line that says how much is shown. When git cannot give the change, the review is recorded as `not-run` with the
+  reason.
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
   accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch
