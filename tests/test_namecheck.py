@@ -599,10 +599,37 @@ def test_the_changes_path_says_its_list_stops_at_ten(tmp_path, monkeypatch, caps
     changed_repo(tmp_path, monkeypatch, {f"b{i:02}.py": "def f(:\n" for i in range(11)})
     rc, out = by_hand(capsys)
     lines = out.splitlines()
-    assert rc == 0 and len(lines) == 12, out
+    assert rc == 0 and len(lines) == 11, out
     assert lines[:10] == [f"namecheck: not checked: b{i:02}.py: unparsed: SyntaxError line 1" for i in range(10)]
     assert lines[10] == "namecheck: that list stops at 10 files; more may not have been checked"
-    assert lines[11] == "namecheck: no undefined names in the files that were checked"
+    assert "no undefined names" not in out
+
+
+def test_a_full_list_beside_checked_files_has_no_all_clear_line(tmp_path, monkeypatch, capsys):
+    files = {f"b{i:02}.py": "def f(:\n" for i in range(10)}
+    changed_repo(tmp_path, monkeypatch, {**files, "good.py": "x = 1\n"})
+    rc, out = by_hand(capsys)
+    assert rc == 0 and out.splitlines()[-1] == "namecheck: that list stops at 10 files; more may not have been checked"
+    assert "no undefined names" not in out
+
+
+def test_hit_lines_are_printed_like_the_not_checked_ones(three, monkeypatch, capsys):
+    # the hit lines and the not-checked lines are printed the same way: control characters become spaces
+    good, _, _ = three
+    name = "a" + chr(0x1B) + "b" + chr(0x2028) + "c"
+
+    def found(file):
+        hit = {"file": file, "line": 2, "func": "f", "name": "nowhere"}
+        monkeypatch.setattr(namecheck, "check_source", lambda *a, **k: ([hit], None))
+
+    said = ":2 f() uses undefined name 'nowhere'\n"
+    found(name + chr(0xDCFF) + ".py")
+    assert by_hand(capsys, good) == (1, "a b c" + chr(92) + "udcff.py" + said)
+    found(name + ".py")
+    rc, out = by_hand(capsys, good, "--json")
+    first, rest = out.split("\n", 1)
+    assert (rc, first + "\n") == (1, "a b c.py" + said)
+    assert json.loads(rest)["hits"][0]["file"] == name + ".py"           # the result itself is as it was
 
 
 if __name__ == "__main__":
