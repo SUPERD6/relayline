@@ -7,7 +7,7 @@ import subprocess
 
 from test_recover_final_lock_1132 import HOST, FinalLockEnv, _py
 
-from ccx import ledger, runners, stop
+from ccx import ledger, recover, runners, stop
 
 OLD = "its own ccx process"
 
@@ -84,6 +84,40 @@ class TestStopWhileAnotherProcessHoldsTheClaim(FinalLockEnv):
         self.assertNotIn("7; rm", json.dumps(out))
         self.assertNotIn("pid", out["closing_held_by"])
         self.assertTrue(holder.poll() is None)
+
+    def test_a_claim_made_on_another_machine_does_not_send_you_to_look_here(self):
+        # a shared hub folder: the number is that machine's, and only the claim's age tells whether it is gone
+        rid, d = self.run_dir("running", self.dead_pid(), {"by": "sweep", "pid": 4242, "host": "other-box.lan"})
+        out = stop.stop(self.p, rid, wait=0.5)
+        self.assertEqual((out["stopped"], out["state"]), (False, "running"))
+        self.assertNotEqual(out["closed_by"], OLD)
+        self.assertEqual(out["closing_held_by"], {"by": "sweep", "pid": 4242, "host": "other-box.lan"})
+        self.assertIn("another machine", out["why"])
+        self.assertIn("other-box.lan", out["why"])
+        self.assertIn("4242", out["why"])
+        self.assertNotIn("tasklist", out["why"])
+        self.assertNotIn("ps -p", out["why"])
+        self.assertIn(f"{recover.STALE_SEC // 60} minutes", out["why"])       # not "as soon as it has ended"
+        self.assertNotIn("Once that process has ended", out["why"])
+        self.assertEqual(ledger.load_run(self.p, rid)["state"], "running")
+
+    def test_a_claim_of_this_machine_keeps_the_local_advice(self):
+        holder, rid, _ = self.held_run()
+        why = stop.stop(self.p, rid, wait=0.5)["why"]
+        self.assertIn("tasklist", why)
+        self.assertIn(f"ps -p {holder.pid}", why)
+        self.assertIn("Once that process has ended", why)
+        self.assertNotIn("another machine", why)
+
+    def test_a_host_that_is_not_a_machine_name_is_not_copied(self):
+        # free text in the claim's host: not in the answer, and the advice is the one for a claim from elsewhere
+        for text in ("a b\n$(boom)", "x" * 300, "h‮x", "café"):
+            rid, _ = self.run_dir("running", self.dead_pid(), {"by": "sweep", "pid": 4242, "host": text})
+            out = stop.stop(self.p, rid, wait=0.5)
+            self.assertNotIn("host", out["closing_held_by"], text)
+            self.assertNotIn("boom", json.dumps(out), text)
+            self.assertNotIn(text[:20], out["why"], text)
+            self.assertNotIn("tasklist", out["why"], text)
 
     def test_the_other_ways_a_claim_can_stand_still_say_what_they_said(self):
         # the claim is this very process's (closing just failed, closing_failed says so): closed_by is unchanged

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import time
@@ -79,6 +80,9 @@ def _no_record_yet(p: Paths, run_id: str) -> bool:
     return d.name == run_id == run_id.strip(" .") and d.is_dir() and not (d / "run.json").exists()
 
 
+_HOST_NAME = re.compile(r"[A-Za-z0-9._-]{1,255}")
+
+
 def _say_claim_is_held(out: dict, run_id: str, run_dir, rec: dict) -> None:
     """#1136: the run's own ccx process is gone and the record is still `running`, because another process that is not
     this one holds the closing claim (final.lock: a sweep, another `ccx stop`). Saying "its own ccx process" would
@@ -97,20 +101,28 @@ def _say_claim_is_held(out: dict, run_id: str, run_dir, rec: dict) -> None:
         info["by"] = by
     if type(pid) is int and 0 < pid < 2 ** 31:
         info["pid"] = pid
-    if isinstance(host, str) and 0 < len(host) <= 255 and host.isprintable():
+    if isinstance(host, str) and _HOST_NAME.fullmatch(host):    # a machine name, nothing else (never free text)
         info["host"] = host
+    here = host is None or host == socket.gethostname()          # a claim of an older version has no host: assume here
     who = "another process" + (f" ({info['by']})" if "by" in info else "")
     pid_text = f" (pid {info['pid']})" if "pid" in info else ""
     look = ""
-    if "pid" in info:
+    if "pid" in info and here:
         look = (f" To see what that process is, look it up by its number ({info['pid']}): `tasklist /FI \"PID eq "
                 f"{info['pid']}\"` on Windows, `ps -p {info['pid']}` elsewhere.")
+    elif not here:
+        look = (" The claim was made on another machine" + (f" ({info['host']})" if "host" in info else "") +
+                (f"; look the process up there by its number ({info['pid']})" if "pid" in info else "") + ".")
+    takes = ("Once that process has ended, the next `ccx stop` or `ccx show` takes the claim over and closes the record."
+             if here else
+             "A claim made on another machine cannot be checked from here, so it counts as gone only when it has not "
+             f"been touched for {recover.STALE_SEC // 60} minutes: after that, the next `ccx stop` or `ccx show` takes "
+             "it over and closes the record.")
     out["closed_by"] = "nobody yet (its ccx process is gone; another process holds the claim to close it)"
     out["closing_held_by"] = info
     out["why"] = (f"stop requested, but the run is not closed yet. The run's own ccx process is gone; {who}{pid_text} "
                   f"holds the claim to close the record and has not written the final state yet. Run `ccx stop "
-                  f"{run_id}` again in a moment (or look at `ccx show {run_id}`).{look} Once that process has ended, "
-                  "the next `ccx stop` or `ccx show` takes the claim over and closes the record.")
+                  f"{run_id}` again in a moment (or look at `ccx show {run_id}`).{look} {takes}")
 
 
 def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
