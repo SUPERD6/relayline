@@ -175,6 +175,20 @@ class TestReaders(Base):
         self.write_ledger(self.make(neutral))
         self.assertEqual(got, summary())
 
+    def test_per_agent_fields_that_are_not_objects_are_as_if_absent(self):
+        """A damaged row with a list or a string where `ae_by_agent` / `quota_by_agent` should be an object: the row is
+        read as one without them, and the report is made."""
+        def summary():
+            s = report.summarize(self.p, report.collect(self.p, days=30, include_lead=False))
+            s.pop("generated", None)
+            return s
+        self.write_ledger(self.make({}))
+        control = summary()
+        for bad in (["codex"], ["codex", "claude"], "codex", 3, [], ""):
+            with self.subTest(bad=bad):
+                self.write_ledger(self.make({"ae_by_agent": bad, "quota_by_agent": bad}))
+                self.assertEqual(summary(), control)
+
     def test_a_selfrun_with_a_bad_amount(self):
         def selfrun(ae):
             return {"type": "selfrun", "run_id": "s", "ts": time.time(), "b": 3, "ae_usd": ae}

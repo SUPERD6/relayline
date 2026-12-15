@@ -140,8 +140,10 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
         ae = r.get("ae_usd")
         if ae is None or ledger._bad_num(ae):
             ae = _ae(p, r["to"], model, u, ts=r.get("ts"))
-        by = {ag: ok(v, 0.0) for ag, v in (r.get("ae_by_agent") or {}).items()}
-        qby = {ag: ok(v) for ag, v in (r.get("quota_by_agent") or {r["to"]: ledger.row_quota(r)}).items()}
+        by = r.get("ae_by_agent")                 # a list or a string there (a damaged row) is as if absent
+        by = {ag: ok(v, 0.0) for ag, v in by.items()} if isinstance(by, dict) else {}
+        qby = r.get("quota_by_agent")
+        qby = {ag: ok(v) for ag, v in qby.items()} if isinstance(qby, dict) and qby else {r["to"]: ledger.row_quota(r)}
         quota_events.extend({"ts": r["ts"], "agent": ag, "role": "sub", "quota_units": units}
                             for ag, units in qby.items())
         if len(by) > 1:     # each agent's dollar share; preserve the existing run/token accounting
