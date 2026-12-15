@@ -80,8 +80,9 @@ def _day(ts: float) -> str:
 
 
 def _difficulty(b):
-    """A row's difficulty `b`; None ("not known") when it is not a finite number (a damaged ledger row) (#1172). One
-    so large that the token figure worked out from it (1000 * b) is not finite in any price is not known either."""
+    """A row's difficulty `b`; None ("not known") when it is not a finite number (a damaged ledger row) (#1172). A
+    finite one is not known either when `b * 1e9` is not finite: the 1e9 is headroom for pricing it, as the token
+    figure worked out from it (1000 * b) is then multiplied by a price, and that product can overflow."""
     return b if ledger._is_finite_num(b) and ledger._is_finite_num(b * 1e9) else None
 
 
