@@ -276,7 +276,7 @@ Source of the three measured switches: [report](research/2026-10-31-b3-lean-swit
 | Option | What it does | Label |
 |---|---|---|
 | `ccx doctor --backfill-kinds` | put old learned outcomes under their kind of work (adds only; runs once) | Shipped |
-| `ccx verify --sweep` | record "probably right" for finished runs whose checks and review passed; also runs quietly at session start | Shipped |
+| `ccx verify --sweep` | record "probably right" for finished runs with a passing ccx check and no unresolved review. Free-text self-reports alone leave the verdict open. Also runs quietly at session start | Shipped |
 
 ## Check that nothing was removed
 

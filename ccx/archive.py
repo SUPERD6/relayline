@@ -332,16 +332,20 @@ def is_final(record: dict) -> bool:
     v = record.get("verdict") or {}
     if v and not v.get("soft"):
         return True
+    from .assessment import check_status, positive_self_report, review_status
     from .coverage import reviewed_ok
     if (record.get("state") != "finished" or not record.get("ok")
             or not (record.get("kind") == "ok" or (record.get("kind") == "ok_self_checked" and reviewed_ok(record)))):
         return False                       # quota, timeout, stop, kill, blocked, failed check, review issues ...
     res = record.get("result") or {}
-    if res.get("status") != "done":
+    if (not isinstance(res, dict) or res.get("status") != "done"
+            or review_status(record) not in ("passed", "missing", "skipped")
+            or record.get("stop_requested") or record.get("max_usd")):
         return False
-    if record.get("check"):
-        return bool(record["check"].get("passed"))
-    return res.get("verification", "not-run") not in ("", "not-run")
+    check = record.get("check")
+    if check is not None:
+        return check_status(record) in ("passed", "self_checked", "weak")
+    return positive_self_report(res.get("verification"))
 
 
 @guarded
