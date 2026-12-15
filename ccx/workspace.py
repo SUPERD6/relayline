@@ -1083,12 +1083,14 @@ def tree_state(cwd: Path) -> dict | None:
 
 
 def mark_run_end(run_dir: Path, cwd: Path) -> None:
-    """Add to a write run's undo.json how it left the tree, so a resume can tell whether anything changed since."""
+    """Add to a write run's undo.json how it left the tree, so a resume can tell whether anything changed since, and
+    whether it left a merge open (`merging`, beside `after`: a resume compares `after` as a whole)."""
     f = run_dir / "undo.json"
     try:
         if f.exists():
             snap = json.loads(f.read_text(encoding="utf-8"))
             snap["after"] = tree_state(cwd)
+            snap["merging"] = _git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0] == 0
             f.write_text(json.dumps(snap), encoding="utf-8")
     except (OSError, ValueError, TypeError):    # best effort: without it a resume just checks HEAD
         pass

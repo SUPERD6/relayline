@@ -139,6 +139,8 @@ def off_branch(p, it: dict, why: str | None) -> str:
     command to switch back names only a branch ccx made for this work (ccx/<id> of its run or of one it resumed); when
     the queue noted another ccx/* branch, the work is on that one and switching would leave it behind."""
     why = (why or "its worktree is not on its run's branch").removesuffix(": the person merges it")
+    rc, cur = autonomy._git(Path(it["worktree"]), "symbolic-ref", "--short", "-q", "HEAD")
+    why = why.replace(cur, autonomy.shown(cur)) if rc == 0 and cur else why    # the name may be anybody's
     noted, run = it.get("branch") or "", it.get("run")
     ours = [f"ccx/{i}" for i in autonomy._run_chain(p, _rec(p, run) or {}, run) or [run]]
     branch = noted if noted.startswith("ccx/") else f"ccx/{run}"
@@ -168,9 +170,8 @@ def _merged(root: Path, tip: str, commit: str) -> tuple[str, set[str]] | None:
     return (tree.strip(), {x for x in files if x}) if rc in (0, 1) and len(tree.strip()) >= 40 else None
 
 
-def _differ(root: Path, a: str, b: str, *files) -> set[str] | None:
-    rc, out = autonomy._git(root, "--literal-pathspecs", "diff-tree", "-r", "-z", "--name-only", "--no-renames", a, b,
-                            "--", *files)
+def _differ(root: Path, a: str, b: str) -> set[str] | None:
+    rc, out = autonomy._git(root, "diff-tree", "-r", "-z", "--name-only", "--no-renames", a, b)
     return {x for x in out.split("\0") if x} if rc == 0 else None
 
 
@@ -193,28 +194,20 @@ def _runs_in(p, wt: Path, chain: list[str]) -> list[str] | None:
     return out
 
 
-def _joined_after(p, root: Path, wt: Path, chain: list[str], tip: str, own: str, both: set[str]) -> bool:
-    """Did the piece's branch take up the project's commits only after its runs had ended (the lead resolving a
-    conflict in the worktree, say)? Each run met the project's branch at its end where it did at its start, and left no
-    merge open: the queue commits that one right after the run (lanes.commit_block, "(ok)"), accept commits one found
-    later, and then no file of `both` is as a run left it. False when git or a record cannot say."""
-    merges = [autonomy._git(root, "rev-list", "--merges", f"--grep={x}", own, f"^{tip}")
-              for x in ("^ccx run .*)$", "^ccx run ")]
-    runs = _runs_in(p, wt, chain) if chain and [rc for rc, _ in merges] == [0, 0] and not merges[0][1] else None
-    for i in runs or []:
+def _joined_during(p, root: Path, wt: Path, chain: list[str], tip: str) -> str | None:
+    """Why the piece's branch may have taken up the project's commits while a run of it was going; None when that came
+    after its runs had ended (the lead resolving a conflict in the worktree, say): each run met the project's branch at
+    its end where it did at its start, and left no merge open (not known of a run from before ccx noted that)."""
+    for i in (_runs_in(p, wt, chain) if chain else None) or [""]:
         try:
-            snap = json.loads((Path(p.runs) / i / "undo.json").read_text(encoding="utf-8"))
-            was, end = _meet(root, tip, snap["head"]), snap["after"]
-            if was is None or was != _meet(root, tip, end["head"]):
-                return False
-            for m in merges[1][1].split():
-                left, since = _differ(root, end["head"], end["tree"]), _differ(root, end["tree"], m, *both)
-                # nothing left: also what is recorded of a merge with files still unmerged, which the queue commits
-                if left is None or (not left and i not in chain) or (left and (not since or both - since)):
-                    return False
+            snap = json.loads((Path(p.runs) / i / "undo.json").read_text(encoding="utf-8")) if i else {}
+            was = _meet(root, tip, snap["head"])
+            if was is None or was != _meet(root, tip, snap["after"]["head"]) or snap.get("merging"):
+                return "its run already settled"
         except (OSError, ValueError, KeyError, TypeError):
-            return False
-    return bool(runs)
+            return (f"run {i} has no record of how it ended, so it may have settled" if i else
+                    "ccx cannot read the record of every run here, so one of them may have settled")
+    return None
 
 
 def _merged_own(p, root: Path, chain: list[str], start: str) -> set[str]:
@@ -227,6 +220,19 @@ def _merged_own(p, root: Path, chain: list[str], start: str) -> set[str]:
         if was and (was <= out or was == _meet(root, f"{h}^1", start)):
             out |= autonomy._merged_before(p, [i], root)
     return out
+
+
+def _piece_before(p, root: Path, chain: list[str], tip: str, landing: bool) -> str | None:
+    """The run of an earlier piece in this worktree (warm lanes) whose work is on the branch, not in `tip`, and that the
+    lead rejected, or, when `landing` (the pieces before it in a batch are in then), has not judged."""
+    for n, i in enumerate(chain[1:]):
+        if (_rec(p, chain[n]) or {}).get("continued"):
+            v = (_rec(p, i) or {}).get("verdict") or {}
+            ok = None if v.get("soft") else v.get("ok")
+            at = autonomy._run_head(p, chain[n], "undo.json")
+            if ok is not True and (landing or ok is False) and at and _meet(root, at, tip) != {at}:
+                return i
+    return None
 
 
 def _gone(p, root: Path, meet: set[str], chain: list[str], start: str, tip: str, landed: str) -> set[str] | None:
@@ -248,24 +254,31 @@ def _gone(p, root: Path, meet: set[str], chain: list[str], start: str, tip: str,
 def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None) -> str | None:
     """Why the lead merges it by hand: landing this piece on `tip` would change more of the project than the piece's own
     diff (from where its work started) shows, or git cannot say; None when it would not. `sha`: the commit about to be
-    merged; without it, the worktree as it is now. Landing must give what one commit with the piece's content, made
-    right on its start, would give: always so when the branch meets the project at that start. Otherwise the two merges
-    are compared, so a clean sync or rebase passes; files both sides changed pass when they were settled after the runs
-    (_joined_after), or when ccx merged this branch before and it goes on from there."""
+    merged; without it, the worktree as it is now. What lands counts from where the branch meets the project: there it
+    must hold just what one commit with the piece's content, made right on its start, would bring, as a clean sync or
+    rebase does. Files both sides changed pass when they were settled after the runs (_joined_during), and what came
+    after a merge by ccx is the piece's own."""
     run, wt = it.get("run"), Path(it["worktree"])
     own = sha or autonomy._git(wt, "rev-parse", "HEAD")[1]
     rec = _rec(p, run) or {}
     chain = autonomy._run_chain(p, rec, run)
     start = (autonomy.upstream_start(p, rec) or {}).get("sha") or (
         autonomy._run_head(p, chain[-1], "undo.json") if chain and wt.name == chain[-1] else None)
+
+    def by_hand() -> str:
+        return (f"{autonomy._by_hand(root, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)}. After that, "
+                f"`ccx q done {it['id']} --ok 1`")
+
+    other = _piece_before(p, root, chain, tip, landing=bool(sha))
+    if other:
+        return (f"its branch also has the work of run {other}, an earlier piece in the same worktree that is not "
+                f"accepted (同一个 worktree 里的前一块还没验收): settle that one first, or merge by hand. {by_hand()}")
     meet = _meet(root, tip, own)
     if meet == set() or (start and meet and meet == _meet(root, tip, start)):
         return None                             # nothing in common: `git merge` refuses that by itself
-    by_hand = (f"{autonomy._by_hand(root, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)}. After that, "
-               f"`ccx q done {it['id']} --ok 1`")
     if not start:
         return ("there is no record of where its work started, so its own diff cannot be compared with what landing it "
-                f"would change (找不到起点的记录). {by_hand}")
+                f"would change (找不到起点的记录). {by_hand()}")
     tree = f"{sha}^{{tree}}" if sha else full_tree(wt) or ""
     got = _merged(root, tip, sha or _commit(root, tree, own))
     if got and got[1]:
@@ -274,24 +287,28 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None) -
     if gone:
         return (f"a part of it was merged before and its changes in {_few(gone)} are not there now, nor would they be "
                 "after landing it: reverted maybe (以前合过的这部分改动不在了，可能被撤掉过). To have them, revert that "
-                f"revert first and accept it again; or land only the rest by hand. {by_hand}")
-    want = _merged(root, tip, _commit(root, tree, start))
-    lands, other = (_differ(root, tip, got[0]), _differ(root, want[0], got[0])) if want and got and meet else (None, None)
-    if lands is None or other is None:
-        both, extra = set(), set()
-    else:
-        both, extra = want[1] & lands, (other - want[1]) & lands
+                f"revert first and accept it again; or land only the rest by hand. {by_hand()}")
+    if gone is not None and meet <= _merged_own(p, root, chain, start):
+        return None
+    once, lands = _commit(root, tree, start), _differ(root, tip, got[0]) if got else None
+    wants = [_merged(root, at, once) for at in meet or ()]
+    others = [_differ(root, w[0], tree) if w else None for w in wants]
+    known = gone is not None and lands is not None and None not in others
+    both = {x for w in wants for x in w[1] & lands} if known else set()
+    extra = {x for w, o in zip(wants, others) for x in (o - w[1]) & lands} if known else set()
     if extra:
         return (f"landing it would also change what the project has now in {_few(extra)}, which the piece's own diff "
                 "does not show (合进去还会改掉项目里这些文件现在的内容). Put those files right in its worktree and "
-                f"accept it again, or merge it by hand. {by_hand}")
-    if gone is not None and (lands is not None and (not both or meet <= _merged_own(p, root, chain, start))
-                             or _joined_after(p, root, wt, chain, tip, own, both)):
+                f"accept it again, or merge it by hand. {by_hand()}")
+    if known and not both:
         return None
-    return (f"its run already settled files that the project changed too: {_few(both)}; look at which side it kept "
-            f"(两边都改过的文件，先看留下的是哪一边). {by_hand}" if both else
+    during = _joined_during(p, root, wt, chain, tip) if gone is not None else ""
+    if during is None:
+        return None
+    return (f"{during} files that the project changed too: {_few(both)}; look at which side it kept "
+            f"(两边都改过的文件，先看留下的是哪一边). {by_hand()}" if both and during else
             "git cannot compare what landing it would change with the piece's own diff (a branch like this needs git "
-            f"2.38; 比不出合进去会改什么). {by_hand}")
+            f"2.38; 比不出合进去会改什么). {by_hand()}")
 
 
 def branch_landed(root: Path, it: dict) -> bool:
@@ -855,10 +872,13 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
             head = where["from"]
         elif where["warning"]:
             return _elsewhere(p, root, row, event, where, target, tip, patterns, changed)
+        want, has = _merged(root, tip, sha), autonomy._git(root, "rev-parse", f"{head}^{{tree}}")[1]
         gone = _index_still(root, tip, head)                # then a check would look at a tree without this piece
         moved = _moved(root, target, ref, at) or (
             f"`git reset`, `git stash` or the like took the merge's changes out of the index again: {_few(gone)} "
-            "(合并的内容被从暂存区里撤掉了)" if gone else None)
+            "(合并的内容被从暂存区里撤掉了)" if gone else
+            "the merge is not what git computed for it: look at `branch.*.mergeOptions` and the merge hooks "
+            "(合并结果和预先算出的不一样)" if want and (want[1] or want[0] != has) else None)
     cmd = step.get("check")
     chk = run_check(cmd, root, timeout) if cmd and not moved else None
     if chk:
