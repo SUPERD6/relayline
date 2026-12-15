@@ -253,3 +253,18 @@ def test_a_way_does_not_give_its_planner_a_change_git_could_not_give(tmp_path, m
                    cwd=tmp_path, runner=runner)
     assert briefs == [] and out["acceptance"]["verdict"] == "not-run", out
     assert out["acceptance"]["error"] == "git diff: fatal: no", out
+
+
+def test_control_characters_in_the_reason_become_spaces(tmp_path, monkeypatch, capsys):
+    _, run_id, _ = run_with(tmp_path, {"a.py": NEW.encode()})
+    odd = "".join(map(chr, (0x1B, 0x07, 0x08, 0x9B, 0x2028)))
+    real = subprocess.run
+
+    def run(argv, *a, **k):
+        if "diff" in argv and "--name-only" not in argv:
+            return subprocess.CompletedProcess(argv, 128, "", f"fatal:{odd}[31m no")
+        return real(argv, *a, **k)
+    monkeypatch.setattr(review.subprocess, "run", run)
+    assert ccx_main(["namecheck", "--run", run_id]) == 0
+    out = capsys.readouterr().out
+    assert out == "namecheck: not checked: the change could not be read: git diff: fatal: [31m no\n", repr(out)

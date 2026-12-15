@@ -119,8 +119,11 @@ def cut_note(total: int, shown: int) -> str:
 
 
 def _told(failed: list[str] | None, args: tuple, why: str) -> None:
+    """Add why git gave nothing to `failed`: control characters in it become spaces, at most 150 characters."""
+    from .printed import spaced
     if failed is not None:
-        failed.append(f"git {args[2] if args[0] == '-c' else args[0]}: {' '.join(why.split())[-150:] or 'no answer'}")
+        why = " ".join(spaced(why).split())[-150:] or "no answer"
+        failed.append(f"git {args[2] if args[0] == '-c' else args[0]}: {why}")
 
 
 def _git(cwd: Path, *args: str, attrs: str | None = None, failed: list[str] | None = None) -> str:
