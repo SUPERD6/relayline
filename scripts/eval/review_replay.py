@@ -134,6 +134,8 @@ def split_diff(diff: str) -> tuple[str, dict[str, str]]:
             while j < len(lines) and lines[j].startswith("+") and not lines[j].startswith("+++ "):
                 body.append(lines[j][1:])
                 j += 1
+            if j < len(lines) and lines[j].startswith("\\ ccx: "):      # review.cut_note: no line of the file
+                j += 1
             new[name] = "\n".join(body) + "\n"
             i = j
             continue

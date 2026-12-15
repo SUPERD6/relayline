@@ -52,23 +52,41 @@ def billing_config(cfg: dict) -> dict:
             "vendors": b.get("vendors", {}), "providers": b.get("providers", {})}
 
 
-def _count(v) -> int:
-    """A token count as an int. A float `inf` / `NaN` (a damaged record or ledger line; `int()` raises on both) is
-    not a count and is taken as 0 (#1151); anything else is converted as before."""
-    if isinstance(v, float) and not math.isfinite(v):
-        return 0
-    return int(v or 0)
+def _is_num(x) -> bool:
+    """A number. A bool is not one (`True` is an int to Python, but nobody means 1 by it in a record). The one place
+    that says so: the other checks here and in `report` build on it (#1158)."""
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
 
 
 def _is_finite_num(x) -> bool:
-    """A real number `inf` / `NaN` / an integer too large for a float (`math.isfinite` raises OverflowError on it)
-    is not (#1151). A bool is not a number."""
-    if not isinstance(x, (int, float)) or isinstance(x, bool):
+    """A real number: not `inf` / `NaN`, not an integer too large for a float (`math.isfinite` raises OverflowError
+    on it) (#1151)."""
+    if not _is_num(x):
         return False
     try:
         return math.isfinite(x)
     except OverflowError:
         return False
+
+
+def _bad_num(x) -> bool:
+    """A number that is not a real one (`inf`, `NaN`, an integer no float can hold): what a damaged record or ledger
+    line can carry. A string, None or a bool is not this: it is as wrong or as fine as it was before (#1158)."""
+    return _is_num(x) and not _is_finite_num(x)
+
+
+def _ok_num(x, default=0):
+    """`x`, or `default` when it is a bad number: such a value is "not known", not a figure to add up or show (#1158)."""
+    return default if _bad_num(x) else x
+
+
+def _count(v) -> int:
+    """A token count as an int. A bad number (`inf` / `NaN`, which `int()` raises on; an integer too large for a
+    float, which raises when it is weighted) is not a count and is taken as 0 (#1151, #1158); anything else is
+    converted as before."""
+    if _bad_num(v):
+        return 0
+    return int(v or 0)
 
 
 def _token_total(u: dict) -> int:
@@ -99,7 +117,7 @@ def record_quota(record: dict, cfg: dict) -> dict[str, float]:
         rung = (a.get("rung") or "").split(":")
         model = a.get("model") or (rung[1] if len(rung) > 1 else "")
         value = a.get("quota_units")
-        if value is None:
+        if value is None or _bad_num(value):       # a stored figure that is not a real number: worked out again (#1158)
             value = quota_units(cfg, agent, model, a.get("usage") or {})
         out[agent] = round(out.get(agent, 0) + value, 6)
     return out
@@ -107,7 +125,7 @@ def record_quota(record: dict, cfg: dict) -> dict[str, float]:
 
 def row_quota(row: dict) -> float:
     """Stored units win (including zero). Legacy rows use unweighted tokens, independent of today's weights."""
-    if row.get("quota_units") is not None:
+    if row.get("quota_units") is not None and not _bad_num(row["quota_units"]):    # inf / NaN stored: as if absent (#1158)
         return row["quota_units"]
     return _token_total(row.get("usage4") or row.get("usage") or {})
 
@@ -129,9 +147,45 @@ def new_run_id(p: Paths) -> str:
         return rid
 
 
+MAX_NESTING = 50          # a record or row ccx writes nests about ten levels; one deeper than this is not ccx's own data
+NESTED_NOTE = f"(left out: nested more than {MAX_NESTING} levels deep)"
+
+
+def _plain(v, strict: bool, level: int = 1):
+    """A copy of `v` that `json.dumps` can write when it could not (#1037, #1158): what is nested below MAX_NESTING
+    levels is NESTED_NOTE, an integer too long to be written is None, and, when `strict`, so is an `inf` / `NaN`.
+    Only called after the plain dump failed: a record that dumps is written as it is. Recurses at most MAX_NESTING
+    deep, so it cannot fail the way the dump did."""
+    if isinstance(v, (dict, list, tuple)):
+        if level > MAX_NESTING:
+            return NESTED_NOTE
+        if isinstance(v, dict):
+            return {k: _plain(x, strict, level + 1) for k, x in v.items()}
+        return [_plain(x, strict, level + 1) for x in v]
+    if isinstance(v, float):
+        return None if strict and not math.isfinite(v) else v
+    if isinstance(v, int) and not isinstance(v, bool):
+        try:
+            str(v)
+        except ValueError:                  # more digits than sys.get_int_max_str_digits() lets json write
+            return None
+    return v
+
+
+def _dumps(obj, strict: bool = False, **kw) -> str:
+    """`json.dumps(obj, ensure_ascii=False)`, and when that fails for a value in `obj` (nested too deep for the
+    encoder: Python 3.12 and later parse some documents it then cannot write, even without `indent`; an `inf` /
+    `NaN` when `strict`, which is not valid JSON; an integer too long to be written) the same of a copy with that
+    value left out. The record or row is written, the bad part is a note or null, and nothing else changes."""
+    try:
+        return json.dumps(obj, ensure_ascii=False, allow_nan=not strict, **kw)
+    except (RecursionError, ValueError):
+        return json.dumps(_plain(obj, strict), ensure_ascii=False, allow_nan=not strict, **kw)
+
+
 def _append_row(p: Paths, row: dict) -> None:
     from .ability import _lock
-    line = json.dumps(row, ensure_ascii=False) + "\n"
+    line = _dumps(row, strict=True) + "\n"
     # final.lock only guards one run. Serialize the tail check through close across all writers.
     with ExitStack() as stack:
         why = ""
@@ -177,7 +231,7 @@ def append_once(p: Paths, record: dict) -> bool | None:
     (or the ledger not be read or written): nothing is written, and the next sweep tries again (unlike `append`, nothing
     here is the last chance)."""
     from .ability import _lock
-    line = json.dumps(_slim(record, load_config(p)), ensure_ascii=False) + "\n"
+    line = _dumps(_slim(record, load_config(p)), strict=True) + "\n"
     rid = record.get("run_id")
     try:
         with _lock(p, name="ledger.lock"):
@@ -223,11 +277,13 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
                      if k in SUBAGENT_SWITCHES and v != SUBAGENT_SWITCHES[k])
     if changed:            # [subagent] switches away from today's default (absent: every one at its default)
         slim["subagent_switches"] = changed
-    ae = [a["ae_usd"] for a in record["attempts"] if a.get("ae_usd") is not None]
+    # an attempt's amount or seconds that is `inf` / `NaN` / too large for a float is "not known": left out of the sums,
+    # not written as Infinity / NaN, and no OverflowError (#1158)
+    ae = [a["ae_usd"] for a in record["attempts"] if a.get("ae_usd") is not None and not _bad_num(a["ae_usd"])]
     slim["ae_usd"] = round(sum(ae), 6) if ae else None
     by: dict[str, float] = {}
     for a in record["attempts"]:
-        if a.get("ae_usd") is not None:
+        if a.get("ae_usd") is not None and not _bad_num(a["ae_usd"]):
             by[a["agent"]] = round(by.get(a["agent"], 0.0) + a["ae_usd"], 6)
     slim["ae_by_agent"] = by
     slim["quota_by_agent"] = record_quota(record, cfg or {})
@@ -239,7 +295,7 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         for k, v in (a.get("usage") or {}).items():
             u4[k] = u4.get(k, 0) + _count(v)
     slim["usage4"] = u4
-    slim["seconds"] = round(sum(a["seconds"] for a in record["attempts"]), 1)
+    slim["seconds"] = round(sum(_ok_num(a["seconds"]) for a in record["attempts"]), 1)
     if "check_baseline_seconds" in record:
         slim["check_baseline_seconds"] = record["check_baseline_seconds"]
     slim.update(timing_fields(record))
@@ -249,7 +305,7 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         slim["review_skipped"] = True
     if "dispatch" in record:
         slim["dispatch"] = record["dispatch"]
-    costs = [a["cost_usd"] for a in record["attempts"] if a.get("cost_usd") is not None]
+    costs = [a["cost_usd"] for a in record["attempts"] if a.get("cost_usd") is not None and not _bad_num(a["cost_usd"])]
     slim["cost_usd"] = round(sum(costs), 5) if costs else None
     slim["attempts"] = len(record["attempts"])
     try:                                            # requests / prefix_tokens / first_input, when an attempt recorded them
@@ -326,9 +382,9 @@ def chain_cost(p: Paths, run_ids: list[str]) -> dict:
     tok = {"input": 0, "cache_write": 0, "cached": 0, "output": 0}
     for r in mine:
         for k in tok:
-            tok[k] += int((r.get("usage") or {}).get(k) or 0)
+            tok[k] += _count((r.get("usage") or {}).get(k))
     def total(key, nd):
-        known = [r[key] for r in mine if r.get(key) is not None]
+        known = [r[key] for r in mine if r.get(key) is not None and not _bad_num(r[key])]
         return round(sum(known), nd) if known else None
     return {"runs": ids, "reviews": sum(r.get("label") in labels for r in mine), "tokens": tok,
             "ae_usd": total("ae_usd", 6), "cost_usd": total("cost_usd", 5),
@@ -543,13 +599,13 @@ def stats(p: Paths) -> list[dict]:
         a["done"] += r.get("status") == "done"
         a["escalated"] += r.get("attempts", 1) > 1
         for k in ("input", "cached", "output"):
-            a[k] += r["usage"].get(k, 0)
-        a["seconds"] += r.get("seconds", 0)
+            a[k] += _ok_num(r["usage"].get(k, 0))          # a bad number in a damaged row is not summed (#1158)
+        a["seconds"] += _ok_num(r.get("seconds", 0))
         a["quota_units"] += row_quota(r)
-        if r.get("ae_usd") is not None:
+        if r.get("ae_usd") is not None and not _bad_num(r["ae_usd"]):
             a["ae_usd"] += r["ae_usd"]
             a["ae_known"] += 1
-        if r.get("cost_usd") is not None:
+        if r.get("cost_usd") is not None and not _bad_num(r["cost_usd"]):
             a["cost_usd"] += r["cost_usd"]
             a["cost_known"] += 1
     out = []
@@ -594,10 +650,6 @@ def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
     out["ledger_backup"] = str(bak)
 
 
-def _is_num(x) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool)
-
-
 def _repairable(rec) -> bool:
     """Only whether `repair`'s loop can read this run.json without raising (#1102): the fields it touches have the
     shape it expects. It does not judge whether the record is otherwise sound. A bool is not taken as a number."""
@@ -633,14 +685,14 @@ def _usage_readable(rec: dict) -> bool:
     (a NaN makes the sort by it unreliable) and each attempt's `ae_usd` (it reaches `ae_before`/`ae_after` as
     Infinity/NaN) are not to be `inf`/`NaN` either (#1145); a missing or None `ts` and `ae_usd: None` are as before."""
     ts = rec.get("ts")
-    if _is_num(ts) and not _is_finite_num(ts):      # inf / NaN, or an integer too large for a float (#1151)
+    if _bad_num(ts):                                # inf / NaN, or an integer too large for a float (#1151)
         return False
     for a in rec.get("attempts", []):
         ae = a.get("ae_usd")                        # an integer too large for a float raised in the sums (#1151)
-        if _is_num(ae) and not _is_finite_num(ae):
+        if _bad_num(ae):
             return False
         sec = a.get("seconds")                      # the row's "seconds" would be written as Infinity / NaN (#1151)
-        if _is_num(sec) and not _is_finite_num(sec):
+        if _bad_num(sec):
             return False
         for key in ("usage", "codex_total"):
             v = a.get(key)
@@ -649,7 +701,7 @@ def _usage_readable(rec: dict) -> bool:
             for k, x in v.items():
                 if x is None and key == "usage" and k not in _USAGE_CORE:
                     continue
-                if not _is_num(x) or (isinstance(x, float) and not math.isfinite(x)):
+                if not _is_finite_num(x):      # inf / NaN / a string / a bool, and an integer too large for a float (#1158)
                     return False
     return True
 
@@ -724,7 +776,7 @@ def repair(p: Paths, apply: bool = False) -> dict:
             continue
         try:                           # an Infinity / NaN anywhere in the row is not valid JSON: not written (#1151)
             row = json.dumps(slim, ensure_ascii=False, allow_nan=False)
-        except ValueError:
+        except (ValueError, *_SHAPE_ERRORS):      # one scope with the row's making above (#1158)
             skipped += 1
             continue
         changed.append({"run_id": rec_try["run_id"], "ae_before": round(before, 5), "ae_after": round(after, 5)})
@@ -838,7 +890,7 @@ def takeovers_used_up(run_dir: Path) -> bool:
 def write_record(run_dir: Path, record: dict) -> None:
     record["role"] = record.get("role") or (record.get("route") or {}).get("role")
     tmp = run_dir / "run.json.tmp"
-    tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.write_text(_dumps(record, indent=2), encoding="utf-8")      # a part too deep to write is a note: the run keeps its final record (#1037)
     replace(tmp, run_dir / "run.json")      # ccx's own file: atomic replace is fine here
 
 

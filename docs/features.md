@@ -1245,6 +1245,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   own, and takes a resumed run only when its worktree had no changes before it that its review did not look at; anything
   else is refused with the steps to merge it by hand. When only the project moved meanwhile, or git could not read the
   commit's content just then, the refusal says to run the same merge again.
+  The size of the change, and the diff a review is given, go by the `.gitattributes` the run started from (git 2.41
+  or newer; an older git goes by the files as they are now). The size is never less than by the current ones. A new
+  file longer than the 4000 characters a review is given of it, and a diff over `[review] max_diff_chars`, end with a
+  line that says how much is shown. When git cannot give the change, the review is recorded as `not-run` with the
+  reason.
   `ccx q accept` first compares what landing the piece would change in the project with the piece's own diff, from where
   its work started, and does not merge when they differ; it names the files and the steps to merge by hand (`--dry-run`
   says so too). A clean sync or rebase in the worktree passes. After a conflict, merge the project's branch into the
