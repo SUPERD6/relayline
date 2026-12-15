@@ -35,7 +35,8 @@ def _find(work, **match):
 
 
 def _files(top):
-    return {f: f.stat().st_mtime_ns for f in top.rglob("*") if f.is_file()}
+    """Every file and folder under `top` with its kind and modification time: a new, changed or removed one shows."""
+    return {f: (f.is_dir(), f.stat().st_mtime_ns) for f in top.rglob("*")}
 
 
 def _git(root, *args):
@@ -49,6 +50,7 @@ def desk(tmp_path, monkeypatch):
     for key in ("CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR", "DSH_HOME"):
         monkeypatch.setenv(key, str(tmp_path / "fake" / key))
     monkeypatch.setenv("CCX_HUB", str(p.hub))
+    monkeypatch.delenv("CHECKPOINT_ROOT", raising=False)
     return Desk(p, None, 7)
 
 
@@ -381,6 +383,20 @@ def test_git_linked_checkouts_share_checkpoints_even_in_a_single_project_view(tm
     assert len(desk.snapshot()["projects"]) == 1
 
 
+def test_same_task_and_step_in_two_projects_stay_apart(tmp_path, desk, monkeypatch):
+    a, b = tmp_path / "a", tmp_path / "b"
+    _run(desk.p, a, "in-a", task="feature", step=1, ts=10)
+    _run(desk.p, b, "in-b", task="feature", step=1, ts=20)
+    for root in (a, b):
+        plan = root / ".ccx" / "tasks" / "feature" / "plan.json"
+        plan.parent.mkdir(parents=True)
+        plan.write_text(json.dumps({"steps": [{"n": 1, "status": "doing"}]}), "utf-8")
+    monkeypatch.setenv("CHECKPOINT_ROOT", str(b))     # what a ccx command sets for its own project
+    for rid in ("in-a", "in-b"):
+        row = _find(desk, run_id=rid)
+        assert "accept" in row["actions"] and row["checkpoint"] == "matched", row
+
+
 @pytest.mark.parametrize("closed", ["task", "step"])
 def test_finished_checkpoint_beats_provisional_verdict(tmp_path, desk, closed):
     root = tmp_path / "work"
@@ -439,11 +455,12 @@ def _serve(srv):
 def test_workbench_server_is_read_only(tmp_path, desk):
     root = tmp_path / "work"
     _run(desk.p, root, "one", check={"passed": True})
+    _run(desk.p, root, "two", mode="write", check={"passed": True})
     board.post(root, "codex:1", "all", "@person which?", "t")
+    before = _files(tmp_path)
     srv = ui.UI(desk.p, workbench=True)
     t = _serve(srv)
     try:
-        before = _files(tmp_path)
         api = "/api/workbench"
         assert "/workbench#k=" in srv.url
         for page in ("/", "/workbench"):
@@ -455,9 +472,15 @@ def test_workbench_server_is_read_only(tmp_path, desk):
         rows = get(srv, api)[1]["tasks"]
         row = next(r for r in rows if r["source"] == "message")
         assert get(srv, api + "/" + row["key"])[1]["messages"][0]["id"] == row["message_id"]
-        run = next(r for r in rows if r.get("run_id") == "one")
-        assert get(srv, api + "/" + run["key"])[1]["run_id"] == "one"
+        for r in rows:
+            assert get(srv, api + "/" + r["key"])[0] == 200
+        for rid in ("one", "two"):
+            assert get(srv, "/api/judge/" + rid)[0] == 200          # the page's "recorded diff"
         assert get(srv, api + "/" + "0" * 32)[0] == 404
+        # The overview's own reads are not part of the workbench.
+        for path in ("/api/data", "/api/quota", "/api/runs", "/api/runs/one", "/api/run/one", "/api/chat/result/x",
+                     "/api/ability", "/api/roles", "/api/conv/x", "/api/tokens", "/api/leadcost", "/api/nothing"):
+            assert get(srv, path)[0] == 404, path
         for path, body in (("/api/workbench/prepare", {"key": row["key"], "action": "reply", "text": "OK"}),
                            ("/api/workbench/run", {"nonce": "x"}), ("/api/act/prepare", {}),
                            ("/api/say/prepare", {}), ("/api/chat/prepare", {}), ("/api/suggestion", {})):
@@ -466,6 +489,36 @@ def test_workbench_server_is_read_only(tmp_path, desk):
         time.sleep(1.5)                     # the overview would post run notes to the board by now (observe_runs)
         assert _files(tmp_path) == before
         assert len(board.entries(root)) == 1
+    finally:
+        srv.stop()
+        t.join(5)
+
+
+@pytest.mark.parametrize("name", ["undo.json", "end.json", "run.json"])
+def test_a_deeply_nested_record_hides_only_its_own_run(tmp_path, desk, name):
+    root = tmp_path / "work"
+    _run(desk.p, root, "good")
+    _run(desk.p, root, "deep", mode="write")
+    (desk.p.runs / "deep" / name).write_text("[" * 5000 + "]" * 5000, "utf-8")
+    srv = ui.UI(desk.p, workbench=True)
+    t = _serve(srv)
+    try:
+        status, data, _ = get(srv, "/api/workbench")
+        assert status == 200 and data["incomplete"] >= 1
+        assert [r["run_id"] for r in data["tasks"]] == ["good"]
+    finally:
+        srv.stop()
+        t.join(5)
+
+
+def test_a_field_of_the_wrong_type_shows_as_unreadable(tmp_path, desk):
+    _run(desk.p, tmp_path / "work", "odd", result={"status": "done", "files_changed": 5})
+    srv = ui.UI(desk.p, workbench=True)
+    t = _serve(srv)
+    try:
+        row = next(r for r in get(srv, "/api/workbench")[1]["tasks"] if r["run_id"] == "odd")
+        status, info, _ = get(srv, "/api/workbench/" + row["key"])
+        assert status == 200 and info["unreadable"] is True and info["run_id"] == "odd"
     finally:
         srv.stop()
         t.join(5)

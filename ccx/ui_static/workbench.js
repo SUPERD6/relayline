@@ -100,13 +100,15 @@
   const errors = {
     changed:["该任务或讨论已更新。请看最新记录。","This task or thread changed. Check the latest record."],
     token:["请从启动命令给出的完整本机链接重新打开。","Open the full local link from the launch command."],
+    server:["本机服务读这条记录时出错。请刷新，或在命令行用 ccx show 查看。","The local service could not read this record. Refresh, or use ccx show."],
     offline:["无法连接本机服务，显示的是上次记录。请刷新或重新启动工作台。","Cannot reach the local service. Showing the last snapshot. Refresh or restart."]
   };
   const errorText = e => t(...(Object.hasOwn(errors,e.message) ? errors[e.message] : errors.offline));
   async function request(path) {
     if (!token) throw Error("token");
     const response = await fetch(path, {cache:"no-store", headers:{"X-CCX-Token":token}}), result = await response.json();
-    if (!response.ok) throw Error(result.error || "offline");
+    // The server answered: an error it names (changed, token) or one it does not (server), never "offline".
+    if (!response.ok) throw Error(Object.hasOwn(errors,result.error) ? result.error : "server");
     return result;
   }
   function heartbeat() {
@@ -482,6 +484,12 @@
     if (r.mode) by.append(span(label(r.mode)));
     if (r.caller) by.append(span(t("由 ","From ")+name(r.caller)+t(" 派发","")));
     target.replaceChildren(back(),crumb,top,dom("h1","",r.source==="message"?(r.thread+" · #"+r.message_id):r.title),by);
+    if (r.unreadable) {
+      target.append(dom("p","panel",t("这条记录有字段读不了，只显示列表里的信息。请在命令行用 ccx show 查看原始记录。",
+        "A field of this record cannot be read: only the list's information is shown. Use ccx show for the raw record.")));
+      if (r.run_id) target.append(line(t("运行编号","Run"),r.run_id,true));
+      return;
+    }
     if (r.source==="message") { messages(r,target); return; }
     if (r.summary) target.append(dom("p","intro",r.summary));
     const tabs=dom("nav","tabs");

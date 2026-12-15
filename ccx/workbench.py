@@ -389,14 +389,14 @@ def collect(rd: ui.Reader, project: Path | None, days: float, now=None):
                         rec = found[1]
                 rows.append(_run_entry(rd, root, rid, rec or {}, item, events.get(rid, {}), now,
                                        conflict=bool(rid and (not rec or linked[rid] != 1))))
-            except (OSError, ValueError, TypeError, KeyError, AttributeError):
-                incomplete += 1
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                incomplete += 1           # e.g. a deeply nested end.json or undo.json: this entry only
         for rid, rec in runs[root].items():
             if rid not in linked:
                 try:
                     # A queue label alone never proves which run is bound to the item today.
                     rows.append(_run_entry(rd, root, rid, rec, {}, events.get(rid, {}), now))
-                except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                     incomplete += 1
         visible[root] = rows
     workbench_history.protect((e for rows in visible.values() for e in rows), observed)
@@ -441,4 +441,11 @@ class Desk:
                 _, self.entries = collect(self.reader, self.project, self.days)
             if key not in self.entries:
                 raise FileNotFoundError("changed")
-            return self.entries[key].detail(self.reader, self.entries)
+            entry = self.entries[key]
+            try:
+                out = entry.detail(self.reader, self.entries)
+                json.dumps(out, allow_nan=False)            # what the server sends: it must encode
+                return out
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
+                # A field of the wrong type in this one record: say so instead of failing the request.
+                return {**entry.row, "unreadable": True}

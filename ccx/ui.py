@@ -2912,9 +2912,12 @@ class UI:
                 if not self._token_ok():
                     return self._deny("token")
                 try:
-                    if ui.workbench and (path == "/api/workbench" or re.fullmatch(r"/api/workbench/[0-9a-f]{32}", path)):
-                        out = ui.desk.snapshot() if path == "/api/workbench" else ui.desk.detail(path.rsplit("/", 1)[1])
-                        return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                    if ui.workbench:              # its own reads and one run's recorded diff (/api/judge/), no more
+                        if path == "/api/workbench" or re.fullmatch(r"/api/workbench/[0-9a-f]{32}", path):
+                            out = ui.desk.snapshot() if path == "/api/workbench" else ui.desk.detail(path.rsplit("/", 1)[1])
+                            return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                        if not path.startswith("/api/judge/"):
+                            return self._send(404, b'{"error":"not found"}')
                     if path == "/api/data":
                         with ui.lock:
                             data = collect(ui.p, ui.project, ui.days, ui.reader, quota_wait=False)

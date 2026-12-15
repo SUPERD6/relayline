@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections import defaultdict
 from pathlib import Path
 
@@ -38,10 +37,8 @@ def side_derived(rid, observed):
 
 
 def _owner(cwd: Path) -> Path:
-    """Read the common directory of ordinary linked Git worktrees without running Git on a poll."""
-    explicit = os.environ.get("CHECKPOINT_ROOT")
-    if explicit:
-        return Path(explicit).expanduser().resolve()
+    """Read the common directory of ordinary linked Git worktrees without running Git on a poll. Each run's own
+    folder decides: never this process's CHECKPOINT_ROOT, which names one project for a whole command."""
     for base in (cwd, *cwd.parents):
         marker = base / ".git"
         if marker.is_dir():

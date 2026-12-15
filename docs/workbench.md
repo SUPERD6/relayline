@@ -24,9 +24,11 @@ shows only the current project and runs from the last 14 days. From a source che
 of `ccx`. The page listens on this machine only; its link carries an access token, so keep it to yourself.
 `--workbench` is a live page only: for a snapshot use `ccx ui --export FILE` without it.
 
-Without `--workbench`, `ccx ui` is unchanged. With it, the server serves only the workbench: it answers reads and the
-page's heartbeat, refuses every other request that would change something, and does not post run start and finish
-notes to project boards (the overview does). The server stops on its own after the page closes.
+Without `--workbench`, `ccx ui` is unchanged. With it, the server serves only the workbench: its own reads, a run's
+recorded diff and the page's heartbeat. It refuses every other request, and it does not post run start and finish
+notes to project boards (the overview does), so on your own hub it writes nothing. `ccx demo --workbench` still
+writes its made-up data into the temporary demo folder, as `ccx demo` does. The server stops on its own after the
+page closes.
 
 - **Left: projects.** Filter by Needs me, Running, Messages, Awaiting review or Accepted. A long project list gets a
   name and path filter. Progress counts recorded human acceptances among the visible work items; messages, superseded
