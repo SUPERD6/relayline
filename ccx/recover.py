@@ -153,9 +153,11 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
         return None                    # closed between the look above and the takeover
     cur = rec.get("current") or {}
     # #1140: an `attempts` of another shape is read as no attempts (an item that is not an object as no attempt), so
-    # closing does not stop half way, after final.lock was claimed
+    # closing does not stop half way, after final.lock was claimed. `current.n` is the list's length when the attempt
+    # began, items that are not objects included: compared with the list's own length (another shape: 0)
     atts = ledger.attempts_of(rec)
-    if cur and len(atts) <= int(cur.get("n", 0)):
+    raw = rec.get("attempts")
+    if cur and (len(raw) if isinstance(raw, list) else 0) <= int(cur.get("n", 0)):
         cli, sid = cur.get("cli") or cur.get("agent"), rec.get("session_id")
         cwd = Path(rec["cwd"]) if rec.get("cwd") else None
         since = float(cur.get("t0") or 0)         # time.time() when delegate started this attempt (wall clock)

@@ -76,6 +76,48 @@ class TestReadersOfAClosedRecord(AttemptsEnv):
                 self.show(rid, "--wait", "0")          # the polling path reads the record the same way
 
 
+KINDS = {   # kind -> what else a record of that kind has (None: no `kind` at all)
+    "ok": {}, None: {}, "check_failed": {"check": {"cmd": "pytest -q", "exit": 1, "passed": False}},
+    "auth": {"error": "not logged in"}, "policy": {}, "review_issues": {"review": {"verdict": "issues"}},
+    "no_changes": {"result": {"status": "done"}}, "interrupted": {"state": "interrupted", "error": "interrupted"},
+}
+
+
+class TestShowOfEveryKind(AttemptsEnv):
+    """A receipt says more for a run that did not succeed (a hint per kind, withheld variables): `ccx show` and
+    `ccx show --wait 0` of every bad shape x ok true / false x a kind of each sort, beside a record of the usual shape."""
+
+    def test_grid(self):
+        import contextlib
+        import io
+        from ccx import cli
+        pid = self.dead_pid()
+        shapes = {**SHAPES, "usual": ([GOOD], 1)}
+        for name, (att, n) in shapes.items():
+            for ok in (True, False):
+                for kind, extra in KINDS.items():
+                    with self.subTest(shape=name, ok=ok, kind=kind):
+                        rid, d = self.run_dir(extra.get("state", "finished"), pid,
+                                              **{k: v for k, v in extra.items() if k != "state"})
+                        rec = ledger.load_run(self.p, rid)
+                        rec.update(attempts=att, ok=ok, kind=kind)
+                        if kind is None:
+                            del rec["kind"]
+                        ledger.write_record(d, rec)
+                        for args in ((), ("--wait", "0")):
+                            out = io.StringIO()
+                            with contextlib.redirect_stdout(out):
+                                code = cli.main(["show", rid, *args])
+                            self.assertEqual(code, 0, args)
+                            res = json.loads(out.getvalue())
+                            # review_issues with a session: a fix round is due, so `--wait 0` answers "running"
+                            if "tokens" in res:
+                                self.assertEqual(res["tokens"]["output"], 5 * n, args)
+                            else:
+                                self.assertEqual((kind, args, res["status"]), ("review_issues", ("--wait", "0"),
+                                                                               "running"))
+
+
 class TestSweepClosesIt(AttemptsEnv):
     """Entry B of #1140: the sweep claims final.lock, then must not stop half way on the attempts."""
 
@@ -95,22 +137,35 @@ class TestSweepClosesIt(AttemptsEnv):
                 rid, d = self.put("running", att)
                 self.assertEqual(recover.sweep(self.p), [rid])
                 self.check_closed(rid, d, n)
+                self.assertEqual(ledger.load_run(self.p, rid)["attempts"], att)     # no attempt to add: left as it was
                 self.assertEqual(recover.sweep(self.p), [])
 
     def test_an_attempt_in_progress_is_added(self):
-        # its ccx died in the middle of an attempt: that attempt is recorded, after the readable ones
+        # its ccx died in the middle of an attempt: that attempt is recorded. `current.n` is the length of the list
+        # when the attempt began (another shape: 0). A list keeps its items, the new attempt after them; another shape
+        # gives way to a list of the new attempt alone
         for name, (att, n) in SHAPES.items():
             with self.subTest(name):
-                cur = {"n": n, "agent": "codex", "cli": "codex", "model": "m", "rung": "codex:m:high",
-                       "t0": time.time() - 30}
+                cur = {"n": len(att) if isinstance(att, list) else 0, "agent": "codex", "cli": "codex", "model": "m",
+                       "rung": "codex:m:high", "t0": time.time() - 30}
                 rid, d = self.put("running", att, current=cur)
                 self.assertEqual(recover.sweep(self.p), [rid])
                 self.check_closed(rid, d, n + 1)
-                rec = ledger.load_run(self.p, rid)
-                atts = ledger.attempts_of(rec)
-                self.assertEqual(len(atts), n + 1)
-                self.assertEqual((atts[-1]["rung"], atts[-1]["recovered"]), ("codex:m:high", True))
+                stored = ledger.load_run(self.p, rid)["attempts"]
+                self.assertEqual(stored[:-1], att if isinstance(att, list) else [])
+                self.assertEqual((stored[-1]["rung"], stored[-1]["recovered"]), ("codex:m:high", True))
+                self.assertEqual(len(ledger.attempts_of({"attempts": stored})), n + 1)
                 self.assertEqual(self.rows(rid)[0]["rungs"], ["codex:m:low"] * n + ["codex:m:high"])
+
+    def test_an_attempt_already_recorded_is_not_added_again(self):
+        # the list held "x" when the attempt began (n = 1) and the attempt was recorded after it: two items, one of
+        # them readable. Comparing n with the readable count (1 <= 1) would add the same attempt a second time
+        cur = {"n": 1, "agent": "codex", "cli": "codex", "model": "m", "rung": "codex:m:high", "t0": time.time() - 30}
+        rid, d = self.put("running", ["x", GOOD], current=cur)
+        self.assertEqual(recover.sweep(self.p), [rid])
+        self.check_closed(rid, d, 1)
+        self.assertEqual(ledger.load_run(self.p, rid)["attempts"], ["x", GOOD])
+        self.assertEqual(self.rows(rid)[0]["rungs"], ["codex:m:low"])
 
     def test_commands_that_sweep_first(self):
         good, _ = self.run_dir("finished", self.dead_pid())
