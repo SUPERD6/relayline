@@ -632,6 +632,20 @@ class TestTwoPiecesInOneWorktree(OwnEnv):
             out, code = acc.accept(self.p, load_config(self.p), self.work, [q, q2])
         self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q, q2]), out)
 
+    def test_the_first_one_verified_on_its_later_run(self):
+        """`ccx q resume` points the queue item at the new run, and the verdict goes there."""
+        q, wt = self.one()
+        self.resume(q, lambda wt: (Path(wt) / "fix.txt").write_text("1\n", encoding="utf-8"))
+        save(wt)
+        r2 = f"{self.item(q)['run']}-r2"
+        f = self.p.runs / r2 / "run.json"
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "verdict": {"ok": True}}),
+                     encoding="utf-8")
+        wq.update(self.work, q, run=r2)
+        q2 = self.another(q, "continued", lambda wt: (Path(wt) / "more.txt").write_text("2\n", encoding="utf-8"),
+                          after=r2)
+        self.lands(q2)
+
 
 class TestWhatWasMerged(OwnEnv):
     def test_a_merge_that_is_not_what_was_computed_is_taken_back(self):
