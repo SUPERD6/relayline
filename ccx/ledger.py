@@ -262,6 +262,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     slim["role"] = record.get("role") or (record.get("route") or {}).get("role")
     if record.get("merge_of"):        # a follow-up / spun-off run of a `ccx batch --merge` run: count it with that plan
         slim["merge_of"] = record["merge_of"]
+    if record.get("pinned"):          # #917; `ccx task resume` reads it from the row
+        slim.update(pinned=True, actual_model=record.get("actual_model"))
     slim["rungs"] = [a.get("rung") for a in atts]
     slim["sessions"] = sorted({a["session_id"] for a in atts if a.get("session_id")})
     slim["b"] = (record.get("route") or {}).get("b")

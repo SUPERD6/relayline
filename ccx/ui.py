@@ -3504,9 +3504,63 @@ def export(p: Paths, out: Path, project: Path | None = None, days: float = 7) ->
     return out
 
 
+def _decided(rec: dict, row: dict | None) -> bool:
+    """Accepted or rejected by the person or the lead: not ccx's probable verdict, and not two that disagree."""
+    said = {v["ok"] for v in (rec.get("verdict"), row)
+            if isinstance(v, dict) and type(v.get("ok")) is bool and not v.get("soft")}
+    return len(said) == 1
+
+
+def _moved_on(open_ids: list, recs: dict, verdicts: dict, scratch: list) -> set:
+    """Run ids that a later run of the same work was accepted or rejected for: nobody waits on them any more
+    (#1195). "The same work" and "later" are the workbench's rule (workbench_history.same_work), over the runs the
+    workbench would show; a run that rule cannot place keeps waiting. No git, no writes."""
+    from . import workbench_history
+    from .workspace import worktree_repo
+    # Resolving folders is what costs (this runs at every session start): do it only where the records' own links
+    # join a waiting run to a judged one. These links are wider than the rule's, so nothing it would join is lost.
+    links: dict = {}
+    for rid, rec in recs.items():
+        keys = [x for x in (rec.get("resumed_from"), rec.get("review_of")) if x and isinstance(x, str)]
+        if rec.get("task") and rec.get("step"):
+            keys.append((str(rec["task"]), str(rec["step"])))
+        for key in keys:
+            links.setdefault(rid, []).append(key)
+            links.setdefault(key, []).append(rid)
+
+    def reached(start):
+        seen, todo = set(), list(start)
+        while todo:
+            x = todo.pop()
+            if x not in seen:
+                seen.add(x)
+                todo += links.get(x, ())
+        return seen
+
+    decided = {rid for rid, rec in recs.items() if _decided(rec, verdicts.get(rid))}
+    near = reached(open_ids) & reached(decided)
+    observed, roots = {}, {}
+    for rid, rec in recs.items():
+        cwd = rec.get("cwd")
+        if rid not in near or rec.get("run_id") != rid or rec.get("dismissed") \
+                or not isinstance(cwd, str) or not Path(cwd).is_absolute():
+            continue
+        try:
+            if cwd not in roots:
+                # a ccx worktree counts as its repository, so a redo done in one is still seen
+                roots[cwd] = None if is_scratch(worktree_repo(cwd) or cwd, scratch) else project_root(cwd)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if roots[cwd] and not is_eval({**rec, "no_ab": (rec.get("route") or {}).get("no_ab")}):
+            observed[rid] = roots[cwd], rec
+    _, groups = workbench_history.same_work(observed)
+    return {rid for group, latest in groups if latest in decided for rid in group if rid != latest}
+
+
 def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
-    """How many recent runs wait for the person (for the session-start line), evaluation runs left out. Run records
-    only: cheap."""
+    """How many recent runs wait for the person (for the session-start line), evaluation runs left out, and runs a
+    later, judged run of the same work replaced. Reads run records and the ledger; only where a waiting run is linked
+    to a judged one does it also find their project roots and read `.git` files. Starts no git process."""
     now = time.time()
     rd = rd or Reader(p)
     files, stamps = [], []
@@ -3528,17 +3582,20 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
         return rd._waiting[1]
     verdicts = rd.lines(p.ledger, _verdict_rows, {}) if p.ledger.exists() else {}
     scratch = scratch_roots(p)
-    n = 0
+    recs, open_ = {}, []
     for f in files:
         rec = rd.json_file(f)
         if not isinstance(rec, dict) or rec.get("ephemeral") or str(rec.get("label") or "").startswith(INTERNAL):
             continue
+        recs[f.parent.name] = rec                    # a redo may still be running, or be judged: see _moved_on
         if is_test(rec, scratch):
             continue                                 # an evaluation, test or dismissed run: nobody waits on it
         if rec.get("state") == "running" or not rec.get("run_id"):
             continue
         if _act(rec, verdicts.get(rec["run_id"]), now, None):
-            n += 1
+            open_.append(f.parent.name)
+    gone = _moved_on(open_, recs, verdicts, scratch) if open_ else set()
+    n = sum(rid not in gone for rid in open_)
     rd._waiting = (key, n)
     return n
 

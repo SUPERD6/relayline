@@ -89,13 +89,11 @@ def checkpoint(rec):
         return ("", "unknown", "")
 
 
-def protect(rows, observed):
-    """Group retries by explicit parent or by the exact checkpoint shared across checkouts.
-
-    A run can link both groups. Include hidden ancestors and siblings so that a queue item
-    that outlives the date filter cannot bring an obsolete verdict button back to life.
-    """
-    rows = list(rows)
+def same_work(observed):
+    """Which runs are one piece of work: retries by explicit parent, or the exact checkpoint shared across
+    checkouts (a run can link both). `observed` is {run_id: (project root, record)}, hidden ancestors and siblings
+    included. Returns (side-derived run ids, [(run ids, latest)]): `latest` stands for its group, None when that
+    cannot be told. The workbench and the session-start count (ui.waiting) both use it. Reads `.git` files only."""
     leaders = {}
 
     def find(node):
@@ -112,11 +110,6 @@ def protect(rows, observed):
 
     nodes, active_side, predecessors, owners = {}, set(), set(), {}
     derived = {rid for rid, (_, rec) in observed.items() if not is_side(rec) and side_derived(rid, observed)}
-    for entry in rows:
-        if entry.row.get("run_id") in derived:
-            entry.row["side_step"] = True
-            if observed[entry.row["run_id"]][1].get("state") != "running":
-                entry.row.update(status="history", actions=[])
     for rid, (root, rec) in observed.items():
         if is_side(rec) or rid in derived:
             if rec.get("state") != "running":
@@ -138,28 +131,46 @@ def protect(rows, observed):
                     owners[cwd] = root
             join(node, (owners[cwd], str(rec["task"]), str(rec["step"])))
 
-    visible, groups = defaultdict(list), defaultdict(list)
-    for entry in rows:
-        rid = entry.row.get("run_id")
-        if rid in nodes:
-            visible[find(nodes[rid])].append(entry)
+    groups = defaultdict(list)
     for rid, node in nodes.items():
-        leader = find(node)
-        if leader in visible:
-            groups[leader].append(rid)
+        groups[find(node)].append(rid)
 
-    for leader, group in groups.items():
-        if len(group) < 2:
-            continue
+    found = []
+    for group in groups.values():
         tips = [i for i in group if i not in active_side and nodes[i] not in predecessors]
         latest = tips[0] if len(tips) == 1 else None
         if len(tips) > 1:
             times = [observed[i][1].get("ts") for i in tips]
             if all(ledger._is_finite_num(t) for t in times) and times.count(max(times)) == 1:
                 latest = tips[times.index(max(times))]
-        target = next((e for e in visible[leader] if e.row["run_id"] == latest), None)
+        found.append((group, latest))
+    return derived, found
+
+
+def protect(rows, observed):
+    """Leave only the latest run of each piece of work actionable, so that a queue item that outlives the date
+    filter cannot bring an obsolete verdict button back to life."""
+    rows = list(rows)
+    derived, groups = same_work(observed)
+    for entry in rows:
+        if entry.row.get("run_id") in derived:
+            entry.row["side_step"] = True
+            if observed[entry.row["run_id"]][1].get("state") != "running":
+                entry.row.update(status="history", actions=[])
+    member = {rid: n for n, (group, _) in enumerate(groups) for rid in group}
+    visible = defaultdict(list)
+    for entry in rows:
+        n = member.get(entry.row.get("run_id"))
+        if n is not None:
+            visible[n].append(entry)
+
+    for n, entries in visible.items():
+        group, latest = groups[n]
+        if len(group) < 2:
+            continue
+        target = next((e for e in entries if e.row["run_id"] == latest), None)
         running = sorted(i for i in group if observed[i][1].get("state") == "running")
-        for entry in visible[leader]:
+        for entry in entries:
             row = entry.row
             rid = row["run_id"]
             if rid in running:

@@ -1,0 +1,30 @@
+{
+ "dry_low": {
+  "code": 0,
+  "stdout": "{\n  \"way\": \"solo\",\n  \"roles\": {\n    \"builder\": \"codex\"\n  },\n  \"why\": [\n    \"risk low -> solo\"\n  ],\n  \"needs_yes\": false,\n  \"kind\": \"code\",\n  \"next\": \"run the same command without --dry-run\"\n}\n"
+ },
+ "dry_visible": {
+  "code": 0,
+  "stdout": "{\n  \"way\": \"plan_build\",\n  \"roles\": {\n    \"builder\": \"codex\",\n    \"planner\": \"claude\"\n  },\n  \"why\": [\n    \"risk visible -> plan_build\"\n  ],\n  \"needs_yes\": false,\n  \"kind\": \"code\",\n  \"next\": \"run the same command without --dry-run\"\n}\n"
+ },
+ "dry_critical": {
+  "code": 0,
+  "stdout": "{\n  \"way\": \"two_versions\",\n  \"roles\": {\n    \"builder\": \"codex\",\n    \"second\": \"claude\",\n    \"judge\": \"gemini\"\n  },\n  \"why\": [\n    \"risk critical -> two_versions\"\n  ],\n  \"needs_yes\": true,\n  \"kind\": \"code\",\n  \"next\": \"two_versions: ask the person, then run with --yes\"\n}\n"
+ },
+ "critical_without_yes": {
+  "code": 3,
+  "stdout": "{\n  \"ok\": false,\n  \"error\": \"two_versions costs about twice as much: ask the person, then run again with --yes\"\n}\n"
+ },
+ "stats": {
+  "code": 0,
+  "stdout": "{\n  \"by_kind\": {},\n  \"min_judged\": 5,\n  \"evals\": \"left out (--include-evals to count them)\",\n  \"note\": \"rates over judged pieces only; below min_judged a rate does not steer anything\"\n}\n"
+ },
+ "no_task": {
+  "code": 3,
+  "stdout": "{\n  \"ok\": false,\n  \"error\": \"give the task: ccx way \\\"...\\\" (or --brief-file)\"\n}\n"
+ },
+ "run_low": {
+  "code": 0,
+  "stdout": "{\n  \"way\": \"solo\",\n  \"roles\": {\n    \"builder\": \"codex\"\n  },\n  \"id\": \"<run>\",\n  \"why\": [\n    \"risk low -> solo\"\n  ],\n  \"steps\": [\n    {\n      \"step\": \"build\",\n      \"run_id\": \"<run>\",\n      \"agent\": \"codex\",\n      \"ok\": true,\n      \"status\": \"done\",\n      \"usd\": <n>\n    }\n  ],\n  \"result\": {\n    \"status\": \"done\",\n    \"summary\": \"fake codex done\",\n    \"files_changed\": [\n      \"a.py\"\n    ],\n    \"verification\": \"pytest -q passed\",\n    \"open_questions\": [],\n    \"check\": null,\n    \"review\": {\n      \"verdict\": \"pass\",\n      \"issues\": [],\n      \"summary\": \"REVIEW: pass\",\n      \"status\": \"done\",\n      \"reason\": \"only the sub-agent's own check\",\n      \"by\": \"claude:haiku:low\",\n      \"run_id\": \"<run>\",\n      \"usd\": <n>,\n      \"started_at\": \"<time>\",\n      \"ended_at\": \"<time>\",\n      \"seconds\": <n>,\n      \"background\": false\n    }\n  },\n  \"run_id\": \"<run>\",\n  \"state\": \"done\",\n  \"usd\": <n>,\n  \"cost_chain\": {\n    \"runs\": [\n      \"<run>\"\n    ],\n    \"reviews\": 1,\n    \"tokens\": {\n      \"input\": <n>,\n      \"cache_write\": <n>,\n      \"cached\": <n>,\n      \"output\": <n>\n    },\n    \"ae_usd\": <n>,\n    \"cost_usd\": <n>,\n    \"quota_units\": <n>\n  }\n}\n"
+ }
+}
