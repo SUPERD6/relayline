@@ -32,6 +32,23 @@ enabled = false
 # check = "command" (host-shell check; only global defaults or explicit --check are adopted)
 [roles]
 
+# Experimental, effect Unknown (#917): fixed pipelines for `ccx way --preset NAME`. This version only previews them
+# (--dry-run). Shape: [plan] -> build -> [review] -> [docs], each at most once. A stage has `kind`, and optionally
+# `use` ("agent:model:effort", or a list of choices tried in order), `note`, and on docs `paths`. Without `use` a
+# stage takes the [roles] entry of its name, else build = another vendor than the lead, the rest = the lead's agent.
+# A preset of the same name in <hub>/ccx/tiers.toml replaces the built-in one.
+# 实验性，效果未知（#917）：`ccx way --preset 名字` 用的固定流水线，本版只能预览（--dry-run）。段的组成和顺序固定为
+# [plan] → build → [review] → [docs]。不写 use 时用 [roles] 里同名的角色，再没有则 build 用另一家、其余用主导那家。
+# 例 / example:
+# [presets.mine]
+# stages = [{ kind = "plan", use = "claude:opus:high" }, { kind = "build", use = "codex:gpt-6.1-sol:medium" },
+#           { kind = "docs", use = ["gemini:pro", "claude:haiku:low"], note = "only docs this change touches" }]
+[presets.code]
+stages = [{ kind = "plan" }, { kind = "build" }, { kind = "review" }]
+
+[presets.full]
+stages = [{ kind = "plan" }, { kind = "build" }, { kind = "review" }, { kind = "docs" }]
+
 [defaults]
 auto_escalate = true      # 子任务返回 blocked/failed 时，在同一会话里换更强一档继续（续接上下文，不重新喂背景）
 max_escalations = 1

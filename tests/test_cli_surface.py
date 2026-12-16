@@ -141,7 +141,7 @@ def test_rare_options_sit_under_advanced_and_still_parse(cmd, group, capsys):
 # #919 A6: route / propose / way / handoff list the common options first and the rest under "advanced", as run does
 MAIN = {"route": "--minutes --tradeoff --lead",
         "propose": "--minutes --tradeoff --lead --no --stats",
-        "way": "--brief-file --risk --check --cwd --yes --dry-run --stats",
+        "way": "--brief-file --risk --preset --check --cwd --yes --dry-run --stats",
         "handoff": "--to --by --file --next --from-transcript --print --cwd"}
 ROUTE_ADVANCED = ("--role --cwd --mode --to --parallel --files --independent-parts --coupling --clarity --risk "
                   "--novelty --b --kind --ctx-files --ctx-tokens --lead-ctx --turns-left --requests --needs --quota")

@@ -99,6 +99,16 @@ if not os.environ.get("FAKE_NO_THREAD"):      # FAKE_NO_THREAD: a run that never
     print(json.dumps({"type": "thread.started", "thread_id": tid}), flush=True)
 print(json.dumps({"type": "turn.started"}), flush=True)
 model = argv[argv.index("-m") + 1] if "-m" in argv else ""
+if os.environ.get("FAKE_TURN_MODEL"):
+    # #917: the session file's turn_context for this turn, as codex-cli writes it (appended on a resume)
+    from datetime import datetime, timezone
+    from pathlib import Path
+    now = datetime.now(timezone.utc)
+    f = Path(os.environ["CODEX_HOME"]) / "sessions" / now.strftime("%Y/%m/%d") / f"rollout-x-{tid}.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with f.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"timestamp": now.isoformat(), "type": "turn_context",
+                             "payload": {"model": os.environ["FAKE_TURN_MODEL"]}}) + "\n")
 if model and model in os.environ.get("FAKE_UNSUPPORTED", "").split(","):
     print(json.dumps({"type": "error", "message": json.dumps({"type": "error", "status": 400, "error": {
         "type": "invalid_request_error",
