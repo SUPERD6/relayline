@@ -138,7 +138,7 @@ def test_a_file_untracked_before_the_run_that_it_added_to_the_index_stays_where_
     dry = undo(p, RID)
     assert (dry["restore"], dry["move_aside"], dry["unstage"]) == ([], [], ["notes.txt"])
     assert "nothing_to_undo" not in dry
-    assert "untracked before the run, left on disk as they are" in dry["warning"] and "notes.txt" in dry["warning"]
+    assert "untracked before the run, or ignored by git" in dry["warning"] and "notes.txt" in dry["warning"]
     out = undo(p, RID, apply=True)
     assert out["applied"] and read(repo / "notes.txt") == "mine, before the run\nthe run's line\n"
     assert "notes.txt" not in index(repo) and status(repo) == ["?? notes.txt"]
@@ -358,3 +358,74 @@ def test_a_case_only_git_mv_whose_copy_fails_stays_as_it_is_in_the_index_too(env
     assert out["not_restored"] == ["mine.py"]
     assert "Mine.py" in os.listdir(repo) and read(repo / "Mine.py") == "renamed and edited\n"
     assert "Mine.py" in index(repo) and "mine.py" not in index(repo)
+
+
+# ---- review of #1209 -------------------------------------------------------------------------------------------
+
+def test_a_nested_repository_from_before_the_run_that_it_added_is_never_moved(env):
+    """`ls-files --others` lists a nested repository as `sub/`, `git add -A` turns it into `sub`."""
+    repo, p, run_dir = env
+    sub = repo / "sub"
+    sub.mkdir()
+    git(sub, "init", "-q")
+    write(sub / "x.txt", "the nested repo's own\n")
+    git(sub, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "add", "x.txt")
+    git(sub, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-qm", "s")
+    start(repo, run_dir)
+    git(repo, "add", "-A")
+    end(repo, p, run_dir, [])
+    dry = undo(p, RID)
+    assert (dry["move_aside"], dry["unstage"]) == ([], ["sub"])
+    undo(p, RID, apply=True)
+    assert read(sub / "x.txt") == "the nested repo's own\n" and "sub" not in index(repo)
+
+
+def test_an_ignored_file_the_run_forced_into_the_index_stays_where_it_is(env):
+    """Ignored files are not in the snapshot's list: whether it was there before cannot be told, so it stays."""
+    repo, p, run_dir = env
+    commit(repo, ".gitignore", "secret.env\n")
+    write(repo / "secret.env", "key\n")
+    start(repo, run_dir)
+    git(repo, "add", "-f", "secret.env")
+    end(repo, p, run_dir, [])
+    dry = undo(p, RID)
+    assert (dry["move_aside"], dry["unstage"]) == ([], ["secret.env"]) and "ignored by git" in dry["warning"]
+    undo(p, RID, apply=True)
+    assert read(repo / "secret.env") == "key\n" and "secret.env" not in index(repo)
+
+
+def test_what_was_only_taken_out_of_the_index_is_recorded_and_the_page_says_partly_undone(env):
+    repo, p, run_dir = env
+    write(repo / "notes.txt", "mine\n")
+    start(repo, run_dir)
+    write(repo / "notes.txt", "mine\nthe run's\n")
+    git(repo, "add", "-A")
+    end(repo, p, run_dir, [])
+    undo(p, RID, apply=True)
+    assert json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))["left_untracked"] == ["notes.txt"]
+    rec = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    pc = ui.piece_of_run(ui.Reader(p), {**rec, "mode": "write"}, None, 2e9, "t")
+    assert pc["undo_left"] == {"left_untracked": ["notes.txt"], "left_untracked_n": 1}
+
+
+def test_a_failed_update_index_says_what_was_put_back_and_moves_nothing(env, monkeypatch):
+    from ccx import workspace
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    write(repo / "mine.py", "by the run\n")
+    write(repo / "new.txt", "from the run\n")
+    git(repo, "add", "new.txt")
+    end(repo, p, run_dir, ["mine.py", "new.txt"])
+    real = workspace._git_said
+
+    def failing(cwd, *args):
+        return (128, "fatal: simulated") if "update-index" in args else real(cwd, *args)
+    monkeypatch.setattr(workspace, "_git_said", failing)
+    with pytest.raises(RuntimeError) as e:
+        undo(p, RID, apply=True)
+    msg = str(e.value)
+    assert msg.startswith("git update-index failed: new.txt are still in the git index and no new file was moved")
+    assert "put back already: mine.py" in msg and "fatal: simulated" in msg and str(trash(repo)) in msg
+    assert read(repo / "mine.py") == "orig\n" and read(trash(repo) / "mine.py") == "by the run\n"
+    assert read(repo / "new.txt") == "from the run\n" and "new.txt" in index(repo)
+    assert not (run_dir / "undone.json").exists()

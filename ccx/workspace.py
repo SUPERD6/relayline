@@ -1052,6 +1052,23 @@ def _same_blob(repo: Path, tree: str, rel: str) -> bool:
     return rc == 0 and have == want
 
 
+def _maybe_there_before(repo: Path, staged: list[str], before: set[str]) -> list[str]:
+    """#896: of the paths the run added to the index, those that may have been on disk before it, which undo only
+    takes out of the index and never moves: listed as untracked when the run started, also as a nested repository
+    (`sub/`, which `git add` turns into `sub`) or under another case or Unicode form; or ignored by git now (an
+    ignored file is not in the snapshot's list, so whether it was there cannot be told). In doubt a file stays."""
+    folded = {_folded(b.rstrip("/")) for b in before}
+    out = [x for x in staged if _folded(x) in folded]
+    rest = [x for x in staged if x not in out]
+    if rest:
+        r = subprocess.run([exe_path("git"), "check-ignore", "--no-index", "-z", "--stdin"], cwd=repo,
+                           input=b"".join(x.encode("utf-8") + b"\0" for x in rest), capture_output=True,
+                           env=real_objects())
+        ignored = set(z_names(r.stdout)) if r.returncode in (0, 1) else set(rest)     # cannot tell: it stays
+        out += [x for x in rest if x in ignored]
+    return [x for x in staged if x in out]
+
+
 def undo_snapshot(cwd: Path) -> dict | None:
     """Before a write run: remember the exact working tree (incl. uncommitted edits) without touching it."""
     rc, top = _git(cwd, "rev-parse", "--show-toplevel")
@@ -2058,7 +2075,8 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     restore = [x for x in restore if x not in added]
     staged_pairs = {n: r for n, r in staged_pairs.items() if n in unstage and r in restore}
     pairs.update(staged_pairs)
-    new_files = sorted({*new_files, *(x for x in unstage if x not in staged_pairs and x not in before_untracked)})
+    kept_as_is = _maybe_there_before(repo, [x for x in unstage if x not in staged_pairs], before_untracked)
+    new_files = sorted({*new_files, *(x for x in unstage if x not in staged_pairs and x not in kept_as_is)})
     aliases = {n: r for n, r in pairs.items() if n != r}
     back = sorted(set(pairs.values()) & set(restore))          # out of the index now: the checkout re-adds them
     # what --apply still takes although nobody can say it is the run's own
@@ -2118,14 +2136,14 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
                            f"is still on disk): {_names(back)}")
     if unstage:                                   # #896: what --apply does with each of them
         moved_new = [x for x in unstage if x in new_files]
-        kept_as_is = [x for x in unstage if x not in new_files and x not in staged_pairs]
         said = [f"in the git index now but not before the run, so there is nothing to put back: --apply takes them "
                 f"out of the index: {_names(unstage)}"]
         if moved_new:
             said.append(f"new from the run, also moved aside with the other new files: {_names(moved_new)}")
         if kept_as_is:
-            said.append("untracked before the run, left on disk as they are (undo has no copy of them from before the "
-                        f"run, so a change the run made in them stays): {_names(kept_as_is)}")
+            said.append("untracked before the run, or ignored by git so that whether they were there before cannot be "
+                        "told: left on disk as they are (undo has no copy of them from before the run, so a change the "
+                        f"run made in them stays): {_names(kept_as_is)}")
         if staged_pairs:
             said.append("another spelling of a tracked file that is put back, only that index entry goes: "
                         f"{_names(sorted(staged_pairs))}")
@@ -2262,8 +2280,10 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         made = {n for e in ends or [] for n in _names_of(e["untracked"])} - before_untracked
         new_left = [x for x in late_tracked if x in made and x not in carried]
         done = {"ts": time.time(), "wrong": wrong}
+        # `left_untracked` (#896): taken out of the index only, left on disk, maybe with the run's change still in them
         done.update({k: v for k, v in (("not_undone", carried), ("not_moved", not_moved),
-                                       ("not_restored", not_restored), ("new_left", new_left)) if v})
+                                       ("not_restored", not_restored), ("new_left", new_left),
+                                       ("left_untracked", kept_as_is)) if v})
         (p.runs / run_id / "undone.json").write_text(json.dumps(done), encoding="utf-8")
         ledger.append_event(p, {"type": "undo", "run_id": run_id, "reason": "undone", "wrong": wrong,
                                 "ts": time.time()})
@@ -2272,7 +2292,8 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
             # from this run's own record, so the file stays true about it. The page reads these lists to say "partly
             # undone"; a later undo does not read them, so no file decision hangs on them (#943, #969). They are the
             # whole group's lists, not this run's alone: `lists_scope` says so (written only when there is a list)
-            kept = {k: v for k, v in done.items() if k in ("not_undone", "not_moved", "not_restored", "new_left")}
+            kept = {k: v for k, v in done.items() if k in ("not_undone", "not_moved", "not_restored", "new_left",
+                                                                 "left_untracked")}
             (p.runs / other / "undone.json").write_text(
                 json.dumps({"ts": time.time(), "wrong": False, "undone_with": run_id, **kept,
                             **({"lists_scope": "group"} if kept else {})}), encoding="utf-8")

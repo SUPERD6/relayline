@@ -641,7 +641,7 @@ def _undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
     return False, {"undone": float(ts), **({"undo_left": left} if left else {})}
 
 
-UNDO_LISTS = ("not_undone", "not_moved", "not_restored", "new_left")    # what undone.json says was not taken back
+UNDO_LISTS = ("not_undone", "not_moved", "not_restored", "new_left", "left_untracked")    # what undone.json says was not taken back
 UNDO_LIST_MAX = 30                 # files named in the page's undo confirm box and partial-undo note
 
 
