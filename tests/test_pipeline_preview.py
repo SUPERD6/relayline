@@ -198,6 +198,19 @@ def test_the_default_build_takes_another_vendor_that_is_there(repo, have):
     assert not lineup(repo, "code").ok
 
 
+@pytest.mark.parametrize("only", ["codex", "claude"])
+def test_with_one_vendor_the_default_build_says_what_it_wanted_and_how_to_go_on(repo, have, only):
+    have(only)
+    x = lineup(repo, "code", only)
+    build = x.seats[1]
+    assert not x.ok and build.rung == ""
+    assert build.source == f"default: another vendor than the lead ({only})"
+    assert "is not installed" in build.problem
+    assert build.problem.endswith("Fix: set `use` on this stage in a preset of your own, or "
+                                  "`ccx roles set build <agent>:<model>:<effort>`")
+    assert [s.problem for s in (x.seats[0], x.seats[2])] == ["", ""]
+
+
 def test_who_leads_is_needed_only_when_a_stage_falls_back(repo, have):
     x = lineup(repo, "code", "user")
     assert not x.ok and all("add --from" in s.problem or "not settled" in s.problem for s in x.seats)
@@ -287,7 +300,9 @@ def test_a_model_the_list_leaves_out_is_said_in_the_preview_and_nothing_starts(r
     x = lineup(repo, "code")
     assert not x.ok and len(x.problems) == 1
     assert "codex:gpt-6.1-sol is not in security.allowed_models (codex allows: gpt-6-luna)" in x.problems[0]
-    stages('{ kind = "build", use = "codex:gpt-6-luna:low" }')
+    conf('[security]\nallowed_models = ["codex:gpt-6-luna"]\n'
+         '[presets.t]\nstages = [{ kind = "build", use = "codex:gpt-6-luna:low" }]\n')
+    assert lineup(repo).ok, lineup(repo).problems          # the listed model can start, with the list still on
 
 
 def test_the_list_is_not_a_reason_to_go_on_to_the_next_choice(repo, have):
@@ -334,7 +349,7 @@ class TestCommand(WayEnv):
         return json.loads(r.stdout)
 
     def nothing_ran(self):
-        self.assertEqual([c for c in self.calls() if c.get("prompt")], [])
+        self.assertEqual(self.calls(), [])               # no fake CLI was started (they do not log --version)
         self.assertFalse((self.hub / "ccx" / "runs").exists())
         self.assertFalse((self.hub / "ccx" / "ledger.jsonl").exists())
 
@@ -377,8 +392,19 @@ class TestCommand(WayEnv):
         self.assertTrue(self.way("--preset", "code", "--dry-run", "change x")["can_start"])
         self.nothing_ran()
 
+    def test_routing_mode_off_with_force_does_not_announce_a_delegation(self):
+        conf_ = self.hub / "ccx" / "tiers.toml"
+        conf_.parent.mkdir(parents=True, exist_ok=True)
+        conf_.write_text('[routing]\nmode = "off"\n', encoding="utf-8")
+        r = self.ccx("way", "--from", "claude", "--cwd", str(self.work), "--preset", "code", "--force", "change x")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertFalse(json.loads(r.stdout)["ran"])
+        self.assertNotIn("delegates this one anyway", r.stderr)
+        self.nothing_ran()
+
     def test_options_that_pick_who_or_read_records_are_refused(self):
         for args, word in ((("--risk", "low"), "--risk"), (("--risk=critical",), "--risk"),
+                           (("--risk=low",), "--risk"), (("--ri", "low"), "--risk"),
                            (("--with", "codex"), "--with"), (("--stats",), "--stats")):
             out = self.way("--preset", "code", *args, "--dry-run", "change x", code=3)
             self.assertIn(word, out["error"])

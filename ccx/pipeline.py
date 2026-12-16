@@ -219,6 +219,8 @@ class _Settle:
         skipped: list[str] = []
         for choice in choices:
             names, what, none_why = self.names(kind, choice["agent"])
+            if source == "default" and what:
+                seat = replace(seat, source=f"default: {what}")          # said also when no one there can start
             if not names:
                 skipped.append(none_why)
                 continue
@@ -238,11 +240,13 @@ class _Settle:
                 if why:
                     skipped.append(why)
                     continue
-                if source == "default" and what:
-                    seat = replace(seat, source=f"default: {what}")
                 return replace(seat, agent=agent, model=model, effort=effort, skipped=tuple(skipped),
                                problem=self.not_allowed(agent, model, effort, kind))
-        return replace(seat, skipped=tuple(skipped), problem="; ".join(skipped))
+        problem = "; ".join(skipped)
+        if source == "default" and kind == "build":         # it wanted another vendor than the lead: how to go on
+            problem += (". Fix: set `use` on this stage in a preset of your own, or "
+                        "`ccx roles set build <agent>:<model>:<effort>`")
+        return replace(seat, skipped=tuple(skipped), problem=problem)
 
     def not_allowed(self, agent: str, model: str, effort: str, kind: str) -> str:
         """security.allowed_models (#1059) for the seat that was picked. Said here rather than skipped over: a list of

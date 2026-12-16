@@ -56,7 +56,8 @@ def _preset(a, p) -> int:
     cfg = load_config(p)
     if not a.dry_run:
         from .delegation import _refused_off  # routing.mode=off, as for every other way
-        if _refused_off(p, cfg, a, "ccx way"):
+        # with --force it would announce a delegation to stderr; nothing is delegated here either way
+        if not a.force and _refused_off(p, cfg, a, "ccx way"):
             return 0
         pipeline.load(cfg, a.preset)          # a mistyped preset is said now, not after the next version ships
         _out({"preset": a.preset, "experimental": True, "ran": False,
