@@ -889,6 +889,18 @@ model without a known price is refused, since its spend couldn't be counted agai
 a quota fallback or as a reviewer on their own; only DeepSeek through Claude Code is in automatic routing (it has
 calibration and prices), the others need `--provider` / `--to` until they are calibrated.
 
+**Antigravity CLI (`agy`, experimental).** Sub-agent only, written from Google's pages and tested with a stand-in;
+never run with a real `agy`, so treat every line here as to be checked. Install and sign in to `agy` yourself, take a
+model slug from `agy models`, then `ccx run "task" --to antigravity --model <slug>`. No model is built in: without
+`--model`, add `antigravity = { model = "<slug>", effort = "default" }` rows under `[tiers.T1]` .. `[tiers.T4]` in your
+own tiers.toml; until then it is not picked on its own. A read run passes `--mode plan --sandbox` (plan is not a
+read-only guarantee). A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
+`--dangerously-skip-permissions` approves everything. `auto` needs the CLI's terminal sandbox and a personal account,
+and it also edits other git repositories outside the task's folder; set
+`[permissions.antigravity] write = ["--mode", "accept-edits"]` to keep edits inside it. A tool call that is not approved
+is denied while `agy` still exits 0, so give write tasks a `--check`. An API-key setup (`GEMINI_API_KEY`) needs that
+name in `security.env_pass`.
+
 ## Experimental, measured, not recommended
 
 These options remain available for reproduction, but are not recommended for routine use: the measured

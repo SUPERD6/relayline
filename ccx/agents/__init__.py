@@ -11,7 +11,7 @@ import time
 
 from .base import Adapter
 
-NAMES = ("codex", "claude", "gemini", "dsh")
+NAMES = ("codex", "claude", "gemini", "dsh", "antigravity")
 
 
 def get(name: str) -> Adapter:

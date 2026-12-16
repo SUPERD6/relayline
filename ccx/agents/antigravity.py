@@ -1,0 +1,176 @@
+"""Antigravity CLI (Google, `agy`). EXPERIMENTAL: written from the official pages and tested with a stand-in only,
+never run with a real `agy` (the real-machine check is issue #613). Checked on 2026-12-16 against
+antigravity.google/docs/{cli/headless, cli/reference, cli/modes, permissions, install, getting-started, changelog}
+(latest CLI in the changelog: 1.5.31, 2026-12-15):
+
+  agy --input-format stream-json --output-format stream-json --json-schema <file> --model <slug> [--effort E]
+      --mode plan --sandbox | --mode auto   [--conversation <id>]
+  stdin: one line {"event":"user","message":{"content": ...}}; the process exits when stdin is closed.
+  stdout: {"event":"init","conversation_id":...} / {"event":"step_update","step_update":{...,"usage"}} /
+  {"event":"result","result":{conversation_id, status, response, error?, structured_output?, usage{input_tokens,
+  output_tokens, thinking_tokens, cache_read_tokens, total_tokens}}}. status is SUCCESS or one of ERROR, CANCELED,
+  INTERRUPTED, INVALID, WAITING, RUNNING.
+
+Why stdin and not `-p <prompt>`: `-p` takes the prompt only as an argument (1.1.1 stopped reading stdin with it),
+and a brief does not fit a Windows command line. stream-json input is 1.1.15+, `--json-schema` 1.1.8+, `--mode`
+honoured headless 1.1.12+, an unknown `--conversation` id fails instead of silently starting a new one 1.5.20+
+(1.5.31 is what this file assumes).
+
+Not verified (the pages do not say; #613): that --json-schema, --mode and --conversation behave the same with
+stream-json input; the text of the permission notice on stderr and of a quota error; whether a resumed
+conversation's usage counts earlier processes too. Token buckets are read from the pages' examples: input_tokens
+excludes cache_read_tokens (a later turn has 278 input, 30214 cache read) and output_tokens includes
+thinking_tokens (total = input + output).
+
+Permissions (config [permissions.antigravity]): `--mode` is always passed, because without it the CLI follows the
+person's settings.json (since 1.5.7 that means auto). A tool call that needs approval is soft-denied headless:
+the run goes on and exits 0, so ccx's own result check (--check, "no_changes"), not the exit code, says whether a
+write happened. read = plan + --sandbox: plan is NOT a read-only guarantee (the page says it adds a /plan prefix,
+and the person's allow rules or "always-proceed" still apply). write = auto, not accept-edits (which denies every
+command, tests included) and not --dangerously-skip-permissions (approves everything). auto needs the terminal
+sandbox and a personal account (Windows: 11 24H2+, CLI 1.4.4+); without it the CLI warns on stderr and runs in
+default mode, where writes may be denied. auto also approves edits in other version-controlled repositories
+outside the task's folder (1.5.14+): set write to ["--mode", "accept-edits"] to keep edits inside it.
+
+Model: no slug is built in (they change often); pass --model, or add [tiers.*] antigravity = {...} rows in your own
+tiers.toml with slugs from `agy models`. A slug that ends in -low .. -max carries its effort: --effort is then not
+passed, and so it is not passed either for an effort the CLI does not know ("default")."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+from ..config import RESULT_SCHEMA, loads_deep_safe
+from ..runners import Invocation, Outcome, _json_from_text, classify, find_bin, usage_dict, which
+from .base import Adapter
+from .modelargs import finder
+
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+BIN_ENV = "CCX_ANTIGRAVITY_BIN"
+
+
+def locate_agy() -> str | None:
+    """The CLI's command is `agy`, not the agent's name (and an `antigravity` command may be the IDE's launcher, so
+    that one is never used here): PATH first, then where the official installer puts it."""
+    found = which("agy")
+    if found or os.environ.get("CCX_NO_LOCATE"):
+        return found
+    if os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA")
+        cand = Path(local) / "agy" / "bin" / "agy.exe" if local else None
+    else:
+        cand = Path.home() / ".local" / "bin" / "agy"
+    return str(cand) if cand and cand.is_absolute() and cand.is_file() and os.access(cand, os.X_OK) else None
+
+
+def agy_argv() -> list[str]:
+    """argv prefix. CCX_ANTIGRAVITY_BIN wins (it may be a .py stand-in)."""
+    b = find_bin("antigravity") if os.environ.get(BIN_ENV) else locate_agy()
+    if not b:
+        raise FileNotFoundError(f"Antigravity CLI (agy) not found. Install it or set {BIN_ENV}.")
+    if b.endswith(".py"):
+        import sys
+        return [sys.executable, b]
+    return [b]
+
+
+def antigravity_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,
+                           run_dir: Path, resume_id: str | None = None, lean: bool = False) -> Invocation:
+    # the schema goes into the prompt too: whether --json-schema holds with stream-json input is not verified
+    body = prompt + "\n\nYour final message must be only the JSON result object. JSON schema:\n" \
+        + RESULT_SCHEMA.read_text(encoding="utf-8")
+    argv = [*agy_argv(), "--input-format", "stream-json", "--output-format", "stream-json",
+            "--json-schema", str(RESULT_SCHEMA), "--model", model]
+    if effort in EFFORTS and model.rsplit("-", 1)[-1] not in EFFORTS:
+        argv += ["--effort", effort]
+    argv += perm
+    if resume_id:
+        argv += ["--conversation", resume_id]
+    line = json.dumps({"event": "user", "message": {"content": body}})
+    return Invocation(argv, line + "\n", cwd, None)
+
+
+def _usage(u: dict) -> tuple[int, int, int]:
+    def n(key: str) -> int:
+        v = u.get(key)
+        return v if isinstance(v, int) else 0
+    return n("input_tokens"), n("cache_read_tokens"), n("output_tokens")
+
+
+def parse_antigravity(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> Outcome:
+    out = Outcome(ok=False)
+    result, text, steps = None, [], [0, 0, 0]
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = loads_deep_safe(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        kind = ev.get("event")
+        if kind == "init":
+            out.session_id = ev.get("conversation_id") or out.session_id
+        elif kind == "step_update" and isinstance(ev.get("step_update"), dict):
+            s = ev["step_update"]
+            out.session_id = s.get("conversation_id") or out.session_id
+            if s.get("step_type") == "agent_response" and isinstance(s.get("text_delta"), str):
+                text.append(s["text_delta"])
+            if isinstance(s.get("usage"), dict):
+                steps = [a + b for a, b in zip(steps, _usage(s["usage"]))]
+        elif kind == "result" and isinstance(ev.get("result"), dict):
+            result = ev["result"]
+        elif kind is None and "status" in ev and "conversation_id" in ev:
+            result = ev                     # the single-object envelope (--output-format json, e.g. an early error)
+    result = result or {}
+    out.session_id = result.get("conversation_id") or out.session_id
+    usage = result.get("usage")
+    fresh, cached, made = _usage(usage) if isinstance(usage, dict) else steps   # killed: what the steps reported
+    out.usage = usage_dict(fresh=fresh, cached=cached, out=made)
+    response = result.get("response")
+    out.raw_text = response if isinstance(response, str) and response else "".join(text)
+    structured = result.get("structured_output")
+    out.result = structured if isinstance(structured, dict) else _json_from_text(out.raw_text)
+    status = result.get("status")
+    out.ok = rc == 0 and status == "SUCCESS" and out.result is not None
+    if not out.ok:
+        error = str(result.get("error") or "")
+        noted = [x.strip() for x in stderr.splitlines() if "AGY_ERROR" in x]
+        out.error = (error or (noted[-1] if noted else "") or stderr.strip()[-800:]
+                     or (f"status {status}" if status else f"exit code {rc}"))
+        out.kind = classify(error or " ".join(noted))
+        # stderr also carries progress and permission notices: read it only when the CLI did not report success
+        if out.kind == "error" and status != "SUCCESS":
+            out.kind = classify(stderr)
+        said = (error + " " + ("" if status == "SUCCESS" else stderr)).lower()
+        if "authentication required" in said:   # the headless page's wording; no classify() hint matches it
+            out.kind = "auth"
+        out.auth_problem = out.kind == "auth"
+    return out
+
+
+def antigravity_home() -> Path:
+    return Path.home() / ".gemini" / "antigravity-cli"
+
+
+# Model arguments (#1081, security.allowed_models): `--model <slug>` / `--model=<slug>`; the pages list no short form
+MODEL_ARGS = finder(long=("--model",))
+
+ADAPTER = Adapter(
+    name="antigravity", vendor="google", support="community", tested_version="1.5.31",
+    build=antigravity_invocation, parse=parse_antigravity,
+    # `agy login --status` (1.5.28+) would answer this, but doctor runs it on find_bin("antigravity"), which can be
+    # the IDE's `antigravity` launcher rather than agy (#1199): not set until the binary name is the adapter's to give.
+    # Until then a signed-out CLI shows on its first run ("authentication required" -> kind auth)
+    login_argv=None,
+    home=antigravity_home,
+    session_files="not read by ccx yet (experimental adapter, #612)",
+    lead_events=None,
+    context_file="AGENTS.md", start_hook=None,
+    permissions="experimental; --mode plan --sandbox | --mode auto (config [permissions.antigravity])",
+    can_lead=False, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=False,
+    live_cost=False, turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
+)
