@@ -105,7 +105,7 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
    看第 11 步）。不给任何一种活固定配哪家；按下面的顺序定，先答上的算：
    1. 用户这次点名的：那一家，`"by": "person"`；
    2. 用户让你记下的偏好：`ccx roles`（项目的 `.ccx/roles.toml` 优先于 hub 的），一种活一个角色，名字由用户定（`build`、
-      `review`、`ui`、`backend`、`docs` 等）；用角色里的那一家，`"by": "role"`；`other` 指和做这块活的那家不同的一家；
+      `review`、`ui`、`backend`、`docs` 等）；用角色里的那一家，`"by": "role"`；`other`（ccx 里指「不是最近一次 build 运行的那家」）在这里按「不是被审那块的那家」理解；
    3. 路由：`ccx route --minutes <n> --files <k> --mode write "<这一块>"`（按档位和本机记录）：取 `rung` 的那一家，`rung`
       原样保留，`expected_usd` 写成 `usd`，`"by": "route"`。它给的「自己做」建议这里不适用（用户要的就是分工）；
       `routing_mode: off` 适用（第 1 步）；
@@ -114,8 +114,9 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
    第 1、2 步选中的那家没装（或 `ccx route` 显示没登录）：说一句，按上面的顺序由下一个答案接手；不停下、不报错。只装了一家：
    所有块都给它（它自己的无头会话，检查和回执照旧）。连这一家 ccx 也起不来：用你自带的子 agent，按同一张表做，两个子 agent
    不碰同一个文件。组合随意，例如 Codex 写、Gemini CLI 审，或者 Claude 写界面、Codex 写后端、DeepSeek 审；哪一家当主导都一样走。
-   - 用户说「以后审查都用 X」「写界面以后给 Y」：只记他明说的，`ccx roles set review X:auto`（`ui Y:auto`；他说「这个项目」
-     就加 `--project`），并用一句话告诉他记了什么、`ccx roles` 能看、`ccx roles unset review` 能删。只是从以往运行里看出的习惯：
+   - 用户说「以后审查都用 X」「写界面以后给 Y」：只记他明说的，`ccx roles set review X:auto`（X 用 `ccx agents` 里的小写名字，
+     比如 `gemini`；`ui Y:auto`；他说「这个项目」就加 `--project`），并用一句话告诉他记了什么、`ccx roles` 能看（每行的 `source`
+     说明记在哪）、`ccx roles unset review` 能删（当时加了 `--project` 的也要加）。只是从以往运行里看出的习惯：
      一句话建议，不自己去记；
    - 用户钉了型号或推理强度：队列只保留「哪一家」（#941），要说明型号由路由定。只有不和别的块共用文件、也没有块等它的那一块，
      才可以放到队列外：表里照列、注明在队列外，但交给队列的计划里拿掉它（不拿掉会跑两次）；用
@@ -145,9 +146,11 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
 
 **中途出事**
 - 一块失败：其他块照跑；等它的块显示 `dep_blocked`。补一次：`ccx resume <run_id> "<缺什么>"`（不重派同一份简报）。队列看不到
-  这次续跑，这块仍是失败：等 `ccx q ls` 显示没有 runner，`ccx q done <id> --ok 1`，紧接着 `ccx q accept <id>`（worktree 里的块），
-  再 `ccx q run --bg --max <N>`。或者自己做、再拆。你自己做完的：`ccx q done <id> --ok 1 --note "done by the lead"` 放行等它的块（这也会把那次运行记成做对，
-  要在 note 里写明）。放弃：`ccx q done <id> --ok 0`。
+  这次续跑，这块仍是失败。worktree 里的块：续跑不会提交，先按回执里的 `commit_state.next` 提交（不提交的话 `q accept` 看不到新东西，
+  会当成已经合过而拒绝）；然后等 `ccx q ls` 显示没有 runner，`ccx q done <id> --ok 1`，紧接着 `ccx q accept <id>`，
+  再 `ccx q run --bg --max <N>`。或者自己做、再拆。你自己（在它的 worktree 外）做完的：`ccx q done <id> --ok 1 --note "done by the lead"`
+  放行等它的块（这也会把那次运行记成做对，要在 note 里写明），而且不要 `q accept` 这块（会把失败那次的半成品合到你的版本上；
+  用 `git worktree remove` 删掉它的 worktree，分支留着）。放弃：`ccx q done <id> --ok 0`。
 - 额度或登录停了：`q run` 以 `stopped: backpressure` 结束，不再开新块。告诉用户是哪一家、几点恢复；恢复后 `ccx q run --max 1`
   （崩了或窗口关了用 `ccx q resume`）。单次运行撞额度会自动换另一家试一次。
 - 用户改主意：`ccx q budget 0`（不再开新块），对每个还在跑的 `ccx stop <run_id>`，不要了的块 `ccx q done <id> --ok 0 --note

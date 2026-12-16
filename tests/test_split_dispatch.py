@@ -134,6 +134,54 @@ class TestThreePieces(SplitEnv):
         self.assertFalse((self.work / "ui.txt").exists())
 
 
+class TestLandingWithoutAPassedCheck(SplitEnv):
+    """project-manager section 7, step 10 and "a piece failed" (#1203 review, rounds 1 and 2): a worktree piece with
+    no check lands by a verdict on its run, then `q accept`; a piece that failed writing nothing and was finished by
+    `ccx resume` lands once the resumed work is committed in its worktree, then `q done --ok 1` and `q accept`."""
+
+    def test_unchecked_piece_and_resumed_piece_both_land(self):
+        plan = {"title": "landing", "pieces": [
+            {"id": "plain", "title": "make plain.txt", "minutes": 20, "files": ["plain.txt"], "to": "codex",
+             "brief": "Create plain.txt. WRITE[plain.txt=plain done]"},                 # no check
+            {"id": "fix", "title": "make fix.txt", "minutes": 20, "files": ["fix.txt"], "to": "claude",
+             "brief": "Create fix.txt. FAILONCE", "check": has("fix.txt")},
+            piece("after", "after.txt", deps=("fix",), to="codex")]}
+        r = self.ccx("config", "set", "review.mode", "off")             # no review either: nothing vouches for plain
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        ids = self.dispatch(plan)
+        res = {r["id"]: r for r in self.ran["results"]}
+        self.assertEqual(res[ids["plain"]]["status"], "done")
+        self.assertNotEqual(res[ids["fix"]]["status"], "done")
+        items = self.items()
+        self.assertTrue(items[ids["plain"]].get("worktree") and items[ids["fix"]].get("worktree"), items)
+
+        # no check: q accept wants evidence; a verdict on that run (not `q done`) gives it and releases nothing yet
+        refused = self.ccx("q", "accept", ids["plain"])
+        self.assertIn("not verified", refused.stdout + refused.stderr)
+        self.j("verify", items[ids["plain"]]["run"], "--ok", "1", "--note", "read the diff")
+        self.assertIsNone(self.items()[ids["plain"]].get("verdict"))
+        landed = self.q("accept", ids["plain"])
+        self.assertEqual([x["id"] for x in landed["accepted"]], [ids["plain"]])
+        self.assertEqual((self.work / "plain.txt").read_text(encoding="utf-8"), "plain done")
+
+        # the failed piece: resume it with what was missing; the queue does not see the resume
+        run, wt = items[ids["fix"]]["run"], Path(items[ids["fix"]]["worktree"])
+        r = self.ccx("resume", run, "WRITE[fix.txt=fixed]")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((wt / "fix.txt").exists())
+        self.assertNotEqual(self.items()[ids["fix"]]["status"], "done")
+        # commit the resumed work in its worktree (commit_state.next), then done and at once accept
+        for args in (["add", "fix.txt"], ["commit", "-qm", "resumed fix"]):
+            subprocess.run([*GIT, *args], cwd=wt, check=True, capture_output=True)
+        self.q("done", ids["fix"], "--ok", "1", "--note", "resumed once; read the diff")
+        landed = self.q("accept", ids["fix"])
+        self.assertEqual([x["id"] for x in landed["accepted"]], [ids["fix"]], landed)
+        self.assertEqual((self.work / "fix.txt").read_text(encoding="utf-8"), "fixed")
+        last = self.q("run", "--max", "3")
+        self.assertEqual([x["id"] for x in last["results"]], [ids["after"]])
+        self.assertTrue((self.work / "fix.txt").exists())
+
+
 class TestSameFile(SplitEnv):
     def test_two_pieces_on_one_file_run_one_after_the_other(self):
         plan = {"title": "same file", "pieces": [

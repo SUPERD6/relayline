@@ -25,7 +25,7 @@ the work would be merged into the main branch, or the project's rules require ap
 (the tiers and this machine's record); which vendors are installed. Say "from now on reviews go to Gemini" or "UI work
 goes to Claude" and it records that as a role (`ccx roles set review gemini:auto`; `--project` for this project
 only, which wins over your own), tells you what it recorded, and uses it next time. `ccx roles` shows what is
-recorded, `ccx roles unset <role>` removes it; a habit it only notices in past runs is suggested, never recorded by
+recorded, `ccx roles unset <role>` removes it (`--project` for one recorded with it); a habit it only notices in past runs is suggested, never recorded by
 itself. A vendor that is not installed is said in a line and replaced by one that is; reviews go to another vendor
 when there is one, otherwise to a fresh session of the same vendor, marked as not cross-vendor. Any mix works,
 including none with Claude (Codex builds, Gemini CLI reviews; Gemini CLI is a sub-agent adapter not run for real).

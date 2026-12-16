@@ -121,6 +121,11 @@ class TestSection7(unittest.TestCase):
     def test_no_fixed_vendor_for_a_kind_of_work(self):
         fixed = re.compile(r"(review|审查|审|code|写代码|build|写)\S{0,6}\s?(with|by|go(?:es)? to|用|给|交给)\s?"
                            r"(Claude|Codex|Gemini|DeepSeek)\b(?!\s*(来审|写))", re.I)
+        vendor_first = re.compile(r"\b(Claude|Codex|Gemini(?: CLI)?|DeepSeek)\s?(审查|来审|审|reviews?|writes?|builds?|写)",
+                                  re.I)
+        self.assertTrue(vendor_first.search("Codex writes, Claude reviews"))     # the patterns catch what they should
+        self.assertTrue(vendor_first.search("界面交给 Claude 审查"))
+        self.assertTrue(fixed.search("Reviews go to Codex"))
         for n in NAMES:
             for file in ("SKILL.md", "README.zh.md"):
                 path = SKILLS / n / file
@@ -128,6 +133,11 @@ class TestSection7(unittest.TestCase):
                     continue
                 body = re.sub(r"[「\"“][^」\"”]*[」\"”]", "", path.read_text(encoding="utf-8"))   # the person's quoted words
                 self.assertIsNone(fixed.search(body), f"{n}/{file}: {fixed.search(body)}")
+                # vendor first ("Codex writes, Claude reviews", "Claude 审查"): only inside the one sentence that
+                # lists sample mixes on purpose
+                mixes = re.sub(r"The split can be any mix.*?works the same way\.|组合随意.*?都一样走。", "", body,
+                               flags=re.S)
+                self.assertIsNone(vendor_first.search(mixes), f"{n}/{file}: {vendor_first.search(mixes)}")
 
     def test_l1_yes_is_written_where_the_level_is(self):
         self.assertIn("a sentence asking for the work to be split up and done (section 7) is that yes",
@@ -177,7 +187,8 @@ class TestSplitTable(unittest.TestCase):
         self.assertNotIn("$nan", t)
 
     def test_json_mode_is_unchanged(self):
-        """Without --table the output is byte for byte what main's split_plan.py prints (#1200 review N3)."""
+        """Without --table the output is byte for byte what main's split_plan.py prints (#1200 review N3). A check
+        for before the merge: a shallow CI checkout has no main and skips it, and after the merge main is this file."""
         for ref in ("main", "origin/main"):                         # a shallow CI checkout may have neither
             old = subprocess.run(["git", "show", f"{ref}:skills/task-split/scripts/split_plan.py"],
                                  capture_output=True, text=True, encoding="utf-8", cwd=SPLIT.parents[3])

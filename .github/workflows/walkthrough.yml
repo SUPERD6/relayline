@@ -22,6 +22,7 @@ on:
       - "tests/fakes/fake_claude.py"
       - "tests/fakes/fake_codex.py"
       - "tests/fakes/fake_log.py"
+      - "tests/fakes/fake_marks.py"
       - ".github/workflows/walkthrough.yml"
   pull_request:
     paths:
@@ -38,6 +39,7 @@ on:
       - "tests/fakes/fake_claude.py"
       - "tests/fakes/fake_codex.py"
       - "tests/fakes/fake_log.py"
+      - "tests/fakes/fake_marks.py"
       - ".github/workflows/walkthrough.yml"
   workflow_dispatch:
   schedule:

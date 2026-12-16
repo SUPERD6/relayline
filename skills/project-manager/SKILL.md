@@ -159,7 +159,7 @@ asking again; only what step 7 lists stops you.
    1. what the person said this time: that vendor, `"by": "person"`;
    2. what they asked you to remember: `ccx roles` (a project's `.ccx/roles.toml` wins over the hub's), one role per
       kind of work with a name the person chose (`build`, `review`, `ui`, `backend`, `docs`, ...); the role's
-      vendor, `"by": "role"`; `other` is a vendor other than the one that built the piece it works on;
+      vendor, `"by": "role"`; `other` (in ccx: not the vendor of the last build run) you read here as not the vendor of the piece it reviews;
    3. routing: `ccx route --minutes <n> --files <k> --mode write "<the piece>"` (the tiers and what this machine has
       recorded): the vendor of its `rung`, `rung` as it is, `expected_usd` as `usd`, `"by": "route"`. Its
       do-it-yourself advice does not apply here (the person asked for the split); `routing_mode: off` does (step 1);
@@ -171,8 +171,10 @@ asking again; only what step 7 lists stops you.
    the same table, never two on one file. The split can be any mix, e.g. Codex builds and Gemini CLI reviews, or
    Claude builds the UI, Codex the backend and DeepSeek reviews; a lead from any vendor works the same way.
    - "以后审查都用 X" / "写界面以后给 Y" / "from now on reviews go to X": record it, only what they said:
-     `ccx roles set review X:auto` (`ui Y:auto`; add `--project` when they said "in this project"), and tell them in
-     a line what was recorded, that `ccx roles` shows it and `ccx roles unset review` removes it. A habit you only
+     `ccx roles set review X:auto` (X as `ccx agents` names it: lowercase, e.g. `gemini`; `ui Y:auto`; add
+     `--project` when they said "in this project"), and tell them in a line what was recorded, that `ccx roles` shows
+     it (each row's `source` says where) and `ccx roles unset review` removes it (with `--project` for one recorded
+     with it). A habit you only
      notice in past runs: suggest it in a line, never set it yourself;
    - a model or effort the person pinned: the queue keeps only the vendor (#941), so say the model is routing's. Only
      a piece that shares no file and that nothing waits on may go outside the queue: keep it in the table, marked
@@ -211,11 +213,13 @@ asking again; only what step 7 lists stops you.
 
 **When something goes wrong**
 - A piece failed: the others go on; what waits on it shows `dep_blocked`. Once: `ccx resume <run_id> "<what is
-  missing>"` (never the same brief again). The queue does not see the resume, so the piece stays failed: once
-  `ccx q ls` shows no runner, `ccx q done <id> --ok 1` and at once `ccx q accept <id>` (a worktree piece), then
-  `ccx q run --bg --max <N>`. Or do it yourself, or split it. Done by you:
-  `ccx q done <id> --ok 1 --note "done by the lead"` releases what waits (it records that run as right too: say so in
-  the note). Given up: `ccx q done <id> --ok 0`.
+  missing>"` (never the same brief again). The queue does not see the resume, so the piece stays failed. A worktree
+  piece: a resumed run does not commit, so first commit as its receipt's `commit_state.next` says (else `q accept`
+  sees nothing new and refuses it as already in); then, once `ccx q ls` shows no runner, `ccx q done <id> --ok 1`
+  and at once `ccx q accept <id>`, then `ccx q run --bg --max <N>`. Or do it yourself, or split it. Done by you
+  (outside its worktree): `ccx q done <id> --ok 1 --note "done by the lead"` releases what waits (it records that
+  run as right too: say so in the note), and never `q accept` that piece (it would merge the failed run's partial
+  work over yours; `git worktree remove` its worktree, the branch stays). Given up: `ccx q done <id> --ok 0`.
 - A quota or login stop: `q run` ends with `stopped: backpressure` and starts nothing new. Tell the person which
   vendor and when it resets; then `ccx q run --max 1` (after a crash or a closed window: `ccx q resume`). One run that
   hits a quota retries once on the other vendor by itself.
