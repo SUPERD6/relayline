@@ -94,7 +94,7 @@ def _printed(text: str, agent: str, f: Path) -> str:
         except (OSError, ValueError, AttributeError):
             sid = ""
     before = takeover.took_over_from(paths(), agent, sid) if sid else None
-    if before and before.get("from") in takeover.OTHER and takeover._SESSION_ID.fullmatch(str(before.get("session"))):
+    if before and takeover.known(before.get("from")) and takeover._SESSION_ID.fullmatch(str(before.get("session"))):
         text += (f"\n\n## Before this session\nIt was opened after {before['from']} session {before['session']} "
                  f"stopped mid-task; the original goal may be there: `ccx handoff --from-transcript {before['from']} "
                  f"--session {before['session']} --to any --print`")

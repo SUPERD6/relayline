@@ -1,0 +1,183 @@
+"""Codex's part of the takeover notice (#1201): its sessions for a folder and where the last turn stands. The shared
+flow is ccx/takeover.py; this file only reads Codex's files.
+
+Files: `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` (the day the session began), the first line's `cwd`.
+Event names, checked against openai/codex main (codex-rs/protocol/src/protocol.rs, codex-rs/rollout/src/policy.rs,
+2026-12-16): `task_started` / `task_complete` (aliases `turn_started` / `turn_complete`), `turn_aborted` with `reason`
+interrupted | replaced | review_ended | budget_limited; `task_complete` and `turn_aborted` may carry `error`; `error`
+events themselves are not written to the rollout. Not yet read from a real usage-limit stop."""
+from __future__ import annotations
+
+import json
+import re
+import time
+from datetime import date, timedelta
+from pathlib import Path
+
+from .. import takeover as tk
+from ..commands.common import CODEX_RUN_VARS
+
+FOLDER_DAYS = 30            # date folders (the day a session began) looked in: a resumed session stays in its own
+MAX_HEADERS = 40            # first lines read before giving up
+NOT_WORK = {"update_plan", "view_image", "web_search", "request_user_input", "list_mcp_resources",
+            "list_mcp_resource_templates", "read_mcp_resource"}    # tool calls that change nothing
+ASK = {"request_user_input"}
+_MARKS = (b'"task_started"', b'"turn_started"', b'"task_complete"', b'"turn_complete"', b'"turn_aborted"')
+
+
+def _files(home: Path, now: float) -> list[tuple[float, int, Path]]:
+    """Sessions written in the last MAX_AGE_S, newest first, from the date folders of the last FOLDER_DAYS days."""
+    base = home / "sessions"
+    first = date.fromtimestamp(now) - timedelta(days=FOLDER_DAYS)
+    folders = [base]                                   # a flat layout: files right under sessions/
+    for y in tk.subdirs(base):
+        if not (y.name.isdigit() and int(y.name) >= first.year):
+            continue
+        for m in tk.subdirs(y):
+            if not (m.name.isdigit() and (int(y.name), int(m.name)) >= (first.year, first.month)):
+                continue
+            for d in tk.subdirs(m):
+                try:
+                    if date(int(y.name), int(m.name), int(d.name)) >= first:
+                        folders.append(d)
+                except ValueError:
+                    continue
+    return tk.recent_files((e for d in folders for e in tk.jsonl_entries(d)), "rollout-", now)
+
+
+def _main(f: Path, here: set[str]) -> str | None:
+    """The session id when f is a main (not ccx-run, not spawned) session in one of these folders."""
+    from ..sessionmeta import header
+    from ..transcript import _resolved
+    from ..usage import codex_parent
+    try:
+        meta = header(f)
+        if not isinstance(meta, dict) or _resolved(meta.get("cwd")) not in here:
+            return None
+        if meta.get("originator") == "codex_exec" or codex_parent(meta):
+            return None
+    except (OSError, ValueError, UnicodeError, AttributeError, TypeError, RecursionError):
+        return None
+    return str(meta.get("id") or meta.get("session_id") or "")
+
+
+def find(folders: list[Path], deadline: float) -> tuple[Path, str, float, int] | None:
+    from ..config import codex_home
+    from ..transcript import _resolved
+    here = {_resolved(x) for x in folders}
+    for mtime, size, f in _files(codex_home(), time.time())[:MAX_HEADERS]:
+        tk.check(deadline)
+        sid = _main(f, here)
+        if sid is not None:
+            return f, sid, mtime, size
+    return None
+
+
+def state(lines: list[str], st: dict | None = None) -> dict:
+    from ..transcript import _user_text
+    st = st or tk.blank()
+    for line in lines:
+        e = tk.parse_line(line)
+        pl = e.get("payload") if isinstance(e, dict) else None
+        if not isinstance(pl, dict):
+            continue
+        kind, typ = e.get("type"), pl.get("type")
+        item = pl.get("item") if isinstance(pl.get("item"), dict) else {}
+        if kind == "event_msg" and typ in ("task_started", "turn_started"):
+            st.update(turn="open", work=False, marks=True, final=None,
+                      key=str(pl.get("turn_id") or e.get("timestamp") or ""))
+        elif kind == "event_msg" and typ in ("task_complete", "turn_complete"):
+            st["marks"] = True
+            if pl.get("error"):
+                st.update(turn="stopped", why=_why(pl["error"]))
+            else:
+                st.update(turn="done", final=pl.get("last_agent_message"))
+        elif kind == "event_msg" and typ == "turn_aborted":
+            st["marks"] = True
+            if pl.get("reason") == "budget_limited":
+                st.update(turn="stopped", why="quota")
+            elif pl.get("reason") != "interrupted" and pl.get("error"):
+                st.update(turn="stopped", why=_why(pl["error"]))
+            else:                                       # the person stopped it, or another turn replaced it
+                st["turn"] = "interrupted"
+        elif kind == "event_msg" and typ == "token_count":
+            st["full"] = _rate_full(pl.get("rate_limits"))
+        elif kind == "event_msg" and typ in ("patch_apply_end", "exec_command_end"):
+            st["work"] = True
+        elif kind == "event_msg" and typ == "item_completed" and item.get("type") in ("CommandExecution", "FileChange"):
+            st["work"] = True
+        elif kind == "response_item" and typ in ("function_call", "custom_tool_call", "local_shell_call"):
+            name = str(pl.get("name") or "")
+            st["work"] = st["work"] or name not in NOT_WORK
+            if name in ASK and st["turn"] == "open":
+                st["turn"] = "asking"
+        elif kind == "response_item" and typ in ("function_call_output", "custom_tool_call_output"):
+            if st["turn"] == "asking":
+                st["turn"] = "open"
+        else:
+            raw = None
+            if kind == "event_msg" and typ == "user_message":
+                raw = pl.get("message")
+            elif kind == "event_msg" and typ == "item_completed" and item.get("type") == "UserMessage":
+                raw = "".join(str(c.get("text") or "") for c in item.get("content") or [] if isinstance(c, dict))
+            elif kind == "response_item" and typ == "message" and pl.get("role") == "user":
+                raw = "".join(str(c.get("text") or "") for c in pl.get("content") or [] if isinstance(c, dict))
+            ask = _user_text(raw) if isinstance(raw, str) else None
+            if ask:
+                st["ask"] = ask
+                if st["turn"] not in ("open", "asking"):    # a turn begun by a message alone gets its own key
+                    st.update(turn="open", work=False, key=tk.digest(f"{st['key']}|{ask}"))
+            else:
+                continue
+        if isinstance(e, dict):
+            tk.stamp(e, st)
+    if st["turn"] == "open" and st["full"]:
+        st.update(turn="stopped", why="quota")
+    # a usage limit that ended the turn with a plain task_complete: no answer, the window full (not seen for real)
+    if st["turn"] == "done" and st["work"] and st["full"] and not (st["final"] or "").strip():
+        st.update(turn="stopped", why="quota")
+    return st
+
+
+def _rate_full(limits) -> bool:
+    if not isinstance(limits, dict):
+        return False
+    for w in (limits.get("primary"), limits.get("secondary")):
+        try:
+            if isinstance(w, dict) and float(w.get("used_percent")) >= 100:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def _why(err) -> str:
+    info = err[:2000] if isinstance(err, str) else json.dumps(err, ensure_ascii=False, default=str)[:2000]
+    return "quota" if re.search(r"usage_limit|spend_limit|budget_limit", info) or tk.looks_like_quota(info) else "error"
+
+
+def _mark(line: bytes) -> bool:
+    e = tk.parse_line(line.decode("utf-8", "replace"))
+    pl = e.get("payload") if isinstance(e, dict) else None
+    return isinstance(pl, dict) and e.get("type") == "event_msg" and pl.get("type") in (
+        "task_started", "turn_started", "task_complete", "turn_complete", "turn_aborted")
+
+
+def read(f: Path, size: int, deadline: float) -> dict:
+    """The file's last TAIL bytes; when they hold no turn mark, the last mark further back (at most SCAN)."""
+    with open(f, "rb") as fh:
+        start, lines = tk.tail(fh, size)
+        st = state(lines)
+        if start and not st["marks"]:
+            at = tk.rfind_back(fh, start, deadline, _MARKS, _mark)
+            if at is not None:
+                st = state(tk.lines_between(fh, max(0, at - tk.WINDOW), min(at + tk.WINDOW, start),
+                                            at - tk.WINDOW <= 0))
+                st = state(lines, st)
+            elif start > tk.SCAN and st["work"] and st["turn"] is None:
+                # the search stopped at SCAN, not at the file's start: one turn longer than SCAN, still going
+                st.update(turn="open", marks=True, key=tk.digest(f.name))
+        return st
+
+
+READER = tk.Reader(find=find, read=read, parent_env=CODEX_RUN_VARS)

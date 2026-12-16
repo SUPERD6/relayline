@@ -463,15 +463,107 @@ class TestStates(Base):
 
     def test_verdicts(self):
         from ccx import takeover as tk
+        from ccx.agents import takeover_claude as cl, takeover_codex as cx
         lines = lambda xs: [json.dumps(x) for x in xs]       # noqa: E731
-        self.assertEqual(tk.verdict(tk.codex_state(lines(codex_lines(*WORK, cwd="x")))), "open")
-        self.assertIsNone(tk.verdict(tk.codex_state(lines(codex_lines(*WORK, DONE_CODEX, cwd="x")))))
-        self.assertIsNone(tk.verdict(tk.codex_state(lines(codex_lines(cwd="x")))))
-        self.assertEqual(tk.verdict(tk.codex_state(lines(codex_lines(*WORK, QUOTA_CODEX, cwd="x")))), "stopped")
+        self.assertEqual(tk.verdict(cx.state(lines(codex_lines(*WORK, cwd="x")))), "open")
+        self.assertIsNone(tk.verdict(cx.state(lines(codex_lines(*WORK, DONE_CODEX, cwd="x")))))
+        self.assertIsNone(tk.verdict(cx.state(lines(codex_lines(cwd="x")))))
+        self.assertEqual(tk.verdict(cx.state(lines(codex_lines(*WORK, QUOTA_CODEX, cwd="x")))), "stopped")
         budget = {"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "budget_limited"}}
-        self.assertEqual(tk.codex_state(lines(codex_lines(*WORK, budget, cwd="x")))["why"], "quota")
+        self.assertEqual(cx.state(lines(codex_lines(*WORK, budget, cwd="x")))["why"], "quota")
         # no turn marks at all in what was read: not understood, not offered
-        self.assertIsNone(tk.verdict(tk.codex_state(lines(WORK))))
-        self.assertEqual(tk.verdict(tk.claude_state(lines(claude_lines(*TOOL)))), "open")
-        self.assertIsNone(tk.verdict(tk.claude_state(lines(claude_lines(*TOOL, DONE_CLAUDE)))))
-        self.assertEqual(tk.verdict(tk.claude_state(lines(claude_lines(*TOOL, QUOTA_CLAUDE)))), "stopped")
+        self.assertIsNone(tk.verdict(cx.state(lines(WORK))))
+        self.assertEqual(tk.verdict(cl.state(lines(claude_lines(*TOOL)))), "open")
+        self.assertIsNone(tk.verdict(cl.state(lines(claude_lines(*TOOL, DONE_CLAUDE)))))
+        self.assertEqual(tk.verdict(cl.state(lines(claude_lines(*TOOL, QUOTA_CLAUDE)))), "stopped")
+
+
+class TestAnotherTool(Base):
+    """The shared flow covers a new tool from its own reader alone (maintainer, 2026-12-16): a made-up third tool is
+    registered with an adapter and a reader for its own made-up format; ccx/takeover.py is not touched."""
+
+    def setUp(self):
+        super().setUp()
+        self.store = Path(self.tmp.name) / "tool3-sessions"
+        self.store.mkdir()
+
+    def reader(self):
+        from ccx import takeover as tk
+        store = self.store
+
+        def find(folders, deadline):
+            here = {str(Path(x).resolve()) for x in folders}
+            for mtime, size, f in tk.recent_files(tk.jsonl_entries(store), "", time.time()):
+                tk.check(deadline)
+                with open(f, encoding="utf-8") as fh:
+                    if json.loads(fh.readline()).get("cwd") in here:
+                        return f, f.stem, mtime, size
+            return None
+
+        def read(f, size, deadline):                    # {"ev": "ask" | "edit" | "read" | "limit" | "done"}
+            st = tk.blank()
+            with open(f, "rb") as fh:
+                for line in tk.tail(fh, size)[1]:
+                    e = tk.parse_line(line) or {}
+                    ev = e.get("ev")
+                    if ev == "ask":
+                        st.update(turn="open", work=False, marks=True, ask=e["text"], key=e["id"])
+                    elif ev == "edit":
+                        st["work"] = True
+                    elif ev == "limit":
+                        st.update(turn="stopped", why="quota")
+                    elif ev == "done":
+                        st["turn"] = "done"
+            return st
+
+        return tk.Reader(find=find, read=read, parent_env=("TOOL3_PARENT",))
+
+    def session(self, *events, sid="tool3-session-0001"):
+        f = self.store / f"{sid}.jsonl"
+        f.write_text("".join(json.dumps(x) + "\n" for x in [{"cwd": self.cwd}, *events]), encoding="utf-8",
+                     newline="")
+        return f
+
+    def notice(self, reader="yes", env=None):
+        import dataclasses
+        import sys
+        import types
+        from unittest import mock
+        from ccx import agents, takeover as tk
+        from ccx.config import paths
+        mod = types.ModuleType("ccx.agents.tool3")
+        mod.READER = self.reader()
+        mod.ADAPTER = dataclasses.replace(agents.get("gemini"), name="tool3", vendor="tool3-vendor",
+                                          takeover="ccx.agents.tool3:READER" if reader else None)
+        with mock.patch.dict(sys.modules, {"ccx.agents.tool3": mod}), \
+                mock.patch.object(agents, "NAMES", (*agents.NAMES, "tool3")), \
+                mock.patch.dict(os.environ, {**self.env, **(env or {})}, clear=True):
+            text = tk.notice("claude", [self.work.resolve()], paths(), hook={})
+            tk.commit(paths())
+            return text
+
+    def test_a_third_tool_is_covered_by_its_own_reader_alone(self):
+        self.session({"ev": "ask", "id": "a1", "text": "port the parser"}, {"ev": "edit"}, {"ev": "limit"})
+        out = self.notice()
+        self.assertIn("tool3's session in this folder stopped mid-task", out)
+        self.assertIn("usage limit", out)
+        self.assertIn("port the parser", out)
+        self.assertIn("--from-transcript tool3 --session tool3-session-0001 --to claude --print", out)
+        self.assertEqual(self.notice(), "")                              # the same stop: once
+
+    def test_the_shared_rules_still_apply_to_it(self):
+        self.session({"ev": "ask", "id": "a1", "text": "port the parser"}, {"ev": "edit"}, {"ev": "done"})
+        self.assertEqual(self.notice(), "")                              # finished
+        self.session({"ev": "ask", "id": "a2", "text": "explain the parser"}, {"ev": "limit"})
+        self.assertEqual(self.notice(), "")                              # no work
+        self.session({"ev": "ask", "id": "a3", "text": "port the lexer"}, {"ev": "edit"})
+        self.assertIn("tool3's session in this folder is mid-task with no finish mark", self.notice(env={
+            "TOOL3_PARENT": ""}))
+        self.session({"ev": "ask", "id": "a4", "text": "port the lexer"}, {"ev": "edit"})
+        self.assertEqual(self.notice(env={"TOOL3_PARENT": "1"}), "")    # tool3 started this process
+
+    def test_a_tool_without_a_reader_is_skipped_quietly(self):
+        self.session({"ev": "ask", "id": "a1", "text": "port the parser"}, {"ev": "edit"}, {"ev": "limit"})
+        self.assertEqual(self.notice(reader=None), "")
+        from ccx.config import paths
+        self.assertFalse((paths().state / "hook-errors.jsonl").exists())
