@@ -29,7 +29,7 @@ python scripts/split_plan.py check plan.json --lanes 3
 
 The template contains `id`, `title`, `minutes`, `depends_on`, `files`, `checkable`, and optional
 `rung`. `check plan.json --table zh` (or `en`) prints the split table the person sees instead of JSON: wave, piece,
-who (`rung`, else `to`/`model`/`effort`, and `by`: person, route or role), what it waits on, files, its `check`, `usd`
+who (`rung`, else `to`/`model`/`effort`, and `by`: person, route or role, a preference saved with `ccx roles`), what it waits on, files, its `check`, `usd`
 (else unknown); under it how many run at once, pieces sharing a file, pieces without a check. A rung with no prior
 does not stop it. The same file goes to `ccx q add --plan` (project-manager section 7). Outputs include waves, critical path, estimates and flags for file clashes, missing
 checks or excessive handoffs. `files` decides which pieces can run in parallel: pieces sharing a file

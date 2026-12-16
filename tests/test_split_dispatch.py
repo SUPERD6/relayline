@@ -163,3 +163,36 @@ class TestOneVendor(SplitEnv):
         self.assertEqual({it["status"] for it in self.items().values()}, {"done"})
         self.assertTrue(all((self.work / n).exists() for n in ("api.txt", "ui.txt", "docs.txt")))
         self.assertEqual(set(ids), {"api", "ui", "docs"})
+
+
+class TestNoClaude(SplitEnv):
+    def test_codex_and_gemini_only_with_a_saved_review_preference(self):
+        """No Claude installed: Codex builds, Gemini CLI reviews because the person once said "以后审查都用 gemini"
+        (recorded with `ccx roles set`), and a saved UI preference for the missing Claude falls through to routing."""
+        self.env["CCX_CLAUDE_BIN"] = "no-claude-cli-here"         # a bare name not on PATH: not installed
+        self.j("roles", "set", "review", "gemini:auto")
+        self.j("roles", "set", "ui", "claude:auto", "--project")
+        roles = {r["name"]: r["agent"] for r in self.j("roles")["roles"]}
+        self.assertEqual(roles, {"review": "gemini", "ui": "claude"})
+        rows = {r["agent"]: r for r in self.j("agents")["agents"]}
+        self.assertFalse(rows["claude"]["installed"])                # the saved UI pick cannot be used ...
+        self.assertTrue(rows["codex"]["installed"] and rows["codex"]["can_work"])
+        self.assertTrue(rows["gemini"]["installed"] and rows["gemini"]["can_work"])
+        ui = self.j("route", "--minutes", "20", "--mode", "write", "make ui.txt")
+        self.assertTrue(ui["rung"].startswith("codex:"), ui["rung"])  # ... so routing among the installed ones takes it
+        plan = {"title": "no claude", "pieces": [
+            piece("api", "api.txt", to="codex", by="route"),
+            piece("ui", "ui.txt", to="codex", by="route"),
+            {"id": "rev", "title": "review api and ui", "minutes": 10, "mode": "read", "to": "gemini", "by": "role",
+             "depends_on": ["api", "ui"], "files": [],
+             "brief": "Review the changes made for api and ui against their tasks; list must-fix items."}]}
+        t = self.table(plan)
+        self.assertIn("| 2 | rev | review api and ui | gemini (your saved preference) | api, ui |", t)
+        ids = self.dispatch(plan)
+        self.assertEqual({r["id"] for r in self.ran["results"]}, {ids["api"], ids["ui"]})
+        self.q("accept", "--all-ready")
+        last = self.q("run", "--max", "3")
+        self.assertEqual([r["id"] for r in last["results"]], [ids["rev"]])
+        self.assertEqual(self.agents(), {ids["api"]: "codex", ids["ui"]: "codex", ids["rev"]: "gemini"})
+        self.assertEqual({it["status"] for it in self.items().values()}, {"done"})
+        self.assertFalse(any(c["agent"] == "claude" for c in self.calls()))

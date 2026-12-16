@@ -270,7 +270,7 @@ def check(plan: dict, lanes: int, strict: bool = True) -> dict:
 WORDS = {
     "en": {"head": ("Wave", "Piece", "What", "Who (picked by)", "Waits on", "Files", "Done when", "Est. cost"),
            "auto": "routed when it starts", "none": "—", "nocheck": "no check", "unknown": "unknown",
-           "by": {"person": "you", "route": "route", "role": "role", "self": "me"},
+           "by": {"person": "you", "route": "route", "role": "your saved preference", "self": "me"},
            "at_once": "At most {n} at once (lanes {lanes}; widest wave without a shared file: {w}).",
            "total": "Total est. cost: {usd}.", "total_part": "Total est. cost: at least {usd}, the rest unknown.",
            "clash": "{a} and {b} both edit {files}: they run one after the other, never side by side.",
@@ -278,7 +278,7 @@ WORDS = {
            "path": "Critical path: {path} (about {m} min of work)."},
     "zh": {"head": ("批", "块", "做什么", "谁做（谁定的）", "等谁", "改哪些文件", "怎么算做完", "预计费用"),
            "auto": "开跑时路由选", "none": "—", "nocheck": "没有检查", "unknown": "未知",
-           "by": {"person": "你", "route": "路由", "role": "角色", "self": "我"},
+           "by": {"person": "你", "route": "路由", "role": "你记下的偏好", "self": "我"},
            "at_once": "同一时间最多 {n} 块（并行上限 {lanes}；不共用文件的最宽一批：{w}）。",
            "total": "预计总费用：{usd}。", "total_part": "预计总费用：至少 {usd}，其余未知。",
            "clash": "{a} 和 {b} 都改 {files}：先后跑，不同时跑。",

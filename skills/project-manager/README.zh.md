@@ -81,7 +81,7 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
 **这句话算不算要分工？** 要的是拆开**并且**做出结果，不只是一份计划：
 - 算，你来拆：「这个项目分工去做」「分工下去做」「几个一起做」「找几个人并行做完」「把这个文件拆成几个模块，分给几个人做」、
   "split this up and get it done"、"run it with a few agents in parallel"、"farm it out"；
-- 算，用户点名怎么分：「拆成 4 个子会话，Codex 写后端，Claude 写界面，最后互相审」、"split it in three: Codex does the
+- 算，用户点名怎么分：「拆成 4 个子会话，Codex 写后端，Claude 写界面，最后互相审」「全部给 Codex 写，Gemini 来审」、"split it in three: Codex does the
   API, Claude the UI"。块数、谁做什么、先后都照他说的；做不到的（某家没装、他点的两块改同一个文件、钉了型号或推理强度：
   第 5 步）当场说清楚，在表里写上换成什么；
 - 不算：只问（「怎么拆比较好？」"how should I split this?"「先给我个分工表看看，别动手」：用 task-split，只出计划）；
@@ -99,19 +99,27 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
    也不能 `ccx q accept`：告诉用户），以及 `ccx q ls`（上次拆剩的块会一起跑；已有一个 runner 在跑；预算已经花掉多少）。
 4. 拆（task-split）：`pieces` 里每块写 `id`、`title`、`brief`（用户对这一块的原话、已知的路径、检查）、`minutes`、
    `depends_on`、`files`、`check`、`mode`。不到 10 分钟的块并到邻块。只剩一块：不出表，派一次（agent-delegate）或自己做。
-5. 每块谁做，写进它的 `to`（队列只在这一家里选型号，表才和实际一致）：
-   - 用户点名的：那一家，`"by": "person"`；
-   - 其余：`ccx route --minutes <n> --files <k> --mode write "<这一块>"`，取 `rung` 的那一家写进 `to`，`rung` 原样保留，
-     `expected_usd` 写成 `usd`，`"by": "route"`。它给的「自己做」建议这里不适用（用户要的就是分工）；`routing_mode: off`
-     适用（第 1 步）。配了角色表（`ccx roles`）：用角色对应的那一家；
-   - 没装的那家不会出现在 route 的 `quota_routing.candidates` 里：`to` 改成装了的那家，在表里写明。只装了一家：所有块都给它
-     （它自己的无头会话，检查和回执照旧）。连这一家 ccx 也起不来：用你自带的子 agent，按同一张表做，两个子 agent 不碰同一个文件；
+5. 每块谁做，写进它的 `to`（队列只在这一家里选型号，表才和实际一致）。不给任何一种活固定配哪家；按下面的顺序定，先答上的算：
+   1. 用户这次点名的：那一家，`"by": "person"`；
+   2. 用户让你记下的偏好：`ccx roles`（项目的 `.ccx/roles.toml` 优先于 hub 的），一种活一个角色，名字由用户定（`build`、
+      `review`、`ui`、`backend`、`docs` 等）；用角色里的那一家，`"by": "role"`；`other` 指和做这块活的那家不同的一家；
+   3. 路由：`ccx route --minutes <n> --files <k> --mode write "<这一块>"`（按档位和本机记录）：取 `rung` 的那一家，`rung`
+      原样保留，`expected_usd` 写成 `usd`，`"by": "route"`。它给的「自己做」建议这里不适用（用户要的就是分工）；
+      `routing_mode: off` 适用（第 1 步）；
+   4. 装了哪几家：`ccx agents`（`installed`，以及适配器的能力字段：一块活要 `can_work`；以后要续跑得 `can_resume`；
+      `pay_per_token` 触发第 7 步）。按这些字段判断，不按名字判断。
+   第 1、2 步选中的那家没装（或 `ccx route` 显示没登录）：说一句，按上面的顺序由下一个答案接手；不停下、不报错。只装了一家：
+   所有块都给它（它自己的无头会话，检查和回执照旧）。连这一家 ccx 也起不来：用你自带的子 agent，按同一张表做，两个子 agent
+   不碰同一个文件。组合随意，例如 Codex 写、Gemini CLI 审，或者 Claude 写界面、Codex 写后端、DeepSeek 审；哪一家当主导都一样走。
+   - 用户说「以后审查都用 X」「写界面以后给 Y」：只记他明说的，`ccx roles set review X:auto`（`ui Y:auto`；他说「这个项目」
+     就加 `--project`），并用一句话告诉他记了什么、`ccx roles` 能看、`ccx roles unset review` 能删。只是从以往运行里看出的习惯：
+     一句话建议，不自己去记；
    - 用户钉了型号或推理强度：队列只保留「哪一家」（#941），要说明型号由路由定。只有不和别的块共用文件、也没有块等它的那一块，
      才可以放到队列外（`ccx run --to <那家> --model <m> --effort <e> --worktree --bg --check "CMD"`，查过后由你提交它的
      `commit_state`）。只钉推理强度、不钉型号做不到；
-   - 「互相审」：每个写代码的块后面加一个只读块（`"mode": "read"`，`to` 是另一家，`depends_on` 指向被审的块，简报写「按
-     <那块的任务> 审 <那块> 的改动，列出必须改的地方，带 file:line」）。只装了一家：同一家、新会话审。默认的审查
-     （`--review` auto）不会每块都审。
+   - 「互相审」：每个写代码的块后面加一个只读块（`"mode": "read"`，`depends_on` 指向被审的块，简报写「按 <那块的任务> 审
+     <那块> 的改动，列出必须改的地方，带 file:line」）。谁来审也按上面的顺序（有 `review` 角色用它，否则另一家装了且
+     `can_work` 的）。只有一家：同一家、新会话审，表里写明不是跨家审查。默认的审查（`--review` auto）不会每块都审。
 6. 分工表：`python <task-split>/scripts/split_plan.py check plan.json --lanes <N> --table zh`（英文用 `en`），原样亮给用户。
    N 取下面几个里最小的：用户说的数；不共用文件的最宽一批（表里会打出来）；`defaults.max_parallel`（3）；route 显示选中的
    那家额度 `tight` 时取 1（`q run` 只有一个对所有家都生效的 `--max`）。花多少 token 由块数决定（每块一次运行约 9.3 万输入），

@@ -28,6 +28,7 @@ CASES = {
     "几个一起做": True,
     "把这个文件拆成几个模块，分给几个人做": True,
     "拆成 4 个子会话，Codex 写后端，Claude 写界面，最后互相审": True,
+    "全部给 Codex 写，Gemini 来审": True,
     "split this up and get it done": True,
     "run it with a few agents in parallel": True,
     "怎么拆比较好？": False,
@@ -97,6 +98,32 @@ class TestSection7(unittest.TestCase):
                       "ccx q accept", "ccx q done", "ccx q budget 0", "ccx stop <run_id>", "dep_blocked",
                       "stopped: backpressure", "#941", "#917", "ccx autonomy --project", "--into-protected"):
                 self.assertIn(w, s, f"{file}: {w}")
+
+    def test_who_does_what_is_never_fixed(self):
+        """Maintainer, 2026-12-16: the order is this sentence, saved preferences (ccx roles), routing, what is
+        installed (by the adapters' capability fields); preferences are recorded only when said, shown, removable."""
+        for file in ("SKILL.md", "README.zh.md"):
+            s = section7(file)
+            order = [s.index(w) for w in ('"by": "person"', "ccx roles", "ccx route --minutes", "ccx agents")]
+            self.assertEqual(order, sorted(order), file)
+            for w in ("can_work", "can_resume", "pay_per_token", "ccx roles set review X:auto", "--project",
+                      "ccx roles unset review", "Gemini CLI", "DeepSeek"):
+                self.assertIn(w, s, f"{file}: {w}")
+        en = " ".join(section7("SKILL.md").split())
+        for w in ("No vendor is set for a kind of work", "never by a vendor's name", "never set it yourself",
+                  "it is not a cross-vendor review", "nothing stops"):
+            self.assertIn(w, en)
+
+    def test_no_fixed_vendor_for_a_kind_of_work(self):
+        fixed = re.compile(r"(review|审查|审|code|写代码|build|写)\S{0,6}\s?(with|by|go(?:es)? to|用|给|交给)\s?"
+                           r"(Claude|Codex|Gemini|DeepSeek)\b(?!\s*(来审|写))", re.I)
+        for n in NAMES:
+            for file in ("SKILL.md", "README.zh.md"):
+                path = SKILLS / n / file
+                if not path.exists():
+                    continue
+                body = re.sub(r"[「\"“][^」\"”]*[」\"”]", "", path.read_text(encoding="utf-8"))   # the person's quoted words
+                self.assertIsNone(fixed.search(body), f"{n}/{file}: {fixed.search(body)}")
 
     def test_l1_yes_is_written_where_the_level_is(self):
         self.assertIn("a sentence asking for the work to be split up and done (section 7) is that yes",

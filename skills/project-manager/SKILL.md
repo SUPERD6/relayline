@@ -127,8 +127,8 @@ asking.
 **Does the sentence ask for it?** It asks for a split *and* the result, not only a plan:
 - yes, you split it: "这个项目分工去做", "分工下去做", "几个一起做", "找几个人并行做完", "把这个文件拆成几个模块，分给几个人做",
   "split this up and get it done", "run it with a few agents in parallel", "farm it out";
-- yes, the person names the split: "拆成 4 个子会话，Codex 写后端，Claude 写界面，最后互相审", "split it in three: Codex
-  does the API, Claude the UI". Keep their number of pieces, who does what and the order; what cannot be done (a vendor
+- yes, the person names the split: "拆成 4 个子会话，Codex 写后端，Claude 写界面，最后互相审", "全部给 Codex 写，Gemini 来审",
+  "split it in three: Codex does the API, Claude the UI". Keep their number of pieces, who does what and the order; what cannot be done (a vendor
   not installed, two of their pieces on one file, a pinned model or effort: step 5) you say at once, with what replaces
   it, in the table;
 - no: a question ("怎么拆比较好？", "how should I split this?", "先给我个分工表看看，别动手": task-split, a plan only); a
@@ -150,23 +150,35 @@ asking again; only what step 7 lists stops you.
 4. Split (task-split): `pieces` with `id`, `title`, `brief` (the person's own words for that piece, the paths you know,
    the check), `minutes`, `depends_on`, `files`, `check`, `mode`. A piece under ~10 minutes joins a neighbour. One
    piece left: no table, one delegation (agent-delegate) or do it yourself.
-5. Who does each piece, written into its `to` (the queue routes only inside that vendor, so the table holds):
-   - the person named one: that vendor, `"by": "person"`;
-   - otherwise `ccx route --minutes <n> --files <k> --mode write "<the piece>"`: the vendor of its `rung` into `to`,
-     `rung` as it is, `expected_usd` as `usd`, `"by": "route"`. Its do-it-yourself advice does not apply here (the
-     person asked for the split); `routing_mode: off` does (step 1). A role table (`ccx roles`): the role's vendor;
-   - a vendor that is not installed is left out of route's `quota_routing.candidates`: put the installed one in
-     `to` and say so in the table. Only one vendor installed: every piece goes to it (its own sessions, same checks
-     and receipts). ccx cannot start even that one: your own built-in sub-agents, by the same table, never two on one
-     file;
+5. Who does each piece, written into its `to` (the queue routes only inside that vendor, so the table holds). No
+   vendor is set for a kind of work; decide in this order, the first that answers wins:
+   1. what the person said this time: that vendor, `"by": "person"`;
+   2. what they asked you to remember: `ccx roles` (a project's `.ccx/roles.toml` wins over the hub's), one role per
+      kind of work with a name the person chose (`build`, `review`, `ui`, `backend`, `docs`, ...); the role's
+      vendor, `"by": "role"`; `other` is a vendor other than the one that built the piece it works on;
+   3. routing: `ccx route --minutes <n> --files <k> --mode write "<the piece>"` (the tiers and what this machine has
+      recorded): the vendor of its `rung`, `rung` as it is, `expected_usd` as `usd`, `"by": "route"`. Its
+      do-it-yourself advice does not apply here (the person asked for the split); `routing_mode: off` does (step 1);
+   4. what is installed: `ccx agents` (`installed`, and the adapter's capabilities: a piece needs `can_work`; resuming
+      it later needs `can_resume`; `pay_per_token` triggers step 7). Judge by these fields, never by a vendor's name.
+   A vendor picked by 1 or 2 that is not installed (or `ccx route` shows it not logged in): one line saying so, and
+   the next answer in this order takes the piece; nothing stops. Only one vendor installed: every piece goes to it
+   (its own sessions, same checks and receipts). ccx cannot start even that one: your own built-in sub-agents, by
+   the same table, never two on one file. The split can be any mix, e.g. Codex builds and Gemini CLI reviews, or
+   Claude builds the UI, Codex the backend and DeepSeek reviews; a lead from any vendor works the same way.
+   - "以后审查都用 X" / "写界面以后给 Y" / "from now on reviews go to X": record it, only what they said:
+     `ccx roles set review X:auto` (`ui Y:auto`; add `--project` when they said "in this project"), and tell them in
+     a line what was recorded, that `ccx roles` shows it and `ccx roles unset review` removes it. A habit you only
+     notice in past runs: suggest it in a line, never set it yourself;
    - a model or effort the person pinned: the queue keeps only the vendor (#941), so say the model is routing's. Only
      a piece that shares no file and that nothing waits on may go outside the queue
      (`ccx run --to <vendor> --model <m> --effort <e> --worktree --bg --check "CMD"`; you commit its `commit_state`
      after checking). An effort without a model cannot be pinned;
-   - "互相审" / "review each other": for each piece that builds, add a read piece (`"mode": "read"`, `to` the other
-     vendor, `depends_on` that piece, brief "review the change made for <piece> against <its task>; list must-fix items
-     with file:line"). One vendor installed: the same vendor, in a fresh session. The default review (`--review` auto)
-     does not read every piece.
+   - "互相审" / "review each other": for each piece that builds, add a read piece (`"mode": "read"`, `depends_on` that
+     piece, brief "review the change made for <piece> against <its task>; list must-fix items with file:line"). Who
+     reviews follows the same order (a `review` role, else another installed vendor with `can_work`). Only one
+     vendor: the same one in a fresh session, and the table says it is not a cross-vendor review. The default review
+     (`--review` auto) does not read every piece.
 6. The table: `python <task-split>/scripts/split_plan.py check plan.json --lanes <N> --table zh` (`en` for English);
    show it as it prints. N is the smallest of: the number the person said; the widest wave with no shared file (the
    table prints it); `defaults.max_parallel` (3); 1 when route shows a chosen vendor's quota `tight` (`q run` has one

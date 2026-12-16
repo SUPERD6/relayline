@@ -28,7 +28,7 @@ python scripts/split_plan.py check plan.json --lanes 3 --table zh   # 给用户�
 - 问题标记：太大、太小、没有检查、并行的块改同一个文件、依赖太多（`files` 决定哪些块能并行：改同一个文件的块不并行）；
 - 一行现成的 `checkpoint.py init` 命令，直接交给 task-checkpoint 记录进度。
 
-加 `--table zh`（或 `en`）时不出 JSON，改出给用户看的分工表：批、块、做什么、谁做（`rung`，没有就用 `to`/`model`/`effort`，以及 `by`：你、路由或角色）、等谁、改哪些文件、怎么算做完（`check`）、预计费用（`usd`，没有写「未知」）；表下写同一时间最多几块、哪些块改同一个文件、哪些块没有检查。没有先验的型号不会让它退出。同一个文件可以直接交给 `ccx q add --plan`（project-manager 第 7 节）。
+加 `--table zh`（或 `en`）时不出 JSON，改出给用户看的分工表：批、块、做什么、谁做（`rung`，没有就用 `to`/`model`/`effort`，以及 `by`：你、路由，或用 `ccx roles` 记下的偏好）、等谁、改哪些文件、怎么算做完（`check`）、预计费用（`usd`，没有写「未知」）；表下写同一时间最多几块、哪些块改同一个文件、哪些块没有检查。没有先验的型号不会让它退出。同一个文件可以直接交给 `ccx q add --plan`（project-manager 第 7 节）。
 
 ## 和其他技能的关系
 
