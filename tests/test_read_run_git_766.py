@@ -41,6 +41,7 @@ def world(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_CONFIG_", "CCX_", "CODEX_", "CLAUDE"))
            and k not in ("GIT_INDEX_FILE", "GIT_DIR", "FAKE_STATUS")}
     env.update({"CCX_HUB": str(tmp_path / "hub"), "CODEX_HOME": str(tmp_path / "codex"),
+                "CODEX_SQLITE_HOME": str(tmp_path / "codex"),
                 "CLAUDE_CONFIG_DIR": str(tmp_path / "claude"), "DSH_HOME": str(tmp_path / "dsh"),
                 "CCX_CODEX_BIN": str(FAKES / "fake_codex.py"), "CCX_CLAUDE_BIN": str(FAKES / "fake_claude.py"),
                 "FAKE_LOG": str(tmp_path / "calls.jsonl"), "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1",

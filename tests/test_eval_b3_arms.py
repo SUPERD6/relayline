@@ -267,6 +267,7 @@ def _fake(monkeypatch, tmp_path, extra=None):
                     "FAKE_LOG": str(tmp_path / "calls.jsonl"), "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1",
                     "CCX_NO_QUOTA_PROBE": "1", "CCX_CONFIG": str(tmp_path / "user-config.toml"),
                     "PYTHONIOENCODING": "utf-8", "CCX_HUB": str(iso.hub), "CODEX_HOME": str(iso.x / "codex-home"),
+                    "CODEX_SQLITE_HOME": str(iso.x / "codex-home"),
                     "DSH_HOME": str(tmp_path / "dsh"), **(extra or {})})
         if iso.claude == "config-dir":
             env["CLAUDE_CONFIG_DIR"] = str(iso.claude_dir)
