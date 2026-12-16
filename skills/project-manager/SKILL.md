@@ -217,9 +217,10 @@ asking again; only what step 7 lists stops you.
   piece: a resumed run does not commit, so first commit as its receipt's `commit_state.next` says (else `q accept`
   sees nothing new and refuses it as already in); then, once `ccx q ls` shows no runner, `ccx q done <id> --ok 1`
   and at once `ccx q accept <id>`, then `ccx q run --bg --max <N>`. Or do it yourself, or split it. Done by you
-  (outside its worktree): `ccx q done <id> --ok 1 --note "done by the lead"` releases what waits (it records that
-  run as right too: say so in the note), and never `q accept` that piece (it would merge the failed run's partial
-  work over yours; `git worktree remove` its worktree, the branch stays). Given up: `ccx q done <id> --ok 0`.
+  (outside its worktree): commit your work (later worktrees start from the branch), `git worktree remove --force
+  <its worktree>` (the branch stays), then `ccx q done <id> --ok 1 --note "done by the lead"` releases what waits
+  (it records that run as right too: say so in the note). Never `q accept` that piece, whatever a `not_merged` hint
+  says: it would merge the failed run's partial work over yours. Given up: `ccx q done <id> --ok 0`.
 - A quota or login stop: `q run` ends with `stopped: backpressure` and starts nothing new. Tell the person which
   vendor and when it resets; then `ccx q run --max 1` (after a crash or a closed window: `ccx q resume`). One run that
   hits a quota retries once on the other vendor by itself.

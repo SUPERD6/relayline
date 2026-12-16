@@ -148,9 +148,10 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
 - 一块失败：其他块照跑；等它的块显示 `dep_blocked`。补一次：`ccx resume <run_id> "<缺什么>"`（不重派同一份简报）。队列看不到
   这次续跑，这块仍是失败。worktree 里的块：续跑不会提交，先按回执里的 `commit_state.next` 提交（不提交的话 `q accept` 看不到新东西，
   会当成已经合过而拒绝）；然后等 `ccx q ls` 显示没有 runner，`ccx q done <id> --ok 1`，紧接着 `ccx q accept <id>`，
-  再 `ccx q run --bg --max <N>`。或者自己做、再拆。你自己（在它的 worktree 外）做完的：`ccx q done <id> --ok 1 --note "done by the lead"`
-  放行等它的块（这也会把那次运行记成做对，要在 note 里写明），而且不要 `q accept` 这块（会把失败那次的半成品合到你的版本上；
-  用 `git worktree remove` 删掉它的 worktree，分支留着）。放弃：`ccx q done <id> --ok 0`。
+  再 `ccx q run --bg --max <N>`。或者自己做、再拆。你自己（在它的 worktree 外）做完的：先提交你的改动（后面的 worktree 从分支开始），
+  `git worktree remove --force <它的 worktree>`（分支留着），再 `ccx q done <id> --ok 1 --note "done by the lead"` 放行等它的块
+  （这也会把那次运行记成做对，要在 note 里写明）。不管 `not_merged` 怎么提示，都不要 `q accept` 这块：会把失败那次的半成品合到
+  你的版本上。放弃：`ccx q done <id> --ok 0`。
 - 额度或登录停了：`q run` 以 `stopped: backpressure` 结束，不再开新块。告诉用户是哪一家、几点恢复；恢复后 `ccx q run --max 1`
   （崩了或窗口关了用 `ccx q resume`）。单次运行撞额度会自动换另一家试一次。
 - 用户改主意：`ccx q budget 0`（不再开新块），对每个还在跑的 `ccx stop <run_id>`，不要了的块 `ccx q done <id> --ok 0 --note

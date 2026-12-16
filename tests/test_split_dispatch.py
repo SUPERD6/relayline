@@ -145,6 +145,8 @@ class TestLandingWithoutAPassedCheck(SplitEnv):
              "brief": "Create plain.txt. WRITE[plain.txt=plain done]"},                 # no check
             {"id": "fix", "title": "make fix.txt", "minutes": 20, "files": ["fix.txt"], "to": "claude",
              "brief": "Create fix.txt. FAILONCE", "check": has("fix.txt")},
+            {"id": "skip", "title": "make skip.txt", "minutes": 20, "files": ["skip.txt"], "to": "claude",
+             "brief": "Create skip.txt. FAILONCE", "check": has("skip.txt")},       # the counter-example, below
             piece("after", "after.txt", deps=("fix",), to="codex")]}
         r = self.ccx("config", "set", "review.mode", "off")             # no review either: nothing vouches for plain
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -166,6 +168,7 @@ class TestLandingWithoutAPassedCheck(SplitEnv):
 
         # the failed piece: resume it with what was missing; the queue does not see the resume
         run, wt = items[ids["fix"]]["run"], Path(items[ids["fix"]]["worktree"])
+        self.assertFalse((wt / "fix.txt").exists())                     # the first round wrote nothing
         r = self.ccx("resume", run, "WRITE[fix.txt=fixed]")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue((wt / "fix.txt").exists())
@@ -180,6 +183,16 @@ class TestLandingWithoutAPassedCheck(SplitEnv):
         last = self.q("run", "--max", "3")
         self.assertEqual([x["id"] for x in last["results"]], [ids["after"]])
         self.assertTrue((self.work / "fix.txt").exists())
+
+        # why the commit comes first: resumed but not committed, `q accept` takes the piece for already landed (#1221)
+        run, wt = self.items()[ids["skip"]]["run"], Path(self.items()[ids["skip"]]["worktree"])
+        self.assertFalse((wt / "skip.txt").exists())
+        r = self.ccx("resume", run, "WRITE[skip.txt=skipped]")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.q("done", ids["skip"], "--ok", "1", "--note", "resumed, not committed")
+        refused = self.ccx("q", "accept", ids["skip"])
+        self.assertIn("already accepted", refused.stdout + refused.stderr)
+        self.assertFalse((self.work / "skip.txt").exists())
 
 
 class TestSameFile(SplitEnv):

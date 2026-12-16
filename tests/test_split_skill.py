@@ -121,10 +121,13 @@ class TestSection7(unittest.TestCase):
     def test_no_fixed_vendor_for_a_kind_of_work(self):
         fixed = re.compile(r"(review|审查|审|code|写代码|build|写)\S{0,6}\s?(with|by|go(?:es)? to|用|给|交给)\s?"
                            r"(Claude|Codex|Gemini|DeepSeek)\b(?!\s*(来审|写))", re.I)
-        vendor_first = re.compile(r"\b(Claude|Codex|Gemini(?: CLI)?|DeepSeek)\s?(审查|来审|审|reviews?|writes?|builds?|写)",
+        vendor_first = re.compile(r"(?<![A-Za-z])(Claude(?: Code)?|Codex|Gemini(?: CLI)?|DeepSeek)\s?(负责)?"
+                                  r"(审查|来审|审|reviews?|writes?|builds?|写)",
                                   re.I)
         self.assertTrue(vendor_first.search("Codex writes, Claude reviews"))     # the patterns catch what they should
         self.assertTrue(vendor_first.search("界面交给 Claude 审查"))
+        for s in ("交给Claude审查", "后端Codex写", "Claude Code writes the UI", "Codex 负责审"):
+            self.assertTrue(vendor_first.search(s), s)
         self.assertTrue(fixed.search("Reviews go to Codex"))
         for n in NAMES:
             for file in ("SKILL.md", "README.zh.md"):
