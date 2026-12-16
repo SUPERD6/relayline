@@ -244,12 +244,22 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     env, env_report = _child_env(target, argv, cfg)     # before the claim: a failure here must not use the packet up
     # A durable exclusive claim prevents duplicate launch; a crash leaves it for manual reconciliation.
     claim = path.with_suffix(".launch-lock")
-    try:
-        fd = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        raise ValueError("packet already claimed; inspect its launch record and partial work before a new capture") from None
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(json.dumps({"supervisor_pid": os.getpid(), "to": target}))
+    # Under the folder lock a hook cannot merge into the packet between the claim and the re-read below (#825): the
+    # prompt was built from the packet as `continue` read it, so a packet a hook updated since is refused, not launched.
+    with state.folder_lock(path.parent):
+        try:
+            fd = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            raise ValueError("packet already claimed; inspect its launch record and partial work before a new capture") from None
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"supervisor_pid": os.getpid(), "to": target}))
+        try:
+            changed = json.loads(path.read_text(encoding="utf-8")) != packet
+        except (OSError, ValueError):
+            changed = False
+        if changed:
+            claim.unlink()
+            raise ValueError("the packet was updated by a newer capture since it was read; run continue again")
     run_path = path.with_name(packet_id + ".continue-" + uuid.uuid4().hex + ".json")
     out.update(state="starting", old_writer_stopped=True, started_at=state.utc_now(), **env_report)
     state.atomic_json(run_path, out)

@@ -26,7 +26,15 @@ def atomic_json(path: Path, value: dict) -> None:
         f.write("\n")
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, path)
+    try:
+        from .ledger import replace      # waits up to 3 s for a reader: Windows refuses to replace a file that is open
+        replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def git(cwd: Path, *args: str, timeout: float = 2) -> str:
@@ -266,41 +274,31 @@ def inherit_unconfirmed(cwd: Path, session: str, evidence: dict) -> dict:
 
 
 MERGE_WINDOW_SECONDS = 1800     # a hook firing again for the same session within this long updates its packet (#825)
-_LOCK_WAIT, _LOCK_STALE = 2.0, 30.0
+LOCK_WAIT = 2.0
 _REAL_QUOTA = ("quota", "rate_limit_unconfirmed")
+_CONTENT = ("goal", "progress", "next_step")
+
+
+class _Held(Exception):
+    """Another process still holds the folder lock after LOCK_WAIT."""
 
 
 @contextlib.contextmanager
-def _folder_lock(folder: Path):
-    """Yields True while this process holds `<folder>/.capture.lock` (created exclusively), False when it could not get
-    it within a short wait: the caller then writes a packet of its own, so a stuck lock can only cost a duplicate,
-    never a lost packet or a slow hook. A lock older than _LOCK_STALE seconds is a dead hook's and is taken over."""
-    lock = folder / ".capture.lock"
-    deadline, fd = time.monotonic() + _LOCK_WAIT, None
-    while fd is None:
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            try:
-                if time.time() - lock.stat().st_mtime > _LOCK_STALE:
-                    lock.unlink()
-                    continue
-            except OSError:
-                pass
-            if time.monotonic() >= deadline:
-                break
-            time.sleep(0.02)
-        except OSError:
-            break
+def folder_lock(folder: Path):
+    """Yields True while this process holds the OS lock `<folder>/.capture.lock` (ccx/oslock.py: the system lets go
+    of it when the process ends, however it ends), False when it is held elsewhere past LOCK_WAIT or cannot be taken
+    here. Callers then go on without it: a hook writes a packet of its own, so the worst case is one extra packet,
+    never a lost one or a slow hook."""
+    from . import oslock
     try:
-        yield fd is not None
+        handle = oslock.take(folder / ".capture.lock", LOCK_WAIT, _Held)
+    except (oslock.Unlockable, _Held):
+        yield False
+        return
+    try:
+        yield True
     finally:
-        if fd is not None:
-            os.close(fd)
-            try:
-                lock.unlink()
-            except OSError:
-                pass
+        oslock.let_go(handle)
 
 
 def _epoch(stamp) -> float | None:
@@ -320,9 +318,17 @@ def _confirmed(packet: dict) -> bool:
     return isinstance(signal, dict) and (signal.get("kind") == "quota" or signal.get("usage_confirmed") is True)
 
 
+def _complete(git_part) -> bool:
+    """A snapshot that can stand for the workspace: nothing failed, HEAD, branch and the content fingerprint known."""
+    return (isinstance(git_part, dict) and not git_part.get("snapshot_status")
+            and git_part.get("head") not in (None, "Unknown") and bool(git_part.get("branch"))
+            and git_part.get("content_fingerprint") not in (None, "Unknown"))
+
+
 def _find_mergeable(folder: Path, new: dict, window: float) -> tuple[Path, dict] | None:
-    """The same session's newest packet from this tool when it is recent enough, a real limit signal, not used by
-    `continue`, and taken at the same HEAD (or at an unknown one). None otherwise: then a new packet is written."""
+    """The newest packet of the same session and tool that a hook wrote (`by_hook`: a manual capture, which can carry
+    a StopFailure signal over from an earlier packet, is never merged into, nor is a packet from before the field),
+    recent enough, a real limit signal and not used by `continue`."""
     now, best = time.time(), None
     for file in folder.glob("*.json"):
         if file.name.startswith("context-") or file.name.endswith(".notification.json") or ".continue-" in file.name:
@@ -334,7 +340,7 @@ def _find_mergeable(folder: Path, new: dict, window: float) -> tuple[Path, dict]
         except (OSError, ValueError):
             continue
         if (not isinstance(old, dict) or old.get("source_session") != new["source_session"]
-                or old.get("source") != new["source"] or old.get("id") != file.stem):
+                or old.get("source") != new["source"] or old.get("id") != file.stem or old.get("by_hook") is not True):
             continue
         when = _epoch(old.get("captured_at"))
         if when is not None and (best is None or when > best[0]):
@@ -343,42 +349,52 @@ def _find_mergeable(folder: Path, new: dict, window: float) -> tuple[Path, dict]
         return None
     when, file, old = best
     signal = old.get("quota_signal")
-    head_old = old.get("git", {}).get("head") if isinstance(old.get("git"), dict) else None
-    head_new = new["git"].get("head")
-    if (now - when > window or not isinstance(signal, dict) or signal.get("kind") not in _REAL_QUOTA
-            or _used_by_relay(folder, old["id"])
-            or (head_old not in (None, "Unknown") and head_new != "Unknown" and head_old != head_new)):
+    # `captured_at` is the time of the Git snapshot, which a later trigger may not replace: the window runs from the
+    # last trigger.
+    last = _epoch(old.get("last_seen_at")) or when
+    if (now - last > window or not isinstance(signal, dict) or signal.get("kind") not in _REAL_QUOTA
+            or _used_by_relay(folder, old["id"])):
         return None
     return file, old
 
 
-def _merge(old: dict, new: dict) -> dict:
-    """`old` updated with what `new` knows. Nothing the old packet had gets replaced by something worse: a field the
-    new capture has no content for ("Unknown") keeps the old text, a confirmed quota stop is never lowered to an
-    unconfirmed rate limit, and a failed Git snapshot does not replace a good one."""
+def _merged(old: dict, new: dict) -> dict | None:
+    """The old packet updated by a later trigger, or None when they must stay two packets. `captured_at` always is
+    the time of the `git` part beside it, never a mix:
+    - the new snapshot is complete and at the old HEAD (or the old one has none): the packet takes the new `git` and
+      `captured_at`; a field the new capture has no content for ("Unknown") keeps the old text; a confirmed quota
+      stop stays (an unconfirmed trigger never lowers it) and a confirmed one raises an unconfirmed packet;
+    - the new snapshot is incomplete: `git` and `captured_at` stay, only the count and the last trigger move, and
+      only when the old snapshot is complete and the new capture would add nothing (no confirmation, no new text)."""
     out = dict(old)
-    for key in ("goal", "progress", "next_step"):
-        if new.get(key) not in (None, "Unknown"):
-            out[key] = new[key]
-    if new.get("check") is not None:
-        out["check"] = new["check"]
-    if _confirmed(new) and not _confirmed(old):
-        out["quota_signal"], out["state"] = new["quota_signal"], new["state"]
-        out["continue_command"] = new["continue_command"].replace(new["id"], old["id"])
-    if not _confirmed(old) or _confirmed(new):
-        out["captured_at"] = new["captured_at"]
-    if not new["git"].get("snapshot_status") or isinstance(old.get("git"), dict) and old["git"].get("snapshot_status"):
-        out["git"] = new["git"]
+    if _complete(new["git"]):
+        old_head = old["git"].get("head") if isinstance(old.get("git"), dict) else None
+        if old_head not in (None, "Unknown") and old_head != new["git"]["head"]:
+            return None
+        out["git"], out["captured_at"] = new["git"], new["captured_at"]
+        for key in _CONTENT:
+            if new[key] != "Unknown":
+                out[key] = new[key]
+        if new.get("check") is not None:
+            out["check"] = new["check"]
+        if _confirmed(new) and not _confirmed(old):
+            out["quota_signal"], out["state"] = new["quota_signal"], new["state"]
+            out["continue_command"] = new["continue_command"].replace(new["id"], old["id"])
+    elif (not _complete(old.get("git")) or (_confirmed(new) and not _confirmed(old))
+          or any(new[key] != "Unknown" and old.get(key, "Unknown") == "Unknown" for key in _CONTENT)):
+        return None
     out["first_captured_at"] = old.get("first_captured_at", old.get("captured_at"))
+    out["last_seen_at"] = new["captured_at"]
     out["repeats"] = (old["repeats"] if isinstance(old.get("repeats"), int) else 1) + 1
     return out
 
 
 def capture(cwd: Path, source: str, session: str, evidence: dict, context: dict, *,
             command_timeout: float = 2, total_timeout: float = 6,
-            merge_window: float | None = None) -> tuple[Path, dict]:
-    """Write a packet. With `merge_window` (hooks), a same-session packet from the last `merge_window` seconds is
-    updated instead (#825): see _find_mergeable and _merge; its `repeats` counts the captures folded into it."""
+            merge_window: float | None = None, after=None) -> tuple[Path, dict]:
+    """Write a packet. With `merge_window` (hooks), a same-session packet of an earlier hook within `merge_window`
+    seconds is updated instead (#825), see _find_mergeable and _merged. `after(path, packet)` runs once the packet is
+    written, inside the folder lock when one is taken, so the packet and its notification are written together."""
     folder = storage(cwd)
     packet = {"schema_version": 1, "id": uuid.uuid4().hex,
               "captured_at": utc_now(), "workspace": str(cwd), "source": source,
@@ -396,18 +412,27 @@ def capture(cwd: Path, source: str, session: str, evidence: dict, context: dict,
                        "rate_limit_unconfirmed" if evidence.get("kind") == "rate_limit_unconfirmed" else "captured")
     if context.get("check") is not None:     # only carried over, never made up here (relay.trusted_check judges it)
         packet["check"] = context["check"]
+    if merge_window:
+        packet["by_hook"] = True             # only a hook's packets are merged into (see _find_mergeable)
     path = folder / (packet["id"] + ".json")
-    if merge_window and session != "Unknown":
-        # The Git snapshot above is slow and stays outside the lock; the lock only covers look-up and write, so two
-        # hooks firing together find each other's packet instead of each writing one.
-        with _folder_lock(folder) as held:
-            if held:
-                found = _find_mergeable(folder, packet, merge_window)
-                if found is not None:
-                    path, packet = found[0], _merge(found[1], packet)
-                atomic_json(path, packet)
-                return path, packet
-    atomic_json(path, packet)
+    # The Git snapshot above is slow and stays outside the lock; the lock only covers look-up and writes, so two
+    # hooks firing together find each other's packet instead of each writing one.
+    with folder_lock(folder) as held:
+        if held and merge_window and session != "Unknown":
+            found = _find_mergeable(folder, packet, merge_window)
+            merged = _merged(found[1], packet) if found else None
+            if merged is not None:
+                try:
+                    atomic_json(found[0], merged)
+                except OSError:               # e.g. Windows keeps the file busy: a packet of its own, none is lost
+                    merged = None
+            if merged is not None:
+                if after:
+                    after(found[0], merged)
+                return found[0], merged
+        atomic_json(path, packet)
+        if after:
+            after(path, packet)
     return path, packet
 
 
