@@ -180,7 +180,7 @@ def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[di
     """
     import re
     from .small_tasks import enabled
-    if not enabled(cfg, "strict_escalate"):
+    if req.pinned or not enabled(cfg, "strict_escalate"):
         return out
     strict = bool(re.search(r"strict[ -]+interface|exact[ -]+(?:signature|output|match)|"
                             r"must\s+(?:return|raise|accept|match)|严格接口|精确匹配|必须返回", req.brief, re.I))

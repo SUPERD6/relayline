@@ -751,6 +751,7 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
                   caller=_caller(a.caller), task=a.task, step=step["n"],
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
                   model=model, effort=effort, check=last.get("check_cmd"), provider=last.get("provider"),
+                  pinned=bool(last.get("pinned")),
                   review=last.get("review_mode") or "auto")
     rec = run(req, p)
     _out(compact(rec) | {"restarted": last["run_id"], "why": "the earlier run was cut off before its session "
@@ -793,7 +794,7 @@ def cmd_task(a) -> int:
               "brief": brief})
         return 0
     last = runs[-1]
-    quota_out = last.get("kind") == "quota" and not a.same
+    quota_out = last.get("kind") == "quota" and not a.same and not last.get("pinned")    # #917: no other agent
     if quota_out:
         # the old session's agent is (probably) still out of quota: a fresh session on the other agent,
         # handed the checkpoint brief + the diff, instead of waiting
