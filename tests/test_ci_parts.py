@@ -64,6 +64,8 @@ def test_the_workflow_runs_every_part_of_every_cell():
         for cell, got in parts.items():
             n = int(next(iter(got)).split("/")[1])
             assert got == {f"{i}/{n}" for i in range(1, n + 1)}, cell
+            # Windows whole is what ran into the job's time limit (#1192); the others run it whole
+            assert n >= 2 if cell[0] == "windows-latest" else n == 1, cell
     assert {c[:2] for c in pull} == {("windows-latest", "3.11"), ("ubuntu-latest", "3.13")}
     assert {c[:2] for c in full} == {(o, py) for o in ("ubuntu-latest", "windows-latest", "macos-latest")
                                      for py in ("3.11", "3.12", "3.13")}
