@@ -193,6 +193,45 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     return rec
 
 
+def left_running(rec: dict, run_dir: Path) -> int | None:
+    """#1213: the sub-agent process a run left behind when its own ccx process ended (killed, crashed, closed window):
+    its pid while it still runs on this machine, else None. Asked of a record that is `running` with its ccx gone, or
+    that someone other than the run's own ccx closed (the sweep, `ccx stop`): a run that closed itself waited for its
+    sub-agent. Only the recorded process counts, never one found by name: where the record kept its start (`pid_start`)
+    and the start can be read now, they must match (#1045); where they cannot be compared (a record without it, macOS),
+    the number must still look like the sub-agent ccx started (Windows: the same program, as `ccx stop` asks; POSIX: the
+    leader of its own process group, as start_new_session made it)."""
+    from .runners import proc_start
+    pid = rec.get("pid")
+    if type(pid) is not int or not 0 < pid < 2 ** 31 or rec.get("host") != socket.gethostname():
+        return None
+    if rec.get("ccx_pid") == os.getpid():
+        return None                     # this process's own run: it ends its sub-agents itself
+    if rec.get("state") == "running":
+        if ccx_alive(rec):
+            return None                 # its ccx is there and looks after it (delegate._busy's case)
+    else:
+        held = ledger.final_holder(run_dir)
+        if not held or held[1].get("by") in (None, "run"):
+            return None
+    if not pid_alive(pid):
+        return None
+    recorded, now = rec.get("pid_start"), proc_start(pid)
+    if isinstance(recorded, str) and recorded and now:
+        return pid if same_process(pid, recorded) else None
+    if os.name == "nt":
+        from .stop import _same_image        # a function import: stop imports this module
+        return pid if _same_image(pid, rec.get("child")) else None
+    try:
+        return pid if os.getpgid(pid) == pid else None
+    except OSError:
+        return None
+
+
+LEFT_RUNNING = ("its sub-agent (process {pid}) was still running when this was noticed: end it with `ccx stop {run_id}` "
+                "(only that process and the ones it started), or let it finish, then continue with `ccx resume {run_id}`")
+
+
 def _gone(rec: dict, run_dir: Path, now: float) -> bool:
     if rec.get("ccx_pid") and rec.get("host") == socket.gethostname():
         return not ccx_alive(rec)
@@ -311,9 +350,11 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
                 continue
         except (OSError, ValueError, KeyError):
             continue
+        left = _guarded(left_running, rec, d)       # #1213: say so when the sub-agent outlived its ccx
         if _guarded(close_dead, p, d.name, "interrupted", "interrupted",
                     "its ccx process ended before the run finished (closed window, crash or kill); "
-                    f"continue with `ccx resume {d.name}`", "sweep", attempt_kind="killed"):
+                    + (LEFT_RUNNING.format(pid=left, run_id=d.name) if left else f"continue with `ccx resume {d.name}`"),
+                    "sweep", attempt_kind="killed"):
             out.append(d.name)
     return out
 

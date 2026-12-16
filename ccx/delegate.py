@@ -16,6 +16,7 @@ Token rules baked in here:
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import os
@@ -116,24 +117,43 @@ class Request:
 
 def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
     """A run still alive in prev's session (prev itself, or a fix round / resume of it). Round 5: a lead's Bash call
-    timed out during ccx's review fix round, the lead resumed the same session meanwhile, and Codex refused."""
+    timed out during ccx's review fix round, the lead resumed the same session meanwhile, and Codex refused. Also
+    (#1213) a run whose ccx process is gone while the sub-agent it started still runs."""
+    found = _in_session(p, prev, scan)
+    return found[0] if found else None
+
+
+def _in_session(p: Paths, prev: dict, scan: int = 300) -> tuple[str, int | None] | None:
+    """(run id, None) for a run still alive in prev's session; else (run id, pid) for one whose ccx process is gone
+    while its sub-agent (pid) still runs (#1213, recover.left_running); else None."""
+    from .recover import left_running
     from .runners import ccx_alive
     sid, rid = prev.get("session_id"), prev.get("run_id")
     try:
         dirs = sorted((d for d in p.runs.iterdir() if d.is_dir()), reverse=True)[:scan]
     except OSError:
         return None
+    left = None
     for d in dirs:
         try:
             rec = ledger.read_record(d / "run.json") or {}
         except (OSError, ValueError):            # no record yet, or one being replaced
             continue
-        if rec.get("state") != "running" or rec.get("ccx_pid") == os.getpid():
+        if rec.get("ccx_pid") == os.getpid():
             continue
         same = d.name == rid or (sid and rec.get("session_id") == sid) or rec.get("resumed_from") == rid
-        if same and ccx_alive(rec):
-            return rec.get("run_id") or d.name
-    return None
+        if not same:
+            continue
+        if rec.get("state") == "running" and ccx_alive(rec):
+            return rec.get("run_id") or d.name, None
+        if left is None and rec.get("pid"):
+            try:
+                pid = left_running(rec, d)
+            except (OSError, ValueError):
+                pid = None
+            if pid:
+                left = (rec.get("run_id") or d.name, pid)
+    return left
 
 
 class SessionBusy(RuntimeError):
@@ -144,22 +164,59 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False) -> None:
     """Raise SessionBusy when a run is still alive in prev's session (`ccx resume --bg` asks before detaching).
     claims (#855: `ccx resume` and --seat only): also when another process has claimed the session for a run that is
     still starting (an automatic continue, commands.common.claim_session). ccx's own follow-ups (review fix round,
-    queue lanes, ...) do not ask."""
+    queue lanes, ...) do not ask. For everyone: another process's hold on the session (#1216, take_session) and a
+    sub-agent left running by a run whose ccx process is gone (#1213)."""
+    from . import sessionguard
     from .commands.common import CLAIM_MAX_AGE_SEC, foreign_claim   # a function import, as claim_session's: no cycle
     sid = prev.get("session_id")
-    # the claim is read before the records: a claiming run that writes its record in between is then still seen
+    # the hold and the claim are read before the records: a run that writes its record in between is then still seen
+    held = sessionguard.held_elsewhere(p, session_key(prev))       # #1216: another ccx is preparing or running in it
     other = foreign_claim(p, sid) if claims and sid else None
-    busy = _busy(p, prev)
-    if busy:
+    found = _in_session(p, prev)
+    if found and found[1] is None:
+        busy = found[0]
         raise SessionBusy(
             f"run {busy} is still working in that session (its check, review or fix round included): wait for it "
             f"with `ccx show {busy} --wait`, or stop it with `ccx stop {busy}`, then resume. Starting another run "
             "in the same session now would fail (Codex: 'thread already has an active writer').")
+    if found:
+        busy, pid = found
+        raise SessionBusy(
+            f"run {busy}'s ccx process is gone, but the sub-agent it started (process {pid}) is still running in that "
+            "session and folder: starting another one now would put two agents to work on the same files. End it with "
+            f"`ccx stop {busy}` (that process and the ones it started, nothing else), or wait until it ends, then "
+            "resume. What it changes meanwhile stays in the folder (`git status`).")
+    if held:                                # a run of its own is named above, once it has a record
+        raise SessionBusy(held)
     if other:
         raise SessionBusy(
             f"process {other} has just taken that session for a run that is still starting: try again shortly "
             "(once that run has its record, ccx names it here and `ccx show ID --wait` waits for it). If that "
             f"process hangs, its mark stops counting when it ends, or after {CLAIM_MAX_AGE_SEC // 60} minutes at most.")
+
+
+def session_key(prev: dict) -> str:
+    """What sessionguard.hold_session holds for a run continuing prev: its session, or (a run cut off before it had
+    one, #1215) that run itself, so two resumes of it do not both start the task anew."""
+    return prev.get("session_id") or f"run:{prev.get('run_id')}"
+
+
+def take_session(p: Paths, prev: dict, claims: bool = False):
+    """#1216: hold prev's session for this process before the run prepares, then refuse_if_busy. Returns the function
+    that lets go of it (run() calls it on every way out). Another process's hold refuses as a busy session does (exit
+    3); the OS ends a hold with its process, so a ccx that crashed or was killed keeps nobody out."""
+    from . import sessionguard
+    try:
+        release = sessionguard.hold_session(p, session_key(prev), f"continuing run {prev.get('run_id')}")
+    except sessionguard.SessionHeld as e:
+        refuse_if_busy(p, prev, claims=claims)          # names the run that holds it, when it has a record by now
+        raise SessionBusy(str(e)) from None
+    try:
+        refuse_if_busy(p, prev, claims=claims)
+    except BaseException:
+        release()
+        raise
+    return release
 
 
 def slim_prompt(cfg: dict) -> bool:
@@ -885,12 +942,84 @@ def _with_beat(fn):
     the call. Each call, also a fix round called from inside `run`, has its own event."""
     @functools.wraps(fn)           # inspect.getsource(delegate.run) follows __wrapped__ to the body
     def wrapper(req, p):
-        beat = threading.Event()
+        beat = _Beat()
         try:
-            return fn(req, p, beat)
+            with beat.after:
+                return fn(req, p, beat)
         finally:
             beat.set()
     return wrapper
+
+
+class _Beat(threading.Event):
+    """The heartbeat's stop signal, and what the run lets go of on every way out (`after`: #1216, its hold on the
+    session)."""
+    def __init__(self):
+        super().__init__()
+        self.after = contextlib.ExitStack()
+
+
+RESTART_NOTE = ("(An earlier run of this task, {run_id}, was cut off before its sub-agent started a session, so this is "
+                "a new session. Look at `git status` and `git diff` for anything already changed; do not redo finished "
+                "work.)")
+
+
+FRESH_NOTE = ("run {run_id} had no session to continue (it was cut off before its sub-agent started one): this run started "
+              "a new session and sent it the task as first given, with these words")
+BRANCH_NOTE = ("the run being continued worked on branch `{was}`; `{now}` is checked out now and the work went on there "
+               "(ccx switched nothing)")
+
+
+def _task_text(p: Paths, prev: dict) -> str | None:
+    """#1215: the task as it was first given (brief.md) to the run being continued, or to the run it continued, followed
+    back; None when none of them has it (a run older than brief.md, a folder cleaned by hand)."""
+    rid, seen = prev.get("run_id"), set()
+    while isinstance(rid, str) and rid == Path(rid).name and rid not in seen and len(seen) < 50:
+        seen.add(rid)
+        try:
+            text = (p.runs / rid / "brief.md").read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        if text.strip():
+            return text.strip()
+        try:
+            rid = ledger.load_run(p, rid).get("resumed_from")
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def _restart_brief(p: Paths, prev: dict, words: str) -> str:
+    """#1215: what a new session is sent in place of a run that never had one: the task as first given, a note that the
+    earlier run was cut off, and the words of this resume (left out when they already hold the task, as a queue's
+    resume brief does). Raises ValueError, before anything is prepared, when the task text cannot be read."""
+    rid = prev.get("run_id")
+    task = _task_text(p, prev)
+    if task is None:
+        raise ValueError(
+            f"run {rid} was cut off before its sub-agent started a session, so there is no conversation to continue, "
+            f"and its task text ({p.runs / str(rid) / 'brief.md'}) cannot be read to start one anew. Send the task "
+            f"again as a new run: `ccx run --to {prev.get('to') or 'AGENT'} --mode {prev.get('mode') or 'write'} "
+            "\"<the task>\"` (look at `git status` first for anything it already changed)")
+    words = (words or "").strip()
+    note = RESTART_NOTE.format(run_id=rid)
+    if words and task in words:
+        return f"{words}\n\n{note}"
+    return f"{task}\n\n{note}" + (f"\n\n{words}" if words else "")
+
+
+def _branch(cwd: Path) -> str | None:
+    """#1217: the branch checked out in cwd, "(detached HEAD)" when none is, None outside git or when git cannot say."""
+    try:
+        from .gitstate import _git
+        r = _git(cwd, "symbolic-ref", "--short", "-q", "HEAD")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode == 0 and r.stdout.strip():
+        return r.stdout.strip()
+    if r.returncode == 1:                        # -q: HEAD is no symbolic ref, i.e. detached (outside git: 128)
+        return "(detached HEAD)"
+    return None
 
 
 def _closed_by_another(p: Paths, run_id: str, run_dir: Path) -> dict:
@@ -918,8 +1047,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     prev = ledger.load_run(p, req.resume_run) if req.resume_run else None
     if prev:
-        refuse_if_busy(p, prev, claims=req.explicit_session)
+        # #1216: held from here, before anything is prepared, until this call returns (_with_beat lets go)
+        beat.after.callback(take_session(p, prev, claims=req.explicit_session))
     cont = bool(prev and req.continued)      # new task, old session: keep the new task's own settings
+    # #1215: the run to go on with was cut off before its sub-agent began a session: there is nothing to continue, so a
+    # new session gets the task as first given (its brief.md) with these words; without that text, refuse
+    restart = bool(prev and not cont and not prev.get("session_id"))
+    restart_brief = _restart_brief(p, prev, req.brief) if restart else None
     if cont:
         req.to = prev["to"]
         req.cwd = Path(prev["cwd"])
@@ -1004,6 +1138,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     # #766: in a read run ccx's own status checks get the read-mode git guard too (same switch as the sub-agent's)
     git_scratch = run_dir if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True) else None
     git_before = git_pending.inspect(cwd, scratch=git_scratch)
+    branch = _branch(cwd)                 # #1217: a resume says when the project is on another branch than before
     ctx = _project_context(cwd)
     # "read-only" alone made gpt-6-luna/low answer once that it had no tool to read files (E8 run, 2026-10-24)
     mode_text = ("read-only: read files and run commands that change nothing (your shell tool works), but do not "
@@ -1029,7 +1164,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     # [brief] slim (#428, experimental, default off): see prompts.PROMPT_SLIM. ccx's own reviewer has no builder advice to
     # move out, so for it nothing changes. If guidance.md cannot be written, the run gets the full text as before.
     slim_cfg = slim_brief(cfg)
-    slim, guidance_path, guidance_err = slim_cfg and not reviewer and (not prev or cont), None, None
+    fresh = not prev or cont or restart          # a new conversation is started (#1215: a restart too)
+    slim, guidance_path, guidance_err = slim_cfg and not reviewer and fresh, None, None
     if slim:
         try:
             guidance_path = run_dir / GUIDANCE_FILE
@@ -1061,7 +1197,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if clean_claude and not reviewer:
         selfcheck += CLEAN_LANG
     chome = clean_home(p, run_id) if switches["clean"] else None    # one empty HOME for the whole run's attempts
-    brief = req.brief.strip()
+    brief = (restart_brief or req.brief).strip()
     fork_turns = None                  # [subagents] fork_turns this --parallel native Codex run went with (B3 M3)
     if req.allow_subagents and req.parallel:
         # F14: the explicit request Codex's own instructions wait for, only on --parallel. No longer added just
@@ -1075,7 +1211,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if fork_turns == "none":
                 brief += subagents.FORK_NONE
     shared, shared_meta = "", None
-    if (not prev or cont) and not req.fork_lead and context_share.wanted(req.share_context, cfg, req.mode):
+    if fresh and not req.fork_lead and context_share.wanted(req.share_context, cfg, req.mode):
         try:
             shared, shared_meta = context_share.for_run(p, cfg, req.caller, req.lead_session, req.cwd.resolve())
         except Exception as x:  # noqa: BLE001 — background for the sub-agent, never a reason to fail the run
@@ -1101,7 +1237,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         first_prompt = (CONTINUE_SLIM if slim else CONTINUE).format(
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief, mode_text=mode_text, selfcheck=selfcheck,
             lead_note=lead_note, guidance_line=guidance_line)
-    elif prev:
+    elif prev and not restart:
         first_prompt = FOLLOWUP.format(run_id=run_id, brief=req.brief)
     else:
         first_prompt = fresh_prompt = make_fresh_prompt()
@@ -1111,9 +1247,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if fresh_prompt is not None:
         fresh_prompt = user_words.attach(fresh_prompt, words)
     (run_dir / "prompt.md").write_text(first_prompt, encoding="utf-8")
-    if not prev:
+    if not prev or restart:
         # the person's own brief: `ccx task resume` restarts from it when the run was killed before its session began
-        (run_dir / "brief.md").write_text(req.brief, encoding="utf-8")
+        # (#1215: and `ccx resume`; a restart keeps what its new session was sent, so a restart of it finds the task)
+        (run_dir / "brief.md").write_text(restart_brief or req.brief, encoding="utf-8")
 
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
     from . import quota
@@ -1131,6 +1268,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev else None,
         **({"source_cwd": str(req.cwd.resolve())} if (req.route or {}).get("role") else {}),
         "resumed_from": req.resume_run, "attempts": [], "result": None, "ok": False,
+        **({"branch": branch} if branch else {}),
+        **({"branch_note": BRANCH_NOTE.format(was=prev["branch"], now=branch)}
+           if prev and isinstance(prev.get("branch"), str) and branch and prev["branch"] != branch else {}),
+        **({"fresh_session": FRESH_NOTE.format(run_id=req.resume_run)} if restart else {}),
         "review_round": req.review_round,      # >= 1: a review fix round (`ccx show` follows it; a later resume, 0, not)
         "state": "running", "error": None, "auth_problem": False, "kind": None,
         "route": req.route, "task": req.task, "step": req.step, "learned": None, "ts": time.time(),
@@ -2569,6 +2710,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["commit_state"] = commit_note(cs.get("root") or record["cwd"], cs)
     if record.get("base_note"):                     # --worktree on a dirty project: its check ran on HEAD's code
         out["base"] = record["base_note"]
+    for key in ("fresh_session", "branch_note"):    # #1215, #1217: what this resume found and did about it
+        if record.get(key):
+            out[key] = record[key]
     if record.get("auth_problem"):
         out["hint"] = f"{record['to']} looks logged out: run `{record['to']} login` on this machine."
     if record.get("max_usd"):                     # P0-15: --max-usd stopped the chain before its next step

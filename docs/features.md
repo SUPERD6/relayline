@@ -544,8 +544,15 @@ continues the same sub-session automatically, so it remembers what it already re
 sub-session right then (tasks started in parallel), the new task gets a new session instead (it re-reads the repo, like `--new`), with a note on stderr
 and in `brief_warnings` (`continue_skipped_session_busy`); `ccx resume` and `--seat` still fail (exit code 3) when their session is busy,
 also when another run has just taken it and is still starting (an automatic continue marks the session it takes, for
-at most 30 minutes). `ccx resume` and `--seat` write no such mark, so two explicit resumes started at the same moment
-do not see each other. With `--bg`, `resume` itself exits 3, while `run --seat` still prints `started` and exits 0,
+at most 30 minutes). Every run that continues a session also holds it from before it prepares until it ends (#1216), so
+of two `ccx resume`s started at the same moment the second exits 3 too; the hold ends with its ccx process however that
+ends, so a crashed one keeps nobody out. `ccx resume` also exits 3 while a sub-agent its killed ccx left behind still
+runs in that session (#1213): `ccx stop <run_id>` ends that one process and the ones it started, and the sweep's
+`interrupted` note says so. A run cut off before its sub-agent began a session is continued in a new session that is
+sent the task as first given (its `brief.md`) with the new words, and the receipt says so (`fresh_session`); without
+that text `ccx resume` refuses and says how to send the task again (#1215). When the project has another branch checked
+out than the run being continued, the receipt says which (`branch_note`); ccx switches nothing (#1217).
+With `--bg`, `resume` itself exits 3, while `run --seat` still prints `started` and exits 0,
 and its run record ends as `refused`.
 From Claude Code to a Claude sub-agent, `--fork` can start it from a copy of your whole conversation.
 

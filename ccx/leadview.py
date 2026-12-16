@@ -73,6 +73,10 @@ def review_not_run(res: dict) -> bool:
 def receipt_notes(res: dict) -> list[str]:
     """Facts that must survive a compact receipt; no claim that an unstarted fallback ran."""
     notes = []
+    if res.get("fresh_session"):                    # #1215: a resume that could only start the task anew
+        notes.append("new session: the run it continued had none, so it was sent the task as first given")
+    if res.get("branch_note"):                      # #1217
+        notes.append("branch: " + res["branch_note"])
     pending = res.get("git_pending") or {}
     if pending.get("steps"):
         notes.append("Git pending: " + "; ".join(pending["steps"]))
