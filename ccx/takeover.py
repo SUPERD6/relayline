@@ -174,6 +174,12 @@ def parse_line(line):
         return None
 
 
+def split_lines(text: str) -> list[str]:
+    """JSON lines split on "\n" only: str.splitlines also splits on U+2028, form feeds and the like, which JSON
+    strings may hold raw, and would cut one record in two."""
+    return [x for x in text.split("\n") if x.strip()]
+
+
 def tail(fh, size: int) -> tuple[int, list[str]]:
     """(where the whole lines of the file's last TAIL bytes begin, those lines). The line cut by the tail's start is
     left to a search further back."""
@@ -183,7 +189,7 @@ def tail(fh, size: int) -> tuple[int, list[str]]:
     if start:
         nl = data.find(b"\n")
         start, data = (start + nl + 1, data[nl + 1:]) if nl >= 0 else (size, b"")
-    return start, data.decode("utf-8", "replace").splitlines()
+    return start, split_lines(data.decode("utf-8", "replace"))
 
 
 def lines_between(fh, start: int, end: int, whole_first: bool = False) -> list[str]:
@@ -193,7 +199,7 @@ def lines_between(fh, start: int, end: int, whole_first: bool = False) -> list[s
     if start and not whole_first:
         nl = data.find(b"\n")
         data = data[nl + 1:] if nl >= 0 else b""
-    return data.decode("utf-8", "replace").splitlines()
+    return split_lines(data.decode("utf-8", "replace"))
 
 
 def rfind_back(fh, end: int, deadline: float, needles: tuple[bytes, ...], wanted=None, floor: int = 0) -> int | None:
@@ -291,8 +297,11 @@ def commit(p) -> None:
             d = dict(sorted(d.items(), key=lambda kv: kv[1]["at"])[-SEEN_MAX:])
             f = _seen_file(p)
             tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(d), encoding="utf-8")
-            os.replace(tmp, f)
+            try:
+                tmp.write_text(json.dumps(d), encoding="utf-8")
+                os.replace(tmp, f)
+            finally:
+                tmp.unlink(missing_ok=True)                 # gone after os.replace; left behind only on a failure
     except Exception as e:  # noqa: BLE001 — never break session start
         hooktimeout.note(e, "takeover seen")
 
@@ -446,32 +455,54 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
         if v == "stopped":
             return say("hint_takeover", p, lang=lang, why=say(f"takeover_why_{st['why'] or 'error'}", p, lang=lang),
                        **params)
-        return say("hint_takeover_open", p, lang=lang, **params)
+        maybe = say("takeover_open_maybe_quota" if st["why"] == "quota" else "takeover_open_maybe", p, lang=lang)
+        return say("hint_takeover_open", p, lang=lang, maybe=maybe, **params)
     return ""
 
 
-def _repo_top(d: Path) -> Path | None:
-    """The nearest folder upward holding `.git` (a few stats, no git process), or None."""
-    d = Path(d).resolve()
+def scope(cwd: Path) -> list[Path]:
+    """The folders whose sessions count as this workspace's: the folder itself and, inside a repository, the top of
+    this working tree (the nearest folder holding `.git`, a directory or a worktree's file: never the main checkout
+    of a worktree, never a repository further up). The home folder and the folders above it are no workspace: []
+    there, and the search for `.git` stops below them. A few stats, no git process."""
+    d = Path(cwd).resolve()
+    home = Path.home().resolve()
+    stop = {home, *home.parents}
+    if d in stop:
+        return []
     for x in (d, *d.parents):
+        if x in stop:
+            break
         if (x / ".git").exists():
-            return x
-    return None
+            return list(dict.fromkeys((d, x)))
+    return [d]
 
 
-def start_line(me: str | None, folders: list[Path], p, skip: bool = False) -> str:
-    """`notice` for the session-start hook: '' when switched off, for a sub-agent, or on any failure (noted, never
-    raised). `skip`: a handoff or relay notice already covers it; nothing is shown, the stop is marked as seen."""
+def _writable(p) -> bool:
+    """Can the shown mark be written? If not, say nothing: the same notice would come back at every start."""
+    try:
+        p.state.mkdir(parents=True, exist_ok=True)
+        with open(p.state / "takeover.lock", "a+b"):
+            return True
+    except OSError:
+        return False
+
+
+def start_line(me: str | None, cwd: Path, p, skip: bool = False) -> str:
+    """`notice` for the session-start hook in folder `cwd`: '' when switched off, for a sub-agent, outside a
+    workspace (`scope`), or on any failure (noted, never raised). `skip`: a handoff or relay notice already covers it;
+    nothing is shown or marked (it comes at a later start)."""
     global _pending
     _pending = None
     try:
         if not receives(me) or os.environ.get("CCX_ROLE") == "subagent" or not on(p):
             return ""
-        folders = [x for x in folders if x]
-        if folders:                                     # the repository's top too: a session begun there counts
-            folders.append(_repo_top(folders[0]))
-        text = notice(me, list(dict.fromkeys(x.resolve() for x in folders if x)), p)
-        return "" if skip else text
+        if skip:                                        # a handoff or relay notice covers it: nothing shown, nothing marked
+            return ""
+        here = scope(cwd)
+        if not here or not _writable(p):
+            return ""
+        return notice(me, here, p)
     except hookbudget.Exhausted:
         raise
     except _Late:

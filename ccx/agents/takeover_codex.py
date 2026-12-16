@@ -5,7 +5,9 @@ Files: `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` (the day the session be
 Event names, checked against openai/codex main (codex-rs/protocol/src/protocol.rs, codex-rs/rollout/src/policy.rs,
 2026-12-16): `task_started` / `task_complete` (aliases `turn_started` / `turn_complete`), `turn_aborted` with `reason`
 interrupted | replaced | review_ended | budget_limited; `task_complete` and `turn_aborted` may carry `error`; `error`
-events themselves are not written to the rollout. Not yet read from a real usage-limit stop."""
+events themselves are not written to the rollout. A real usage-limit stop (read-only count of local sessions,
+2026-12-16, Codex Desktop): `task_complete` with `error` {message, codex_error_info: "usage_limit_exceeded"}, its
+`turn_id`, and an empty `last_agent_message`; a full rate-limit window was always followed by that mark."""
 from __future__ import annotations
 
 import json
@@ -19,6 +21,7 @@ from ..commands.common import CODEX_RUN_VARS
 
 FOLDER_DAYS = 30            # date folders (the day a session began) looked in: a resumed session stays in its own
 MAX_HEADERS = 40            # first lines read before giving up
+FIRST_LINE_MAX = 1 << 20    # bytes of a first line (session_meta carries the instructions); longer: not read
 NOT_WORK = {"update_plan", "view_image", "web_search", "request_user_input", "list_mcp_resources",
             "list_mcp_resource_templates", "read_mcp_resource"}    # tool calls that change nothing
 ASK = {"request_user_input"}
@@ -48,14 +51,25 @@ def _files(home: Path, now: float) -> list[tuple[float, int, Path]]:
     return tk.recent_files((e for d in folders for e in tk.jsonl_entries(d)), "rollout-", now)
 
 
+def _first(f: Path) -> dict:
+    """The first line's payload, read up to FIRST_LINE_MAX bytes; {} when it is longer or not JSON."""
+    with open(f, "rb") as fh:
+        data = fh.read(FIRST_LINE_MAX + 1)
+    nl = data.find(b"\n")
+    if nl < 0 and len(data) > FIRST_LINE_MAX:
+        return {}
+    e = tk.parse_line(data[:nl if nl >= 0 else len(data)].decode("utf-8", "replace"))
+    pl = e.get("payload") if isinstance(e, dict) else None
+    return pl if isinstance(pl, dict) else {}
+
+
 def _main(f: Path, here: set[str]) -> str | None:
-    """The session id when f is a main (not ccx-run, not spawned) session in one of these folders."""
-    from ..sessionmeta import header
+    """The session id when f is a main (not ccx-run, not spawned) session begun in exactly one of these folders."""
     from ..transcript import _resolved
     from ..usage import codex_parent
     try:
-        meta = header(f)
-        if not isinstance(meta, dict) or _resolved(meta.get("cwd")) not in here:
+        meta = _first(f)
+        if not meta or _resolved(meta.get("cwd")) not in here:
             return None
         if meta.get("originator") == "codex_exec" or codex_parent(meta):
             return None
@@ -137,10 +151,7 @@ def state(lines: list[str], st: dict | None = None) -> dict:
         if isinstance(e, dict):
             tk.stamp(e, st)
     if st["turn"] == "open" and st["full"]:
-        st.update(turn="stopped", why="quota")
-    # a usage limit that ended the turn with a plain task_complete: no answer, the window full (not seen for real)
-    if st["turn"] == "done" and st["work"] and st["full"] and not (st["final"] or "").strip():
-        st.update(turn="stopped", why="quota")
+        st["why"] = "quota"        # no finish mark is never "stopped": the notice only says the window was full
     return st
 
 

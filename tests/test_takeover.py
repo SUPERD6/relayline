@@ -3,11 +3,13 @@ files only (an isolated CODEX_HOME, CLAUDE_CONFIG_DIR and hub); no real CLI is s
 import json
 import os
 import re
+import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from test_ccx import Env
+from test_ccx import ROOT, Env
 
 SID = "019a0000-1111-7222-8333-944445555666"
 CSID = "5f0c2a8e-1d2b-4c3d-9e4f-001122334455"
@@ -37,8 +39,15 @@ def codex_lines(*tail, cwd, originator="codex_cli_rs", ask="fix the parser and a
 WORK = [{"type": "response_item", "payload": {"type": "function_call", "name": "apply_patch", "arguments": "{}"}},
         {"type": "event_msg", "payload": {"type": "patch_apply_end", "success": True}}]
 DONE_CODEX = {"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "Parser fixed."}}
-QUOTA_CODEX = {"type": "event_msg", "payload": {"type": "task_complete", "error": {
-    "message": "You've hit your usage limit. Try again later.", "codex_error_info": "usage_limit_exceeded"}}}
+# the shape of a real usage-limit stop (field names counted read-only in local Codex Desktop sessions, 2026-12-16;
+# the wording of `message` is made up)
+QUOTA_CODEX = {"type": "event_msg", "payload": {
+    "type": "task_complete", "turn_id": "turn-1", "root_turn_id": "turn-1", "last_agent_message": None,
+    "started_at": 1, "completed_at": 2, "duration_ms": 1000, "error": {
+        "message": "You've hit your usage limit. Try again later.", "codex_error_info": "usage_limit_exceeded"}}}
+# what real files carry after the last turn mark
+AFTER_CODEX = [{"type": "event_msg", "payload": {"type": "thread_settings_applied"}},
+               {"type": "token_usage_record", "payload": None}]
 FULL_CODEX = {"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {
     "primary": {"used_percent": 100.0, "window_minutes": 300}, "secondary": {"used_percent": 40.0}}}}
 
@@ -60,8 +69,9 @@ def tool(name, i="t1", result=True):
 TOOL = tool("Edit")
 DONE_CLAUDE = {"type": "assistant", "message": {"role": "assistant", "content": [
     {"type": "text", "text": "Done: the parser is fixed and tested."}]}}
-QUOTA_CLAUDE = {"type": "assistant", "isApiErrorMessage": True, "message": {"role": "assistant", "content": [
-    {"type": "text", "text": "You've hit your limit · resets 5pm"}]}}
+# `error` / `apiError` as real API-error records carry them (counted read-only, 2026-12-16; the text is made up)
+QUOTA_CLAUDE = {"type": "assistant", "isApiErrorMessage": True, "error": "rate_limit", "apiError": {},
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "You've hit your limit · resets 5pm"}]}}
 
 
 class Base(Env):
@@ -99,6 +109,16 @@ class Base(Env):
         t = time.time() - age
         os.utime(f, (t, t))
 
+    def delta_at(self, folder, as_):
+        r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "mem", "delta", "--as", as_], cwd=folder,
+                           env=self.env, capture_output=True, text=True, input="", encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def hub_files(self):
+        return {str(f.relative_to(self.hub)): (f.stat().st_size, f.stat().st_mtime_ns)
+                for f in self.hub.rglob("*") if f.is_file()}
+
     def delta(self, as_, *extra, hook=None, env=None):
         r = self.ccx("mem", "delta", "--as", as_, *extra, stdin=json.dumps(hook) if hook else "", env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -118,16 +138,24 @@ class TestCodexToClaude(Base):
         self.assertIn("If the person says continue", out)
         self.assertNotIn("codex's session", self.delta("claude"))          # the same stop: shown once
 
-    def test_full_quota_window_with_no_finish_mark_counts_as_a_stop(self):
+    def test_a_full_window_with_no_finish_mark_is_still_only_maybe_stopped(self):
+        """No finish mark is never "stopped", even with the usage window full: read only, ask first."""
         self.codex(codex_lines(*WORK, FULL_CODEX, cwd=self.cwd), age=60)
+        out = self.delta("claude")
+        self.assertIn(OPEN_CODEX, out)
+        self.assertIn("usage limit was full", out)
+        self.assertNotIn(STOPPED_CODEX, out)
+
+    def test_a_plain_finish_with_a_full_window_is_finished(self):
+        silent = {"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": None}}
+        self.codex(codex_lines(*WORK, FULL_CODEX, silent, cwd=self.cwd))
+        self.assertNotIn("codex's session", self.delta("claude"))
+
+    def test_the_real_stop_shape_with_events_after_it(self):
+        self.codex(codex_lines(*WORK, FULL_CODEX, QUOTA_CODEX, *AFTER_CODEX, cwd=self.cwd))
         out = self.delta("claude")
         self.assertIn(STOPPED_CODEX, out)
         self.assertIn("usage limit", out)
-
-    def test_plain_finish_with_no_answer_and_a_full_window_counts_as_a_stop(self):
-        silent = {"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": None}}
-        self.codex(codex_lines(*WORK, FULL_CODEX, silent, cwd=self.cwd))
-        self.assertIn(STOPPED_CODEX, self.delta("claude"))
 
     def test_error_stop(self):
         err = {"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "replaced",
@@ -353,7 +381,7 @@ class TestCodexToClaude(Base):
         out = self.delta("claude")
         self.assertIn("parser half done", out)
         self.assertNotIn("codex's session", out)
-        self.assertNotIn("codex's session", self.delta("claude"))
+        self.assertIn(STOPPED_CODEX, self.delta("claude"))          # not marked while covered: it comes next time
 
     def test_switched_off(self):
         self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
@@ -390,10 +418,123 @@ class TestCodexToClaude(Base):
         self.assertIn("not redacted: open it only if the person asks", r.stdout)
         self.assertFalse((self.work / ".ccx").exists())
 
+    def test_read_command_redacts_what_it_quotes(self):
+        secret = "sk-" + "b" * 32
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd, ask=f"deploy with {secret} then run the tests"))
+        r = self.ccx("handoff", "--from-transcript", "codex", "--session", SID, "--to", "claude", "--print")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("then run the tests", r.stdout)
+        self.assertNotIn(secret, r.stdout)
+
+    def test_read_command_writes_nothing_to_the_hub(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.ccx("mem", "list")                                     # the hub as any earlier command leaves it
+        before = self.hub_files()
+        r = self.ccx("handoff", "--from-transcript", "codex", "--session", SID, "--to", "claude", "--print")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual(self.hub_files(), before)
+
+    def test_the_hook_time_limit_ends_a_stuck_read(self):
+        """A reader stuck in a read (a hung network drive): the session-start hook's own limit ends it, exit 0,
+        nothing marked shown."""
+        support = Path(self.tmp.name) / "stuck-support"
+        support.mkdir()
+        (support / "sitecustomize.py").write_text(
+            "import sys, time\n"
+            f"sys.path.insert(0, {str(ROOT)!r})\n"
+            "import ccx.agents.takeover_codex as m\n"
+            "m.READER = m.READER.__class__(find=m.READER.find, read=lambda *a: time.sleep(60),\n"
+            "                              parent_env=m.READER.parent_env)\n", encoding="utf-8")
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        env = {**self.env, "CCX_HOOK_TIMEOUT_S": "1", "PYTHONPATH": str(support)}
+        t0 = time.monotonic()
+        r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "mem", "delta", "--as", "claude"],
+                           cwd=self.work, env=env, capture_output=True, text=True, input="", encoding="utf-8",
+                           timeout=40)
+        self.assertLess(time.monotonic() - t0, 30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("codex's session", r.stdout)
+        lines = (self.hub / "ccx" / "hook-timeouts.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertFalse(any(self.hub.rglob("takeover-seen.json")))
+
     def test_handoff_without_to_or_print_still_refused(self):
         r = self.ccx("handoff", "some text")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--to", r.stdout + r.stderr)
+
+
+class TestScope(Base):
+    """Only this workspace's own sessions: its folder and, in a repository, this working tree's top (maintainer's
+    review, 2026-12-16)."""
+
+    def tree(self, *parts, git=None):
+        d = Path(self.tmp.name, *parts).resolve()
+        d.mkdir(parents=True, exist_ok=True)
+        if git == "dir":
+            (d / ".git").mkdir(exist_ok=True)
+        elif git == "file":                                         # a worktree: .git is a file
+            (d / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+        return d
+
+    def stop_in(self, folder):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=str(folder)))
+
+    def test_a_worktree_does_not_offer_the_main_checkouts_work(self):
+        main, wt = self.tree("main", git="dir"), self.tree("main", ".wt", "w1", git="file")
+        self.stop_in(main)
+        self.assertNotIn("codex's session", self.delta_at(wt, "claude"))
+        self.assertIn(STOPPED_CODEX, self.delta_at(main, "claude"))
+
+    def test_the_main_checkout_does_not_offer_a_worktrees_work(self):
+        main, wt = self.tree("main", git="dir"), self.tree("wts", "w1", git="file")
+        self.stop_in(wt)
+        self.assertNotIn("codex's session", self.delta_at(main, "claude"))
+        self.assertIn(STOPPED_CODEX, self.delta_at(wt, "claude"))
+
+    def test_a_repository_further_up_is_not_this_workspace(self):
+        outer = self.tree("outer", git="dir")
+        inner = self.tree("outer", "inner", git="dir")
+        self.stop_in(outer)
+        self.assertNotIn("codex's session", self.delta_at(inner, "claude"))
+
+    def test_a_subfolder_of_the_repository_sees_its_top(self):
+        top = self.tree("repo", git="dir")
+        sub = self.tree("repo", "src")
+        self.stop_in(top)
+        self.assertIn(STOPPED_CODEX, self.delta_at(sub, "claude"))
+
+    def test_outside_a_repository_only_the_same_folder(self):
+        parent = self.tree("plain")
+        proj = self.tree("plain", "proj")
+        self.stop_in(parent)
+        self.assertNotIn("codex's session", self.delta_at(proj, "claude"))
+        self.stop_in(proj)
+        self.assertIn(STOPPED_CODEX, self.delta_at(proj, "claude"))
+
+    def test_the_home_folder_is_no_workspace(self):
+        from ccx import takeover as tk
+        self.assertEqual(tk.scope(Path.home()), [])
+        self.assertNotIn(Path.home().resolve(), tk.scope(self.work))
+
+    def test_a_claude_folder_name_shared_by_two_paths_is_told_apart(self):
+        """Claude Code files `a-b` and `a/b` under one folder name; the record's own cwd decides."""
+        other = str(Path(self.tmp.name, "elsewhere").resolve())
+        self.claude([{**claude_lines(*TOOL, QUOTA_CLAUDE)[0], "cwd": other}, *claude_lines(*TOOL, QUOTA_CLAUDE)[1:]])
+        self.assertNotIn("claude's session", self.delta("codex"))
+        self.claude([{**claude_lines(*TOOL, QUOTA_CLAUDE)[0], "cwd": self.cwd}, *claude_lines(*TOOL, QUOTA_CLAUDE)[1:]])
+        self.assertIn(STOPPED_CLAUDE, self.delta("codex"))
+
+    def test_lines_split_on_newlines_only(self):
+        """U+2028 inside a JSON string is legal raw; splitting on it would cut the record and lose the stop."""
+        ask = "fix the parser\u2028and the lexer"
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd, ask=ask))
+        f = next((self.home_codex / "sessions").rglob("rollout-*.jsonl"))
+        f.write_text(f.read_text(encoding="utf-8").replace("\\u2028", "\u2028"), encoding="utf-8", newline="")
+        self.assertIn("\u2028", f.read_text(encoding="utf-8"))
+        out = self.delta("claude")
+        self.assertIn(STOPPED_CODEX, out)
+        self.assertIn("fix the parser", out)
 
 
 class TestClaudeToCodex(Base):
@@ -407,6 +548,13 @@ class TestClaudeToCodex(Base):
         self.assertIn(f"`ccx handoff --from-transcript claude --session {CSID} --to codex --print`", out)
         self.assertTrue(out.startswith("From ccx"), out)     # Codex reads hook text starting with '[' as JSON
         self.assertNotIn("claude's session", self.delta("codex"))
+
+    def test_the_structured_rate_limit_counts_whatever_the_wording(self):
+        odd = {**QUOTA_CLAUDE, "message": {"role": "assistant", "content": [{"type": "text", "text": "Paused."}]}}
+        self.claude(claude_lines(*TOOL, odd))
+        out = self.delta("codex")
+        self.assertIn(STOPPED_CLAUDE, out)
+        self.assertIn("usage limit", out)
 
     def test_crash_mid_turn_is_read_only(self):
         self.claude(claude_lines(*TOOL), age=3 * HOUR)

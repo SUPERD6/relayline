@@ -28,32 +28,42 @@ def _text(content) -> str:
     return ""
 
 
-def _delegated(f: Path) -> bool:
-    """Is f a session another agent started (its first real user turn is a task brief)? Only its first HEAD bytes."""
-    from ..transcript import _TASK_BRIEF, _user_text
+def _main_here(f: Path, here: set[str]) -> bool:
+    """Is f a main session begun in exactly one of these folders? From its first HEAD bytes: the first record's `cwd`
+    (the folder name Claude Code files it under is lossy: `a-b` and `a/b` share one), and its first real user turn
+    is not a task brief (a session another agent started)."""
+    from ..transcript import _TASK_BRIEF, _resolved, _user_text
     try:
         with open(f, "rb") as fh:
-            lines = fh.read(HEAD).decode("utf-8", "replace").splitlines()
+            lines = tk.split_lines(fh.read(HEAD).decode("utf-8", "replace"))
     except OSError:
         return False
+    cwd_seen = False
     for line in lines:
         e = tk.parse_line(line)
-        if not isinstance(e, dict) or e.get("type") != "user" or e.get("isMeta") or e.get("isSidechain"):
+        if not isinstance(e, dict):
+            continue
+        if not cwd_seen and isinstance(e.get("cwd"), str) and e["cwd"]:
+            if _resolved(e["cwd"]) not in here:
+                return False
+            cwd_seen = True
+        if e.get("type") != "user" or e.get("isMeta") or e.get("isSidechain"):
             continue
         msg = e.get("message") if isinstance(e.get("message"), dict) else {}
         text = _user_text(_text(msg.get("content")))
         if text:
-            return bool(_TASK_BRIEF.search(text))
-    return False
+            return not _TASK_BRIEF.search(text)
+    return True
 
 
 def find(folders: list[Path], deadline: float) -> tuple[Path, str, float, int] | None:
     from ..config import claude_home
-    from ..transcript import claude_project_dirs
+    from ..transcript import _resolved, claude_project_dirs
+    here = {_resolved(x) for x in folders}
     dirs = list(dict.fromkeys(d for x in folders for d in claude_project_dirs(x, claude_home())))
     for mtime, size, f in tk.recent_files((e for d in dirs for e in tk.jsonl_entries(d)), "", time.time())[:MAX_FILES]:
         tk.check(deadline)
-        if not _delegated(f):
+        if _main_here(f, here):
             return f, f.stem, mtime, size
     return None
 
@@ -87,7 +97,8 @@ def state(lines: list[str], st: dict | None = None) -> dict:
             text = _text(content)
             uses = [str(c.get("name") or "") for c in blocks if c.get("type") == "tool_use"]
             if e.get("isApiErrorMessage"):               # before "text only = done": an API error is text only too
-                st.update(turn="stopped", why="quota" if tk.looks_like_quota(text) else "error")
+                quota = e.get("error") == "rate_limit" or tk.looks_like_quota(text)   # `error`: seen for real
+                st.update(turn="stopped", why="quota" if quota else "error")
             elif uses:
                 st["work"] = st["work"] or any(u in WORK or u.endswith("apply_patch") for u in uses)
                 st["turn"] = "asking" if uses[-1] in ASK else "open"
