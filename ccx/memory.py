@@ -224,7 +224,7 @@ def _drop_from_snapshot(p: Paths, texts: set[str]) -> None:
     if end == -1:
         return
     body = text[m.end():end]
-    kept = [ln for ln in body.splitlines(keepends=True)
+    kept = [ln for ln in re.findall(r"[^\n]*\n|[^\n]+", body)    # only "\n" ends a line, as `log_lines` reads the logs
             if not (ln.startswith("- ") and ln[2:].strip() in texts)]
     new = text[:m.end()] + "".join(kept) + text[end:]
     if new != text:
@@ -521,7 +521,7 @@ def format_delta(new: list[dict], budget: int = DELTA_CHARS, project: str | None
     for e in sorted(keep, key=lambda e: (not relevant(e, project), -e["seq"])):
         extra = f" (replaces #{e['supersedes']})" if e.get("supersedes") else ""
         src = f" [source: {e['source']}]" if e.get("source") else ""
-        line = f"- #{e['seq']} ({e['by']}, {e['topic']}){extra}: {e['text']}{src}"
+        line = f"- #{e['seq']} ({e['by']}, {defang(topic_line(e['topic']))}){extra}: {e['text']}{src}"
         if used + len(line) > budget:
             left += 1
             continue
