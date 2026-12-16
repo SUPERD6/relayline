@@ -1,0 +1,164 @@
+"""#1229: a `ccx q accept` killed in the middle of its joint check leaves its merge on the project's branch, unchecked
+and unrecorded. The next accept into that project stops and says so, with the two ways on (take the merge back, or run
+`ccx q accept` of that piece again to check it), and touches nothing; it never builds on the merge unseen. A record
+that no longer matches (the merge was taken back by hand, or recorded since) is dropped with a note, and deleting the
+record file always lets the next accept through.
+#1234: `ccx undo --apply` of a run in the project folder meets the same merge lock: while an accept holds it, the undo
+is refused (exit 2, `busy`) and changes nothing; the preview `ccx undo` still works.
+Real processes (the accept is killed for real: only the one this test started), git in temp folders."""
+import json
+import sys
+from pathlib import Path
+
+from test_accept_lock_1212 import BUSY, LockEnv, wait_for
+from test_queue_accept import git
+
+from ccx import queue as wq
+from ccx.config import Paths
+
+PASS = f'"{sys.executable}" -c "pass"'
+FAIL = f'"{sys.executable}" -c "raise SystemExit(1)"'
+
+
+class KilledEnv(LockEnv):
+    def killed(self):
+        """q1 (a.txt) killed in its joint check after its merge, q2 (b.txt) waiting -> (q1, q2, commit before q1)."""
+        self.repo()
+        q1 = self.piece("one", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
+        q2 = self.piece("two", {"b.txt": "b\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
+        prev = git(self.work, "rev-parse", "HEAD")
+        a, gate = self.holding(q1, 0)
+        a.kill()                                          # the process this test started, by its handle
+        a.communicate(timeout=60)
+        gate.write_text("go")                             # its check, left running on its own, ends by itself
+        self.assertTrue((self.work / "a.txt").exists())   # the merge stayed on the branch
+        self.assertNotEqual(git(self.work, "rev-parse", "HEAD"), prev)
+        return q1, q2, prev
+
+    def next_accept(self, *args, code):
+        """An accept once the killed one's lock is gone (how soon the system lets go of it is up to the system)."""
+        out = {}
+
+        def free():
+            nonlocal out
+            r = self.ccx("q", "accept", *args)
+            out = json.loads(r.stdout)
+            if "busy" in out:
+                return False
+            self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+            return True
+        self.assertTrue(wait_for(free), out)
+        return out
+
+
+class TestKilledInTheCheck(KilledEnv):
+    def test_the_next_accept_stops_and_builds_nothing_on_it(self):
+        q1, q2, prev = self.killed()
+        head = git(self.work, "rev-parse", "HEAD")
+        ledger_before = self.ledger_rows("q_accept")
+        out = self.next_accept(q2, "--check", PASS, code=2)
+        self.assertEqual(out["accepted"], [], out)
+        left = out["unfinished"]
+        self.assertEqual(left["id"], q1, out)
+        self.assertEqual(left["prev"], prev)
+        self.assertEqual(left["head"], head)
+        self.assertIn(f"ccx q accept {q1}", left["next"])                 # check it now
+        self.assertIn(prev, left["next"])                                 # or take it back to where it was
+        self.assertIn(left["record"], left["next"])                       # and how to drop the record
+        self.assertEqual([x["id"] for x in out["refused"]], [q2])
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)       # nothing landed on top
+        self.assertFalse((self.work / "b.txt").exists())
+        self.assertEqual(self.ledger_rows("q_accept"), ledger_before)
+        self.assertFalse(wq.load(self.work)["items"][q2].get("merged"))
+        dry = self.accept(q2, "--check", PASS, "--dry-run", code=2)       # a dry run says the same
+        self.assertEqual(dry["unfinished"]["id"], q1)
+        self.assertEqual(dry.get("plan", []), [])
+
+    def test_accepting_it_again_checks_it_and_records_it(self):
+        q1, q2, prev = self.killed()
+        head = git(self.work, "rev-parse", "HEAD")
+        out = self.next_accept(q1, "--check", PASS, code=0)
+        self.assertEqual([x["id"] for x in out["accepted"]], [q1], out)
+        self.assertNotIn("unfinished", out)
+        self.assertEqual(wq.load(self.work)["items"][q1]["merged"], head)
+        self.assertEqual([r["result"] for r in self.ledger_rows("q_accept")], ["merged"])
+        out = self.accept(q2, "--check", PASS)                            # settled: the next one is ordinary
+        self.assertEqual([x["id"] for x in out["accepted"]], [q2], out)
+        self.assertNotIn("unfinished", out)
+
+    def test_a_check_that_fails_now_takes_the_merge_back(self):
+        q1, _, prev = self.killed()
+        out = self.next_accept(q1, "--check", FAIL, code=2)
+        self.assertEqual([x["id"] for x in out.get("rolled_back", [])], [q1], out)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), prev)
+        self.assertFalse((self.work / "a.txt").exists())
+        item = wq.load(self.work)["items"][q1]
+        self.assertFalse(item.get("merged"))
+        self.assertIsNot(item.get("verdict"), True)
+
+    def test_taken_back_by_hand_the_record_is_dropped_with_a_note(self):
+        q1, q2, prev = self.killed()
+        git(self.work, "reset", "-q", "--hard", prev)                     # what the person may do by hand
+        out = self.next_accept(q2, "--check", PASS, code=0)
+        self.assertEqual([x["id"] for x in out["accepted"]], [q2], out)
+        self.assertIn(q1, out["unfinished_cleared"])
+        again = self.accept(q2, "--check", PASS, code=2)                  # said once only
+        self.assertNotIn("unfinished_cleared", again)
+
+    def test_deleting_the_record_named_lets_the_next_accept_through(self):
+        q1, q2, prev = self.killed()
+        out = self.next_accept(q2, "--check", PASS, code=2)
+        Path(out["unfinished"]["record"]).unlink()
+        out = self.accept(q2, "--check", PASS)
+        self.assertEqual([x["id"] for x in out["accepted"]], [q2], out)
+
+
+class TestNothingLeft(LockEnv):
+    def test_an_accept_that_finished_leaves_no_record(self):
+        self.repo()
+        q1 = self.piece("one", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
+        q2 = self.piece("two", {"b.txt": "b\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
+        out = self.accept(q1, "--check", PASS)
+        self.assertEqual(sorted(out), ["accepted", "into"])
+        out = self.accept(q2, "--check", FAIL, code=2)
+        self.assertEqual(sorted(out), ["accepted", "into", "rolled_back"])
+        state = Paths(self.hub).state
+        self.assertEqual([f.name for f in state.glob("*.json") if f.name.startswith("land-")], [])
+
+
+class TestUndoMeetsTheLock(LockEnv):
+    def test_undo_apply_waits_for_the_accept_preview_does_not(self):
+        from ccx.workspace import undo_snapshot
+        self.repo()
+        rid = "20261029-110000-r0"                                        # an earlier write run in the project
+        d = Path(self.hub) / "ccx" / "runs" / rid
+        d.mkdir(parents=True)
+        (d / "undo.json").write_text(json.dumps(undo_snapshot(self.work)), encoding="utf-8")
+        (d / "run.json").write_text(json.dumps({"run_id": rid, "to": "codex", "state": "finished", "mode": "write",
+                                                "attempts": [], "result": {"status": "done"}}), encoding="utf-8")
+        (self.work / "shared.txt").write_text("by r0\n", encoding="utf-8")
+        git(self.work, "commit", "-qam", "r0")
+        q1 = self.piece("one", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
+        a, gate = self.holding(q1, 0)
+        head = git(self.work, "rev-parse", "HEAD")
+        r = self.ccx("undo", rid, "--apply")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertIn(BUSY, out["busy"])
+        self.assertIn(f"ccx q accept {q1}", out["busy"])
+        self.assertIn(BUSY, out["refused"])
+        self.assertIs(out["applied"], False)
+        self.assertEqual((self.work / "shared.txt").read_text(encoding="utf-8"), "by r0\n")
+        self.assertTrue((self.work / "a.txt").exists())
+        self.assertFalse((self.work / ".ccx" / "undo").exists())
+        self.assertFalse((d / "undone.json").exists())
+        r = self.ccx("undo", rid)                                         # the preview only looks
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("busy", json.loads(r.stdout))
+        gate.write_text("go")
+        a.communicate(timeout=120)
+        self.assertEqual(a.returncode, 0)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)
+        self.assertEqual(git(self.work, "status", "--porcelain", "--untracked-files=no"), "")
+        r = self.ccx("undo", rid, "--apply")                              # once it has finished: an ordinary undo
+        self.assertNotIn("busy", json.loads(r.stdout), r.stdout)

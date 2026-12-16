@@ -1994,6 +1994,31 @@ def _undo_running_text(run_id: str, busy: str, own: bool) -> str:
 
 
 def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None) -> dict:
+    """See _undo. #1234: `apply` holds the merge lock of the run's project (autonomy.landing, which `ccx q accept` and
+    `ccx autonomy merge --apply` hold) from its first look at the files to its last record: while an accept's joint
+    check runs there, putting files back would change the tree it is checking. Turned away at once then (`busy`,
+    `refused`: exit 2), nothing changed. The dry run looks without it. A snapshot that cannot be read is _undo's to
+    say, as before."""
+    if apply:
+        try:
+            repo = json.loads((p.runs / run_id / "undo.json").read_text(encoding="utf-8"))["repo"]
+        except (OSError, ValueError, TypeError, KeyError):
+            repo = None
+        if isinstance(repo, str) and repo:
+            from . import autonomy
+            what = f"ccx undo {run_id} --apply"
+            try:
+                with autonomy.landing(p, Path(repo), what) as not_locked:
+                    out = _undo(p, run_id, apply, wrong, piece)
+                    return {**out, "not_locked": not_locked} if not_locked else out
+            except autonomy.Busy as e:
+                return {"run_id": run_id, "applied": False, "busy": str(e),
+                        "refused": f"not applied, nothing was changed: {e}",
+                        "next": f"`{what}` again once the other one has finished: it looks at everything anew"}
+    return _undo(p, run_id, apply, wrong, piece)
+
+
+def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None) -> dict:
     """Put back the files a write run changed. Dry run unless apply. New files are moved aside, not deleted.
     What appeared or changed after the run ended is left as it is and listed (`left_alone`, #833).
     Undoing is not a verdict by itself (people undo to try again, or to split the work); `wrong` says it was.
