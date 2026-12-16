@@ -52,7 +52,8 @@ def command(a) -> int:
         if not a.hook and session != "Unknown":
             state.atomic_json(context_file, context)
         path, packet = state.capture(cwd, a.source, session, evidence, context,
-                                     command_timeout=git_timeout, total_timeout=6 if a.hook else 4 * git_timeout)
+                                     command_timeout=git_timeout, total_timeout=6 if a.hook else 4 * git_timeout,
+                                     merge_window=state.MERGE_WINDOW_SECONDS if a.hook else None)
         notice = state.notice(packet)
         if no_git_root:  # continue/hint look for packets at the Git root, so say where this one is
             notice["packet_path"] = str(path)
