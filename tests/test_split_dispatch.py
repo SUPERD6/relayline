@@ -2,6 +2,7 @@
 `ccx q add --plan`, `ccx q run`, `ccx q accept` to every piece landed and judged. Cases: all succeed, one fails,
 two pieces edit the same file, only one vendor installed. Never a real CLI."""
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -77,6 +78,15 @@ class SplitEnv(QEnv):
         ids = self.plan(plan)["ids"]
         self.ran = self.q("run", "--max", "3", env=env)
         return ids
+
+    def uninstall_claude(self):
+        """Claude not installed, the same on every OS: no CCX_CLAUDE_BIN, no locating it elsewhere, and no PATH folder
+        that holds a `claude` (a bare name in CCX_CLAUDE_BIN counts as installed outside Windows)."""
+        self.env.pop("CCX_CLAUDE_BIN", None)
+        self.env["CCX_NO_LOCATE"] = "1"
+        names = ("claude", "claude.cmd", "claude.exe", "claude.bat", "claude.ps1")
+        self.env["PATH"] = os.pathsep.join(d for d in self.env.get("PATH", "").split(os.pathsep)
+                                           if d and not any(os.path.exists(os.path.join(d, n)) for n in names))
 
     def agents(self) -> dict:
         return {i: it.get("agent") for i, it in self.items().items()}
@@ -224,7 +234,7 @@ class TestOneVendor(SplitEnv):
         self.assertIn("routed when it starts", self.table(plan))
         both = self.j("route", "--minutes", "20", "--mode", "write", "make api.txt")
         self.assertTrue(both["rung"].startswith("claude:"), both["rung"])    # with both installed: claude here
-        self.env["CCX_CLAUDE_BIN"] = "no-claude-cli-here"     # a bare name not on PATH: not installed
+        self.uninstall_claude()
         one = self.j("route", "--minutes", "20", "--mode", "write", "make api.txt")
         self.assertNotIn("claude", one["quota_routing"]["candidates"])        # not installed: left out, no error
         self.assertTrue(one["rung"].startswith("codex:"), one["rung"])
@@ -242,7 +252,7 @@ class TestNoClaude(SplitEnv):
     def test_codex_and_gemini_only_with_a_saved_review_preference(self):
         """No Claude installed: Codex builds, Gemini CLI reviews because the person once said "以后审查都用 gemini"
         (recorded with `ccx roles set`), and a saved UI preference for the missing Claude falls through to routing."""
-        self.env["CCX_CLAUDE_BIN"] = "no-claude-cli-here"         # a bare name not on PATH: not installed
+        self.uninstall_claude()
         self.j("roles", "set", "review", "gemini:auto")
         self.j("roles", "set", "ui", "claude:auto", "--project")
         roles = {r["name"]: r["agent"] for r in self.j("roles")["roles"]}
