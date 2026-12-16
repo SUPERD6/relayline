@@ -1370,6 +1370,17 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   yourself, then `ccx q done <id> --ok 1`; git before 2.40 cannot tell once one of its files was changed later). A
   branch in the middle of a rebase is left as it is: finish or abort the rebase, then run `q accept` again
   (an old rebase that was never finished: `git rebase --quit`, as an abort puts the branch back to an old commit).
+  One accept or merge at a time in a project (#1212): a second `ccx q accept`, `ccx autonomy merge --apply`, or
+  `ccx undo <id> --apply` of a run in that project (#1234) meanwhile is refused at once with `busy` (exit 2) and
+  changes nothing; `--dry-run` and `ccx undo` without `--apply` only look. An accept cut off after its merge and before
+  its records (killed, window closed, power gone; #1229) leaves that merge in the branch, unchecked: the next accept
+  into that project stops (`unfinished`: the piece, `prev` the branch's commit before the merge, `head` the merge;
+  exit 2) and merges nothing on top of it. Its `next` gives both ways on, for you to choose: run `ccx q accept` of that
+  piece again (with the same `--check`), which checks the merge as it is and takes it back to `prev` when the check
+  fails; or take the merge out yourself with the git lines given. To keep the merge without a check, delete the
+  record file it names. A record that no longer matches (the merge was taken out or reverted, or the piece recorded
+  since) is dropped, with `unfinished_cleared` saying so once. `ccx autonomy merge --apply` does not look at this
+  record yet.
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
