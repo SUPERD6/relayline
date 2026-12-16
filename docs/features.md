@@ -870,9 +870,12 @@ real output of a long Haiku request was never checked against a retained transcr
 
 Which paths price by request (#794): a finished run's attempts (including one stopped inside a live ccx process), a run
 closed after its ccx process died (closed by `stats`/sweep or `ccx stop`; usage read back from the session transcript),
-and the lead and built-in sub-agent events in `ccx report`/`stats` (each event is one request). Still at the flat rate,
-because no per-request usage is at hand: the `[subagents] max_usd` spend watch (it sums the built-in helpers' usage, so
-a long-prompt Haiku helper is cut off later than the real price would; #814), and two calls that record real spend,
+and the lead and built-in sub-agent events in `ccx report`/`stats` (each event is one request). The `[subagents] max_usd` spend
+watch prices each built-in helper request by its own prompt length too (#814: a Haiku helper request over 100k tokens is
+counted at the long tier, so it is cut off at the right time) and counts only the helper requests stamped at or after
+the attempt's start (#819: a resumed session's earlier attempts no longer count; a row with no usable timestamp is
+kept, as in #813; a message logged on several lines counts once, with its last line's output). Still at the flat
+rate, because no per-request usage is at hand: two calls that record real spend,
 `verify_builtin` in `ccx/verdicts.py` (reads a built-in sub-agent's cost from its transcript and feeds routing
 learning) and the A/B self-run rows written by `ccx/commands/delegation.py` (their `ae_usd` goes into the ledger).
 Still at the flat rate because the number is a what-if: the estimates of `ccx trial`, `ccx context`, `ccx tokenflow`,
