@@ -936,33 +936,75 @@ def test_workbench_cannot_export(tmp_path, capsys):
 
 
 @pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for the workbench smoke")
-def test_workbench_in_browser_shows_projects_and_never_writes(tmp_path, desk):
+def test_workbench_in_browser_replies_accepts_and_returns_only_on_confirm(tmp_path, desk):
     from test_ui_runs import HeadlessBrowser
-    root = tmp_path / "one"
+    root, other = tmp_path / "one", tmp_path / "two"
     _run(desk.p, root, "one", check={"passed": True})
-    _run(desk.p, tmp_path / "two", "two", check={"passed": True})
-    board.post(root, "codex:one", "all", "@person proceed?", "topic")
-    keys = {r.get("run_id"): r["key"] for r in desk.snapshot()["tasks"]}
-    before = _files(tmp_path)
+    _run(desk.p, other, "two", check={"passed": True})
+    asked = board.post(root, "codex:one", "all", "@person proceed?", "topic")
+    tasks = desk.snapshot()["tasks"]
+    keys = {r.get("run_id"): r["key"] for r in tasks}
+    question = next(r["key"] for r in tasks if r.get("source") == "message")
+    written = (desk.p.hub, root / ".ccx", other / ".ccx")           # the only places a confirmation may write
+
+    def elsewhere():
+        return {f: v for f, v in _files(tmp_path).items() if not any(f == w or w in f.parents for w in written)}
+
+    before, hub_before = elsewhere(), _files(desk.p.hub)
     srv = ui.UI(desk.p, idle_s=60, workbench=True)
     thread = _serve(srv)
     b = None
+
+    def open_task(key):
+        b.evaluate(f"""document.querySelector('.task[data-key="{key}"]').click()""")
+        b.wait_for(f"""location.hash==='#task={key}' && !!document.querySelector('#decision #draft')""")
+
+    def preview(verb, text, reason=""):
+        b.evaluate(f"""(()=>{{const d=document.querySelector('#draft'); d.value={json.dumps(text)};
+            d.dispatchEvent(new Event('input'));
+            const r=document.querySelector('#reason'); if (r) {{ r.value={json.dumps(reason)}; r.dispatchEvent(new Event('change')); }}
+            document.querySelector('[data-verb="{verb}"]').click();}})()""")
+        b.wait_for("document.querySelector('#confirm').open && !document.querySelector('#commit').disabled")
+        return b.evaluate("document.querySelector('#preview').innerText")
+
     try:
         b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path.parent / (tmp_path.name + "-browser"))
         b.call("Page.navigate", {"url": srv.url})
         b.wait_for("!!document.querySelector('#decision')")
         assert b.evaluate("/^#task=[0-9a-f]{32}$/.test(location.hash) && !location.search")
         assert b.evaluate("document.querySelectorAll('#projects button').length") == 3
-        assert b.evaluate("!document.querySelector('textarea, dialog, select, [data-action]')")
-        b.evaluate(f"""document.querySelector('.task[data-key="{keys["one"]}"]').click()""")
-        b.wait_for(f"""location.hash==='#task={keys["one"]}' && !!document.querySelector('#detail h1')""")
-        assert b.evaluate("document.querySelector('#detail').innerText.includes('ccx ui')")
+        # Reply: the preview names the question and writes nothing; the confirmation writes one board message.
+        open_task(question)
+        shown = preview("reply", "yes, go on")
+        assert f"#{asked['id']}" in shown and "yes, go on" in shown
+        assert _files(desk.p.hub) == hub_before and len(board.entries(root)) == 1
+        b.evaluate("document.querySelector('#commit').click()")
+        b.wait_for("!document.querySelector('#confirm').open")
+        reply = board.entries(root)[-1]
+        assert (reply["from"], reply["reply_to"], reply["text"], reply["via"]) == ("user", asked["id"], "yes, go on", "ui")
+        # Accept: the preview shows the equivalent command; the confirmation records the verdict.
+        open_task(keys["one"])
+        assert "ccx verify one --ok 1" in preview("accept", "read the result")
+        b.evaluate("document.querySelector('#commit').click()")
+        b.wait_for("!document.querySelector('#confirm').open")
+        assert json.loads((desk.p.runs / "one" / "run.json").read_text(encoding="utf-8"))["verdict"]["ok"] is True
+        # Return, overtaken: another writer records a verdict after the preview; the page writes nothing and says so.
+        open_task(keys["two"])
+        assert "--ok 0 --reason wrong" in preview("reject", "use UTC", "wrong")
+        verdicts.verify(desk.p, "two", True, "accepted elsewhere")
+        b.evaluate("document.querySelector('#commit').click()")
+        b.wait_for("!document.querySelector('#cancel').disabled && document.querySelector('#commit').disabled")
+        said = b.evaluate("document.querySelector('#confirmError').innerText")
+        assert "Nothing was written" in said or "什么也没写" in said
+        assert json.loads((desk.p.runs / "two" / "run.json").read_text(encoding="utf-8"))["verdict"]["ok"] is True
+        b.evaluate("document.querySelector('#cancel').click()")
+        b.wait_for("!document.querySelector('#confirm').open")
         b.call("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 820, "deviceScaleFactor": 1, "mobile": True})
         b.call("Page.reload", {})
         b.wait_for("document.body?.classList.contains('showItem') && !!document.querySelector('#detail h1')")
-        assert b.evaluate("location.hash") == "#task=" + keys["one"]
+        assert b.evaluate("location.hash") == "#task=" + keys["two"]
         assert b.evaluate("document.documentElement.scrollWidth<=innerWidth")
-        assert _files(tmp_path) == before
+        assert elsewhere() == before
     finally:
         if b:
             b.close()

@@ -96,6 +96,9 @@ kbd {border:1px solid var(--line); border-radius:4px; padding:0 6px}
 .outline {border-color:var(--edge); background:var(--paper)}
 .primary,.primary:hover {color:var(--on); background:var(--accent); padding-inline:15px}
 .primary:hover {box-shadow:0 0 0 2px var(--paper),0 0 0 3px var(--accent)}
+.danger,.danger:hover {color:var(--paper); background:var(--danger); padding-inline:15px}
+.reject {border-color:var(--danger); color:var(--danger); background:var(--paper)}
+.reject:hover {background:var(--rose); color:var(--danger)}
 #detail h1 {margin:12px auto}
 .byline,.actions,.flex {flex-wrap:wrap}
 .byline {color:var(--muted); overflow-wrap:anywhere; margin:12px 0}
@@ -110,6 +113,21 @@ kbd {border:1px solid var(--line); border-radius:4px; padding:0 6px}
 .panel.question {background:color-mix(in srgb,var(--sand) 54%,var(--paper)); border-color:color-mix(in srgb,var(--warm) 42%,var(--paper))}
 .panel h2+p,.panel p+p,.panel p+label {margin-top:8px}
 .actions {margin-top:14px}
+label.field {display:block; font-weight:600; margin:14px 0 6px}
+textarea,select {display:block; background:var(--paper); border:1px solid var(--edge); border-radius:7px; padding:9px 11px; max-width:100%}
+textarea {resize:vertical; width:100%; min-height:80px; line-height:1.55}
+select {margin-top:10px; min-height:38px}
+.hint {margin-top:6px}
+.note {margin-top:12px; padding:9px 12px; border-radius:7px; white-space:pre-wrap; overflow-wrap:anywhere}
+.note:empty {display:none}
+dialog {background:var(--paper); color:var(--ink); border-radius:12px; border:1px solid var(--line); width:min(560px,94vw); max-height:90vh; overflow:auto; padding:22px 24px; box-shadow:0 14px 60px #0a193b36}
+dialog::backdrop {background:#06182c73}
+dialog .actions {justify-content:flex-end; position:sticky; bottom:-22px; background:var(--paper); padding:12px 0 4px}
+dialog pre {max-height:12rem; margin-top:6px}
+dialog ul {margin:6px 0 0; padding-left:20px}
+dialog li+li {margin-top:4px}
+#confirmError {margin-top:12px; color:var(--danger); font-weight:550}
+#confirmError:empty {display:none}
 .block,details {margin-top:24px}
 .block h2 {margin-bottom:10px}
 details summary {padding:9px 0; cursor:pointer; color:var(--accent); font-weight:550; overflow-wrap:anywhere}
