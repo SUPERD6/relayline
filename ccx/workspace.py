@@ -1055,16 +1055,20 @@ def _same_blob(repo: Path, tree: str, rel: str) -> bool:
 def _maybe_there_before(repo: Path, staged: list[str], before: set[str]) -> list[str]:
     """#896: of the paths the run added to the index, those that may have been on disk before it, which undo only
     takes out of the index and never moves: listed as untracked when the run started, also as a nested repository
-    (`sub/`, which `git add` turns into `sub`) or under another case or Unicode form; or ignored by git now (an
-    ignored file is not in the snapshot's list, so whether it was there cannot be told). In doubt a file stays."""
+    (`sub/`, which `git add` turns into `sub`) or under another case or Unicode form; in ccx's own `.ccx/` folder,
+    never a new file of the run (#871); or ignored by git now (an ignored file is not in the snapshot's list, so
+    whether it was there cannot be told). In doubt a file stays: also when git cannot say what it ignores."""
     folded = {_folded(b.rstrip("/")) for b in before}
-    out = [x for x in staged if _folded(x) in folded]
+    out = [x for x in staged if _folded(x) in folded or x == ".ccx" or x.startswith(".ccx/")]
     rest = [x for x in staged if x not in out]
     if rest:
+        # check-ignore reads its input as pathspecs and has no --literal-pathspecs: `./` keeps a name that starts
+        # with `:` from being read as pathspec magic; it matches no wildcard and says the path back as it was given
         r = subprocess.run([exe_path("git"), "check-ignore", "--no-index", "-z", "--stdin"], cwd=repo,
-                           input=b"".join(x.encode("utf-8") + b"\0" for x in rest), capture_output=True,
+                           input=b"".join(b"./" + x.encode("utf-8") + b"\0" for x in rest), capture_output=True,
                            env=real_objects())
-        ignored = set(z_names(r.stdout)) if r.returncode in (0, 1) else set(rest)     # cannot tell: it stays
+        ignored = ({n[2:] for n in z_names(r.stdout)} if r.returncode in (0, 1)
+                   else set(rest))                                                  # cannot tell: it stays
         out += [x for x in rest if x in ignored]
     return [x for x in staged if x in out]
 
@@ -2141,9 +2145,9 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         if moved_new:
             said.append(f"new from the run, also moved aside with the other new files: {_names(moved_new)}")
         if kept_as_is:
-            said.append("untracked before the run, or ignored by git so that whether they were there before cannot be "
-                        "told: left on disk as they are (undo has no copy of them from before the run, so a change the "
-                        f"run made in them stays): {_names(kept_as_is)}")
+            said.append("may have been there before the run (untracked then, ignored by git so that it cannot be "
+                        "told, or in ccx's own .ccx/ folder): left on disk as they are (undo has no copy of them from "
+                        f"before the run, so a change the run made in them stays): {_names(kept_as_is)}")
         if staged_pairs:
             said.append("another spelling of a tracked file that is put back, only that index entry goes: "
                         f"{_names(sorted(staged_pairs))}")

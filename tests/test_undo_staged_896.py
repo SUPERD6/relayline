@@ -138,7 +138,7 @@ def test_a_file_untracked_before_the_run_that_it_added_to_the_index_stays_where_
     dry = undo(p, RID)
     assert (dry["restore"], dry["move_aside"], dry["unstage"]) == ([], [], ["notes.txt"])
     assert "nothing_to_undo" not in dry
-    assert "untracked before the run, or ignored by git" in dry["warning"] and "notes.txt" in dry["warning"]
+    assert "may have been there before the run (untracked then" in dry["warning"] and "notes.txt" in dry["warning"]
     out = undo(p, RID, apply=True)
     assert out["applied"] and read(repo / "notes.txt") == "mine, before the run\nthe run's line\n"
     assert "notes.txt" not in index(repo) and status(repo) == ["?? notes.txt"]
@@ -429,3 +429,36 @@ def test_a_failed_update_index_says_what_was_put_back_and_moves_nothing(env, mon
     assert read(repo / "mine.py") == "orig\n" and read(trash(repo) / "mine.py") == "by the run\n"
     assert read(repo / "new.txt") == "from the run\n" and "new.txt" in index(repo)
     assert not (run_dir / "undone.json").exists()
+
+
+def test_what_the_run_added_under_ccx_is_never_moved(env):
+    """#871: `.ccx/` is ccx's own folder (copies, other sessions' worktrees); with it not ignored, `git add -A` takes it."""
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    write(repo / ".ccx" / "undo" / "other-run" / "mine.py", "another undo's copy\n")
+    git(repo, "add", "-A")
+    end(repo, p, run_dir, [])
+    dry = undo(p, RID)
+    assert dry["move_aside"] == [] and dry["unstage"] == [".ccx/undo/other-run/mine.py"]
+    undo(p, RID, apply=True)
+    assert read(repo / ".ccx" / "undo" / "other-run" / "mine.py") == "another undo's copy\n"
+    assert index(repo) == ["later.txt", "mine.py", "other.txt"]
+
+
+def test_a_file_under_an_ignored_folder_counts_as_ignored(env):
+    repo, p, run_dir = env
+    commit(repo, ".gitignore", "build/\n")
+    start(repo, run_dir)
+    write(repo / "build" / "out file.txt", "built\n")
+    git(repo, "add", "-f", "--", "build/out file.txt")
+    end(repo, p, run_dir, [])
+    assert undo(p, RID)["move_aside"] == []
+    undo(p, RID, apply=True)
+    assert read(repo / "build" / "out file.txt") == "built\n" and "build/out file.txt" not in index(repo)
+
+
+def test_both_pages_list_every_kind_of_file_an_undo_left():
+    static = Path(ui.__file__).parent / "ui_static"
+    for page in ("app.js", "workbench.js"):
+        text = (static / page).read_text(encoding="utf-8")
+        assert all(f'"{k}"' in text for k in ui.UNDO_LISTS), page
