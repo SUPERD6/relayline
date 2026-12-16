@@ -30,7 +30,9 @@ if mode == "quota":
     ev(type="result", status="error", error={"type": "ApiError", "message": "RESOURCE_EXHAUSTED"},
        stats={"total_tokens": 0, "input_tokens": 0, "output_tokens": 0, "cached": 0, "input": 0})
     sys.exit(1)
-status = "blocked" if mode == "blocked" or (mode == "blocked_then_done" and not resuming) else "done"
+from fake_marks import apply as _marks  # noqa: E402
+status = "blocked" if (_marks(stdin, sid) or mode == "blocked" or (mode == "blocked_then_done" and not resuming)) \
+    else "done"
 res = {"status": status, "summary": f"fake gemini {status}", "files_changed": [], "commands_run": [],
        "verification": "not-run", "open_questions": [], "next_step": ""}
 from fake_discuss import answer as _discuss  # noqa: E402

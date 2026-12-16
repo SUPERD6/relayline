@@ -191,11 +191,13 @@ if os.environ.get("FAKE_COMMIT") and "[ccx review" not in prompt:        # the b
     g = ["git", "-c", "user.name=fake", "-c", "user.email=fake@fake"]
     subprocess.run(g + ["add", "-A"], check=True)
     subprocess.run(g + ["commit", "-qm", os.environ["FAKE_COMMIT"]], check=True)
+from fake_marks import apply as _marks  # noqa: E402
+_fail_piece = _marks(prompt, tid)
 if mode == "quota_after_work" and "[ccx review" not in prompt:     # the files are written, then the limit hits
     print(json.dumps({"type": "error", "message": "429 Too Many Requests: usage limit reached, try again at 18:00"}))
     print(json.dumps({"type": "turn.failed", "error": {"message": "usage limit reached"}}))
     sys.exit(1)
-status = "done"
+status = "blocked" if _fail_piece else "done"
 if mode == "partial":
     status = "partial"
 if mode == "blocked" or (mode == "blocked_then_done" and not resuming):

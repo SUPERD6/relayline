@@ -62,7 +62,8 @@ def prepare(base: Path, python: Path) -> None:
         shutil.copy2(ROOT / name, source / name)
     fakes = base / "fakes"
     fakes.mkdir()
-    for name in ("fake_codex.py", "fake_claude.py", "fake_log.py", "fake_discuss.py", "fake_test_review.py"):
+    for name in ("fake_codex.py", "fake_claude.py", "fake_log.py", "fake_discuss.py", "fake_test_review.py",
+                 "fake_marks.py"):
         shutil.copy2(ROOT / "tests/fakes" / name, fakes / name)
     for agent in ("codex", "claude"):
         body = ("import runpy, sys\n"
