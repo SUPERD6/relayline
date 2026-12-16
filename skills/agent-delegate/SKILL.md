@@ -140,8 +140,9 @@ sub-agent. The extra requests came from the habits below.
 - **Pipeline: hand off, don't wait.** Hand the independent pieces off together (above), then
   `ccx show <live ids> --any --wait` (the `live` ids are in `ccx q ls`, one line a piece) hands back each one as
   it finishes. A finished worktree piece shows `unmerged`: land it while the others run with
-  `ccx q accept <id>` (or `--all-ready`; `--dry-run` shows the plan; with no check or review evidence, give
-  the verdict first, `ccx q done <id> --ok 1`, as `ccx q ls` says). It merges in dependency order, runs the
+  `ccx q accept <id>` (or `--all-ready`; `--dry-run` shows the plan; with no check or review evidence, read
+  the diff and give a verdict on that run first, `ccx verify <run_id> --ok 1`; not `q done --ok 1`, which releases
+  what waits before the merge). It merges in dependency order, runs the
   joint check after each merge (`--check "<union of the checks>"`, else the piece's own), rolls back a merge
   whose check fails or during which somebody switched the project or committed (leave the project alone while it runs;
   for `rollback_failed` do what its `warning` says),

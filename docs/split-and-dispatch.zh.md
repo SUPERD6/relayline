@@ -3,7 +3,7 @@
 [English](split-and-dispatch.md) · 中文 · [#1200](https://github.com/SUPERD6/relayline/issues/1200)
 
 装好 relayline 后，一句话就能让活分工去做，不用提 ccx，也不用记命令。Claude Code 或 Codex 里的助手会用自带的
-`project-manager` 技能：把活拆成几块，定每块谁做、用什么型号，算出哪些能同时做，亮一张分工表，然后派出去、收回来、验收、汇报。
+`project-manager` 技能：把活拆成几块，定每块谁做，算出哪些能同时做，亮一张分工表，然后派出去、收回来、验收、汇报。
 
 ## 两种用法
 
@@ -27,16 +27,19 @@
 ```text
 | 批 | 块 | 做什么 | 谁做（谁定的） | 等谁 | 改哪些文件 | 怎么算做完 | 预计费用 |
 |---|---|---|---|---|---|---|---|
-| 1 | api | 登录接口和测试 | codex:gpt-6.1-sol:medium (你) | — | server/auth.py, tests/test_auth.py | `python -m pytest -q tests/test_auth.py` | $0.22 |
-| 1 | ui | 登录表单 | claude:sonnet:medium (你) | — | web/login.tsx | `npm test -- login` | $0.18 |
+| 1 | api | 登录接口和测试 | codex (你) | — | server/auth.py, tests/test_auth.py | `python -m pytest -q tests/test_auth.py` | $0.22 |
+| 1 | ui | 登录表单 | claude (你) | — | web/login.tsx | `npm test -- login` | $0.18 |
 | 2 | docs | 登录说明 | claude:haiku:low (路由) | api, ui | README.md | 没有检查 | $0.03 |
 
 同一时间最多 2 块（并行上限 3；不共用文件的最宽一批：2）。
 预计总费用：$0.43。
 没有检查（做完靠读结果判断）：docs。
+关键路径：api -> docs（约 56.0 分钟的工作量）。
 ```
 
-表由 `python skills/task-split/scripts/split_plan.py check plan.json --table zh` 打出来。同一份计划交给 `ccx q add --plan`，
+表能保证的是「哪一家」：队列只记这一项，型号在这块开跑时才在那一家里选（表里写出的型号，比如 `claude:haiku:low`，是路由的
+预估，#941）；收工汇报会写每块实际用的型号。表由 `python skills/task-split/scripts/split_plan.py check .ccx/split-plan.json --table zh`
+打出来；计划放在 `.ccx/` 下，项目目录才不会被当成有改动。同一份计划交给 `ccx q add --plan`，
 `ccx q run` 会让改同一个文件的块先后跑。收工时助手用同一张表加一列结果来汇报，并写明没验的。每一步怎么做、一块失败或额度用完或你改主意
 时怎么办：`skills/project-manager/README.zh.md` 第 7 节。
 

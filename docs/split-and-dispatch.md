@@ -4,7 +4,7 @@ English · [中文](split-and-dispatch.zh.md) · [#1200](https://github.com/SUPE
 
 Once relayline is installed you can ask for split work in one sentence, without naming ccx or any command. The
 assistant in Claude Code or Codex uses the bundled `project-manager` skill: it splits the job into pieces, picks who
-does each piece and on which model, works out which pieces can run side by side, shows you a split table, then
+does each piece, works out which pieces can run side by side, shows you a split table, then
 dispatches the pieces, collects them, checks them and reports.
 
 ## Two ways to use it
@@ -38,17 +38,21 @@ done. "How should I split this?" only gets a plan.
 ```text
 | Wave | Piece | What | Who (picked by) | Waits on | Files | Done when | Est. cost |
 |---|---|---|---|---|---|---|---|
-| 1 | api | Login API and its tests | codex:gpt-6.1-sol:medium (you) | — | server/auth.py, tests/test_auth.py | `python -m pytest -q tests/test_auth.py` | $0.22 |
-| 1 | ui | Login form | claude:sonnet:medium (you) | — | web/login.tsx | `npm test -- login` | $0.18 |
+| 1 | api | Login API and its tests | codex (you) | — | server/auth.py, tests/test_auth.py | `python -m pytest -q tests/test_auth.py` | $0.22 |
+| 1 | ui | Login form | claude (you) | — | web/login.tsx | `npm test -- login` | $0.18 |
 | 2 | docs | Docs for login | claude:haiku:low (route) | api, ui | README.md | no check | $0.03 |
 
 At most 2 at once (lanes 3; widest wave without a shared file: 2).
 Total est. cost: $0.43.
 No check (done is judged by reading): docs.
+Critical path: api -> docs (about 56.0 min of work).
 ```
 
-The table comes from `python skills/task-split/scripts/split_plan.py check plan.json --table` (`--table zh` for
-Chinese headings). The same plan goes to `ccx q add --plan`, and `ccx q run` keeps pieces that share a file apart. At
+What the table guarantees is the vendor: the queue keeps only that and picks the model inside it when the piece
+starts (a model shown, like `claude:haiku:low`, is routing's estimate, #941); the report at the end says which model
+each piece actually ran on. The table comes from
+`python skills/task-split/scripts/split_plan.py check .ccx/split-plan.json --table` (`--table zh` for Chinese
+headings); the plan lives under `.ccx/` so it does not make the project folder look changed. The same plan goes to `ccx q add --plan`, and `ccx q run` keeps pieces that share a file apart. At
 the end the assistant reports the same table with a result column and what was not verified. Every step and what
 happens when a piece fails, a quota runs out or you change your mind: `skills/project-manager/SKILL.md`, section 7.
 

@@ -14,7 +14,7 @@ Model (citations in ../references/method.md):
 Usage:
   split_plan.py size  --minutes 240 [--rung codex:gpt-6.1-sol:medium] [--overhead delegated|self|<min>]
                       [--not-checkable] [--lanes 3]
-  split_plan.py check plan.json [--lanes 3]
+  split_plan.py check plan.json [--lanes 3] [--table en|zh]   # --table: the split table the person sees
   split_plan.py template            # prints an example plan.json
   split_plan.py record --rung R --minutes 30 --ok 1   # calibrate the horizon from a verified outcome
   split_plan.py show
@@ -214,7 +214,7 @@ def check(plan: dict, lanes: int, strict: bool = True) -> dict:
     order = waves(pieces)
     report, p_all, cost = [], 1.0, 0.0
     for p in plan["pieces"]:
-        rung = p.get("rung") or (None if strict else _pinned(p)) or default_rung
+        rung = p.get("rung", default_rung) if strict else (p.get("rung") or _pinned(p) or default_rung)
         h50 = horizon(rung, strict)
         ps = p_success(p["minutes"], h50) if h50 is not None else None
         checkable = p.get("checkable", True)
@@ -318,7 +318,12 @@ def table(plan: dict, lanes: int, lang: str = "en") -> str:
     wave_of = {k: i + 1 for i, wave in enumerate(res["waves"]) for k in wave}
 
     def cell(x) -> str:
-        return str(x).replace("|", "/").replace("\n", " ")
+        """One table cell: `|` escaped (GFM shows `\\|` as `|`, in code spans too), line breaks as spaces."""
+        return " ".join(str(x).replace("|", "\\|").splitlines())
+
+    def code(x: str) -> str:
+        """A code span that survives backticks inside it."""
+        return f"`` {x} ``" if "`" in x else f"`{x}`"
 
     rows = ["| " + " | ".join(w["head"]) + " |", "|" + "---|" * len(w["head"])]
     known, unknown = 0.0, 0
@@ -326,7 +331,7 @@ def table(plan: dict, lanes: int, lang: str = "en") -> str:
         for k in wave:
             p = pieces[k]
             usd = p.get("usd")
-            if isinstance(usd, (int, float)):
+            if isinstance(usd, (int, float)) and not isinstance(usd, bool) and math.isfinite(usd):
                 known += float(usd)
                 usd_s = f"${float(usd):.2f}"
             else:
@@ -336,7 +341,7 @@ def table(plan: dict, lanes: int, lang: str = "en") -> str:
             rows.append("| " + " | ".join(cell(x) for x in (
                 wave_of[k], k, p.get("title") or p.get("brief") or k, _who(p, w),
                 ", ".join(p.get("depends_on", [])) or w["none"], ", ".join(p.get("files", [])) or w["none"],
-                f"`{done}`" if p.get("check") else done, usd_s)) + " |")
+                code(" ".join(str(done).splitlines())) if p.get("check") else done, usd_s)) + " |")
     lines = rows + [""]
     n = max(1, min(lanes, _widest(pieces, res["waves"])))
     lines.append(w["at_once"].format(n=n, lanes=lanes, w=_widest(pieces, res["waves"])))
@@ -359,11 +364,13 @@ TEMPLATE = {
     "overhead": "delegated",
     "pieces": [
         {"id": "api", "title": "Define cache interface + tests", "minutes": 30, "files": ["cache/api.py"],
-         "checkable": True},
-        {"id": "disk", "title": "Disk backend", "minutes": 45, "depends_on": ["api"], "files": ["cache/disk.py"]},
-        {"id": "mem", "title": "Memory backend", "minutes": 30, "depends_on": ["api"], "files": ["cache/mem.py"]},
+         "checkable": True, "check": "pytest -q tests/test_cache_api.py"},
+        {"id": "disk", "title": "Disk backend", "minutes": 45, "depends_on": ["api"], "files": ["cache/disk.py"],
+         "check": "pytest -q tests/test_cache_disk.py"},
+        {"id": "mem", "title": "Memory backend", "minutes": 30, "depends_on": ["api"], "files": ["cache/mem.py"],
+         "check": "pytest -q tests/test_cache_mem.py"},
         {"id": "wire", "title": "Wire into loader", "minutes": 40, "depends_on": ["disk", "mem"],
-         "files": ["loader.py"], "rung": "claude:sonnet:high"},
+         "files": ["loader.py"], "rung": "claude:sonnet:high", "check": "pytest -q tests/test_loader.py"},
         {"id": "docs", "title": "Docs", "minutes": 15, "depends_on": ["wire"], "files": ["README.md"],
          "checkable": False},
     ],

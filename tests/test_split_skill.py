@@ -37,7 +37,7 @@ CASES = {
     "how should I split this?": False,
     "split this file into modules": False,
 }
-TOKEN_BUDGET = 380      # the five descriptions, estimated as `ccx skills stats` does; 347 before #1200, 369 after
+TOKEN_BUDGET = 380      # the five descriptions, estimated as `ccx skills stats` does; 347 before #1200, 374 after
 
 
 def text(name: str, file: str = "SKILL.md") -> str:
@@ -83,18 +83,22 @@ class TestSection7(unittest.TestCase):
         yes, no = s.split("- no:", 1)[0], s.split("- no:", 1)[1].split("Such a sentence", 1)[0]
         for sentence, wanted in CASES.items():
             self.assertIn(sentence, yes if wanted else no, sentence)
+            self.assertNotIn(sentence, no if wanted else yes, sentence)
 
     def test_the_chinese_notes_teach_the_same_cases(self):
         s = section7("README.zh.md")
         yes, no = s.split("- 不算", 1)
+        no = no.split("说了这样的话", 1)[0]
         for sentence, wanted in CASES.items():
             self.assertIn(sentence, yes if wanted else no, sentence)
+            self.assertNotIn(sentence, no if wanted else yes, sentence)
 
     def test_the_flow_names_each_step(self):
         for file in ("SKILL.md", "README.zh.md"):
             s = section7(file)
-            for w in ("ccx config get routing.mode", "ccx route", "split_plan.py check plan.json", "--table",
-                      "ccx q add --plan plan.json", "ccx q run --bg --max", "ccx show <live ids> --any --wait",
+            for w in ("ccx config get routing.mode", "ccx route", "split_plan.py check .ccx/split-plan.json",
+                      "--table", "ccx q add --plan .ccx/split-plan.json", "ccx verify <run_id> --ok 1",
+                      "git switch -c split/", "ccx show <run>", "ccx q run --bg --max", "ccx show <live ids> --any --wait",
                       "ccx q accept", "ccx q done", "ccx q budget 0", "ccx stop <run_id>", "dep_blocked",
                       "stopped: backpressure", "#941", "#917", "ccx autonomy --project", "--into-protected"):
                 self.assertIn(w, s, f"{file}: {w}")
@@ -151,7 +155,7 @@ class TestSplitTable(unittest.TestCase):
         t = r.stdout
         self.assertIn("| 1 | a | A | codex:brand-new-model:high (you) | — | x.py | `pytest -q tests/test_a.py` | $0.10 |",
                       t)                                            # a rung with no prior does not stop the table
-        self.assertIn("| 1 | b | B / pipe | claude:sonnet:high (route) |", t)
+        self.assertIn("| 1 | b | B \\| pipe | claude:sonnet:high (route) |", t)   # GFM shows \\| as |
         self.assertIn("| 2 | c | C | routed when it starts | a, b | z.py | no check | unknown |", t)
         self.assertIn("At most 1 at once", t)                      # a and b share x.py
         self.assertIn("a and b both edit x.py", t)
@@ -163,10 +167,40 @@ class TestSplitTable(unittest.TestCase):
         self.assertIn("| 批 | 块 | 做什么 | 谁做（谁定的） | 等谁 | 改哪些文件 | 怎么算做完 | 预计费用 |", t)
         self.assertIn("a 和 b 都改 x.py", t)
 
+    def test_cells_keep_commands_and_skip_odd_costs(self):
+        plan = {"pieces": [
+            {"id": "a", "minutes": 20, "check": "pytest -q | tee log", "usd": True},
+            {"id": "b", "minutes": 20, "check": "run `x`\r\nthen y", "usd": float("nan")}]}
+        t = self.run_split(plan, "--table").stdout
+        self.assertIn("`pytest -q \\| tee log` | unknown |", t)    # a pipe in a check stays a pipe; True is no price
+        self.assertIn("`` run `x` then y `` | unknown |", t)
+        self.assertNotIn("$nan", t)
+
     def test_json_mode_is_unchanged(self):
-        r = self.run_split(self.PLAN)
-        self.assertEqual(r.returncode, 0, r.stderr)                 # no rung on a: the default rung, as before
-        out = json.loads(r.stdout)
+        """Without --table the output is byte for byte what main's split_plan.py prints (#1200 review N3)."""
+        for ref in ("main", "origin/main"):                         # a shallow CI checkout may have neither
+            old = subprocess.run(["git", "show", f"{ref}:skills/task-split/scripts/split_plan.py"],
+                                 capture_output=True, text=True, encoding="utf-8", cwd=SPLIT.parents[3])
+            if old.returncode == 0:
+                break
+        if old.returncode != 0:
+            self.skipTest("main is not reachable from this checkout")
+        plans = [self.PLAN, {"pieces": [{"id": "a", "minutes": 5, "rung": ""}, {"id": "b", "minutes": 5,
+                                                                                  "rung": None}]}]
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "scripts").mkdir()
+            (Path(d) / "data").mkdir()                              # it reads ../data/horizons.toml
+            (Path(d) / "data" / "horizons.toml").write_bytes((SPLIT.parents[1] / "data" / "horizons.toml").read_bytes())
+            main_copy = Path(d) / "scripts" / "split_plan_main.py"
+            main_copy.write_text(old.stdout, encoding="utf-8")
+            for plan in plans:
+                f = Path(d) / "plan.json"
+                f.write_text(json.dumps(plan), encoding="utf-8")
+                runs = [subprocess.run([sys.executable, str(x), "check", str(f)], capture_output=True, text=True,
+                                       encoding="utf-8", env={**os.environ, "TASK_SPLIT_HOME": d})
+                        for x in (main_copy, SPLIT)]
+                self.assertEqual((runs[1].returncode, runs[1].stdout), (runs[0].returncode, runs[0].stdout), plan)
+        out = json.loads(self.run_split(self.PLAN).stdout)
         self.assertEqual(out["waves"], [["a", "b"], ["c"]])
         bad = {"pieces": [{"id": "a", "minutes": 5, "rung": "nobody:knows:this"}]}
         self.assertIn("unknown rung", self.run_split(bad).stderr)  # without --table an unknown rung still stops

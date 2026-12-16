@@ -37,8 +37,8 @@ class SplitEnv(QEnv):
     def setUp(self):
         super().setUp()
         self.git("init", "-q")
-        (self.work / ".gitignore").write_text(".ccx/\nplan.json\n", encoding="utf-8")
-        self.git("add", "-A")
+        (self.work / "README.md").write_text("project\n", encoding="utf-8")   # no .gitignore: the plan file must not
+        self.git("add", "README.md")                                         # make the folder look dirty by itself
         self.git("commit", "-qm", "base")
         self.git("checkout", "-q", "-b", "work")        # main/master are protected: accept lands on a work branch
 
@@ -53,9 +53,19 @@ class SplitEnv(QEnv):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r.stdout.strip()
 
-    def table(self, plan: dict, lang="en") -> str:
-        f = self.work / "plan.json"
+    def plan_file(self, plan: dict) -> Path:
+        """Where project-manager section 7 keeps the split plan: under .ccx/, which a clean-folder check skips, so
+        parallel writers still get a worktree each (review M1: a plan.json in the folder made it look dirty)."""
+        f = self.work / ".ccx" / "split-plan.json"
+        f.parent.mkdir(exist_ok=True)
         f.write_text(json.dumps(plan), encoding="utf-8")
+        return f
+
+    def plan(self, plan, code=0):
+        return self.q("add", "--plan", str(self.plan_file(plan)), code=code)
+
+    def table(self, plan: dict, lang="en") -> str:
+        f = self.plan_file(plan)
         r = subprocess.run([sys.executable, str(SPLIT), "check", str(f), "--lanes", "3", "--table", lang],
                            capture_output=True, text=True, encoding="utf-8",
                            env={**self.env, "TASK_SPLIT_HOME": str(self.work.parent / "ts")})
@@ -90,7 +100,9 @@ class TestThreePieces(SplitEnv):
         self.assertIn("| 1 | api | make api.txt | codex (you) |", t)
         self.assertIn("| 2 | docs | make docs.txt | routed when it starts (route) | api, ui |", t)
         self.assertIn("At most 2 at once", t)
+        self.assertEqual(self.git("status", "--porcelain", "--", ":!.ccx"), "")   # the plan file left no trace
         ids = self.dispatch(plan)
+        self.assertNotIn("shared_folder", self.ran)            # parallel writers each got a worktree
         first = {r["id"]: r for r in self.ran["results"]}
         self.assertEqual(set(first), {ids["api"], ids["ui"]})            # docs waits for both
         self.assertTrue(all(r["status"] == "done" and r.get("worktree") for r in first.values()), first)
