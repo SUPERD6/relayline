@@ -13,6 +13,7 @@ Formats read (checked against real files, 2026-10-24):
 Neither format always carries a plan; the git state is the ground truth and is always included."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -86,7 +87,10 @@ def read_codex(path: Path) -> dict:
     d = {"agent": "codex", "users": [], "final": "", "plan": [], "files": [], "failed": [], "texts": [],
          "session": None, "preference_users": []}
     delegated = False
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    lines, why = _codex_lines(path)
+    if why:
+        d["not_read_in_full"] = why
+    for line in lines:
         try:
             e = loads_deep_safe(line)
         except ValueError:
@@ -132,7 +136,7 @@ def read_codex(path: Path) -> dict:
             elif pl.get("name") == "apply_patch":
                 d["files"] += re.findall(r"\*\*\* (?:Update|Add|Delete) File: (.+)", str(args.get("input") or args))
     if not d["users"]:                        # very old format: user turns only as response_item messages
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in lines:
             try:
                 pl = (loads_deep_safe(line).get("payload") or {})
             except ValueError:
@@ -227,10 +231,22 @@ def _plan_update(plan: list[dict], inp: dict) -> None:
         plan[i - 1]["status"] = "in_progress"
 
 
-def _codex_sessions(home: Path, compressed: list | None = None) -> list[Path]:
-    from .usage import walk
-    return sorted(walk(home / "sessions", "rollout-*.jsonl", None, compressed), key=lambda f: f.stat().st_mtime,
+def _codex_sessions(home: Path, compressed: list | None = None, archived: bool = False) -> list[Path]:
+    from .usage import codex_rollouts
+    return sorted(codex_rollouts(home, "rollout-*.jsonl", None, compressed, archived), key=lambda f: f.stat().st_mtime,
                   reverse=True)
+
+
+HEAD_TRIES, HEAD_S = 20, 30.0    # find_session(compressed=True): at most this many compressed files opened, this long
+
+
+def _codex_lines(path: Path) -> tuple[list[str], str]:
+    """(the JSON lines, "" or why not all of them) of a plain or compressed (#904) Codex session file."""
+    if not path.name.endswith(".zst"):
+        return path.read_text(encoding="utf-8", errors="replace").splitlines(), ""
+    from . import zstdlines
+    res = list(zstdlines.iter_rollouts([path], ('"type"',)))[0]    # every Codex line has a "type"
+    return res.lines, res.why if res.status != "ok" else ""
 
 
 CLAUDE_SLUG_MAX = 200     # Claude Code cuts a longer folder name to 200 characters plus "-<hash>" (seen on 2.1.309)
@@ -283,25 +299,60 @@ def _resolved(cwd) -> str:
 
 def find_session(agent: str, root: Path, exclude: set[str], session: str | None = None,
                  codex_home: Path | None = None, claude_home: Path | None = None,
-                 since_mtime: float | None = None, unread: list | None = None) -> Path | None:
+                 since_mtime: float | None = None, unread: list | None = None,
+                 compressed: bool = False) -> Path | None:
     """The newest main session of `agent` in this project folder (not a ccx sub-run, not a sub-agent).
     `since_mtime`: Codex sessions last written before it are not considered (the newest come first, so the search
     stops there, and the first line of an older file is never read).
     `unread` gets the compressed Codex files that could have been the answer: newer than the file returned (all of
-    them when none is), and named after `session` when one is asked for. Their project cannot be told unread."""
+    them when none is), and named after `session` when one is asked for. Their project cannot be told unread.
+    `compressed` (#904, #961; a command a person waits for, never a hook): archived_sessions/ is looked in too, and
+    such a compressed file may be the answer: the one named after `session`, else the newest HEAD_TRIES whose first
+    line says this folder (decoded within HEAD_S; the ones not looked at stay in `unread`)."""
     from .config import claude_home as ch, codex_home as xh
     from .usage import codex_parent
     from .sessionmeta import header
     here = str(root.resolve()).lower().rstrip("\\/")
+
+    def mine(meta: dict) -> bool:
+        return (_resolved(meta.get("cwd")) == here and meta.get("originator") != "codex_exec"
+                and not codex_parent(meta) and (meta.get("id") or meta.get("session_id")) not in exclude)
+
     if agent == "codex":
-        home, compressed = codex_home or xh(), []
+        home, packed = codex_home or xh(), []
 
-        def note(newer_than: float) -> None:
+        def wanted(newer_than: float) -> list:
+            return sorted(((n, m, p) for n, m, p in packed if m > newer_than and m >= (since_mtime or 0) and (
+                session in n if session else n.partition(".jsonl")[0][-36:] not in exclude)), key=lambda x: -x[1])
+
+        def note(newer_than: float) -> Path | None:
+            from . import zstdlines
+            cands = wanted(newer_than)
+            if compressed and cands and zstdlines.decoder_available() == "none":
+                pass                                   # nothing can read them: all counted below
+            elif compressed and cands and session:
+                return cands[0][2]                     # named after it: no need to open it
+            elif compressed and cands:
+                look = [p for _, _, p in cands[:HEAD_TRIES]]
+                with contextlib.closing(zstdlines.iter_rollouts(look, ('"session_meta"',),
+                                                                limits=zstdlines.Limits(total_s=HEAD_S))) as rs:
+                    for i, res in enumerate(rs):
+                        try:
+                            meta = (loads_deep_safe(res.lines[0]).get("payload") or {}) if res.lines else {}
+                        except ValueError:
+                            meta = {}
+                        if mine(meta):
+                            if unread is not None:
+                                unread.extend(c[0] for c in cands[:i] if c)
+                            return res.path
+                        if res.status == "ok" and meta:
+                            cands[i] = None            # read, and someone else's: not a file left unread
             if unread is not None:
-                unread.extend(n for n, m, _ in compressed if m > newer_than and m >= (since_mtime or 0) and (
-                    session in n if session else n.partition(".jsonl")[0][-36:] not in exclude))
+                unread.extend(c[0] for c in cands if c)
+            return None
 
-        for f in (_codex_sessions(home) if unread is None else _codex_sessions(home, compressed)):
+        for f in (_codex_sessions(home) if unread is None and not compressed
+                  else _codex_sessions(home, packed, compressed)):
             if since_mtime is not None:
                 try:
                     if f.stat().st_mtime < since_mtime:
@@ -314,15 +365,9 @@ def find_session(agent: str, root: Path, exclude: set[str], session: str | None 
                 meta = header(f)
             except (OSError, ValueError):
                 continue
-            sid = meta.get("id") or meta.get("session_id")
-            if session or (_resolved(meta.get("cwd")) == here
-                           and meta.get("originator") != "codex_exec" and not codex_parent(meta)
-                           and sid not in exclude):
-                if unread is not None:
-                    note(f.stat().st_mtime)
-                return f
-        note(0.0)
-        return None
+            if session or mine(meta):
+                return note(f.stat().st_mtime) or f
+        return note(0.0)
     cands = sorted((f for d in claude_project_dirs(root, claude_home or ch()) for f in d.glob("*.jsonl")),
                    key=lambda f: f.stat().st_mtime, reverse=True)
     for f in cands:

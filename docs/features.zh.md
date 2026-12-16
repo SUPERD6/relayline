@@ -394,7 +394,17 @@ Electron），四条命令会把它们算进数字里：
   Codex 主导的运行（Claude 主导的运行不读 Codex 文件）。只在数量大于 0 时才有这个字段，`--markdown` 才多一行。
 - `ccx send --to codex --list`：数最近 48 小时改过的文件，包括无头的 `codex_exec` 运行。
 - `ccx handoff --from-transcript codex` 和 `ccx fresh`（交接正文或“找不到会话文件”的报错里另有一句）：只数比选中那个
-  会话新的文件（一个都没选中时数全部；给了 `--session` 时只数名字里带这个 ID 的）。它们不解码。
+  会话新的文件（一个都没选中时数全部；给了 `--session` 时只数名字里带这个 ID 的）。有解码器时，它们现在可以选中压缩的
+  会话（#904）：给了 `--session` 就选名字里带它的那个；否则在比最新明文会话还新的压缩文件里，最多看最新的 20 个，选第一行
+  写着本文件夹的那个（解码最多 30 秒；没看到的、读不了的都计数）。交接按读得到的部分写；没读全的文件也计数。会话开始的
+  钩子和其他找会话的地方不解码。
+
+**归档的 Codex 会话（#961）。** Codex 归档一个对话时把它移到 `<CODEX_HOME>/archived_sessions/`。上面这些命令（以及读配额、
+`ccx setup` 的扫描、按会话 ID 数请求）现在除了 `sessions/` 也看这里，都经过同一个找文件的函数（`usage.codex_rollouts`）：
+同一个会话名只取一个文件，明文优先于压缩，`sessions/` 优先于 `archived_sessions/`。ccx 自己运行的会话照旧按账本排除。
+因此可能变大的数字：`ccx report`、`ccx stats --summary`、`ccx lead` 列表和 `ccx trial report`（窗口里有归档会话时，主导和
+内置子智能体的 token、AE$、配额读数）。`ccx stats --summary` 和 `ccx lead` 列表多一个 `codex_unread_note`，用一句话说明
+有几个文件没读到、所以 Codex 的数字偏少。会话开始的钩子和 `ccx send --to codex --list` 仍只看 `sessions/`。
 
 其余读 Codex 会话文件的地方都不解码，照旧跳过压缩文件且不提示，例如钩子（`ccx turn`、`ccx mem delta`、
 `ccx lead --hint`）、`ccx route --lead`、`ccx ab done`（主导用量）、relay 记账、`ccx verify` 对内置子智能体工作的

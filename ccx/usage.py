@@ -6,7 +6,7 @@ from the transcripts both tools already keep:
   Claude Code  <CLAUDE_CONFIG_DIR or ~/.claude>/projects/*/<session>.jsonl
                lines type=assistant: message.id, message.model, message.usage (Anthropic buckets),
                timestamp, sessionId. One message may span several lines -> de-duplicated by message.id.
-  Codex        <CODEX_HOME or ~/.codex>/sessions/YYYY/MM/DD/rollout-*.jsonl
+  Codex        <CODEX_HOME or ~/.codex>/sessions/YYYY/MM/DD/rollout-*.jsonl, and archived_sessions/ (#961; codex_rollouts)
                session_meta (payload.id), turn_context (payload.model),
                event_msg payload.type=token_count: info.last_token_usage (per request; cached is a subset
                of input), rate_limits.primary/secondary.used_percent (quota windows).
@@ -62,7 +62,7 @@ def walk(root: Path, pattern: str, skipped: list | None = None, compressed: list
                 skipped.append((d, "files gone" if isinstance(e, FileNotFoundError) else
                                 f"files unreadable ({type(e).__name__})"))
             continue
-        subdirs = []
+        subdirs, names = [], {e.name for e in entries} if compressed is not None else ()
         for e in entries:
             try:
                 is_dir = e.is_dir(follow_symlinks=False)
@@ -73,13 +73,41 @@ def walk(root: Path, pattern: str, skipped: list | None = None, compressed: list
             elif fnmatch.fnmatch(e.name, pattern):
                 yield Path(_scan_path(Path(e.path)))   # a short folder can still hold a file past the limit
             elif compressed is not None and e.name.endswith(".zst") and fnmatch.fnmatch(e.name[:-4], pattern):
-                if not any(x.name == e.name[:-4] for x in entries):
+                if e.name[:-4] not in names:     # a set: archived_sessions/ is one flat folder of thousands (#961)
                     try:
                         compressed.append((e.name, e.stat().st_mtime,    # Windows: from the listing, no extra call
                                            Path(_scan_path(Path(e.path)))))
                     except OSError:
                         pass
         stack.extend(reversed(subdirs))   # folders in listing order, as rglob gave them (callers keep the last)
+
+
+CODEX_DIRS = ("sessions", "archived_sessions")    # Codex moves a session it archives to the second (#961)
+
+
+def codex_rollouts(home: Path, pattern: str = "rollout-*.jsonl", skipped: list | None = None,
+                   compressed: list | None = None, archived: bool = True) -> list[Path]:
+    """The one place that finds Codex session files (#904, #961): the plain files matching `pattern` under
+    <home>/sessions and, with `archived`, <home>/archived_sessions; the compressed ones go to `compressed` as `walk`
+    puts them. One file per session name: a plain copy wins over a compressed one, sessions/ over archived_sessions/.
+    Only lists the folders: nothing is opened or decoded here."""
+    plain, seen, packed = [], set(), [] if compressed is not None else None
+    for d in CODEX_DIRS if archived else CODEX_DIRS[:1]:
+        for f in walk(Path(home) / d, pattern, skipped, packed):
+            if f.name not in seen:
+                seen.add(f.name)
+                plain.append(f)
+    for n, m, p in packed or ():
+        if n[:-4] not in seen:
+            seen.add(n[:-4])
+            compressed.append((n, m, p))
+    return plain
+
+
+def unread_note(n: int) -> str:
+    """#904/#961: what a usage number means when `n` Codex session files could not be read."""
+    return (f"{n} Codex session file(s) could not be read in full (compressed with no zstd decoder here, damaged, or "
+            "too slow), so the Codex numbers leave their usage out and are low") if n else ""
 
 
 def _recent(files, since: float, skipped: list | None = None):
@@ -278,9 +306,8 @@ def codex_parent(meta: dict) -> str | None:
 def codex_children(parent: str, since: float, home: Path | None = None) -> dict[str, dict]:
     """Running usage totals of the sessions `parent` spawned with its own multi_agent tool:
     {child_id: {"input", "cached", "output"}}. Their tokens are not in the parent's reported usage."""
-    root = (home or codex_home()) / "sessions"
     out = {}
-    for f in _recent(walk(root, "rollout-*.jsonl"), since):
+    for f in _recent(codex_rollouts(home or codex_home()), since):
         try:
             with f.open(encoding="utf-8", errors="replace") as fh:
                 first = loads_deep_safe(fh.readline() or "{}")
@@ -405,15 +432,16 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
 
     `memo` (#844): a dict the caller keeps over several calls so each plain file is read and parsed once. Such a call
     gives usage only: no quota samples from the plain files (they depend on `since`)."""
-    root = (home or codex_home()) / "sessions"
-    if not root.exists():
+    home = home or codex_home()
+    root = home / "sessions"
+    if not any((home / d).exists() for d in CODEX_DIRS):
         return [], []
     out, quota = [], []
     if compressed:
         from . import rolloutcache
         compressed = rolloutcache.available()
     found = [] if compressed or unread is not None else None
-    for f in _recent(walk(root, "rollout-*.jsonl", skipped, found), since, skipped):
+    for f in _recent(codex_rollouts(home, "rollout-*.jsonl", skipped, found), since, skipped):
         try:
             if memo is None:
                 events, samples = _codex_fold(f, since)
@@ -450,7 +478,7 @@ def has_codex_session(session: str, compressed: bool = False, home: Path | None 
         compressed = rolloutcache.available()
     found: list | None = [] if compressed else None
     root = (home or codex_home()) / "sessions"
-    if any(walk(root, f"rollout-*{session}.jsonl", None, found)):
+    if codex_rollouts(root.parent, f"rollout-*{session}.jsonl", None, found):
         return True
     if not found:
         return False

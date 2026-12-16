@@ -180,10 +180,9 @@ def codex_readings(days: float = 8, p=None, home: Path | None = None, now: float
     The key relies on Codex rollout files being append-only (a new reading always changes the size)."""
     from .config import codex_home
     now = now or time.time()
-    root = (home or codex_home()) / "sessions"
     files = []
-    from .usage import walk
-    for f in walk(root, "rollout-*.jsonl"):
+    from .usage import codex_rollouts
+    for f in codex_rollouts(home or codex_home()):
         try:
             st = f.stat()
         except OSError:

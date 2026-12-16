@@ -307,9 +307,8 @@ def recent_sessions(days: float = COLD_DAYS, limit: int = COLD_FILES, now: float
                 found.append((mt, "claude", f))
         except OSError:
             continue
-    root = codex_home() / "sessions"
-    from .usage import walk
-    for f in walk(root, "rollout-*.jsonl"):
+    from .usage import codex_rollouts
+    for f in codex_rollouts(codex_home()):
         try:
             if (mt := f.stat().st_mtime) < since:
                 continue

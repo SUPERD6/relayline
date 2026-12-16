@@ -104,7 +104,7 @@ def _printed(text: str, agent: str, f: Path) -> str:
 def _missed(unread: list) -> str:
     """#904: said after "no session file found" when compressed Codex files were passed over; '' without any."""
     return (f"; {len(unread)} compressed Codex session file(s) (.jsonl.zst) that could be the one wanted were not "
-            "read") if unread else ""
+            "read in full") if unread else ""
 
 
 def _missed_line(unread: list) -> str:
@@ -191,12 +191,16 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
     for here in dict.fromkeys(x.resolve() for x in (where, root) if x):
         if unread is not None:
             unread.clear()                              # the second folder's search sees the same files again
-        f = transcript.find_session(agent, here, mine, session, unread=unread)
+        # a person waits for these (handoff, fresh): compressed and archived Codex sessions count too (#904, #961)
+        f = transcript.find_session(agent, here, mine, session, unread=unread, compressed=unread is not None)
         if f:
             break
     if f is None:
         return None
     d = transcript.read_codex(f) if agent == "codex" else transcript.read_claude(f)
+    if d.get("not_read_in_full") and unread is not None:
+        unread.append(f.name)                           # the handoff below is from what could be read
+    use_model = use_model and not f.name.endswith(".zst")    # a sub-agent would be pointed at a file it cannot read
     buf = io.StringIO()
     try:
         cp = learn.module(p, "checkpoint")
