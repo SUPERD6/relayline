@@ -64,8 +64,9 @@ def cmd_q(a) -> int:
         wq.set_budget(root, a.usd)
         _out({"budget_usd": a.usd})
     elif a.q_cmd == "done":
-        q = wq.judged(paths(), wq.load(root))
+        q = wq.load(root)
         ids = list(dict.fromkeys(wq.norm_id(x, q["items"]) for x in a.id))
+        wq.judged(paths(), q, also=ids)      # #1224: your verdict goes to the newest run of a piece once rejected
         notes = done_notes(paths(), q, ids, bool(a.ok), a.note or [])
         for i in ids:
             it = q["items"][i]
@@ -149,7 +150,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
     the full JSON."""
     if not q["order"]:
         return "(queue empty)"
-    from ..accept import accepted_unmerged
+    from ..accept import accepted_unmerged, already_in
     p, now, lines = paths(), time.time(), []
     loose = set(accepted_unmerged(root, q))
     waits = wq.waiting(q, gate)
@@ -172,6 +173,9 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += f" live {it['live']}"
         elif it.get("rejected"):
             row += f" blocks what builds on it: {it['rejected']}"
+            there = already_in(root, q, it)
+            if there:
+                row += f"; {there}"
         elif st == "todo" and i in on_rejected:
             row += f" blocked: {','.join(on_rejected[i])} judged wrong (see its line)"
         elif unm and it.get("verdict") is None and i not in loose:

@@ -349,22 +349,88 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
     return out
 
 
-def judged(p, q: dict) -> dict:
-    """#1224: read what was said about each item's run and mark q (from load(); in memory only, never written).
+def judged(p, q: dict, also=()) -> dict:
+    """#1224: read what was said about each done item's run and mark q (from load(); in memory only, never written).
 
     `rejected` (a done item): why nothing may build on it, with what to do. The newest run of the piece (the item's
     run, or a later `ccx resume` of it) is one the person or the lead said is wrong, or it redoes such a run and has
     not passed (assessment.why_stop). ccx's own soft verdicts never count.
     `latest_run`: only when some run of the piece was said to be wrong and a newer run exists: that newer run is the
     one whose verdict counts now.
-    An item none of whose runs was said to be wrong gets neither. Returns q."""
-    from . import ledger
+    An item none of whose runs was said to be wrong gets neither. Returns q.
+
+    What it reads: the ledger and each done item's run record. The runs folder is listed only for an item found
+    said to be wrong, and then only the records of runs that are about it are opened: the ledger's rows labelled
+    for it, and runs not booked yet. Items not done are left alone, except those named in `also` (`q done`, whose
+    verdict has to reach the newest run whatever the item's status)."""
     from .assessment import assess, why_stop
 
-    items = [it for it in q["items"].values()
-             if it.get("run") and it.get("status") in ("done", "failed", "blocked", "needs_write")]
+    items = {i: it for i, it in q["items"].items() if it.get("run") and (it.get("status") == "done" or i in also)}
     if not items:
         return q
+    rec = _records(p)
+    said, labels = _ledger_says(p)
+
+    def parent_run(r):
+        """The run this one redoes: not one it only shares a session with for a new piece (`continued`)."""
+        up = (r or {}).get("resumed_from")
+        return up if isinstance(up, str) and not r.get("continued") else None
+
+    def redoes(run_id, first):
+        """Is run_id a redo of `first`, directly or through other redos?"""
+        seen: set = set()
+        while run_id and run_id not in seen and len(seen) < 50:
+            seen.add(run_id)
+            run_id = parent_run(rec(run_id))
+            if run_id == first:
+                return True
+        return False
+
+    unbooked: list | None = None          # runs without a ledger row yet (still running), listed once, if at all
+
+    def latest(item_id, first):
+        nonlocal unbooked
+        if unbooked is None:
+            unbooked = [d.name for d in (p.runs.iterdir() if p.runs.exists() else [])
+                        if d.name not in labels and not (d / "final.row").exists()]
+        mine = [r for r, label in labels.items() if label == f"q:{item_id}"]
+        found = []
+        for r in {*mine, *unbooked}:
+            if r != first and _not_older(r, first) and redoes(r, first):
+                ts = rec(r).get("ts")
+                found.append((float(ts) if isinstance(ts, (int, float)) else 0.0, r))
+        if not found:
+            return first
+        ups = {parent_run(rec(r)) for _, r in found}       # same time: the run nothing else redid is the later one
+        return max(found, key=lambda x: (x[0], x[1] not in ups, x[1]))[1]
+
+    for item_id, it in items.items():
+        first = it["run"]
+        if not (assess(rec(first))["decision"] == "rejected"
+                or any(redoes(r, first) for r in _later_said_no(said, labels, item_id, first))):
+            continue
+        new = latest(item_id, first)
+        if new != first:
+            it["latest_run"] = new
+        if it["status"] != "done":
+            continue
+        said_now = assess(rec(new))
+        if said_now["decision"] == "rejected":
+            it["rejected"] = (f"you rejected this run (`ccx verify {new} --ok 0`): send it back "
+                              f"(`ccx resume {new} \"...\"`) or verify it ok first")
+        elif new != first:
+            why = why_stop(said_now, ok=_run_ok(rec(new)))
+            if why:
+                why = why.replace("the previous step's", "its").replace("the previous step", "it")
+                it["rejected"] = (f"an earlier run of it was rejected and the newer run {new} has not passed ({why}): "
+                                  f"wait for it or go on with `ccx resume {new} \"...\"`; once you checked the "
+                                  f"work, `ccx verify {new} --ok 1`")
+    return q
+
+
+def _records(p):
+    """run id -> its record (None when missing or unreadable), each read once."""
+    from . import ledger
     cache: dict = {}
 
     def rec(run_id):
@@ -375,71 +441,44 @@ def judged(p, q: dict) -> dict:
             except (OSError, ValueError):
                 cache[run_id] = None
         return cache[run_id]
+    return rec
 
-    def parent_run(r):
-        """The run this one redoes: not one it only shares a session with for a new piece (`continued`)."""
-        up = (r or {}).get("resumed_from")
-        return up if isinstance(up, str) and not r.get("continued") else None
 
-    # items whose run was resumed by a run that was said to be wrong: found from the ledger's verdict rows, so the
-    # runs folder is not searched for every item
+def _ledger_says(p) -> tuple[dict, dict]:
+    """({run id: the ok of its last verdict that is not soft}, {run id: its row's label}) from one ledger read."""
+    from . import ledger
     said: dict = {}
+    labels: dict = {}
     for row in ledger.rows(p):
-        if row.get("type") == "verify" and not row.get("soft") and isinstance(row.get("run_id"), str):
-            said[row["run_id"]] = row.get("ok")
-    bound = {it["run"] for it in items}
-    touched: set = set()
-    for run_id, ok in said.items():
-        seen: set = set()
-        while ok is False and run_id and run_id not in seen and len(seen) < 50:
-            seen.add(run_id)
-            if run_id in bound:
-                touched.add(run_id)
-                break
-            run_id = parent_run(rec(run_id))
-
-    redone: dict | None = None          # {run: [runs that resumed it]}, read once and only when needed
-
-    def latest(run_id):
-        nonlocal redone
-        if redone is None:
-            redone = {}
-            for d in p.runs.iterdir() if p.runs.exists() else []:
-                r = rec(d.name) if (d / "run.json").is_file() else None
-                if parent_run(r):
-                    redone.setdefault(parent_run(r), []).append(d.name)
-        found, todo = {run_id: (0, 0.0)}, [run_id]
-        while todo:
-            up = todo.pop()
-            for i in redone.get(up, []):
-                if i not in found:
-                    ts = rec(i).get("ts")
-                    found[i] = (float(ts) if isinstance(ts, (int, float)) else 0.0, found[up][1] + 1)
-                    todo.append(i)
-        later = [i for i in found if i != run_id]
-        return max(later, key=lambda i: (*found[i], i)) if later else run_id
-
-    for it in items:
-        run_id = it["run"]
-        if run_id not in touched and assess(rec(run_id))["decision"] != "rejected":
+        run_id = row.get("run_id")
+        if not isinstance(run_id, str):
             continue
-        new = latest(run_id)
-        if new != run_id:
-            it["latest_run"] = new
-        if it["status"] != "done":
-            continue
-        said_now = assess(rec(new))
-        if said_now["decision"] == "rejected":
-            it["rejected"] = (f"you rejected this run (`ccx verify {new} --ok 0`): send it back "
-                              f"(`ccx resume {new} \"...\"`) or verify it ok first")
-        elif new != run_id:
-            why = why_stop(said_now, ok=_run_ok(rec(new)))
-            if why:
-                why = why.replace("the previous step's", "its").replace("the previous step", "it")
-                it["rejected"] = (f"an earlier run of it was rejected and the newer run {new} has not passed ({why}): "
-                                  f"wait for it or go on with `ccx resume {new} \"...\"`; once you checked the "
-                                  f"work, `ccx verify {new} --ok 1`")
-    return q
+        if row.get("type") == "verify" and not row.get("soft"):
+            said[run_id] = row.get("ok")
+        elif not row.get("type"):
+            labels[run_id] = str(row.get("label") or "")
+    return said, labels
+
+
+def _not_older(run_id: str, than: str) -> bool:
+    """Run ids start with the second they were made in (ledger.new_run_id): a redo is never from before its run."""
+    return run_id[:15] >= than[:15]
+
+
+def _later_said_no(said: dict, labels: dict, item_id: str, first: str) -> list[str]:
+    """The rejected runs that could be a redo of the item's run: not older, and labelled for it (`ccx resume` keeps
+    the label) or without a row."""
+    return [r for r, ok in said.items() if ok is False and r != first and _not_older(r, first)
+            and labels.get(r, f"q:{item_id}") == f"q:{item_id}"]
+
+
+def _maybe_rejected(p, q: dict) -> bool:
+    """Could judged() mark anything? From the ledger alone (`ccx verify` writes there too): no run record is read."""
+    items = [(i, it["run"]) for i, it in q["items"].items() if it.get("run") and it.get("status") == "done"]
+    if not items:
+        return False
+    said, labels = _ledger_says(p)
+    return any(said.get(run) is False or _later_said_no(said, labels, i, run) for i, run in items)
 
 
 def _run_ok(record: dict) -> bool:
@@ -780,4 +819,7 @@ def unfinished_line(root: Path) -> str:
         return ""
     from .config import paths
     from .lang import say
-    return say("hint_queue", n=len(open_), r=len(ready(judged(paths(), q))))
+    go = ready(q)
+    if go and _maybe_rejected(paths(), q):        # #1224; a session start reads no more than that when nothing was
+        go = ready(judged(paths(), q))
+    return say("hint_queue", n=len(open_), r=len(go))

@@ -74,9 +74,27 @@ def evidence(rec: dict) -> str | None:
 
 def _assessment(p, it: dict | None) -> dict:
     """#1134: {"assessment": ...} of the piece's run, read now (no fingerprint here: revision unknown); {} with no
-    run record."""
-    rec = _rec(p, (it or {}).get("run"))
+    run record. #1224: of the newer run that speaks for it, when an earlier one was rejected (as why_not)."""
+    it = it or {}
+    rec = _rec(p, it.get("latest_run") or it.get("run"))
     return {"assessment": assess(rec)} if rec else {}
+
+
+def already_in(root: Path, q: dict, it: dict) -> str:
+    """#1224, for a piece judged wrong: what of it, and of the pieces built on it, is in the checked-out branch already
+    (ccx takes nothing back). '' when nothing is."""
+    def landed(x: dict) -> bool:
+        return bool(x.get("merged") or (x.get("worktree") and x.get("verdict") is True and branch_landed(root, x)))
+
+    mine = landed(it)
+    on_top = [i for i in q["order"] if it["id"] in wq.rejected_behind(q, i) and landed(q["items"][i])]
+    if not mine and not on_top:
+        return ""
+    what = "its changes are already in the checked-out branch" if mine else ""
+    if on_top:
+        what += (", and so are those of " if mine else "already in the checked-out branch, built on it: ") + \
+            ", ".join(on_top)
+    return what + ": fix or revert that yourself (内容已经合进去了，要自己改或撤回)"
 
 
 def why_not(p, q: dict, it: dict | None, joint: bool, root: Path) -> str | None:
@@ -100,9 +118,11 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path) -> str | None:
     if st != "done":
         return f"it is {st}, not done"
     if it.get("merged"):
-        return "already accepted (merged)"
+        there = already_in(root, q, it) if it.get("rejected") else ""
+        return "already accepted (merged)" + (f", but {it['rejected']}; {there}" if there else "")
     if it.get("rejected"):
-        return it["rejected"]
+        there = already_in(root, q, it)
+        return it["rejected"] + (f"; {there}" if there else "")
     behind = wq.rejected_behind(q, it["id"])
     if behind:
         return (f"it builds on {', '.join(behind)}, judged wrong: settle {'that' if len(behind) == 1 else 'those'} "
@@ -498,7 +518,7 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
             out, code = _accept(p, cfg, root, ids, all_ready, check, False, into_protected, None)
             return ({**out, "not_locked": not_locked} if not_locked else out), code
     except autonomy.Busy as e:
-        q = wq.load(root)                                 # only read: the same keys as any refusal
+        q = wq.judged(p, wq.load(root))                   # only read: the same keys as any refusal
         items = q["items"]
         if all_ready:
             asked = [u["id"] for u in wq.unmerged(q)] + accepted_unmerged(root, q)

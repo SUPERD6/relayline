@@ -1,6 +1,8 @@
 """#1224: a run said to be wrong (`ccx verify <run> --ok 0`) releases nothing, though its queue item still says done."""
 import json
+from pathlib import Path
 
+import pytest
 from test_queue_accept import AcceptEnv
 
 from ccx import queue as wq
@@ -110,11 +112,48 @@ class TestRejectedRunHoldsTheQueue(RejectEnv):
         self.assertEqual(self.ready(), [])
 
     def test_the_session_start_line_counts_it_as_not_ready(self):
+        from ccx.lang import say
         a, b, run = self.first_done_second_waiting()
-        before = wq.unfinished_line(self.work)
+        self.assertEqual(wq.unfinished_line(self.work), say("hint_queue", n=1, r=1))
         self.verdict(run, False)
-        after = wq.unfinished_line(self.work)
-        self.assertNotEqual(before, after)
+        self.assertEqual(wq.unfinished_line(self.work), say("hint_queue", n=1, r=0))
+
+    def test_all_ready_and_dry_run_refuse_it_and_land_the_rest(self):
+        self.repo()
+        a = self.piece("first", {"a.txt": "a\n"})
+        b = self.piece("second", {"b.txt": "b\n"}, deps=[a])
+        c = self.piece("alone", {"c.txt": "c\n"})
+        self.verdict(self.items()[a]["run"], False)
+        for args in (("--all-ready", "--dry-run"), ("--all-ready",)):
+            out = self.accept(*args, code=2)
+            why = {x["id"]: x["why"] for x in out["refused"]}
+            self.assertEqual(sorted(why), [a, b])
+            self.assertIn("you rejected this run", why[a])
+            self.assertIn(f"it builds on {a}, judged wrong", why[b])
+            self.assertEqual([x["id"] for x in out.get("plan") or out["accepted"]], [c])
+        self.assertFalse((self.work / "a.txt").exists() or (self.work / "b.txt").exists())
+        self.assertTrue((self.work / "c.txt").exists())
+
+    def test_rejected_after_it_was_merged_says_the_changes_are_in(self):
+        self.repo()
+        a = self.piece("first", {"a.txt": "a\n"})
+        b = self.piece("second", {"b.txt": "b\n"}, deps=[a])
+        self.accept(a, b)
+        self.verdict(self.items()[a]["run"], False)
+        said = "its changes are already in the checked-out branch, and so are those of " + b
+        why = self.accept(a, code=2)["refused"][0]["why"]
+        self.assertIn("already accepted (merged), but you rejected this run", why)
+        self.assertIn(said, why)
+        self.assertIn(said, self.row(a))
+        self.assertTrue((self.work / "a.txt").exists())      # only said: nothing is taken back
+
+    def test_rejected_after_only_what_builds_on_it_was_merged(self):
+        self.repo()
+        a, _, run = self.first_done_second_waiting("--mode", "read")
+        c = self.piece("third", {"c.txt": "c\n"}, deps=[a])
+        self.accept(c)
+        self.verdict(run, False)
+        self.assertIn(f"already in the checked-out branch, built on it: {c}", self.row(a))
 
     def test_a_rejection_after_you_accepted_the_item(self):
         self.repo()
@@ -197,6 +236,27 @@ class TestTheNewestRunDecides(RejectEnv):
         self.assertEqual(self.ready(), [b])
         self.assertNotIn("latest_run", self.items()[a])
 
+    def test_the_last_of_several_redos_decides(self):
+        a, b, run = self.first_done_second_waiting()
+        self.verdict(run, False)
+        one = self.redo(run, "20990101-000000-r1")
+        self.assertEqual(self.ready(), [b])
+        two = self.redo(one, "20990101-000001-r2", result={"status": "blocked", "summary": "no"})
+        self.assertEqual(self.ready(), [])
+        self.assertIn(f"the newer run {two}", self.row(a))
+        three = self.redo(two, "20990101-000002-r3", result={"status": "done", "summary": "x"})
+        self.assertEqual(self.ready(), [b])
+        self.assertEqual(self.items()[a]["latest_run"], three)
+
+    def test_q_done_on_a_failed_piece_reaches_its_newest_run(self):
+        a, b, run = self.first_done_second_waiting()
+        self.q("done", a, "--ok", "0")
+        new = json.loads(self.resume(run).stdout)["run_id"]
+        self.verdict(new, False)
+        self.q("done", a, "--ok", "1")
+        self.assertIs(self.rec(new)["verdict"]["ok"], True)
+        self.assertEqual(self.ready(), [b])
+
     def test_accept_goes_by_the_redo_not_the_rejected_first_run(self):
         self.repo()
         a = self.piece("first", {"a.txt": "a\n"})
@@ -204,11 +264,16 @@ class TestTheNewestRunDecides(RejectEnv):
         self.verdict(run, False)
         self.assertIn("you rejected this run", self.accept(a, code=2)["refused"][0]["why"])
         new = self.redo(run, "20990101-000000-redo", check=None)
-        why = self.accept(a, code=2)["refused"][0]["why"]     # the first run's check says nothing about the redo
+        refused = self.accept(a, code=2)["refused"][0]        # the first run's check says nothing about the redo
+        why = refused["why"]
+        self.assertEqual(refused["assessment"]["decision"], "pending")        # the redo's, as `why` is
         self.assertIn("not verified", why)
         self.assertIn(f"ccx verify {new} --ok 1", why)
         self.verdict(new, True)
+        self.assertEqual(self.accept(a, "--dry-run")["plan"][0]["assessment"]["decision"], "accepted")
         self.assertEqual([x["id"] for x in self.accept(a)["accepted"]], [a])
+        again = self.accept(a, code=2)["refused"][0]
+        self.assertEqual((again["why"], again["assessment"]["decision"]), ("already accepted (merged)", "accepted"))
         self.assertIs(self.rec(run)["verdict"]["ok"], False)  # the rejection of the first run stays as it was
         self.assertEqual(self.rec(new)["verdict"]["ok"], True)
 
@@ -240,3 +305,46 @@ class TestNoRejectionChangesNothing(RejectEnv):
         p = Paths(self.hub)
         self.assertEqual(wq.judged(p, wq.load(self.work)), wq.load(self.work))
         self.assertEqual(self.ready(), [b])
+
+
+class TestWhatItReads(RejectEnv):
+    """The runs folder grows without end: it is listed, and a session start reads run records, only when a done piece
+    really was rejected."""
+
+    def watch(self, records=False):
+        from ccx import ledger
+        runs = self.hub / "ccx" / "runs"
+        real_list, real_read = Path.iterdir, ledger.read_record
+
+        def listing(path):
+            if path == runs:
+                raise AssertionError("the runs folder was listed")
+            return real_list(path)
+
+        def reading(f):
+            if records:
+                raise AssertionError(f"a run record was read: {f}")
+            return real_read(f)
+        mp = pytest.MonkeyPatch()
+        self.addCleanup(mp.undo)
+        mp.setattr(Path, "iterdir", listing)
+        mp.setattr(ledger, "read_record", reading)
+
+    def test_no_rejection(self):
+        self.first_done_second_waiting()
+        self.watch(records=True)
+        wq.unfinished_line(self.work)
+
+    def test_a_piece_failed_by_q_done_is_not_looked_after(self):
+        a, _, _ = self.first_done_second_waiting()
+        self.q("done", a, "--ok", "0")
+        c = self.q("add", "other", "--brief", "do c", "--minutes", "5")["id"]
+        self.q("run", "--once")
+        self.q("add", "after other", "--brief", "do d", "--dep", c, "--minutes", "5")
+        self.watch(records=True)
+        wq.unfinished_line(self.work)
+
+    def test_no_rejection_lists_nothing(self):
+        self.first_done_second_waiting()
+        self.watch()
+        wq.judged(Paths(self.hub), wq.load(self.work))
