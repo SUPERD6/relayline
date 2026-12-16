@@ -2,18 +2,20 @@
 says or offers names one that is not installed. Fakes only; no CLI is started (tests/vendor_combo.py)."""
 import json
 import os
+import time
+import tomllib
 from unittest import mock
 
 import pytest
 
-from vendor_combo import BASELINE, installed, snapshot, stable
+from vendor_combo import BASELINE, FROZEN_PRIORS, cheaper, installed, snapshot
 
 TOOLS = ("codex", "claude", "gemini")
 
 
 def test_both_installed_matches_the_baseline(tmp_path, monkeypatch):
     installed(monkeypatch, ("codex", "claude"))
-    got = stable(snapshot(tmp_path, monkeypatch))
+    got = snapshot(tmp_path, monkeypatch)
     if os.environ.get("CCX_WRITE_VENDOR_BASELINE") == "1":
         BASELINE.parent.mkdir(parents=True, exist_ok=True)
         with open(BASELINE, "w", encoding="utf-8", newline="") as fh:
@@ -25,30 +27,34 @@ def test_both_installed_matches_the_baseline(tmp_path, monkeypatch):
 
 
 def test_the_baseline_does_not_depend_on_the_day_or_the_prices(tmp_path, monkeypatch):
-    """A later day (the priors' age is in the output) or a price update (task-routing's pick) must not fail the
-    baseline: it keeps who could be picked, not what the prices pick among them (#1227 review)."""
-    import time
-    from ccx import learn
-    from ccx.config import paths
+    """A later day or a price update in the real priors file must not fail the baseline: the snapshot pins
+    task-routing to tests/data/vendor_priors.toml and a fixed day, so it is compared as it is (#1227 review)."""
     want = json.loads(BASELINE.read_text(encoding="utf-8"))
+    assert "days old" not in json.dumps(want)                       # the pinned day: no "priors are N days old"
+    assert want["resolve"]["user:difficulty"]["route"]["rung"]      # the rung and the way are compared, not dropped
+    assert want["ccx_route"]["--b 4 --lead claude:opus:max --lead-ctx 1000"]["choice"]["recommend"]
     installed(monkeypatch, ("codex", "claude"))
-    tr = learn.module(paths(), "routing")
-    real = tr.load_priors()
-    assert "priors/prices are" not in json.dumps(want)
     later = time.time() + 400 * 86400
     monkeypatch.setattr(time, "time", lambda: later)
-    cheap_codex = json.loads(json.dumps(real))
-    for name, price in cheap_codex["prices"].items():
-        if name.startswith("gpt"):
-            for k, v in price.items():
-                if isinstance(v, (int, float)):
-                    price[k] = v / 100
-    monkeypatch.setattr(tr, "load_priors", lambda path=None: cheap_codex)
-    got = snapshot(tmp_path, monkeypatch)
-    assert got["resolve"]["user:difficulty"]["kwargs"]["to"] == "codex"     # the prices did change the pick
-    stale = got["resolve"]["user:difficulty"]["route"]["stale"]                # the day did reach the output
-    assert int(stale.split(" are ")[1].split()[0]) >= 400, stale
-    assert stable(got) == want
+    real_load = tomllib.load
+
+    def updated_prices(fh):                                         # the real file, once codex got 100x cheaper
+        got = real_load(fh)
+        return cheaper(got, "codex") if "rungs" in got else got
+    monkeypatch.setattr(tomllib, "load", updated_prices)
+    assert snapshot(tmp_path, monkeypatch) == want
+
+
+def test_a_different_pick_fails_the_baseline(tmp_path, monkeypatch):
+    """The other way round: prices that make task-routing pick another agent give another snapshot, so the
+    baseline test would fail if routing changed whom people with both tools get."""
+    want = json.loads(BASELINE.read_text(encoding="utf-8"))
+    picked = want["resolve"]["user:difficulty"]["kwargs"]["to"]
+    other = "codex" if picked == "claude" else "claude"
+    installed(monkeypatch, ("codex", "claude"))
+    got = snapshot(tmp_path, monkeypatch, priors=cheaper(FROZEN_PRIORS, other))
+    assert got["resolve"]["user:difficulty"]["kwargs"]["to"] == other
+    assert got["resolve"] != want["resolve"] and got != want
 
 
 def test_the_quota_readers_are_the_old_constant():
@@ -126,7 +132,7 @@ def test_with_both_and_gemini_nothing_changes_and_no_hint(tmp_path, monkeypatch)
     installed(monkeypatch, ("codex", "claude", "gemini"))
     snap = snapshot(tmp_path, monkeypatch)
     want = json.loads(BASELINE.read_text(encoding="utf-8"))
-    assert stable(snap["resolve"]) == want["resolve"]
+    assert snap["resolve"] == want["resolve"]
     assert snap["memory_blocks"] == want["memory_blocks"]
     assert snap["lead_switch"] == want["lead_switch"]
 
@@ -269,3 +275,36 @@ def test_agy_with_a_model_follows_the_rules(tmp_path, monkeypatch, have, picked,
     # task-routing has no price rows for antigravity: with --b, alone it is picked by tier, not by failing
     unrated = snap["resolve"]["user:difficulty"]["route"].get("unrated", "")
     assert ("no price rows for antigravity" in unrated) is (picked == "antigravity")
+
+
+def test_refresh_says_why_an_old_codex_reading_was_not_refreshed(monkeypatch, capsys):
+    """No `codex` command and only an old reading on disk: `ccx quota --refresh` cannot refresh it and says so in a
+    line, instead of leaving the old number looking refreshed (#1227 review)."""
+    from datetime import datetime, timezone
+    from pathlib import Path
+    from ccx import quota
+    from ccx.config import paths
+    installed(monkeypatch, ("claude",))
+    now = time.time()
+    f = Path(os.environ["CODEX_HOME"]) / "sessions" / time.strftime("%Y/%m/%d") / "rollout-old.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps({"timestamp": datetime.fromtimestamp(now - 3 * 3600, timezone.utc).isoformat(),
+                             "type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"primary": {
+                                 "used_percent": 30, "window_minutes": 300, "resets_at": int(now + 3600)}}}}) + "\n",
+                 encoding="utf-8")
+    probed = []
+    with mock.patch.object(quota, "_probe_agent", lambda _p, agent: probed.append(agent) or {"agent": agent}):
+        out = quota.refresh(paths(), ["codex"])
+    err = capsys.readouterr().err
+    assert probed == [] and "no `codex` command on PATH" in err and "not refreshed this time" in err
+    assert "not refreshed this time" in out["codex"]["skipped"]
+
+
+def test_probe_without_claude_code_reads_nothing(monkeypatch):
+    """`ccx quota --probe` (the legacy option) probes Claude Code; not installed, it reads nothing and does not
+    raise KeyError (#1199: refresh no longer probes a tool that is not there)."""
+    from ccx import quota
+    from ccx.config import paths
+    installed(monkeypatch, ("codex",))
+    with mock.patch.object(quota, "_probe_agent", lambda _p, agent: {"agent": agent, "readings": 3}):
+        assert quota.probe(paths()) == 0

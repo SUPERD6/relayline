@@ -4,18 +4,29 @@
 look absent, even on a machine that has the real CLIs on PATH. `snapshot()` collects, in one process, what routing,
 quota refresh, the memory blocks `ccx sync` writes and the page's switch-lead buttons say. With Claude Code and
 Codex both installed it must equal tests/data/vendor_baseline_both.json, recorded from the code before #1199 (the
-first commit of that PR): people who have both see no change. Record again only for a change meant to alter it:
+first commit of that PR, again from main after #1204): people who have both see no change, down to the rung and the
+way task-routing recommends. task-routing is pinned to a frozen priors file and a fixed day (pinned()), so a price
+update or a later day cannot move what is compared. Record again only for a change meant to alter it:
 CCX_WRITE_VENDOR_BASELINE=1 python -m pytest -q tests/test_vendor_combos.py -k baseline"""
 from __future__ import annotations
 
+import copy
 import json
 import os
 import sys
+import time
+import tomllib
+import types
 from pathlib import Path
 from unittest import mock
 
 FAKES = Path(__file__).resolve().parent / "fakes"
 BASELINE = Path(__file__).resolve().parent / "data" / "vendor_baseline_both.json"
+PRIORS = Path(__file__).resolve().parent / "data" / "vendor_priors.toml"
+with open(PRIORS, "rb") as _fh:
+    FROZEN_PRIORS = tomllib.load(_fh)
+# ten days after the frozen priors' date: task-routing's "priors are N days old" note stays off
+NOW = time.mktime(time.strptime(FROZEN_PRIORS["as_of"], "%Y-%m-%d")) + 10 * 86400
 LEAD_VARS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CCX_LEAD", "DSH_SESSION_ID")
 
 
@@ -41,27 +52,32 @@ def installed(monkeypatch, names) -> None:
     monkeypatch.setenv("CCX_NO_BENCH_REFRESH", "1")
 
 
-# What task-routing derives from data/priors.toml (prices, abilities) and from its date: the odds and costs, the
-# priors' age, and the rung, ladder and three-way choice they pick. They change with a price update or with the day,
-# not with which tools are installed, so the baseline keeps only who could be picked (the candidates), whether the
-# pick is one of them, the tier, the reasons and the notes (#1227 review).
-PRICED = frozenset({"p", "chain_p", "expected_usd", "stale", "usd", "total", "money", "self_usd", "delegate_usd",
-                    "value_of_time_per_min", "failure_cost", "rung", "ladder", "choice", "self_vs_delegate"})
+def pinned(monkeypatch, priors: dict | None = None) -> None:
+    """Every task-routing module ccx loads from here on reads `priors` (default: the frozen copy) and sees the clock
+    at NOW. Only that module's clock: the rest of ccx (locks, records) keeps the real one."""
+    from ccx import learn
+    pri = FROZEN_PRIORS if priors is None else priors
+    real = learn._load
+    clock = types.SimpleNamespace(**{n: getattr(time, n) for n in dir(time) if not n.startswith("_")})
+    clock.time = lambda: NOW
+
+    def load(path: str, hub: str):
+        mod = real(path, hub)
+        if Path(path).name == "task_routing.py":
+            mod.load_priors = lambda path=None: copy.deepcopy(pri)
+            mod.time = clock
+        return mod
+    monkeypatch.setattr(learn, "_load", load)
 
 
-def stable(value):
-    """`value` (a snapshot or a part of one) without the PRICED keys; a task-routing pick (model, effort, agent)
-    becomes whether its agent is one of the candidates routing was given."""
-    if isinstance(value, list):
-        return [stable(v) for v in value]
-    if not isinstance(value, dict):
-        return value
-    if set(value) == {"kwargs", "route"} and isinstance(value["route"], dict) \
-            and value["route"].get("source") == "task-routing" and value["kwargs"]:
-        cands = (value["route"].get("quota_routing") or {}).get("candidates") or []
-        value = {"kwargs": {"to_is_a_candidate": value["kwargs"].get("to") in cands,
-                            "tier": value["kwargs"].get("tier")}, "route": value["route"]}
-    return {k: stable(v) for k, v in value.items() if k not in PRICED}
+def cheaper(priors: dict, agent: str, factor: float = 100) -> dict:
+    """A copy of `priors` in which every price `agent`'s rungs use is `factor` times lower."""
+    out = copy.deepcopy(priors)
+    for name in {r["price"] for r in out["rungs"] if r["agent"] == agent}:
+        for k, v in out["prices"][name].items():
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                out["prices"][name][k] = v / factor
+    return out
 
 
 def _plain(value, swaps: dict[str, str]):
@@ -74,7 +90,7 @@ def _plain(value, swaps: dict[str, str]):
 
 
 def snapshot(tmp_path: Path, monkeypatch, callers=("claude", "codex", "user"),
-             switches=(("codex", "claude"), ("claude", "codex"))) -> dict:
+             switches=(("codex", "claude"), ("claude", "codex")), priors: dict | None = None) -> dict:
     """What a person sees, for the agents installed() made present. Nothing here starts a CLI. `callers`: the
     leads routing is asked for; `switches`: (from, to) handoffs, each in its own project, whose switch-lead
     buttons are read."""
@@ -84,6 +100,7 @@ def snapshot(tmp_path: Path, monkeypatch, callers=("claude", "codex", "user"),
     from ccx.commands.common import resolve
     from ccx.commands.delegation import _route
     from ccx.config import load_config, paths
+    pinned(monkeypatch, priors)
     p = paths()
     cfg = load_config(p)
     out: dict = {"names": list(agents.NAMES), "config_agents": list(config.AGENTS), "leads": list(agents.leads())}

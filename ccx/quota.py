@@ -379,7 +379,7 @@ def claude_reading_age(p) -> float | None:
 
 def probe(p) -> int:
     """Legacy --probe: keep the option, using the same tiny Claude probe as --refresh."""
-    return refresh(p, ["claude"])["claude"].get("readings", 0)
+    return (refresh(p, ["claude"]).get("claude") or {}).get("readings", 0)    # no Claude Code: nothing probed
 
 
 def _refresh_file(p) -> Path:
@@ -513,7 +513,14 @@ def refresh(p, agents: list[str] | None = None, *, max_age_min: float | None = N
                                         for w in windows.values())
         if not current and not find_bin(agent):
             # #1199: no CLI to probe with: no probe, no warning. A current reading on disk is still reported (Codex's
-            # desktop app writes session files without a `codex` command on PATH)
+            # desktop app writes session files without a `codex` command on PATH); an old one gets a line saying why
+            # it was not refreshed, while a tool with no reading at all is simply not there
+            if rs:
+                import sys
+                why = (f"no `{agent}` command on PATH: the {agent} quota reading on disk is older than "
+                       f"{max_age_min:g} min and was not refreshed this time")
+                print(f"ccx: {why}", file=sys.stderr, flush=True)
+                out[agent] = {"agent": agent, "skipped": why, "readings": len(rs)}
             continue
         if not current:
             import sys

@@ -66,7 +66,9 @@
   },
   "claude:difficulty": {
    "kwargs": {
-    "to_is_a_candidate": true,
+    "to": "claude",
+    "model": "sonnet",
+    "effort": "medium",
     "tier": "auto"
    },
    "route": {
@@ -118,7 +120,14 @@
      "why": "codex: no login file found; keychain or env login possible; claude: no login file found; keychain or env login possible"
     },
     "kind": "code",
-    "source": "task-routing"
+    "source": "task-routing",
+    "rung": "claude:sonnet:medium",
+    "ladder": [
+     "claude:sonnet:high"
+    ],
+    "p": 0.939,
+    "chain_p": 0.996,
+    "expected_usd": 0.1181
    }
   },
   "codex:keywords": {
@@ -171,7 +180,9 @@
   },
   "codex:difficulty": {
    "kwargs": {
-    "to_is_a_candidate": true,
+    "to": "claude",
+    "model": "sonnet",
+    "effort": "medium",
     "tier": "auto"
    },
    "route": {
@@ -223,7 +234,14 @@
      "why": "codex: no login file found; keychain or env login possible; claude: no login file found; keychain or env login possible"
     },
     "kind": "code",
-    "source": "task-routing"
+    "source": "task-routing",
+    "rung": "claude:sonnet:medium",
+    "ladder": [
+     "claude:sonnet:high"
+    ],
+    "p": 0.939,
+    "chain_p": 0.996,
+    "expected_usd": 0.1181
    }
   },
   "user:keywords": {
@@ -276,7 +294,9 @@
   },
   "user:difficulty": {
    "kwargs": {
-    "to_is_a_candidate": true,
+    "to": "claude",
+    "model": "sonnet",
+    "effort": "medium",
     "tier": "auto"
    },
    "route": {
@@ -328,7 +348,14 @@
      "why": "codex: no login file found; keychain or env login possible; claude: no login file found; keychain or env login possible"
     },
     "kind": "code",
-    "source": "task-routing"
+    "source": "task-routing",
+    "rung": "claude:sonnet:medium",
+    "ladder": [
+     "claude:sonnet:high"
+    ],
+    "p": 0.939,
+    "chain_p": 0.996,
+    "expected_usd": 0.1181
    }
   }
  },
@@ -435,6 +462,13 @@
    },
    "kind": "code",
    "source": "task-routing",
+   "rung": "claude:sonnet:medium",
+   "ladder": [
+    "claude:sonnet:high"
+   ],
+   "p": 0.939,
+   "chain_p": 0.996,
+   "expected_usd": 0.1181,
    "mode": {
     "mode": "write",
     "source": "default",
@@ -491,10 +525,64 @@
    },
    "kind": "code",
    "source": "task-routing",
+   "rung": "claude:sonnet:medium",
+   "ladder": [
+    "claude:sonnet:high"
+   ],
+   "p": 0.939,
+   "chain_p": 0.996,
+   "expected_usd": 0.1181,
    "mode": {
     "mode": "write",
     "source": "default",
     "why": "no clear read or edit verb: kept the default (write)"
+   },
+   "self_vs_delegate": {
+    "self_usd": 1.2714,
+    "delegate_usd": 0.1702,
+    "recommend": "delegate",
+    "why": "delegating is >15% cheaper and likely to succeed",
+    "ctx_tokens": 0,
+    "lead_ctx_tokens": 1000,
+    "ctx_source": "given"
+   },
+   "choice": {
+    "recommend": "delegate",
+    "rung": "claude:sonnet:medium",
+    "why": "delegating through ccx is cheapest and likely to succeed",
+    "options": [
+     {
+      "way": "self",
+      "rung": "claude:opus:max",
+      "usd": 1.2714,
+      "p": 0.998,
+      "agent": "claude",
+      "total": 0.5327
+     },
+     {
+      "way": "builtin",
+      "rung": "claude-builtin:sonnet:medium",
+      "usd": 0.3325,
+      "p": 0.858,
+      "agent": "claude",
+      "total": 0.2006
+     },
+     {
+      "way": "delegate",
+      "rung": "claude:sonnet:medium",
+      "usd": 0.1702,
+      "p": 1.0,
+      "agent": "claude",
+      "total": 0.085,
+      "money": 0.0
+     }
+    ],
+    "value_of_time_per_min": 0.005,
+    "failure_cost": 0.5,
+    "quota": {},
+    "how": "ccx run --to claude --model sonnet --effort medium \"<brief>\"  (then ccx verify <run_id> --ok 1|0)",
+    "lead_ctx_tokens": 1000,
+    "ctx_source": "given"
    }
   }
  },
