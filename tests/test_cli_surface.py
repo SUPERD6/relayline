@@ -142,7 +142,7 @@ def test_rare_options_sit_under_advanced_and_still_parse(cmd, group, capsys):
 MAIN = {"route": "--minutes --tradeoff --lead",
         "propose": "--minutes --tradeoff --lead --no --stats",
         "way": "--brief-file --risk --preset --check --cwd --yes --dry-run --stats",
-        "handoff": "--to --by --file --next --from-transcript --cwd"}
+        "handoff": "--to --by --file --next --from-transcript --print --cwd"}
 ROUTE_ADVANCED = ("--role --cwd --mode --to --parallel --files --independent-parts --coupling --clarity --risk "
                   "--novelty --b --kind --ctx-files --ctx-tokens --lead-ctx --turns-left --requests --needs --quota")
 ADVANCED = {"route": ROUTE_ADVANCED,

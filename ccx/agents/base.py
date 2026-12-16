@@ -35,6 +35,9 @@ class Adapter:
     locate: Callable | None = None    # () -> path of the CLI when it is installed but not on PATH (a desktop app's own)
     model_args: Callable | None = None  # (args) -> every model value hand-written in an argument list (#1081);
                                         # build with modelargs.finder; None = ccx does not read this CLI's spellings
+    takeover: str | None = None       # "module:NAME" of its takeover Reader (ccx/takeover.py, #1201): how ccx finds
+                                      # its sessions for a folder and where the last turn stands, so the next lead
+                                      # (another tool) is told it stopped mid-task; None = skipped quietly
     command: str = ""                  # the program's name when it is not `name` (PATH lookup, messages)
     needs_tier_model: bool = False    # ccx ships no model for it: picked on its own only once the tiers table
                                       # gives it one (agents.has_model); naming it still tries it

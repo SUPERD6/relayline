@@ -82,6 +82,9 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
 5. `tests/fakes/fake_<agent>.py`: a stand-in that prints the same events as the real CLI, and tests like
    `TestGemini` in `tests/test_adapters.py`.
 6. Run it once against the real CLI and say so in the PR (version, what you ran, what came back).
+7. Optional: `takeover` in the adapter names a reader of its session files, so the next lead (another tool) is told
+   when it stopped mid-task (`ccx/takeover.py`; `ccx/agents/takeover_codex.py` is an example). Without one the tool
+   is skipped. Its read command (`ccx handoff --from-transcript`) does not read a new tool yet (#1220).
 
 ## Pull requests
 

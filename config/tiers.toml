@@ -485,6 +485,12 @@ protected = ["main", "master", "trunk", "release/*"]
 # 开局 hook（ccx mem delta）和每轮 hook（ccx turn）最多跑这么多秒；超时保留完整提示、退出码 0，
 # 在 hub 的 ccx/hook-timeouts.jsonl 记一行（命令、用时、在哪一步），ccx doctor 显示最近次数。0 = 不限。
 timeout_s = 2.0
+# 实验性（#1201，ccx/takeover.py，只在假会话记录上验过）：开局时看另一家（Claude Code / Codex）在这个文件夹里最新的会话是不是
+# 断在半路（额度用完、出错、崩溃或关了窗口），是就提示一次怎么读进度、接着做。只读本机会话记录的末尾，不起模型；会把那边用户
+# 最后一句话（去敏后）交给这一家的模型。维护者要求装好就有，所以默认开（见 changes 里的决定）。false = 关掉。和 [relay] 无关。
+# Experimental (#1201, synthetic files only): at session start, say once when the other tool's newest session in this
+# folder stopped mid-task. It passes the person's last request there (redacted) to this tool's model. false = off.
+takeover = true
 
 [escalate]
 # P0-8：ccx 的 check 通过了，但它跑的测试文件全是子智能体这次新写或改过的（收据里 kind = ok_self_checked，标“检查依据由子智能体自写，

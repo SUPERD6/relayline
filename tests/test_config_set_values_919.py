@@ -177,6 +177,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
         {"-1": "memory.suggest_expire_days must be a non-negative integer (0 = never expire)",
          **{v: no_int("memory.suggest_expire_days", v) for v in ("", "abc", "1.5")}}),
     "hooks.timeout_s": number("hooks.timeout_s"),
+    "hooks.takeover": on_off("hooks.takeover"),
     "ui.lang": choice("ui.lang", "zh or en", "zh", "en"),
 }
 
