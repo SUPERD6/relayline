@@ -608,6 +608,27 @@ are unchanged.
 These paths have offline engineering checks; live-client behavior is not verified. Reproduce the synthetic timing
 check with `python scripts/benchmark_hook_report.py`; see [the results](research/hook-report-speed.md).
 
+**The other tool stopped mid-task: the next one is told (experimental, #1201).** When Codex stops halfway through
+a task in a folder (usage limit, an error, a crash, a closed window) and the person opens Claude Code in the same
+folder, or the other way round, the session-start hook says so once, without the person naming ccx. It reads only the
+end of the other tool's newest main session file for this folder (Codex `sessions/` from the last 30 days by start
+date; Claude Code `projects/<folder>/`; never a ccx-run or other delegated session), at most 0.5 s and 16 MB, no
+model, no network. It speaks only when that session's last turn changed files or ran commands and then ended on a
+usage limit or an error ("stopped mid-task": read, check `git status` / `git diff`, continue when the person says
+continue), or has no finish mark at all ("crashed, closed, or still running": read only, and ask whether that session
+is stopped before changing files). A finished turn, a turn the person stopped (Esc / Ctrl+C), one waiting on the
+person's answer, one that only read files, and a stop older than 72 hours say nothing. The notice quotes the person's
+last request there (redacted, one line, marked as data) and gives one read-only command:
+`ccx handoff --from-transcript <tool> --session <id> --print` (assembles goal, plan, last messages, changed files and
+git state; writes nothing, never starts a model). Shown once per stopped turn, only when a conversation starts
+(`startup` / `clear`, not `resume` / `compact`), not at all when a handoff or relay notice already covers it; a
+sub-agent never sees it. This passes the person's words from one vendor's session to the other's model; switch it
+off with `ccx config set hooks.takeover false` (`[relay]` is separate and unchanged). Claude Code gets it from the
+plugin's hook or `ccx sync`; Codex from `ccx sync` (Codex can carry plugin hooks only after the person trusts them, so
+the plugin leaves Codex's hooks to `ccx sync`); without a hook, the task-checkpoint skill tells the model to run the
+same command when the person says "continue". Checked on synthetic session files only: a real usage-limit stop of
+either tool has not been read yet, and a session in another worktree of the same repository is not found.
+
 **Swallowed hook errors are counted.** A step of `ccx turn`, `ccx mem delta` or `ccx lead --hint` that fails and is
 skipped, and damaged records a hook skips, add one line to `ccx/hook-errors.jsonl` in the hub: time, hook command,
 step, exception type name, count. Never the exception's words, the record or a path. `ccx doctor` then shows a

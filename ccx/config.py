@@ -611,6 +611,9 @@ SETTINGS = {
                                                "(default 14; 0 = never expire; records are kept)", after=_expire_days),
     "hooks.timeout_s": (float, "seconds a session hook (ccx mem delta / turn) may run before it keeps completed hints and "
                                "exits 0; logged, shown by `ccx doctor` (0 = no limit)"),
+    "hooks.takeover": (_bool, "true | false: at session start, tell the lead once when the other tool's newest "
+                              "session in this folder stopped mid-task, with the read-only command to take it over "
+                              "(default true)"),
     "ui.lang": Setting(str, "zh | en: language of `ccx ui` and of the lines ccx writes into conversations (unset: the "
                             "page follows the browser, the lines stay English)", choices=("zh", "en")),
 }

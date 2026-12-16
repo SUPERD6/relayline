@@ -216,6 +216,7 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 | `wake.enabled` (`true`), `wake.trust_socket` (`true`) | a `--bg` run tells the lead one line when it ends | Shipped; the Codex desktop wake hook Experimental (not run live) |
 | `output.lead` (`line`) | what the lead gets back: one JSON line or the full result | Shipped |
 | `hooks.timeout_s` (2.0) | seconds a session hook may run | Experimental (the live hook timeout is not verified) |
+| `hooks.takeover` (`true`) | at session start, say once that the other tool's session in this folder stopped mid-task | Experimental (synthetic session files only, #1201) |
 
 ### Prompt, context and memory
 

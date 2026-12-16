@@ -279,6 +279,20 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
 这些路径只有离线 engineering check，尚未验证真实客户端行为。用 `python scripts/benchmark_hook_report.py`
 复现合成计时，见[结果](research/hook-report-speed.zh.md)。
 
+**另一家断在半路时，换一家打开会被告知（实验性，#1201）。** Codex 在一个文件夹里做到一半停了（额度用完、出错、崩溃、
+关了窗口），用户在同一个文件夹打开 Claude Code，或者反过来，开场钩子会提示一次，用户不用提 ccx。它只读另一家在这个文件夹
+最新一次主会话文件的末尾（Codex 看开始日期在 30 天内的 `sessions/`，Claude Code 看 `projects/<文件夹>/`；ccx 派出去的和其他
+被派出的会话不算），最多 0.5 秒、16 MB，不起模型、不联网。只有那个会话的最后一轮改过文件或跑过命令，并且以额度用完或出错
+结束（「断在半路」：读进度，和 `git status` / `git diff` 核对，用户说继续就接着做），或者根本没有收尾标记（「崩了、关了，
+也可能还在跑」：只读，先问那个会话是不是停了，确认前不改文件）时才提示。正常做完的、用户自己按停的（Esc / Ctrl+C）、
+在等用户回答的、只读过文件的、停了超过 72 小时的都不提示。提示里引用用户在那边最后说的一句（去敏、压成一行、标明是数据），
+并给一条只读命令：`ccx handoff --from-transcript <那一家> --session <id> --print`（拼出目标、计划、最后几句话、改过的文件和
+git 状态；什么都不写，也不起模型）。同一轮只提示一次，只在新开对话时（`startup` / `clear`，`resume` / `compact` 不算）；
+已经有交接或接力包提示时不再提示；子智能体看不到。这会把一家会话里用户的话交给另一家的模型；用
+`ccx config set hooks.takeover false` 关掉（`[relay]` 那套另算，不变）。Claude Code 靠插件自带的钩子或 `ccx sync`；Codex 靠
+`ccx sync`（Codex 插件里的钩子要用户手动信任才会跑，所以插件不带 Codex 钩子）；没有钩子时，task-checkpoint 技能让模型在
+用户说「继续」时跑同一条命令。只在假会话记录上验过：两家真实的额度停记录都还没读过；同一仓库另一个 worktree 里的会话找不到。
+
 **钩子里吞掉的错误有计数。** `ccx turn`、`ccx mem delta`、`ccx lead --hint` 里某一步出错被跳过，或跳过了坏记录，
 会在 hub 的 `ccx/hook-errors.jsonl` 记一行：时间、钩子命令、步骤、异常类型名、条数；不记异常内容、记录内容或路径。
 之后 `ccx doctor` 多一行 `hook errors`，统计最近 7 天（状态是 `info`，不改退出码；步骤里的 `whole turn` 表示那一轮
