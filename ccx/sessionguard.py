@@ -1,7 +1,14 @@
-"""Serialize archival with restoration and publication of a continuing run."""
+"""Serialize archival with restoration and publication of a continuing run, and (#1216) hold a session for the one
+ccx process that is continuing it."""
+import hashlib
+import json
+import os
+import threading
+import time
 from contextlib import ExitStack, contextmanager
 from threading import local
 
+from . import oslock
 from .ability import _lock
 
 _held = local()
@@ -69,3 +76,112 @@ def running_sessions(p):
                 sessions.add(record["session_id"])
             sessions.update(a["session_id"] for a in record.get("attempts", []) if a.get("session_id"))
     return sessions
+
+
+# ---- #1216: one ccx at a time in a session, from before a run that continues it prepares until that run returns
+# An OS file lock shared with #1212's landing() (ccx/oslock.py): it waits a moment only (LOCK_WAIT_S, so a short look
+# by another process is outlasted, not a run), and a file system that takes no locks at all is told apart from a lock
+# another process holds. The system lets go of it when the process ends however it ends, so a ccx that
+# crashed or was killed never keeps anyone out and no process id is trusted for it. A process holds a session once
+# however often it asks (a review fix round inside its run, queue lanes in threads): only another process is turned
+# away.
+LOCK_WAIT_S = 1.0
+_sessions: dict = {}                  # key -> [the open lock file, how many holds of this process]
+_sessions_guard = threading.Lock()
+
+
+class SessionHeld(Exception):
+    """Another ccx process holds the session (hold_session); the text says who and what to do."""
+
+
+_Unlockable = oslock.Unlockable
+_unlock = oslock.let_go
+
+
+def _session_name(key: str) -> str:
+    return "session-locks/" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24] + ".lock"
+
+
+def _take(p, key: str, wait: float):
+    """The open, locked file of `key`; SessionHeld when another process holds it after `wait` seconds; _Unlockable
+    when the file cannot be made or written, or this file system refuses locks (oslock.take)."""
+    return oslock.take(p.state / _session_name(key), wait, lambda: SessionHeld(_session_holder(p, key)))
+
+
+def _session_holder(p, key: str) -> str:
+    from .runners import pid_alive
+    try:
+        w = json.loads((p.state / (_session_name(key) + ".who")).read_text(encoding="utf-8"))
+        pid = int(w["pid"])
+        if not pid_alive(pid):               # a note a killed holder left: never name a process that is gone
+            raise ValueError("gone")
+        about = (f" (process {pid}, {' '.join(str(w['what']).split())[:120]}, since "
+                 f"{time.strftime('%H:%M:%S', time.localtime(float(w['since'])))})")
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        about = ""
+    return (f"another ccx{about} is starting or running a run in that session right now: two at once would both "
+            "work in the same conversation and folder. Wait until it has finished (`ccx show RUN --wait` follows it "
+            "once it has its record), then try again. Its hold ends when that process ends, however it ends.")
+
+
+def hold_session(p, key: str, what: str):
+    """Hold `key` (a session id, or `run:<id>` for a run that never had one) for this process until the returned
+    function is called. Raises SessionHeld when another process holds it. Where nothing can be locked (the lock file
+    cannot be made, or the file system refuses locks), nothing is held and the run goes on as before this guard: the
+    returned function's `not_held` then says why (None otherwise)."""
+    with _sessions_guard:
+        mine = _sessions.get(key)
+        if mine:
+            mine[1] += 1
+        else:
+            try:
+                f = _take(p, key, LOCK_WAIT_S)
+            except _Unlockable as e:
+                def nothing():
+                    return None
+                nothing.not_held = str(e)
+                return nothing
+            _sessions[key] = [f, 1]
+            try:
+                (p.state / (_session_name(key) + ".who")).write_text(
+                    json.dumps({"pid": os.getpid(), "since": time.time(), "what": what}), encoding="utf-8")
+            except OSError:
+                pass                     # only who to name to the one turned away; the lock itself is the truth
+    done = []
+
+    def release():
+        if done:
+            return
+        done.append(True)
+        with _sessions_guard:
+            mine = _sessions.get(key)
+            if not mine:
+                return
+            mine[1] -= 1
+            if mine[1] > 0:
+                return
+            del _sessions[key]
+            try:
+                (p.state / (_session_name(key) + ".who")).unlink()
+            except OSError:
+                pass
+            _unlock(mine[0])
+    release.not_held = None
+    return release
+
+
+def held_elsewhere(p, key: str) -> str | None:
+    """What hold_session would say now, without keeping the session: None when no other process holds it (or nothing
+    can be locked here)."""
+    with _sessions_guard:
+        if key in _sessions:
+            return None
+        if not (p.state / _session_name(key)).exists():
+            return None                  # never held by anyone: nothing to look at, and no file made by looking
+        try:
+            _unlock(_take(p, key, LOCK_WAIT_S))
+        except SessionHeld as e:
+            return str(e)
+        except _Unlockable:
+            return None
+    return None

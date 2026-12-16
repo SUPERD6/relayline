@@ -273,7 +273,6 @@ class TestCcxKilled(Drill):
         self.assertEqual([r["usage4"].get("output_tokens", 0) for r in self.rows(run_id)], [0])
         self.assertEqual((self.work / "parser.py").exists(), False)
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="#1215")
     def test_resume_of_a_run_killed_before_its_session_sends_the_task(self):
         run_id, _ = self.write_run("ccx.delegate:execute:before")
         self.age(run_id)
@@ -285,7 +284,6 @@ class TestCcxKilled(Drill):
         self.assertTrue((calls and "BUILD-THE-PARSER" in calls[-1]["prompt"]) or (not calls and r.returncode != 0),
                         calls[-1]["prompt"] if calls else r.stdout + r.stderr)
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="#1213")
     def test_resume_does_not_start_a_second_agent_beside_one_still_running(self):
         run_id, rec = self.background(*CODEX, "--mode", "write", "--review", "off", "x")
         self.kill_only_ccx(rec)
@@ -362,7 +360,6 @@ def test_confirming_again_from_the_old_page_writes_nothing(tmp_path, action):
 
 # ------------------------------------------------------------------ 5. two windows at once
 class TestTwoWindows(Drill):
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="#1216")
     def test_two_resumes_started_together_use_the_session_one_at_a_time(self):
         with getting_there():
             first = self.j(*CODEX, "x")["run_id"]
@@ -436,7 +433,6 @@ class TestWorkspaceChanged(Drill):
         self.assertEqual((self.work / "a.py").read_text(encoding="utf-8"), "second\n")
         self.assertEqual((len(self.agent_calls()), len(self.rows())), (2, 2))      # C, D
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="#1217")
     def test_resume_says_the_branch_is_not_the_one_the_run_worked_on(self):
         run_id = self.first_run_on_a_branch()
         r = self.ccx("resume", run_id, "go on", "--review", "off", env={"FAKE_WRITE": "a.py=second\n"})

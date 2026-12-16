@@ -232,6 +232,30 @@ class TestCannotLock(LockEnv):
                 with self.assertRaises(autonomy.Busy):
                     autonomy._take_landing(p, autonomy._landing_name(self.work), 0.05)
 
+    def test_a_lock_file_that_cannot_be_written_is_cannot_lock_not_a_crash(self):
+        """A full disk (or a read-only share) while the lock file gets its first byte: as a file system without
+        locks, the merge goes on and says so (the shared ccx/oslock.py, as the session lock of #1216)."""
+        import errno as en
+        from unittest import mock
+        p = Paths(self.hub)
+        real = open
+
+        class Full:
+            def __init__(self, f):
+                self.f = f
+
+            def write(self, b):
+                raise OSError(en.ENOSPC, "no space left on device")
+
+            def __getattr__(self, name):
+                return getattr(self.f, name)
+        with mock.patch("ccx.oslock.open", lambda *a, **k: Full(real(*a, **k)), create=True):
+            with self.assertRaises(autonomy._Unlockable):
+                autonomy._take_landing(p, autonomy._landing_name(self.work), 0.1)
+            with autonomy.landing(p, self.work, "x") as why:
+                self.assertIn("no space left on device", why)
+                self.assertIn("do not start two accepts", why)
+
     def test_an_accept_runs_without_the_lock_and_says_so(self):
         from unittest import mock
         from ccx.accept import accept

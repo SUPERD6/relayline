@@ -314,7 +314,8 @@ def claim_session(p, run_id: str) -> str | None:
     over by a run record or older than CLAIM_MAX_AGE_SEC counts as none. If the lock cannot be taken or anything else
     goes wrong, the answer is also a reason (cannot tell whether it is in use: new session), never a failed run. Not
     for `ccx resume` or --seat: a person's explicit choice of a session keeps failing when it is busy. Those two only
-    read the claim (foreign_claim, through delegate.refuse_if_busy, #855) and write none."""
+    read the claim (foreign_claim, through delegate.refuse_if_busy, #855) and write none; every run that continues a
+    session holds it while it prepares and runs (sessionguard.hold_session, #1216), and that hold counts here too."""
     try:
         prev = ledger.load_run(p, run_id)
         sid = prev.get("session_id")
@@ -329,6 +330,9 @@ def claim_session(p, run_id: str) -> str | None:
             other = foreign_claim(p, sid)
             if other:
                 return f"it is in use: process {other} has taken it for another run that is still starting"
+            from ..sessionguard import held_elsewhere
+            if held_elsewhere(p, sid):           # #1216: a `ccx resume` (or --seat) of it is preparing or running
+                return "it is in use: another ccx process holds it for a run it is starting or running"
             f = _claim_file(p, sid)
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text(json.dumps({"pid": os.getpid(), "ts": time.time()}), encoding="utf-8")

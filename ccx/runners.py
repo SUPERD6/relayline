@@ -544,6 +544,23 @@ def _start_of(pid: int) -> int | None:
         return None
 
 
+def unreaped(pid: int | None) -> bool:
+    """Linux: has this process already ended, only not yet been reaped by its parent (a zombie, state Z or X)? Such a
+    number still answers os.kill(pid, 0), and so pid_alive, until someone waits for it: in a container whose process 1
+    never does, forever. False on other platforms and whenever it cannot be read here (the same /proc check as the
+    leftover scan), which keeps the old answer."""
+    if not pid or not sys.platform.startswith("linux") or _proc_scan_unavailable():
+        return False
+    try:
+        fd = _proc_open(int(pid))
+        try:
+            return _proc_read(fd, "stat").rpartition(b")")[2].split()[0] in (b"Z", b"X")
+        finally:
+            os.close(fd)
+    except Exception:  # noqa: BLE001 — unknown: taken for still running
+        return False
+
+
 def _carries(environ: bytes, token: str) -> bool:
     """Does this environ (NUL-separated, as /proc gives it) hold `token` as one whole item of CCX_CHECK_TREE?"""
     key = CHECK_TREE_VAR.encode() + b"="
