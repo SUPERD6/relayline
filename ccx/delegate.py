@@ -127,9 +127,9 @@ def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
 def _in_session(p: Paths, prev: dict, scan: int = 300, not_agent: tuple[int, ...] = ()
                 ) -> tuple[str, tuple[int, bool] | None] | None:
     """(run id, None) for a run still alive in prev's session; else (run id, (pid, sure)) for one whose ccx process is
-    gone while its sub-agent may still run (#1213, recover.left_running); else None. not_agent: a number the person
-    numbers the person looked at and said are not the sub-agent (`ccx resume --not-agent`, repeatable): not counted
-    when they could not be checked."""
+    gone while its sub-agent may still run (#1213, recover.left_running); else None. not_agent: the numbers the person
+    looked at and said are not the sub-agent (`ccx resume --not-agent`, once for each): not counted when they could
+    not be checked."""
     from .recover import left_running
     from .runners import ccx_alive
     sid, rid = prev.get("session_id"), prev.get("run_id")

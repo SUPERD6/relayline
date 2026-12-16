@@ -414,7 +414,7 @@ class TestOneAtATime(Base):
     def test_a_file_system_without_locks_is_not_taken_for_a_held_session(self):
         (self.p.state / "session-locks").mkdir(parents=True, exist_ok=True)
         (self.p.state / sessionguard._session_name("s-nolock")).write_bytes(b"0")
-        with mock.patch("ccx.sessionguard._lock_step", side_effect=OSError(errno.ENOLCK, "no locks available")):
+        with mock.patch("ccx.oslock.lock_step", side_effect=OSError(errno.ENOLCK, "no locks available")):
             release = sessionguard.hold_session(self.p, "s-nolock", "test")
             self.assertIn("no locks available", release.not_held)
             self.assertIsNone(sessionguard.held_elsewhere(self.p, "s-nolock"))
@@ -425,10 +425,10 @@ class TestOneAtATime(Base):
         (support / "sitecustomize.py").write_text(
             "import errno, sys\n"
             f"sys.path.insert(0, {str(ROOT)!r})\n"
-            "from ccx import sessionguard\n"
+            "from ccx import oslock\n"
             "def refuse(f):\n"
             "    raise OSError(errno.ENOLCK, 'no locks available')\n"
-            "sessionguard._lock_step = refuse\n", encoding="utf-8")
+            "oslock.lock_step = refuse\n", encoding="utf-8")
         out = self.j("resume", first, "go on", "--review", "off", env={"PYTHONPATH": str(support)})
         self.assertTrue(out["ok"], out)                                        # runs as before this guard
         self.assertIn("no locks available", out["session_not_held"])
@@ -443,7 +443,7 @@ class TestOneAtATime(Base):
         (support / "sitecustomize.py").write_text(
             "import builtins, errno, sys\n"
             f"sys.path.insert(0, {str(ROOT)!r})\n"
-            "from ccx import sessionguard\n"
+            "from ccx import oslock\n"
             "class Full:\n"
             "    def __init__(self, f):\n"
             "        self.f = f\n"
@@ -453,7 +453,7 @@ class TestOneAtATime(Base):
             "        return getattr(self.f, name)\n"
             "def full_open(*a, **k):\n"
             "    return Full(builtins.open(*a, **k))\n"
-            "sessionguard.open = full_open\n", encoding="utf-8")
+            "oslock.open = full_open\n", encoding="utf-8")
         out = self.j("resume", first, "go on", "--review", "off", env={"PYTHONPATH": str(support)})
         self.assertTrue(out["ok"], out)                                        # runs as before this guard
         self.assertIn("no space left on device", out["session_not_held"])
@@ -469,7 +469,7 @@ class TestOneAtATime(Base):
 
             def __getattr__(self, name):
                 return getattr(self.f, name)
-        with mock.patch("ccx.sessionguard.open", lambda *a, **k: Full(real(*a, **k)), create=True):
+        with mock.patch("ccx.oslock.open", lambda *a, **k: Full(real(*a, **k)), create=True):
             release = sessionguard.hold_session(self.p, "s-full", "test")
         self.assertIn("no space left on device", release.not_held)
         release()
