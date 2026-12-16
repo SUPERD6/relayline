@@ -133,7 +133,10 @@ def parse_antigravity(stdout: str, stderr: str, rc: int, _last: Path | None = No
     response = result.get("response")
     out.raw_text = response if isinstance(response, str) and response else "".join(text)
     structured = result.get("structured_output")
-    out.result = structured if isinstance(structured, dict) else _json_from_text(out.raw_text)
+    # only the final answer can be the result: the streamed text_delta pieces (raw_text's fallback) may hold JSON
+    # from a message in the middle of the run
+    out.result = structured if isinstance(structured, dict) else \
+        _json_from_text(response if isinstance(response, str) else "")
     status = result.get("status")
     out.ok = rc == 0 and status == "SUCCESS" and out.result is not None
     if not out.ok:

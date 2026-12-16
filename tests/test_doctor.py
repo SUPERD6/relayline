@@ -82,7 +82,7 @@ def test_other_orders_ready_before_official_support_order(tmp_path, monkeypatch)
     monkeypatch.setattr("ccx.runners.find_bin", lambda name: "fake")
     (claude_home() / ".credentials.json").touch()
     cache_login(Paths(Path(os.environ["CCX_HUB"])), "codex", False)
-    assert others("dsh", {}) == ["claude", "gemini", "codex"]
+    assert others("dsh", {}) == ["claude", "gemini", "antigravity", "codex"]
     assert others("dsh", {"routing": {"require_ready": False}})[:2] == ["codex", "claude"]
 
 

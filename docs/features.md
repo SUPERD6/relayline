@@ -893,11 +893,16 @@ calibration and prices), the others need `--provider` / `--to` until they are ca
 never run with a real `agy`, so treat every line here as to be checked. Install and sign in to `agy` yourself, take a
 model slug from `agy models`, then `ccx run "task" --to antigravity --model <slug>`. No model is built in: without
 `--model`, add `antigravity = { model = "<slug>", effort = "default" }` rows under `[tiers.T1]` .. `[tiers.T4]` in your
-own tiers.toml; until then it is not picked on its own. A read run passes `--mode plan --sandbox` (plan is not a
+own tiers.toml. Without them, `ccx way`, the `other` role and `ccx selftest` can still pick it once ccx counts it
+as installed, and then fail with "no antigravity model configured": add the rows, or name the agents (`--with`,
+`--to`, `--agents`). ccx also counts it as installed when there is an `antigravity` command on PATH (which may be
+the IDE's launcher), although only `agy` is ever run for a task (#1199). A read run passes `--mode plan --sandbox` (plan is not a
 read-only guarantee). A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
 `--dangerously-skip-permissions` approves everything. `auto` needs the CLI's terminal sandbox and a personal account,
 and it also edits other git repositories outside the task's folder; set
-`[permissions.antigravity] write = ["--mode", "accept-edits"]` to keep edits inside it. A tool call that is not approved
+`[permissions.antigravity] write = ["--mode", "accept-edits"]` to keep edits inside it. ccx looks only at the
+task's folder, so it neither shows, reviews nor undoes a change made elsewhere. If a write run changes nothing,
+read `stderr.<n>.log` in its run folder: a warning that `auto` was not available lands there. A tool call that is not approved
 is denied while `agy` still exits 0, so give write tasks a `--check`. An API-key setup (`GEMINI_API_KEY`) needs that
 name in `security.env_pass`.
 

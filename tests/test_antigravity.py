@@ -41,6 +41,12 @@ class TestParse(unittest.TestCase):
         self.assertTrue(out.ok, out.error)
         self.assertEqual(out.result, DONE)
 
+    def test_json_from_a_message_in_the_middle_is_not_the_result(self):
+        step = {"event": "step_update", "step_update": {"conversation_id": "c1", "step_type": "agent_response",
+                                                        "text_delta": json.dumps(DONE)}}
+        out = antigravity.parse_antigravity(stream(step, result()), "", 0)
+        self.assertEqual((out.ok, out.result, out.raw_text), (False, None, json.dumps(DONE)))
+
     def test_every_status_but_success_fails_even_with_exit_0(self):
         for status in ("ERROR", "CANCELED", "INTERRUPTED", "INVALID", "WAITING", "RUNNING"):
             out = antigravity.parse_antigravity(stream(result(status=status, structured_output=DONE)), "", 0)
@@ -132,6 +138,18 @@ class TestFindingTheCli(unittest.TestCase):
                 agy.write_text("", encoding="utf-8")
                 os.chmod(agy, 0o755)
                 self.assertEqual(Path(antigravity.locate_agy()).name.lower(), agy.name)
+
+    def test_the_installers_folder_when_agy_is_not_on_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "empty").mkdir()
+            agy = Path(d) / ("agy/bin/agy.exe" if os.name == "nt" else ".local/bin/agy")
+            agy.parent.mkdir(parents=True)
+            agy.write_text("", encoding="utf-8")
+            os.chmod(agy, 0o755)
+            env = {"PATH": str(Path(d) / "empty"), "LOCALAPPDATA": d, "HOME": d, "USERPROFILE": d}
+            with mock.patch.dict(os.environ, env):
+                os.environ.pop("CCX_NO_LOCATE", None)
+                self.assertEqual(Path(antigravity.locate_agy()), agy)
 
     def test_not_installed_means_not_picked(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"PATH": d, "CCX_NO_LOCATE": "1"}):
