@@ -198,6 +198,14 @@ class TestRepair(Base):
     def test_ts_integer_too_large(self):
         self.check(_record("bad", HUGE, [_attempt(2)]))
 
+    def test_token_integer_too_large(self):
+        """#1158: a count no float can hold was only looked for among the floats: the run set the session's running
+        total, out of reach of the next run, and was skipped only when its row could not be made."""
+        self.check(_record("bad", 2, [_attempt(2, usage={"input_tokens": HUGE})]))
+
+    def test_codex_total_integer_too_large(self):
+        self.check(_record("bad", 2, [_attempt(2, codex_total={"input": HUGE, "cached": 0, "output": 0})]))
+
     def test_ordinary_numbers_are_not_skipped(self):
         self.add_bad(_record("bad", 2, [_attempt(2, seconds=2.5, ae_usd=3)]))
         out = ledger.repair(self.p, apply=False)

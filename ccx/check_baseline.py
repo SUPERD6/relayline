@@ -11,7 +11,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from .runners import exe_path
+from .runners import exe_path, real_objects
 
 LOG_BYTES = 256 * 1024                 # per stream, per check
 BASELINE_FAILED = "check_baseline_failed"
@@ -71,7 +71,7 @@ def _git(root: Path, *args: str) -> str:
     # only the other commands get the newline translation text mode did. Only a separate `-z` argument counts as
     # the `-z` kind (not `--null`, not a short option bundled as `-zs`).
     result = subprocess.run([exe_path("git"), *args], cwd=root, capture_output=True, stdin=subprocess.DEVNULL,
-                            timeout=60, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+                            timeout=60, env=real_objects({**os.environ, "GIT_OPTIONAL_LOCKS": "0"}))
     if result.returncode:
         raise OSError(f"git {args[0]} failed (exit {result.returncode})")
     out = result.stdout.decode("utf-8", "replace")

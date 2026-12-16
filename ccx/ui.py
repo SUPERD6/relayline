@@ -88,7 +88,7 @@ from .config import Paths, claude_home, codex_home, load_config
 from .ledger import is_eval
 from .usage import _ts
 from .workspace import UndoRecordError, _names_of
-from .runners import exe_path
+from .runners import exe_path, real_objects
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
 INTERNAL = ("review:", "quota-probe", "selftest", "handoff-from-transcript")
@@ -2150,7 +2150,8 @@ def _git_read(repo: str, args: list[str], cap: int) -> tuple[bytes, bool, bool]:
     stopped. No pager, no prompt, no optional locks (git diff takes no lock on the index then), no window."""
     import subprocess
     from .winproc import CREATE_NO_WINDOW
-    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "PAGER": "cat"}
+    env = real_objects({**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat",
+                        "PAGER": "cat"})
     flags = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
         proc = subprocess.Popen([exe_path("git"), "-C", repo, "-c", "core.quotepath=off", "--no-pager", *args],
@@ -2919,7 +2920,7 @@ class UI:
                         if path == "/api/workbench" or re.fullmatch(r"/api/workbench/[0-9a-f]{32}", path):
                             out = ui.desk.snapshot() if path == "/api/workbench" else ui.desk.detail(path.rsplit("/", 1)[1])
                             return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
-                        if not path.startswith("/api/judge/"):
+                        if not re.fullmatch(r"/api/judge/[A-Za-z0-9_-]{1,64}", path):   # one run id, nothing else
                             return self._send(404, b'{"error":"not found"}')
                     if path == "/api/data":
                         with ui.lock:
