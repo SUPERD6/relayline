@@ -26,7 +26,8 @@ def parse(value: str, cfg: dict) -> dict:
     parts = list(split_rung(value)) if value.count(":") >= 2 else value.split(":")
     if len(parts) == 2:                         # convenient review = "other:auto"
         parts.append("auto")
-    if len(parts) != 3 or any(not p or re.search(r"\s|[\x00-\x1f\x7f]", p) for p in parts):
+    if (len(parts) != 3 or any(not p or re.search(r"\s|[\x00-\x1f\x7f]", p) for p in parts)
+            or not all(parts[1].split(":"))):         # `codex:x::high`: an empty part inside the model
         raise ValueError("role assignment must be agent:model:effort (each part may be auto)")
     from .config import DELEGATE_AGENTS
     if parts[0] not in (*DELEGATE_AGENTS, "auto", "other", *(cfg.get("providers") or {})):

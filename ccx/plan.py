@@ -158,7 +158,10 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
             except Exception:  # noqa: BLE001 — routing skill missing: no escalation path
                 ladder = []
         nxt = learn.escalates_to(p, req.to)           # e.g. a DeepSeek ladder continues on Claude
-        return _strict_start(req, p, cfg, [_rung_spec(rung)] + [_rung_spec(r) for r in ladder[:max_esc]
+        # the first rung is the user's own model and effort as given, not text cut again (`--effort a:b` would move
+        # a part of the effort into the model, #1223)
+        first = {"agent": req.to, "model": req.model, "effort": effort, "lean": effort == "low", "rung": rung}
+        return _strict_start(req, p, cfg, [first] + [_rung_spec(r) for r in ladder[:max_esc]
                                      if r.split(":", 1)[0] in (req.to, nxt)])
     out, tier = [], req.tier
     while tier and len(out) <= max_esc:

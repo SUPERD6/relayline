@@ -555,12 +555,18 @@ def lead_rereads(pri: dict, price: dict, b: float, lead_ctx: int, way: str) -> f
     return turns * lead_ctx * price["cached"] / 1e6
 
 
+# the same names as ccx/rungs.py EFFORT_NAMES (this script runs on its own, so it keeps its own copy;
+# tests/test_model_colon_1223.py checks the two lists are equal)
+EFFORT_NAMES = frozenset({"auto", "none", "low", "medium", "high", "xhigh", "max", "ultra", "default"})
+
+
 def _lead_parts(lead: str) -> tuple[str, str, str]:
-    """agent:model:effort; a model name may hold ':' (#1223), so the effort is the part after the last colon."""
+    """agent:model:effort. A model name may hold ':' (#1223): the last part is the effort only when it is a known
+    effort name (the rule of ccx/rungs.split_spec); anything else stays in the model and the effort is missing."""
     agent, _, rest = lead.partition(":")
     model, sep, effort = rest.rpartition(":")
-    if not sep:
-        raise ValueError(f"lead must be agent:model:effort, got {lead!r}")
+    if not sep or effort not in EFFORT_NAMES:
+        raise ValueError(f"lead must be agent:model:effort with a known effort, got {lead!r}")
     return agent, model, effort
 
 

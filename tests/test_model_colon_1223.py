@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ccx import allowlist, review_contract, roles  # noqa: E402
 from ccx.plan import _rung_spec  # noqa: E402
-from ccx.rungs import model_of, split_rung, split_spec  # noqa: E402
+from ccx.rungs import EFFORT_NAMES, model_of, split_rung, split_spec  # noqa: E402
 from test_allowlist_enforce_1059 import QUIET, Base  # noqa: E402
 
 NAME = "vendor/x:free"
@@ -158,6 +158,32 @@ class TestOneRuleEverywhere(unittest.TestCase):
         self.assertEqual(tr._lead_parts("claude:opus:high"), ("claude", "opus", "high"))
         with self.assertRaises(ValueError):
             tr._lead_parts("claude")
+
+    def test_the_skill_reads_a_lead_as_split_spec_does(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "task-routing" / "scripts"))
+        import task_routing as tr
+        self.assertEqual(tr.EFFORT_NAMES, EFFORT_NAMES)       # two copies (the script runs alone): same names
+        self.assertEqual(tr._lead_parts("codex:vendor/x:free:high"), split_spec("codex:vendor/x:free:high"))
+        with self.assertRaises(ValueError):                   # no known effort at the end: split_spec has no effort
+            tr._lead_parts("codex:vendor/x:free")
+        self.assertIsNone(split_spec("codex:vendor/x:free")[2])
+
+    def test_roles_refuses_an_empty_part_inside_the_model(self):
+        for bad in ("codex:x::high", "codex::x:high", "codex:x:free::high"):
+            with self.assertRaisesRegex(ValueError, "must be agent:model:effort", msg=bad):
+                roles.parse(bad, {})
+
+    def test_the_first_rung_is_not_cut_again(self):
+        import tempfile
+        from ccx.config import Paths, load_config
+        from ccx.delegate import Request
+        from ccx.plan import _plan
+        with tempfile.TemporaryDirectory() as d:
+            p = Paths(Path(d))
+            req = Request(to="codex", brief="x", mode="read", cwd=Path(d), caller="claude", model="vendor/x",
+                          effort="a:b")
+            first = _plan(req, p, load_config(p), 0)[0]
+        self.assertEqual((first["model"], first["effort"]), ("vendor/x", "a:b"))
 
 
 if __name__ == "__main__":
