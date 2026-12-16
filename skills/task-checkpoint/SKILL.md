@@ -1,6 +1,6 @@
 ---
 name: task-checkpoint
-description: Make long multi-step tasks resumable after a quota cut, crash or closed window, and resume them. Use for 20+ minute tasks, an "unfinished task" notice, "从断点继续/resume", or "continue/继续" after switching between Codex and Claude Code mid-task.
+description: Make 20+ minute tasks resumable after a quota cut, crash or closed window, and resume them: an "unfinished task" notice, "从断点继续/resume", or "继续" after switching Codex/Claude Code.
 ---
 
 # Task checkpoint: never redo finished work
