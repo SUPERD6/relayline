@@ -347,7 +347,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    shown and never written back: `{"version": 1, "execution", "delivery", "check", "review", "decision",
    "revision"}`, the same seven keys as `ccx/assessment.py`'s `assess` (`revision` is `same` / `changed` only where
    the command already read the worktree's fingerprint, as the merge preview does; elsewhere `unknown`). It is the
-   one field a script reads for "did it pass": `ok`, `status`, `state` and exit codes keep their meaning. The
+   one field a script reads for "did it pass": `ok`, `status`, `state` and exit codes keep their meaning. A piece of a
+   merged dispatch (`ccx batch --merge`) has no run record of its own, so its result has no `assessment`: read its
+   `ok`, `piece_state` and `check`; a piece run again on its own (`spun_off`) carries its own run's. The
    queue, both merge previews and `headline` take their reading from it as well as from their own fields, the
    stricter of the two, so a clean run's output gains only this field. Kept as before on purpose: the queue asks
    no evidence (no check or review still settles `done`), a check on tests the sub-agent wrote or edited still

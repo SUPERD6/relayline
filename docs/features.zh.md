@@ -224,6 +224,8 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
    内容是 `{"version": 1, "execution", "delivery", "check", "review", "decision", "revision"}`，和
    `ccx/assessment.py` 里 `assess` 的七个键相同（只有已经读过工作树指纹的命令，比如合并预览，`revision` 才会是
    `same` / `changed`，其余为 `unknown`）。脚本要问「过没过」就读这一个字段；`ok`、`status`、`state` 和退出码含义不变。
+   合并派发（`ccx batch --merge`）里的小块没有自己的运行记录，结果里不带 `assessment`，看它的 `ok`、`piece_state`
+   和 `check`；单独重跑的小块（`spun_off`）带它自己那次运行的。
    队列、两种合并预览和 `headline` 除了看自己原来的字段，也从它取依据，两边取更严的，所以正常跑完的输出只多这一个字段。
    有意保留原样的：队列不要求证据（没有检查或审查仍算 `done`）；子智能体自己写或改过的测试跑出的检查，
    在 `q accept` 里仍算数，改过已有测试的检查在自动合并里也仍算数。推测的（`soft`）结论显示为 `provisional`，不影响任何放行。

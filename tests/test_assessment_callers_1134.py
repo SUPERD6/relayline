@@ -266,3 +266,46 @@ class TestAcceptReadsTheAssessment(AcceptEnv):
         run_id = workqueue.wq.load(self.work)["items"][i]["run"]
         self.assertEqual(row, {"id": i, "run": run_id, "branch": f"ccx/{run_id}", "check": None})
         self.assertEqual(sorted(out), ["into", "next", "plan"])
+
+
+# ---- `ccx batch --merge`: a piece of a merged run has no run record of its own --------------------------------------
+
+def _merged(monkeypatch, rec0, reqs, checks=(), runs=()):
+    from test_merge import _Fake
+    fake = _Fake(monkeypatch, checks, runs)
+    from ccx import merge
+    return merge.finish(rec0, reqs, [{} for _ in reqs], Path("."), {"defaults": {}})["results"], fake
+
+
+def test_merged_pieces_whose_checks_passed_are_done(monkeypatch):
+    from test_merge import rec, req
+    res, _ = _merged(monkeypatch, rec("M", None, ""), [req("a", check="c"), req("b", check="c")], checks=[True, True])
+    for r in res:
+        assert "assessment" not in r                     # the merged run's would describe another check
+        assert leadview.receipt_headline(r) == "DONE"
+
+
+def test_a_merged_piece_whose_check_failed_says_so(monkeypatch):
+    from test_merge import rec, req
+    res, _ = _merged(monkeypatch, rec("M", None, "[a] done: x"), [req("a", check="c"), req("b", check="c")],
+                     checks=[True, False, False, True], runs=[("quota", "")])
+    assert leadview.receipt_headline(res[0]) == "DONE"
+    assert "assessment" not in res[1] and res[1]["check"]["passed"] is False and res[1]["ok"] is False
+    assert leadview.receipt_headline(res[1]) == "CHECK_FAILED"
+
+
+def test_a_partial_merged_run_leaves_a_done_piece_done(monkeypatch):
+    from test_merge import rec, req
+    whole = rec("M", None, "")
+    whole["result"]["status"] = "partial"
+    res, _ = _merged(monkeypatch, whole, [req("a", check="c")], checks=[True])
+    assert res[0]["status"] == "done" and "assessment" not in res[0]
+    assert leadview.receipt_headline(res[0]) == "DONE"
+
+
+def test_a_spun_off_piece_keeps_its_own_runs_assessment(monkeypatch):
+    from test_merge import rec, req
+    res, fake = _merged(monkeypatch, rec("M", None, "[a] done: x\n[b] failed: no"), [req("a"), req("b")],
+                        runs=[(None, "[c] done"), (None, "")])
+    assert res[1]["spun_off"] is True
+    assert res[1]["assessment"] == assess(rec(fake.started[1][0], None, ""))
