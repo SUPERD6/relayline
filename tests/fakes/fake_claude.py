@@ -107,7 +107,8 @@ for spec in filter(None, "" if "[ccx review" in prompt else os.environ.get("FAKE
     path, _, content = spec.partition("=")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(content)
-status = "done"
+from fake_marks import apply as _marks  # noqa: E402
+status = "blocked" if _marks(prompt, sid) else "done"
 model = argv[argv.index("--model") + 1] if "--model" in argv else ""
 if mode == "blocked" or (mode == "blocked_then_done" and not resuming) or         model in (os.environ.get("FAKE_BLOCK_MODELS") or "").split(","):
     status = "blocked"
@@ -158,6 +159,8 @@ denials = [{"tool_name": "Bash", "tool_use_id": f"t{i}", "tool_input": {"command
            for i in range(int(os.environ.get("FAKE_DENIALS") or 0))]     # FAKE_DENIALS: tool calls refused
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": sid,
                   **({"permission_denials": denials} if os.environ.get("FAKE_DENIALS") else {}),
+                  # FAKE_MODEL_USAGE (#917): the result's per-model totals, as JSON
+                  **({"modelUsage": json.loads(os.environ["FAKE_MODEL_USAGE"])} if os.environ.get("FAKE_MODEL_USAGE") else {}),
                   "result": json.dumps(res), "structured_output": res,
                   "total_cost_usd": 0.0004 if prompt == "Reply OK. Do not use tools." else 0.0123,
                   "usage": long_usage if os.environ.get("FAKE_LONG_PROMPT") else

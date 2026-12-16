@@ -768,9 +768,10 @@ def test_a_case_only_pair_judged_late_is_left_whole(env):
     start(repo, run_dir)
     recased(repo)
     end(repo, p, run_dir, ["mine.py"])
+    put(repo / "MINE.py", "rewritten\nedited after the run\n")       # #898: unchanged since the end is not late
     out = undo(p, RID, apply=True)
     assert out["left_alone"] == ["mine.py"] and out["move_aside"] == [] and out["restore"] == []
-    assert out["aliases"] == {"MINE.py": "mine.py"} and text(repo / "MINE.py") == "rewritten\n"
+    assert out["aliases"] == {"MINE.py": "mine.py"} and text(repo / "MINE.py") == "rewritten\nedited after the run\n"
 
 
 def test_a_pair_whose_copy_fails_stays_where_it_is(env, monkeypatch):

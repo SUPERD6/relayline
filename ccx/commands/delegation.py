@@ -19,7 +19,8 @@ from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import find_bin
 from ..workspace import missing_test_paths
 from .common import (SIZE_SIGNALS, _brief, read_user_text, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
-    apply_mode, auto_pool, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to, picked_tier,
+    apply_mode, auto_agents, auto_pool, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
+    picked_tier,
     provider_agents, resolve, tier_policy)
 from .install import tier_spec_safe
 from ..plan import routing_mode
@@ -724,7 +725,8 @@ def cmd_ask(a) -> int:
     to = _target(a.to, caller)
     spec = tier_spec_safe(cfg, "T2", to)
     if not spec:
-        raise ValueError(f"no T2 model configured for {to}")
+        from ..agents import model_hint
+        raise ValueError(f"no T2 model configured for {to}{model_hint(to)}")
     effort = "default" if to == "gemini" else "low"
     req = Request(to=to, brief=_brief(a), mode="read", cwd=Path(a.cwd or os.getcwd()), caller=caller,
                   escalate=False, label="ask", model=spec["model"], effort=effort, ephemeral=True)
@@ -757,11 +759,14 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
     text = (f"{own}\n\n(An earlier attempt at this step, run {last['run_id']}, was cut off before its session "
             "started. Look at `git diff` for anything it already changed; do not redo finished work.)\n\n" + brief)
     rung = (last.get("first_rung") or "").split(":")
+    if last.get("pinned") and len(rung) > 3:          # #917: a model name that holds ':'
+        rung = [rung[0], ":".join(rung[1:-1]), rung[-1]]
     model, effort = (rung[1], rung[2]) if len(rung) == 3 and rung[0] == last["to"] else (None, None)
     req = Request(to=last["to"], brief=text, mode=last.get("mode") or "write", cwd=Path(last.get("cwd") or root),
                   caller=_caller(a.caller), task=a.task, step=step["n"],
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
                   model=model, effort=effort, check=last.get("check_cmd"), provider=last.get("provider"),
+                  pinned=bool(last.get("pinned")),
                   review=last.get("review_mode") or "auto")
     rec = run(req, p)
     _out(compact(rec) | {"restarted": last["run_id"], "why": "the earlier run was cut off before its session "
@@ -804,7 +809,7 @@ def cmd_task(a) -> int:
               "brief": brief})
         return 0
     last = runs[-1]
-    quota_out = last.get("kind") == "quota" and not a.same
+    quota_out = last.get("kind") == "quota" and not a.same and not last.get("pinned")    # #917: no other agent
     if quota_out:
         # the old session's agent is (probably) still out of quota: a fresh session on the other agent,
         # handed the checkpoint brief + the diff, instead of waiting
@@ -1355,11 +1360,12 @@ def _route_pick(a) -> dict:
             route["self_vs_delegate"] = learn.self_vs_delegate(p, route["b"], a.lead, route["rung"], ctx,
                                                                a.turns_left, route["tradeoff"], lead_ctx)
             route["self_vs_delegate"].update(ctx_tokens=ctx, lead_ctx_tokens=lead_ctx, ctx_source=src)
-            others = ((installed_agents() or list(DELEGATE_AGENTS)) + provider_agents(load_config(p))
+            others = ((auto_agents(cfg, installed_agents()) or auto_agents(cfg, list(DELEGATE_AGENTS)))
+                      + provider_agents(load_config(p))
                       if a.to == "auto" else [a.to])      # three_way holds pay-per-token agents back itself
             from ..plan import auto_quota_agents, quota_candidates
             if a.to == "auto":
-                others = auto_quota_agents(cfg, others) or auto_pool()[0]     # #1199: none of the usual ones
+                others = auto_quota_agents(cfg, others) or auto_pool(cfg)[0]  # #1199: none of the usual ones
             ranked = quota_candidates(p, cfg, others, parse_quota(a.quota))
             others = ranked["eligible"] or others
             quota = parse_quota(a.quota)
@@ -1381,7 +1387,7 @@ def _route_pick(a) -> dict:
     from .. import quota
     from ..plan import quota_candidates
     t = cfg["tiers"][r.tier]
-    pool, pool_note = auto_pool()
+    pool, pool_note = auto_pool(cfg)
     pool_note = pool_note if a.to == "auto" else None
     candidates = [ag for ag in pool if t.get(ag)] if a.to == "auto" else [a.to]
     given = parse_quota(a.quota)

@@ -3,7 +3,8 @@
   "codex",
   "claude",
   "gemini",
-  "dsh"
+  "dsh",
+  "antigravity"
  ],
  "config_agents": [
   "codex",
@@ -535,6 +536,12 @@
   },
   {
    "agent": "dsh",
+   "reader": false,
+   "refresh_command": null,
+   "unknown": true
+  },
+  {
+   "agent": "antigravity",
    "reader": false,
    "refresh_command": null,
    "unknown": true

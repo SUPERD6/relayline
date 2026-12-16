@@ -35,6 +35,9 @@ class Adapter:
     locate: Callable | None = None    # () -> path of the CLI when it is installed but not on PATH (a desktop app's own)
     model_args: Callable | None = None  # (args) -> every model value hand-written in an argument list (#1081);
                                         # build with modelargs.finder; None = ccx does not read this CLI's spellings
+    command: str = ""                  # the program's name when it is not `name` (PATH lookup, messages)
+    needs_tier_model: bool = False    # ccx ships no model for it: picked on its own only once the tiers table
+                                      # gives it one (agents.has_model); naming it still tries it
 
     def capabilities(self) -> dict:
         return {k: getattr(self, k) for k in ("can_lead", "can_work", "can_resume", "builtin_subagents",

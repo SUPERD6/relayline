@@ -147,7 +147,8 @@ def repo_with_run(tmp_path, branch="work", lines=3, review="pass", check=True):
     (p.runs / run_id).mkdir(parents=True)
     (p.runs / run_id / "undo.json").write_text(json.dumps(undo_snapshot(wt)), encoding="utf-8")   # as a write run does
     (wt / "a.py").write_text("x = 1\n" + "".join(f"y{i} = {i}\n" for i in range(lines)), encoding="utf-8")
-    rec = {"run_id": run_id, "ok": True, "kind": None, "state": "done", "cwd": str(wt), "label": "add ys",
+    rec = {"run_id": run_id, "ok": True, "kind": None, "state": "finished", "cwd": str(wt), "label": "add ys",
+           "result": {"status": "done"},
            "check": {"cmd": "true", "passed": check, "exit": 0 if check else 1}, "review": {"verdict": review},
            "checked_tree": full_tree(wt)}
     (p.runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
@@ -233,7 +234,8 @@ def repo_behind_upstream(tmp_path):
     p = paths()
     (p.runs / run_id).mkdir(parents=True)
     (p.runs / run_id / "undo.json").write_text(start, encoding="utf-8")                           # as a write run does
-    rec = {"run_id": run_id, "ok": True, "kind": None, "state": "done", "cwd": str(wt), "label": "add ys",
+    rec = {"run_id": run_id, "ok": True, "kind": None, "state": "finished", "cwd": str(wt), "label": "add ys",
+           "result": {"status": "done"},
            "check": {"cmd": "true", "passed": True, "exit": 0}, "review": {"verdict": "pass"},
            "checked_tree": full_tree(wt), **info}
     (p.runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
@@ -338,7 +340,7 @@ def test_a_resumed_upstream_run_counts_only_the_sub_agents_change(tmp_path):
     repo, run_id = repo_behind_upstream(tmp_path)
     p = paths()
     first = json.loads((p.runs / run_id / "run.json").read_text(encoding="utf-8"))
-    resumed = write_rec("20261116-000100-up02", ok=True, kind=None, state="done", cwd=first["cwd"], label="add ys",
+    resumed = write_rec("20261116-000100-up02", ok=True, kind=None, state="finished", result={"status": "done"}, cwd=first["cwd"], label="add ys",
                         check=first["check"], review=first["review"], checked_tree=first["checked_tree"],
                         resumed_from=run_id)
     out = autonomy.merge(p, resumed["run_id"], L2)
@@ -356,7 +358,7 @@ def resume_of(run_id, new_id, **extra):
     if start.exists():
         (paths().runs / new_id).mkdir(parents=True, exist_ok=True)
         (paths().runs / new_id / "undo.json").write_text(start.read_text(encoding="utf-8"), encoding="utf-8")
-    return write_rec(new_id, ok=True, kind=None, state="done", cwd=first["cwd"], label=first["label"],
+    return write_rec(new_id, ok=True, kind=None, state="finished", result={"status": "done"}, cwd=first["cwd"], label=first["label"],
                      check=first["check"], review=first["review"], checked_tree=first["checked_tree"],
                      resumed_from=run_id, **extra)
 

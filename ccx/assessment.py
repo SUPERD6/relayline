@@ -40,6 +40,19 @@ assess(record, *, current_tree=None) -> dict, always these seven keys:
      "revision":  "same" | "changed" | "unknown" (`checked_tree` against `current_tree`; unknown if either is
                   missing: missing version information never means the tree matches)}
     A record that is not a dict gives "unknown" for every key but "version".
+    Outputs carry it, computed when read and never stored back, as `assessment` (#1134 step 2): the `ccx run`
+    receipt and `ccx show`, `ccx autonomy merge`, `ccx q accept` and the rows of `ccx q run` / `q resume`. Their
+    old fields (`ok`, `state`, `status`, exit codes) keep their meaning; where a caller's own reading and this one
+    differ, the caller takes the stricter one (the table is in #1134).
+
+why_stop(assessment, *, ok) -> str | None   "the previous step did not pass: does the next one run?" (for #917)
+    `ok` is the previous step's receipt `ok`. None: the next step may run. Otherwise one line saying why not, in
+    this order: not an assessment of version 1; execution not "finished"; decision "rejected"; decision "accepted"
+    (the lead's verdict) lets it run whatever else says; `ok` not True; delivery not "done"; check not one of
+    "passed", "self_checked", "weak", "missing"; review not one of "passed", "missing", "skipped". An allow-list:
+    a value added later, or a missing key, stops it. No check and no review, a weak or self-written check, a
+    provisional decision and an unknown revision do not stop it: this answers "did it fail or stay unfinished",
+    not "was it verified".
 """
 from __future__ import annotations
 
@@ -198,3 +211,33 @@ def assess(record: object, *, current_tree: str | None = None) -> dict:
             "delivery": _text(result.get("status") if isinstance(result, dict) else None),
             "check": check_status(record), "review": review_status(record), "decision": decision,
             "revision": revision}
+
+
+
+_CHECK_GOES = ("passed", "self_checked", "weak", "missing")
+_REVIEW_GOES = ("passed", "missing", "skipped")
+
+
+def why_stop(assessment: object, *, ok: object) -> str | None:
+    """See the module docstring. `ok`: the receipt's `ok` (delegate.compact), which says what the seven keys cannot:
+    a run ccx itself called a failure (no_changes, no_answer, a sub-agent that failed) ends finished and done.
+    Reads nothing else, never the record or the disk. Only the listed values let it run: a value it does not know,
+    or a key that is missing, stops it."""
+    a = assessment if isinstance(assessment, dict) else {}
+    if a.get("version") != 1:
+        return "no readable assessment of the previous step"
+    if a.get("execution") != "finished":
+        return f"the previous step did not finish (execution: {a.get('execution')})"
+    if a.get("decision") == "rejected":
+        return "the lead rejected the previous step"
+    if a.get("decision") == "accepted":
+        return None
+    if ok is not True:
+        return "the previous step did not end ok"
+    if a.get("delivery") != "done":
+        return f"the previous step was not done (delivery: {a.get('delivery')})"
+    if a.get("check") not in _CHECK_GOES:
+        return f"the previous step's check did not pass (check: {a.get('check')})"
+    if a.get("review") not in _REVIEW_GOES:
+        return f"the previous step's review did not pass (review: {a.get('review')})"
+    return None

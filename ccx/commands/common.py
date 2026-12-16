@@ -156,14 +156,18 @@ def _target(to: str, caller: str, pool: list[str] | None = None) -> str:
     return (other or pool or ["codex"])[0]
 
 
-def auto_pool() -> tuple[list[str], str | None]:
+def auto_pool(cfg: dict | None = None) -> tuple[list[str], str | None]:
     """Who `--to auto` may pick by itself on this machine, and a line for the person when an installed agent is
     left out or used in place of the usual ones (#1199). The installed agents of agents.auto_routed() (they can work
     and ccx reads their quota); when none of those is installed, the installed agents that can work on a
-    subscription. Nothing installed at all: auto_routed() as it was, so the error names the usual CLI."""
+    subscription. Never one that ships no model while the tiers table gives it none (agents.has_model): it is neither
+    picked nor suggested. Nothing installed at all: auto_routed() as it was, so the error names the usual CLI."""
     from ..agents import NAMES, auto_routed, get
+    if cfg is None:
+        from ..config import load_config, paths
+        cfg = load_config(paths())
     routed = list(auto_routed())
-    have = installed_agents()
+    have = auto_agents(cfg, installed_agents())
     pool = [ag for ag in routed if ag in have]
     rest = [ag for ag in have if ag not in routed and ag in NAMES
             and get(ag).can_work and not get(ag).pay_per_token]
@@ -373,6 +377,12 @@ def installed_agents() -> list[str]:
     return [a for a in DELEGATE_AGENTS if find_bin(a)]
 
 
+def auto_agents(cfg: dict, found: list[str], tier: str | None = None) -> list[str]:
+    """Those of the installed agents ccx may pick on its own (agents.has_model): for one tier, or for any."""
+    from ..agents import has_model
+    return [a for a in found if has_model(a, cfg, tier)]
+
+
 def parse_quota(items: list[str] | None) -> dict:
     """["claude=0.4", "codex=85"] -> {"claude": 0.4, "codex": 0.85} (a fraction or a percentage)."""
     out = {}
@@ -422,7 +432,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     keyword heuristic (fallback when no rubric is given)."""
     to = spec.get("to") or "auto"
     from ..plan import auto_quota_agents, quota_candidates
-    pool, pool_note = auto_pool() if to == "auto" else (None, None)
+    pool, pool_note = auto_pool(cfg) if to == "auto" else (None, None)
     refresh_agents = ([spec["provider"]] if spec.get("provider") else quota.refresh_order() if to == "auto"
                       else [to])
     _maybe_probe_claude(p, cfg, refresh_agents, spec.get("quota") or {})
@@ -488,7 +498,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         return {"to": agent, "model": spec["model"], "effort": spec.get("effort") or default_effort,
                 "tier": "auto", "route": route}, route
     if "b" in route and spec.get("tier", "auto") == "auto":
-        agents = ((installed_agents() or list(auto_routed())) + cash_ready(p, cfg, spec.get("quota") or {})
+        agents = ((auto_agents(cfg, installed_agents()) or list(auto_routed()))
+                  + cash_ready(p, cfg, spec.get("quota") or {})
                   if to == "auto" else [to])
         if to == "auto":
             # none of the agents ccx reads quota for is installed: the installed ones that can work on a

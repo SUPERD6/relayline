@@ -12,7 +12,11 @@ def _candidates(cfg: dict, caller: str, wanted: str | None) -> list[str]:
     from .. import agents
     if wanted:
         return [w.strip() for w in wanted.split(",") if w.strip()]
-    inst = agents.installed()
+    found = agents.installed()
+    inst = [a for a in found if agents.has_model(a, cfg)]
+    if found and not inst:
+        raise ValueError("no installed agent has a model to pick from"
+                         + "".join(f"; {a}{agents.model_hint(a)}" for a in found))
     # another vendor than the lead first: the lead already has its own view of the work
     return [a for a in inst if not agents.same_vendor(a, caller, cfg)] + \
         [a for a in inst if agents.same_vendor(a, caller, cfg)]
@@ -38,8 +42,48 @@ def cost_lines(out: dict) -> list[str]:
             "a review fix."]
 
 
+def _preset(a, p) -> int:
+    """`ccx way --preset NAME` (experimental, #917): in this version it only previews who would do each stage."""
+    from .. import pipeline
+    # --risk keeps its "low" default (what `-h` shows), so "was it given" is read from the options typed
+    clash = [flag for flag, given in (("--risk", "--risk" in getattr(a, "_explicit", set()) or a.risk != "low"),
+                                      ("--with", a.with_ is not None)) if given]
+    if clash:
+        raise ValueError(f"{' and '.join(clash)} can't go with --preset: the preset says who does each stage")
+    if a.stats:
+        raise ValueError("--stats can't go with --preset: --stats only reads past runs; run one or the other")
+    brief = " ".join(a.brief).strip()
+    if a.brief_file:
+        brief = read_user_text(a.brief_file).strip()
+    if not brief:
+        raise ValueError("give the task: ccx way --preset NAME \"...\" (or --brief-file)")
+    cfg = load_config(p)
+    if not a.dry_run:
+        from .delegation import _refused_off  # routing.mode=off, as for every other way
+        # with --force it would announce a delegation to stderr; nothing is delegated here either way
+        if not a.force and _refused_off(p, cfg, a, "ccx way"):
+            return 0
+        pipeline.load(cfg, a.preset)          # a mistyped preset is said now, not after the next version ships
+        _out({"preset": a.preset, "experimental": True, "ran": False,
+              "error": "running a preset is not built yet (it comes in a later change): nothing ran, $0",
+              "next": "add --dry-run to see who would do each stage"})
+        return 1
+    lineup = pipeline.resolve(p, cfg, a.preset, cwd=Path(a.cwd).resolve() if a.cwd else Path.cwd().resolve(),
+                              caller=_caller(a.caller))
+    out = pipeline.describe(p, lineup)
+    if not a.check:
+        out["notes"].append("no --check: nothing would be executed to verify the work, and the result would be "
+                            "UNVERIFIED; consider --check \"<test command>\"")
+    out["next"] = ("preview only: running a preset is not built yet" if lineup.ok else
+                   "fix the problems above; nothing can start as it is")
+    _out(out)
+    return 0 if lineup.ok else 1
+
+
 def cmd_way(a) -> int:
     p = paths()
+    if getattr(a, "preset", None) is not None:
+        return _preset(a, p)
     if a.stats:
         _out({"by_kind": ways.track(p, a.days, include_evals=a.include_evals), "min_judged": ways.MIN_JUDGED,
               "evals": "included" if a.include_evals else "left out (--include-evals to count them)",
@@ -94,12 +138,16 @@ def register(sub) -> None:
                    help="default low. visible is not recommended: in one small comparison, measured on clearly "
                         "specified medium tasks only, it spent about 39x what one cheap model did, with no "
                         "significant gain in correctness; use `ccx run --review on`")
+    w.add_argument("--preset", metavar="NAME", help="experimental, effect Unknown: a fixed pipeline from [presets] "
+                   "(built in: code = plan, build, review; full = also docs) instead of --risk / --with. This version "
+                   "only previews it: use with --dry-run")
     adv.add_argument("--kind", choices=["code", "read", "research", "write"])
     adv.add_argument("--with", dest="with_", metavar="A,B[,C]", help="who may take part, preferred first")
     w.add_argument("--check", help="acceptance command, run by the builder and again by ccx")
     w.add_argument("--cwd")
     adv.add_argument("--from", dest="caller")
-    w.add_argument("--yes", action="store_true", help="the person agreed to two_versions (about twice the cost)")
+    w.add_argument("--yes", action="store_true", help="the person agreed to the cost: two_versions (about twice), or "
+                   "with --preset the whole pipeline")
     w.add_argument("--dry-run", action="store_true", help="which way and who, without running")
     adv.add_argument("--force", action="store_true", help="delegate even with routing.mode off")
     adv.add_argument("--label", help="label of the build runs (eval-... keeps them out of H9 and probable verdicts)")

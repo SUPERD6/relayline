@@ -296,7 +296,7 @@ there. The task timeline shows which lead worked when.
 | Claude Code | yes | yes |
 | Codex | yes | yes |
 | DeepSeek (`dsh`, or through Claude Code; as a sub-agent also through Codex) | yes | yes |
-| Gemini CLI; Kimi, GLM, Qwen, OpenRouter through Claude Code | no | experimental: adapted, not run for real |
+| Gemini CLI; Antigravity CLI (`agy`); Kimi, GLM, Qwen, OpenRouter through Claude Code | no | experimental: adapted, not run for real |
 
 All "yes" cells ran for real on one Windows machine. **Experimental**, the main ones (not run for real; said so where
 each is described, and STATUS says how each is tested): Gemini CLI, a real quota stop, macOS and Linux (CI only, no real

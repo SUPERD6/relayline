@@ -75,4 +75,6 @@ ADAPTER = Adapter(
     permissions="read-only / write flags (config [permissions.example])",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=False, quota_readable=False,
     live_cost=False, turn_hook=False,
+    command="",                           # the program's name when it is not NAME ("" = NAME)
+    needs_tier_model=False,               # True: no model shipped; picked on its own only with a tiers.toml row
 )

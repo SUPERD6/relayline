@@ -318,8 +318,7 @@ def cmd_stats(a) -> int:
     recover.sweep(paths())              # count runs whose ccx process died, with what they spent
     if a.summary:
         p = paths()
-        data = report.collect(p, a.days, compressed=True)            # #904: compressed Codex sessions count
-        s = report.output_summary(report.summarize(p, data, compressed=True))
+        s = report.stats_summary(p, a.days)
         t = s["totals"]
         spend = {"sub_agents_usd": t["sub_ae"], "runs": t["runs"], "cost_per_success_usd": t["cps"]}
         if "billing" in s:

@@ -148,6 +148,8 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
     if req.model:
         effort = req.effort or "medium"
         rung = f"{req.to}:{req.model}:{effort}"
+        if req.pinned:      # #917: one rung, the name as given (splitting the text would cut a model that holds ':')
+            return [{"agent": req.to, "model": req.model, "effort": effort, "lean": effort == "low", "rung": rung}]
         ladder = list((req.route or {}).get("ladder") or [])
         if not ladder and not (req.route or {}).get("role_fixed_model"):
             try:
@@ -169,7 +171,8 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
                     "rung": f"{req.to}:{spec['model']}:{effort}"})
         tier = next_tier(tier)
     if not out:
-        raise ValueError(f"tier {req.tier} has no {req.to} model configured")
+        from .agents import model_hint
+        raise ValueError(f"tier {req.tier} has no {req.to} model configured{model_hint(req.to)}")
     return _strict_start(req, p, cfg, out)
 
 
@@ -180,7 +183,7 @@ def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[di
     """
     import re
     from .small_tasks import enabled
-    if not enabled(cfg, "strict_escalate"):
+    if req.pinned or not enabled(cfg, "strict_escalate"):
         return out
     strict = bool(re.search(r"strict[ -]+interface|exact[ -]+(?:signature|output|match)|"
                             r"must\s+(?:return|raise|accept|match)|严格接口|精确匹配|必须返回", req.brief, re.I))

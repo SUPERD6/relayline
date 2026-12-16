@@ -342,6 +342,20 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    reading `check`, `kind`, review and outstanding work; `ok=true` alone never establishes it.
    The P4-only wrapper also puts the headline first in execution-ok task receipts; see the
    [eight-receipt audit](research/2026-11-05-receipt-audit.md).
+   Every receipt (whole and one-line, `ccx batch` results included), `ccx show`, `ccx autonomy merge`, `ccx q accept` (each refused or planned
+   piece) and the rows of `ccx q run` / `q resume` also carry `assessment` (#1134), read from the run record when
+   shown and never written back: `{"version": 1, "execution", "delivery", "check", "review", "decision",
+   "revision"}`, the same seven keys as `ccx/assessment.py`'s `assess` (`revision` is `same` / `changed` only where
+   the command already read the worktree's fingerprint, as the merge preview does; elsewhere `unknown`). It is the
+   one field a script reads for "did it pass": `ok`, `status`, `state` and exit codes keep their meaning. A piece of a
+   merged dispatch (`ccx batch --merge`) has no run record of its own, so its result has no `assessment`: read its
+   `ok`, `piece_state` and `check`; a piece run again on its own (`spun_off`) carries its own run's. The
+   queue, both merge previews and `headline` take their reading from it as well as from their own fields, the
+   stricter of the two, so a clean run's output gains only this field. Kept as before on purpose: the queue asks
+   no evidence (no check or review still settles `done`), a check on tests the sub-agent wrote or edited still
+   counts for `q accept`, and one on tests it edited still counts for the automatic merge. A probable (`soft`) verdict is shown as `provisional` and moves
+   nothing. For a step that should run only after the previous one passed, `assessment.why_stop(assessment,
+   ok=receipt_ok)` gives `None` or the reason to stop.
    Claude reads only that, glances at `git diff`, and records its verdict with `ccx verify <run_id> --ok 1`.
    A passed check says what it passed on: `check passed (covers: tests/test_x.py)` lists the test files the
    pytest / unittest command names (folders expanded; "not known" for other commands), adds `(only -k …)` when a
@@ -888,6 +902,23 @@ DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, dee
 model without a known price is refused, since its spend couldn't be counted against the cap. They are never picked as
 a quota fallback or as a reviewer on their own; only DeepSeek through Claude Code is in automatic routing (it has
 calibration and prices), the others need `--provider` / `--to` until they are calibrated.
+
+**Antigravity CLI (`agy`, experimental).** Sub-agent only, written from Google's pages and tested with a stand-in;
+never run with a real `agy`, so treat every line here as to be checked. Install and sign in to `agy` yourself, take a
+model slug from `agy models`, then `ccx run "task" --to antigravity --model <slug>`. No model is built in: without
+`--model`, add `antigravity = { model = "<slug>", effort = "default" }` rows under `[tiers.T1]` .. `[tiers.T4]` in your
+own tiers.toml. Until then ccx does not pick it on its own (`ccx way`, `ccx discuss`, the `other` role, `ccx
+selftest`); with a T1 row alone it may be asked to review and `ccx selftest` runs it, nothing more. Naming it (`--to`, `--with`, a role) without a
+model says what to add. ccx looks for the program `agy` only, never an `antigravity` command (which may be the
+IDE's launcher). A read run passes `--mode plan --sandbox` (plan is not a
+read-only guarantee, and ccx does not check whether a read run changed files). A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
+`--dangerously-skip-permissions` approves everything. `auto` needs the CLI's terminal sandbox and a personal account,
+and it also edits other git repositories outside the task's folder; set
+`[permissions.antigravity] write = ["--mode", "accept-edits"]` to keep edits inside it. ccx looks only at the
+task's folder, so it neither shows, reviews nor undoes a change made elsewhere. If a write run changes nothing,
+read `stderr.<n>.log` in its run folder: a warning that `auto` was not available lands there. A tool call that is not approved
+is denied while `agy` still exits 0, so give write tasks a `--check`. An API-key setup (`GEMINI_API_KEY`) needs that
+name in `security.env_pass`.
 
 ## Experimental, measured, not recommended
 
