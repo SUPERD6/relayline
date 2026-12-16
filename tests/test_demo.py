@@ -355,6 +355,16 @@ def test_snapshot_keeps_board_text_as_escaped_data(built, tmp_path):
     assert '"demo": true' in html
 
 
+def test_env_moves_the_codex_database_into_the_demo(tmp_path, monkeypatch):
+    """#1173: CODEX_SQLITE_HOME says where Codex keeps its databases, apart from CODEX_HOME: a person's own one
+    must not stay in the demo's environment."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "own-codex"))
+    monkeypatch.setenv("CODEX_SQLITE_HOME", str(tmp_path / "own-sqlite"))
+    base = tmp_path.resolve() / "demo"
+    with mock.patch.dict(os.environ, demo.env(base)):
+        assert os.environ["CODEX_SQLITE_HOME"] == os.environ["CODEX_HOME"] == str(base / "homes" / "codex")
+
+
 def test_same_records_every_time(tmp_path):
     now = time.time()
 

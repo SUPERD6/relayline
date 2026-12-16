@@ -1,0 +1,569 @@
+/* Experimental, read only: this page shows records and changes nothing (no reply, verdict or other write).
+   No HTML from tasks, messages or a server error is interpreted as markup. One local tab, one token. */
+"use strict";
+(() => {
+  const $ = id => document.getElementById(id);
+  const root = document.documentElement, body = document.body, api = "/api/workbench";
+  const storage = (s, key, value) => {
+    try { return value === undefined ? window[s].getItem(key) : window[s].setItem(key, value); }
+    catch (_) { return null; }
+  };
+  const login = location.hash.match(/^#k=([A-Za-z0-9_-]+)$/);
+  const token = login ? login[1] : storage("sessionStorage", "ccx-token");
+  if (login) {
+    storage("sessionStorage", "ccx-token", token);
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+  const initial = location.hash.match(/^#task=([0-9a-f]{32})$/);
+  let lang = storage("localStorage", "ccx-lang") || (navigator.language.startsWith("zh") ? "zh" : "en");
+  let dark = (storage("localStorage", "ccx-desk-theme") || (matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light")) === "dark";
+  let data, detail, selected = initial?.[1] || "", project = "", filter = "all", tab = "main";
+  let online = false, fetching = false, generation = 0;
+  let toastId, lastIndex = "", lastList = "", force = false;
+  const t = (zh, en) => lang === "zh" ? zh : en;
+  const statuses = {
+    asks:["等你答复","Needs reply","warm","message"], stuck:["等你决定","Needs input","warm","message"],
+    review:["待验收","Review delivery","warm","review"], unverified:["尚未验证","Unverified","warm","review"],
+    partial:["部分完成","Partial","warm","clock"], rework:["需复核","Check evidence","bad","warning"],
+    blocked:["受阻","Blocked","bad","warning"], quota:["额度或容量中断","Quota or capacity","warm","clock"],
+    stale:["进度待核对","Check progress","warm","clock"], conflict:["记录不一致","Records disagree","bad","warning"],
+    running:["执行中","Running","blue","work"], queued:["已排队","Queued","blue","layers"],
+    message:["项目消息","Message","","message"], answered:["已写入留言板","Reply recorded","good","message"],
+    accepted:["已验收","Accepted","good","check"], rejected:["已退回","Returned","bad","review"],
+    undo_partial:["部分撤销","Partly undone","warm","back"], undo_unknown:["撤销待核对","Check undo","bad","warning"],
+    undone:["已撤销","Undone","","back"], history:["历史记录","History","","clock"]
+  };
+  const facts = {
+    finished:["运行结束","Finished"], running:["执行中","Running"], unknown:["未知","Unknown"],
+    done:["报告完成","Reported done"], partial:["部分完成","Partial"], failed:["未通过","Failed"],
+    blocked:["受阻","Blocked"], missing:["无记录","No record"], broken:["检查器异常","Check broken"],
+    passed:["通过","Passed"], pending:["待判断","Pending"], provisional:["暂时推断","Provisional"],
+    unconfirmed:["回执待核对","Receipt unconfirmed"],
+    skipped:["已跳过","Skipped"], "not-run":["未执行","Not run"], weak:["证据不足","Weak evidence"],
+    self_checked:["自编检查","Self-authored check"], issues:["有问题","Issues"],
+    accepted:["已验收","Accepted"], rejected:["已退回","Returned"], read:["只读","Read"], write:["可写","Write"]
+  };
+  const label = value => Object.hasOwn(facts, value) ? t(...facts[value]) : value || t("未知","Unknown");
+  const name = value => ({codex:"Codex", claude:"Claude", gemini:"Gemini", deepseek:"DeepSeek", dsh:"DeepSeek (dsh)", user:t("你","You")})[value] || value || t("未分配","Unassigned");
+  const date = (ts, full=false) => {
+    if (!ts) return "—";
+    const d = new Date(ts * 1000);
+    if (isNaN(d)) return "—";
+    const same = d.toDateString() === new Date().toDateString();
+    const opts = {hour:"2-digit", minute:"2-digit", hour12:false};
+    if (full || !same) Object.assign(opts, {month:"short", day:"numeric"});
+    if (full) opts.year = "numeric";
+    return d.toLocaleString(lang === "zh" ? "zh-CN" : "en-US", opts);
+  };
+  const dom = (tag, cls="", text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = String(text);
+    return e;
+  };
+  const span = (text, cls="") => dom("span", cls, text);
+  function icon(id) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg"), use = document.createElementNS(ns, "use");
+    svg.setAttribute("aria-hidden", "true"); svg.setAttribute("class", "icon");
+    use.setAttribute("href", "#i-" + id); svg.append(use); return svg;
+  }
+  function setLabel(e, text, symbol, only=false) {
+    e.setAttribute("aria-label", text); e.title = text; e.replaceChildren();
+    if (symbol) e.append(icon(symbol));
+    if (!only) e.append(span(text));
+    return e;
+  }
+  function button(text, cls, click, symbol) {
+    const b = dom("button", cls);
+    if (text) setLabel(b, text, symbol);
+    b.onclick = click;
+    return b;
+  }
+  function line(label, value, mono=false) {
+    const row = dom("div", "data");
+    row.append(span(label, "small"), dom("strong", mono ? "mono" : "", value ?? t("未知","Unknown")));
+    return row;
+  }
+  function badge(status) {
+    const [zh,en,color,symbol] = statuses[status], el = span(null,"pill " + color);
+    el.append(icon(symbol), span(t(zh,en))); return el;
+  }
+  function empty(title, message, symbol="inbox") {
+    const box = dom("div","empty");
+    box.append(icon(symbol), dom("h2","",title), dom("p","",message)); return box;
+  }
+  function toast(message) {
+    clearTimeout(toastId); $("toast").hidden = false; $("toast").textContent = message;
+    toastId = setTimeout(() => { $("toast").hidden = true; }, 5200);
+  }
+  const errors = {
+    changed:["该任务或讨论已更新。请看最新记录。","This task or thread changed. Check the latest record."],
+    token:["请从启动命令给出的完整本机链接重新打开。","Open the full local link from the launch command."],
+    server:["本机服务读这条记录时出错。请刷新，或在命令行用 ccx show 查看。","The local service could not read this record. Refresh, or use ccx show."],
+    offline:["无法连接本机服务，显示的是上次记录。请刷新或重新启动工作台。","Cannot reach the local service. Showing the last snapshot. Refresh or restart."]
+  };
+  const errorText = e => t(...(Object.hasOwn(errors,e.message) ? errors[e.message] : errors.offline));
+  async function request(path) {
+    if (!token) throw Error("token");
+    const response = await fetch(path, {cache:"no-store", headers:{"X-CCX-Token":token}}), result = await response.json();
+    // The server answered: an error it names (changed, token) or one it does not (server), never "offline".
+    if (!response.ok) throw Error(Object.hasOwn(errors,result.error) ? result.error : "server");
+    return result;
+  }
+  function heartbeat() {
+    if (!token) return;
+    fetch("/api/alive" + (document.hidden ? "?hidden=1" : ""), {method:"POST", headers:{"X-CCX-Token":token}}).catch(() => {});
+  }
+  function shell() {
+    root.lang = lang; root.dataset.theme = dark ? "dark" : "light";
+    document.title = "relayline · " + t("协作工作台","Workbench");
+    $("name").textContent = t("协作工作台","Workbench");
+    $("skip").textContent = t("跳到任务","Skip to tasks");
+    $("myWork").textContent = t("我的工作","My work");
+    $("workspaces").textContent = t("项目空间","Projects");
+    $("projectQuery").placeholder = t("筛选项目名或路径","Filter name or path");
+    $("projectQuery").setAttribute("aria-label",$("projectQuery").placeholder);
+    $("language").textContent = t("EN","中文");
+    $("query").placeholder = t("搜索项目、任务或助手","Find project, task or agent");
+    $("query").setAttribute("aria-label", $("query").placeholder);
+    $("detail").setAttribute("aria-label",t("任务详情","Task details"));
+    $("menu").setAttribute("aria-label",t("切换项目和筛选","Projects & filters"));
+    setLabel($("refresh"), t("刷新","Refresh"), "reload", true);
+    setLabel($("theme"), dark ? t("浅色模式","Light mode") : t("深色模式","Dark mode"), dark ? "sun" : "moon", true);
+    $("mode").textContent = data?.demo ? t("演示","Demo") : t("本机","Local");
+    $("mode").className = "pill " + (data?.demo ? "warm" : "blue");
+    $("source").textContent = (data?.demo ? t("演示数据。","Demo data. ") : t("本机 ccx 记录。","Local ccx records. ")) +
+      t("实验性，只读：这里不写任何记录。","Experimental and read only: this page writes nothing.");
+  }
+  function connection(error) {
+    online = !error; body.classList.toggle("offline", !online);
+    $("sync").textContent = online ? t("更新于 ","Updated ") + date(data.generated) : t("已离线","Offline");
+    $("notice").hidden = online && !data?.incomplete;
+    $("notice").textContent = error ? errorText(error) : data?.incomplete ?
+      t("部分记录无法读取。请刷新后核对。","Some records could not be read. Refresh and verify.") : "";
+  }
+  const projectOf = p => data.projects.find(proj => proj.key === p);
+  const filterNames = () => ({
+    all:[t("所有任务","All tasks"),"grid"], attention:[t("待我处理","Needs me"),"inbox"],
+    running:[t("执行中","Running"),"work"], message:[t("消息","Messages"),"message"],
+    review:[t("待验收","Awaiting review"),"review"], accepted:[t("已验收","Accepted"),"check"]
+  });
+  function matches(r,f) {
+    if (f === "attention") return data.attention.includes(r.status);
+    if (f === "message") return r.source === "message";
+    if (f === "review") return ["review","unverified"].includes(r.status);
+    return f === "all" || r.status === f;
+  }
+  function choose(p, f) {
+    project = p; filter = f; $("query").value = ""; selected = ""; lastList = "";
+    body.classList.remove("showMenu","showItem"); renderList(); $("tasks").scrollTop = 0;
+    $("heading").focus();
+  }
+  function sidebar(rows) {
+    const filters = filterNames();
+    $("filters").replaceChildren(...Object.entries(filters).map(([id,[title,symbol]]) => {
+      const b = button(title,"",() => choose(project,id),symbol);
+      b.setAttribute("aria-pressed",filter === id);
+      b.append(dom("strong","",rows.filter(r => matches(r,id)).length)); return b;
+    }));
+    $("projectSearch").hidden=data.projects.length<9;
+    const query=$("projectSearch").hidden?"":$("projectQuery").value.trim().toLowerCase();
+    const projects=data.projects.filter(p=>!query || [p.name,p.path].join(" ").toLowerCase().includes(query));
+    $("pc").textContent = (query?projects.length+"/":"")+data.projects.length;
+    const all = button(t("全部项目","All projects"),"",() => choose("",filter),"project");
+    all.setAttribute("aria-pressed",!project);
+    const names=new Map();
+    for (const p of data.projects) names.set(p.name,(names.get(p.name)||0)+1);
+    const list = projects.map(p => {
+      const b = button("","",() => choose(p.key,filter));
+      b.setAttribute("aria-pressed",p.key === project); b.title = p.path;
+      const active = p.counts.running || 0, count = Object.values(p.counts).reduce((a,n)=>a+n,0);
+      const need = data.attention.reduce((n,k) => n+(p.counts[k]||0),0);
+      const mark = span(null,"mark t"+(active?1:need?2:0)); mark.append(icon(active?"work":need?"inbox":"project"));
+      const info = [need && need + t(" 待处理"," waiting"),active && active + t(" 执行中"," active")].filter(Boolean);
+      const desc = span(p.name,"projectInfo");
+      if (names.get(p.name)>1) desc.append(dom("small","",p.path));
+      if (info.length || !p.progress.total)
+        desc.append(dom("small","",info.join(" · ") || (count ? count + t(" 条记录"," records") : t("近期无任务","No recent tasks"))));
+      if (p.progress.total) {
+        const value=p.progress.accepted+" / "+p.progress.total;
+        const summary=t("已验收 ","Accepted ")+value;
+        const progress=dom("progress");
+        progress.max=p.progress.total; progress.value=p.progress.accepted;
+        progress.setAttribute("aria-label",p.name+" · "+summary);
+        const caption=dom("small","",summary);
+        caption.title=t("当前可见任务，不含历史尝试、消息和已拆分的父任务。","Visible tasks only. Excludes earlier attempts, messages and split parent items.");
+        desc.append(caption,progress);
+      }
+      b.append(mark,desc); return b;
+    });
+    if (!list.length && query) list.push(dom("p","small",t("没有匹配的项目。","No matching projects.")));
+    $("projects").replaceChildren(all,...list);
+  }
+  function renderList() {
+    if (!data) return;
+    const rows = data.tasks.filter(r => !project || r.project === project);
+    const q = $("query").value.trim().toLowerCase();
+    const shown = rows.filter(r => matches(r,filter) && (!q || [r.title,r.worker,r.model,r.run_id,r.thread,r.queue_id,
+      projectOf(r.project)?.name,projectOf(r.project)?.path].join(" ").toLowerCase().includes(q)));
+    const title = filterNames()[filter][0];
+    $("heading").textContent = projectOf(project)?.name || title;
+    $("summary").textContent = [project ? title : null,shown.length + t(" 项"," items"),
+      project ? null : new Set(shown.map(r=>r.project)).size + t(" 个项目"," projects"),t("近 ","Last ") + data.days + t(" 天"," days")].filter(Boolean).join(" · ");
+    const existing = shown.find(r=>r.key===selected);
+    const active = existing || shown[0];
+    const signature = JSON.stringify([lang,project,filter,q,active?.key,shown,data.projects]);
+    if (lastList !== signature) {
+      lastList = signature;
+      sidebar(rows);
+      const list = [];
+      for (const [key,label,test] of [
+        ["wait",t("需要你","Needs you"), r => matches(r,"attention")],
+        ["live",t("正在进行","In progress"), r => ["running","queued"].includes(r.status)],
+        ["other",t("其他记录","Other records"), r => !matches(r,"attention") && !["running","queued"].includes(r.status)]]) {
+        const group = shown.filter(test);
+        if (!group.length) continue;
+        const h = dom("div","group",label); h.append(span(group.length)); list.push(h);
+        for (const r of group) {
+          const b = button("","task",() => select(r));
+          b.dataset.key = r.key; b.setAttribute("aria-current",r===active);
+          const head = span(null,"rowtop"); head.append(badge(r.status),dom("time","",date(r.at)));
+          b.append(head,dom("b","",r.title),span(projectOf(r.project).name+" · "+name(r.worker),"small"));
+          list.push(b);
+        }
+      }
+      if (!list.length) {
+        const blank = empty(t("这里暂无任务","No tasks here"),projectOf(project)?.path ||
+          t("试试其他筛选，或检查启动时选择的项目。","Try a different filter or check your selected project."));
+        blank.append(button(t("查看全部","Show all"),"outline",()=>choose("","all")));
+        list.push(blank);
+      }
+      $("tasks").replaceChildren(...list);
+    }
+    if (!active) {
+      generation++; detail = null; selected = ""; body.classList.remove("showItem");
+      if (location.hash.startsWith("#task=")) history.replaceState(null,"",location.pathname+location.search);
+      $("detail").replaceChildren(empty(t("未选中任务","No task selected"),t("选择左侧项目或查看所有任务。","Choose a project or view all tasks."),"layers"));
+      return;
+    }
+    if (!existing && selected && body.classList.contains("showItem")) {
+      body.classList.remove("showItem");
+      toast(t("原记录已不在列表。","The previous item left the list."));
+    }
+    if (selected !== active.key || detail?.revision !== active.revision || detail?.status !== active.status ||
+        detail?.heartbeat !== active.heartbeat || detail?.at !== active.at ||
+        detail?.owner_alive !== active.owner_alive || JSON.stringify(detail?.activity)!==JSON.stringify(active.activity) ||
+        JSON.stringify(detail?.overlap)!==JSON.stringify(active.overlap)) select(active,false);
+  }
+  async function select(row,user=true) {
+    const id = ++generation;
+    history.replaceState(null,"","#task="+row.key);
+    if (user) {
+      body.classList.remove("showMenu"); body.classList.add("showItem");
+      document.querySelectorAll(".task").forEach(e=>e.setAttribute("aria-current",e.dataset.key===row.key));
+    }
+    if (selected !== row.key || user) { tab = "main"; $("detail").scrollTop=0; }
+    selected = row.key; detail = null;
+    $("detail").replaceChildren(empty(t("正在读取","Loading"),row.title,"clock"));
+    try {
+      const info = await request(api+"/"+row.key);
+      if (id !== generation) return;
+      if (info.key !== row.key || info.revision !== row.revision || info.status !== row.status) throw Error("changed");
+      detail = info; panel();
+      if (user) $("detail").focus({preventScroll:true});
+    } catch(e) {
+      if (id !== generation) return;
+      const blank = empty(t("未能读取任务","Cannot load task"),errorText(e),"warning");
+      blank.append(button(t("刷新","Refresh"),"outline",()=>refresh(true)));
+      $("detail").replaceChildren(back(),blank);
+    }
+  }
+
+  function back() {
+    return button(t("任务列表","Tasks"),"back",()=>{
+      body.classList.remove("showItem");
+      document.querySelector(".task[aria-current=true]")?.focus();
+    },"back");
+  }
+  function block(title, ...children) {
+    const box = dom("div","block");
+    box.append(dom("h2","",title),...children); return box;
+  }
+  function actionRow(...buttons) {
+    const box = dom("div","actions"); box.append(...buttons); return box;
+  }
+  function event(title, text, at, chosen=false) {
+    const e = dom("div",chosen?"event chosen":"event"), head=dom("div","flex");
+    head.append(dom("b","",title),dom("time","",at)); e.append(head,dom("p","",text)); return e;
+  }
+  function reveal(title,text) {
+    const box=dom("details"); box.append(dom("summary","",title),dom("pre","",text)); return box;
+  }
+  function copyButton(title,text) {
+    return button(title,"outline",async e=>{
+      const b=e.currentTarget;
+      try {
+        await navigator.clipboard.writeText(text); toast(t("已复制到剪贴板。","Copied."));
+      } catch (_) {
+        const pre = dom("pre","",text); b.after(pre);
+        const range = document.createRange(); range.selectNodeContents(pre);
+        window.getSelection().removeAllRanges(); window.getSelection().addRange(range);
+        toast(t("请复制已选中的内容。","Copy the selected text."));
+      }
+    },"copy");
+  }
+  const guidance = {
+    review:["请查看检查范围、改动和复核意见，再判断是否收下。","Inspect the checks, changes and review before deciding."],
+    unverified:["缺少独立通过的证据。手动收下前，请写下你核对了什么。","No independent pass. Describe what you verified before accepting."],
+    partial:["助手只完成了一部分。核对剩余工作，再从原任务接手。","Only part was delivered. Check the remaining work before resuming."],
+    rework:["检查或复核没有通过，暂不能验收。请先检查下方记录。","A check or review is incomplete or failed. Inspect the evidence."],
+    blocked:["核对依赖、环境或未合入的工作分支，再继续。","Check dependencies, environment or outstanding worktree changes."],
+    stale:["无法确认是否仍在写文件。先核对原进程和工作目录，避免重复启动。","The original writer may still be active. Inspect its process and workspace before restarting."],
+    conflict:["运行、账本或队列记录不一致。请先在原项目核对。","Run, ledger or queue records disagree. Reconcile them in the original project."],
+    quota:["上次执行因额度、预算或容量停下。先确认原进程已停止，再按运行号接手。","Interrupted by quota, budget or capacity. Confirm the original writer stopped before resuming this run."],
+    accepted:["已记录当时的人工验收。当前文件、合并和发布状态需要另行核对。","The recorded human verdict covers this run. Current files, merge and release are separate."],
+    rejected:["已记录退回决定。没有自动派发返工。","Return recorded. No new run was started."],
+    undo_partial:["仍有文件未还原。请先核对下方的撤销记录。","Some files remain. Inspect the undo record below."],
+    undo_unknown:["无法读取完整的撤销记录。请核对工作目录和原始记录。","The undo record is unreadable. Inspect the files and the original record."],
+    undone:["这次运行的改动已撤销。","This run was undone."],
+    queued:["尚未执行。请在原队列查看前置条件。","Not running yet. Review prerequisites in the queue."],
+    running:["运行记录或心跳最近有更新。心跳只表示进程有响应。","Recent run record or heartbeat. A heartbeat indicates liveness only."],
+    history:["这是较早的记录。请在最新一轮核对进度和验收。","Earlier record. Check the latest attempt before deciding."]
+  };
+  // What waits for the person, as text only: this version has no reply or verdict button.
+  function decision(r) {
+    const msg = r.source==="message", box=dom("div","panel"+(msg?" question":""));
+    box.id="decision";
+    if (msg) box.append(dom("h2","",t("等你答复 ","Waiting for your reply to ")+r.to+" · #"+r.message_id));
+    else box.append(dom("h2","",t("等你决定","Waiting for your decision")),dom("p","small",t(...guidance[r.status])));
+    box.append(dom("p","small",t("这里只能查看。回复或验收请在原总览（ccx ui）或命令行里做。",
+      "View only. Reply or decide in the overview (ccx ui) or on the command line.")));
+    return box;
+  }
+  function messages(r, target) {
+    const original = r.messages.find(m=>m.id===r.message_id);
+    target.append(dom("p","intro",original?.text || r.title));
+    if (r.actions.length) target.append(decision(r));
+    else {
+      const note = r.status==="answered" ?
+        t("留言板已有定向答复。尚未确认对方已读。","A reply is on the board. Reader acknowledgement is unknown.") :
+        t("无法核对收件人，请在原讨论中查看。","Recipient unavailable. Check the original discussion.");
+      target.append(dom("p","panel",note));
+    }
+    const log=block(t("讨论记录","Discussion"));
+    if (r.omitted) log.append(dom("p","small",r.omitted+t(" 条较早记录省略"," earlier messages omitted")));
+    for (const m of r.messages) {
+      const who = "#"+m.id+"  "+name(m.from)+" → "+m.to+(m.reply_to?" · ↩ #"+m.reply_to:"");
+      log.append(event(who,m.text,m.ts?.replace("T"," ") || "",m.id===r.message_id));
+    }
+    target.append(log);
+  }
+  function evidence(r) {
+    const b=block(t("验收证据","Evidence"));
+    const f=r.facts;
+    for (const [k,v] of [[t("执行","Execution"),f.execution],[t("交付","Delivery"),f.delivery],
+      [t("独立检查","Check"),f.check],[t("复核","Review"),f.review],[t("验收决定","Decision"),f.decision]]) b.append(line(k,label(v)));
+    if (r.check) {
+      if (r.check.cmd) b.append(line(t("检查命令","Command"),r.check.cmd,true));
+      if (r.check.exit!=null) b.append(line(t("退出码","Exit code"),r.check.exit));
+      if (r.check.tail) b.append(dom("pre","",r.check.tail));
+    }
+    if (r.reviewer) b.append(line(t("复核人","Reviewer"),r.reviewer));
+    if (r.issues.length) b.append(line(t("复核意见","Findings"),r.issues.map(x=>typeof x==="string"?x:JSON.stringify(x)).join("\n")));
+    b.append(line(t("助手自述","Self-report"),r.verification || t("未提供","None")));
+    if (f.decision==="unconfirmed") {
+      const text = v => v==null ? label("missing") : label(v?"accepted":"rejected");
+      for (const [key,caption] of [["run",t("运行回执","Run receipt")],["ledger",t("账本回执","Ledger receipt")],
+                                   ["queue",t("队列回执","Queue receipt")]]) {
+        if (key!=="queue" || r.queue_id) b.append(line(caption,text(r.receipts[key])));
+      }
+    }
+    if (r.note) b.append(line(f.decision==="provisional" ? t("自动推断说明","Provisional note") : t("决定说明","Decision note"),r.note));
+    const left=r.undo?.undo_left;
+    if (left) {
+      b.append(dom("p","small",left.group ? t("以下为整组运行遗留的文件。","Remaining files across this group of runs.") :
+        t("以下文件仍需核对。","Check the following remaining files.")));
+      for (const [key,caption] of [["not_undone",t("未撤销","Not undone")],["not_moved",t("未移走","Not moved")],
+        ["not_restored",t("未还原","Not restored")],["new_left",t("剩余新文件","New files left")]]) {
+        if (left[key]) b.append(line(caption+" · "+left[key+"_n"],left[key].join("\n"),true));
+      }
+    }
+    if (r.files.length) b.append(reveal(t("助手列出的文件","Reported files"),r.files.join("\n")));
+    if (r.checked_tree || r.end_tree || r.tracked_tree) b.append(line(t("交付指纹","Recorded tree"),r.checked_tree || r.end_tree || r.tracked_tree,true));
+    if (r.run_id && r.mode==="write") {
+      const diff=dom("details"); diff.id="diff";
+      diff.append(dom("summary","",t("查看运行当时的差异","Show recorded diff")));
+      diff.ontoggle=async()=>{
+        if (!diff.open || diff.dataset.loaded) return;
+        diff.dataset.loaded="yes";
+        const content=dom("div","small",t("读取中…","Loading…")); diff.append(content);
+        try {
+          const rec=await request("/api/judge/"+r.run_id);
+          content.replaceChildren();
+          if (rec.mismatch) content.append(dom("p","bad",t("改动与助手列出的文件不一致。","Changes differ from the reported file list.")));
+          if (rec.truncated) content.append(dom("p","small",t("差异较长，只显示一部分。","Diff truncated.")));
+          if (rec.note) content.append(dom("p","small",t("快照受限 · ","Snapshot limit · ")+rec.note));
+          content.append(dom("pre","",rec.diff || t("没有可显示的历史差异。","No recorded diff to display.")));
+        } catch(e) { content.textContent=errorText(e); delete diff.dataset.loaded; }
+      };
+      b.append(diff);
+    }
+    return b;
+  }
+  function usage(r) {
+    const u=r.usage, b=block(t("本次运行","This run"));
+    const dollars = v => v==null ? null : "$"+Number(v).toLocaleString("en-US",{maximumFractionDigits:6});
+    b.append(line(t("尝试次数","Attempts"),u.count), line(t("执行耗时","Execution time"),u.seconds==null?null:u.seconds+" s"),
+      line("Tokens",u.tokens?.toLocaleString()),line(t("API 等价费用","API equivalent"),dollars(u.ae_usd)),
+      dom("p","small",t("只统计本次执行尝试，缺失数据保留未知。等价费用不代表订阅实际扣款。","Own attempts only. Missing readings stay unknown. API equivalents are not subscription charges.")));
+    for (const a of r.attempts) b.append(line(name(a.agent),[a.model,a.effort,a.seconds == null ? null : a.seconds+" s",dollars(a.ae_usd)].filter(Boolean).join(" · ")));
+    if (r.chain) {
+      b.append(block(t("记录的返工链","Recorded repair chain"),
+        line(t("关联运行","Linked runs"),r.chain.runs?.join("\n"),true),line(t("复核次数","Reviews"),r.chain.reviews),
+        line(t("已知等价费用","Known API equivalent"),dollars(r.chain.ae_usd)),
+        dom("p","small",t("链内可能已计入本次，不能再次相加。","May include this run. Do not add it again."))));
+    }
+    return b;
+  }
+  function historyView(r) {
+    const b=block(t("定位与接手","Locate and continue"),line(t("工作目录","Workspace"),r.cwd,true));
+    if (r.run_id) b.append(line(t("运行编号","Run"),r.run_id,true));
+    if (r.session) b.append(line(t("助手会话","Session"),r.session,true));
+    if (r.started) b.append(line(t("开始","Started"),date(r.started,true)));
+    if (r.kind) b.append(line(t("运行结果","Run outcome"),r.kind));
+    if (r.retry_after) b.append(line(t("上次返回的重试提示","Last retry hint"),r.retry_after));
+    if (r.owner_alive!=null) b.append(line(t("本机调度进程","Local ccx process"),r.owner_alive ?
+      t("仍在运行，请勿重复启动","Still active. Do not restart.") : t("未找到原进程，需核对子进程","Not found. Check remaining children.")));
+    if (r.activity) {
+      const labels={command:t("执行命令","Command"),change:t("修改文件","File change"),message:t("助手消息","Message"),
+                    read:t("读取文件","Read"),tool:t("工具调用","Tool call")};
+      const phase={started:t("开始","Started"),updated:t("更新","Updated"),completed:t("结束","Ended")};
+      const note=[labels[r.activity.kind],phase[r.activity.phase],r.activity.exit!=null?t("退出码 ","Exit ")+r.activity.exit:null,
+        date(r.activity.ts,true)].filter(Boolean);
+      b.append(line(t("最近动作","Latest action"),note.join(" · ")));
+    } else if (r.facts.execution==="running") {
+      b.append(line(t("最近动作","Latest action"),t("本次运行日志暂无可识别的动作","No recognized action in this run's own logs.")));
+    }
+    if (r.queue_id) {
+      b.append(line(t("队列任务","Queue item"),r.queue_id+" · "+r.queue.status));
+      for (const [key,title] of [["deps",t("前置项","Depends on")],["blocked_by",t("受阻于","Blocked by")],["worktree",t("工作树","Worktree")]]) {
+        if (r.queue[key]?.length) b.append(line(title,String(r.queue[key]),true));
+      }
+    }
+    if (r.run_id) {
+      const cmd="ccx show "+r.run_id+" --full";
+      const packet=[t("请先核对以下记录与原进程，勿重复开工。","Check the original process and these records before starting."),
+        r.title,r.cwd,cmd,t("状态 ","Status ")+t(...statuses[r.status]),r.summary,r.next,
+        t("检查 ","Check ")+label(r.facts.check)+" · "+t("复核 ","Review ")+label(r.facts.review),
+        t("决定 ","Decision ")+label(r.facts.decision),r.note].filter(Boolean).join("\n");
+      b.append(actionRow(copyButton(t("复制查看命令","Copy view command"),cmd),copyButton(t("复制交接摘要","Copy handoff"),packet)),
+        reveal(t("预览交接摘要","Preview handoff"),packet));
+    }
+    const related = block(t("关联运行","Related runs"));
+    for (const x of r.related) related.append(button(x.run_id+" · "+name(x.worker)+" · "+t(...statuses[x.status]),"outline",()=>{
+      filter="all"; project=r.project; $("query").value=""; selected=x.key; lastList=""; renderList();
+      history.replaceState(null,"","#task="+x.key);
+    },"next"));
+    if (r.related.length) b.append(related);
+    if (r.handoffs.length) b.append(block(t("项目交接记录","Project handoffs"),...r.handoffs.map(h=>event(name(h.from)+" → "+name(h.to),h.file,date(h.ts,true)))));
+    return b;
+  }
+  function panel() {
+    const r=detail, target=$("detail");
+    if (!r) return;
+    const p=projectOf(r.project);
+    const crumb=dom("div","crumb");
+    const path=span(p.name+(r.thread?" / "+r.thread:""),"small"); path.title=p.path; crumb.append(path);
+    crumb.append(copyButton(t("复制路径","Copy path"),p.path));
+    const top=dom("div","rowtop"); top.append(badge(r.status),dom("time","",date(r.at,true)));
+    const worker=name(r.worker), who=span(null,"person"), by=dom("div","byline");
+    who.append(span(worker[0]?.toUpperCase(),"avatar "+(r.worker?.startsWith("claude")?"warm":"blue")),span(worker));
+    by.append(who);
+    if (r.model) by.append(span(r.model,"mono"));
+    if (r.mode) by.append(span(label(r.mode)));
+    if (r.caller) by.append(span(t("由 ","From ")+name(r.caller)+t(" 派发","")));
+    target.replaceChildren(back(),crumb,top,dom("h1","",r.source==="message"?(r.thread+" · #"+r.message_id):r.title),by);
+    if (r.unreadable) {
+      target.append(dom("p","panel",t("这条记录有字段读不了，只显示列表里的信息。请在命令行用 ccx show 查看原始记录。",
+        "A field of this record cannot be read: only the list's information is shown. Use ccx show for the raw record.")));
+      if (r.run_id) target.append(line(t("运行编号","Run"),r.run_id,true));
+      return;
+    }
+    if (r.source==="message") { messages(r,target); return; }
+    if (r.summary) target.append(dom("p","intro",r.summary));
+    const tabs=dom("nav","tabs");
+    for (const [k,title] of [["main",t("概况","Overview")],["check",t("验收","Evidence")],["history",t("记录与接手","Handoff")],["usage",t("用量","Usage")]]) {
+      const b=button(title,"",()=>{ tab=k; panel(); target.querySelector(".tabs [aria-pressed=true]").focus({preventScroll:true}); });
+      b.setAttribute("aria-pressed",k===tab); b.dataset.tab=k; tabs.append(b);
+    }
+    target.append(tabs);
+    if (tab==="usage") { target.append(usage(r)); return; }
+    if (tab==="history") { target.append(historyView(r)); return; }
+    if (tab==="check") target.append(evidence(r));
+    if (r.actions.length) target.append(decision(r));
+    else target.append(dom("p","panel",r.side_step && r.status==="history" ?
+      t("这是一条会话追问。请在原任务上验收。","This exchange is a side message. Decide on the original task.") :
+      r.overlap?.length ? t("相关任务仍可能写入，先核对下方运行号。","A related run may still be writing. Check its id below.") :
+      r.status==="conflict" && r.checkpoint && !["matched","missing"].includes(r.checkpoint) ?
+        t("任务步骤已由其他会话接手，或进度无法核对。请先查看当前任务的记录。","Another session owns this step or its checkpoint is unavailable. Check the current task.") :
+        t(...guidance[r.status])));
+    if (r.heartbeat) target.append(line(t("最近心跳","Last heartbeat"),date(r.heartbeat,true)));
+    if (r.overlap?.length) target.append(line(t("请先核对仍在运行的记录","Check these unfinished runs"),r.overlap.join(", "),true));
+    if (tab==="main") {
+      if (r.next) target.append(block(t("剩余工作","Next step"),dom("p","",r.next)));
+      if (r.brief && r.brief!==r.title) target.append(reveal(t("原始任务","Task brief"),r.brief));
+      if (["quota","partial","stale","running","history"].includes(r.status)) target.append(historyView(r));
+      else target.append(evidence(r));
+    }
+  }
+
+  async function refresh(manual=false) {
+    if (fetching) { force ||= manual; return; }
+    fetching=true;
+    try {
+      const next=await request(api);
+      if (!data) {
+        lang=storage("localStorage","ccx-lang") || next.lang || lang;
+        if (initial && next.tasks.some(r=>r.key===initial[1])) body.classList.add("showItem");
+        else if (initial) toast(t("未找到该任务，已显示当前列表。","That task is unavailable. Showing the current list."));
+      }
+      const sig=JSON.stringify([next.projects,next.tasks]);
+      const redraw=manual || !online || sig!==lastIndex;
+      data=next; lastIndex=sig;
+      if (redraw) shell();
+      connection();
+      if (redraw) renderList();
+    } catch(e) {
+      connection(e);
+      if (!data) $("tasks").replaceChildren(empty(t("未能连接","Unavailable"),errorText(e),"warning"));
+    } finally {
+      fetching=false;
+      if (force) { force=false; refresh(true); }
+    }
+  }
+  $("refresh").onclick=()=>refresh(true);
+  $("query").oninput=renderList;
+  $("projectQuery").oninput=()=>{ if (data) sidebar(data.tasks.filter(r=>!project || r.project===project)); };
+  $("skip").onclick=e=>{ e.preventDefault(); body.classList.remove("showMenu","showItem"); $("tasks").focus(); };
+  $("language").onclick=()=>{
+    lang=lang==="zh"?"en":"zh"; storage("localStorage","ccx-lang",lang);
+    shell(); lastList=""; renderList(); panel(); refresh(true);
+  };
+  $("theme").onclick=()=>{
+    dark=!dark; storage("localStorage","ccx-desk-theme",dark?"dark":"light"); shell();
+  };
+  $("menu").onclick=()=>{ body.classList.toggle("showMenu"); body.classList.remove("showItem"); };
+  document.addEventListener("keydown",e=>{
+    if (["INPUT","SELECT","TEXTAREA"].includes(e.target.tagName)) return;
+    if (e.key==="/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault(); body.classList.remove("showMenu","showItem"); $("query").focus();
+    }
+    if (e.key==="Escape") body.classList.remove("showMenu","showItem");
+  });
+  document.addEventListener("visibilitychange",()=>{ heartbeat(); if (!document.hidden) refresh(); });
+  shell(); $("tasks").replaceChildren(empty(t("正在读取项目","Loading projects"),"","layers"));
+  heartbeat(); refresh(true);
+  setInterval(heartbeat,10000);
+  setInterval(()=>{ if (!document.hidden) refresh(); },5000);
+})();

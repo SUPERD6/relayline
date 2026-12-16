@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from . import learn, ledger
+from .assessment import check_status, review_status
 from .coverage import reviewed_ok
 from .config import Paths
 from .ledger import write_record as _write_record
@@ -41,8 +42,8 @@ def _soft_verdict(p: Paths, record: dict, ok: bool, reason: str, note: str) -> N
 
 
 def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None = None) -> list[dict]:
-    """Finished runs nobody judged within `min_age_h`: 'probably right' when ccx's own check passed or the
-    sub-agent's self-check ran, the independent review (if any) passed, it was neither undone nor sent back, and the
+    """Finished runs nobody judged within `min_age_h`: 'probably right' when ccx's own check passed,
+    any required review finished successfully, it was neither undone nor sent back, and the
     check command has not let wrong work through before (J7). Undone runs and runs without such evidence stay
     unjudged: they wait for the person (the UI's 'please review' list)."""
     now = now or time.time()
@@ -60,37 +61,52 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
             record = ledger.load_run(p, r["run_id"])
         except (FileNotFoundError, KeyError, ValueError):
             continue
-        if _hard_verdict(record) or (record.get("verdict") or {}).get("soft") or record.get("dismissed"):
+        if (not isinstance(record, dict) or record.get("run_id") != r["run_id"]
+                or record.get("verdict") or record.get("dismissed")):
             continue
         if (p.runs / r["run_id"] / "undone.json").exists():       # undone: right or wrong is the person's call
             continue
-        if record.get("kind") in ("check_failed", "check_baseline_failed", "check_broken", "review_issues", "review_failed", "needs_write",
-                                 "split", "no_changes", "no_answer"):
-            continue
-        if record.get("kind") == "ok_self_checked" and not reviewed_ok(record):
-            continue                    # its check is the sub-agent's own tests, no evidence (P0-8), and no review
-            # held it against the task text and passed
+        result = record.get("result")
+        if (record.get("kind") not in (None, "ok", "ok_self_checked")
+                or record.get("state") != "finished" or record.get("ok") is not True
+                or not isinstance(result, dict) or result.get("status") != "done" or record.get("stop_requested")):
+            continue                    # the ledger row may be older than the run record
         if (record.get("namecheck") or {}).get("hits"):  # a possible NameError (warn mode): the lead looks first
             continue
         if record.get("max_usd"):       # P0-15: the cap stopped a step (a review, say): the lead decides
             continue
         check = record.get("check")
-        rev = (record.get("review") or {}).get("verdict")
-        if rev == "pass" and (record.get("review") or {}).get("downgraded"):
-            rev = "unclear"             # its [must]s were only downgraded (must_needs_repro): not a review pass
-        checked = (check and check.get("passed")) or \
-            (record.get("result") or {}).get("verification", "not-run") not in ("", "not-run")
-        if not checked or (check and not check.get("passed")) or rev in ("issues", "unclear"):
+        rev = review_status(record)
+        if rev not in ("passed", "missing", "skipped"):
             continue
-        if check:                       # J7: a command that passed wrong work before is no evidence: ask the person
-            trust = trust if trust is not None else ledger.check_trust(rows, p)
-            if (trust.get(ledger.check_key(check.get("cmd", ""), record.get("cwd"))[0]) or {}).get("weak"):
+        status = check_status(record)
+        chk = check if isinstance(check, dict) else {}
+        covers = chk.get("covers") if isinstance(chk.get("covers"), dict) else {}
+        basis_only = (status == "weak" and not chk.get("weak") and not chk.get("unchanged_tree")
+                      and (chk.get("basis_changed") or covers.get("basis_changed")))
+        own_tests = (record.get("kind") == "ok_self_checked" or chk.get("basis") or covers.get("self_authored"))
+        if status == "passed":
+            pass
+        elif status == "self_checked" or (basis_only and own_tests):
+            # P0-8, kept: a pass on tests the sub-agent wrote counts once a review held it against the task and passed
+            if not reviewed_ok(record):
                 continue
-        why = "ccx check passed" if check else "self-checked"
-        if check and check.get("covers"):
+        elif basis_only:
+            # a pass on existing tests the sub-agent edited counts only once a review really ran and passed
+            # (stricter than before #1175, which needed no review; no reviewer installed is not enough)
+            if rev != "passed":
+                continue
+        else:
+            continue                    # free-text verification is a report, not an executed check; J7, unchanged tree
+        # J7: a command that passed wrong work before is no evidence: ask the person
+        trust = trust if trust is not None else ledger.check_trust(rows, p)
+        if (trust.get(ledger.check_key(check.get("cmd", ""), record.get("cwd"))[0]) or {}).get("weak"):
+            continue
+        why = "ccx check passed"
+        if check.get("covers"):
             from .coverage import text
             why += f" ({text(check['covers'])})"
-        if rev == "pass":
+        if rev == "passed":
             why += ", review passed"
         _soft_verdict(p, record, True, "", f"auto after {min_age_h:g} h: {why}, not undone or reworked")
         out.append({"run_id": r["run_id"], "ok": True, "why": why})

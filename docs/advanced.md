@@ -46,10 +46,10 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `undo` | put back the files a write run changed; a dry run unless `--apply`; `--wrong` also records a verdict; `--piece` for a merged batch run; `--apply` is refused while the run, or a run that goes on from it, is running (`ccx stop` it first; the dry run still works and says so; #888) | Shipped |
 | `verify` | record your verdict (`--ok 1/0`, `--note`, `--reason`, `--dismiss`); the spot-check and sweep options are below | Shipped |
 | `show` | show a run: `--full`, `--wait [SECONDS]`, `--any` for several ids | Shipped |
-| `ui` | live page: `--project`, `--no-open`, `--port`, `--days`, `--export FILE`, `--demo`, `--keep` | Shipped |
+| `ui` | live page: `--project`, `--no-open`, `--port`, `--days`, `--export FILE`, `--demo`, `--keep`; `--workbench` opens the read-only [workbench](workbench.md) instead (experimental) | Shipped (`--workbench`: experimental) |
 | `mem` | shared memory: `add`, `verify`, `search`, `stale`, `delta`, `show`, `status`, `compact`, `kinds`, `report`, `suggest`, `suggestions`, `accept`, `reject` | Shipped; the note-following effect is Measured ([seven-cores A/B](research/2026-10-24-seven-cores-ab.md) §2.1: 9/9 vs 0/9, 3 tasks; hub memory through start hooks not tested) |
 | `handoff` | pass the baton to the other lead: `--to` (required), `--by`, `--file`, `--next`, `--title`, `--from-transcript` (builds it from the old session file; with `--session`, `--no-model`, `--max-chars`), `--cwd`; `--minutes`, `--difficulty`, `--risk` only with `lead.model_by_task` | Shipped |
-| `demo` | `ccx ui` on made-up data, no account needed: `--no-open`, `--port`, `--export`, `--dir`, `--keep` | Shipped |
+| `demo` | `ccx ui` on made-up data, no account needed: `--no-open`, `--port`, `--export`, `--dir`, `--keep`, `--workbench` (experimental) | Shipped |
 
 ### Memory and context
 
@@ -276,7 +276,7 @@ Source of the three measured switches: [report](research/2026-10-31-b3-lean-swit
 | Option | What it does | Label |
 |---|---|---|
 | `ccx doctor --backfill-kinds` | put old learned outcomes under their kind of work (adds only; runs once) | Shipped |
-| `ccx verify --sweep` | record "probably right" for finished runs whose checks and review passed; also runs quietly at session start | Shipped |
+| `ccx verify --sweep` | record "probably right" for finished runs with a passing ccx check and no unresolved review. No usable reviewer from another vendor counts as no review. Free-text self-reports alone leave the verdict open. A check on existing tests the sub-agent edited needs a review that really ran and passed; one on tests it wrote needs a review that held it against the task. Also runs quietly at session start | Shipped |
 
 ## Check that nothing was removed
 
