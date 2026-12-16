@@ -578,6 +578,7 @@ def reviewers(cfg: dict, worker: str, installed, p=None, cheapest: bool = False)
     [review] also. The next one is tried when a review can't finish (haiku ran out of structured-output retries
     twice in the 2026-10-24 trial). `cheapest`: only the pinned and T1 rungs, no routing pick and no [review] also."""
     from .agents import NAMES, get, others, same_vendor
+    from .rungs import split_rung
     rc = cfg.get("review") or {}
     by = rc.get("by") or {}
     rungs = [by.get(worker)] + [v for k, v in by.items() if k != worker]
@@ -596,7 +597,7 @@ def reviewers(cfg: dict, worker: str, installed, p=None, cheapest: bool = False)
                 pass
     out, pinned = [], set(filter(None, by.values()))
     for rung in filter(None, rungs + ([] if cheapest else list(rc.get("also") or []))):
-        agent, model, effort = rung.split(":", 2)
+        agent, model, effort = split_rung(rung)
         cash = agent in NAMES and get(agent).pay_per_token and rung not in pinned   # real money: only if pinned
         if (agent in NAMES and not cash and not same_vendor(agent, worker, cfg) and installed(agent)
                 and (agent, model, effort) not in out):

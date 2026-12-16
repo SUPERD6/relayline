@@ -7,9 +7,10 @@ import tomllib
 from pathlib import Path
 
 from .config import DEFAULT_TIERS, ROLE_DEFAULTS, Paths, _deep_merge, load_config
+from .rungs import EFFORT_NAMES, split_rung
 
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}\Z")
-EFFORTS = {"auto", "none", "low", "medium", "high", "xhigh", "max", "ultra", "default"}
+EFFORTS = set(EFFORT_NAMES)
 
 
 def role_name(name: str) -> str:
@@ -21,7 +22,8 @@ def role_name(name: str) -> str:
 def parse(value: str, cfg: dict) -> dict:
     if not isinstance(value, str):
         raise ValueError("role assignment must be agent:model:effort")
-    parts = value.split(":")
+    # #1223: a model name may hold ':' (`x:free`); from three parts on, the effort is the part after the last colon
+    parts = list(split_rung(value)) if value.count(":") >= 2 else value.split(":")
     if len(parts) == 2:                         # convenient review = "other:auto"
         parts.append("auto")
     if len(parts) != 3 or any(not p or re.search(r"\s|[\x00-\x1f\x7f]", p) for p in parts):

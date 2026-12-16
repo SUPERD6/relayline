@@ -67,11 +67,11 @@ def reviewer(candidates: list, rc: dict) -> tuple[str, str, str]:
     pin = rc.get("tests_model") or ""
     from .agents import NAMES
     if ":" in pin and pin.split(":", 1)[0] in NAMES:
-        fields = pin.split(":")
-        if len(fields) not in (2, 3) or fields[0] not in NAMES or not all(fields):
+        from .rungs import split_spec        # #1223: the model may hold ':'; only a known effort name ends it
+        agent, model, pinned_effort = split_spec(pin)
+        if agent not in NAMES or not model or any(not x for x in model.split(":")) or pinned_effort == "":
             raise ValueError("test reviewer must be vendor:model[:effort]")
-        agent, model = fields[:2]
-        effort = fields[2] if len(fields) == 3 else next((c[2] for c in candidates if c[0] == agent), effort)
+        effort = pinned_effort or next((c[2] for c in candidates if c[0] == agent), effort)
     else:
         model = pin or model
     return agent, model, rc.get("tests_effort") or effort

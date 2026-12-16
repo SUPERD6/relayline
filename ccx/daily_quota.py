@@ -29,6 +29,7 @@ from pathlib import Path
 from . import ledger
 from .config import Paths
 from .memory import loads_line, log_lines, read_log_text
+from .rungs import model_of
 from .ways import INTERNAL
 from .workspace import worktree_repo
 
@@ -105,8 +106,7 @@ def _ev(role: str, source: str, ident: str, ts: float, day: str, frm: str, to: s
 
 def _rung_key(row: dict) -> tuple:
     first = (row.get("rungs") or [None])[0]
-    parts = str(first).split(":") if first else []
-    return (row.get("to"), parts[1] if len(parts) > 1 else None)
+    return (row.get("to"), model_of(str(first)) if first and ":" in str(first) else None)
 
 
 def _atts(rec: dict) -> list[dict]:

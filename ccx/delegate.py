@@ -37,6 +37,7 @@ from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
 from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
                      subagent_switches)
 from .runners import BUILDERS, Outcome, execute, proc_start, usage_dict, wall_now, without_launcher_vars
+from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
 from .ledger import write_record as _write_record  # noqa: F401
@@ -1145,9 +1146,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if not req.model and last.get("model"):
             req.model, req.effort = last["model"], last.get("effort")
         elif not req.model and prev.get("first_rung"):     # cut off before its first attempt was recorded
-            _, req.model, req.effort = prev["first_rung"].split(":", 2)
-            if req.pinned:      # a model name may hold ':' (openrouter's ':free'); the effort is the last part
-                req.model, req.effort = prev["first_rung"].split(":", 1)[1].rsplit(":", 1)
+            # a model name may hold ':' (openrouter's ':free'); the effort is the last part
+            _, req.model, req.effort = split_rung(prev["first_rung"])
         if req.tier == "auto":
             req.tier = prev.get("tier", "T2")
 

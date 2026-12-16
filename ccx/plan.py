@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from . import learn, ledger
 from .config import Paths, daily_cap, next_tier, provider_env, provider_of, tier_spec
+from .rungs import split_rung, split_spec
 
 if TYPE_CHECKING:
     from .delegate import Request
@@ -139,7 +140,7 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
 
 
 def _rung_spec(rung: str) -> dict:
-    agent, model, effort = rung.split(":", 2)
+    agent, model, effort = split_rung(rung)       # #1223: a model name may hold ':'
     return {"agent": agent, "model": model, "effort": effort, "lean": effort == "low", "rung": rung}
 
 
@@ -565,8 +566,8 @@ def self_cost(p: Paths, cfg: dict, lead: str, files: int, requests: float | None
     rc = cfg.get("routing") or {}
 
     def priced(rung: str, usage: dict) -> float | None:
-        agent, _, rest = (rung or "").partition(":")
-        model = rest.split(":")[0] or str((cfg.get("lead") or {}).get(agent) or "")
+        agent, model, _ = split_spec(rung or "")
+        model = model or str((cfg.get("lead") or {}).get(agent) or "")
         return learn.price_usd(p, agent, model, usage)
 
     if requests:
@@ -599,8 +600,8 @@ def self_cost(p: Paths, cfg: dict, lead: str, files: int, requests: float | None
         overhead = overhead * at_mine / at_ref
     if ctx > fresh:                             # those requests re-read your longer conversation too
         overhead += priced(rung, {"cached_input_tokens": int(ro * (ctx - fresh))}) or 0.0
-    agent, _, rest = (rung or "").partition(":")
-    model = rest.split(":")[0] or str((cfg.get("lead") or {}).get(agent) or "")
+    agent, model, _ = split_spec(rung or "")
+    model = model or str((cfg.get("lead") or {}).get(agent) or "")
     return {"usd": round(usd, 5), "requests": round(reqs, 1), "requests_from": reqs_from, "ctx_tokens": int(ctx),
             "ctx_from": ctx_from, "model": f"{agent}:{model}" + (" (reference)" if rung != lead else ""),
             "overhead_usd": round(overhead, 5), "overhead_on": ref}
@@ -643,9 +644,10 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
                 continue
             last = (record.get("attempts") or [{}])[-1]
             rungs = [r for r in row.get("rungs") or [] if r]
-            parts = (last.get("rung") or (rungs[-1] if rungs else "")).split(":", 2)
-            agent = last.get("agent") or (parts[0] if len(parts) == 3 else None)
-            model = last.get("model") or (parts[1] if len(parts) == 3 else None)
+            text = last.get("rung") or (rungs[-1] if rungs else "")
+            parts = split_rung(text) if text.count(":") >= 2 else ()
+            agent = last.get("agent") or (parts[0] if parts else None)
+            model = last.get("model") or (parts[1] if parts else None)
             if agent and model:
                 previous = {"agent": agent, "model": model}
                 break
