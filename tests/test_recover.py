@@ -62,9 +62,9 @@ class TestKilledUsage(RecoverEnv):
         res = json.loads(r.stdout)
         self.assertEqual(res["tokens"], {"input": 400, "cache_write": 0, "cached": 800, "output": 150})
 
-    def test_claude_stopped_counts_its_streamed_messages_once(self):
+    def stop_claude(self, **env):
         r = self.ccx("run", "--from", "codex", "--to", "claude", "--model", "sonnet", "--effort", "low", "--bg",
-                     "--no-ab", "x", env={"FAKE_STATUS": "hang", "FAKE_HANG_S": "60"})
+                     "--no-ab", "x", env={"FAKE_STATUS": "hang", "FAKE_HANG_S": "60", **env})
         run_id = json.loads(r.stdout)["run_id"]
         self._bg = [run_id]
         self.assertTrue(wait_for(lambda: self.record(run_id).get("session_id")))
@@ -72,13 +72,25 @@ class TestKilledUsage(RecoverEnv):
         r = self.ccx("stop", run_id)
         self.assertEqual(json.loads(r.stdout)["kind"], "user_stopped", r.stdout + r.stderr)
         rec = self.record(run_id)
-        a = rec["attempts"][-1]
-        self.assertEqual(a["kind"], "user_stopped")
-        # one message, printed twice in the stream: counted once
-        self.assertEqual(a["usage"], {"input_tokens": 10, "cache_write_tokens": 2000, "cache_write_1h_tokens": 0,
-                                      "cached_input_tokens": 5000, "output_tokens": 300})
         self.wait_ccx_exit(rec)
-        self.assertEqual(self.rows(run_id)[0]["usage4"]["output_tokens"], 300)
+        return run_id, rec["attempts"][-1]
+
+    def test_claude_stopped_counts_its_transcript_once_not_the_streams_placeholder(self):
+        # #818: the stream's output_tokens (300 here) is written when a message starts; the transcript's last row of
+        # the message has the final count. Two rows of one message (and two stream lines): counted once
+        run_id, a = self.stop_claude(FAKE_TRANSCRIPT_OUT="1380")
+        self.assertEqual(a["kind"], "user_stopped")
+        self.assertEqual(a["usage"], {"input_tokens": 10, "cache_write_tokens": 2000, "cache_write_1h_tokens": 0,
+                                      "cached_input_tokens": 5000, "output_tokens": 1380})
+        self.assertIsNotNone(a["ae_usd"])
+        self.assertEqual(self.rows(run_id)[0]["usage4"]["output_tokens"], 1380)
+
+    def test_claude_stopped_without_a_transcript_is_unknown_not_the_stream(self):
+        from ccx import learn
+        run_id, a = self.stop_claude()
+        self.assertEqual((a["kind"], a["usage"], a["ae_usd"]), ("user_stopped", {}, None))
+        self.assertTrue(learn.cost_unknown(a))
+        self.assertEqual(self.rows(run_id)[0].get("ae_unknown"), 1)
 
 
 class TestSweep(RecoverEnv):

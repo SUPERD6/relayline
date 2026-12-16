@@ -173,18 +173,23 @@ class TestCloseDeadWindow(Env):
         proj = self.home_claude / "projects" / _slug(self.work)
         self.assertTrue((proj / "sess-813c.jsonl").exists())            # it is there, and was not read
 
-    def test_stream_with_usage_still_wins_over_the_transcript(self):
+    def test_the_transcript_not_the_stream_is_read_818(self):
+        """#818: the stream's output_tokens are placeholders; only the transcript's window counts, and with nothing
+        in it (or no transcript at all) the usage is unknown, never the stream's."""
         proj = self.home_claude / "projects" / _slug(self.work)
         proj.mkdir(parents=True)
-        (proj / f"{SID}.jsonl").write_text(self.old_long(T0 - 5) + "\n", encoding="utf-8", newline="")
+        (proj / f"{SID}.jsonl").write_text(self.old_long(T0 - 5) + "\n" + line("t", T0 + 2) + "\n", encoding="utf-8",
+                                           newline="")
         with mock.patch.dict(os.environ, self.env):
             u, _ = recover.partial_usage("claude", SID, stdout=line("s", T0 + 1) + "\n", cwd=self.work, since=T0)
-            u2, _ = recover.partial_usage("claude", SID, cwd=self.work, since=T0)        # no stream: window empty
+            u2, _ = recover.partial_usage("claude", SID, stdout=line("s", T0 + 1) + "\n", cwd=self.work,
+                                          since=T0 + 3)                                   # window empty: unknown
             u3, _ = recover.partial_usage("claude", SID, cwd=self.work)                   # no `since`: whole file
-        self.assertEqual(u["output_tokens"], 500)
-        self.assertEqual(u2, {})
-        self.assertEqual(u3["output_tokens"], 2000)
-
+            u4, _ = recover.partial_usage("claude", "no-such-session", stdout=line("s", T0 + 1) + "\n",
+                                          cwd=self.work, since=T0)                        # no transcript: unknown
+        self.assertEqual(u["output_tokens"], 500)                     # the transcript's row, not the stream's
+        self.assertEqual((u2, u4), ({}, {}))
+        self.assertEqual(u3["output_tokens"], 2500)
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,7 @@
 """Stand-in for `codex exec` used by tests. Mimics codex-cli 0.163 JSONL events.
 
 FAKE_STATUS: done | blocked | blocked_then_done | policy_then_done | policy | env | env_uac |
-             cmd_1223_then_done | auth | quota | quota_real | quota_after_work | hang
+             cmd_1223_then_done | auth | quota | quota_real | quota_after_work | hang | vanish
 FAKE_LOG:    file to append argv (json) for assertions
 """
 import json
@@ -98,6 +98,8 @@ out_file = argv[argv.index("-o") + 1] if "-o" in argv else None
 if not os.environ.get("FAKE_NO_THREAD"):      # FAKE_NO_THREAD: a run that never says its session id
     print(json.dumps({"type": "thread.started", "thread_id": tid}), flush=True)
 print(json.dumps({"type": "turn.started"}), flush=True)
+if mode == "vanish":    # ended from outside mid-run (#1214), before anything reached its session file
+    os._exit(137)
 model = argv[argv.index("-m") + 1] if "-m" in argv else ""
 if os.environ.get("FAKE_TURN_MODEL"):
     # #917: the session file's turn_context for this turn, as codex-cli writes it (appended on a resume)
