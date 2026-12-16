@@ -191,3 +191,5 @@ details summary {padding:9px 0; cursor:pointer; color:var(--accent); font-weight
   .top .brand .icon {display:none}
   .toolbar button,.toolbar a {min-width:30px; padding:5px}
 }
+#projects button.more {font-weight:400; color:var(--muted); text-align:left}
+#projects button.more span {white-space:normal; overflow:visible}

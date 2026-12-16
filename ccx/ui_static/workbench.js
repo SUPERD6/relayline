@@ -22,6 +22,7 @@
   let data, detail, selected = initial?.[1] || "", project = "", filter = "all", tab = "main";
   let online = false, fetching = false, generation = 0;
   let toastId, lastIndex = "", lastList = "", force = false;
+  let idleOpen = false;                                 // projects with no recent task: folded into one line
   let job = null, saving = false;                       // the open preview; a confirmation on its way
   const drafts = new Map(), notes = new Map();          // by item key: the person's text; the last answer about it
   const t = (zh, en) => lang === "zh" ? zh : en;
@@ -216,7 +217,10 @@
     all.setAttribute("aria-pressed",!project);
     const names=new Map();
     for (const p of data.projects) names.set(p.name,(names.get(p.name)||0)+1);
-    const list = projects.map(p => {
+    // Many projects with nothing recent would push the busy ones away: fold them, unless searching or chosen.
+    const idle = p => !Object.values(p.counts).some(Boolean) && p.key!==project;
+    const folded = query || idleOpen ? [] : projects.filter(idle);
+    const list = projects.filter(p => !folded.includes(p)).map(p => {
       const b = button("","",() => choose(p.key,filter));
       b.setAttribute("aria-pressed",p.key === project); b.title = p.path;
       const active = p.counts.running || 0, count = Object.values(p.counts).reduce((a,n)=>a+n,0);
@@ -240,6 +244,14 @@
       b.append(mark,desc); return b;
     });
     if (!list.length && query) list.push(dom("p","small",t("没有匹配的项目。","No matching projects.")));
+    const idleCount = query ? 0 : projects.filter(idle).length;
+    if (idleCount && (folded.length || idleOpen)) {
+      const more = button(folded.length ? t("另外 "+idleCount+" 个项目近期没有任务","Show "+idleCount+" more projects with no recent tasks") :
+        t("收起近期没有任务的项目","Hide projects with no recent tasks"),"more",() => {
+          idleOpen = !idleOpen; sidebar(data.tasks.filter(r=>!project || r.project===project)); },"layers");
+      more.setAttribute("aria-expanded",!folded.length);
+      list.push(more);
+    }
     $("projects").replaceChildren(all,...list);
   }
   function renderList() {
@@ -378,11 +390,16 @@
     p.id = "draftError"; p.setAttribute("role","alert"); return p;
   }
   // What waits for the person: write a reply, or accept / return, after a preview. Nothing is written here.
+  const waits = r => r.status==="asks" || r.status==="stuck";
   function decision(r) {
-    const msg = r.source==="message", box=dom("div","panel"+(msg?" question":""));
+    // Only a question (asks) or a stopped thread (stuck) waits for the person; any other message may be answered.
+    const msg = r.source==="message", waiting = msg && waits(r), box=dom("div","panel"+(waiting?" question":""));
     box.id="decision";
     const draft = drafts.get(r.key) || {text:"", reason:"", revision:r.revision};
-    if (msg) box.append(dom("h2","",t("等你答复 ","Waiting for your reply to ")+name(r.to)+" · #"+r.message_id));
+    if (waiting) box.append(dom("h2","",t("等你答复 ","Waiting for your reply to ")+name(r.to)+" · #"+r.message_id));
+    else if (msg) box.append(dom("h2","",t("回复 ","Reply to ")+name(r.to)+" · #"+r.message_id),
+      dom("p","small",t("没有在等你：这是助手发出的消息，不需要你答复。想补一句可以在这里写。",
+                        "Not waiting for you: an agent's message that needs no answer. You can still add a reply here.")));
     else box.append(dom("h2","",t("等你决定","Waiting for your decision")),dom("p","small",t(...guidance[r.status])));
     const field = dom("label","field",msg ? t("你的回复","Your reply") : t("说明","Note")), input = dom("textarea");
     input.id = "draft"; field.htmlFor = "draft"; input.rows = 3; input.maxLength = 4000; input.value = draft.text;
@@ -649,7 +666,8 @@
     if (accept && Object.hasOwn(noteWhy,p.note_why)) box.append(line(t("为什么要写说明","Why a note is needed"),t(...noteWhy[p.note_why])));
     const effects = dom("ul"), ok = accept;
     const said2 = {
-      board:t("在项目留言板加一条你的回复。这个问题不再显示为等你答复。","Adds your reply to the project board. The question stops waiting for you."),
+      board:waits(p) ? t("在项目留言板加一条你的回复。这个问题不再显示为等你答复。","Adds your reply to the project board. The question stops waiting for you.") :
+                       t("在项目留言板加一条你的回复。","Adds your reply to the project board."),
       run:ok ? t("运行记录里记下：验收。","Records your verdict on the run: accepted.") : t("运行记录里记下：退回。","Records your verdict on the run: returned."),
       ledger:t("账本记一行，之后选模型时会参考。","Adds a line to the ledger, which later model choices learn from."),
       checkpoint:ok ? t("任务进度里这一步标为完成。","Marks this step done in the task checkpoint.") : t("任务进度里这一步标为失败。","Marks this step failed in the task checkpoint."),

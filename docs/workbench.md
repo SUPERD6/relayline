@@ -32,7 +32,10 @@ into the temporary demo folder, as `ccx demo` does, with two more pieces to prac
 there is written in that folder too. The server stops on its own after the page closes.
 
 - **Left: projects.** Filter by Needs me, Running, Messages, Awaiting review or Accepted. A long project list gets a
-  name and path filter. Progress counts recorded human acceptances among the visible work items; messages, superseded
+  name and path filter; projects with no recent task fold into one line until you open it (the filter still finds
+  them). A linked Git worktree (made by `git worktree add`) shows under its repository, not as a project of its own;
+  its queue and board stay its own, and replies and verdicts are written there. A broken `.git` file keeps that
+  folder apart. `--project` includes the project's linked worktrees. Progress counts recorded human acceptances among the visible work items; messages, superseded
   attempts and split parent items are not counted. Queue entries and open questions can be older than the run window.
 - **Middle: tasks.** Search by title, agent, model, run ID, queue ID or project path. Two tasks with the same title
   stay separate. On a narrow screen, choose a project first, then a task. Reloading the tab keeps the selection.
@@ -42,7 +45,8 @@ there is written in that folder too. The server stops on its own after the page 
 
 ## Reply, accept, return
 
-An item that waits for you shows a text box and its buttons: **Preview reply** under a board question; **Preview
+An item that waits for you shows a text box and its buttons: **Preview reply** under a board question (a message
+that waits for nobody, such as one agent's note to another, also offers a reply, marked as not waiting for you); **Preview
 accept** and **Preview return** under a delivery (only those its status allows: a failed check can be returned, not
 accepted). A preview writes nothing. The server reads the records again and answers exactly what it would write:
 the project, the item, to whom, your text, what happens (the records it touches), that no agent starts, and the

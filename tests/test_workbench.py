@@ -3,10 +3,12 @@ projects, synthetic records, local HTTP and `ccx` itself in-process; never a rea
 import http.client
 import json
 import os
+import shutil
 import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -805,6 +807,14 @@ def test_demo_workbench_practises_all_three_inside_the_demo_folder(tmp_path, mon
         good = next(r for r in rows if r.get("run_id") == "demo-wb-links")
         bare = next(r for r in rows if r.get("run_id") == "demo-wb-terms")
         assert "accept" in good["actions"] and bare["status"] == "unverified"
+        note = next(r for r in rows if r.get("thread") == "docs-progress")
+        assert note["status"] == "message" and note["actions"] == ["reply"]           # answerable, nobody waits
+        index = get(srv, "/api/workbench")[1]
+        names = {p["key"]: p["name"] for p in index["projects"]}
+        assert any(not any(p["counts"].values()) for p in index["projects"])          # one to fold away
+        tree = [r for r in rows if r.get("run_id") == "demo-wb-tree"]
+        if shutil.which("git"):
+            assert names[tree[0]["project"]] == demo.SHOP and sorted(names.values()) == sorted(set(names.values()))
         for row, action, text in ((ask, "reply", "Ship it"), (good, "accept", ""),
                                   (bare, "reject", "say which chapter")):
             status, preview = _wb_post(srv, "prepare", _job(row, action, text))
@@ -935,6 +945,50 @@ def test_workbench_cannot_export(tmp_path, capsys):
     assert "--workbench" in capsys.readouterr().err
 
 
+# ---------------------------------------------------------------- linked Git worktrees
+def _linked(main, name, broken=False):
+    """A folder made by `git worktree add`: its `.git` file points into the main repository's `.git/worktrees`."""
+    (main / ".git" / "worktrees" / name).mkdir(parents=True, exist_ok=True)
+    (main / ".git" / "worktrees" / name / "commondir").write_text("../..\n", encoding="utf-8")
+    tree = main / ".claude" / "worktrees" / name
+    tree.mkdir(parents=True)
+    (tree / ".git").write_text("not a gitdir line\n" if broken else
+                               f"gitdir: {main / '.git' / 'worktrees' / name}\n", encoding="utf-8")
+    return tree
+
+
+def test_linked_worktrees_show_under_their_repository_and_write_in_their_own_folder(tmp_path, desk, clerk):
+    main = tmp_path / "repo"
+    (main / ".git").mkdir(parents=True)
+    tree, broken = _linked(main, "feature"), _linked(main, "bad", broken=True)
+    _run(desk.p, main, "on-main", check={"passed": True})
+    _run(desk.p, tree, "in-tree", check={"passed": True})
+    _run(desk.p, broken, "in-broken", check={"passed": True})
+    for root, rid in ((main, "on-main"), (tree, "in-tree")):       # each folder has its own queue, both "q1"
+        queue.add(root, "piece", "brief")
+        queue.update(root, "q1", status="done", run=rid)
+    board.post(tree, "codex:aa", "all", "@person which file?", "topic")
+    data = desk.snapshot()
+    by_path = {Path(p["path"]): p for p in data["projects"]}
+    assert set(by_path) == {main.resolve(), broken.resolve()}       # one repository; a broken .git file stays apart
+    repo = by_path[main.resolve()]
+    assert repo["counts"] == {"review": 2, "asks": 1} and repo["progress"] == {"total": 2, "accepted": 0}
+    rows = {r.get("run_id") or "message": r for r in data["tasks"]}
+    assert rows["on-main"]["project"] == rows["in-tree"]["project"] == rows["message"]["project"] == repo["key"]
+    assert rows["in-broken"]["project"] == by_path[broken.resolve()]["key"]
+    assert len({r["key"] for r in data["tasks"]}) == len(data["tasks"]) == 4
+    assert {r["run_id"] for r in Desk(desk.p, main, 7).snapshot()["tasks"] if r.get("run_id")} == {"on-main", "in-tree"}
+    # Writes go where the records are: the worktree's own queue and board, never the main repository's.
+    before = queue.load(main)["items"]["q1"]
+    preview = clerk.prepare(_job(rows["in-tree"]))
+    assert preview["path"] == str(tree.resolve()) and f"--cwd {ui._q(str(tree.resolve()))}" in preview["cmd"]
+    clerk.confirm({"nonce": preview["nonce"]})
+    assert queue.load(tree)["items"]["q1"]["verdict"] is True and queue.load(main)["items"]["q1"] == before
+    answer = clerk.prepare(_job(_find(desk, source="message"), "reply", "the second one"))
+    clerk.confirm({"nonce": answer["nonce"]})
+    assert board.entries(tree)[-1]["text"] == "the second one" and not board.entries(main)
+
+
 @pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for the workbench smoke")
 def test_workbench_in_browser_replies_accepts_and_returns_only_on_confirm(tmp_path, desk):
     from test_ui_runs import HeadlessBrowser
@@ -942,9 +996,15 @@ def test_workbench_in_browser_replies_accepts_and_returns_only_on_confirm(tmp_pa
     _run(desk.p, root, "one", check={"passed": True})
     _run(desk.p, other, "two", check={"passed": True})
     asked = board.post(root, "codex:one", "all", "@person proceed?", "topic")
+    board.post(other, "codex:two", "claude:lead", "built, tests pass", "notice")      # a note: nobody waits
+    cat = projects.store(desk.p)
+    cat.parent.mkdir(parents=True, exist_ok=True)
+    cat.write_text(json.dumps({"projects": [{"path": str(tmp_path / f"idle{i}"), "name": f"idle{i}"}
+                                            for i in range(3)]}), "utf-8")
     tasks = desk.snapshot()["tasks"]
     keys = {r.get("run_id"): r["key"] for r in tasks}
-    question = next(r["key"] for r in tasks if r.get("source") == "message")
+    question = next(r["key"] for r in tasks if r.get("status") == "asks")
+    note = next(r["key"] for r in tasks if r.get("status") == "message")
     written = (desk.p.hub, root / ".ccx", other / ".ccx")           # the only places a confirmation may write
 
     def elsewhere():
@@ -972,9 +1032,24 @@ def test_workbench_in_browser_replies_accepts_and_returns_only_on_confirm(tmp_pa
         b.call("Page.navigate", {"url": srv.url})
         b.wait_for("!!document.querySelector('#decision')")
         assert b.evaluate("/^#task=[0-9a-f]{32}$/.test(location.hash) && !location.search")
-        assert b.evaluate("document.querySelectorAll('#projects button').length") == 3
-        # Reply: the preview names the question and writes nothing; the confirmation writes one board message.
+        # Projects with no recent task fold into one line; it opens on a click, and the search finds them anyway.
+        assert b.evaluate("document.querySelectorAll('#projects button').length") == 4
+        fold = "document.querySelector('#projects button.more')"
+        assert b.evaluate(f"{fold}.getAttribute('aria-expanded')") == "false"
+        assert not b.evaluate("document.querySelector('#projects').innerText.includes('idle1')")
+        b.evaluate(f"{fold}.click()")
+        b.wait_for("document.querySelector('#projects').innerText.includes('idle1')")
+        assert b.evaluate(f"{fold}.getAttribute('aria-expanded')") == "true"
+        b.evaluate(f"{fold}.click()")
+        b.wait_for("!document.querySelector('#projects').innerText.includes('idle1')")
+        # A message that waits for nobody offers a reply but never says it waits for you.
+        open_task(note)
+        assert not b.evaluate("document.querySelector('#decision').classList.contains('question')")
+        heading = b.evaluate("document.querySelector('#decision h2').innerText")
+        assert "等你答复" not in heading and "Waiting" not in heading
         open_task(question)
+        assert b.evaluate("document.querySelector('#decision').classList.contains('question')")
+        # Reply: the preview names the question and writes nothing; the confirmation writes one board message.
         shown = preview("reply", "yes, go on")
         assert f"#{asked['id']}" in shown and "yes, go on" in shown
         assert _files(desk.p.hub) == hub_before and len(board.entries(root)) == 1
