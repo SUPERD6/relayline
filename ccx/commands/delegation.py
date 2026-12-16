@@ -895,12 +895,20 @@ def cmd_plan(a) -> int:
     return int(sp.main(a.args) or 0)
 
 
+def _namecheck_say(text: str) -> None:
+    """A line of `ccx namecheck`'s text output: control characters as spaces, and what UTF-8 cannot hold in
+    backslash form."""
+    from ..printed import spaced
+    print(spaced(text).encode("utf-8", "backslashreplace").decode("utf-8"))
+
+
 def cmd_namecheck(a) -> int:
     """The static undefined-name check by hand: a run's changes (what fail mode ran), the working tree's changes
     since --base, or whole files. Exit 1 on a hit."""
     from .. import namecheck as nck
     from ..review import _git
     from ..workspace import run_snapshot
+    unread = 0                                  # files not opened, so not counted in res["files"]
     if a.files:
         res: dict = {"hits": [], "files": 0}
         for f in a.files:
@@ -908,6 +916,7 @@ def cmd_namecheck(a) -> int:
                 data = Path(f).read_bytes()
             except OSError as e:
                 res.setdefault("not_checked", []).append(f"{f}: {e.strerror or e}")
+                unread += 1
                 continue
             res["files"] += 1
             hits, why = nck.check_source(data, f)
@@ -926,13 +935,23 @@ def cmd_namecheck(a) -> int:
             return 2
         res = nck.scan(cwd, {"repo": top, "base": a.base, "untracked": []})
     for h in res["hits"]:
-        print(nck.line(h))
+        _namecheck_say(nck.line(h))
     if a.json:
         _out(res)
     elif res.get("skipped"):
-        print(f"namecheck: not checked: {res['skipped']}")
-    elif not res["hits"]:
-        print(f"namecheck: no undefined names ({res['files']} file{'s' if res['files'] != 1 else ''})")
+        _namecheck_say(f"namecheck: not checked: {res['skipped']}")
+    else:
+        missed = res.get("not_checked") or []
+        for m in missed:
+            _namecheck_say(f"namecheck: not checked: {m}")
+        full = not a.files and len(missed) == nck.NOT_CHECKED_MAX      # then how many were checked is unknown
+        if full:
+            print(f"namecheck: that list stops at {nck.NOT_CHECKED_MAX} files; more may not have been checked")
+        if not res["hits"]:
+            if not missed:
+                print(f"namecheck: no undefined names ({res['files']} file{'s' if res['files'] != 1 else ''})")
+            elif not full and res["files"] > len(missed) - unread:
+                print("namecheck: no undefined names in the files that were checked")
     return 1 if res["hits"] else 0
 
 

@@ -72,6 +72,7 @@ KNOWN = _BUILTINS_FIXED | frozenset(dir(builtins)) | MODULE_NAMES | INJECTED
 _FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _COMPS = {ast.ListComp: "listcomp", ast.SetComp: "setcomp", ast.DictComp: "dictcomp", ast.GeneratorExp: "genexpr"}
 _TRY = tuple(t for t in (ast.Try, getattr(ast, "TryStar", None)) if t)
+NOT_CHECKED_MAX = 10          # how many unchecked files `scan` lists
 
 
 def mode(req=None, cfg: dict | None = None) -> str:
@@ -384,7 +385,7 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
         if why:
             notes.append(f"{n}: {why}")
     if notes:
-        out["not_checked"] = notes[:10]
+        out["not_checked"] = notes[:NOT_CHECKED_MAX]
     out["hits"] = out["hits"][:20]
     out["ms"] = round((time.perf_counter() - t0) * 1000, 1)
     return out
