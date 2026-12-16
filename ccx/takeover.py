@@ -27,6 +27,7 @@ import re
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -463,17 +464,50 @@ def commit(p) -> None:
     if not rec:
         return
     try:
-        from .ability import _lock, _write
-        with _lock(p, name="takeover.lock", timeout=1.0):
+        with _locked(p):
             now = time.time()
             d = {k: v for k, v in _seen(p).items()
                  if isinstance(v, dict) and isinstance(v.get("at"), (int, float)) and now - v["at"] < SEEN_DAYS * 86400}
             key = rec.pop("key")
             d[key] = {**rec, "at": now}
             d = dict(sorted(d.items(), key=lambda kv: kv[1]["at"])[-SEEN_MAX:])
-            _write(_seen_file(p), json.dumps(d))
+            f = _seen_file(p)
+            tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(d), encoding="utf-8")
+            os.replace(tmp, f)
     except Exception as e:  # noqa: BLE001 — never break session start
         hooktimeout.note(e, "takeover seen")
+
+
+@contextmanager
+def _locked(p, timeout: float = 1.0):
+    """An OS lock around the read-change-write of the seen file (two sessions starting at once); a crash releases
+    it. Small on purpose: ccx.ability's lock costs ~0.3 s of imports inside the session-start time limit."""
+    p.state.mkdir(parents=True, exist_ok=True)
+    with open(p.state / "takeover.lock", "a+b") as fh:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fh.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("takeover seen file is busy")
+                time.sleep(0.02)
+        try:
+            yield
+        finally:
+            fh.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 def took_over_from(p, agent: str, session: str) -> dict | None:
@@ -549,7 +583,7 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
     _pending = {"key": key, "from": other, "session": sid, "by": me, "by_session": str(hook.get("session_id") or "")}
     lang = current(p)
     cmd = f"ccx handoff --from-transcript {other}" + (f" --session {sid}" if _SESSION_ID.fullmatch(sid or "") else "") \
-        + " --print"
+        + f" --to {me} --print"
     params = dict(other=other, ago=_ago(age, lang), ask=_quote(st["ask"]) or "?", cmd=cmd)
     if v == "stopped":
         return say("hint_takeover", p, lang=lang, why=say(f"takeover_why_{st['why'] or 'error'}", p, lang=lang),

@@ -19,8 +19,6 @@ def cmd_handoff(a) -> int:
     import io
     here = Path(a.cwd).resolve() if getattr(a, "cwd", None) else Path.cwd()     # --cwd: ccx ui's switch-lead button
     root = project.find_root(here) or learn.cp_root(here)
-    if not a.to and not getattr(a, "print", False):        # argparse's own words from when --to was required
-        raise ValueError("the following arguments are required: --to (or --from-transcript ... --print)")
     by = a.by or a.from_transcript or _caller(None)    # from a transcript, the old lead is the one handing off
     if by == "user":
         raise ValueError("say who hands off: --by claude|codex|gemini")
@@ -99,7 +97,7 @@ def _printed(text: str, agent: str, f: Path) -> str:
     if before and before.get("from") and before.get("session"):
         text += (f"\n\n## Before this session\nIt was opened after {before['from']} session {before['session']} "
                  f"stopped mid-task; the original goal may be there: `ccx handoff --from-transcript {before['from']} "
-                 f"--session {before['session']} --print`")
+                 f"--session {before['session']} --to any --print`")
     return head + text
 
 
@@ -570,8 +568,8 @@ def register(sub) -> None:
     ho.add_argument("text", nargs="*", help="the handoff text (or --file); empty = write the template")
     # a lead is a tool: `deepseek` names DeepSeek's own agent, dsh (what the page calls "DeepSeek (dsh)"). Only here:
     # `ccx run --to deepseek` stays the deepseek provider (Claude Code on DeepSeek's API), as before
-    ho.add_argument("--to", type=lead_name, choices=[*DELEGATE_AGENTS, "any"],
-                    help="the incoming lead (deepseek = dsh); required unless --print")
+    ho.add_argument("--to", type=lead_name, choices=[*DELEGATE_AGENTS, "any"], required=True,
+                    help="the incoming lead (deepseek = dsh)")
     ho.add_argument("--by", type=lead_name, choices=list(DELEGATE_AGENTS), help="the outgoing lead (deepseek = dsh)")
     ho.add_argument("--file")
     ho.add_argument("--next", action="append", help="a next task; repeat. Creates a task-checkpoint plan")
@@ -580,8 +578,8 @@ def register(sub) -> None:
                     help="assemble the handoff by code from that lead's newest session file in this folder "
                          "(for when it can't write one: quota out, crashed, window closed)")
     ho.add_argument("--print", action="store_true", help="with --from-transcript: print the assembled handoff and "
-                    "write nothing (no handoff file, no suggested notes; --to not needed): for taking over a stopped "
-                    "session")
+                    "write nothing (no handoff file, no suggested notes, never a model): for the lead taking over a "
+                    "stopped session")
     adv.add_argument("--session", help="with --from-transcript: a specific session id instead of the newest")
     adv.add_argument("--no-model", action="store_true", help="with --from-transcript: code only; when the code "
                      "can't read the session file's format, don't fall back to a routed sub-agent reading it")

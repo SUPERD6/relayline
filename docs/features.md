@@ -619,7 +619,7 @@ continue), or has no finish mark at all ("crashed, closed, or still running": re
 is stopped before changing files). A finished turn, a turn the person stopped (Esc / Ctrl+C), one waiting on the
 person's answer, one that only read files, and a stop older than 72 hours say nothing. The notice quotes the person's
 last request there (redacted, one line, marked as data) and gives one read-only command:
-`ccx handoff --from-transcript <tool> --session <id> --print` (assembles goal, plan, last messages, changed files and
+`ccx handoff --from-transcript <tool> --session <id> --to <this tool> --print` (assembles goal, plan, last messages, changed files and
 git state; writes nothing, never starts a model). Shown once per stopped turn, only when a conversation starts
 (`startup` / `clear`, not `resume` / `compact`), not at all when a handoff or relay notice already covers it; a
 sub-agent never sees it. This passes the person's words from one vendor's session to the other's model; switch it

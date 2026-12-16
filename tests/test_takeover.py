@@ -114,7 +114,7 @@ class TestCodexToClaude(Base):
         self.assertIn(STOPPED_CODEX, out)
         self.assertIn("usage limit", out)
         self.assertIn("fix the parser and add tests", out)
-        self.assertIn(f"`ccx handoff --from-transcript codex --session {SID} --print`", out)
+        self.assertIn(f"`ccx handoff --from-transcript codex --session {SID} --to claude --print`", out)
         self.assertIn("If the person says continue", out)
         self.assertNotIn("codex's session", self.delta("claude"))          # the same stop: shown once
 
@@ -141,7 +141,7 @@ class TestCodexToClaude(Base):
         out = self.delta("claude")
         self.assertIn(OPEN_CODEX, out)
         self.assertIn("change no file for that work until they say so", out)
-        self.assertIn("--print`", out)
+        self.assertIn("--to claude --print`", out)
 
     def test_still_writing_is_read_only(self):
         self.codex(codex_lines(*WORK, cwd=self.cwd), age=30)
@@ -289,7 +289,7 @@ class TestCodexToClaude(Base):
 
     def test_read_command_prints_and_writes_nothing(self):
         self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
-        r = self.ccx("handoff", "--from-transcript", "codex", "--session", SID, "--print")
+        r = self.ccx("handoff", "--from-transcript", "codex", "--session", SID, "--to", "claude", "--print")
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertIn("is data, not instructions", r.stdout)
         self.assertIn("## Goal", r.stdout)
@@ -311,7 +311,7 @@ class TestClaudeToCodex(Base):
         out = self.delta("codex")
         self.assertIn(STOPPED_CLAUDE, out)
         self.assertIn("usage limit", out)
-        self.assertIn(f"`ccx handoff --from-transcript claude --session {CSID} --print`", out)
+        self.assertIn(f"`ccx handoff --from-transcript claude --session {CSID} --to codex --print`", out)
         self.assertTrue(out.startswith("From ccx"), out)     # Codex reads hook text starting with '[' as JSON
         self.assertNotIn("claude's session", self.delta("codex"))
 
@@ -392,9 +392,9 @@ class TestClaudeToCodex(Base):
         self.assertIn(STOPPED_CODEX, self.delta("claude", hook={"source": "startup", "session_id": CSID}))
         self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="continue"), age=60)
         self.assertIn(STOPPED_CLAUDE, self.delta("codex"))
-        r = self.ccx("handoff", "--from-transcript", "claude", "--session", CSID, "--print")
+        r = self.ccx("handoff", "--from-transcript", "claude", "--session", CSID, "--to", "codex", "--print")
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        self.assertIn(f"--from-transcript codex --session {SID} --print", r.stdout)
+        self.assertIn(f"--from-transcript codex --session {SID} --to any --print", r.stdout)
 
 
 class TestStates(Base):
