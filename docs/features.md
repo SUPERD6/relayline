@@ -342,7 +342,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    reading `check`, `kind`, review and outstanding work; `ok=true` alone never establishes it.
    The P4-only wrapper also puts the headline first in execution-ok task receipts; see the
    [eight-receipt audit](research/2026-11-05-receipt-audit.md).
-   The receipt (whole and one-line), `ccx show`, `ccx autonomy merge`, `ccx q accept` (each refused or planned
+   Every receipt (whole and one-line, `ccx batch` results included), `ccx show`, `ccx autonomy merge`, `ccx q accept` (each refused or planned
    piece) and the rows of `ccx q run` / `q resume` also carry `assessment` (#1134), read from the run record when
    shown and never written back: `{"version": 1, "execution", "delivery", "check", "review", "decision",
    "revision"}`, the same seven keys as `ccx/assessment.py`'s `assess` (`revision` is `same` / `changed` only where

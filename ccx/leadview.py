@@ -130,9 +130,11 @@ def receipt_outcome(res: dict) -> str:
 
 def receipt_headline(res: dict) -> str:
     """Display cue only: execution ok is not acceptance. Keep JSON values and gates intact.
-    #1134: where the receipt carries `assessment` (assessment.assess of its run record), each cue is taken from it
-    as well as from the receipt's own fields, the stricter of the two: DONE needs both to say the check (or the
-    review) passed. A receipt without one is read from its own fields, as before."""
+    #1134: where the receipt carries `assessment` (assessment.assess of its run record), a failed or broken check,
+    a run still going or stopped and a self-written check are read from it as well as from the receipt's own
+    fields, and DONE needs both to say the check (or the review) passed: the stricter of the two. A review kind
+    without a review verdict stays FAILED (its ok is false), as #848 has it. A receipt without an assessment is
+    read from its own fields, as before."""
     check = res.get("check") or {}
     review = res.get("review") or {}
     a = res.get("assessment") if isinstance(res.get("assessment"), dict) else None
@@ -142,9 +144,9 @@ def receipt_headline(res: dict) -> str:
         return "CHECK_BROKEN"
     if res.get("kind") == "check_failed" or check.get("passed") is False or said.get("check") == "failed":
         return "CHECK_FAILED"
-    if res.get("kind") == "user_stopped" or said.get("execution") == "stopped":   # #848: the person stopped it;
-        return "STOPPED"                                                          # a failed check above still shows
-    if (res.get("review") or {}).get("verdict") in ("issues", "fail") or said.get("review") == "issues":
+    if res.get("kind") == "user_stopped":          # #848: the person stopped it; a failed check above still shows
+        return "STOPPED"
+    if (res.get("review") or {}).get("verdict") in ("issues", "fail"):
         return "REVIEW_ISSUES"
     status = receipt_status(res)
     if status not in ("partial", "blocked", "failed", "stopped", "running") and said.get("execution") == "running":
@@ -152,7 +154,9 @@ def receipt_headline(res: dict) -> str:
     if status in ("partial", "blocked", "failed", "stopped", "running"):
         return status.upper()
     if not res.get("ok"):
-        return "FAILED"
+        return "FAILED"            # #848: a stop other than `ccx stop`, a review kind: ok is false, so FAILED
+    if said.get("execution") == "stopped":
+        return "STOPPED"
     if res.get("kind") == "ok_self_checked" or check.get("basis") or said.get("check") == "self_checked":
         return "SELF_CHECKED"
     namecheck = res.get("namecheck") or {}

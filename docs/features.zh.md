@@ -219,7 +219,7 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
    `status` 是子智能体报告加已有收据调整，也不代表独立正确性判定。验收须看 `check`、`kind`、审查和未完成事项，
    不能仅凭 `ok=true` 接受。P4 专用包装器也在执行成功的任务收据最前加入标签，见
    [8 单收据核查](research/2026-11-05-receipt-audit.zh.md)。
-   回执（完整和一行的）、`ccx show`、`ccx autonomy merge`、`ccx q accept`（每个被拒或计划合入的块）以及
+   所有回执（完整和一行的，含 `ccx batch` 的每条结果）、`ccx show`、`ccx autonomy merge`、`ccx q accept`（每个被拒或计划合入的块）以及
    `ccx q run` / `q resume` 的每行结果还带 `assessment` 字段（#1134）：显示时从运行记录现算，不写回记录，
    内容是 `{"version": 1, "execution", "delivery", "check", "review", "decision", "revision"}`，和
    `ccx/assessment.py` 里 `assess` 的七个键相同（只有已经读过工作树指纹的命令，比如合并预览，`revision` 才会是

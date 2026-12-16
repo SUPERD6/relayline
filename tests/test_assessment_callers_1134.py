@@ -20,6 +20,9 @@ DONE = {"run_id": "r1", "to": "codex", "tier": "T1", "attempts": [{"model": "m",
         "check": {"cmd": "pytest -q", "passed": True, "exit": 0}, "review": {"verdict": "pass", "by": "claude"}}
 
 
+EDITED = {"basis_changed": True, "edited": ["tests/test_a.py"]}     # a check on tests the sub-agent edited
+
+
 def run(**kw):
     """DONE with some fields replaced; None removes one."""
     rec = {**DONE, **kw}
@@ -76,7 +79,7 @@ def test_why_stop_reads_what_assess_gives():
 @pytest.mark.parametrize("rec, settled", [
     (DONE, ("done", None)),
     (run(check=None, review=None), ("done", None)),                    # no evidence asked for, as before
-    (run(check={"cmd": "x", "passed": True, "exit": 0, "covers": {"basis_changed": True}}), ("done", None)),
+    (run(check={"cmd": "x", "passed": True, "exit": 0, "covers": EDITED}), ("done", None)),
     (run(kind="ok_self_checked"), ("done", None)),
     (run(review={"verdict": "not-run", "error": "x"}), ("done", None)),
     (run(kind="check_failed", check={"cmd": "x", "passed": False, "exit": 1}), ("failed", None)),
@@ -214,7 +217,7 @@ def test_one_reason_each_where_the_records_fields_said_it_already(tmp_path, chan
 
 def test_a_check_on_edited_tests_still_merges_as_before(tmp_path):
     repo, run_id = repo_with_run(tmp_path)
-    rewrite(run_id, check={"cmd": "true", "passed": True, "exit": 0, "covers": {"basis_changed": True}})
+    rewrite(run_id, check={"cmd": "true", "passed": True, "exit": 0, "covers": EDITED})
     out = autonomy.merge(paths(), run_id, L2)
     assert out["assessment"]["check"] == "weak" and out["can_merge"], out.get("why_not")
 
@@ -230,7 +233,7 @@ class TestAcceptReadsTheAssessment(AcceptEnv):
     def test_table(self):
         cases = [
             ({}, False, None),
-            ({"check": {"cmd": "x", "passed": True, "covers": {"basis_changed": True}}}, False, None),   # kept
+            ({"check": {"cmd": "x", "passed": True, "covers": EDITED}}, False, None),   # kept
             ({"kind": "ok_self_checked", "check": {"cmd": "x", "passed": True, "covers": {"self_authored": True}}},
              False, None),                                                                          # kept
             ({"review": {"verdict": "pass"}, "check": None}, False, None),

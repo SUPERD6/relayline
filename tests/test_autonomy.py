@@ -340,7 +340,7 @@ def test_a_resumed_upstream_run_counts_only_the_sub_agents_change(tmp_path):
     repo, run_id = repo_behind_upstream(tmp_path)
     p = paths()
     first = json.loads((p.runs / run_id / "run.json").read_text(encoding="utf-8"))
-    resumed = write_rec("20261116-000100-up02", ok=True, kind=None, state="done", cwd=first["cwd"], label="add ys",
+    resumed = write_rec("20261116-000100-up02", ok=True, kind=None, state="finished", result={"status": "done"}, cwd=first["cwd"], label="add ys",
                         check=first["check"], review=first["review"], checked_tree=first["checked_tree"],
                         resumed_from=run_id)
     out = autonomy.merge(p, resumed["run_id"], L2)
@@ -358,7 +358,7 @@ def resume_of(run_id, new_id, **extra):
     if start.exists():
         (paths().runs / new_id).mkdir(parents=True, exist_ok=True)
         (paths().runs / new_id / "undo.json").write_text(start.read_text(encoding="utf-8"), encoding="utf-8")
-    return write_rec(new_id, ok=True, kind=None, state="done", cwd=first["cwd"], label=first["label"],
+    return write_rec(new_id, ok=True, kind=None, state="finished", result={"status": "done"}, cwd=first["cwd"], label=first["label"],
                      check=first["check"], review=first["review"], checked_tree=first["checked_tree"],
                      resumed_from=run_id, **extra)
 
