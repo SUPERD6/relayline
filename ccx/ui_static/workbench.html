@@ -62,6 +62,12 @@
     <section id="detail" tabindex="-1"></section>
   </main>
   <div id="toast" role="status" hidden></div>
+  <dialog id="confirm" aria-labelledby="confirmTitle" aria-describedby="preview">
+    <h2 id="confirmTitle"></h2>
+    <div id="preview"></div>
+    <p id="confirmError" role="alert"></p>
+    <div class="actions"><button id="cancel" class="outline" autofocus></button><button id="commit" class="primary"></button></div>
+  </dialog>
   <noscript>Enable JavaScript to use the local workbench. 请启用 JavaScript 使用本机工作台。</noscript>
 </body>
 </html>

@@ -34,6 +34,22 @@ def _project(root: Path) -> str:
     return _digest(os.path.normcase(str(root)))
 
 
+def _group(home: Path) -> Path:
+    """The repository a linked Git worktree (`git worktree add`) belongs to, for showing and counting only.
+
+    `home` is where a run's queue and board live (`ui.project_root`), and every read or write still uses it. A
+    submodule, a bare repository's worktree or a broken `.git` file keeps its own folder: one entry, never the page.
+    """
+    try:
+        if (home / ".git").is_file():
+            repo = workbench_history._owner(home)
+            if repo != home and (repo / ".git").is_dir():
+                return repo
+    except (OSError, ValueError, UnicodeDecodeError, RuntimeError):    # RuntimeError: a symlink loop (3.11, 3.12)
+        pass
+    return home
+
+
 def _number(n):
     return n if ledger._is_finite_num(n) else None
 
@@ -209,10 +225,15 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
                  after=_dict(undo.get("after")))
 
 
+def thread_messages(es) -> list[dict]:
+    """The board lines the workbench lists, and the only ones its reply check compares: conversation messages with
+    a thread, a sender and an addressee (a run's own start and finish notes are not)."""
+    return [e for e in es if isinstance(e, dict) and isinstance(e.get("thread"), str) and e["thread"]
+            and e.get("kind") != "run" and isinstance(e.get("from"), str) and isinstance(e.get("to"), str)]
+
+
 def _threads(rd, root, since, cfg):
-    es = [e for e in ui.board_entries(rd, root)
-          if isinstance(e.get("thread"), str) and e["thread"] and e.get("kind") != "run"
-          and isinstance(e.get("from"), str) and isinstance(e.get("to"), str)]
+    es = thread_messages(ui.board_entries(rd, root))
     counts = Counter(e["id"] for e in es)
     waits = {w["id"]: w["kind"] for w in ui._waits(rd, root, es, cfg)}
     threads = defaultdict(list)
@@ -341,6 +362,12 @@ def collect(rd: ui.Reader, project: Path | None, days: float, now=None):
     since = now - days * 86400
     cfg, demo = rd.cfg(), is_demo(rd.p)
     scope = project.resolve() if project else None
+    groups = {}
+
+    def group(home):
+        if home not in groups:
+            groups[home] = _group(home)
+        return groups[home]
     scratch = ui.scratch_roots(rd.p)
     catalog = ui._catalog(rd)
     roots = {scope} if scope else {r for r in catalog if demo or not ui.is_scratch(r, scratch)}
@@ -361,14 +388,14 @@ def collect(rd: ui.Reader, project: Path | None, days: float, now=None):
             found = _read_run(rd, d.name, scratch, demo, locations, record)
             if found:
                 observed[d.name] = found
-            if found and recent and (not scope or found[0] == scope):
+            if found and recent and (not scope or group(found[0]) == group(scope)):
                 roots.add(found[0])
                 runs[found[0]][d.name] = found[1]
         except (FileNotFoundError, NotADirectoryError):
             continue
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             incomplete += 1
-    entries, projects, visible = {}, [], {}
+    entries, shown, visible = {}, {}, {}
     for root in sorted(roots):
         rows = []
         qfile = queue.qdir(root) / "queue.jsonl"
@@ -410,11 +437,20 @@ def collect(rd: ui.Reader, project: Path | None, days: float, now=None):
             rows.extend(_threads(rd, root, since, cfg))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             incomplete += 1
-        meta = catalog.get(root, {})
-        projects.append({"key": _project(root), "name": meta.get("name") or root.name or str(root),
-                         "path": str(root), "last": max((t.row["at"] or 0 for t in rows), default=0),
-                         "counts": dict(Counter(t.row["status"] for t in rows)), "progress": progress})
+        # Linked worktrees of one repository show as that repository; row keys and writes keep their own folder.
+        home = group(root)
+        meta = catalog.get(home) or catalog.get(root) or {}
+        one = shown.setdefault(home, {"key": _project(home), "name": meta.get("name") or home.name or str(home),
+                                      "path": str(home), "last": 0, "counts": Counter(),
+                                      "progress": {"total": 0, "accepted": 0}})
+        one["last"] = max(one["last"], max((t.row["at"] or 0 for t in rows), default=0))
+        one["counts"].update(t.row["status"] for t in rows)
+        for k in ("total", "accepted"):
+            one["progress"][k] += progress[k]
+        for e in rows:
+            e.row["project"], e.row["home"] = one["key"], str(root)        # home: where its queue and board are
         entries.update((e.row["key"], e) for e in rows)
+    projects = [{**one, "counts": dict(one["counts"])} for one in shown.values()]
     projects.sort(key=lambda p: (-p["last"], p["name"].casefold()))
     tasks = sorted((e.row for e in entries.values()), key=lambda t: (ORDER.index(t["status"]), -(t["at"] or 0)))
     return {"version": 1, "generated": now, "demo": demo, "lang": ui.ui_lang(cfg), "days": days,

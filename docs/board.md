@@ -87,7 +87,9 @@ Two kinds of to-do join the overview's list (`#/all`; the home map shows them to
 - a thread **stopped by the machine-message cap**: `board.max_machine_turns` (6) machine messages in a row with no
   person in between (the same count `ccx say` refuses on); it clears once a person speaks, by the board's rules (a
   board message from the person, or a turn the person typed in one of that thread's sessions);
-- a message that **asks the person** (`@person`), until the person writes in that thread.
+- a message that **asks the person** (`@person`), until the person answers it: a reply to that message
+  (`ccx reply <id>`, the page's reply box, the workbench) answers that one question only; a plain message from
+  the person in the thread (`ccx say`) answers every question before it.
 
 Only messages within the `ccx ui --days` window (7 days by default) count as to-dos; older threads still show on the
 page.
@@ -100,7 +102,11 @@ characters: a longer one is refused, never cut. It is written by ccx's board cod
 `via: ui`, exactly as you typed it (only leading and trailing blank space is dropped, as `ccx say` does); it is never
 run, no command line or shell is involved. Writing as the person resets the machine-message count, so a stopped
 thread may go on. The page sends only the project id, thread, message id and text; the server finds the board
-itself. `<hub>/ccx/ui-actions.jsonl` gets one line per reply (thread, id, length; not the text).
+itself. `<hub>/ccx/ui-actions.jsonl` gets one line per reply (thread, id, length; not the text). Because a reply answers
+only the message it replies to (decision 2026-12-15), a reply to a thread's last message leaves an earlier
+`@person` question in it waiting; answer that one directly, or write a plain message with `ccx say`. In an older
+thread where `ccx reply` answered a later message, an earlier question shows as waiting again for the same reason.
+The [workbench](workbench.md) replies to the question itself.
 
 ## Delegations on the board
 

@@ -1,5 +1,7 @@
-/* Experimental, read only: this page shows records and changes nothing (no reply, verdict or other write).
-   No HTML from tasks, messages or a server error is interpreted as markup. One local tab, one token. */
+/* Experimental. It shows records; three things write one: a reply to a board question, an accept, a return. Each is
+   previewed first (the server says exactly what it would write) and written on a second click; nothing starts an
+   agent. A draft stays in this tab when the record changes under it. No HTML from tasks, messages or a server error
+   is interpreted as markup. One local tab, one token. */
 "use strict";
 (() => {
   const $ = id => document.getElementById(id);
@@ -20,6 +22,9 @@
   let data, detail, selected = initial?.[1] || "", project = "", filter = "all", tab = "main";
   let online = false, fetching = false, generation = 0;
   let toastId, lastIndex = "", lastList = "", force = false;
+  let idleOpen = false;                                 // projects with no recent task: folded into one line
+  let job = null, saving = false;                       // the open preview; a confirmation on its way
+  const drafts = new Map(), notes = new Map();          // by item key: the person's text; the last answer about it
   const t = (zh, en) => lang === "zh" ? zh : en;
   const statuses = {
     asks:["等你答复","Needs reply","warm","message"], stuck:["等你决定","Needs input","warm","message"],
@@ -104,13 +109,76 @@
     offline:["无法连接本机服务，显示的是上次记录。请刷新或重新启动工作台。","Cannot reach the local service. Showing the last snapshot. Refresh or restart."]
   };
   const errorText = e => t(...(Object.hasOwn(errors,e.message) ? errors[e.message] : errors.offline));
-  async function request(path) {
+  async function request(path, body) {
     if (!token) throw Error("token");
-    const response = await fetch(path, {cache:"no-store", headers:{"X-CCX-Token":token}}), result = await response.json();
-    // The server answered: an error it names (changed, token) or one it does not (server), never "offline".
-    if (!response.ok) throw Error(Object.hasOwn(errors,result.error) ? result.error : "server");
+    const init = {cache:"no-store", headers:{"X-CCX-Token":token}};
+    if (body) Object.assign(init, {method:"POST", body:JSON.stringify(body),
+                                   headers:{...init.headers, "Content-Type":"application/json"}});
+    const response = await fetch(path, init), result = await response.json();
+    // The server answered: an error it names (changed, token, a write's refusal) or one it does not (server).
+    if (!response.ok) {
+      const known = Object.hasOwn(errors,result.error) || Object.hasOwn(refusals,result.error);
+      const e = Error(known ? result.error : "server"); e.info = result; throw e;
+    }
     return result;
   }
+  // Why a write was refused or is unknown, in words; nothing was written unless it says so.
+  const refusals = {
+    changed:["预览之后这条记录变了（新一轮尝试、别的窗口已处理、讨论里有了新消息等）。什么也没写，草稿还在；请看最新记录，需要的话重新预览。",
+             "This record changed after the preview (a newer attempt, another window, a new message). Nothing was written and your draft is kept: check the latest record and preview again if needed."],
+    workspace_changed:["预览之后工作区里的文件变了。什么也没写。请重新预览，看清现在的版本再决定。",
+                       "Files in the workspace changed after the preview. Nothing was written. Preview again to see the current version."],
+    workspace_unknown:["预览时比较过工作区，确认时没法再比较（git 没在时限内回答）。什么也没写。请重新预览。",
+                       "The workspace was compared at the preview but could not be compared now (git did not answer in time). Nothing was written: preview again."],
+    workspace_unknown_preview:["预览时没能比较工作区，现在比出来了。什么也没写。请重新预览，看清现在的版本再决定。",
+                               "The workspace could not be compared at the preview; now it can. Nothing was written: preview again to see the current version."],
+    queue_busy:["这个队列正在运行（ccx q run）。等它停下再验收或退回，免得和它同时写。什么也没写。",
+                "This queue is running (ccx q run). Decide after it stops so the two do not write at once. Nothing was written."],
+    expired:["这次确认已过期或已经用过（预览后 2 分钟内有效）。什么也没写，请重新预览。",
+             "This confirmation expired or was already used (it lasts 2 minutes). Nothing was written: preview again."],
+    stale:["这个预览已失效。它之前可能已经写过：请先看记录（刷新后看这条的状态），需要的话再重新预览。",
+           "This preview is no longer valid. It may have been written before: check the records first (refresh), then preview again if needed."],
+    in_progress:["这次确认正在写入，请稍等。","This confirmation is being written. Please wait."],
+    busy:["另一个窗口正在写入。什么也没写，请过几秒再试。","Another window is writing. Nothing was written: try again in a few seconds."],
+    too_many:["没确认的预览太多。先确认或取消一些，过两分钟再试。","Too many open previews. Confirm or cancel some, or wait two minutes."],
+    text_required:["请先写下回复内容或退回原因。","Write your reply, or what should change, first."],
+    too_long:["最多 4000 个字符。什么也没写，也没有截断。","At most 4,000 characters. Nothing was written or cut."],
+    note_required:["验收前请写下你核对了什么。","Before accepting, write what you checked."],
+    bad_request:["请求格式不对，什么也没写。请刷新页面再试。","The request was malformed. Nothing was written: refresh and try again."],
+    origin:["只能从这个页面写。请从启动命令给出的链接打开。","Writes only come from this page. Open the link from the launch command."],
+    queue_not_updated:["决定已写进运行记录，队列条目没更新：写入时它被别的地方改了。请刷新后再看。",
+                       "The verdict is in the run record; the queue item was not updated (something else changed it meanwhile). Refresh and look again."],
+    receipt_unknown:["没法确认写没写成。请先看记录（刷新后看这条的状态，或在命令行用 ccx show、ccx board 查），不要直接再点一次。",
+                     "Cannot confirm whether this was written. Check the records first (refresh, or ccx show / ccx board): do not just press it again."]
+  };
+  const noteWhy = {
+    unverified:["没有 ccx 自己跑过并通过的检查。验收前请写下你核对了什么。","No check of ccx's own passed. Write what you checked before accepting."],
+    version_changed:["现在的文件和检查时那一版不一样。验收前请写下你看过哪些改动。","The files now differ from the checked version. Write which changes you looked at."],
+    version_unknown:["没法核对现在的文件是不是检查过的那一版。验收前请写下你核对了什么。","Cannot tell whether the files now are the checked version. Write what you checked."]
+  };
+  // Which half of a verdict was written: never a command to finish it (the item may point at another run now).
+  // Said by what really changed: a `ccx q done` typed meanwhile on a piece already "done" changes only its verdict.
+  function halfWritten(i) {
+    const run = String(i?.run_id ?? "?"), bound = i?.bound ? String(i.bound) : "";
+    const changed = Array.isArray(i?.changed) ? i.changed : [];
+    const only = t("这次的决定只记在运行 "+run+" 上，没有改队列。请刷新后再看。",
+                   "this verdict is recorded on run "+run+" only and the queue was not changed. Refresh and look again.");
+    if (i?.gone) return t("条目已经不在队列里了；","The queue item is no longer in the queue; ")+only;
+    if ((changed.includes("run") || changed.includes("live")) && bound && bound!==run)
+      return t("条目现在指向另一次运行 "+bound+"；","The queue item now points at another run, "+bound+"; ")+only;
+    if (changed.includes("status"))
+      return t("条目的状态已被改成 "+String(i?.status ?? "?")+"，没有覆盖它；",
+               "The queue item's status was changed to "+String(i?.status ?? "?")+" and was not overwritten; ")+only;
+    const what = changed.includes("verdict") ? t("别处已给过决定","a verdict was given elsewhere") :
+                 changed.includes("worktree") ? t("工作树变了","its worktree changed") : t("别处改过它","it was changed elsewhere");
+    return t("条目在这期间被改过（"+what+"）；","The queue item was changed meanwhile ("+what+"); ")+only;
+  }
+  const writeError = e => {
+    if (e.message==="queue_not_updated") return halfWritten(e.info);
+    if (e.message==="workspace_unknown" && e.info?.at==="preview") return t(...refusals.workspace_unknown_preview);
+    if (e.message==="note_required" && Object.hasOwn(noteWhy,e.info?.why)) return t(...noteWhy[e.info.why]);
+    return Object.hasOwn(refusals,e.message) ? t(...refusals[e.message]) : errorText(e);
+  };
   function heartbeat() {
     if (!token) return;
     fetch("/api/alive" + (document.hidden ? "?hidden=1" : ""), {method:"POST", headers:{"X-CCX-Token":token}}).catch(() => {});
@@ -134,7 +202,8 @@
     $("mode").textContent = data?.demo ? t("演示","Demo") : t("本机","Local");
     $("mode").className = "pill " + (data?.demo ? "warm" : "blue");
     $("source").textContent = (data?.demo ? t("演示数据。","Demo data. ") : t("本机 ccx 记录。","Local ccx records. ")) +
-      t("实验性，只读：这里不写任何记录。","Experimental and read only: this page writes nothing.");
+      t("实验性：只有回复、验收、退回会写记录，都先预览再确认，不会启动助手。",
+        "Experimental: only a reply, an accept or a return writes a record, each previewed first; nothing starts an agent.");
   }
   function connection(error) {
     online = !error; body.classList.toggle("offline", !online);
@@ -175,7 +244,10 @@
     all.setAttribute("aria-pressed",!project);
     const names=new Map();
     for (const p of data.projects) names.set(p.name,(names.get(p.name)||0)+1);
-    const list = projects.map(p => {
+    // Many projects with nothing recent would push the busy ones away: fold them, unless searching or chosen.
+    const idle = p => !Object.values(p.counts).some(Boolean) && p.key!==project;
+    const folded = query || idleOpen ? [] : projects.filter(idle);
+    const list = projects.filter(p => !folded.includes(p)).map(p => {
       const b = button("","",() => choose(p.key,filter));
       b.setAttribute("aria-pressed",p.key === project); b.title = p.path;
       const active = p.counts.running || 0, count = Object.values(p.counts).reduce((a,n)=>a+n,0);
@@ -199,6 +271,14 @@
       b.append(mark,desc); return b;
     });
     if (!list.length && query) list.push(dom("p","small",t("没有匹配的项目。","No matching projects.")));
+    const idleCount = query ? 0 : projects.filter(idle).length;
+    if (idleCount && (folded.length || idleOpen)) {
+      const more = button(folded.length ? t("另外 "+idleCount+" 个项目近期没有任务","Show "+idleCount+" more projects with no recent tasks") :
+        t("收起近期没有任务的项目","Hide projects with no recent tasks"),"more",() => {
+          idleOpen = !idleOpen; sidebar(data.tasks.filter(r=>!project || r.project===project)); },"layers");
+      more.setAttribute("aria-expanded",!folded.length);
+      list.push(more);
+    }
     $("projects").replaceChildren(all,...list);
   }
   function renderList() {
@@ -331,15 +411,70 @@
     running:["运行记录或心跳最近有更新。心跳只表示进程有响应。","Recent run record or heartbeat. A heartbeat indicates liveness only."],
     history:["这是较早的记录。请在最新一轮核对进度和验收。","Earlier record. Check the latest attempt before deciding."]
   };
-  // What waits for the person, as text only: this version has no reply or verdict button.
+  // The last answer about an item (a refusal, an unknown result, a receipt), shown until the next preview.
+  function noteBox(key) {
+    const n = notes.get(key), p = dom("p","note"+(n ? " "+n.kind : ""), n?.text || "");
+    p.id = "draftError"; p.setAttribute("role","alert"); return p;
+  }
+  // What waits for the person: write a reply, or accept / return, after a preview. Nothing is written here.
+  const waits = r => r.status==="asks" || r.status==="stuck";
   function decision(r) {
-    const msg = r.source==="message", box=dom("div","panel"+(msg?" question":""));
+    // Only a question (asks) or a stopped thread (stuck) waits for the person; any other message may be answered.
+    const msg = r.source==="message", waiting = msg && waits(r), box=dom("div","panel"+(waiting?" question":""));
     box.id="decision";
-    if (msg) box.append(dom("h2","",t("等你答复 ","Waiting for your reply to ")+r.to+" · #"+r.message_id));
+    const draft = drafts.get(r.key) || {text:"", reason:"", revision:r.revision};
+    if (waiting) box.append(dom("h2","",t("等你答复 ","Waiting for your reply to ")+name(r.to)+" · #"+r.message_id));
+    else if (msg) box.append(dom("h2","",t("回复 ","Reply to ")+name(r.to)+" · #"+r.message_id),
+      dom("p","small",t("没有在等你：这是助手发出的消息，不需要你答复。想补一句可以在这里写。",
+                        "Not waiting for you: an agent's message that needs no answer. You can still add a reply here.")));
     else box.append(dom("h2","",t("等你决定","Waiting for your decision")),dom("p","small",t(...guidance[r.status])));
-    box.append(dom("p","small",t("这里只能查看。回复或验收请在原总览（ccx ui）或命令行里做。",
-      "View only. Reply or decide in the overview (ccx ui) or on the command line.")));
+    const field = dom("label","field",msg ? t("你的回复","Your reply") : t("说明","Note")), input = dom("textarea");
+    input.id = "draft"; field.htmlFor = "draft"; input.rows = 3; input.maxLength = 4000; input.value = draft.text;
+    const hint = dom("p","small hint",msg ?
+      t("写进本项目的留言板，回给 "+name(r.to)+"、回答 #"+r.message_id+"。对方下次读留言板时会看到；这里不知道对方读没读。",
+        "Written to this project's board, to "+name(r.to)+", answering #"+r.message_id+". They see it when they next read the board; this page cannot tell whether they did.") :
+      !r.actions.includes("accept") ? t("这条现在不能验收，只能退回：写要改什么（必填）。","This one cannot be accepted now, only returned: write what should change (required).") :
+      t("验收：写你核对了什么"+(r.status==="unverified" ? "（这条没有通过的检查，必填）" : "（可不填）")+"。退回：写要改什么（必填）。",
+        "Accept: what you checked"+(r.status==="unverified" ? " (required: no passed check)" : " (optional)")+". Return: what should change (required)."));
+    hint.id = "draftHint"; input.setAttribute("aria-describedby","draftHint draftError");
+    // the version as recorded now: a preview in between may have moved it on
+    // a draft already removed (written, or discarded) starts again from the record as it is now
+    const save = () => drafts.set(r.key,{text:input.value, reason:$("reason")?.value || "",
+                                         revision:drafts.get(r.key)?.revision || (detail?.key===r.key ? detail : r).revision});
+    input.oninput = save;
+    box.append(field,input,hint);
+    if (draft.text && draft.revision!==r.revision)
+      box.append(dom("p","small",t("你写草稿之后这条记录有了变化。预览前请先看一眼最新内容。","This record changed after you began the draft. Check the latest before previewing.")));
+    if (!msg && r.actions.includes("reject") && !r.queue_id) {      // `ccx q done` has no reason
+      const reason = dom("select"); reason.id = "reason";
+      reason.setAttribute("aria-label",t("退回原因（可不选）","Reason for returning (optional)"));
+      for (const [key,zh,en] of [["","退回原因：不选","Reason for returning: none"],["unfinished","没做完","Unfinished"],
+                                 ["wrong","做错了","Wrong"],["overreach","改了不该改的","Changed too much"],["other","其他","Other"]]) {
+        const o = dom("option","",t(zh,en)); o.value = key; reason.append(o);
+      }
+      reason.value = draft.reason; reason.onchange = save; box.append(reason);
+    }
+    const buttons = [];
+    const add = (verb, ...args) => { const b = button(...args); b.dataset.action = "preview"; b.dataset.verb = verb; b.disabled = !online; buttons.push(b); };
+    if (msg) add("reply",t("预览回复","Preview reply"),"primary",()=>preview(r,"reply"),"message");
+    if (r.actions.includes("accept")) add("accept",t("预览验收","Preview accept"),"primary",()=>preview(r,"accept"),"check");
+    if (r.actions.includes("reject")) add("reject",t("预览退回","Preview return"),"reject",()=>preview(r,"reject"),"back");
+    box.append(actionRow(...buttons),
+      dom("p","small hint",t("预览不写任何东西；确认后才写，不会启动助手，也不花钱。","A preview writes nothing; only the confirmation writes, and it starts no agent and costs nothing.")),
+      noteBox(r.key));
     return box;
+  }
+  // A draft or an answer for an item that no longer offers the action: keep it visible, never write it.
+  function leftover(r, target) {
+    const d = drafts.get(r.key);
+    if (notes.has(r.key)) target.append(noteBox(r.key));
+    if (d?.text) {
+      const b = block(notes.get(r.key)?.unknown ? t("你的草稿（不确定是否已写入，请先看记录）","Your draft (maybe written: check the records first)") :
+        t("你的草稿（没有写入）","Your draft (not written)"),dom("pre","",d.text));
+      b.append(actionRow(copyButton(t("复制草稿","Copy draft"),d.text),
+        button(t("丢掉草稿","Discard draft"),"outline",()=>{ drafts.delete(r.key); panel(); },"close")));
+      target.append(b);
+    }
   }
   function messages(r, target) {
     const original = r.messages.find(m=>m.id===r.message_id);
@@ -350,6 +485,7 @@
         t("留言板已有定向答复。尚未确认对方已读。","A reply is on the board. Reader acknowledgement is unknown.") :
         t("无法核对收件人，请在原讨论中查看。","Recipient unavailable. Check the original discussion.");
       target.append(dom("p","panel",note));
+      leftover(r,target);
     }
     const log=block(t("讨论记录","Discussion"));
     if (r.omitted) log.append(dom("p","small",r.omitted+t(" 条较早记录省略"," earlier messages omitted")));
@@ -472,10 +608,17 @@
   function panel() {
     const r=detail, target=$("detail");
     if (!r) return;
+    const typing = document.activeElement?.id==="draft" ? [$("draft").selectionStart,$("draft").selectionEnd] : null;
+    render(r,target);
+    if (typing && $("draft")) { $("draft").focus({preventScroll:true}); $("draft").setSelectionRange(...typing); }
+  }
+  function render(r, target) {
     const p=projectOf(r.project);
     const crumb=dom("div","crumb");
-    const path=span(p.name+(r.thread?" / "+r.thread:""),"small"); path.title=p.path; crumb.append(path);
-    crumb.append(copyButton(t("复制路径","Copy path"),p.path));
+    // The folder this record lives in (its queue and board): a linked worktree's own, not its repository's.
+    const home=r.home || p.path;
+    const path=span(p.name+(r.thread?" / "+r.thread:""),"small"); path.title=home; crumb.append(path);
+    crumb.append(copyButton(t("复制路径","Copy path"),home));
     const top=dom("div","rowtop"); top.append(badge(r.status),dom("time","",date(r.at,true)));
     const worker=name(r.worker), who=span(null,"person"), by=dom("div","byline");
     who.append(span(worker[0]?.toUpperCase(),"avatar "+(r.worker?.startsWith("claude")?"warm":"blue")),span(worker));
@@ -508,6 +651,7 @@
       r.status==="conflict" && r.checkpoint && !["matched","missing"].includes(r.checkpoint) ?
         t("任务步骤已由其他会话接手，或进度无法核对。请先查看当前任务的记录。","Another session owns this step or its checkpoint is unavailable. Check the current task.") :
         t(...guidance[r.status])));
+    if (!r.actions.length) leftover(r,target);
     if (r.heartbeat) target.append(line(t("最近心跳","Last heartbeat"),date(r.heartbeat,true)));
     if (r.overlap?.length) target.append(line(t("请先核对仍在运行的记录","Check these unfinished runs"),r.overlap.join(", "),true));
     if (tab==="main") {
@@ -518,8 +662,100 @@
     }
   }
 
+  // The two steps. preview: the server reads the records again and answers what it would write; the dialog shows
+  // it. commit: the one-time confirmation. A refusal keeps the draft; an unknown result never invites a retry.
+  async function preview(r, action) {
+    const text = $("draft")?.value ?? "", reason = action==="reject" ? $("reason")?.value || "" : "";
+    drafts.set(r.key,{text, reason:$("reason")?.value || "", revision:drafts.get(r.key)?.revision || r.revision});
+    notes.delete(r.key); $("draftError").textContent = ""; $("draftError").className = "note";
+    document.querySelectorAll("[data-action=preview]").forEach(b => { b.disabled = true; });
+    try {
+      const p = await request(api+"/prepare",{key:r.key, revision:r.revision, action, text, reason});
+      job = {preview:p, row:r}; showPreview(p);
+      drafts.set(r.key,{...drafts.get(r.key), revision:r.revision});   // previewed against this version
+    } catch(e) {
+      notes.set(r.key,{text:writeError(e), kind:"bad"});
+      panel();
+      if (["note_required","text_required","too_long"].includes(e.message)) $("draft")?.focus();
+      if (e.message==="changed") refresh(true);
+    }
+  }
+  function showPreview(p) {
+    const reply = p.action==="reply", accept = p.action==="accept";
+    $("confirmTitle").textContent = reply ? t("确认回复","Confirm reply") : accept ? t("确认验收","Confirm accept") : t("确认退回","Confirm return");
+    const box = $("preview"); box.replaceChildren();
+    box.append(line(t("项目","Project"),p.project), line(t("任务","Item"),reply ? p.thread+" · #"+p.message_id : p.title));
+    box.append(line(t("对谁","To"),reply ? name(p.to)+t("（回答 #"," (answering #")+p.message_id+t("）",")") :
+      t("运行 ","Run ")+p.run_id+(p.queue_id ? t("，队列 ",", queue item ")+p.queue_id : "")));
+    const said = dom("div","data");
+    said.append(span(t("写什么","Text"),"small"), p.text ? dom("pre","",p.text) : dom("strong","",t("（没有说明）","(no note)")));
+    box.append(said);
+    if (p.reason) box.append(line(t("退回原因","Reason"),({unfinished:t("没做完","Unfinished"),wrong:t("做错了","Wrong"),
+      overreach:t("改了不该改的","Changed too much"),other:t("其他","Other")})[p.reason] || p.reason));
+    if (accept && p.version!=="n/a") box.append(line(t("交付版本","Delivered version"),({
+      same:t("现在的文件就是检查过的那一版","The files now are the checked version"),
+      changed:t("现在的文件和检查时不一样","The files now differ from the checked version"),
+      unknown:t("没法核对现在的文件","Cannot compare the files now")})[p.version]));
+    if (accept && Object.hasOwn(noteWhy,p.note_why)) box.append(line(t("为什么要写说明","Why a note is needed"),t(...noteWhy[p.note_why])));
+    const effects = dom("ul"), ok = accept;
+    const said2 = {
+      board:waits(p) ? t("在项目留言板加一条你的回复。这个问题不再显示为等你答复。","Adds your reply to the project board. The question stops waiting for you.") :
+                       t("在项目留言板加一条你的回复。","Adds your reply to the project board."),
+      run:ok ? t("运行记录里记下：验收。","Records your verdict on the run: accepted.") : t("运行记录里记下：退回。","Records your verdict on the run: returned."),
+      ledger:t("账本记一行，之后选模型时会参考。","Adds a line to the ledger, which later model choices learn from."),
+      checkpoint:ok ? t("任务进度里这一步标为完成。","Marks this step done in the task checkpoint.") : t("任务进度里这一步标为失败。","Marks this step failed in the task checkpoint."),
+      archive:t("按设置（sessions.archive = after_run）归档这次运行的会话。","Archives the run's session (sessions.archive = after_run)."),
+      queue:ok ? t("队列里这一块标为完成，依赖它的块可以开始。","Marks the queue item done: items that depend on it can start.") :
+                 t("队列里这一块标为失败，依赖它的块会被挡住。","Marks the queue item failed: items that depend on it are held.")};
+    for (const w of p.writes) effects.append(dom("li","",said2[w] || w));
+    if (p.action==="reject") effects.append(dom("li","",t("不会自动派返工。","No rework is started.")));
+    effects.append(dom("li","",t("不会启动任何助手，不花钱。","Starts no agent and costs nothing.")));
+    const what = dom("div","data"); what.append(span(t("会发生什么","What happens"),"small"), effects); box.append(what);
+    box.append(line(t("同类命令","Same kind as"),p.cmd,true),
+      dom("p","small",t((reply ? "回复内容" : "说明")+"要另外写（这条命令这里不会运行）。确认在 "+Math.round(p.ttl_s/60)+" 分钟内有效。",
+        "Your "+(reply ? "reply" : "note")+" is written separately (this command is not run). The confirmation lasts "+Math.round(p.ttl_s/60)+" minutes.")));
+    $("confirmError").textContent = "";
+    setLabel($("cancel"),t("取消","Cancel"));
+    setLabel($("commit"),reply ? t("确认回复","Send reply") : accept ? t("确认验收","Accept") : t("确认退回","Return"));
+    $("commit").className = p.action==="reject" ? "danger" : "primary";
+    $("commit").disabled = false; $("cancel").disabled = false;
+    $("confirm").showModal(); $("cancel").focus();
+  }
+  function receiptText(out) {
+    const again = out.repeat ? t("这次确认之前已经写过，没有再写一次。","Already written by this confirmation; not written again. ") : "";
+    if (out.action==="reply") return again+t("已写进留言板（#"+out.posted.id+"，回给 "+name(out.posted.to)+"）。对方读没读，这里不知道。",
+      "Written to the board (#"+out.posted.id+", to "+name(out.posted.to)+"). Whether they read it is unknown.");
+    const q = out.queue_id ? t("，队列 "+out.queue_id+(out.verdict ? " 标为完成" : " 标为失败"),", queue item "+out.queue_id+(out.verdict ? " done" : " failed")) : "";
+    return again+(out.verdict ? t("已记下验收（运行 "+out.run_id+q+"）。","Accepted (run "+out.run_id+q+").") :
+      t("已记下退回（运行 "+out.run_id+q+"），没有自动派返工。","Returned (run "+out.run_id+q+"). No rework was started."));
+  }
+  async function commit() {
+    if (!job || saving) return;
+    saving = true;
+    const {preview:p, row:r} = job;
+    $("commit").disabled = true; $("cancel").disabled = true;
+    $("confirmError").textContent = t("正在写入…","Writing…");
+    try {
+      const out = await request(api+"/confirm",{nonce:p.nonce});
+      drafts.delete(r.key); notes.set(r.key,{text:receiptText(out), kind:"good"});
+      job = null; $("confirm").close(); toast(receiptText(out));
+    } catch(e) {
+      // Refused: nothing was written. Anything else (no answer, an unknown result): it may have been written.
+      const maybe = ["receipt_unknown","queue_not_updated","stale"];         // these may have written something
+      const refused = Object.hasOwn(refusals,e.message) && !maybe.includes(e.message);
+      const text = refused || maybe.includes(e.message) ? writeError(e) : t(...refusals.receipt_unknown);
+      notes.set(r.key,{text, kind:"bad", unknown:!refused});
+      $("confirmError").textContent = text; $("cancel").disabled = false;
+      $("commit").disabled = true; job = null;               // never the same confirmation twice from here
+      setLabel($("cancel"),t("关闭并刷新","Close and refresh"));
+    } finally {
+      saving = false;
+      if (!$("confirm").open) refresh(true);        // the dialog closed while this was still writing
+    }
+  }
+
   async function refresh(manual=false) {
-    if (fetching) { force ||= manual; return; }
+    if (fetching || saving || $("confirm").open) { force ||= manual; return; }
     fetching=true;
     try {
       const next=await request(api);
@@ -539,10 +775,14 @@
       if (!data) $("tasks").replaceChildren(empty(t("未能连接","Unavailable"),errorText(e),"warning"));
     } finally {
       fetching=false;
-      if (force) { force=false; refresh(true); }
+      if (force && !$("confirm").open) { force=false; refresh(true); }
     }
   }
   $("refresh").onclick=()=>refresh(true);
+  $("commit").onclick=commit;
+  $("cancel").onclick=()=>{ if (!saving) $("confirm").close(); };
+  $("confirm").oncancel=e=>{ if (saving) e.preventDefault(); };          // Esc: like Cancel, never mid-write
+  $("confirm").onclose=()=>{ job=null; panel(); refresh(true); $("draft")?.focus({preventScroll:true}); };
   $("query").oninput=renderList;
   $("projectQuery").oninput=()=>{ if (data) sidebar(data.tasks.filter(r=>!project || r.project===project)); };
   $("skip").onclick=e=>{ e.preventDefault(); body.classList.remove("showMenu","showItem"); $("tasks").focus(); };
@@ -555,7 +795,8 @@
   };
   $("menu").onclick=()=>{ body.classList.toggle("showMenu"); body.classList.remove("showItem"); };
   document.addEventListener("keydown",e=>{
-    if (["INPUT","SELECT","TEXTAREA"].includes(e.target.tagName)) return;
+    if (saving && e.key==="Escape") { e.preventDefault(); e.stopPropagation(); return; }
+    if ($("confirm").open || ["INPUT","SELECT","TEXTAREA"].includes(e.target.tagName)) return;
     if (e.key==="/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault(); body.classList.remove("showMenu","showItem"); $("query").focus();
     }

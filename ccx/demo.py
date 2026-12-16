@@ -412,6 +412,38 @@ def build(base: Path | None = None, now: float | None = None) -> Paths:
     return p
 
 
+def seed_workbench(p: Paths, now: float | None = None) -> None:
+    """`ccx demo --workbench`: two finished read runs in the docs project, one with a passed check of ccx's own (accept
+    or return it) and one with only the sub-agent's word (accepting it asks for your note); a note between agents that
+    waits for nobody; and, when Git is there, a run in a linked worktree of shop-api that shows under shop-api. The
+    plain demo has no piece that can be accepted; it stays as it is."""
+    if not is_demo(p):
+        raise ValueError("workbench practice pieces go into a demo hub only")
+    now = now or time.time()
+    docs = p.hub.parent / "projects" / DOCS
+    _run(p, "demo-wb-links", docs, "Check every link in the install guide", now - 40 * 60, mode="read",
+         to="claude", model="sonnet", effort="low", caller="codex",
+         result={"status": "done", "summary": "All 42 links in the install guide resolve; two redirect to the new "
+                 "domain.", "files_changed": [], "verification": "ran the link checker"},
+         check={"cmd": "python check_links.py docs/install.md", "exit": 0, "passed": True,
+                "tail": "42 links checked, 0 broken, 2 redirects"})
+    _run(p, "demo-wb-terms", docs, "List the words the guide uses for the same setting", now - 25 * 60, mode="read",
+         result={"status": "done", "summary": "\"Workspace\", \"project folder\" and \"repo\" all name the same "
+                 "setting in chapters 2-4.", "files_changed": [], "verification": "read chapters 2 to 4"})
+    from . import board
+    # A note between agents: it can be answered, but nobody waits for the person.
+    board.post(docs, "claude", "codex", "Link check is done and the install guide is clean; I'm moving on to the "
+               "glossary.", thread="docs-progress")
+    # A linked worktree of shop-api (`git worktree add`): its run shows under shop-api, not as a project of its own.
+    shop, tree = p.hub.parent / "projects" / SHOP, p.hub.parent / "projects" / (SHOP + "-search")
+    if (shop / ".git").is_dir() and _git(shop, "worktree", "add", "-q", "-b", "demo-search", str(tree)):
+        _run(p, "demo-wb-tree", tree, "Add a search box to the order list (in a worktree)", now - 15 * 60,
+             mode="read", to="claude", model="sonnet", effort="low", caller="codex",
+             result={"status": "done", "summary": "Sketched the search box; no files changed yet.", "files_changed": [],
+                     "verification": "ran the order tests"},
+             check={"cmd": "pytest -q", "exit": 0, "passed": True, "tail": "6 passed in 0.40s"})
+
+
 def remove(base: Path, owned: bool = False) -> bool:
     """Delete a demo folder: one build() made (its hub carries the marker), or with `owned` a folder new_base() made
     for this process (a build that failed before the marker). True when the folder is gone; failures and their
