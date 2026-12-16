@@ -14,7 +14,7 @@ Model (citations in ../references/method.md):
 Usage:
   split_plan.py size  --minutes 240 [--rung codex:gpt-6.1-sol:medium] [--overhead delegated|self|<min>]
                       [--not-checkable] [--lanes 3]
-  split_plan.py check plan.json [--lanes 3]
+  split_plan.py check plan.json [--lanes 3] [--table en|zh]   # --table: the split table the person sees
   split_plan.py template            # prints an example plan.json
   split_plan.py record --rung R --minutes 30 --ok 1   # calibrate the horizon from a verified outcome
   split_plan.py show
@@ -71,13 +71,16 @@ def p_success(minutes: float, h50: float, beta: float = CFG["beta"]) -> float:
     return 1.0 / (1.0 + (minutes / h50) ** beta)
 
 
-def horizon(rung: str) -> float:
-    """Learned h50 if outcomes were recorded for this rung, else the dated prior."""
+def horizon(rung: str, strict: bool = True) -> float | None:
+    """Learned h50 if outcomes were recorded for this rung, else the dated prior. strict=False: None for a rung
+    with neither (a model the person pinned, or a newer one ccx route picked), instead of exiting."""
     if rung in STATE.get("ln_h50", {}):
         return math.exp(STATE["ln_h50"][rung])
     try:
         return float(CFG["h50_minutes"][rung])
     except KeyError:
+        if not strict:
+            return None
         raise SystemExit(f"unknown rung {rung!r}; known: {', '.join(CFG['h50_minutes'])}")
 
 
@@ -191,7 +194,14 @@ def critical_path(pieces: dict[str, dict], order: list[list[str]], o: float) -> 
     return finish[end], list(reversed(path))
 
 
-def check(plan: dict, lanes: int) -> dict:
+def _pinned(p: dict) -> str | None:
+    """agent:model:effort when a piece names all three (a pin the person gave), else None."""
+    parts = [p.get(k) for k in ("to", "model", "effort")]
+    return ":".join(str(x) for x in parts) if all(parts) else None
+
+
+def check(plan: dict, lanes: int, strict: bool = True) -> dict:
+    """strict=False (the split table): a rung with no prior gets p None ("unknown") instead of exiting."""
     g = CFG["guards"]
     if not plan.get("pieces"):
         raise SystemExit("plan has no pieces")
@@ -204,12 +214,12 @@ def check(plan: dict, lanes: int) -> dict:
     order = waves(pieces)
     report, p_all, cost = [], 1.0, 0.0
     for p in plan["pieces"]:
-        rung = p.get("rung", default_rung)
-        h50 = horizon(rung)
-        ps = p_success(p["minutes"], h50)
+        rung = p.get("rung", default_rung) if strict else (p.get("rung") or _pinned(p) or default_rung)
+        h50 = horizon(rung, strict)
+        ps = p_success(p["minutes"], h50) if h50 is not None else None
         checkable = p.get("checkable", True)
         flags = []
-        cap = max_minutes_for(g["target_p"], h50)
+        cap = max_minutes_for(g["target_p"], h50) if h50 is not None else math.inf
         if p["minutes"] > cap:
             flags.append(f"too big for {rung}: {p['minutes']} min > {cap:.0f} min (80% horizon) — split it, "
                          "or route it to a stronger rung")
@@ -220,14 +230,18 @@ def check(plan: dict, lanes: int) -> dict:
             flags.append("no check: failure here goes unnoticed and propagates — define a test/criterion")
         if len(p.get("depends_on", [])) > 3:
             flags.append("depends on >3 pieces: high handoff load — consider merging with its inputs")
-        if checkable:
+        if ps is None:                     # no prior for this rung: its odds stay unknown, so does the task's
+            pe = None
+            cost += o + p["minutes"]
+        elif checkable:
             pe = 1 - (1 - ps) ** MAX_TRIES
             cost += (o + p["minutes"]) * (pe / ps)
         else:
             pe = ps
             cost += o + p["minutes"]
-        p_all *= pe
-        report.append({"id": p["id"], "minutes": p["minutes"], "rung": rung, "p": round(ps, 3), "flags": flags})
+        p_all = None if p_all is None or pe is None else p_all * pe
+        report.append({"id": p["id"], "minutes": p["minutes"], "rung": rung,
+                       "p": round(ps, 3) if ps is not None else None, "flags": flags})
     clashes = []
     for wave in order:
         for i, a in enumerate(wave):
@@ -244,12 +258,104 @@ def check(plan: dict, lanes: int) -> dict:
             "wall_minutes_with_lanes": round(max(span, work / lanes), 1),
             "wall_minutes_upper_bound": round(work / lanes + span, 1),
             "parallel_speedup": round(work / max(span, work / lanes), 2),
-            "p_task": round(p_all, 3), "expected_cost_minutes": round(cost, 1),
-            "cost_per_success_minutes": round(cost / max(p_all, 1e-9), 1),
+            "p_task": round(p_all, 3) if p_all is not None else None, "expected_cost_minutes": round(cost, 1),
+            "cost_per_success_minutes": round(cost / max(p_all, 1e-9), 1) if p_all is not None else None,
             "pieces_report": report, "file_clashes": clashes,
             "checkpoint_init": "checkpoint.py init --title " + json.dumps(plan.get("title", "task")) + " "
                                + " ".join("--step " + json.dumps(p.get("title", p["id"])) for wave in order
                                           for p in (pieces[k] for k in wave))}
+
+
+# ------------------------------------------------------------------ split table (what the person sees)
+WORDS = {
+    "en": {"head": ("Wave", "Piece", "What", "Who (picked by)", "Waits on", "Files", "Done when", "Est. cost"),
+           "auto": "routed when it starts", "none": "—", "nocheck": "no check", "unknown": "unknown",
+           "by": {"person": "you", "route": "route", "role": "your saved preference", "self": "me"},
+           "at_once": "At most {n} at once (lanes {lanes}; widest wave without a shared file: {w}).",
+           "total": "Total est. cost: {usd}.", "total_part": "Total est. cost: at least {usd}, the rest unknown.",
+           "clash": "{a} and {b} both edit {files}: they run one after the other, never side by side.",
+           "nocheck_line": "No check (done is judged by reading): {ids}.",
+           "path": "Critical path: {path} (about {m} min of work)."},
+    "zh": {"head": ("批", "块", "做什么", "谁做（谁定的）", "等谁", "改哪些文件", "怎么算做完", "预计费用"),
+           "auto": "开跑时路由选", "none": "—", "nocheck": "没有检查", "unknown": "未知",
+           "by": {"person": "你", "route": "路由", "role": "你记下的偏好", "self": "我"},
+           "at_once": "同一时间最多 {n} 块（并行上限 {lanes}；不共用文件的最宽一批：{w}）。",
+           "total": "预计总费用：{usd}。", "total_part": "预计总费用：至少 {usd}，其余未知。",
+           "clash": "{a} 和 {b} 都改 {files}：先后跑，不同时跑。",
+           "nocheck_line": "没有检查（做完靠读结果判断）：{ids}。",
+           "path": "关键路径：{path}（约 {m} 分钟的工作量）。"},
+}
+
+
+def _who(p: dict, w: dict) -> str:
+    """agent:model:effort as far as the plan names it; `rung` (from ccx route or a pin) wins; else routed later."""
+    who = p.get("rung") or ":".join(str(p[k]) for k in ("to", "model", "effort") if p.get(k))   # `codex` alone too
+    who = who or w["auto"]
+    by = w["by"].get(str(p.get("by") or ""), p.get("by"))
+    return f"{who} ({by})" if by else who
+
+
+def _widest(pieces: dict[str, dict], order: list[list[str]]) -> int:
+    """Largest number of pieces of one wave that share no file (greedy, in the wave's order)."""
+    best = 0
+    for wave in order:
+        taken: list[set] = []
+        for k in wave:
+            fs = set(pieces[k].get("files", []))
+            if not any(fs & t for t in taken):
+                taken.append(fs)
+        best = max(best, len(taken))
+    return best
+
+
+def table(plan: dict, lanes: int, lang: str = "en") -> str:
+    """The split table as Markdown: wave, piece, what, who (and who picked it), waits on, files, done when, est.
+    cost; under it how many run at once, which pieces share a file, which have no check. Rungs without a prior do
+    not stop it (their odds are just unknown)."""
+    w = WORDS["zh" if lang == "zh" else "en"]
+    res = check(plan, lanes, strict=False)
+    pieces = {p["id"]: p for p in plan["pieces"]}
+    wave_of = {k: i + 1 for i, wave in enumerate(res["waves"]) for k in wave}
+
+    def cell(x) -> str:
+        """One table cell: `|` escaped (GFM shows `\\|` as `|`, in code spans too), line breaks as spaces."""
+        return " ".join(str(x).replace("|", "\\|").splitlines())
+
+    def code(x: str) -> str:
+        """A code span that survives backticks inside it."""
+        return f"`` {x} ``" if "`" in x else f"`{x}`"
+
+    rows = ["| " + " | ".join(w["head"]) + " |", "|" + "---|" * len(w["head"])]
+    known, unknown = 0.0, 0
+    for wave in res["waves"]:
+        for k in wave:
+            p = pieces[k]
+            usd = p.get("usd")
+            if isinstance(usd, (int, float)) and not isinstance(usd, bool) and math.isfinite(usd):
+                known += float(usd)
+                usd_s = f"${float(usd):.2f}"
+            else:
+                unknown += 1
+                usd_s = w["unknown"]
+            done = p.get("check") or w["nocheck"]
+            rows.append("| " + " | ".join(cell(x) for x in (
+                wave_of[k], k, p.get("title") or p.get("brief") or k, _who(p, w),
+                ", ".join(p.get("depends_on", [])) or w["none"], ", ".join(p.get("files", [])) or w["none"],
+                code(" ".join(str(done).splitlines())) if p.get("check") else done, usd_s)) + " |")
+    lines = rows + [""]
+    n = max(1, min(lanes, _widest(pieces, res["waves"])))
+    lines.append(w["at_once"].format(n=n, lanes=lanes, w=_widest(pieces, res["waves"])))
+    if unknown:
+        lines.append(w["total_part"].format(usd=f"${known:.2f}"))
+    else:
+        lines.append(w["total"].format(usd=f"${known:.2f}"))
+    for c in res["file_clashes"]:
+        lines.append(w["clash"].format(a=c["pieces"][0], b=c["pieces"][1], files=", ".join(c["files"])))
+    nocheck = [k for wave in res["waves"] for k in wave if not pieces[k].get("check")]
+    if nocheck:
+        lines.append(w["nocheck_line"].format(ids=", ".join(nocheck)))
+    lines.append(w["path"].format(path=" -> ".join(res["critical_path"]), m=res["critical_path_minutes"]))
+    return "\n".join(lines)
 
 
 TEMPLATE = {
@@ -258,11 +364,13 @@ TEMPLATE = {
     "overhead": "delegated",
     "pieces": [
         {"id": "api", "title": "Define cache interface + tests", "minutes": 30, "files": ["cache/api.py"],
-         "checkable": True},
-        {"id": "disk", "title": "Disk backend", "minutes": 45, "depends_on": ["api"], "files": ["cache/disk.py"]},
-        {"id": "mem", "title": "Memory backend", "minutes": 30, "depends_on": ["api"], "files": ["cache/mem.py"]},
+         "checkable": True, "check": "pytest -q tests/test_cache_api.py"},
+        {"id": "disk", "title": "Disk backend", "minutes": 45, "depends_on": ["api"], "files": ["cache/disk.py"],
+         "check": "pytest -q tests/test_cache_disk.py"},
+        {"id": "mem", "title": "Memory backend", "minutes": 30, "depends_on": ["api"], "files": ["cache/mem.py"],
+         "check": "pytest -q tests/test_cache_mem.py"},
         {"id": "wire", "title": "Wire into loader", "minutes": 40, "depends_on": ["disk", "mem"],
-         "files": ["loader.py"], "rung": "claude:sonnet:high"},
+         "files": ["loader.py"], "rung": "claude:sonnet:high", "check": "pytest -q tests/test_loader.py"},
         {"id": "docs", "title": "Docs", "minutes": 15, "depends_on": ["wire"], "files": ["README.md"],
          "checkable": False},
     ],
@@ -281,6 +389,8 @@ def main(argv=None) -> int:
     c = sub.add_parser("check")
     c.add_argument("plan")
     c.add_argument("--lanes", type=int, default=3)
+    c.add_argument("--table", nargs="?", const="en", choices=("en", "zh"), default=None,
+                   help="print the split table (Markdown) instead of JSON; zh = Chinese headings")
     sub.add_parser("template")
     r = sub.add_parser("record", help="record a verified piece outcome to calibrate the horizon")
     r.add_argument("--rung", required=True)
@@ -305,7 +415,10 @@ def main(argv=None) -> int:
         print(json.dumps(size(a.minutes, a.rung, overhead(a.overhead), not a.not_checkable, a.lanes), indent=2))
     else:
         plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
-        print(json.dumps(check(plan, a.lanes), indent=2, ensure_ascii=False))
+        if a.table:
+            print(table(plan, a.lanes, a.table))
+        else:
+            print(json.dumps(check(plan, a.lanes), indent=2, ensure_ascii=False))
     return 0
 
 

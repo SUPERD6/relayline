@@ -1,6 +1,6 @@
 ---
 name: agent-delegate
-description: Execute an authorized cross-agent delegation through ccx and verify the result, or offer one in a line before a large, checkable piece of work (the person decides). Use for "派给 Codex/Claude", an already-approved handoff, or that offer; task splitting or token saving alone does not start a delegation.
+description: Execute an authorized cross-agent delegation through ccx and verify the result, or offer one in a line before a large, checkable piece of work (the person decides). Use for "派给 Codex/Claude", an approved handoff, or that offer; "分工做" is project-manager; token saving alone does not start a delegation.
 ---
 
 # Delegate to the other agent with ccx
@@ -75,7 +75,8 @@ Preserve the authorized target, model, effort and read/write scope. A specified 
 routing; do not score it again. Use task-routing only for a real unresolved model choice,
 and task-split only if the job needs decomposition. When the requested target/model must
 stay fixed, use `--no-escalate --no-fallback`. Delegate self-contained, checkable pieces;
-parallel execution requires authorization as well as independent work.
+parallel execution requires authorization as well as independent work ("分工做" / "split it up and get it done" is
+that authorization: project-manager section 7).
 Choosing between doing it yourself, your own built-in sub-agent and ccx, and when DeepSeek fits:
 `references/three-way.md`. Picking a tier yourself (`--tier T0..T4`): `references/rubric.md`.
 **Claude Code lead with OpenAI's codex-plugin-cc** (its `codex:` agent or skills are there, or `ccx doctor` has a
@@ -139,8 +140,9 @@ sub-agent. The extra requests came from the habits below.
 - **Pipeline: hand off, don't wait.** Hand the independent pieces off together (above), then
   `ccx show <live ids> --any --wait` (the `live` ids are in `ccx q ls`, one line a piece) hands back each one as
   it finishes. A finished worktree piece shows `unmerged`: land it while the others run with
-  `ccx q accept <id>` (or `--all-ready`; `--dry-run` shows the plan; with no check or review evidence, give
-  the verdict first, `ccx q done <id> --ok 1`, as `ccx q ls` says). It merges in dependency order, runs the
+  `ccx q accept <id>` (or `--all-ready`; `--dry-run` shows the plan; with no check or review evidence, read
+  the diff and give a verdict on that run first, `ccx verify <run_id> --ok 1`; not `q done --ok 1`, which releases
+  what waits before the merge). It merges in dependency order, runs the
   joint check after each merge (`--check "<union of the checks>"`, else the piece's own), rolls back a merge
   whose check fails or during which somebody switched the project or committed (leave the project alone while it runs;
   for `rollback_failed` do what its `warning` says),

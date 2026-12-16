@@ -1,0 +1,115 @@
+"""Stand-in for `agy --input-format stream-json --output-format stream-json` (Antigravity CLI). Event shapes and field
+names as antigravity.google/docs/cli/headless shows them (read 2026-12-16); nothing here was seen from a real `agy`.
+The stderr notice for a denied tool and the quota error are made-up wording: the pages do not give them.
+
+FAKE_STATUS(_ANTIGRAVITY): done | response_only | bad_schema | partial | denied | no_login | bad_model | quota |
+timeout. In a run with `--mode auto` or `accept-edits`, `done` writes agy.txt and `partial` half.txt into the cwd.
+"""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+from fake_log import locked_append  # noqa: E402  (several fakes may append at once)
+
+argv = sys.argv[1:]
+if argv[:1] == ["--version"]:
+    print("1.5.31")
+    sys.exit(0)
+
+
+def opt(name):
+    return argv[argv.index(name) + 1] if name in argv else None
+
+
+if opt("--input-format") != "stream-json" or opt("--output-format") != "stream-json" or "-p" in argv:
+    print("fake agy: ccx must use stream-json in and out, without -p", file=sys.stderr)
+    sys.exit(2)
+schema = opt("--json-schema")
+if not schema or json.loads(Path(schema).read_text(encoding="utf-8")).get("type") != "object":
+    print("fake agy: --json-schema must name a file whose root is an object", file=sys.stderr)
+    sys.exit(2)
+line = sys.stdin.buffer.readline().decode("utf-8")
+msg = json.loads(line)
+if msg.get("event") != "user" or sys.stdin.buffer.read().strip():
+    print("fake agy: one user message expected", file=sys.stderr)
+    sys.exit(1)
+prompt = msg["message"]["content"]
+log = os.environ.get("FAKE_LOG")
+if log:
+    with locked_append(log) as f:
+        f.write(json.dumps({"agent": "antigravity", "argv": argv, "prompt": prompt, "cwd": os.getcwd(),
+                            "depth": os.environ.get("CCX_DEPTH")}) + "\n")
+
+mode = os.environ.get("FAKE_STATUS_ANTIGRAVITY") or os.environ.get("FAKE_STATUS", "done")
+asked = opt("--conversation")
+if asked and not asked.startswith("agy-"):
+    print(f'conversation "{asked}" not found', file=sys.stderr)
+    sys.exit(1)
+cid = asked or f"agy-{os.getpid()}"
+ZERO = {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 0}
+# input_tokens excludes the cache read; output_tokens includes the thinking
+USAGE = {"input_tokens": 3000, "output_tokens": 300, "thinking_tokens": 200, "cache_read_tokens": 6000,
+         "total_tokens": 3300}
+
+
+def ev(event, **payload):
+    print(json.dumps({"event": event, **payload}), flush=True)
+
+
+def failed(error, code=1):
+    ev("result", result={"conversation_id": "", "status": "ERROR", "response": "", "error": error,
+                         "duration_seconds": 0, "num_turns": 0, "usage": ZERO})
+    print(error, file=sys.stderr)
+    sys.exit(code)
+
+
+if mode == "no_login":
+    print("Error: authentication required. Run `agy` once to sign in.", file=sys.stderr)
+    sys.exit(1)
+if mode == "bad_model" or opt("--model") == "does-not-exist-model":
+    m = opt("--model")
+    failed(f'invalid model selection (--model "{m}" --effort ""): model {m} is not recognized as a known model or '
+           'custom model in settings\nAvailable models:\n  Gemini 3.6 Flash (High)')
+
+ev("init", conversation_id=cid, init={"cwd": os.getcwd(), "tools": ["run_command"], "permission_mode": "request-review"})
+ev("step_update", step_update={"conversation_id": cid, "step_index": 0, "state": "DONE", "step_type": "user_input"})
+if mode == "quota":
+    failed("RESOURCE_EXHAUSTED (code 429): quota exceeded for this model")
+if mode == "timeout":
+    ev("step_update", step_update={"conversation_id": cid, "step_index": 1, "state": "DONE",
+                                   "step_type": "agent_response", "text_delta": "working on it", "usage": USAGE})
+    time.sleep(120)
+    sys.exit(1)
+
+writes = opt("--mode") in ("auto", "accept-edits")
+files = []
+if writes and mode in ("done", "response_only"):
+    Path("agy.txt").write_text("ok\n", encoding="utf-8")
+    files = ["agy.txt"]
+if writes and mode == "partial":
+    Path("half.txt").write_text("half\n", encoding="utf-8")
+    files = ["half.txt"]
+if mode == "denied":
+    print('permission required for tool "write_to_file": denied in headless mode (made-up wording)', file=sys.stderr)
+    files = ["agy.txt"]                    # it says it did it; the tree says otherwise
+status = "partial" if mode == "partial" else "done"
+res = {"status": status, "summary": f"fake agy {status}", "files_changed": files, "commands_run": [],
+       "verification": "not-run", "open_questions": [], "next_step": ""}
+if "[ccx review" in prompt:                # ccx's independent reviewer
+    res["summary"] = "REVIEW: pass"
+response = json.dumps(res)
+if mode == "response_only":
+    response = "```json\n" + response + "\n```"
+if mode == "bad_schema":
+    response = "I looked at it and it seems fine."
+ev("step_update", step_update={"conversation_id": cid, "step_index": 1, "state": "ACTIVE",
+                               "step_type": "agent_response", "text_delta": response[:20]})
+ev("step_update", step_update={"conversation_id": cid, "step_index": 1, "state": "DONE",
+                               "step_type": "agent_response", "text_delta": response[20:], "usage": USAGE})
+result = {"conversation_id": cid, "status": "SUCCESS", "response": response, "duration_seconds": 1.2,
+          "num_turns": 2 if asked else 1, "usage": USAGE}
+if mode not in ("response_only", "bad_schema"):
+    result["structured_output"] = res
+ev("result", result=result)

@@ -525,7 +525,8 @@
       b.append(dom("p","small",left.group ? t("以下为整组运行遗留的文件。","Remaining files across this group of runs.") :
         t("以下文件仍需核对。","Check the following remaining files.")));
       for (const [key,caption] of [["not_undone",t("未撤销","Not undone")],["not_moved",t("未移走","Not moved")],
-        ["not_restored",t("未还原","Not restored")],["new_left",t("剩余新文件","New files left")]]) {
+        ["not_restored",t("未还原","Not restored")],["new_left",t("剩余新文件","New files left")],
+        ["left_untracked",t("只从 git 里拿掉","Only taken out of git")]]) {
         if (left[key]) b.append(line(caption+" · "+left[key+"_n"],left[key].join("\n"),true));
       }
     }

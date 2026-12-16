@@ -1,6 +1,6 @@
 ---
 name: project-manager
-description: Act as the project manager of a coordinating lead session - take one sentence from the person, find the project (ccx where), decide whether to split, dispatch to Claude/Codex/DeepSeek with ccx run --project, check, archive and report in a line or two. Use for "交给总管", "帮我把这件事派下去/安排下去", or a main session that runs other sessions; one delegation whose target is already fixed goes to agent-delegate.
+description: Lead who splits work and gets it done: from one sentence, find the project (ccx where), split it, show a split table (piece, who with which model, waits on, files, done when), dispatch (ccx q run, ccx run --project), check, report. Use for "分工做/几个一起做/拆成N个子会话", "split it up and get it done" (that sentence is the go-ahead), "交给总管", "派下去/安排下去". Not for how-to-split questions, splitting a function or small edits; one fixed delegation is agent-delegate.
 ---
 
 # Project manager
@@ -31,7 +31,7 @@ not tested):
 | Shape | When | Why |
 |---|---|---|
 | **One cheap model + another vendor's cheap review** (default) | almost always | as often right as the costlier ways of splitting the work, at about 7% of the cost of `ccx way` (review ~$0.006 a task) |
-| **Parallel** | only if the person wants it fast *and* the work is independent pieces | faster, never cheaper: each extra run costs ~93k input tokens (its fixed prefix re-sent on each of ~5 requests, not a one-off start-up); 10 runs used ~4.7× the tokens of 1. Say "faster, not cheaper" when you choose it |
+| **Parallel** | only if the person wants it fast or asked for the work to be split up (section 7) *and* the work is independent pieces | faster, never cheaper: each extra run costs ~93k input tokens (its fixed prefix re-sent on each of ~5 requests, not a one-off start-up); 10 runs used ~4.7× the tokens of 1. Say "faster, not cheaper" when you choose it |
 | **Draft, then reviewed draft** | large work (many files, several hours, unclear seams) | settle the split before paying for it |
 
 Default:
@@ -107,7 +107,8 @@ A resumed run merges the branch of the run it resumed (`ccx/<first run_id>`, the
 worktree moved off that branch is refused.
 
 `ccx batch` and `ccx q run` don't read the level: at L0 and L1 start them only after the person said yes to that
-plan.
+plan. At L1, a sentence asking for the work to be split up and done (section 7) is that yes for the table you show
+from it; at L0 show the table and wait.
 
 Whatever the level, ask the person for these (`--approved` never stands in for them):
 
@@ -120,3 +121,115 @@ Whatever the level, ask the person for these (`--approved` never stands in for t
 
 Everything else your level allows — choosing the shape, a cheap review, a fix round, archiving — you do without
 asking.
+
+## 7. "Split it up and get it done" (分工做)
+
+**Does the sentence ask for it?** It asks for a split *and* the result, not only a plan:
+- yes, you split it: "这个项目分工去做", "分工下去做", "几个一起做", "找几个人并行做完", "把这个文件拆成几个模块，分给几个人做",
+  "split this up and get it done", "run it with a few agents in parallel", "farm it out";
+- yes, the person names the split: "拆成 4 个子会话，Codex 写后端，Claude 写界面，最后互相审", "全部给 Codex 写，Gemini 来审",
+  "split it in three: Codex does the API, Claude the UI". Keep their number of pieces, who does what and the order; what cannot be done (a vendor
+  not installed, two of their pieces on one file, a pinned model or effort: step 5) you say at once, with what replaces
+  it, in the table;
+- no: a question ("怎么拆比较好？", "how should I split this?", "先给我个分工表看看，别动手": task-split, a plan only); a
+  split in code ("这个函数拆成两个", "split this file into modules"); a small edit. A large task with no word about
+  splitting: agent-delegate section 0 (`ccx propose`); a small one: do it yourself and say nothing.
+
+Such a sentence is the person's yes to dispatch the table you make from it: show the table, then start, without
+asking again; only what step 7 lists stops you.
+
+**From the sentence to the report** (existing commands only):
+1. `ccx config get routing.mode`: `off` → dispatch nothing; do the pieces yourself in the table's order and say once
+   that delegation is off (`ccx config set routing.mode auto` turns it on; the person's call).
+2. One line: the result and what "done" is. Another project named: `ccx where` (section 2). Its level:
+   `ccx autonomy --project <name>`; its approval rules: `ccx projects show <name>` (this folder: its AGENTS.md /
+   CLAUDE.md, which you have).
+3. Where it will run: `git status` (uncommitted changes: parallel writers would share the folder instead of each
+   getting a worktree; outside git there is no worktree and no `ccx q accept`: tell the person), the branch (on
+   main/master `q accept` will not land: start a work branch, `git switch -c split/<topic>`, and say so under the
+   table), and `ccx q ls` (pieces left from an earlier split would run too; a runner already working; a budget
+   already spent).
+4. Split (task-split) into `.ccx/split-plan.json`: ccx's clean-folder check skips `.ccx/`, while a plan file
+   anywhere else in the project makes the folder look changed and every writer shares it. `pieces` with `id`, `title`, `brief` (the person's own words for that piece, the paths you know,
+   the check), `minutes`, `depends_on`, `files`, `check`, `mode`. A piece under ~10 minutes joins a neighbour. One
+   piece left: no table, one delegation (agent-delegate) or do it yourself.
+5. Who does each piece, written into its `to`: the queue keeps only the vendor and routes inside it, so the
+   table's vendor holds and its model is routing's estimate (the report says what ran, step 11). No
+   vendor is set for a kind of work; decide in this order, the first that answers wins:
+   1. what the person said this time: that vendor, `"by": "person"`;
+   2. what they asked you to remember: `ccx roles` (a project's `.ccx/roles.toml` wins over the hub's), one role per
+      kind of work with a name the person chose (`build`, `review`, `ui`, `backend`, `docs`, ...); the role's
+      vendor, `"by": "role"`; `other` (in ccx: not the vendor of the last build run) you read here as not the vendor of the piece it reviews;
+   3. routing: `ccx route --minutes <n> --files <k> --mode write "<the piece>"` (the tiers and what this machine has
+      recorded): the vendor of its `rung`, `rung` as it is, `expected_usd` as `usd`, `"by": "route"`. Its
+      do-it-yourself advice does not apply here (the person asked for the split); `routing_mode: off` does (step 1);
+   4. what is installed: `ccx agents` (`installed`, and the adapter's capabilities: a piece needs `can_work`; resuming
+      it later needs `can_resume`; `pay_per_token` triggers step 7). Judge by these fields, never by a vendor's name.
+   A vendor picked by 1 or 2 that is not installed (or `ccx route` shows it not logged in): one line saying so, and
+   the next answer in this order takes the piece; nothing stops. Only one vendor installed: every piece goes to it
+   (its own sessions, same checks and receipts). ccx cannot start even that one: your own built-in sub-agents, by
+   the same table, never two on one file. The split can be any mix, e.g. Codex builds and Gemini CLI reviews, or
+   Claude builds the UI, Codex the backend and DeepSeek reviews; a lead from any vendor works the same way.
+   - "以后审查都用 X" / "写界面以后给 Y" / "from now on reviews go to X": record it, only what they said:
+     `ccx roles set review X:auto` (X as `ccx agents` names it: lowercase, e.g. `gemini`; `ui Y:auto`; add
+     `--project` when they said "in this project"), and tell them in a line what was recorded, that `ccx roles` shows
+     it (each row's `source` says where) and `ccx roles unset review` removes it (with `--project` for one recorded
+     with it). A habit you only
+     notice in past runs: suggest it in a line, never set it yourself;
+   - a model or effort the person pinned: the queue keeps only the vendor (#941), so say the model is routing's. Only
+     a piece that shares no file and that nothing waits on may go outside the queue: keep it in the table, marked
+     outside the queue, but leave it out of the plan you queue (queued too, it would run twice); run it with
+     `ccx run --to <vendor> --model <m> --effort <e> --worktree --bg --check "CMD"`; after checking, commit as its
+     `commit_state.next` says, merge its branch `ccx/<run_id>` and `ccx verify <run_id> --ok 1|0`. An effort
+     without a model cannot be pinned;
+   - "互相审" / "review each other": for each piece that builds, add a read piece (`"mode": "read"`, `depends_on` that
+     piece, brief "review the change made for <piece> against <its task>; list must-fix items with file:line"). Who
+     reviews follows the same order (a `review` role, else another installed vendor with `can_work`). Only one
+     vendor: the same one in a fresh session, and the table says it is not a cross-vendor review. The default review
+     (`--review` auto) does not read every piece.
+6. The table: `python <task-split>/scripts/split_plan.py check .ccx/split-plan.json --lanes <N> --table zh` (`en` for English);
+   show it as it prints. N is the smallest of: the number the person said; the widest wave with no shared file (the
+   table prints it); `defaults.max_parallel` (3); 1 when route shows a chosen vendor's quota `tight` (`q run` has one
+   `--max` for every vendor). The number of pieces decides the tokens (each run ~93k input); N only how fast the quota
+   goes.
+7. Ask first, once, with the table, only when: a piece goes to a pay-per-token vendor (DeepSeek, providers) the person
+   did not name; the estimate is over the person's cap (`ccx q budget`, `--max-usd`, a provider's `daily_usd`);
+   something cannot be undone (a migration, deleting data, sending outside this machine); the project has approval
+   rules or is at L0; plus section 6's list. Otherwise start.
+8. Dispatch: `ccx q add --plan .ccx/split-plan.json`; `ccx q budget <usd>` if the person gave a cap; `ccx q run --bg --max <N>`.
+   A project with approval rules does not use the queue (it skips them): after the person's yes, one
+   `ccx run --project <name> --bg --worktree` per piece (section 3).
+9. Collect: `ccx q ls` (`live` are run ids) and `ccx show <live ids> --any --wait`; check each as agent-delegate
+   section 4.
+10. Land: worktree pieces with `ccx q accept <ids>` (each runs its own check by default; `--check` only for a real
+    joint check, which then stands for every piece); `--into-protected` only on the person's yes. A piece with no
+    check (or whose check did not run): read its diff, `ccx verify <run_id> --ok 1 --note "..."` (a verdict on that
+    run only), then `q accept`. A piece that ran in this folder: `ccx q done <id> --ok 1|0`. Not `q done --ok 1` for
+    a worktree piece before it landed, though `ccx q ls` suggests that order: what waits on it would start from code
+    without it. The runner stopped with pieces still waiting: `ccx q run --bg --max <N>` again.
+11. Report: the same table with a result column (landed / failed / waiting, the model it actually ran on: the `run`
+    of each piece in `ccx q ls --long`, then `ccx show <run>`; $), and what was not verified.
+    `ccx archive --older-than 1 --apply`.
+
+**When something goes wrong**
+- A piece failed: the others go on; what waits on it shows `dep_blocked`. Once: `ccx resume <run_id> "<what is
+  missing>"` (never the same brief again). The queue does not see the resume, so the piece stays failed. A worktree
+  piece: a resumed run does not commit, so first commit as its receipt's `commit_state.next` says (else `q accept`
+  sees nothing new and refuses it as already in); then, once `ccx q ls` shows no runner, `ccx q done <id> --ok 1`
+  and at once `ccx q accept <id>`, then `ccx q run --bg --max <N>`. Or do it yourself, or split it. Done by you
+  (outside its worktree): commit your work (later worktrees start from the branch), `git worktree remove --force
+  <its worktree>` (the branch stays), then `ccx q done <id> --ok 1 --note "done by the lead"` releases what waits
+  (it records that run as right too: say so in the note). Never `q accept` that piece, whatever a `not_merged` hint
+  says: it would merge the failed run's partial work over yours. Given up: `ccx q done <id> --ok 0`.
+- A quota or login stop: `q run` ends with `stopped: backpressure` and starts nothing new. Tell the person which
+  vendor and when it resets; then `ccx q run --max 1` (after a crash or a closed window: `ccx q resume`). One run that
+  hits a quota retries once on the other vendor by itself.
+- The person changes their mind: `ccx q budget 0` (no new piece starts), `ccx stop <run_id>` for each live one,
+  `ccx q done <id> --ok 0 --note "cancelled"` for each piece no longer wanted (the queue has no delete; on a run
+  that already finished this also records it as wrong for routing: say so to the person). A worktree
+  piece not landed never reaches the branch; one already landed is a merge commit (`head` in `q accept`'s output):
+  reverting it is the person's call. Make the new table; before running again, set the budget above what was spent
+  (`spent_usd` in `ccx q ls --long`).
+
+**Queue or fixed pipeline:** pieces of one job, side by side or one after another, go through the queue as above. A
+fixed chain of stages, each by one vendor (plan → build → review → write), is `ccx way` and its presets (#917).

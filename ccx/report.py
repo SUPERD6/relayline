@@ -389,6 +389,12 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     }
 
 
+@once
+def stats_summary(p: Paths, days: int) -> dict:
+    """What `ccx stats --summary` shows. One call, so the price table, the config and the ledger are read once."""
+    return output_summary(summarize(p, collect(p, days, compressed=True), compressed=True))   # #904: compressed count
+
+
 def relay_summary(data: dict) -> list[dict]:
     """#524: what the relay path cost, per agent and side (new lead / old lead). Rows whose usage the CLI did not
     report count as unknown and add nothing; no number is made up. Kept apart from the totals: the lead's own turns

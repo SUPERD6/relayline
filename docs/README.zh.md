@@ -13,6 +13,7 @@
 | [faq](faq.zh.md) | 常见问题，以及 relayline 和名字相近的项目有什么不同 |
 | [advanced](advanced.zh.md) | 所有命令、选项和配置键集中一页，每项标明普通功能、实验性或已测 |
 | [features](features.zh.md) | ccx 做什么、怎么做，逐个功能讲，并写明各自的局限 |
+| [split-and-dispatch](split-and-dispatch.zh.md) | 一句「分工去做」：两种用法，以及你会看到的分工表 |
 
 ## 二、单个开关或单个功能
 

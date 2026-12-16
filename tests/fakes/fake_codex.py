@@ -1,7 +1,7 @@
 """Stand-in for `codex exec` used by tests. Mimics codex-cli 0.163 JSONL events.
 
 FAKE_STATUS: done | blocked | blocked_then_done | policy_then_done | policy | env | env_uac |
-             cmd_1223_then_done | auth | quota | quota_real | hang
+             cmd_1223_then_done | auth | quota | quota_real | quota_after_work | hang
 FAKE_LOG:    file to append argv (json) for assertions
 """
 import json
@@ -176,7 +176,7 @@ if mode == "auth":
     sys.exit(1)
 
 # ccx runs the review alongside the check, so a reviewer that rewrites the file breaks the check's import.
-_writes = "" if "[ccx review" in prompt else (os.environ.get("FAKE_WRITE_RESUMED") if resuming else None) or os.environ.get("FAKE_WRITE", "")
+_writes = "" if "[ccx review" in prompt else (os.environ.get("FAKE_WRITE_RESUMED") if resuming else None) or os.environ.get("FAKE_WRITE_CODEX") or os.environ.get("FAKE_WRITE", "")
 for spec in filter(None, _writes.split(";")):   # "path=content;path2=content"
     path, _, content = spec.partition("=")
     with open(path, "w", encoding="utf-8") as fh:
@@ -191,7 +191,13 @@ if os.environ.get("FAKE_COMMIT") and "[ccx review" not in prompt:        # the b
     g = ["git", "-c", "user.name=fake", "-c", "user.email=fake@fake"]
     subprocess.run(g + ["add", "-A"], check=True)
     subprocess.run(g + ["commit", "-qm", os.environ["FAKE_COMMIT"]], check=True)
-status = "done"
+from fake_marks import apply as _marks  # noqa: E402
+_fail_piece = _marks(prompt, tid)
+if mode == "quota_after_work" and "[ccx review" not in prompt:     # the files are written, then the limit hits
+    print(json.dumps({"type": "error", "message": "429 Too Many Requests: usage limit reached, try again at 18:00"}))
+    print(json.dumps({"type": "turn.failed", "error": {"message": "usage limit reached"}}))
+    sys.exit(1)
+status = "blocked" if _fail_piece else "done"
 if mode == "partial":
     status = "partial"
 if mode == "blocked" or (mode == "blocked_then_done" and not resuming):

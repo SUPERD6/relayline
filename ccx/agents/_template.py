@@ -78,4 +78,6 @@ ADAPTER = Adapter(
     takeover=None,                        # "ccx.agents.takeover_<name>:READER" once ccx can read its sessions: a
                                           # takeover.Reader with find / read / parent_env (see ccx/takeover.py and
                                           # ccx/agents/takeover_codex.py); the shared flow then covers it unchanged
+    command="",                           # the program's name when it is not NAME ("" = NAME)
+    needs_tier_model=False,               # True: no model shipped; picked on its own only with a tiers.toml row
 )

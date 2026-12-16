@@ -219,6 +219,17 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
    `status` 是子智能体报告加已有收据调整，也不代表独立正确性判定。验收须看 `check`、`kind`、审查和未完成事项，
    不能仅凭 `ok=true` 接受。P4 专用包装器也在执行成功的任务收据最前加入标签，见
    [8 单收据核查](research/2026-11-05-receipt-audit.zh.md)。
+   所有回执（完整和一行的，含 `ccx batch` 的每条结果）、`ccx show`、`ccx autonomy merge`、`ccx q accept`（每个被拒或计划合入的块）以及
+   `ccx q run` / `q resume` 的每行结果还带 `assessment` 字段（#1134）：显示时从运行记录现算，不写回记录，
+   内容是 `{"version": 1, "execution", "delivery", "check", "review", "decision", "revision"}`，和
+   `ccx/assessment.py` 里 `assess` 的七个键相同（只有已经读过工作树指纹的命令，比如合并预览，`revision` 才会是
+   `same` / `changed`，其余为 `unknown`）。脚本要问「过没过」就读这一个字段；`ok`、`status`、`state` 和退出码含义不变。
+   合并派发（`ccx batch --merge`）里的小块没有自己的运行记录，结果里不带 `assessment`，看它的 `ok`、`piece_state`
+   和 `check`；单独重跑的小块（`spun_off`）带它自己那次运行的。
+   队列、两种合并预览和 `headline` 除了看自己原来的字段，也从它取依据，两边取更严的，所以正常跑完的输出只多这一个字段。
+   有意保留原样的：队列不要求证据（没有检查或审查仍算 `done`）；子智能体自己写或改过的测试跑出的检查，
+   在 `q accept` 里仍算数，改过已有测试的检查在自动合并里也仍算数。推测的（`soft`）结论显示为 `provisional`，不影响任何放行。
+   要「上一步过了才跑下一步」时，用 `assessment.why_stop(assessment, ok=回执的 ok)`，返回 `None` 或停下的理由。
    角色收据、`route` 和 `ccx show` 紧凑输出保留 `effort=auto → xhigh: <依据>`，列出难度分数与触发的 rubric 项或关键词依据。
    已失败的运行即使带提示也保留原状态和 `ok=false`；只有本来成功报 done 的运行才因预算变为 `stopped`，
    或因配额改派、审查不可用变为 `partial ok?`（也包括没有 error 字段的 `verdict=not-run`）。
@@ -528,6 +539,19 @@ Gemini 用的是 CLI 的别名，新型号出来不用改配置；Gemini CLI 没
 DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / max，T4 用 deepseek-v4-pro · max。
 
 **按 token 付费的智能体**（`[providers.*]` 里的各家和 `dsh`）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）；环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
+
+**Antigravity CLI（`agy`，实验性）。** 只能当子智能体；按 Google 的文档页写成、只用替身测过，从没用真的 `agy` 跑过，
+下面每一条都还要真机核对。`agy` 由你自己安装和登录，型号名从 `agy models` 里取，然后
+`ccx run "任务" --to antigravity --model <型号名>`。没有内置型号：不想每次写 `--model`，就在自己的 tiers.toml 里给
+`[tiers.T1]` 到 `[tiers.T4]` 加 `antigravity = { model = "<型号名>", effort = "default" }`。加之前 ccx 不会自己挑它
+（`ccx way`、`ccx discuss`、`other` 角色、`ccx selftest`）；只加了 T1 一行时，它只可能被请去审查、以及被 `ccx selftest` 跑到。点名它（`--to`、`--with`、
+角色）又没给型号时，会说明该加什么。ccx 只找 `agy` 这个程序，从不用 `antigravity` 命令（可能是 IDE 的启动器）。
+只读运行传 `--mode plan --sandbox`（plan 不保证只读，ccx 目前也不检查只读运行有没有改文件）。可写运行传 `--mode auto`：`accept-edits` 会拒绝一切命令（包括跑测试），
+`--dangerously-skip-permissions` 是全部放行。`auto` 需要 CLI 的终端沙箱和个人账号，而且会改任务目录之外的其他 git 仓库；
+想只让它改任务目录，设 `[permissions.antigravity] write = ["--mode", "accept-edits"]`。ccx 只看任务目录，
+别处的改动它看不到、不审查、也撤销不了。可写运行什么都没改时，看运行目录里的 `stderr.<n>.log`：`auto` 用不了的警告会在那里。没获批准的工具调用会被拒绝、但
+`agy` 仍以 0 退出，所以可写任务请带 `--check`。用 API key（`GEMINI_API_KEY`）的话，要把这个变量名写进
+`security.env_pass`。
 
 ## 实验性、已测不推荐
 

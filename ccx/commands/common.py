@@ -342,6 +342,12 @@ def installed_agents() -> list[str]:
     return [a for a in DELEGATE_AGENTS if find_bin(a)]
 
 
+def auto_agents(cfg: dict, found: list[str], tier: str | None = None) -> list[str]:
+    """Those of the installed agents ccx may pick on its own (agents.has_model): for one tier, or for any."""
+    from ..agents import has_model
+    return [a for a in found if has_model(a, cfg, tier)]
+
+
 def parse_quota(items: list[str] | None) -> dict:
     """["claude=0.4", "codex=85"] -> {"claude": 0.4, "codex": 0.85} (a fraction or a percentage)."""
     out = {}
@@ -453,7 +459,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         return {"to": agent, "model": spec["model"], "effort": spec.get("effort") or default_effort,
                 "tier": "auto", "route": route}, route
     if "b" in route and spec.get("tier", "auto") == "auto":
-        agents = ((installed_agents() or list(AGENTS)) + cash_ready(p, cfg, spec.get("quota") or {})
+        agents = ((auto_agents(cfg, installed_agents()) or list(AGENTS)) + cash_ready(p, cfg, spec.get("quota") or {})
                   if to == "auto" else [to])
         if to == "auto":
             agents = auto_quota_agents(cfg, agents)
