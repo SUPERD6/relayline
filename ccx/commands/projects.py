@@ -1,6 +1,8 @@
 """ccx projects [scan|show] — the person's project catalog (ccx/projects.py), kept in the hub on this machine."""
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 from .. import projects
@@ -28,7 +30,13 @@ def cmd_projects(a) -> int:
             raise ValueError(f"no project named {a.name!r} in the catalog; `ccx projects` lists them")
         _out(e)
         return 0
-    _out({"scanned_at": cat.get("scanned_at"), "projects": [projects.brief_row(e) for e in cat["projects"]]})
+    rows = []
+    for e in projects.fold(cat, live=False)["projects"]:     # worktrees under their repository; gone folders shown
+        row = projects.brief_row(e)
+        if not os.path.isdir(e["path"]):
+            row["missing"] = True
+        rows.append(row)
+    _out({"scanned_at": cat.get("scanned_at"), "projects": rows})
     return 0
 
 
@@ -37,6 +45,7 @@ def cmd_where(a) -> int:
     cat = projects.load(p)
     if not cat:
         raise ValueError('no project catalog yet: `ccx config set projects.roots "DIR;DIR"`, then `ccx projects scan`')
+    cat = projects.fold(cat)                  # once: where and find both read it
     r = projects.where(cat, " ".join(a.words), limit=a.limit)
     if r["pick"]:
         e = projects.find(cat, r["pick"]) or {}
@@ -63,6 +72,12 @@ def for_run(a) -> tuple[dict | None, dict | None]:
         raise ValueError('--project needs the project catalog: `ccx config set projects.roots "DIR;DIR"`, then '
                          "`ccx projects scan`")
     e = projects.resolve(cat, a.project)
+    if not os.path.isdir(e["path"]):
+        raise ValueError(f"project {e['name']!r}: its folder {e['path']} is not there (the disk may not be "
+                         "connected); nothing was started")
+    if e.get("worktrees") and not e.get("worktree_of"):
+        sys.stderr.write("note: running in the repository folder; to run in one of its worktrees give its name or "
+                         f"path with --project ({', '.join(w['name'] for w in e['worktrees'])})\n")
     rules = projects.approval_rules(e)
     if rules and not a.rules_ok:
         return None, {"delegated": False, "project": e["name"], "path": e["path"], "approval_rules": rules,

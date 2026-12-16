@@ -438,15 +438,93 @@ def test_two_clones_of_one_repository_stay_two_and_say_so(tmp_path):
     assert r["pick"] is None                                                # the person chooses
 
 
-def test_the_clone_used_last_comes_first(tmp_path):
-    cat = projects.scan([str(two_clones(tmp_path))])
+def test_the_clone_used_last_comes_first_counting_its_worktrees(tmp_path):
+    root = two_clones(tmp_path)
+    fake_worktree(root / "tool-a", root / "wt-a", "wt-a")
+    old = projects._scan_raw([str(root)])
     now = int(time.time())
-    for newer in ("tool-a", "tool-b"):
-        for e in cat["projects"]:
-            e["last_active"] = now - (60 if e["name"] == newer else 7200)
-        got = [c["name"] for c in projects.where(cat, "tool")["candidates"]]
-        assert got[0] == newer
+    ago = {"tool-a": 9000, "tool-b": 600, "wt-a": 30}          # tool-a itself is the oldest, its worktree the newest
+    for e in old["projects"]:
+        e["last_active"] = now - ago[e["name"]]
+    got = projects.where(old, "tool")["candidates"]
+    assert [c["name"] for c in got] == ["tool-a", "tool-b"]    # one folder's work counts for the whole repository
+    assert got[0]["worktrees"] == ["wt-a"] and "worktrees" not in got[1]
+    assert got[0]["same_repo_as"] == [str(root / "tool-b")]
 
+
+def test_the_main_folder_gone_leaves_its_worktree_a_project(tmp_path):
+    import shutil
+    root = repo_with_worktree(tmp_path)
+    old = projects._scan_raw([str(root)])
+    shutil.rmtree(root / "engine", onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+    r = projects.where(old, "fix-branch")
+    assert [c["name"] for c in r["candidates"]] == ["fix-branch"] and r["pick"] == "fix-branch"
+    assert [c["name"] for c in projects.where(old, "engine")["candidates"]] == []
+
+
+def test_a_project_gone_is_listed_marked_and_a_worktree_is_not_listed_alone(tmp_path):
+    import shutil
+    root = repo_with_worktree(tmp_path)
+    git_repo(root / "other", remote=None)
+    projects.save(paths(), projects._scan_raw([str(root)]))
+    shutil.rmtree(root / "other", onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+    rows = {r["name"]: r for r in ccx("projects")["projects"]}
+    assert set(rows) == {"engine", "other"} and rows["other"]["missing"] is True and "missing" not in rows["engine"]
+
+
+def test_an_alias_does_not_stand_in_for_a_project_of_that_exact_name_that_is_gone(tmp_path):
+    root = tmp_path / "ws"
+    git_repo(root / "live-one", remote=None)
+    cat = projects.scan([str(root)])
+    cat["projects"][0]["aliases"].append("old-name")
+    cat["projects"].append(dict(cat["projects"][0], name="old-name", aliases=["old-name"],
+                                path=str(tmp_path / "gone" / "old-name")))
+    assert projects.find(cat, "old-name") is None                  # the person says which
+    assert projects.find(cat, "live-one")["path"] == str(root / "live-one")
+
+
+def test_remote_key_keeps_only_host_and_path():
+    key = projects._remote_key
+    assert key("https://user:p@ss@Example.com/A/b.git") == "example.com/a/b"
+    assert key("git@github.com:A/b") == "github.com/a/b" == key("ssh://git@github.com/A/b.git/")
+    assert key("git@host:path@x/repo.git") == "host/path@x/repo"
+    assert key("") == ""
+
+
+def worktree_run_env(tmp_path):
+    root = repo_with_worktree(tmp_path)
+    projects.save(paths(), projects.scan([str(root)]))
+    env = run_env(tmp_path)
+    env["FAKE_TOUCH"] = "1"
+    return root, env
+
+
+def run_raw(env, *args):
+    return subprocess.run([sys.executable, str(REPO / "ccx.py"), *args], capture_output=True, text=True,
+                          encoding="utf-8", env=env)
+
+
+def test_run_project_on_a_repository_with_worktrees_says_where_it_runs(tmp_path):
+    root, env = worktree_run_env(tmp_path)
+    out = ccx("where", "engine")
+    assert out["candidates"][0]["worktrees"] == ["fix-branch"]
+    args = ("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--approved", "--review", "off")
+    r = run_raw(env, *args, "--project", "engine", "rename foo to bar in a.py")
+    assert r.returncode == 0 and "running in the repository folder" in r.stderr and "fix-branch" in r.stderr
+    r = run_raw(env, *args, "--project", str(root / "fix-branch"), "rename foo to bar in a.py")
+    assert r.returncode == 0 and "running in the repository folder" not in r.stderr    # asked for the worktree
+
+
+def test_run_project_whose_folder_is_gone_starts_nothing(tmp_path):
+    import shutil
+    root = tmp_path / "ws"
+    git_repo(root / "solo", remote=None)
+    projects.save(paths(), projects.scan([str(root)]))
+    shutil.rmtree(root / "solo", onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+    env = run_env(tmp_path)
+    r = run_raw(env, "run", "--from", "claude", "--to", "codex", "--tier", "T1", "--project", "solo", "x")
+    assert r.returncode == 3 and "is not there" in r.stdout and "disk" in r.stdout
+    assert not (tmp_path / "calls.jsonl").exists()
 
 def test_other_remotes_are_not_the_same_repository(tmp_path):
     root = tmp_path / "ws"

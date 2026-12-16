@@ -197,9 +197,11 @@ def _remote_key(url: str) -> str:
     u = re.sub(r"\.git$", "", u)
     if "://" in u:
         u = u.split("://", 1)[1]
-        u = u.split("@", 1)[1] if "@" in u.split("/", 1)[0] else u
-    elif re.match(r"^[^/@:]+@[^/:]+:", u) or re.match(r"^[^/@:]{2,}:[^/]", u):
-        u = u.split("@", 1)[-1].replace(":", "/", 1)
+        host, sep, path = u.partition("/")
+        u = host.rsplit("@", 1)[-1] + sep + path          # a password may hold an @: the last one ends the user part
+    elif re.match(r"^[^/:]+@[^/:]+:", u) or re.match(r"^[^/@:]{2,}:[^/]", u):
+        host, _, path = u.partition(":")
+        u = host.rsplit("@", 1)[-1] + "/" + path
     return u.casefold()
 
 
@@ -349,7 +351,10 @@ def _same(a: str, b: str) -> bool:
 
 def scan(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
     """The catalog of every project under the roots; a linked Git worktree is listed under its repository."""
-    return fold(_scan_raw(roots, max_depth))
+    cat = dict(fold(_scan_raw(roots, max_depth)))
+    cat.pop("_folded", None)                    # the marks are for this process only, never saved
+    cat.pop("_raw", None)
+    return cat
 
 
 def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
@@ -448,7 +453,17 @@ def refresh(p, cfg: dict, roots: list[str] | None = None) -> dict:
 # ---- one repository seen several times (#835) ----
 
 def _real(path: str) -> str:
-    return os.path.normcase(os.path.realpath(path))
+    try:
+        return os.path.normcase(os.path.realpath(path))
+    except (OSError, ValueError, RuntimeError):         # RuntimeError: a symlink loop (3.11, 3.12)
+        return os.path.normcase(os.path.abspath(path))
+
+
+def _is_dir(path: str) -> bool:
+    try:
+        return os.path.isdir(path)
+    except (OSError, ValueError):
+        return False
 
 
 def _worktree_home(path: str) -> str | None:
@@ -466,19 +481,23 @@ def fold(cat: dict, live: bool = True) -> dict:
     catalog is listed under that repository (`worktrees`: name, path, aliases, last_active) instead of as a project
     of its own, and, with `live`, a folder that no longer exists is left out (the catalog is rebuilt only at its next
     scan). Two clones of one remote stay two projects; each may hold changes of its own. Catalogs scanned before this
-    kept worktrees as projects: they are folded here, so it needs no rescan."""
-    entries = cat.get("projects") or []
-    if not entries:
+    kept worktrees as projects: they are folded here, so it needs no rescan. Each folder is looked at once; one
+    that cannot be read costs only its own entry. The result is marked, so folding it again is free."""
+    mode = "live" if live else "all"
+    if cat.get("_folded") == mode:
         return cat
-    here = {id(e): os.path.isdir(e["path"]) for e in entries} if live else {}
-    keyed = {}
+    entries = cat.get("projects") or []
+    rows = []                                   # (entry, real path key): only the folders that are there (when live)
     for e in entries:
-        keyed.setdefault(_real(e["path"]), e)
-    adopted: dict[int, list[dict]] = {}
-    kept = []
-    for e in entries:
-        if live and not here[id(e)]:
+        if live and not _is_dir(e["path"]):
             continue
+        rows.append((e, _real(e["path"])))
+    keyed = {}
+    for e, k in rows:
+        keyed.setdefault(k, e)
+    adopted: dict[int, list[tuple[dict, str]]] = {}
+    kept = []
+    for e, k in rows:
         home = None
         if e.get("git"):
             try:
@@ -486,29 +505,29 @@ def fold(cat: dict, live: bool = True) -> dict:
             except (OSError, ValueError, UnicodeDecodeError, RuntimeError, ImportError):
                 home = None
         main = keyed.get(_real(home)) if home else None
-        if main is not None and main is not e and (not live or here.get(id(main))):
+        if main is not None and main is not e:
             adopted.setdefault(id(main), []).append(
-                {"name": e["name"], "path": e["path"], "aliases": list(e.get("aliases") or []),
-                 "last_active": e.get("last_active") or 0})
+                ({"name": e["name"], "path": e["path"], "aliases": list(e.get("aliases") or []),
+                  "last_active": e.get("last_active") or 0}, k))
             continue
         kept.append(e)
-    out, changed = [], False
+    out = []
     for e in kept:
         wts, seen = [], set()
-        for w in list(e.get("worktrees") or []) + adopted.get(id(e), []):
-            k = _real(w["path"])
-            if k not in seen and (not live or os.path.isdir(w["path"])):
+        own = [(w, None) for w in e.get("worktrees") or []]
+        for w, k in own + adopted.get(id(e), []):
+            if k is None:
+                if live and not _is_dir(w["path"]):
+                    continue
+                k = _real(w["path"])
+            if k not in seen:
                 seen.add(k)
                 wts.append(w)
         if wts != (e.get("worktrees") or []):
             e = {**e, "worktrees": wts,
                  "last_active": max([e.get("last_active") or 0] + [w.get("last_active") or 0 for w in wts])}
-            changed = True
         out.append(e)
-    if not changed and len(out) == len(entries):
-        return cat
-    return {**cat, "projects": out}
-
+    return {**cat, "projects": out, "_folded": mode, "_raw": cat.get("_raw", cat)}
 
 def _in_worktree(e: dict, w: dict) -> dict:
     """The repository's entry, pointed at one of its worktrees: same name, aliases and summary, the folder (and the
@@ -545,7 +564,17 @@ def find(cat: dict, name: str) -> dict | None:
     """The entry whose name, alias or path is exactly `name` (case-insensitive); None if none or several. A folder
     that is gone loses to one that is there; a project whose folder is gone is still found when nothing else is."""
     raw = name.strip()
-    hits = _hits(fold(cat), raw) or _hits(fold(cat, live=False), raw)
+    hits = _hits(fold(cat), raw)
+    if hits:
+        want = raw.casefold()
+        if not any(h["name"].casefold() == want for h in hits):
+            # found only by an alias: not when a project of exactly that name is gone, the person says which
+            gone = [e for e in fold(cat.get("_raw", cat), live=False).get("projects") or []
+                    if e["name"].casefold() == want and not _is_dir(e["path"])]
+            if gone:
+                return None
+    else:
+        hits = _hits(fold(cat.get("_raw", cat), live=False), raw)
     return hits[0] if len(hits) == 1 else None
 
 
@@ -672,7 +701,9 @@ def where(cat: dict, text: str, limit: int = 5) -> dict:
     # two clones of one remote are not merged (each may have changes of its own): say so, the person chooses
     remotes = [(e.get("remote") if "remote" in e else _remote_key(_remote_url(Path(e["path"])))) or ""
                for _, e, _ in rows[:limit]]
-    for i, c in enumerate(cands):
+    for i, (c, (_, e, _)) in enumerate(zip(cands, rows)):
+        if e.get("worktrees"):                  # the folder used is the repository's; its worktrees are named
+            c["worktrees"] = [w["name"] for w in e["worktrees"]]
         same = [cands[j]["path"] for j in range(len(cands)) if j != i and remotes[i] and remotes[j] == remotes[i]]
         if same:
             c["same_repo_as"] = same
