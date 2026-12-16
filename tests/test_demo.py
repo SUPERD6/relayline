@@ -55,7 +55,8 @@ def built(monkeypatch):
     """The demo in a new folder of the temporary folder (as `ccx demo` makes it: a short path, as Claude Code's own
     session folders need), built while this process still points at the test's own hub and tool homes (build()
     scopes its environment itself), then pointed at the demo. The own homes are kept to check nothing was written."""
-    monkeypatch.setattr(ui, "_dsh_ready", lambda: False)        # whether this machine has dsh is no input
+    # whether this machine has these CLIs is no input: Claude Code and Codex installed, dsh not (#1199)
+    monkeypatch.setattr(ui, "_lead_ready", lambda agent: agent != "dsh")
     own = {k: os.environ[k] for k in HOMES}
     before, env_before = listing(own), dict(os.environ)
     base = demo.new_base()
@@ -182,7 +183,7 @@ def test_receipt_and_token_page_have_every_part(server):
 def test_token_page_keeps_the_receipts_on_a_months_first_day(monkeypatch):
     """Built in the first hour of a month, the month's 36 ledger-only runs are the newest: they are one task on the
     token page (one label), so the hand-made runs stay on its list of 40 (a demo built on a 1st once lost demo-r-ok)."""
-    monkeypatch.setattr(ui, "_dsh_ready", lambda: False)
+    monkeypatch.setattr(ui, "_lead_ready", lambda agent: agent != "dsh")
     t = time.localtime()
     now = time.mktime((t.tm_year, t.tm_mon, 1, 0, 30, 0, 0, 0, -1))
     base = demo.new_base()
@@ -631,6 +632,7 @@ def test_lead_switch_without_a_known_lead_offers_nothing(tmp_path):
 
 def test_deepseek_is_offered_when_dsh_is_installed(tmp_path, monkeypatch):
     monkeypatch.setenv("CCX_DSH_BIN", str(tmp_path / "dsh"))
+    monkeypatch.setenv("CCX_CODEX_BIN", str(tmp_path / "codex"))     # each lead's button needs it installed (#1199)
     rd = ui.Reader(Paths(tmp_path / "hub"))
     sw = ui.lead_switch(rd, tmp_path, [{"last": time.time(), "lead": {"agent": "claude"}}])
     assert [b["label"] for b in sw["ctl"]] == ["b_cont_codex", "b_cont_dsh"]

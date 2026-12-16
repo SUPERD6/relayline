@@ -30,6 +30,24 @@ def leads() -> tuple[str, ...]:
     return tuple(a.name for a in all_adapters() if a.can_lead)
 
 
+def quota_readers() -> tuple[str, ...]:
+    """Agents whose subscription quota ccx can read (`quota_readable`), in NAMES order. Refreshing, showing and
+    weighing quota is about these; nothing else is probed (#1199)."""
+    return tuple(a.name for a in all_adapters() if a.quota_readable)
+
+
+def auto_routed() -> tuple[str, ...]:
+    """Agents `--to auto` and quota pressure may pick by themselves: they can work, ccx reads their quota, and they
+    are on a subscription, not billed per token. Another installed agent is used when the person names it (--to,
+    a role), or when none of these is installed (commands.common.auto_pool), #1199."""
+    return tuple(a.name for a in all_adapters() if a.can_work and a.quota_readable and not a.pay_per_token)
+
+
+def reads_lead(name: str) -> bool:
+    """ccx can read this lead's own usage and context (`lead_events`): the A/B self-run, the lead's quota."""
+    return name in NAMES and get(name).lead_events is not None
+
+
 def vendor(name: str, cfg: dict | None = None) -> str:
     """Who makes the model behind this agent name. A provider is its own vendor unless its config says
     otherwise (`vendor = "..."`), so DeepSeek through Claude Code is not "the same as Claude"."""

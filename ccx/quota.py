@@ -487,6 +487,13 @@ def _probe_agent(p, agent: str) -> dict:
     return row
 
 
+def refresh_order() -> list[str]:
+    """The subscriptions ccx reads quota for (adapter `quota_readable`), listed claude first as refresh, doctor and
+    routing always have: the reverse of the adapter list, the order lead_identity checks leads in (#1199)."""
+    from .agents import quota_readers
+    return list(reversed(quota_readers()))
+
+
 def refresh(p, agents: list[str] | None = None, *, max_age_min: float | None = None) -> dict:
     """Refresh each subscription once; Codex reuses current disk readings before spending a request.
     Attempts, including failures, are recorded so an unreadable quota cannot cause a probe on every command."""
@@ -495,10 +502,11 @@ def refresh(p, agents: list[str] | None = None, *, max_age_min: float | None = N
         max_age_min = float((load_config(p).get("quota") or {}).get("auto_refresh_min", 60) or 60)
     if max_age_min <= 0:
         max_age_min = 60                       # explicit refresh still works with automatic refresh off
+    from .runners import find_bin
     state, out = _refresh_state(p), {}
-    for agent in dict.fromkeys(agents if agents is not None else ("claude", "codex")):
-        if agent not in ("claude", "codex"):
-            continue
+    for agent in dict.fromkeys(agents if agents is not None else refresh_order()):
+        if agent not in refresh_order() or not find_bin(agent):
+            continue                           # nothing to read, or not installed: no probe, no warning (#1199)
         rs = _readings(p, "codex") if agent == "codex" else []
         windows = pace(rs)
         current = bool(windows) and all(w.get("used") is not None and w["freshness"] <= max_age_min
@@ -531,9 +539,9 @@ def maybe_refresh(p, cfg: dict, agents: list[str] | None = None, given: dict | N
     if not minutes or float(minutes) <= 0 or os.environ.get("CCX_NO_QUOTA_PROBE") == "1":
         return {}
     pr, state, due = pressure(p), _refresh_state(p), []
-    candidates = list(dict.fromkeys(agents if agents is not None else ("claude", "codex")))
+    candidates = list(dict.fromkeys(agents if agents is not None else refresh_order()))
     for ag in candidates:
-        if ag not in ("claude", "codex") or ag in (given or {}) or not find_bin(ag):
+        if ag not in refresh_order() or ag in (given or {}) or not find_bin(ag):
             continue
         if ag == "claude" and not (cfg.get("quota") or {}).get("probe_claude", True):
             continue                         # retain the existing opt-out
@@ -551,10 +559,13 @@ def at_start(p) -> dict:
 
 def summary(p) -> str:
     """Read-only doctor line: Unknown stays Unknown and expired windows never imply zero use."""
+    from .runners import find_bin
     pr = pressure(p)
     parts = []
-    for ag in ("claude", "codex"):
+    for ag in refresh_order():
         wins = pr["pace"].get(ag) or {}
+        if not wins and not find_bin(ag):
+            continue                           # not installed and never read: not this machine's (#1199)
         desc = ", ".join(f"{win} {w['used']:.0%}" if w.get("used") is not None else f"{win} Unknown"
                          for win, w in wins.items()) or "Unknown"
         age = pr["freshness"].get(ag)

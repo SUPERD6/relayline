@@ -22,6 +22,7 @@ LEAD_VARS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "
 def installed(monkeypatch, names) -> None:
     """Only `names` are installed: find_bin answers from this list in every module that imported it by name."""
     names = tuple(names)
+    import ccx.cli  # noqa: F401 — load the modules first, so each `from .runners import find_bin` is there to patch
 
     def find_bin(agent: str):
         return str(FAKES / f"fake_{agent}.py") if agent in names else None
@@ -49,8 +50,11 @@ def _plain(value, swaps: dict[str, str]):
     return json.loads(text)
 
 
-def snapshot(tmp_path: Path, monkeypatch) -> dict:
-    """What a person sees, for the agents installed() made present. Nothing here starts a CLI."""
+def snapshot(tmp_path: Path, monkeypatch, callers=("claude", "codex", "user"),
+             switches=(("codex", "claude"), ("claude", "codex"))) -> dict:
+    """What a person sees, for the agents installed() made present. Nothing here starts a CLI. `callers`: the
+    leads routing is asked for; `switches`: (from, to) handoffs, each in its own project, whose switch-lead
+    buttons are read."""
     from ccx import agents, config, quota, sync, ui
     from ccx import project as proj
     from ccx.cli import parse
@@ -62,7 +66,7 @@ def snapshot(tmp_path: Path, monkeypatch) -> dict:
     out: dict = {"names": list(agents.NAMES), "config_agents": list(config.AGENTS), "leads": list(agents.leads())}
 
     route = {}
-    for caller in ("claude", "codex", "user"):
+    for caller in callers:
         for label, spec in (("keywords", {"brief": "implement parser"}), ("difficulty", {"brief": "implement parser",
                                                                                          "b": 4})):
             kw, info = resolve({**spec, "to": "auto"}, caller, p, cfg)
@@ -87,7 +91,7 @@ def snapshot(tmp_path: Path, monkeypatch) -> dict:
                          for row in ui.quota_view(rd)]
 
     switch = {}
-    for by, to in (("codex", "claude"), ("claude", "codex")):
+    for by, to in switches:
         root = tmp_path / f"proj-{to}"
         root.mkdir()
         proj.handoff(root, by, to, "done: x")

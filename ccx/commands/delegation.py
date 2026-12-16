@@ -12,13 +12,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .. import lanes, learn, ledger, merge, quota, router, usage
-from ..config import AGENTS, DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
+from ..agents import reads_lead
+from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
 from ..delegate import Request, compact, exit_ok, human_summary, recap, run, verify
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import find_bin
 from ..workspace import missing_test_paths
 from .common import (SIZE_SIGNALS, _brief, read_user_text, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
-    apply_mode, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to, picked_tier,
+    apply_mode, auto_pool, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to, picked_tier,
     provider_agents, resolve, tier_policy)
 from .install import tier_spec_safe
 from ..plan import routing_mode
@@ -524,6 +525,8 @@ def _cmd_run(a) -> int:
         return 0
     if route.get("cheaper_self"):
         print(f"ccx: {route['cheaper_self']}", file=sys.stderr, flush=True)
+    if route.get("auto_note"):                   # #1199: how to name an installed agent --to auto leaves out
+        print(f"ccx: {route['auto_note']}", file=sys.stderr, flush=True)
     if mode["mode"] == "write" and not a.check:  # stderr only: stdout (the JSON a lead reads) stays as it was
         print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)
     if auto and not dry_run:
@@ -807,7 +810,7 @@ def cmd_task(a) -> int:
             got = transcript_handoff(p, root, last["to"], last["session_id"], 3000, use_model=False)
             if got:
                 text += "\n\n# Where the cut-off session stood\n" + got[1]
-        req = Request(to=to, brief=text, tier="T2" if to != "gemini" else "T2", caller=_caller(a.caller),
+        req = Request(to=to, brief=text, tier="T2", caller=_caller(a.caller),
                       cwd=root, task=a.task, step=nxt["n"], label=last.get("label") or f"{a.task}#{nxt['n']}",
                       review=last.get("review_mode") or "auto")
         rec = run(req, p)
@@ -1189,7 +1192,8 @@ def cmd_quota(a) -> int:
     if a.refresh:
         extra["refresh"] = quota.refresh(p)
         if a.probe:
-            extra["probe_readings"] = extra["refresh"]["claude"].get("readings", 0)
+            # the probe reads Claude Code's quota; without it installed there is nothing to probe (#1199)
+            extra["probe_readings"] = (extra["refresh"].get("claude") or {}).get("readings", 0)
     elif a.probe:
         extra["probe_readings"] = quota.probe(p)
     pr = quota.pressure(p)
@@ -1248,6 +1252,8 @@ def _route_summary(out: dict) -> list[str]:
             lines.insert(0, out["role_note"])
         if out.get("quota_note"):
             lines.append(out["quota_note"])
+        if out.get("auto_note"):
+            lines.append(out["auto_note"])
         if out.get("advice"):
             lines.append(f"Advice: {out['advice']}")
         if do_self:
@@ -1265,7 +1271,8 @@ def _route_summary(out: dict) -> list[str]:
                "delegates it, on the cheapest rung)")
     else:
         nxt = f"ccx run --tier {tier} \"<the task>\""
-    return [f"Tier: {tier} ({label})" + (f": {why}" if why else ""), f"Next: {nxt}"]
+    return ([f"Tier: {tier} ({label})" + (f": {why}" if why else "")] + ([out["auto_note"]] if out.get("auto_note")
+                                                                         else []) + [f"Next: {nxt}"])
 
 
 @quota.reading_scope()
@@ -1344,7 +1351,7 @@ def _route_pick(a) -> dict:
                       if a.to == "auto" else [a.to])      # three_way holds pay-per-token agents back itself
             from ..plan import auto_quota_agents, quota_candidates
             if a.to == "auto":
-                others = auto_quota_agents(cfg, others)
+                others = auto_quota_agents(cfg, others) or auto_pool()[0]     # #1199: none of the usual ones
             ranked = quota_candidates(p, cfg, others, parse_quota(a.quota))
             others = ranked["eligible"] or others
             quota = parse_quota(a.quota)
@@ -1366,9 +1373,11 @@ def _route_pick(a) -> dict:
     from .. import quota
     from ..plan import quota_candidates
     t = cfg["tiers"][r.tier]
-    candidates = [ag for ag in AGENTS if t.get(ag)] if a.to == "auto" else [a.to]
+    pool, pool_note = auto_pool()
+    pool_note = pool_note if a.to == "auto" else None
+    candidates = [ag for ag in pool if t.get(ag)] if a.to == "auto" else [a.to]
     given = parse_quota(a.quota)
-    quota.maybe_refresh(p, cfg, ["claude", "codex"] if a.to == "auto" else [a.to], given)
+    quota.maybe_refresh(p, cfg, quota.refresh_order() if a.to == "auto" else [a.to], given)
     out = r.as_dict() | {"label": tier_words(p, t, r.tier, "label"), "when": tier_words(p, t, r.tier, "when"),
                          "note": "keyword heuristic; give the rubric flags for a calibrated pick",
                          "mode": apply_mode({"brief": " ".join(a.text or []), "mode": getattr(a, "mode", None)})}
@@ -1380,9 +1389,11 @@ def _route_pick(a) -> dict:
         out["advice"] = ranked["message"]
     elif ranked["tight"] and ranked["eligible"]:
         out["recommended_agent"] = ranked["eligible"][0]
-    for ag in dict.fromkeys([*ranked["candidates"], *(ag for ag in AGENTS if t.get(ag))]):
+    for ag in dict.fromkeys([*ranked["candidates"], *(ag for ag in pool if t.get(ag))]):
         if t.get(ag):
             out[ag] = t[ag]
+    if pool_note:
+        out["auto_note"] = pool_note
     if routing_mode(cfg) == "off":
         _routing_off(out)
     else:
@@ -1424,7 +1435,7 @@ def _small_self(p, cfg: dict, route: dict, a, lead_ctx: int, delegates: bool) ->
     elif set(x for x in (getattr(a, "needs", None) or "").split(",") if x) & {"undo", "worktree", "other-vendor",
                                                                              "resume"}:
         skip = "--needs asks for what only a ccx run gives"
-    if (not skip and by == "cost" and not lead_ctx and getattr(a, "lead_ctx", None) is None and lead in AGENTS
+    if (not skip and by == "cost" and not lead_ctx and getattr(a, "lead_ctx", None) is None and reads_lead(lead)
             and not getattr(a, "lead_ctx_read", False)):
         try:                                         # your conversation's size, as `ccx lead` reads it
             from .. import context
@@ -1435,7 +1446,7 @@ def _small_self(p, cfg: dict, route: dict, a, lead_ctx: int, delegates: bool) ->
         skip = f"your context is large ({lead_ctx} tokens): each turn of your own re-reads it"
     elif not skip:
         q = (route.get("choice") or {}).get("quota")       # three_way already read it
-        if not isinstance(q, dict) and lead in AGENTS:
+        if not isinstance(q, dict) and reads_lead(lead):
             try:
                 q = learn.known_quota(parse_quota(getattr(a, "quota", None)), p)
             except Exception:  # noqa: BLE001 — no reading: the rule applies as if quota were fine
