@@ -17,6 +17,7 @@ from ccx.config import Paths
 from ccx.workbench import Desk
 from ccx.workbench_actions import Clerk, Invalid, Refused, Unconfirmed
 from test_ui_conv import get, post
+from test_deep_nested_1156 import DEPTH, deep_object
 
 
 def _run(p, root, rid="receipt", **kw):
@@ -910,7 +911,8 @@ def test_a_deeply_nested_record_hides_only_its_own_run(tmp_path, desk, name):
     root = tmp_path / "work"
     _run(desk.p, root, "good")
     _run(desk.p, root, "deep", mode="write")
-    (desk.p.runs / "deep" / name).write_text("[" * 5000 + "]" * 5000, "utf-8")
+    # deep enough to be refused on every Python and platform (5000 parsed fine on Linux 3.13)
+    (desk.p.runs / "deep" / name).write_text(deep_object(DEPTH), "utf-8")
     srv = ui.UI(desk.p, workbench=True)
     t = _serve(srv)
     try:
