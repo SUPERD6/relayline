@@ -175,12 +175,32 @@ def _git(d: Path, *args: str) -> str:
     return r.stdout if r.returncode == 0 else ""
 
 
-def _remote_name(d: Path) -> str:
+def _remote_url(d: Path) -> str:
+    """The origin URL (else the first remote's) from the repository's own config file; no git process."""
     cfg = _read(d / ".git" / "config") if (d / ".git").is_dir() else ""
-    m = re.search(r"\[remote \"[^\"]+\"\][^\[]*?url\s*=\s*(\S+)", cfg)
-    if not m:
+    urls = re.findall(r"\[remote \"([^\"]+)\"\][^\[]*?url\s*=\s*(\S+)", cfg)
+    return next((u for n, u in urls if n == "origin"), urls[0][1] if urls else "")
+
+
+def _remote_name(d: Path) -> str:
+    url = _remote_url(d)
+    if not url:
         return ""
-    return re.sub(r"\.git$", "", m.group(1).rstrip("/").replace(":", "/").rsplit("/", 1)[-1])
+    return re.sub(r"\.git$", "", url.rstrip("/").replace(":", "/").rsplit("/", 1)[-1])
+
+
+def _remote_key(url: str) -> str:
+    """One spelling for one remote: `https://u@Host/a/B.git`, `git@host:a/b` and `host/a/b/` are the same repository."""
+    u = url.strip().replace("\\", "/").rstrip("/")
+    if not u:
+        return ""
+    u = re.sub(r"\.git$", "", u)
+    if "://" in u:
+        u = u.split("://", 1)[1]
+        u = u.split("@", 1)[1] if "@" in u.split("/", 1)[0] else u
+    elif re.match(r"^[^/@:]+@[^/:]+:", u) or re.match(r"^[^/@:]{2,}:[^/]", u):
+        u = u.split("@", 1)[-1].replace(":", "/", 1)
+    return u.casefold()
 
 
 def _package_name(d: Path, files: set[str]) -> str:
@@ -313,6 +333,7 @@ def describe(d: Path, files: set[str], dirs: list[str], inherited: list[str], ki
         "state": [s for s in STATE_FILES if (d / s).exists()] + (["topics/"] if topics else []),
         "topics": topics,
         "git": kind == "git",
+        "remote": _remote_key(_remote_url(d)) if kind == "git" else "",
         "last_active": int(last),
         "recent": commits[:3],
         "journal": journal,
@@ -327,6 +348,11 @@ def _same(a: str, b: str) -> bool:
 
 
 def scan(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
+    """The catalog of every project under the roots; a linked Git worktree is listed under its repository."""
+    return fold(_scan_raw(roots, max_depth))
+
+
+def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
     found: dict[str, dict] = {}         # normcase(real path) -> entry
     links: list[tuple[Path, int, list[str]]] = []
     missing: list[str] = []
@@ -419,14 +445,108 @@ def refresh(p, cfg: dict, roots: list[str] | None = None) -> dict:
     return cat
 
 
-def find(cat: dict, name: str) -> dict | None:
-    """The entry whose name, alias or path is exactly `name` (case-insensitive); None if none or several."""
-    want = name.strip().casefold()
-    hits = [e for e in cat.get("projects") or []
+# ---- one repository seen several times (#835) ----
+
+def _real(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _worktree_home(path: str) -> str | None:
+    """The repository whose linked worktree (`git worktree add`) this folder is, or None. It is the judgement the
+    live workbench uses to show a worktree under its repository (`workbench._group`): a file read, no git process;
+    a submodule, a bare repository's worktree and a broken `.git` file are not worktrees here."""
+    from .workbench import _group
+    home = Path(path)
+    repo = _group(home)
+    return str(repo) if repo != home else None
+
+
+def fold(cat: dict, live: bool = True) -> dict:
+    """The catalog as it is looked through, never written back: a linked worktree of a repository that is in the
+    catalog is listed under that repository (`worktrees`: name, path, aliases, last_active) instead of as a project
+    of its own, and, with `live`, a folder that no longer exists is left out (the catalog is rebuilt only at its next
+    scan). Two clones of one remote stay two projects; each may hold changes of its own. Catalogs scanned before this
+    kept worktrees as projects: they are folded here, so it needs no rescan."""
+    entries = cat.get("projects") or []
+    if not entries:
+        return cat
+    here = {id(e): os.path.isdir(e["path"]) for e in entries} if live else {}
+    keyed = {}
+    for e in entries:
+        keyed.setdefault(_real(e["path"]), e)
+    adopted: dict[int, list[dict]] = {}
+    kept = []
+    for e in entries:
+        if live and not here[id(e)]:
+            continue
+        home = None
+        if e.get("git"):
+            try:
+                home = _worktree_home(e["path"])
+            except (OSError, ValueError, UnicodeDecodeError, RuntimeError, ImportError):
+                home = None
+        main = keyed.get(_real(home)) if home else None
+        if main is not None and main is not e and (not live or here.get(id(main))):
+            adopted.setdefault(id(main), []).append(
+                {"name": e["name"], "path": e["path"], "aliases": list(e.get("aliases") or []),
+                 "last_active": e.get("last_active") or 0})
+            continue
+        kept.append(e)
+    out, changed = [], False
+    for e in kept:
+        wts, seen = [], set()
+        for w in list(e.get("worktrees") or []) + adopted.get(id(e), []):
+            k = _real(w["path"])
+            if k not in seen and (not live or os.path.isdir(w["path"])):
+                seen.add(k)
+                wts.append(w)
+        if wts != (e.get("worktrees") or []):
+            e = {**e, "worktrees": wts,
+                 "last_active": max([e.get("last_active") or 0] + [w.get("last_active") or 0 for w in wts])}
+            changed = True
+        out.append(e)
+    if not changed and len(out) == len(entries):
+        return cat
+    return {**cat, "projects": out}
+
+
+def _in_worktree(e: dict, w: dict) -> dict:
+    """The repository's entry, pointed at one of its worktrees: same name, aliases and summary, the folder (and the
+    rule files inside it) of that worktree."""
+    old, new = e["path"], w["path"]
+
+    def swap(f: str) -> str:
+        tail = f[len(old):]
+        inside = os.path.normcase(f[:len(old)]) == os.path.normcase(old) and (not tail or tail[0] in "\\/")
+        return new + tail if inside else f
+    rest = {k: v for k, v in e.items() if k not in ("worktrees", "also_at")}
+    return {**rest, "path": new, "worktree_of": old, "rules": [swap(f) for f in e.get("rules") or []]}
+
+
+def _hits(cat: dict, raw: str) -> list[dict]:
+    want = raw.casefold()
+
+    def is_path(x: str) -> bool:
+        return _same(want, x) or _same(raw, x)
+    entries = cat.get("projects") or []
+    hits = [e for e in entries
             if want == e["name"].casefold() or want in (a.casefold() for a in e.get("aliases") or [])
-            or _same(want, e["path"]) or any(_same(want, x) for x in e.get("also_at") or [])]
-    exact = [e for e in hits if e["name"].casefold() == want]
-    return (exact or hits)[0] if len(exact or hits) == 1 else None
+            or is_path(e["path"]) or any(is_path(x) for x in e.get("also_at") or [])]
+    if hits:
+        exact = [e for e in hits if e["name"].casefold() == want]
+        return exact or hits
+    # a worktree named on purpose (its folder or its own name) is that folder, under its repository's entry
+    return [_in_worktree(e, w) for e in entries for w in e.get("worktrees") or []
+            if want == w["name"].casefold() or want in (a.casefold() for a in w.get("aliases") or [])
+            or is_path(w["path"])]
+
+
+def find(cat: dict, name: str) -> dict | None:
+    """The entry whose name, alias or path is exactly `name` (case-insensitive); None if none or several. A folder
+    that is gone loses to one that is there; a project whose folder is gone is still found when nothing else is."""
+    raw = name.strip()
+    hits = _hits(fold(cat), raw) or _hits(fold(cat, live=False), raw)
+    return hits[0] if len(hits) == 1 else None
 
 
 def brief_row(e: dict) -> dict:
@@ -534,7 +654,7 @@ def where(cat: dict, text: str, limit: int = 5) -> dict:
     terms = _terms(text)
     rows = []
     now = time.time()
-    for e in cat.get("projects") or []:
+    for e in fold(cat).get("projects") or []:
         s, why = _score(e, terms)
         if s <= 0:
             continue
@@ -549,6 +669,13 @@ def where(cat: dict, text: str, limit: int = 5) -> dict:
         return round(min(1.0, s / (12.0 * n)) * (n / max(1, len(terms))) ** 0.5, 2)
     cands = [{"name": e["name"], "path": e["path"], "score": round(s, 1), "confidence": confidence(s, why),
               "why": why, "summary": (e.get("summary") or "")[:90]} for s, e, why in rows[:limit]]
+    # two clones of one remote are not merged (each may have changes of its own): say so, the person chooses
+    remotes = [(e.get("remote") if "remote" in e else _remote_key(_remote_url(Path(e["path"])))) or ""
+               for _, e, _ in rows[:limit]]
+    for i, c in enumerate(cands):
+        same = [cands[j]["path"] for j in range(len(cands)) if j != i and remotes[i] and remotes[j] == remotes[i]]
+        if same:
+            c["same_repo_as"] = same
     pick = None
     if cands:
         first, second = cands[0], (cands[1] if len(cands) > 1 else None)
