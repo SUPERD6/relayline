@@ -12,7 +12,11 @@ def _candidates(cfg: dict, caller: str, wanted: str | None) -> list[str]:
     from .. import agents
     if wanted:
         return [w.strip() for w in wanted.split(",") if w.strip()]
-    inst = agents.installed()
+    found = agents.installed()
+    inst = [a for a in found if agents.has_model(a, cfg)]
+    if found and not inst:
+        raise ValueError("no installed agent has a model to pick from"
+                         + "".join(f"; {a}{agents.model_hint(a)}" for a in found))
     # another vendor than the lead first: the lead already has its own view of the work
     return [a for a in inst if not agents.same_vendor(a, caller, cfg)] + \
         [a for a in inst if agents.same_vendor(a, caller, cfg)]

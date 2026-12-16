@@ -2,6 +2,5 @@
   (#609). **Experimental**: written from Google's pages and tested with a stand-in, never run with a real `agy` (#613).
   Read runs pass `--mode plan --sandbox` (plan is not a read-only guarantee), write runs `--mode auto`, which also
   edits other git repositories outside the task's folder, which ccx cannot see or undo;
-  `[permissions.antigravity]` changes both. No model is built in. Known limits (#1199): an `antigravity` command on
-  PATH counts as installed, and without tier rows `ccx way`, the `other` role and `ccx selftest` can still pick it
-  and then fail for lack of a model.
+  `[permissions.antigravity]` changes both. No model is built in: ccx does not pick it on its own until your tiers
+  table gives it one, and only the program `agy` is looked for (adapter fields `command` and `needs_tier_model`).

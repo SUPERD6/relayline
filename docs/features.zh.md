@@ -507,10 +507,9 @@ DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / m
 **Antigravity CLI（`agy`，实验性）。** 只能当子智能体；按 Google 的文档页写成、只用替身测过，从没用真的 `agy` 跑过，
 下面每一条都还要真机核对。`agy` 由你自己安装和登录，型号名从 `agy models` 里取，然后
 `ccx run "任务" --to antigravity --model <型号名>`。没有内置型号：不想每次写 `--model`，就在自己的 tiers.toml 里给
-`[tiers.T1]` 到 `[tiers.T4]` 加 `antigravity = { model = "<型号名>", effort = "default" }`。不加这几行时，只要 ccx
-认为它装了，`ccx way`、`other` 角色和 `ccx selftest` 仍可能选到它，然后报没有配置 antigravity 型号：补上这几行，或点名
-用哪几家（`--with`、`--to`、`--agents`）。PATH 上有 `antigravity` 命令（可能是 IDE 的启动器）时 ccx 也会认为它装了，
-但派任务只会运行 `agy`（#1199）。
+`[tiers.T1]` 到 `[tiers.T4]` 加 `antigravity = { model = "<型号名>", effort = "default" }`。加之前 ccx 不会自己挑它
+（`ccx way`、`ccx discuss`、`other` 角色、`ccx selftest`）；只加了 T1 一行时只可能被请去审查。点名它（`--to`、`--with`、
+角色）又没给型号时，会说明该加什么。ccx 只找 `agy` 这个程序，从不用 `antigravity` 命令（可能是 IDE 的启动器）。
 只读运行传 `--mode plan --sandbox`（plan 不保证只读）。可写运行传 `--mode auto`：`accept-edits` 会拒绝一切命令（包括跑测试），
 `--dangerously-skip-permissions` 是全部放行。`auto` 需要 CLI 的终端沙箱和个人账号，而且会改任务目录之外的其他 git 仓库；
 想只让它改任务目录，设 `[permissions.antigravity] write = ["--mode", "accept-edits"]`。ccx 只看任务目录，

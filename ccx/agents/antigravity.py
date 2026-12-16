@@ -42,20 +42,18 @@ import os
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
-from ..runners import Invocation, Outcome, _json_from_text, classify, find_bin, usage_dict, which
+from ..runners import Invocation, Outcome, _json_from_text, bin_argv, classify, usage_dict, which
 from .base import Adapter
 from .modelargs import finder
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-BIN_ENV = "CCX_ANTIGRAVITY_BIN"
 
 
 def locate_agy() -> str | None:
-    """The CLI's command is `agy`, not the agent's name (and an `antigravity` command may be the IDE's launcher, so
-    that one is never used here): PATH first, then where the official installer puts it."""
-    found = which("agy")
-    if found or os.environ.get("CCX_NO_LOCATE"):
-        return found
+    """Where the official installer puts `agy`, for when it is not on PATH (runners.find_bin looks there first, by
+    the adapter's `command`; an `antigravity` command may be the IDE's launcher and is never used)."""
+    if which("agy") or os.environ.get("CCX_NO_LOCATE"):
+        return None
     if os.name == "nt":
         local = os.environ.get("LOCALAPPDATA")
         cand = Path(local) / "agy" / "bin" / "agy.exe" if local else None
@@ -64,23 +62,12 @@ def locate_agy() -> str | None:
     return str(cand) if cand and cand.is_absolute() and cand.is_file() and os.access(cand, os.X_OK) else None
 
 
-def agy_argv() -> list[str]:
-    """argv prefix. CCX_ANTIGRAVITY_BIN wins (it may be a .py stand-in)."""
-    b = find_bin("antigravity") if os.environ.get(BIN_ENV) else locate_agy()
-    if not b:
-        raise FileNotFoundError(f"Antigravity CLI (agy) not found. Install it or set {BIN_ENV}.")
-    if b.endswith(".py"):
-        import sys
-        return [sys.executable, b]
-    return [b]
-
-
 def antigravity_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,
                            run_dir: Path, resume_id: str | None = None, lean: bool = False) -> Invocation:
     # the schema goes into the prompt too: whether --json-schema holds with stream-json input is not verified
     body = prompt + "\n\nYour final message must be only the JSON result object. JSON schema:\n" \
         + RESULT_SCHEMA.read_text(encoding="utf-8")
-    argv = [*agy_argv(), "--input-format", "stream-json", "--output-format", "stream-json",
+    argv = [*bin_argv("antigravity"), "--input-format", "stream-json", "--output-format", "stream-json",
             "--json-schema", str(RESULT_SCHEMA), "--model", model]
     if effort in EFFORTS and model.rsplit("-", 1)[-1] not in EFFORTS:
         argv += ["--effort", effort]
@@ -165,9 +152,8 @@ MODEL_ARGS = finder(long=("--model",))
 ADAPTER = Adapter(
     name="antigravity", vendor="google", support="community", tested_version="1.5.31",
     build=antigravity_invocation, parse=parse_antigravity,
-    # `agy login --status` (1.5.28+) would answer this, but doctor runs it on find_bin("antigravity"), which can be
-    # the IDE's `antigravity` launcher rather than agy (#1199): not set until the binary name is the adapter's to give.
-    # Until then a signed-out CLI shows on its first run ("authentication required" -> kind auth)
+    # `agy login --status` (1.5.28+) would answer this, but doctor's sign-in hint would still say to run
+    # `antigravity` (#1199): not set yet. A signed-out CLI shows on its first run ("authentication required")
     login_argv=None,
     home=antigravity_home,
     session_files="not read by ccx yet (experimental adapter, #612)",
@@ -176,4 +162,5 @@ ADAPTER = Adapter(
     permissions="experimental; --mode plan --sandbox | --mode auto (config [permissions.antigravity])",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=False,
     live_cost=False, turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
+    command="agy", needs_tier_model=True,
 )

@@ -893,10 +893,10 @@ calibration and prices), the others need `--provider` / `--to` until they are ca
 never run with a real `agy`, so treat every line here as to be checked. Install and sign in to `agy` yourself, take a
 model slug from `agy models`, then `ccx run "task" --to antigravity --model <slug>`. No model is built in: without
 `--model`, add `antigravity = { model = "<slug>", effort = "default" }` rows under `[tiers.T1]` .. `[tiers.T4]` in your
-own tiers.toml. Without them, `ccx way`, the `other` role and `ccx selftest` can still pick it once ccx counts it
-as installed, and then fail with "no antigravity model configured": add the rows, or name the agents (`--with`,
-`--to`, `--agents`). ccx also counts it as installed when there is an `antigravity` command on PATH (which may be
-the IDE's launcher), although only `agy` is ever run for a task (#1199). A read run passes `--mode plan --sandbox` (plan is not a
+own tiers.toml. Until then ccx does not pick it on its own (`ccx way`, `ccx discuss`, the `other` role, `ccx
+selftest`); with a T1 row alone it may only be asked to review. Naming it (`--to`, `--with`, a role) without a
+model says what to add. ccx looks for the program `agy` only, never an `antigravity` command (which may be the
+IDE's launcher). A read run passes `--mode plan --sandbox` (plan is not a
 read-only guarantee). A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
 `--dangerously-skip-permissions` approves everything. `auto` needs the CLI's terminal sandbox and a personal account,
 and it also edits other git repositories outside the task's folder; set

@@ -18,7 +18,7 @@ from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import find_bin
 from ..workspace import missing_test_paths
 from .common import (SIZE_SIGNALS, _brief, read_user_text, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
-    apply_mode, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to, picked_tier,
+    apply_mode, auto_agents, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to, picked_tier,
     provider_agents, resolve, tier_policy)
 from .install import tier_spec_safe
 from ..plan import routing_mode
@@ -721,7 +721,8 @@ def cmd_ask(a) -> int:
     to = _target(a.to, caller)
     spec = tier_spec_safe(cfg, "T2", to)
     if not spec:
-        raise ValueError(f"no T2 model configured for {to}")
+        from ..agents import model_hint
+        raise ValueError(f"no T2 model configured for {to}{model_hint(to)}")
     effort = "default" if to == "gemini" else "low"
     req = Request(to=to, brief=_brief(a), mode="read", cwd=Path(a.cwd or os.getcwd()), caller=caller,
                   escalate=False, label="ask", model=spec["model"], effort=effort, ephemeral=True)
@@ -1340,7 +1341,8 @@ def _route_pick(a) -> dict:
             route["self_vs_delegate"] = learn.self_vs_delegate(p, route["b"], a.lead, route["rung"], ctx,
                                                                a.turns_left, route["tradeoff"], lead_ctx)
             route["self_vs_delegate"].update(ctx_tokens=ctx, lead_ctx_tokens=lead_ctx, ctx_source=src)
-            others = ((installed_agents() or list(DELEGATE_AGENTS)) + provider_agents(load_config(p))
+            others = ((auto_agents(load_config(p), installed_agents()) or list(DELEGATE_AGENTS))
+                      + provider_agents(load_config(p))
                       if a.to == "auto" else [a.to])      # three_way holds pay-per-token agents back itself
             from ..plan import auto_quota_agents, quota_candidates
             if a.to == "auto":

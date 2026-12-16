@@ -719,7 +719,8 @@ def tier_spec(cfg: dict, tier: str, agent: str) -> dict:
         raise ValueError(f"{tier} ({t.get('label')}) means: do it yourself, don't delegate.")
     spec = t.get(agent)
     if not spec:
-        raise ValueError(f"tier {tier} has no model configured for {agent}")
+        from .agents import model_hint
+        raise ValueError(f"tier {tier} has no model configured for {agent}{model_hint(agent)}")
     return spec
 
 

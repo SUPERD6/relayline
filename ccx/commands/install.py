@@ -12,7 +12,7 @@ from .. import __version__, memory
 from ..config import DELEGATE_AGENTS, Paths, data_dir, load_config, paths
 from ..delegate import Request, compact, exit_ok, run
 from ..runners import find_bin
-from .common import _caller, _out, installed_agents
+from .common import _caller, _out, auto_agents, installed_agents
 
 
 def cmd_selftest(a) -> int:
@@ -21,7 +21,7 @@ def cmd_selftest(a) -> int:
     import tempfile
     p = paths()
     cfg = load_config(p)
-    agents = [x.strip() for x in a.agents.split(",")] if a.agents else installed_agents()
+    agents = [x.strip() for x in a.agents.split(",")] if a.agents else auto_agents(cfg, installed_agents(), tier="T1")
     cheapest = {ag: tier_spec_safe(cfg, "T1", ag) for ag in agents}
     jobs = [(ag, cheapest[ag], None) for ag in agents]
     if a.provider:              # every model of that provider, through its agent CLI, instead of the agents' own
@@ -33,7 +33,8 @@ def cmd_selftest(a) -> int:
         Path(d, "hello.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
         for ag, spec, provider in jobs:
             if not spec or not find_bin(ag):
-                results.append({"agent": ag, "ok": False, "error": "not installed / no T1 model"})
+                from ..agents import model_hint
+                results.append({"agent": ag, "ok": False, "error": "not installed / no T1 model" + model_hint(ag)})
                 continue
             req = Request(to=ag, brief="Read hello.py and report in one sentence what add() returns. "
                           "Do not edit anything.", mode="read", cwd=Path(d), caller="user", escalate=False,

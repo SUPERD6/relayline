@@ -48,6 +48,24 @@ def installed(names=None) -> list[str]:
     return [n for n in (names or NAMES) if find_bin(n)]
 
 
+def has_model(name: str, cfg: dict, tier: str | None = None) -> bool:
+    """Whether ccx may pick `name` on its own. An adapter that ships no model (needs_tier_model) needs the tiers
+    table to give it one: for `tier` when the caller only uses that one, else for every tier that delegates."""
+    if name not in NAMES or not get(name).needs_tier_model:
+        return True
+    tiers = cfg.get("tiers") or {}
+    wanted = [tier] if tier else [t for t, row in tiers.items() if row.get("delegate") is not False]
+    return bool(wanted) and all(((tiers.get(t) or {}).get(name) or {}).get("model") for t in wanted)
+
+
+def model_hint(name: str) -> str:
+    """What to add to a "no model configured" message for an adapter that ships none; "" for the others."""
+    if name not in NAMES or not get(name).needs_tier_model:
+        return ""
+    return (f': add {name} = {{ model = "<model>", effort = "default" }} under [tiers.T1] .. [tiers.T4] in '
+            "tiers.toml (the ccx folder of your hub), or give --model")
+
+
 def require_ready(cfg: dict | None = None) -> bool:
     return str(((cfg or {}).get("routing") or {}).get("require_ready", True)).lower() not in (
         "false", "off", "0")
@@ -146,7 +164,8 @@ def ready(agent: str, cfg: dict | None = None, *, p=None) -> bool:
     return readiness(p, cfg if cfg is not None else load_config(p), [agent])[agent]["ready"]
 
 
-def others(agent: str, cfg: dict | None = None, *, need: str = "can_work", only_installed: bool = True) -> list[str]:
+def others(agent: str, cfg: dict | None = None, *, need: str = "can_work", only_installed: bool = True,
+           tier: str | None = None) -> list[str]:
     """Agents of a different vendor that can do `need`, official ones first (I3/I4). Routing then picks among
     them by total cost; this list never decides on its own which one is cheapest. Pay-per-token agents (dsh) are
     left out, like the providers: real money is spent only when the person or routing's cash rule asks for it."""
@@ -155,7 +174,7 @@ def others(agent: str, cfg: dict | None = None, *, need: str = "can_work", only_
         from ..config import load_config, paths
         cfg = load_config(paths())
     out = [a for a in all_adapters() if getattr(a, need) and not same_vendor(a.name, agent, cfg)
-           and not a.pay_per_token and (not only_installed or find_bin(a.name))]
+           and not a.pay_per_token and has_model(a.name, cfg, tier) and (not only_installed or find_bin(a.name))]
     out.sort(key=lambda a: (a.support != "official", NAMES.index(a.name)))
     if require_ready(cfg):
         from ..config import paths

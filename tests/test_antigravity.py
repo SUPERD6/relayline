@@ -9,7 +9,12 @@ from unittest import mock
 
 from test_ccx import FAKES, Env
 
+from ccx import discuss, review
 from ccx.agents import antigravity, get, installed, others
+from ccx.commands.common import auto_agents, installed_agents
+from ccx.commands.ways import _candidates
+from ccx.config import load_config, paths
+from ccx.runners import bin_argv, find_bin
 
 SLUG = "gemini-4-hydrogen-medium"
 
@@ -123,7 +128,7 @@ class TestBuild(unittest.TestCase):
 
 
 class TestFindingTheCli(unittest.TestCase):
-    def test_only_agy_is_looked_for_never_an_antigravity_launcher(self):
+    def test_the_error_names_agy_and_a_launcher_is_not_used(self):
         with tempfile.TemporaryDirectory() as d:
             ide = Path(d) / ("antigravity.cmd" if os.name == "nt" else "antigravity")
             ide.write_text("", encoding="utf-8")
@@ -131,13 +136,9 @@ class TestFindingTheCli(unittest.TestCase):
             env = {"PATH": d, "CCX_NO_LOCATE": "1"}
             with mock.patch.dict(os.environ, env):
                 os.environ.pop("CCX_ANTIGRAVITY_BIN", None)
-                self.assertIsNone(antigravity.locate_agy())
-                with self.assertRaisesRegex(FileNotFoundError, "agy"):
-                    antigravity.agy_argv()
-                agy = Path(d) / ("agy.exe" if os.name == "nt" else "agy")
-                agy.write_text("", encoding="utf-8")
-                os.chmod(agy, 0o755)
-                self.assertEqual(Path(antigravity.locate_agy()).name.lower(), agy.name)
+                self.assertIsNone(find_bin("antigravity"))
+                with self.assertRaisesRegex(FileNotFoundError, "^agy CLI"):
+                    bin_argv("antigravity")
 
     def test_the_installers_folder_when_agy_is_not_on_path(self):
         with tempfile.TemporaryDirectory() as d:
@@ -163,6 +164,134 @@ class TestFindingTheCli(unittest.TestCase):
                          ("community", "google", False, True, True))
         self.assertIn("experimental", ad.permissions)
         self.assertIsNone(ad.login_argv)
+
+
+class OnPath(unittest.TestCase):
+    """Real program lookup: a PATH holding only the named (empty) programs, and an empty home and hub."""
+
+    def on_path(self, *names, rows=()):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        root = Path(d.name)
+        for folder in ("bin", "home", "hub/ccx"):
+            (root / folder).mkdir(parents=True)
+        for name in names:
+            f = root / "bin" / (name + ".cmd" if os.name == "nt" else name)
+            f.write_text("", encoding="utf-8")
+            os.chmod(f, 0o755)
+        if rows:
+            (root / "hub" / "ccx" / "tiers.toml").write_text(
+                "".join(f'[tiers.{t}]\nantigravity = {{ model = "{SLUG}", effort = "default" }}\n' for t in rows),
+                encoding="utf-8")
+        home = str(root / "home")
+        patch = mock.patch.dict(os.environ, {
+            "PATH": str(root / "bin"), "CCX_NO_LOCATE": "1", "CCX_HUB": str(root / "hub"), "HOME": home,
+            "USERPROFILE": home, "CODEX_HOME": home, "CODEX_SQLITE_HOME": home, "CLAUDE_CONFIG_DIR": home})
+        patch.start()
+        self.addCleanup(patch.stop)
+        for key in [k for k in os.environ if k.startswith("CCX_") and k.endswith("_BIN")]:
+            del os.environ[key]                     # patch.stop puts them back
+        return load_config(paths())
+
+    def picks(self, cfg, caller, names):
+        """What every path that chooses agents on its own answers, as agent names."""
+        try:
+            talk = discuss.participants(cfg, None)
+        except ValueError:
+            talk = []
+        return {"others": others(caller, cfg), "way": _candidates(cfg, caller, None), "talk": talk,
+                "review": [r[0] for r in review.reviewers(cfg, caller, lambda a: a in names)],
+                "selftest": auto_agents(cfg, installed_agents(), tier="T1"),
+                "auto": auto_agents(cfg, installed_agents())}
+
+
+class TestOnlyAgyIsAgy(OnPath):
+    def test_an_antigravity_launcher_alone_is_not_an_installed_cli(self):
+        cfg = self.on_path("codex", "gemini", "antigravity")           # no Claude, no agy
+        self.assertIsNone(find_bin("antigravity"))
+        self.assertNotIn("antigravity", installed())
+        self.assertEqual(others("codex", cfg), ["gemini"])
+
+    def test_agy_on_path_is_found_whatever_else_is_there(self):
+        self.on_path("codex", "agy", "antigravity")
+        self.assertEqual(Path(find_bin("antigravity")).stem.lower(), "agy")
+
+
+class TestNotPickedWithoutAModel(OnPath):
+    def test_installed_but_no_model_configured(self):
+        cfg = self.on_path("codex", "agy")                             # no Claude
+        self.assertIn("antigravity", installed())                      # still shown as installed
+        self.assertEqual(self.picks(cfg, "codex", ("codex", "antigravity")), {
+            "others": [], "way": ["codex"], "talk": [], "review": [], "selftest": ["codex"], "auto": ["codex"]})
+
+    def test_model_rows_make_it_a_candidate(self):
+        cfg = self.on_path("codex", "agy", rows=("T1", "T2", "T3", "T4"))
+        got = self.picks(cfg, "codex", ("codex", "antigravity"))
+        self.assertEqual((got["others"], got["way"], got["talk"]),
+                         (["antigravity"], ["antigravity", "codex"], ["codex", "antigravity"]))
+        self.assertEqual(got["review"], ["antigravity"])
+
+    def test_a_t1_row_alone_is_enough_to_review_and_nothing_more(self):
+        cfg = self.on_path("codex", "agy", rows=("T1",))
+        got = self.picks(cfg, "codex", ("codex", "antigravity"))
+        self.assertEqual((got["review"], got["selftest"], got["way"]),
+                         (["antigravity"], ["codex", "antigravity"], ["codex"]))
+
+
+# What the four older agents got before #609 (recorded on main at 4334d9de), by (installed, caller):
+# others, `ccx way` candidates, `ccx discuss` participants, reviewers
+BEFORE = {
+    ("codex claude gemini dsh", "codex"): ("claude gemini", "claude gemini dsh codex", "codex claude gemini",
+                                           "claude gemini claude"),
+    ("codex claude gemini dsh", "claude"): ("codex gemini", "codex gemini dsh claude", "codex claude gemini",
+                                            "codex gemini codex"),
+    ("codex claude", "codex"): ("claude", "claude codex", "codex claude", "claude claude"),
+    ("codex claude", "user"): ("codex claude", "codex claude", "codex claude", "codex claude claude codex"),
+    ("codex gemini", "codex"): ("gemini", "gemini codex", "codex gemini", "gemini"),
+    ("codex gemini", "claude"): ("codex gemini", "codex gemini", "codex gemini", "codex gemini codex"),
+    ("claude", "codex"): ("claude", "claude", "", "claude claude"),
+}
+
+
+class TestOlderAgentsUnchanged(OnPath):
+    def test_same_picks_with_and_without_agy(self):
+        for (names, caller), expected in BEFORE.items():
+            names = names.split()
+            for extra in ((), ("agy",), ("antigravity",)):
+                with self.subTest(installed=names + list(extra), caller=caller):
+                    cfg = self.on_path(*names, *extra)
+                    got = self.picks(cfg, caller, [*names, "antigravity"])
+                    self.assertEqual(tuple(" ".join(got[k]) for k in ("others", "way", "talk", "review")), expected)
+                    self.assertEqual(got["selftest"], names)
+                    self.doCleanups()
+
+
+class TestNamedStillRuns(Env):
+    """Naming it is the person's choice: it is tried, and the refusal says what to configure."""
+
+    def setUp(self):
+        super().setUp()
+        self.env["CCX_ANTIGRAVITY_BIN"] = str(FAKES / "fake_antigravity.py")
+
+    def refused(self, *args):
+        r = self.ccx(*args)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        said = r.stdout + r.stderr
+        for words in ("antigravity", "[tiers.T1] .. [tiers.T4]", "tiers.toml", "--model"):
+            self.assertIn(words, said)
+
+    def test_to_without_a_model(self):
+        self.refused("run", "--from", "codex", "--to", "antigravity", "--tier", "T2", "--review", "off", "look")
+
+    def test_ask_without_a_model(self):
+        self.refused("ask", "--from", "codex", "--to", "antigravity", "look")
+
+    def test_a_role_that_names_it(self):
+        self.assertEqual(self.ccx("roles", "set", "build", "antigravity:auto").returncode, 0)
+        self.refused("run", "--from", "codex", "--role", "build", "--tier", "T2", "--review", "off", "look")
+
+    def test_selftest_that_names_it(self):
+        self.refused("selftest", "--agents", "antigravity")
 
 
 class AgyEnv(Env):
