@@ -113,7 +113,7 @@
   function findProject(id) { return ((D && D.projects) || []).find(x => x.id === id); }
   function findTask(pr, id) { return pr && pr.tasks.find(x => x.id === id); }
   function findPiece(list, id) { let hit = null; walk(list, (p, ch) => { if (p.id === id) hit = {p, chain: ch}; }); return hit; }
-  function taskTitle(tk) { return tk.title || (tk.kind === "queue" ? t("queue_task") : t("untitled")); }
+  function taskTitle(tk) { return (tk.title || (tk.kind === "queue" ? t("queue_task") : t("untitled"))) + (tk.folder ? " · " + tk.folder : ""); }
   function href(parts, s) { return "#/" + parts.map(encodeURIComponent).join("/") + (s ? "?sel=" + encodeURIComponent(s) : ""); }
 
   /* ---------- side bar ---------- */
@@ -325,7 +325,8 @@
   function normPath(p) { return String(p || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase(); }
   function projectAt(cwd) {
     const c = normPath(cwd); if (!c) return null;
-    return ((D && D.projects) || []).find(pr => { const r = normPath(pr.path); return r && (c === r || c.startsWith(r + "/")); }) || null;
+    const at = p => { const r = normPath(p); return r && (c === r || c.startsWith(r + "/")); };
+    return ((D && D.projects) || []).find(pr => [pr.path].concat(pr.folders || []).some(at)) || null;
   }
   function shortPath(p) { if (!p) return ""; const s = String(p).replace(/\\/g, "/").split("/").filter(Boolean); return s[s.length - 1] || p; }
   function weekHTML() {
@@ -446,11 +447,11 @@
     if (leads.length) h += `<ul class="mlist">` + leads.map(tk => `<li>${t("map_lead", {w: raw(who(tk.lead.agent, tk.lead.model)),
       t: raw(`<a href="${href([pr.id, tk.id])}">${esc(taskTitle(tk))}</a>`)})}</li>`).join("") + `</ul>`;
     const todos = m.todos || [], ths = m.threads || [], talks = m.talks || [];
-    if (todos.length) h += `<div class="todo">` + todos.map(x => todoRow("answer", convHref(m.id, x.key),
+    if (todos.length) h += `<div class="todo">` + todos.map(x => todoRow("answer", convHref(x.conv || m.id, x.key),
       x.kind === "stuck" ? t("conv_todo_stuck", {n: x.run}) : t("conv_todo_asks", {w: agentName(vendorOf(x.from))}),
       esc(x.text), esc(x.thread))).join("") + `</div>`;
     if (ths.length) h += `<h3 class="tok-h3">${t("map_threads", {n: m.threads_total || ths.length})}</h3><ul class="mlist">` + ths.map(th =>
-      `<li><a href="${convHref(m.id, th.key)}">${esc(th.name)}</a> ${(th.who || []).map(whoOrYou).join("")} <span class="cost">${t("conv_msgs", {n: th.n})}${th.last ? " · " + ago(th.last) : ""}</span>`
+      `<li><a href="${convHref(th.conv || m.id, th.key)}">${esc(th.name)}</a> ${(th.who || []).map(whoOrYou).join("")} <span class="cost">${t("conv_msgs", {n: th.n})}${th.last ? " · " + ago(th.last) : ""}</span>`
       + `${th.wait ? ` <span class="kchip k-answer">${t(th.wait === "stuck" ? "map_stuck" : "conv_asks_badge")}</span>` : ""}<div class="said">${esc(th.text)}</div></li>`).join("") + `</ul>`;
     if (talks.length) h += `<h3 class="tok-h3">${t("disc_nav")}</h3><ul class="mlist">` + talks.map(x =>
       `<li><a href="#/discuss/${encodeURIComponent(x.id)}">${esc(x.question)}</a> <span class="cost">${t("disc_state_" + (x.state || "running"))} · ${x.turns} ${t("disc_turns")} · ${usd(x.usd || 0)}</span></li>`).join("") + `</ul>`;
@@ -691,9 +692,8 @@
       x.kind === "stuck" ? t("conv_todo_stuck", {n: x.run}) : t("conv_todo_asks", {w: agentName(vendorOf(x.from))}),
       esc(x.text), esc(c.name) + " › " + t("conv_nav") + " › " + esc(x.thread))).join("");
   }
-  function convLinkHTML(pid) {
-    const c = convs().find(x => x.id === pid);
-    return c ? `<p class="stat"><a href="${convHref(pid)}">${t("conv_page_link", {n: c.threads})}</a>${(c.todos || []).length ? ` <span class="badge">${c.todos.length}</span>` : ""}</p>` : "";
+  function convLinkHTML(pid) {                        // the project's board, then its linked worktrees' own
+    return convs().filter(c => c.id === pid || c.group === pid).map(c => `<p class="stat"><a href="${convHref(c.id)}">${t("conv_page_link", {n: c.threads})}</a>${c.group ? ` <span class="cost">${esc(c.name)}</span>` : ""}${(c.todos || []).length ? ` <span class="badge">${c.todos.length}</span>` : ""}</p>`).join("");
   }
   /* one read of /api/conv/<project>; true when a thread changed */
   async function loadConv(pid) {

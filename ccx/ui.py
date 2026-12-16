@@ -33,7 +33,8 @@ run's prompt.md, never guessed) and how they ended, one receipt per run (tier, r
 whether the run edited its own tests, review, verdict), this week's spend summed from the records by rung (other ways
 only from the published table, never estimated). The overview that was the home page is at #/all.
 
-Grouping: a project = the folder a run worked in (worktrees fold back into their repo). A task = one project's work
+Grouping: a project = the folder a run worked in (worktrees, ccx's own and `git worktree add` ones, show under their
+repository; queues, boards and commands stay in their own folder). A task = one project's work
 queue (pieces = its items, split items drill down a level, at most 3), or the runs one lead conversation sent out
 (pieces = runs; a fix round or a follow-up stays on its piece). Strings shown to people are keys into
 ui_static/strings.json; data (titles, summaries) is sent as plain text and the page escapes it.
@@ -76,8 +77,10 @@ import os
 import posixpath
 import re
 import secrets
+import sys
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
@@ -232,6 +235,29 @@ def project_root(cwd: str | None) -> Path | None:
     return c
 
 
+def _log_failure(path: str) -> None:
+    """The failing request and its traceback, in the server's own output (#1177): the page never gets them."""
+    try:
+        print(f"ccx ui: {path[:200]!r} failed", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        sys.stderr.flush()
+    except (AttributeError, OSError, ValueError):      # no stderr, or it is closed: still answer the page
+        pass
+
+
+def shown_project(home: Path) -> Path:
+    """The project a folder of records (`project_root`) is shown and counted under: a `git worktree add` folder counts
+    as its repository, by the workbench's rule (#1174). For showing only: queues, boards and commands stay in the
+    folder itself."""
+    from .workbench import _group
+    return _group(home)
+
+
+def shown_root(cwd: str | None) -> Path | None:
+    home = project_root(cwd)
+    return home and shown_project(home)
+
+
 def scratch_roots(p: Paths) -> list[Path]:
     """Where tests and evaluations work: the system's temporary folder. None when the hub itself is in it (a
     throwaway hub, e.g. an A/B round's: there everything is scratch, so nothing is set apart)."""
@@ -248,7 +274,7 @@ def is_scratch(path: str | Path | None, roots: list[Path]) -> bool:
     """A folder in the temporary folder or inside a project's .ccx folder (ccx's own trials): not real work."""
     if not path:
         return False
-    c = _resolved(str(path))
+    c = _work_folder(str(path))
     return ".ccx" in c.parts or any(c == _resolved(str(r)) or _resolved(str(r)) in c.parents for r in roots)
 
 
@@ -258,6 +284,17 @@ def _resolved(path: str) -> Path:                   # the page asks every 3 s ab
         return Path(path).resolve()
     except OSError:
         return Path(path)
+
+
+@functools.lru_cache(maxsize=4096)
+def _work_folder(path: str) -> Path:
+    """`path` resolved; a ccx worktree counts as its repository: with worktree.location = inside it is under
+    <repo>/.ccx too (#1198)."""
+    c = _resolved(path)
+    if ".ccx" in c.parts:                           # only then: this runs for every record at session start
+        from .workspace import worktree_repo
+        c = worktree_repo(c) or c
+    return c
 
 
 def is_test(rec: dict, roots: list[Path]) -> bool:
@@ -1468,14 +1505,24 @@ def _map_threads(rd: Reader, root: Path, todos: list[dict], since: float) -> tup
 
 
 def project_map(rd: Reader, p: Paths, pr: dict, runs: list[dict], verdicts: dict, piece_run: dict[str, str],
-                conv: dict | None, talks: list[dict], week_from: float, since: float = 0) -> dict:
+                conv: dict | None, talks: list[dict], week_from: float, since: float = 0,
+                linked: list[tuple[Path, dict]] = ()) -> dict:
     """P2-10: one project on one page. Middle: the agents and what they said to each other (board threads, `ccx
     discuss` talks, who sent work to whom); left: shared memory and the runs whose brief carried a note, with how
     they ended; right: the receipts; top: this week's actual spend by the rung it ran on. Read only, never a model."""
     root = Path(pr["path"]).resolve()
     runs = sorted(runs, key=lambda r: -float(r.get("ts") or 0))
     rows = [receipt_row(rd, p, r, verdicts.get(r["run_id"]), piece_run) for r in runs]
-    threads, pairs = _map_threads(rd, root, (conv or {}).get("todos") or [], since)
+    threads, todos, pairs = [], [], {}
+    # the repository's board and its linked worktrees': each entry opens the conversation it comes from (#1174)
+    for folder, c in [(root, conv or {"id": pr["id"]}), *linked]:
+        mine = [{**x, "conv": c["id"]} for x in c.get("todos") or []]
+        found, said = _map_threads(rd, folder, mine, since)
+        threads += [{**x, "conv": c["id"]} for x in found]
+        todos += mine
+        for k, n in said.items():
+            pairs[k] = pairs.get(k, 0) + n
+    threads.sort(key=lambda x: -(x["last"] or 0))
     sent: dict[tuple, int] = {}
     for r in runs:
         if r.get("caller") and r.get("to"):
@@ -1535,9 +1582,9 @@ def project_map(rd: Reader, p: Paths, pr: dict, runs: list[dict], verdicts: dict
         "id": pr["id"], "name": pr["name"],
         "agents": sorted(names), "edges": edges[:12],
         "threads": threads[:MAP_THREADS_MAX], "threads_total": len(threads),
-        "todos": (conv or {}).get("todos") or [],
+        "todos": todos,
         "talks": [{k: x.get(k) for k in ("id", "question", "state", "usd", "ts")} | {"turns": len(x.get("turns") or [])}
-                  for x in talks if project_root(x.get("cwd")) == root][:MAP_THREADS_MAX],
+                  for x in talks if shown_root(x.get("cwd")) == root][:MAP_THREADS_MAX],
         "memory": {"total": len(live), "here": sum(memory.relevant(e, root.name) for e in live),
                    "carried": sum(1 for row in rows if row["notes"]), "notes": notes},
         "receipts": rows[:MAP_RECEIPTS_MAX], "receipts_total": len(rows),
@@ -1600,8 +1647,15 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     for root in catalog:                             # ... a queue there shows even without a recent run here
         if root not in roots and (wq.qdir(root) / "queue.jsonl").exists():
             roots[root] = {}
-    if proj:
-        roots = {k: v for k, v in roots.items() if k == proj}
+    tops: dict[Path, Path] = {}                      # a folder of records -> the project it shows under (#1174)
+
+    def top_of(folder: Path) -> Path:
+        if folder not in tops:
+            tops[folder] = shown_project(folder)
+        return tops[folder]
+
+    if proj:                                         # --project names any folder of the repository
+        roots = {k: v for k, v in roots.items() if top_of(k) == top_of(proj)}
         roots.setdefault(proj, {})
     tasks_by_root: dict[Path, list[dict]] = {k: [] for k in roots}
     in_queue: set[str] = set()
@@ -1635,8 +1689,10 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         for r in sorted(q_runs, key=lambda r: r.get("ts") or 0):
             it = next((x for x in q["items"].values() if x.get("run") == r["run_id"]), {})
             hist += hist_of_run(r, it.get("title") or "")
+        aside = top_of(root) != root                 # each linked worktree keeps its own queue and buttons
         tasks_by_root[root].append({
-            "id": "queue", "kind": "queue", "title": lead.get("title") or (roots_items[0]["title"] if len(roots_items) == 1 else ""),
+            "id": f"queue-{_pid(root)}" if aside else "queue", **({"folder": root.name} if aside else {}),
+            "kind": "queue", "title": lead.get("title") or (roots_items[0]["title"] if len(roots_items) == 1 else ""),
             "asked": min(float(it.get("added") or now) for it in q["items"].values()), "last": last,
             "lead": {"agent": lead.get("agent"), "model": lead.get("model")}, "helpers": [],
             "spent": wq.spent(q), "budget": q.get("budget_usd"), "pieces": pieces,
@@ -1655,7 +1711,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     for rid, head in chains.items():
         r = shown[head]
         key = r.get("lead_session") or f"run-{head}"
-        if proj and root_of(r) != proj:
+        if proj and top_of(root_of(r)) != top_of(proj):
             continue
         groups.setdefault(key, [])
         if head not in groups[key]:
@@ -1692,9 +1748,14 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     current = [{**x, "test": is_scratch(x.get("cwd"), scratch)} for x in leads(rd, mine)]
     by_session = {x["session"]: x for x in current}
     projects = []
+    folders: dict[Path, list[Path]] = {}             # a shown project -> the folders whose records it holds
     for root, tasks in tasks_by_root.items():
-        if not tasks:
-            continue
+        if tasks:
+            folders.setdefault(top_of(root), []).append(root)
+    for top, homes in folders.items():
+        # newest first: the switch-lead panel and its command are for the folder of the latest work
+        homes.sort(key=lambda r: -max(t["last"] or t["asked"] or 0 for t in tasks_by_root[r]))
+        tasks = [t for r in homes for t in tasks_by_root[r]]
         for t in tasks:
             for pc in _walk(t["pieces"]):                # queue pieces: by their run (the lead pieces are set above)
                 if "test" not in pc:
@@ -1706,22 +1767,22 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
                     t["helpers"] = cur["helpers"]
                     t["lead"]["model"] = t["lead"]["model"] or cur["model"]
         tasks.sort(key=lambda t: -(t["last"] or t["asked"] or 0))
-        e = catalog.get(root)
+        e = catalog.get(top) or next((catalog[r] for r in homes if r in catalog), None)
         try:
-            sw = lead_switch(rd, root, tasks)
+            sw = lead_switch(rd, homes[0], tasks)
         except Exception:  # noqa: BLE001 — an odd handoff file never breaks the page
             sw = {"current": None, "ctl": [], "periods": [], "switches": []}
         for t in tasks:
             extra = lead_hist(sw, t)
             if extra:
                 t["hist"] = sorted(t["hist"] + extra, key=lambda h: h.get("ts") or 0)[-40:]
-        projects.append({"id": _pid(root), "name": (e or {}).get("name") or root.name or str(root), "path": str(root),
-                         "tasks": tasks[:30], "test": is_scratch(root, scratch) or all(t["test"] for t in tasks),
+        projects.append({"id": _pid(top), "name": (e or {}).get("name") or top.name or str(top), "path": str(top),
+                         "folders": [str(r) for r in homes if r != top],
+                         "tasks": tasks[:30], "test": is_scratch(top, scratch) or all(t["test"] for t in tasks),
                          "rules": _rules(rd, e) if e else [], "level": _level(rd, e), "lead_switch": sw})
     projects.sort(key=lambda pr: -max(t["last"] or t["asked"] or 0 for t in pr["tasks"]))
-    shown_roots = {Path(pr["path"]) for pr in projects}
     running = running_now(projects)
-    quiet = sorted((e for root, e in catalog.items() if root not in shown_roots and not proj),
+    quiet = sorted((e for root, e in catalog.items() if not proj and top_of(root) not in folders),
                    key=lambda e: -float(e.get("last_active") or 0))
     others = [{"name": e.get("name"), "path": e.get("path"), "last": e.get("last_active"),
                "summary": _short(e.get("summary") or ""), "test": is_scratch(e.get("path"), scratch)}
@@ -1738,14 +1799,19 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     except Exception:  # noqa: BLE001 — the page still shows the rest
         track = {}
     talks = [{**discuss.view(d), "test": is_scratch(d.get("cwd"), scratch)} for d in discuss.recent(p, since)
-             if not proj or project_root(d.get("cwd")) == proj][:10]
+             if not proj or (d.get("cwd") and shown_root(d["cwd"]) == top_of(proj))][:10]
     convs = []                                                # U2: the agents' boards, what waits for the person
-    for pid, root in board_roots(rd, list(tasks_by_root), proj).items():
+    linked: dict[str, list[tuple[Path, dict]]] = {}           # a project's id -> its linked worktrees' boards
+    for root in board_roots(rd, list(tasks_by_root), proj).values():
         try:
             c = conv_summary(rd, root, since, cfg, catalog.get(root), scratch)
         except Exception:  # noqa: BLE001 — an odd board never breaks the page
             c = None
         if c:
+            top = top_of(root)
+            if top != root:                   # its own board and replies, listed under its repository (#1174)
+                c.update(group=_pid(top), name=f"{(catalog.get(top) or {}).get('name') or top.name} · {c['name']}")
+                linked.setdefault(c["group"], []).append((root, c))
             convs.append(c)
     convs.sort(key=lambda c: -(c["last"] or 0))
     maps = []                                                 # P2-10: the home page, one map per project
@@ -1753,12 +1819,13 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     real_by_root: dict[Path, list[dict]] = {}                 # a test or evaluation run is not the project's work
     for r in shown.values():
         if not is_test(r, scratch):
-            real_by_root.setdefault(root_of(r), []).append(r)
+            real_by_root.setdefault(top_of(root_of(r)), []).append(r)
     for pr in projects:
         root = Path(pr["path"]).resolve()
         try:
             maps.append(project_map(rd, p, pr, real_by_root.get(root, []), verdicts,
-                                    piece_run, conv_of.get(pr["id"]), talks, now - 7 * 86400, since))
+                                    piece_run, conv_of.get(pr["id"]), talks, now - 7 * 86400, since,
+                                    linked.get(pr["id"], [])))
         except Exception:  # noqa: BLE001 — the page still shows the rest
             continue
     from . import memsuggest
@@ -1941,7 +2008,7 @@ def _record_status(rec: dict) -> str:
 def _run_row(rd: Reader, rec: dict) -> dict:
     atts = rec.get("attempts") or []
     last = atts[-1] if atts else {}
-    root = project_root(rec.get("cwd"))
+    root = shown_root(rec.get("cwd"))
     ts = _activity_ts(rec.get("ts")) or 0
     seconds = sum(float(a.get("seconds") or 0) for a in atts)
     running = rec.get("state") == "running"
@@ -2381,10 +2448,10 @@ def _field(v) -> str:
 
 
 def board_roots(rd: Reader, roots: list[Path], proj: Path | None) -> dict[str, Path]:
-    """The projects whose board the page reads: the ones it shows and the `ccx projects` catalog (or only --project),
-    each with a board file. Nothing else is ever opened."""
+    """The projects whose board the page reads: the ones it shows and the `ccx projects` catalog (with --project only
+    that one and its linked worktrees shown), each with a board file. Nothing else is ever opened."""
     out: dict[str, Path] = {}
-    for r in ([proj] if proj else [*roots, *_catalog(rd)]):
+    for r in ([proj, *roots] if proj else [*roots, *_catalog(rd)]):
         if r is not None and _board_file(r).exists():
             out.setdefault(_pid(r), r)
     return out
@@ -2607,7 +2674,8 @@ def _chat_words_argv(words: list[str], root: Path, rd: Reader) -> list[str]:
         d, rec = _run_record(rd, args[0])
         if op == "show":
             return ["ccx", "show", args[0]]
-        if project_root(rec.get("cwd")) != root.resolve():
+        home = project_root(rec.get("cwd"))       # the review runs in the folder of the run it is about
+        if home is None or shown_project(home) != shown_project(root.resolve()):
             raise ValueError("review: select the run's project")
         brief = _visible_brief(d)
         snapshot = judge(rd.p, args[0])
@@ -2620,7 +2688,7 @@ def _chat_words_argv(words: list[str], root: Path, rd: Reader) -> list[str]:
                     f"Recorded snapshot diff (missing means unknown):\n{snapshot.get('diff') or snapshot.get('note')}")
         brief_file = d / f"ui-review-{secrets.token_hex(8)}.md"
         brief_file.write_text(material, encoding="utf-8")
-        return ["ccx", "run", "--from", "user", "--cwd", str(root), "--mode", "read", "--review", "off",
+        return ["ccx", "run", "--from", "user", "--cwd", str(home), "--mode", "read", "--review", "off",
                 "--brief-file", str(brief_file)]
     allowed = {"run": {"--to", "--tier", "--model", "--effort", "--mode", "--review", "--budget", "--label", "--role"},
                "say": {"--to", "--thread"}, "discuss": {"--with", "--rounds", "--tier"}}[op]
@@ -2986,9 +3054,14 @@ class UI:
                                if path == "/api/tokens" else ui.lead_cost(q.get("agent", ""), q.get("session", "")))
                         return self._send(200, json.dumps(out, ensure_ascii=False, default=list).encode("utf-8"))
                 except (FileNotFoundError, ValueError) as e:
+                    if isinstance(e, OSError) and e.filename is not None:   # the system's own: its text is a local path
+                        _log_failure(path)
+                        return self._send(404, b'{"error":"not found"}')
                     return self._send(404, json.dumps({"error": str(e)[:200]}).encode())
-                except Exception as e:  # noqa: BLE001 — an odd record answers 500, the server keeps going
-                    return self._send(500, json.dumps({"error": f"{type(e).__name__}: {e}"[:200]}).encode())
+                except Exception:  # noqa: BLE001 — an odd record answers 500, the server keeps going
+                    _log_failure(path)
+                    return self._send(500, b'{"error":"the local server could not handle this request: '
+                                           b'see the output of ccx ui"}')
                 return self._send(404, b'{"error":"not found"}')
 
             def do_POST(self):
@@ -3189,16 +3262,21 @@ class UI:
         if pid and not _PID.fullmatch(pid):
             raise ValueError("bad project id")
         roots = { _pid(r): r for r in _catalog(self.reader) }
-        if self.project:
-            root = project_root(str(self.project)) or self.project
-            roots[_pid(root)] = root
         for f in self.p.runs.glob("*/run.json"):
             rec = self.reader.json_file(f)
             root = project_root(rec.get("cwd")) if isinstance(rec, dict) else None
             if root:
                 roots[_pid(root)] = root
-        if not pid and len(roots) == 1:
-            return next(iter(roots.values()))
+        # the page names a repository for its linked worktrees (#1174): picking it runs commands in the repository
+        for root in list(roots.values()):
+            top = shown_project(root)
+            roots.setdefault(_pid(top), top)
+        if self.project:                              # --project: its own folder, also under the repository's id
+            root = project_root(str(self.project)) or self.project
+            roots[_pid(root)] = roots[_pid(shown_project(root))] = root
+        tops = {_pid(shown_project(root)) for root in roots.values()}
+        if not pid and len(tops) == 1:
+            return roots[tops.pop()]
         if pid not in roots:
             raise ValueError("select a project shown on the page")
         return roots[pid]
@@ -3385,7 +3463,7 @@ class UI:
         elif project is not None and not _PID.fullmatch(project):
             raise ValueError("bad project id")
         elif project is None and self.project:
-            project = _pid(project_root(str(self.project)) or self.project)
+            project = _pid(shown_root(str(self.project)) or self.project)
         rows = self._ledger_rows()
         now = time.time()
         with self.flow_lock:
@@ -3398,8 +3476,8 @@ class UI:
         selected = [r for r in rows if not r.get("type") and r.get("run_id") and not r.get("ephemeral")
                     and (r.get("ts") or 0) >= since
                     and (tests or not (ledger.is_eval(r) or is_scratch(r.get("cwd"), scratch)))
-                    and (not out["project"] or (project_root(r.get("cwd")) is not None
-                         and _pid(project_root(r.get("cwd"))) == out["project"]))]
+                    and (not out["project"] or (shown_root(r.get("cwd")) is not None
+                         and _pid(shown_root(r.get("cwd"))) == out["project"]))]
         out["totals"]["quota_units"] = round(sum(ledger.row_quota(r) for r in selected), 6)
         by_id = {r["run_id"]: r for r in selected}
         for task in out["tasks"]:

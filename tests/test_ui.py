@@ -1,5 +1,6 @@
 """G1: `ccx ui`, the read-only live page, and the ui.lang setting (fake ledger, run records, queues; fake CLIs only)."""
 import http.client
+import io
 import json
 import re
 import sys
@@ -14,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ccx import context, lang, quota, ui  # noqa: E402
 from ccx import queue as wq  # noqa: E402
 from ccx.config import Paths  # noqa: E402
+from ccx.workspace import worktree_path  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
 STATIC = Path(ui.__file__).resolve().parent / "ui_static"
@@ -44,6 +46,17 @@ def pieces(data: dict) -> list[dict]:
         for t in pr["tasks"]:
             out += list(ui._walk(t["pieces"]))
     return out
+
+
+def linked_worktree(main: Path, name: str) -> Path:
+    """A folder as `git worktree add` leaves it: its `.git` file points into the main repository's `.git/worktrees`."""
+    gitdir = main / ".git" / "worktrees" / name
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+    tree = main / ".claude" / "worktrees" / name
+    tree.mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    return tree
 
 
 class TestData(Env):
@@ -194,6 +207,68 @@ class TestData(Env):
         self.assertEqual(len(pieces(only)), 2)
 
 
+    def test_linked_worktrees_show_under_the_main_project(self):
+        """#1174: the repository, a `git worktree add` folder of it and a ccx worktree made there are one project;
+        queues and their buttons stay in their own folder."""
+        linked = linked_worktree(self.work, "feature")
+        inner = linked.parent / ".ccx-worktrees" / linked.name / "r3"
+        inner.mkdir(parents=True)
+        for rid, folder in (("r1", self.work), ("r2", linked), ("r3", inner)):
+            put_run(self.hub, rid, folder, caller="codex", to="deepseek")
+        for folder in (self.work, linked):
+            wq.add(folder, "queued", "do it")
+        main, pid = self.work.resolve(), ui._pid(self.work)
+        for scope in (None, self.work, linked):                       # --project names any folder of the repository
+            data = ui.collect(self.p, project=scope, quota_wait=False)
+            self.assertEqual([(x["id"], x["name"], x["path"]) for x in data["projects"]],
+                             [(pid, self.work.name, str(main))], scope)
+        pr = data["projects"][0]
+        self.assertEqual(sorted(x["run_id"] for x in pieces(data) if x.get("run_id")), ["r1", "r2", "r3"])
+        queues = [t for t in pr["tasks"] if t["kind"] == "queue"]
+        self.assertEqual(len({t["id"] for t in queues}), 2)
+        self.assertEqual(sorted(t["ctl"][0]["argv"][-1] for t in queues), sorted([str(main), str(linked.resolve())]))
+        self.assertEqual([m["id"] for m in data["maps"]], [pid])
+        rd = ui.Reader(self.p)
+        self.assertEqual(ui.runs_view(rd)["projects"], [{"id": pid, "name": self.work.name}])
+        self.assertEqual(ui.runs_view(rd, pid)["total"], 3)
+
+    def test_a_project_seen_only_through_a_linked_worktree(self):
+        """#1174: nothing ran in the main repository itself: the page still names it, and its chat panel can start
+        a command there, review a run of the worktree in that worktree, and reach the worktree's own board."""
+        linked = linked_worktree(self.work, "feature")
+        put_run(self.hub, "r1", linked, caller="codex", to="deepseek")
+        ui.board.post_run(linked.resolve(), {"run_id": "r1", "caller": "codex", "to": "deepseek", "label": "x"},
+                          "started")
+        main, pid = self.work.resolve(), ui._pid(self.work)
+        data = ui.collect(self.p, quota_wait=False)
+        self.assertEqual([(x["id"], x["path"]) for x in data["projects"]], [(pid, str(main))])
+        self.assertEqual(data["projects"][0]["folders"], [str(linked.resolve())])
+        conv, = data["conversations"]
+        self.assertEqual((conv["id"], conv["group"], conv["name"]),
+                         (ui._pid(linked), pid, f"{self.work.name} · feature"))
+        srv = ui.UI(self.p)
+        self.addCleanup(srv.httpd.server_close)
+        self.assertEqual(srv.chat_root(pid), main)
+        self.p.ledger.parent.mkdir(parents=True, exist_ok=True)
+        self.p.ledger.write_text(json.dumps({"run_id": "r1", "cwd": str(linked), "ts": time.time(), "to": "deepseek",
+                                             "ok": True}) + "\n", encoding="utf-8")
+        flow = srv.token_flow("7d", pid)                               # the token page: the same project, one id
+        self.assertEqual((flow["projects"], flow["totals"]["runs"]), ([{"id": pid, "name": self.work.name}], 1))
+        argv = ui._chat_words_argv(["review", "r1"], main, srv.reader)
+        self.assertEqual(argv[argv.index("--cwd") + 1], str(linked.resolve()))
+
+    def test_a_write_run_in_an_inside_worktree_still_waits(self):
+        """#1198 item 4: with worktree.location = inside the run's folder is under <repo>/.ccx: it is the person's
+        work, not one of ccx's trials."""
+        folder = worktree_path(self.work, "r1", "inside")
+        folder.mkdir(parents=True)
+        put_run(self.hub, "r1", folder, caller="codex", to="deepseek")
+        self.assertEqual(ui.waiting(self.p), 1)
+        data = ui.collect(self.p, quota_wait=False)
+        self.assertEqual([x["test"] for x in pieces(data)], [False])
+        self.assertEqual([x["test"] for x in data["projects"]], [False])
+
+
 def get(srv, path, token=None, host=None, method="GET"):
     c = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=10)
     headers = {"Host": host or f"127.0.0.1:{srv.port}"}
@@ -217,6 +292,19 @@ class TestServer(Env):
         self.srv.stop()
         self.t.join(5)
         super().tearDown()
+
+    def test_an_exception_stays_on_the_server(self):
+        """#1177: the page gets a fixed line; the path and the traceback go to the server's own output."""
+        path = str(self.work / "private-name.json")
+        for error, code in ((PermissionError(13, "denied", path), 500), (RuntimeError(f"broke at {path}"), 500),
+                            (FileNotFoundError(2, "gone", path), 404)):
+            out = io.StringIO()
+            with mock.patch.object(ui, "collect", side_effect=error), mock.patch.object(sys, "stderr", out):
+                status, _, body = get(self.srv, "/api/data", token=self.srv.token)
+            self.assertEqual(status, code, error)
+            self.assertNotIn("private-name", body)
+            self.assertIn("private-name", out.getvalue())
+            self.assertIn("Traceback", out.getvalue())
 
     def test_token_and_host_are_checked(self):
         self.assertEqual(get(self.srv, "/api/data")[0], 403)                        # no token
