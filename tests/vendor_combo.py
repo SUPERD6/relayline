@@ -164,6 +164,7 @@ SESSION_ENVS = {
     "codex-old": {"CODEX_SESSION_ID": "s"}, "dsh": {"DSH_SESSION_ID": "d"},
     "claude+codex": {"CLAUDE_CODE_SESSION_ID": "c", "CODEX_THREAD_ID": "t"},
     "codex+dsh": {"CODEX_THREAD_ID": "t", "DSH_SESSION_ID": "d"},
+    "claude+dsh": {"CLAUDE_CODE_SESSION_ID": "c", "DSH_SESSION_ID": "d"},
     "named": {"CCX_LEAD_SESSION": "n", "CLAUDE_CODE_SESSION_ID": "c"},
 }
 SESSION_VARS = ("CCX_LEAD_SESSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "DSH_SESSION_ID")

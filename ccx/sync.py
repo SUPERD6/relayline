@@ -573,8 +573,10 @@ def sync_skills(p: Paths, plan: Plan) -> None:
         if (inc and name not in inc) or name in exc:
             continue                      # not linked: its description would cost tokens every session
         for tool, tdir in (("claude", claude_dir), ("codex", codex_dir)):
-            if owner == tool or not find_bin(tool):
-                continue      # not installed: leave its folder alone, as memory and hooks do (#691, #1199)
+            if owner == tool or not (find_bin(tool) or tdir.parent.is_dir()):
+                # neither its program nor its own folder: never used here, so no folder of it is created (#1199).
+                # Its folder alone is enough: the desktop app or an IDE plugin keeps it with no command on PATH
+                continue
             dst = tdir / name
             if tool in plugged and name in bundled:
                 # the relayline plugin brings it as relayline:<name>; a second copy would trigger twice

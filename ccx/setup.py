@@ -479,7 +479,8 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
         info = init_hub(str(where), force=True)    # asked above (not --yes), the line before says what it replaces
     w.say(f"  done: hub {info['hub']}")
 
-    w.step(4, "Wire both tools (session-start hook, skills, MCP)")
+    both = all(a in agents for a in leads() if get(a).support == "official")     # Claude Code and Codex
+    w.step(4, f"Wire {'both tools' if both else 'the installed tools'} (session-start hook, skills, MCP)")
     if advanced and not w.yes:          # --yes never downloads; the one-question path never asks
         install_plugins(w, agents)
     p = paths()

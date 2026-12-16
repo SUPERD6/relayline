@@ -340,6 +340,13 @@
    "user": "t",
    "None": "t"
   },
+  "claude+dsh": {
+   "claude": "c",
+   "codex": "c",
+   "dsh": "d",
+   "user": "c",
+   "None": "c"
+  },
   "named": {
    "claude": "n",
    "codex": "n",

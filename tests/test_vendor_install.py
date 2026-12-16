@@ -17,7 +17,7 @@ def _own_home(tmp_path, monkeypatch):
     home.mkdir()
     for var in ("HOME", "USERPROFILE"):          # gemini and antigravity keep their files under the home folder
         monkeypatch.setenv(var, str(home))
-    for var in ("FAKE_CODEX_LOGIN", "FAKE_CLAUDE_AUTH", "FAKE_AGY_LOGIN"):
+    for var in ("FAKE_CODEX_LOGIN", "FAKE_CLAUDE_AUTH"):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -39,8 +39,10 @@ def test_both_installed_matches_the_install_baseline(tmp_path, monkeypatch):
 def meant(want: dict) -> None:
     """The two changes PR 2 makes on purpose to what the recorded file says; every other line stays as recorded.
     1. `ccx agents` adds `unavailable` to a tool that lacks something (Claude Code's and Codex's rows: unchanged).
-    2. With dsh running inside Codex (both variables set), a caller that is neither now gets dsh's conversation, the
-       innermost, as lead_identity takes dsh for the lead there; it got Codex's before (order of an old dict)."""
+    2. With dsh running inside Codex or inside Claude Code (both tools' session variables set), a caller whose own
+       variable is not set (user, None, or the other tool) now gets dsh's conversation, the innermost, whom
+       lead_identity already takes for the lead there; before it got Codex's or Claude Code's (an old dict's order).
+       A caller whose own variable is set gets that one, as before."""
     for row in want["agents"]["agents"]:
         extra = {"gemini": ["lead", "quota"], "dsh": ["quota"], "antigravity": ["lead", "quota"]}.get(row["agent"])
         if extra:
@@ -49,6 +51,7 @@ def meant(want: dict) -> None:
             row.clear()
             row.update({**keep, "unavailable": extra, **daily})
     want["lead_session_id"]["codex+dsh"].update({"claude": "d", "user": "d", "None": "d"})
+    want["lead_session_id"]["claude+dsh"].update({"codex": "d", "user": "d", "None": "d"})
 
 
 COMBOS = {
@@ -75,6 +78,7 @@ def test_setup_yes_finishes_with_any_tool_that_can_work(tmp_path, monkeypatch, c
     assert any(f"--to {a} " in first for a in have), first
     if not {"codex", "claude"} & set(have):
         assert "can't lead" in text and "--to " in text
+    assert "Wire both tools" not in text and "[4/7] Wire the installed tools" in text      # both: as before
     plan = snap["setup_plan"]["text"]
     assert any(f"--to {a} " in plan for a in have), plan
 
@@ -93,30 +97,54 @@ def test_setup_with_only_antigravity_says_to_give_it_a_model(tmp_path, monkeypat
 @pytest.mark.parametrize("combo", ["codex+gemini", "claude+gemini", "codex", "claude", "gemini"])
 def test_sync_writes_nothing_into_a_tool_that_is_not_installed(tmp_path, monkeypatch, combo):
     """`ccx sync` linked the bundled skills into ~/.claude/skills and ~/.codex/skills whether or not the tool was
-    there (#691 already kept memory and hooks out of a missing tool's folder)."""
+    there (#691 already kept memory and hooks out of a missing tool's folder). A tool never used here has neither
+    its program nor its folder (conftest makes both folders: the absent one's is taken away)."""
     have = COMBOS[combo]
     installed(monkeypatch, have)
+    for tool, home in (("claude", "claude-home"), ("codex", "codex-home")):
+        if tool not in have:
+            (tmp_path / home).rmdir()
     plan = install_snapshot(tmp_path, monkeypatch)["sync_plan"]
     for tool, home in (("claude", "claude-home"), ("codex", "codex-home")):
         if tool not in have:
             assert not [x for x in plan["actions"] if f"<tmp>/{home}" in x.replace("\\", "/")], (tool, plan)
+            assert not (tmp_path / home).exists()
 
 
-def test_antigravity_login_hint_names_its_own_command(tmp_path, monkeypatch):
-    """`ccx doctor` told a signed-out Antigravity user to run `antigravity`, a program that does not exist; and it
-    could not tell the login state at all. `agy login --status` answers it (exit 0 signed in, 1 not)."""
+@pytest.mark.parametrize("tool,home,other", [("claude", "claude-home", "codex"), ("codex", "codex-home", "claude")])
+def test_sync_still_links_skills_for_a_desktop_only_tool(tmp_path, monkeypatch, tool, home, other):
+    """Claude Code used only from its desktop app or an IDE plugin has no `claude` on PATH but has its folder: the
+    skills are linked there as before this PR (memory and hooks were not written for it before either, #691)."""
+    installed(monkeypatch, (other,))
+    assert (tmp_path / home).is_dir()                              # its folder, under the test's own home
+    plan = install_snapshot(tmp_path, monkeypatch)["sync_plan"]
+    links = [x for x in plan["actions"] if f"link skill agent-delegate: <tmp>/{home}/skills/" in x]
+    assert links, plan
+    assert f"(skip) memory: {tool} not installed" in plan["actions"]
+
+
+def test_antigravity_login_is_unknown_and_never_names_a_missing_program(tmp_path, monkeypatch):
+    """`ccx doctor` and `ccx setup` must not tell anyone to run `antigravity`, a program that does not exist (it is
+    `agy`). ccx does not run `agy login --status` by itself until a real-machine check (#613) confirms it: the login
+    state shows Unknown, and nothing is started but `agy --version`."""
+    from ccx import doctor
+    ran = []
+    real_run = doctor._run
+
+    def run(argv, *a, **k):
+        ran.append(list(argv))
+        return real_run(argv, *a, **k)
+    monkeypatch.setattr(doctor, "_run", run)
     installed(monkeypatch, ("codex", "antigravity"))
-    monkeypatch.setenv("FAKE_AGY_LOGIN", "out")
     snap = install_snapshot(tmp_path, monkeypatch)
-    rows = "\n".join(snap["doctor_logged_in"])
-    assert "antigravity login" in rows and "FAIL" in rows.split("antigravity login")[1].splitlines()[0]
-    assert "run `agy login`" in rows
-    assert "run antigravity" not in rows and "`antigravity`" not in rows
-    monkeypatch.setenv("FAKE_AGY_LOGIN", "in")
-    (tmp_path / "again").mkdir()
-    snap = install_snapshot(tmp_path / "again", monkeypatch)
     row = [x for x in snap["doctor_logged_in"] if "antigravity login" in x][0]
-    assert " ok " in row, row
+    assert "Unknown" in row, row
+    assert not [a for a in ran if "fake_antigravity" in " ".join(a) and "--version" not in a], ran
+    text = "\n".join(snap["doctor_logged_in"]) + snap["setup_yes"]["text"]
+    assert "run antigravity" not in text and "`antigravity`" not in text
+    assert "antigravity installed, login unknown" in snap["setup_yes"]["text"]
+    from ccx import agents
+    assert agents.get("antigravity").login_hint() == "`agy login`"
 
 
 def test_setup_says_how_to_log_in_from_the_adapter(tmp_path, monkeypatch):
@@ -193,5 +221,5 @@ def test_every_adapter_has_a_label_and_login_fields_of_the_right_kind():
         if ad.login_argv:
             assert ad.login_how, f"{ad.name}: a login-status command but no hint how to log in"
     ag = agents.get("antigravity")
-    assert ag.login_argv == ("login", "--status") and ag.login_how == ("agy login",)
+    assert ag.login_argv is None and ag.login_how == ("agy login",)        # --status not run until #613
     assert ag.label == "Antigravity CLI (agy)" and ag.login_files == () and ag.lead_env == ()

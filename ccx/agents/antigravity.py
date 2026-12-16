@@ -153,11 +153,14 @@ ADAPTER = Adapter(
     name="antigravity", vendor="google", support="community", tested_version="1.5.31",
     build=antigravity_invocation, parse=parse_antigravity,
     # antigravity.google/docs/install ("Authenticate", read 2026-12-16): `agy login` signs in through the browser
-    # (`--no-browser` prints a URL instead), `agy login --status` exits 0 if signed in, 1 otherwise. The pages do
-    # not say what --status prints nor since which version it exists (`agy login` itself: 1.5.28 in the changelog);
-    # neither was run here. Credentials live in the OS keyring, so there is no login file (login_files=()), and an
-    # API key needs modelProvider in settings.json too, so a variable alone proves nothing (login_env=()).
-    login_argv=("login", "--status"), login_how=("agy login",),
+    # (`--no-browser` prints a URL instead); `agy login --status` is said to exit 0 if signed in, 1 otherwise. Not
+    # run here, and the pages do not say what it prints nor since which version it exists (`agy login` itself:
+    # 1.5.28 in the changelog). So ccx does not run it by itself yet: an older agy could take it for a plain
+    # `agy login` and open a browser, and a non-zero exit would be recorded as "not logged in" and steer routing.
+    # login_argv stays None (the login state shows Unknown) until the real-machine check (#613) confirms it.
+    # Credentials live in the OS keyring, so there is no login file (login_files=()), and an API key needs
+    # modelProvider in settings.json too, so a variable alone proves nothing (login_env=()).
+    login_argv=None, login_how=("agy login",),
     home=antigravity_home,
     session_files="not read by ccx yet (experimental adapter, #612)",
     lead_events=None,
