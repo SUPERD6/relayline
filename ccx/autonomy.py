@@ -215,7 +215,10 @@ def landing(p: Paths, top: Path, what: str | None):
 
 
 def landing_busy(p: Paths, top: Path) -> str | None:
-    """What landing() would say now, without keeping it (for a dry run); None when nothing holds it."""
+    """What landing() would say now, without keeping it (for a dry run); None when nothing holds it. Creates
+    nothing: with no lock file yet, nobody can hold it (a dry run writes no hub files)."""
+    if not (p.state / _landing_name(top)).exists():
+        return None
     try:
         with landing(p, top, None):
             return None
