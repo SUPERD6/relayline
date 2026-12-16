@@ -969,6 +969,12 @@ def _queued(desk, root, rid="receipt", **kw):
     return _find(desk, run_id=rid)
 
 
+def test_the_command_shown_quotes_the_queue_id(tmp_path):
+    from types import SimpleNamespace
+    entry = SimpleNamespace(row={"queue_id": "q1;x"}, root=tmp_path, item={"id": "q1;x"})
+    assert workbench_actions._command(entry, "reject", "").startswith('ccx q done "q1;x" --ok 0 --cwd ')
+
+
 def test_a_queue_piece_is_returned_without_a_reason(tmp_path, desk, clerk):
     row = _queued(desk, tmp_path / "work")
     with pytest.raises(Invalid, match="bad_request"):                  # `ccx q done` cannot write a reason
@@ -977,32 +983,38 @@ def test_a_queue_piece_is_returned_without_a_reason(tmp_path, desk, clerk):
     assert preview["reason"] == "" and "--reason" not in preview["cmd"]
 
 
-def test_the_tree_comparison_has_a_time_limit_and_cleans_up(tmp_path, monkeypatch):
+@pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+def test_the_tree_comparison_has_a_time_limit_and_ends_git_and_its_filter(tmp_path, monkeypatch):
     import sys
     import tempfile
+    from ccx.runners import pid_alive
     root = tmp_path / "work"
     root.mkdir()
     _git(root, "init", "-q")
+    # A clean filter that takes 30 s: `git add` waits on it. It writes its own pid and its parent's (git, or the
+    # shell git started it through) before sleeping.
+    seen = tmp_path / "filter.pids"
+    script = tmp_path / "slow_filter.py"
+    script.write_text("import os, sys, time\n"
+                      f"open({str(seen)!r}, 'w').write(f'{{os.getpid()}} {{os.getppid()}}')\n"
+                      "time.sleep(30)\nsys.stdout.write(sys.stdin.read())\n", "utf-8")
+    exe, path = Path(sys.executable).as_posix(), script.as_posix()
+    _git(root, "config", "filter.slow.clean", f'"{exe}" "{path}"')
+    (root / ".gitattributes").write_text("*.txt filter=slow\n", "utf-8")
     (root / "a.txt").write_text("one\n", "utf-8")
-    started, made = tmp_path / "git-add.pid", []
-    real_run, real_mkdtemp = workspace.subprocess.run, tempfile.mkdtemp
-
-    def slow_add(cmd, *a, **kw):            # `git add` that never finishes: it must be ended, not waited for
-        if "add" in cmd:
-            cmd = [sys.executable, "-c", f"import os,time; open({str(started)!r},'w').write(str(os.getpid())); "
-                                         "time.sleep(60)"]
-        return real_run(cmd, *a, **kw)
-
-    monkeypatch.setattr(workspace.subprocess, "run", slow_add)
+    made, real_mkdtemp = [], tempfile.mkdtemp
     monkeypatch.setattr(tempfile, "mkdtemp", lambda *a, **kw: made.append(real_mkdtemp(*a, **kw)) or made[-1])
     t0 = time.monotonic()
-    assert workspace.full_tree(root, timeout=3) is None
-    assert time.monotonic() - t0 < 20 and started.is_file()
-    from ccx.runners import pid_alive
-    assert not pid_alive(int(started.read_text("utf-8")))               # the slow git was ended
-    assert made and not Path(made[0]).exists()                         # and the throwaway index removed
-    monkeypatch.setattr(workspace.subprocess, "run", real_run)
-    assert workspace.full_tree(root) and workspace.full_tree(root, timeout=60) == workspace.full_tree(root)
+    assert workspace.full_tree(root, timeout=2) is None
+    took = time.monotonic() - t0
+    print(f"full_tree(timeout=2) returned None after {took:.1f} s")
+    assert took < 12 and seen.is_file()
+    pids = [int(x) for x in seen.read_text("utf-8").split()]
+    deadline = time.monotonic() + 5
+    while any(pid_alive(x) for x in pids) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not any(pid_alive(x) for x in pids), pids                   # the filter and the git above it are gone
+    assert made and not any(Path(d).exists() for d in made)            # the throwaway index is removed
 
 
 def test_a_tree_that_cannot_be_compared_at_confirm_is_refused(tmp_path, desk, clerk, monkeypatch):
@@ -1013,9 +1025,24 @@ def test_a_tree_that_cannot_be_compared_at_confirm_is_refused(tmp_path, desk, cl
                         ("abc" if len(asked) == 1 else None))           # git answers at the preview, not later
     preview = clerk.prepare(_job(_find(desk, run_id="receipt"), text=""))
     assert preview["version"] == "same"
-    with pytest.raises(Refused, match="workspace_unknown"):
+    with pytest.raises(Refused, match="workspace_unknown") as e:
         clerk.confirm({"nonce": preview["nonce"]})
+    assert e.value.info == {"at": "confirm"}
     assert asked == [workbench_actions.TREE_TIMEOUT_S] * 2 and "verdict" not in ledger.load_run(desk.p, "receipt")
+
+
+def test_a_tree_the_preview_could_not_compare_is_refused_even_if_it_can_now(tmp_path, desk, clerk, monkeypatch):
+    root = tmp_path / "work"
+    _run(desk.p, root, mode="write", check={"passed": True}, checked_tree="abc")
+    asked = []
+    monkeypatch.setattr(workspace, "full_tree", lambda cwd, timeout=None: asked.append(timeout) or
+                        (None if len(asked) == 1 else "abc"))           # git too slow at the preview, fine later
+    preview = clerk.prepare(_job(_find(desk, run_id="receipt"), text="checked by hand"))
+    assert preview["version"] == "unknown"
+    with pytest.raises(Refused) as e:
+        clerk.confirm({"nonce": preview["nonce"]})
+    assert (e.value.code, e.value.info) == ("workspace_unknown", {"at": "preview"})
+    assert "verdict" not in ledger.load_run(desk.p, "receipt")
 
 
 def test_a_spent_confirmation_cleared_later_never_reads_as_unwritten(tmp_path, desk, clerk):
@@ -1031,24 +1058,47 @@ def test_a_spent_confirmation_cleared_later_never_reads_as_unwritten(tmp_path, d
     assert e.value.code == "stale"                                      # "look at the records", not "nothing written"
 
 
-def test_a_verdict_written_while_its_queue_piece_moved_says_which_half(tmp_path, desk, clerk, monkeypatch):
+def _half_written(tmp_path, desk, clerk, monkeypatch, **move):
     root = tmp_path / "work"
     row = _queued(desk, root)
     preview = clerk.prepare(_job(row))
     real = verdicts.verify
 
-    def verify_then_move(*a, **kw):          # another process rebinds the piece between the two writes
+    def verify_then_move(*a, **kw):          # another process changes the piece between the two writes
         out = real(*a, **kw)
-        queue.update(root, "q1", worktree="elsewhere")
+        queue.update(root, "q1", **move)
         return out
 
     monkeypatch.setattr(verdicts, "verify", verify_then_move)
     with pytest.raises(Unconfirmed) as e:
         clerk.confirm({"nonce": preview["nonce"]})
-    assert e.value.code == "queue_not_updated" and e.value.info["queue_id"] == "q1"
-    assert e.value.info["cmd"].startswith("ccx q done q1 --ok 1 --cwd ")
+    assert e.value.code == "queue_not_updated"
     assert ledger.load_run(desk.p, "receipt")["verdict"]["ok"] is True
     assert queue.load(root)["items"]["q1"].get("verdict") is None
+    logged = [json.loads(x)["workbench"] for x in (desk.p.state / "ui-actions.jsonl").read_text("utf-8").splitlines()]
+    assert logged[-1] == {"action": "accept", "run_id": "receipt", "queue_id": "q1", "ok": True, "partial": True}
+    # No command to finish it by hand: `ccx q done` would verify whatever run the piece points at now.
+    assert "cmd" not in e.value.info and "ccx " not in json.dumps(e.value.info)
+    return e.value.info
+
+
+def test_a_verdict_written_while_its_queue_piece_moved_to_another_run_says_so(tmp_path, desk, clerk, monkeypatch):
+    info = _half_written(tmp_path, desk, clerk, monkeypatch, run="later")
+    assert (info["queue_id"], info["run_id"], info["bound"]) == ("q1", "receipt", "later")
+
+
+def test_a_verdict_written_while_its_queue_piece_changed_status_says_so(tmp_path, desk, clerk, monkeypatch):
+    info = _half_written(tmp_path, desk, clerk, monkeypatch, status="failed")
+    assert (info["queue_id"], info["run_id"], info["status"], info["bound"]) == ("q1", "receipt", "failed", "receipt")
+
+
+def test_the_page_offers_no_command_for_a_half_written_verdict():
+    js = (Path(workbench_actions.__file__).parent / "ui_static" / "workbench.js").read_text("utf-8")
+    said = js[js.index("function halfWritten("):js.index("const writeError")]
+    said += next(x for x in js.splitlines() if "queue_not_updated:[" in x)
+    said += js[js.index("queue_not_updated:["):].splitlines()[1]
+    assert "ccx" not in said and "info.cmd" not in js and "info?.cmd" not in js
+    assert "e.message===\"queue_not_updated\") return halfWritten(e.info)" in js
 
 
 def test_a_reply_expiring_while_waiting_for_the_lock_is_not_written(tmp_path, desk, clerk, monkeypatch):
@@ -1112,15 +1162,23 @@ def _find_project(desk, row):
     return next(p for p in desk.snapshot()["projects"] if p["key"] == row["project"])
 
 
-def test_the_preview_says_when_a_verdict_archives_the_session(tmp_path, desk, clerk, monkeypatch):
-    _run(desk.p, tmp_path / "work", check={"passed": True}, session_id="s-1")
+@pytest.mark.parametrize("case", ["after_run", "off", "archived already", "no session"])
+def test_the_preview_says_when_a_verdict_archives_the_session(tmp_path, desk, clerk, monkeypatch, case):
+    from ccx import archive
+    _run(desk.p, tmp_path / "work", check={"passed": True}, **({} if case == "no session" else {"session_id": "s-1"}))
     row = _find(desk, run_id="receipt")
     assert "archive" not in clerk.prepare(_job(row))["writes"]           # tests switch auto-archiving off
     monkeypatch.delenv("CCX_NO_AUTO_ARCHIVE")
-    assert clerk.prepare(_job(row))["writes"][-1] == "archive"          # sessions.archive = after_run (default)
-    from ccx import archive
-    monkeypatch.setattr(archive, "mode", lambda p: "off")
-    assert "archive" not in clerk.prepare(_job(row))["writes"]
+    if case == "off":
+        monkeypatch.setattr(archive, "mode", lambda p: "off")
+    if case == "archived already":
+        monkeypatch.setattr(archive, "archived_ids", lambda p, after_run=True: {"receipt"})
+    said = "archive" in clerk.prepare(_job(row))["writes"]
+    done = []                                # the archiving itself, replaced: what the real verdict would set off
+    monkeypatch.setattr(archive, "archive", lambda p, ids, apply=False, why="": done.append((ids, why)) or {})
+    clerk.confirm({"nonce": clerk.prepare(_job(row))["nonce"]})
+    assert said == bool(done) == (case == "after_run")
+    assert done in ([], [(["receipt"], "after_run")])
 
 
 # ---------------------------------------------------------------- linked Git worktrees
@@ -1235,8 +1293,28 @@ def test_workbench_in_browser_replies_accepts_and_returns_only_on_confirm(tmp_pa
         b.wait_for("!document.querySelector('#confirm').open")
         reply = board.entries(root)[-1]
         assert (reply["from"], reply["reply_to"], reply["text"], reply["via"]) == ("user", asked["id"], "yes, go on", "ui")
-        # Accept: the preview shows the equivalent command; the confirmation records the verdict.
+        # A draft begun before the record changed: the reminder shows until a preview of the current version; after
+        # that preview is cancelled, typing on does not bring it back.
+        stale = "document.querySelector('#decision').innerText"
+        warned = "(t => t.includes('预览前请先看一眼最新内容') || t.includes('Check the latest before previewing'))"
         open_task(keys["one"])
+        b.evaluate("""(()=>{const d=document.querySelector('#draft'); d.value='first words';
+            d.dispatchEvent(new Event('input'));})()""")
+        run_one = desk.p.runs / "one" / "run.json"
+        rec = json.loads(run_one.read_text(encoding="utf-8"))
+        run_one.write_text(json.dumps({**rec, "touched": 1}), encoding="utf-8")
+        b.evaluate("document.querySelector('#refresh').click()")
+        b.wait_for(f"{warned}({stale})")
+        preview("reject", "first words")
+        b.evaluate("document.querySelector('#cancel').click()")
+        b.wait_for("!document.querySelector('#confirm').open")
+        b.evaluate("""(()=>{const d=document.querySelector('#draft'); d.value='first words, and more';
+            d.dispatchEvent(new Event('input'));})()""")
+        open_task(keys["two"])
+        open_task(keys["one"])
+        assert b.evaluate("document.querySelector('#draft').value") == "first words, and more"
+        assert not b.evaluate(f"{warned}({stale})")
+        # Accept: the preview shows the equivalent command; the confirmation records the verdict.
         assert "ccx verify one --ok 1" in preview("accept", "read the result")
         from ccx import ability
         hold = ability._lock(desk.p, name="workbench.lock")              # another window is writing: this one waits

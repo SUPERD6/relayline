@@ -66,13 +66,15 @@ Before it writes, the server takes a lock on the hub (one workbench write at a t
 reads everything again. It refuses, writes nothing and keeps your draft when anything moved since the preview: a newer
 attempt at the step, another session on the checkpoint step, a different queue binding, an answer or a new message in
 the thread, a verdict from another window or the command line, or (accepting a run that wrote files) a different
-working tree. Comparing the working tree has a 60-second limit: past it git is ended and the tree counts as
-"cannot be compared" (accepting then needs your note), and a tree compared at the preview that cannot be compared at
-the confirmation refuses the write. It also refuses while a `ccx q run` is working on the item's queue. A board reply is checked once more
+working tree. Comparing the working tree has a 60-second limit: past it git and everything it started (a filter,
+say) are ended and the tree counts as "cannot be compared" (accepting then needs your note). When one of the two
+comparisons, at the preview or at the confirmation, could not be made, the write is refused and the page asks you
+to preview again. It also refuses while a `ccx q run` is working on the item's queue. A board reply is checked once more
 inside the board's own lock. After writing it reads the records back; when it cannot, the page says it cannot tell
 whether the write happened and to look at the records (`ccx show`, `ccx board`) first, and it never retries. When
-the run's verdict was written and its queue piece changed meanwhile, it says so and shows the `ccx q done` command to
-run once you have looked at the queue.
+the run's verdict was written and its queue piece changed meanwhile, it says which half was written: the piece now
+points at another run, or its status was changed and was not overwritten. It offers no command to finish it (`ccx q
+done` would verify whatever run the piece points at now): refresh and look. That half write is also logged.
 
 What is not covered: a `ccx verify` typed in a terminal at the same moment as a workbench confirmation is not held
 off (only other workbench windows are). Each write adds one line to `<hub>/ccx/ui-actions.jsonl` (what and which

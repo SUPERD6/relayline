@@ -130,6 +130,8 @@
                        "Files in the workspace changed after the preview. Nothing was written. Preview again to see the current version."],
     workspace_unknown:["预览时比较过工作区，确认时没法再比较（git 没在时限内回答）。什么也没写。请重新预览。",
                        "The workspace was compared at the preview but could not be compared now (git did not answer in time). Nothing was written: preview again."],
+    workspace_unknown_preview:["预览时没能比较工作区，现在比出来了。什么也没写。请重新预览，看清现在的版本再决定。",
+                               "The workspace could not be compared at the preview; now it can. Nothing was written: preview again to see the current version."],
     queue_busy:["这个队列正在运行（ccx q run）。等它停下再验收或退回，免得和它同时写。什么也没写。",
                 "This queue is running (ccx q run). Decide after it stops so the two do not write at once. Nothing was written."],
     expired:["这次确认已过期或已经用过（预览后 2 分钟内有效）。什么也没写，请重新预览。",
@@ -144,8 +146,8 @@
     note_required:["验收前请写下你核对了什么。","Before accepting, write what you checked."],
     bad_request:["请求格式不对，什么也没写。请刷新页面再试。","The request was malformed. Nothing was written: refresh and try again."],
     origin:["只能从这个页面写。请从启动命令给出的链接打开。","Writes only come from this page. Open the link from the launch command."],
-    queue_not_updated:["决定已写进运行记录，队列条目没更新：写入时它被别的地方改了。先看队列现在的状态，需要的话运行下面这条命令。",
-                       "The verdict is in the run record; the queue item was not updated (something else changed it meanwhile). Look at the queue first, then run this command if needed."],
+    queue_not_updated:["决定已写进运行记录，队列条目没更新：写入时它被别的地方改了。请刷新后再看。",
+                       "The verdict is in the run record; the queue item was not updated (something else changed it meanwhile). Refresh and look again."],
     receipt_unknown:["没法确认写没写成。请先看记录（刷新后看这条的状态，或在命令行用 ccx show、ccx board 查），不要直接再点一次。",
                      "Cannot confirm whether this was written. Check the records first (refresh, or ccx show / ccx board): do not just press it again."]
   };
@@ -154,7 +156,19 @@
     version_changed:["现在的文件和检查时那一版不一样。验收前请写下你看过哪些改动。","The files now differ from the checked version. Write which changes you looked at."],
     version_unknown:["没法核对现在的文件是不是检查过的那一版。验收前请写下你核对了什么。","Cannot tell whether the files now are the checked version. Write what you checked."]
   };
+  // Which half of a verdict was written: never a command to finish it (the item may point at another run now).
+  function halfWritten(i) {
+    const run = String(i?.run_id ?? "?"), bound = i?.bound ? String(i.bound) : "";
+    if (bound && bound!==run)
+      return t("条目现在指向另一次运行 "+bound+"，这次的决定只记在运行 "+run+" 上，没有改队列。请刷新后再看。",
+               "The queue item now points at another run, "+bound+"; this verdict is recorded on run "+run+" only and the queue was not changed. Refresh and look again.");
+    const status = i?.status ? String(i.status) : t("（未知）","(unknown)");
+    return t("队列条目的状态已被改成 "+status+"，没有覆盖它；这次的决定只记在运行 "+run+" 上。请刷新后再看。",
+             "The queue item's status was changed to "+status+" meanwhile and was not overwritten; this verdict is recorded on run "+run+" only. Refresh and look again.");
+  }
   const writeError = e => {
+    if (e.message==="queue_not_updated") return halfWritten(e.info);
+    if (e.message==="workspace_unknown" && e.info?.at==="preview") return t(...refusals.workspace_unknown_preview);
     if (e.message==="note_required" && Object.hasOwn(noteWhy,e.info?.why)) return t(...noteWhy[e.info.why]);
     return Object.hasOwn(refusals,e.message) ? t(...refusals[e.message]) : errorText(e);
   };
@@ -416,7 +430,9 @@
       t("验收：写你核对了什么"+(r.status==="unverified" ? "（这条没有通过的检查，必填）" : "（可不填）")+"。退回：写要改什么（必填）。",
         "Accept: what you checked"+(r.status==="unverified" ? " (required: no passed check)" : " (optional)")+". Return: what should change (required)."));
     hint.id = "draftHint"; input.setAttribute("aria-describedby","draftHint draftError");
-    const save = () => drafts.set(r.key,{text:input.value, reason:$("reason")?.value || "", revision:draft.revision});
+    // the version as recorded now: a preview in between may have moved it on
+    const save = () => drafts.set(r.key,{text:input.value, reason:$("reason")?.value || "",
+                                         revision:drafts.get(r.key)?.revision || draft.revision});
     input.oninput = save;
     box.append(field,input,hint);
     if (draft.text && draft.revision!==r.revision)
@@ -720,11 +736,8 @@
       const maybe = ["receipt_unknown","queue_not_updated","stale"];         // these may have written something
       const refused = Object.hasOwn(refusals,e.message) && !maybe.includes(e.message);
       const text = refused || maybe.includes(e.message) ? writeError(e) : t(...refusals.receipt_unknown);
-      const cmd = e.message==="queue_not_updated" && typeof e.info?.cmd==="string" ? e.info.cmd : "";
-      notes.set(r.key,{text:text+(cmd ? " "+cmd : ""), kind:"bad", unknown:!refused});
-      $("confirmError").replaceChildren(text);
-      if (cmd) $("confirmError").append(" ",dom("code","",cmd));
-      $("cancel").disabled = false;
+      notes.set(r.key,{text, kind:"bad", unknown:!refused});
+      $("confirmError").textContent = text; $("cancel").disabled = false;
       $("commit").disabled = true; job = null;               // never the same confirmation twice from here
       setLabel($("cancel"),t("关闭并刷新","Close and refresh"));
     } finally {

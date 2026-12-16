@@ -103,7 +103,7 @@ def _command(entry: workbench.Entry, action: str, reason: str) -> str:
         return f"ccx reply {row['message_id']} --cwd {ui._q(str(entry.root))}"
     ok = "1" if action == "accept" else "0"
     if entry.item:
-        return f"ccx q done {row['queue_id']} --ok {ok} --cwd {ui._q(str(entry.root))}"
+        return f"ccx q done {ui._q(str(row['queue_id']))} --ok {ok} --cwd {ui._q(str(entry.root))}"
     return f"ccx verify {row['run_id']} --ok {ok}" + (f" --reason {reason}" if reason else "")
 
 
@@ -245,8 +245,10 @@ class Clerk:
         if entry.item and _queue_busy(entry.root):
             raise Refused("queue_busy")
         if action == "accept" and job["version"] != "n/a" and tree != job["tree"]:
-            # compared at the preview, not now (git too slow or gone): that is not "unchanged"
-            raise Refused("workspace_unknown" if tree is None else "workspace_changed")
+            # one of the two could not be compared (git too slow or gone): that is neither "same" nor "changed"
+            if job["tree"] is None or tree is None:
+                raise Refused("workspace_unknown", at="preview" if job["tree"] is None else "confirm")
+            raise Refused("workspace_changed")
         return self._verdict(entry, job)
 
     def _log(self, what: dict) -> None:
@@ -292,9 +294,13 @@ class Clerk:
             with queue._lock(root):
                 now = queue.load(root)["items"].get(item["id"]) or {}
                 if any(now.get(k) != item.get(k) for k in ("run", "live", "status", "verdict", "worktree")):
+                    # No command to finish it: `ccx q done` verifies the run the item is bound to now, which may be
+                    # another one, and would write this verdict again without its note.
+                    self._log({"action": job["action"], "run_id": rid, "queue_id": item["id"], "ok": ok,
+                               "partial": True})
                     raise Unconfirmed("the run's verdict is written; the queue item changed meanwhile and was not",
                                       code="queue_not_updated", queue_id=item["id"], run_id=rid,
-                                      cmd=f"ccx q done {item['id']} --ok {int(ok)} --cwd {ui._q(str(root))}")
+                                      status=now.get("status"), bound=workbench._bound_run(now) or None)
                 fields = {"status": "done" if ok else "failed", "verdict": ok, **({"why": None} if now.get("why") else {})}
                 queue._append(root, {"ev": "update", "id": item["id"], **fields})
             out["closed_parents"] = queue.close_parents(root)
