@@ -1,0 +1,165 @@
+"""#1200: "分工做" end to end with fake CLIs — a three-piece split plan goes from the split table through
+`ccx q add --plan`, `ccx q run`, `ccx q accept` to every piece landed and judged. Cases: all succeed, one fails,
+two pieces edit the same file, only one vendor installed. Never a real CLI."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_ccx import ROOT  # noqa: E402
+from test_queue_pipeline import QEnv  # noqa: E402
+
+SPLIT = ROOT / "skills" / "task-split" / "scripts" / "split_plan.py"
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+
+
+def has(name: str) -> str:
+    """A check that passes when the file is there."""
+    return f'python -c "import os,sys; sys.exit(0 if os.path.exists(\'{name}\') else 1)"'
+
+
+def piece(pid: str, out: str, *, to=None, deps=(), files=None, fail=False, by=None) -> dict:
+    """One piece of the plan; its brief tells the fake CLI what to write (tests/fakes/fake_marks.py)."""
+    p = {"id": pid, "title": f"make {out}", "minutes": 20, "mode": "write",
+         "brief": f"Create {out}. WRITE[{out}={pid} done]" + (" FAILPIECE" if fail else ""),
+         "files": files or [out], "check": has(out)}
+    if to:
+        p["to"] = to
+    if deps:
+        p["depends_on"] = list(deps)
+    if by:
+        p["by"] = by
+    return p
+
+
+class SplitEnv(QEnv):
+    def setUp(self):
+        super().setUp()
+        self.git("init", "-q")
+        (self.work / ".gitignore").write_text(".ccx/\nplan.json\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        self.git("checkout", "-q", "-b", "work")        # main/master are protected: accept lands on a work branch
+
+    def tearDown(self):
+        wts = [l[9:] for l in self.git("worktree", "list", "--porcelain").splitlines() if l.startswith("worktree ")]
+        for wt in wts[1:]:
+            subprocess.run(["git", "worktree", "remove", "--force", wt], cwd=self.work, capture_output=True)
+        super().tearDown()
+
+    def git(self, *args):
+        r = subprocess.run([*GIT, *args], cwd=self.work, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout.strip()
+
+    def table(self, plan: dict, lang="en") -> str:
+        f = self.work / "plan.json"
+        f.write_text(json.dumps(plan), encoding="utf-8")
+        r = subprocess.run([sys.executable, str(SPLIT), "check", str(f), "--lanes", "3", "--table", lang],
+                           capture_output=True, text=True, encoding="utf-8",
+                           env={**self.env, "TASK_SPLIT_HOME": str(self.work.parent / "ts")})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def dispatch(self, plan: dict, env=None) -> dict:
+        """What the skill does after the table: queue the plan, run what is ready."""
+        ids = self.plan(plan)["ids"]
+        self.ran = self.q("run", "--max", "3", env=env)
+        return ids
+
+    def agents(self) -> dict:
+        return {i: it.get("agent") for i, it in self.items().items()}
+
+
+class TestThreePieces(SplitEnv):
+    def plan3(self, **kw):
+        return {"title": "three pieces", "pieces": [
+            piece("api", "api.txt", to="codex", by="person"),
+            piece("ui", "ui.txt", to="claude", by="person", fail=kw.get("ui_fails", False)),
+            piece("docs", "docs.txt", deps=("api", "ui"), by="route")]}
+
+    def test_all_succeed_from_table_to_every_piece_landed(self):
+        plan = self.plan3()
+        # "最后互相审": a read piece by the other vendor after the piece it reviews (project-manager section 7)
+        plan["pieces"].append({"id": "rev", "title": "review api", "minutes": 10, "mode": "read", "to": "claude",
+                               "depends_on": ["api"], "files": [], "by": "person",
+                               "brief": "Review the change made for api against its task; list must-fix items."})
+        t = self.table(plan)
+        self.assertIn("| Wave | Piece | What | Who (picked by) | Waits on | Files | Done when | Est. cost |", t)
+        self.assertIn("| 1 | api | make api.txt | codex (you) |", t)
+        self.assertIn("| 2 | docs | make docs.txt | routed when it starts (route) | api, ui |", t)
+        self.assertIn("At most 2 at once", t)
+        ids = self.dispatch(plan)
+        first = {r["id"]: r for r in self.ran["results"]}
+        self.assertEqual(set(first), {ids["api"], ids["ui"]})            # docs waits for both
+        self.assertTrue(all(r["status"] == "done" and r.get("worktree") for r in first.values()), first)
+        self.assertEqual(self.agents()[ids["api"]], "codex")                # the person's pick is kept
+        self.assertEqual(self.agents()[ids["ui"]], "claude")
+        landed = self.q("accept", "--all-ready")
+        self.assertEqual({x["id"] for x in landed["accepted"]}, {ids["api"], ids["ui"]})
+        last = self.q("run", "--max", "3")
+        self.assertEqual({r["id"] for r in last["results"]}, {ids["docs"], ids["rev"]})
+        self.assertEqual(self.agents()[ids["rev"]], "claude")             # the other vendor reviews codex's piece
+        items = self.items()
+        self.assertEqual({items[i]["status"] for i in ids.values()}, {"done"})
+        for name in ("api.txt", "ui.txt", "docs.txt"):
+            self.assertTrue((self.work / name).exists(), name)
+
+    def test_one_piece_fails_the_rest_lands_and_its_dependent_waits(self):
+        ids = self.dispatch(self.plan3(ui_fails=True))
+        res = {r["id"]: r for r in self.ran["results"]}
+        self.assertEqual(res[ids["api"]]["status"], "done")
+        self.assertNotEqual(res[ids["ui"]]["status"], "done")
+        landed = self.q("accept", "--all-ready")
+        self.assertEqual([x["id"] for x in landed["accepted"]], [ids["api"]])
+        again = self.q("run", "--max", "3")
+        self.assertEqual(again["results"], [])                           # docs never starts on a failed input
+        self.assertEqual(self.items()[ids["docs"]]["status"], "dep_blocked")
+        self.q("done", ids["ui"], "--ok", "0", "--note", "gave up; the lead does it")
+        self.assertEqual(self.items()[ids["ui"]]["status"], "failed")
+        self.assertTrue((self.work / "api.txt").exists())
+        self.assertFalse((self.work / "ui.txt").exists())
+
+
+class TestSameFile(SplitEnv):
+    def test_two_pieces_on_one_file_run_one_after_the_other(self):
+        plan = {"title": "same file", "pieces": [
+            piece("a", "a.txt", files=["shared.txt", "a.txt"]),
+            piece("b", "b.txt", files=["shared.txt", "b.txt"]),
+            piece("c", "c.txt", deps=("a", "b"))]}
+        t = self.table(plan, "zh")
+        self.assertIn("a 和 b 都改 shared.txt：先后跑，不同时跑。", t)
+        self.assertIn("同一时间最多 1 块", t)
+        ids = self.dispatch(plan)
+        self.assertEqual({it["status"] for it in self.items().values()}, {"done"}, self.ran)
+        # the queue's own event log: b started only after a had finished, and c after both (never side by side)
+        evs = [json.loads(l) for l in (self.work / ".ccx" / "queue" / "queue.jsonl").read_text(
+            encoding="utf-8").splitlines()]
+
+        def at(i, status):
+            return next(n for n, e in enumerate(evs) if e.get("id") == ids[i] and e.get("status") == status)
+        self.assertLess(at("a", "done"), at("b", "doing"))
+        self.assertLess(at("b", "done"), at("c", "doing"))
+        self.assertTrue(all(not r.get("worktree") for r in self.ran["results"]))    # one at a time: in the project
+
+
+class TestOneVendor(SplitEnv):
+    def test_only_codex_installed_every_piece_goes_to_codex(self):
+        plan = {"title": "one vendor", "pieces": [
+            piece("api", "api.txt"), piece("ui", "ui.txt"), piece("docs", "docs.txt", deps=("api", "ui"))]}
+        self.assertIn("routed when it starts", self.table(plan))
+        both = self.j("route", "--minutes", "20", "--mode", "write", "make api.txt")
+        self.assertTrue(both["rung"].startswith("claude:"), both["rung"])    # with both installed: claude here
+        self.env["CCX_CLAUDE_BIN"] = "no-claude-cli-here"     # a bare name not on PATH: not installed
+        one = self.j("route", "--minutes", "20", "--mode", "write", "make api.txt")
+        self.assertNotIn("claude", one["quota_routing"]["candidates"])        # not installed: left out, no error
+        self.assertTrue(one["rung"].startswith("codex:"), one["rung"])
+        ids = self.dispatch(plan)
+        self.assertEqual({r["status"] for r in self.ran["results"]}, {"done"}, self.ran)
+        self.q("accept", "--all-ready")
+        self.q("run", "--max", "3")
+        self.assertEqual(set(self.agents().values()), {"codex"})
+        self.assertEqual({it["status"] for it in self.items().values()}, {"done"})
+        self.assertTrue(all((self.work / n).exists() for n in ("api.txt", "ui.txt", "docs.txt")))
+        self.assertEqual(set(ids), {"api", "ui", "docs"})

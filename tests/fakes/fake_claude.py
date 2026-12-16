@@ -107,7 +107,8 @@ for spec in filter(None, "" if "[ccx review" in prompt else os.environ.get("FAKE
     path, _, content = spec.partition("=")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(content)
-status = "done"
+from fake_marks import apply as _marks  # noqa: E402
+status = "blocked" if _marks(prompt, sid) else "done"
 model = argv[argv.index("--model") + 1] if "--model" in argv else ""
 if mode == "blocked" or (mode == "blocked_then_done" and not resuming) or         model in (os.environ.get("FAKE_BLOCK_MODELS") or "").split(","):
     status = "blocked"

@@ -2,7 +2,7 @@
 
 [English: SKILL.md](SKILL.md)
 
-**作用**：给“统筹其他会话的主会话”当项目总管。用户说一句话，总管找到项目、决定怎么分工、派给 Claude / Codex / DeepSeek、验收、收尾，最后用一两句话汇报。用户不想被打扰：常规、能撤回的事直接做，档位不允许的和第 6 节那几类才问。
+**作用**：给“统筹其他会话的主会话”当项目总管。用户说一句话（包括只说「分工做」「几个一起做」），总管找到项目、拆块、亮分工表、派给 Claude / Codex / DeepSeek、验收、收尾，最后用一两句话汇报。用户不想被打扰：常规、能撤回的事直接做，档位不允许的和第 6 节那几类才问。
 
 **和 agent-delegate 的分工**：agent-delegate 管“一块活怎么写简报、怎么派、怎么验收”；本技能管“派什么、派到哪个项目、用什么形状派”。目标已经定死的单次委派直接用 agent-delegate。
 
@@ -26,7 +26,7 @@
 | 形状 | 什么时候 | 为什么 |
 |---|---|---|
 | **一个便宜模型做 + 另一家便宜模型审**（默认） | 几乎所有时候 | 做对率和更贵的分工方式一样，花费约为 `ccx way` 的 7%（审查每个任务约 $0.006） |
-| **并行** | 只有用户要快、而且活能拆成互不依赖的块 | 更快但不省：每多一路约多 9.3 万 token 输入（固定前缀每次请求重发、一次运行约 5 次请求，不是一次性启动开销），10 路的 token 是 1 路的约 4.7 倍。选它时要跟用户说“更快但不省” |
+| **并行** | 只有用户要快或要求分工（第 7 节）、而且活能拆成互不依赖的块 | 更快但不省：每多一路约多 9.3 万 token 输入（固定前缀每次请求重发、一次运行约 5 次请求，不是一次性启动开销），10 路的 token 是 1 路的约 4.7 倍。选它时要跟用户说“更快但不省” |
 | **先出分工草案，再审草案** | 大活（很多文件、几个小时、边界不清） | 先把拆法定下来，再花钱做 |
 
 默认命令：
@@ -64,7 +64,7 @@ ccx run --project <名字> --minutes <n> --tradeoff save --review on --check "CM
 
 L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不合并）：用户允许了这个项目合并；运行正常结束；子 agent 没有报 partial（没做完）；`--check` 通过且没被标成弱；那次运行的检查之后 worktree 内容没变过（被忽略的文件不比较；没记下这个的旧运行不合并）；没被忽略的 `.ccx/` 下没有改动；运行分支上没有项目分支还没有的合并提交，并且仍然是从运行的起点直接往前长出来的（没被改接到别的提交上）；续跑的运行，开始前 worktree 里没有它那轮审查没看过的改动（比如中间有人改过或提交过）；独立审查 pass；改动最多 `max_lines` 行、`max_files` 个文件（默认 80 / 5）；项目没有审批规则；风险不是 visible / critical；项目当前分支不是受保护分支（`main`、`master`、`trunk`、`release/*` 和远端默认分支）。只在本机合进项目当前所在的分支；推送和任何进主分支的 PR 仍由用户决定。撤回：返回里的 `undo` 有两行命令，按它的说明二选一。续跑过的运行合的是最初那次运行的分支（`ccx/<最初 run_id>`，续跑沿用它的 worktree）；worktree 被切到别的分支时拒绝合并。
 
-`ccx batch` 和 `ccx q run` 不读档位：L0、L1 下要用户同意了那份计划才启动。
+`ccx batch` 和 `ccx q run` 不读档位：L0、L1 下要用户同意了那份计划才启动。L1 下用户要求分工去做（第 7 节）的那句话，就是对你据此做出的分工表的同意；L0 下亮出表后等用户回话。
 
 无论哪一档，下面这些都要问用户（`--approved` 不能代替）：
 
@@ -75,3 +75,68 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
 - 判断不出是哪个项目（第 2 节）。
 
 档位允许的其他事——选形状、便宜的审查、改一轮、归档——都直接做，不用问。
+
+## 7. 「分工做」：拆开、派出去、做完
+
+**这句话算不算要分工？** 要的是拆开**并且**做出结果，不只是一份计划：
+- 算，你来拆：「这个项目分工去做」「分工下去做」「几个一起做」「找几个人并行做完」「把这个文件拆成几个模块，分给几个人做」、
+  "split this up and get it done"、"run it with a few agents in parallel"、"farm it out"；
+- 算，用户点名怎么分：「拆成 4 个子会话，Codex 写后端，Claude 写界面，最后互相审」、"split it in three: Codex does the
+  API, Claude the UI"。块数、谁做什么、先后都照他说的；做不到的（某家没装、他点的两块改同一个文件、钉了型号或推理强度：
+  第 5 步）当场说清楚，在表里写上换成什么；
+- 不算：只问（「怎么拆比较好？」"how should I split this?"「先给我个分工表看看，别动手」：用 task-split，只出计划）；
+  代码层面的拆（「这个函数拆成两个」"split this file into modules"）；普通小改。一个大任务、没提分工：agent-delegate
+  第 0 节（`ccx propose`）；没提、活又小：自己做，不打扰。
+
+说了这样的话，就算用户同意按你做出的分工表派活：亮出表，直接开工，不再问一次；只有第 7 步列的情况才停下。
+
+**从一句话到汇报**（只用现有命令）：
+1. `ccx config get routing.mode`：`off` → 一块都不派，按表的顺序自己做，说一句委派已关（打开是
+   `ccx config set routing.mode auto`，由用户决定）。
+2. 一行复述：要什么结果、怎么算做完。点了别的项目：`ccx where`（第 2 节）。它的档位：`ccx autonomy --project <名字>`；
+   审批规则：`ccx projects show <名字>`（当前目录就看已在上下文里的 AGENTS.md / CLAUDE.md）。
+3. 在哪跑：`git status`（有没提交的改动时，并行的写块会共用这个目录，不再各进 worktree；不在 git 里就没有 worktree，
+   也不能 `ccx q accept`：告诉用户），以及 `ccx q ls`（上次拆剩的块会一起跑；已有一个 runner 在跑；预算已经花掉多少）。
+4. 拆（task-split）：`pieces` 里每块写 `id`、`title`、`brief`（用户对这一块的原话、已知的路径、检查）、`minutes`、
+   `depends_on`、`files`、`check`、`mode`。不到 10 分钟的块并到邻块。只剩一块：不出表，派一次（agent-delegate）或自己做。
+5. 每块谁做，写进它的 `to`（队列只在这一家里选型号，表才和实际一致）：
+   - 用户点名的：那一家，`"by": "person"`；
+   - 其余：`ccx route --minutes <n> --files <k> --mode write "<这一块>"`，取 `rung` 的那一家写进 `to`，`rung` 原样保留，
+     `expected_usd` 写成 `usd`，`"by": "route"`。它给的「自己做」建议这里不适用（用户要的就是分工）；`routing_mode: off`
+     适用（第 1 步）。配了角色表（`ccx roles`）：用角色对应的那一家；
+   - 没装的那家不会出现在 route 的 `quota_routing.candidates` 里：`to` 改成装了的那家，在表里写明。只装了一家：所有块都给它
+     （它自己的无头会话，检查和回执照旧）。连这一家 ccx 也起不来：用你自带的子 agent，按同一张表做，两个子 agent 不碰同一个文件；
+   - 用户钉了型号或推理强度：队列只保留「哪一家」（#941），要说明型号由路由定。只有不和别的块共用文件、也没有块等它的那一块，
+     才可以放到队列外（`ccx run --to <那家> --model <m> --effort <e> --worktree --bg --check "CMD"`，查过后由你提交它的
+     `commit_state`）。只钉推理强度、不钉型号做不到；
+   - 「互相审」：每个写代码的块后面加一个只读块（`"mode": "read"`，`to` 是另一家，`depends_on` 指向被审的块，简报写「按
+     <那块的任务> 审 <那块> 的改动，列出必须改的地方，带 file:line」）。只装了一家：同一家、新会话审。默认的审查
+     （`--review` auto）不会每块都审。
+6. 分工表：`python <task-split>/scripts/split_plan.py check plan.json --lanes <N> --table zh`（英文用 `en`），原样亮给用户。
+   N 取下面几个里最小的：用户说的数；不共用文件的最宽一批（表里会打出来）；`defaults.max_parallel`（3）；route 显示选中的
+   那家额度 `tight` 时取 1（`q run` 只有一个对所有家都生效的 `--max`）。花多少 token 由块数决定（每块一次运行约 9.3 万输入），
+   N 只决定额度用得多快。
+7. 只有这些情况才先问，问一次、带上表：某块落到用户没点名的按量付费的一家（DeepSeek、各 provider）；预计花费超过用户设的上限
+   （`ccx q budget`、`--max-usd`、某家的 `daily_usd`）；有撤不回的事（数据迁移、删数据、往本机外发东西）；项目有审批规则或档位是
+   L0；以及第 6 节那几类。否则直接开工。
+8. 派出去：`ccx q add --plan plan.json`；用户给了上限就 `ccx q budget <usd>`；`ccx q run --bg --max <N>`。有审批规则的项目不走
+   队列（队列不读规则）：用户同意后每块一个 `ccx run --project <名字> --bg --worktree`（第 3 节）。
+9. 收回来：`ccx q ls`（`live` 是运行号）和 `ccx show <live ids> --any --wait`；每块按 agent-delegate 第 4 节看。
+10. 合进来：worktree 里的块用 `ccx q accept <ids>`（默认每块跑自己的检查；只有真有联合检查时才给 `--check`，它会替每块作证）；
+    `--into-protected` 只在用户同意后用。在当前目录跑的块：`ccx q done <id> --ok 1|0`。worktree 里的块合进来之前不要
+    `q done --ok 1`：等它的块会从没有它改动的代码开始。runner 停了、还有块在等：再 `ccx q run --bg --max <N>`。
+11. 汇报：同一张表加一列结果（已合入 / 失败 / 在等，实际用的型号看 `ccx q ls --long`，花了多少），写明没验的。
+    `ccx archive --older-than 1 --apply`。
+
+**中途出事**
+- 一块失败：其他块照跑；等它的块显示 `dep_blocked`。补一次：`ccx resume <run_id> "<缺什么>"`（不重派同一份简报），然后合进来；
+  或者自己做、再拆。你自己做完的：`ccx q done <id> --ok 1 --note "done by the lead"` 放行等它的块（这也会把那次运行记成做对，
+  要在 note 里写明）。放弃：`ccx q done <id> --ok 0`。
+- 额度或登录停了：`q run` 以 `stopped: backpressure` 结束，不再开新块。告诉用户是哪一家、几点恢复；恢复后 `ccx q run --max 1`
+  （崩了或窗口关了用 `ccx q resume`）。单次运行撞额度会自动换另一家试一次。
+- 用户改主意：`ccx q budget 0`（不再开新块），对每个还在跑的 `ccx stop <run_id>`，不要了的块 `ccx q done <id> --ok 0 --note
+  "cancelled"`（队列没有删除）。还没合进来的 worktree 块不会进分支；已经合进来的是一个合并提交（`q accept` 输出里的 `head`），
+  撤不撤由用户定。按新说法出新表；再跑之前把预算调到已花的之上（`ccx q ls --long` 里的 `spent_usd`）。
+
+**队列还是固定流水线**：一件事拆成几块、并排或先后做，走上面的队列。固定的几道工序、每道一家（方案 → 实现 → 审查 → 写作），
+用 `ccx way` 和它的预设（#917）。

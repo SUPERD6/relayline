@@ -1,6 +1,6 @@
 ---
 name: agent-delegate
-description: Execute an authorized cross-agent delegation through ccx and verify the result, or offer one in a line before a large, checkable piece of work (the person decides). Use for "派给 Codex/Claude", an already-approved handoff, or that offer; task splitting or token saving alone does not start a delegation.
+description: Execute an authorized cross-agent delegation through ccx and verify the result, or offer one in a line before a large, checkable piece of work (the person decides). Use for "派给 Codex/Claude", an approved handoff, or that offer; "分工做" is project-manager; token saving alone does not start a delegation.
 ---
 
 # Delegate to the other agent with ccx
@@ -75,7 +75,8 @@ Preserve the authorized target, model, effort and read/write scope. A specified 
 routing; do not score it again. Use task-routing only for a real unresolved model choice,
 and task-split only if the job needs decomposition. When the requested target/model must
 stay fixed, use `--no-escalate --no-fallback`. Delegate self-contained, checkable pieces;
-parallel execution requires authorization as well as independent work.
+parallel execution requires authorization as well as independent work ("分工做" / "split it up and get it done" is
+that authorization: project-manager section 7).
 Choosing between doing it yourself, your own built-in sub-agent and ccx, and when DeepSeek fits:
 `references/three-way.md`. Picking a tier yourself (`--tier T0..T4`): `references/rubric.md`.
 **Claude Code lead with OpenAI's codex-plugin-cc** (its `codex:` agent or skills are there, or `ccx doctor` has a

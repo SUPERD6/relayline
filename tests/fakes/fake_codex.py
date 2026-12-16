@@ -181,7 +181,9 @@ if os.environ.get("FAKE_COMMIT") and "[ccx review" not in prompt:        # the b
     g = ["git", "-c", "user.name=fake", "-c", "user.email=fake@fake"]
     subprocess.run(g + ["add", "-A"], check=True)
     subprocess.run(g + ["commit", "-qm", os.environ["FAKE_COMMIT"]], check=True)
-status = "done"
+from fake_marks import apply as _marks  # noqa: E402
+_fail_piece = _marks(prompt, tid)
+status = "blocked" if _fail_piece else "done"
 if mode == "partial":
     status = "partial"
 if mode == "blocked" or (mode == "blocked_then_done" and not resuming):
