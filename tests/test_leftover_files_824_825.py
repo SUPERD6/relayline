@@ -276,6 +276,36 @@ class TestPacketMerge825(RelayBase):
         self.assertNotEqual(again, path)
         self.assertEqual(len(self.packets()), 2)
 
+    def test_the_hook_gives_up_on_a_busy_packet_within_about_a_second_and_a_half(self):
+        path, _ = self.cap(context={"goal": "G"}, at=self.T1)
+        real, seen = os.replace, []
+
+        def refuse(src, dst):
+            if Path(dst) == path:
+                raise PermissionError("in use")
+            return real(src, dst)
+        began = time.monotonic()
+        with mock.patch.object(os, "replace", side_effect=refuse):
+            again, _ = relay_state.capture(self.work, "claude", "s825", dict(UNCONFIRMED), {}, merge_window=1800,
+                                           after=lambda p, k, until: seen.append(until))
+        self.assertNotEqual(again, path)
+        self.assertLess(time.monotonic() - began, 2.8)           # the default 3 s retry of one replace alone is more
+        self.assertEqual(len(seen), 1)
+        self.assertIsNotNone(seen[0])                             # the notification write shares the same deadline
+
+    def test_continue_still_launches_when_only_the_counters_changed(self):
+        from ccx import relay
+        path, packet = self.cap(context={"goal": "G"}, at=self.T1)
+        stale = self.read(path)
+        self.cap_bad_git(at=self.T2)                                 # a failed snapshot moves only repeats and last_seen_at
+        self.assertEqual(self.read(path)["repeats"], 2)
+        with mock.patch.object(relay, "known_writers", return_value={"known_live_writers": []}), \
+                mock.patch.object(relay, "_child_env", return_value=({}, {})), \
+                mock.patch.object(relay.childenv, "check"), \
+                mock.patch.object(relay.subprocess, "Popen", side_effect=RuntimeError("stop here")):
+            with self.assertRaises(RuntimeError):                    # got as far as starting the child: not refused
+                relay._launch(self.work, packet["id"], "codex", 5, path, stale, {}, "prompt", ["x"], {})
+
     def test_without_claude_the_same_applies(self):
         path, _ = self.cap(source="codex", context={"goal": "G"})
         again, _ = self.cap(source="codex")

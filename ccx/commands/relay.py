@@ -57,7 +57,7 @@ def command(a) -> int:
         pre_warning = None if (no_git_root or not a.hook) else state.ignore_warning(cwd, mark=False)
         shown = {}
 
-        def publish(path, packet):
+        def publish(path, packet, until=None):
             notice = state.notice(packet)
             if no_git_root:  # continue/hint look for packets at the Git root, so say where this one is
                 notice["packet_path"] = str(path)
@@ -72,7 +72,7 @@ def command(a) -> int:
             warning = pre_warning if a.hook else (None if no_git_root else state.ignore_warning(cwd, mark=True))
             if warning:
                 notice["warning"] = warning
-            state.atomic_json(path.with_suffix(".notification.json"), notice)
+            state.atomic_json(path.with_suffix(".notification.json"), notice, until)
             shown.update(path=path, notice=notice, warning=warning)
 
         path, packet = state.capture(cwd, a.source, session, evidence, context,

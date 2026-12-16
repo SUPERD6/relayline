@@ -18,7 +18,9 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def atomic_json(path: Path, value: dict) -> None:
+def atomic_json(path: Path, value: dict, until: float | None = None) -> None:
+    """Write `value` to `path` in one step. `until` (a time.monotonic() deadline, hooks) bounds how long a replace that
+    Windows refuses (the target is open in a reader) is retried; without it the usual wait of up to 3 s applies."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     with tmp.open("w", encoding="utf-8", newline="") as f:
@@ -27,8 +29,18 @@ def atomic_json(path: Path, value: dict) -> None:
         f.flush()
         os.fsync(f.fileno())
     try:
-        from .ledger import replace      # waits up to 3 s for a reader: Windows refuses to replace a file that is open
-        replace(tmp, path)
+        if until is None:
+            from .ledger import replace      # waits up to 3 s for a reader: Windows refuses to replace a file that is open
+            replace(tmp, path)
+        else:
+            while True:
+                try:
+                    os.replace(tmp, path)
+                    break
+                except PermissionError:
+                    if time.monotonic() >= until:
+                        raise
+                    time.sleep(0.05)
     except BaseException:
         try:
             tmp.unlink()
@@ -273,6 +285,7 @@ def inherit_unconfirmed(cwd: Path, session: str, evidence: dict) -> dict:
     return evidence
 
 
+HOOK_REPLACE_SECONDS = 1.5      # all replace retries of one hook run together (the hook's own limit is 15 s)
 MERGE_WINDOW_SECONDS = 1800     # a hook firing again for the same session within this long updates its packet (#825)
 LOCK_WAIT = 2.0
 _REAL_QUOTA = ("quota", "rate_limit_unconfirmed")
@@ -393,7 +406,7 @@ def capture(cwd: Path, source: str, session: str, evidence: dict, context: dict,
             command_timeout: float = 2, total_timeout: float = 6,
             merge_window: float | None = None, after=None) -> tuple[Path, dict]:
     """Write a packet. With `merge_window` (hooks), a same-session packet of an earlier hook within `merge_window`
-    seconds is updated instead (#825), see _find_mergeable and _merged. `after(path, packet)` runs once the packet is
+    seconds is updated instead (#825), see _find_mergeable and _merged. `after(path, packet, until)` runs once the packet is
     written, inside the folder lock when one is taken, so the packet and its notification are written together."""
     folder = storage(cwd)
     packet = {"schema_version": 1, "id": uuid.uuid4().hex,
@@ -415,6 +428,7 @@ def capture(cwd: Path, source: str, session: str, evidence: dict, context: dict,
     if merge_window:
         packet["by_hook"] = True             # only a hook's packets are merged into (see _find_mergeable)
     path = folder / (packet["id"] + ".json")
+    until = time.monotonic() + HOOK_REPLACE_SECONDS if merge_window else None     # shared by every write below
     # The Git snapshot above is slow and stays outside the lock; the lock only covers look-up and writes, so two
     # hooks firing together find each other's packet instead of each writing one.
     with folder_lock(folder) as held:
@@ -423,16 +437,16 @@ def capture(cwd: Path, source: str, session: str, evidence: dict, context: dict,
             merged = _merged(found[1], packet) if found else None
             if merged is not None:
                 try:
-                    atomic_json(found[0], merged)
+                    atomic_json(found[0], merged, until)
                 except OSError:               # e.g. Windows keeps the file busy: a packet of its own, none is lost
                     merged = None
             if merged is not None:
                 if after:
-                    after(found[0], merged)
+                    after(found[0], merged, until)
                 return found[0], merged
-        atomic_json(path, packet)
+        atomic_json(path, packet, until)
         if after:
-            after(path, packet)
+            after(path, packet, until)
     return path, packet
 
 
