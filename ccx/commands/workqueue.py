@@ -96,7 +96,7 @@ def cmd_q(a) -> int:
         p = paths()
         out, code = accept(p, load_config(p), root, a.ids or [], all_ready=a.all_ready, check=a.check,
                            dry_run=a.dry_run, into_protected=a.into_protected)
-        if not a.dry_run:
+        if not a.dry_run and not out.get("busy"):      # #1212: turned away, so nothing is written
             from ..ability import after_verdict
             after_verdict(p)
         _out(out)

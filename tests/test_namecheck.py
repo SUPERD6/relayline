@@ -395,8 +395,8 @@ class TestThisRepo(unittest.TestCase):
         self.assertEqual([namecheck.line(h) for h in hits], [])
 
 
-class TestRuns(Env):
-    BAD = "def f():\n    return helper_never_imported()\n"
+class InRepo(Env):
+    """A committed a.py in the working folder, and `go`: one write run of a fake sub-agent on it."""
 
     def setUp(self):
         super().setUp()
@@ -414,6 +414,10 @@ class TestRuns(Env):
         out = json.loads(r.stdout)
         rec = json.loads((Paths(self.hub).runs / out["run_id"] / "run.json").read_text(encoding="utf-8"))
         return out, rec
+
+
+class TestRuns(InRepo):
+    BAD = "def f():\n    return helper_never_imported()\n"
 
     def test_warn_by_default_shows_the_hit_and_tells_the_reviewer(self):
         out, rec = self.go(self.BAD, "--review", "on")
@@ -567,7 +571,7 @@ def test_json_keeps_its_shape(three, capsys):
     good, broken, missing = three
     rc, out = by_hand(capsys, good, missing, broken, "--json")
     assert (rc, json.loads(out)) == (0, {"hits": [], "files": 2, "not_checked": [
-        unread(missing), f"{broken}: unparsed: SyntaxError line 1"]})
+        unread(missing), f"{broken}: unparsed: SyntaxError line 1"], "could_not_check": 2, "not_read": 1})
 
 
 def test_odd_characters_in_a_name_do_not_reach_the_terminal(tmp_path, capsys):
@@ -595,22 +599,23 @@ def test_the_changes_path_names_them_too(tmp_path, monkeypatch, capsys):
         "namecheck: no undefined names in the files that were checked\n"))
 
 
-def test_the_changes_path_says_its_list_stops_at_ten(tmp_path, monkeypatch, capsys):
+def test_the_changes_path_says_how_many_its_list_leaves_out(tmp_path, monkeypatch, capsys):
     changed_repo(tmp_path, monkeypatch, {f"b{i:02}.py": "def f(:\n" for i in range(11)})
     rc, out = by_hand(capsys)
     lines = out.splitlines()
     assert rc == 0 and len(lines) == 11, out
     assert lines[:10] == [f"namecheck: not checked: b{i:02}.py: unparsed: SyntaxError line 1" for i in range(10)]
-    assert lines[10] == "namecheck: that list stops at 10 files; more may not have been checked"
+    assert lines[10] == "namecheck: 11 files were not checked; only the first 10 are listed"
     assert "no undefined names" not in out
 
 
-def test_a_full_list_beside_checked_files_has_no_all_clear_line(tmp_path, monkeypatch, capsys):
+def test_exactly_ten_beside_a_checked_file_is_a_whole_list(tmp_path, monkeypatch, capsys):
     files = {f"b{i:02}.py": "def f(:\n" for i in range(10)}
     changed_repo(tmp_path, monkeypatch, {**files, "good.py": "x = 1\n"})
     rc, out = by_hand(capsys)
-    assert rc == 0 and out.splitlines()[-1] == "namecheck: that list stops at 10 files; more may not have been checked"
-    assert "no undefined names" not in out
+    lines = out.splitlines()
+    assert rc == 0 and len(lines) == 11, out
+    assert lines[-1] == "namecheck: no undefined names in the files that were checked"
 
 
 def test_hit_lines_are_printed_like_the_not_checked_ones(three, monkeypatch, capsys):
@@ -627,9 +632,230 @@ def test_hit_lines_are_printed_like_the_not_checked_ones(three, monkeypatch, cap
     assert by_hand(capsys, good) == (1, "a b c" + chr(92) + "udcff.py" + said)
     found(name + ".py")
     rc, out = by_hand(capsys, good, "--json")
-    first, rest = out.split("\n", 1)
-    assert (rc, first + "\n") == (1, "a b c.py" + said)
-    assert json.loads(rest)["hits"][0]["file"] == name + ".py"           # the result itself is as it was
+    assert rc == 1
+    assert json.loads(out)["hits"][0]["file"] == name + ".py"            # the JSON alone, the name as it was (#1188)
+
+
+# ---- every file that was not checked is told, and --json is one JSON document (#1188) ----
+
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false"]
+CLEAN = "def f():\n    return 1\n"
+HIT = "def f():\n    return nowhere\n"
+
+
+def commit(w, files):
+    for name, data in files.items():
+        (w / name).write_bytes(data.encode("utf-8"))
+    subprocess.run([*GIT, "add", "."], cwd=w, check=True)
+    subprocess.run([*GIT, "commit", "-qm", "more"], cwd=w, check=True)
+
+
+def head_snap(w):
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=w, capture_output=True, text=True).stdout.strip()
+    return {"repo": str(w), "base": head, "untracked": []}
+
+
+def refuse(monkeypatch, name, error):
+    """Reading the file `name` raises `error`, the other files read as usual."""
+    real = Path.read_bytes
+
+    def read_bytes(self):
+        if self.name == name:
+            raise error
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+
+
+def test_no_permission_in_the_changes_is_told(tmp_path, monkeypatch, capsys):
+    changed_repo(tmp_path, monkeypatch, {"locked.py": HIT, "good.py": CLEAN})
+    refuse(monkeypatch, "locked.py", PermissionError(13, "Permission denied"))
+    assert by_hand(capsys) == (0, (
+        "namecheck: not checked: locked.py: Permission denied\n"
+        "namecheck: no undefined names in the files that were checked\n"))
+    rc, out = by_hand(capsys, "--json")
+    res = json.loads(out)
+    assert (rc, res["files"], res["not_checked"], res["not_read"]) == (0, 1, ["locked.py: Permission denied"], 1)
+
+
+def test_nothing_readable_has_no_all_clear_line(tmp_path, monkeypatch, capsys):
+    changed_repo(tmp_path, monkeypatch, {"locked.py": HIT})
+    refuse(monkeypatch, "locked.py", PermissionError(13, "Permission denied"))
+    assert by_hand(capsys) == (0, "namecheck: not checked: locked.py: Permission denied\n")
+
+
+def test_a_file_that_goes_away_while_being_checked_is_told(tmp_path, monkeypatch):
+    from ccx import review
+    changed_repo(tmp_path, monkeypatch, {})
+    w = tmp_path / "repo"
+    commit(w, {"going.py": CLEAN, "removed.py": CLEAN})
+    snap = head_snap(w)
+    (w / "going.py").write_bytes(HIT.encode("utf-8"))
+    (w / "new.py").write_bytes(HIT.encode("utf-8"))
+    (w / "removed.py").unlink()                              # the run's own deletion: nothing to check, as before
+    names, diff = review.changes(w, snap)
+    assert sorted(names) == ["going.py", "new.py", "removed.py"]
+    (w / "going.py").unlink()                                # gone after the list was made
+    (w / "new.py").unlink()
+    res = namecheck.scan(w, snap, names, diff)
+    assert sorted(res["not_checked"]) == ["going.py: gone before it could be read",
+                                          "new.py: gone before it could be read"]
+    assert (res["files"], res["not_read"]) == (0, 2)
+
+
+def test_a_name_git_could_not_give_in_utf8_says_so(tmp_path):
+    # workspace.z_names puts U+FFFD for each byte of a name that is not UTF-8: that path opens nothing
+    name = "a" + chr(0xFFFD) + ".py"
+    res = namecheck.scan(tmp_path, {"repo": str(tmp_path)}, [name], f"--- /dev/null\n+++ b/{name}\n+x = 1\n")
+    assert res["not_checked"] == [f"{name}: not opened: its name is not UTF-8"]
+
+
+@pytest.mark.parametrize("data", [b"x = '\xff\xfe'\n", b"# coding: no-such-codec\nx = 1\n"])
+def test_a_wrong_encoding_is_told_with_its_reason(data):
+    hits, why = namecheck.check_source(data, "m.py")
+    assert hits == [] and why.startswith("unparsed: SyntaxError: "), why
+    assert "encoding" in why
+
+
+def test_a_changed_file_git_reads_as_binary_is_told(tmp_path, monkeypatch, capsys):
+    changed_repo(tmp_path, monkeypatch, {})
+    w = tmp_path / "repo"
+    commit(w, {"wide.py": CLEAN})
+    (w / "wide.py").write_bytes(HIT.encode("utf-16"))        # what `>` in Windows PowerShell 5.1 writes
+    assert by_hand(capsys) == (0, "namecheck: not checked: wide.py: changed, but git shows no changed lines "
+                                  "(it may read the file as binary)\n")
+
+
+def test_a_file_with_no_content_change_is_not_told(tmp_path, monkeypatch, capsys):
+    changed_repo(tmp_path, monkeypatch, {})
+    w = tmp_path / "repo"
+    commit(w, {"same.py": CLEAN})
+    monkeypatch.setattr("ccx.review.changes", lambda *a, **k: (["same.py"], ""))    # listed, no hunk
+    assert by_hand(capsys) == (0, "namecheck: no undefined names (0 files)\n")
+
+
+def test_a_cut_list_says_how_many(tmp_path, monkeypatch, capsys):
+    changed_repo(tmp_path, monkeypatch, {f"b{i:02}.py": "def f(:\n" for i in range(12)})
+    rc, out = by_hand(capsys, "--json")
+    res = json.loads(out)
+    assert (len(res["not_checked"]), res["not_checked_total"]) == (10, 12)
+    assert namecheck.unchecked(res)["count"] == 12
+
+
+def test_named_files_are_all_listed(tmp_path, capsys):
+    files = [str(tmp_path / f"missing{i:02}.py") for i in range(12)]
+    rc, out = by_hand(capsys, *files)
+    assert (rc, out) == (0, "".join(f"namecheck: not checked: {unread(f)}\n" for f in files))
+    rc, out = by_hand(capsys, *files, "--json")
+    assert len(json.loads(out)["not_checked"]) == 12 and "not_checked_total" not in json.loads(out)
+
+
+def test_json_holds_a_name_utf8_cannot(tmp_path, capsys):
+    odd = str(tmp_path / ("a" + chr(0xDCFF) + ".py"))        # a file name that is not UTF-8, as Python holds it
+    rc, out = by_hand(capsys, odd, "--json")
+    assert rc == 0 and json.loads(out)["not_checked"][0].startswith(odd + ": ")
+
+
+@pytest.mark.parametrize("files, rc, hits, missed", [
+    ({"a.py": HIT}, 1, 1, 0),
+    ({"a.py": CLEAN}, 0, 0, 0),
+    ({"a.py": HIT, "b.py": "def f(:\n"}, 1, 1, 1),
+])
+def test_json_is_all_of_stdout(tmp_path, monkeypatch, capsys, files, rc, hits, missed):
+    changed_repo(tmp_path, monkeypatch, files)
+    for argv in (["--json"], [*files, "--json"]):            # the changes, and files by name
+        code, out = by_hand(capsys, *argv)
+        res = json.loads(out)
+        assert (code, len(res["hits"]), len(res.get("not_checked") or [])) == (rc, hits, missed), argv
+
+
+STAR = "from os import *\n\n\ndef f():\n    return path\n"
+
+
+def test_a_skip_by_design_is_marked_not_told_from_its_words():
+    assert isinstance(namecheck.check_source(STAR, "m.py")[1], namecheck.ByDesign)
+    for src in ("def f(:\n", b"x = '\xff'\n"):
+        assert not isinstance(namecheck.check_source(src, "m.py")[1], namecheck.ByDesign), src
+
+
+def test_the_cut_never_hides_a_file_that_could_not_be_checked(tmp_path, monkeypatch, capsys):
+    changed_repo(tmp_path, monkeypatch, {**{f"a{i:02}.py": STAR for i in range(10)}, "z.py": "def f(:\n"})
+    rc, out = by_hand(capsys, "--json")
+    res = json.loads(out)
+    assert (res["could_not_check"], res["not_checked_total"], res["not_checked"][0]) == (
+        1, 11, "z.py: unparsed: SyntaxError line 1")
+    assert namecheck.unchecked(res) == {"count": 1, "files": ["z.py: unparsed: SyntaxError line 1"]}
+
+
+def test_only_skips_by_design_say_nothing_new(tmp_path, monkeypatch, capsys):
+    changed_repo(tmp_path, monkeypatch, {f"a{i:02}.py": STAR for i in range(11)})
+    res = json.loads(by_hand(capsys, "--json")[1])
+    assert "could_not_check" not in res and namecheck.unchecked(res) is None
+
+
+def test_what_the_receipt_says_was_not_checked():
+    assert namecheck.unchecked(None) is None
+    assert namecheck.unchecked({"hits": [], "files": 3}) is None
+    assert namecheck.unchecked({"hits": [], "files": 1, "not_checked": ["m.py: star import"]}) is None
+    assert namecheck.unchecked({"hits": [], "files": 0, "skipped": "no undo snapshot (not a git repo?)"}) is None
+    assert namecheck.unchecked({"not_checked": [f"{i}.py: x" for i in range(7)], "could_not_check": 7}) == {
+        "count": 7, "files": [f"{i}.py: x" for i in range(5)]}
+    assert namecheck.unchecked({"files": 0, "base": "abc", "skipped": "the change could not be read: git diff"}) == {
+        "reason": "the change could not be read: git diff"}
+    assert namecheck.unchecked({"files": 0, "error": "OSError: no"}) == {"reason": "OSError: no"}
+
+
+class TestReceiptTellsUncheckedFiles(InRepo):
+    def test_a_one_line_receipt_tells_them(self):
+        (self.work / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+        check = f'"{sys.executable}" -m pytest -q -p no:cacheprovider test_ok.py'
+        out, rec = self.go("def f(:\n", "--check", check, "--review", "off")
+        self.assertEqual(rec["namecheck"]["not_checked"], ["a.py: unparsed: SyntaxError line 1"])
+        self.assertEqual(out["view"], "line")
+        self.assertEqual(out["namecheck_not_checked"], {"count": 1, "files": ["a.py: unparsed: SyntaxError line 1"]})
+        self.assertIn("namecheck: 1 file not checked", out["recap"])
+
+    def test_a_whole_receipt_tells_them_too(self):
+        out, _ = self.go("def f(:\n", "--review", "off")
+        self.assertEqual(out["namecheck_not_checked"]["count"], 1)
+        self.assertIn("namecheck: 1 file not checked", out["recap"])
+
+    def clean_run(self, content):
+        """A run with a real passing check, so its receipt can be one line."""
+        (self.work / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+        check = f'"{sys.executable}" -m pytest -q -p no:cacheprovider test_ok.py'
+        return self.go(content, "--check", check, "--review", "off")
+
+    def receipts(self, rec):
+        """The three places a lead reads, from one record: compact, the one line, the recap."""
+        from ccx import leadview
+        from ccx.delegate import compact, recap
+        res = compact(rec)
+        res["recap"] = recap(rec, res)
+        return res, leadview.line(res), res["recap"]
+
+    def test_a_star_import_leaves_the_receipt_word_for_word(self):
+        out, rec = self.clean_run(STAR)
+        self.assertEqual(rec["namecheck"]["not_checked"], ["a.py: star import"])     # still in run.json
+        self.assertNotIn("namecheck_not_checked", out)
+        self.assertNotIn("not checked", out["recap"])
+        without = {**rec, "namecheck": {k: v for k, v in rec["namecheck"].items() if k != "not_checked"}}
+        self.assertEqual(self.receipts(rec), self.receipts(without))
+
+    def test_why_the_whole_check_did_not_happen_reaches_all_three(self):
+        _, rec = self.clean_run("def f():\n    return 2\n")
+        for whole in ({"error": "OSError: no"}, {"skipped": "the change could not be read: OSError: no"}):
+            nc = {"hits": [], "files": 0, "mode": "warn", "base": rec["namecheck"]["base"], **whole}
+            res, one, said = self.receipts({**rec, "namecheck": nc})
+            why = {"reason": next(iter(whole.values()))}
+            self.assertEqual((res["namecheck_not_checked"], one["namecheck_not_checked"]), (why, why))
+            self.assertIn("namecheck: the changed files were not checked", said)
+            self.assertIn("namecheck: the changed files were not checked", one["recap"])
+
+    def test_all_read_says_nothing_new(self):
+        out, _ = self.go("def f():\n    return 2\n", "--check", "exit 0", "--review", "off")
+        self.assertNotIn("namecheck_not_checked", out)
+        self.assertNotIn("not checked", out["recap"])
 
 
 if __name__ == "__main__":

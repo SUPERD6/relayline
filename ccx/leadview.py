@@ -106,6 +106,11 @@ def receipt_notes(res: dict) -> list[str]:
         why = " ".join(str(review.get("error") or review.get("reason") or "all reviewers failed").split())
         why = why if len(why) <= 80 else why[:77] + "..."
         notes.append(f"review not run ({why})")
+    missed = res.get("namecheck_not_checked")       # #1188: the recap is all a `tail` or a wake-up shows
+    if missed:
+        n = missed.get("count")
+        notes.append(f"namecheck: {n} file{'s' if n != 1 else ''} not checked" if n else
+                     "namecheck: the changed files were not checked")
     planted = (res.get("check") or {}).get("program_from_task_dir")
     if planted:                                     # #774: a label only; passed/failed is unchanged
         notes.append(f"check's program {planted} came from the task directory and is new or changed since the run "
@@ -229,7 +234,7 @@ def line(res: dict) -> dict:
            "status": receipt_status(res), "summary": said, "files_changed": res.get("files_changed", [])}
     for k in ("effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
               "continued_from", "chain", "escalated", "quota_fallback", "capacity_recovery", "role", "role_receipt",
-              "credential_guard", "credential_guard_warnings", "max_usd_unpriced"):
+              "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "namecheck_not_checked"):
         if res.get(k):
             out[k] = res[k]
     if res.get("planned_first_rung") and res.get("actual_first_rung") and \

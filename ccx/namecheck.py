@@ -39,6 +39,7 @@ import ast
 import builtins
 import copy
 import io
+import os
 import symtable
 import time
 import tokenize
@@ -73,6 +74,11 @@ _FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _COMPS = {ast.ListComp: "listcomp", ast.SetComp: "setcomp", ast.DictComp: "dictcomp", ast.GeneratorExp: "genexpr"}
 _TRY = tuple(t for t in (ast.Try, getattr(ast, "TryStar", None)) if t)
 NOT_CHECKED_MAX = 10          # how many unchecked files `scan` lists
+
+
+class ByDesign(str):
+    """Why a file is left out on purpose (names it may get from elsewhere), as against one the check could not do:
+    `run.json` and `ccx namecheck` list both, a run's receipt tells only of the latter."""
 
 
 def mode(req=None, cfg: dict | None = None) -> str:
@@ -298,10 +304,12 @@ def check_source(src: bytes | str, path: str = "<src>", changed: set[int] | None
         tree = ast.parse(text, path)
         top = symtable.symtable(text, path, "exec")
     except (SyntaxError, ValueError, UnicodeError, RecursionError, MemoryError) as e:
-        return [], f"unparsed: {type(e).__name__} line {getattr(e, 'lineno', '?')}"
+        ln = getattr(e, "lineno", None)                    # None for an encoding Python cannot read: say what it said
+        where = f" line {ln}" if ln else f": {' '.join(str(getattr(e, 'msg', None) or e).split())[:80]}"
+        return [], f"unparsed: {type(e).__name__}{where}"
     why = _dynamic(tree)
     if why:
-        return [], why
+        return [], ByDesign(why)
     defined = module_names(tree, top) | KNOWN
     if path.replace("\\", "/").rsplit("/", 1)[-1] == "__init__.py":
         defined |= _package_submodules(tree)
@@ -345,7 +353,10 @@ def defined_names(src: bytes | str) -> set[str]:
 
 def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str | None = None) -> dict:
     """Check the .py files a run changed since its undo snapshot. `names`/`diff`: what review.changes() returned
-    already (saves the git calls)."""
+    already (saves the git calls). Every changed file left unchecked is in `not_checked` with why (the first
+    NOT_CHECKED_MAX; `not_checked_total` when there are more). `could_not_check` counts those that are not skips by
+    design, and they come first, so the cut never drops one of them behind such a skip; `not_read` counts those left
+    out of `files`."""
     from . import review as rv
     t0 = time.perf_counter()
     out: dict = {"hits": [], "files": 0}
@@ -360,21 +371,33 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
             return {**out, "skipped": f"the change could not be read: {failed[0]}"}
     per = rv._per_file(diff)
     repo = Path(snap.get("repo") or cwd)
-    notes = []
+    notes, skips, unread = [], [], 0                      # notes: could not be checked; skips: by design
     for n in names:
         if not n.endswith(".py"):
             continue
         f = repo / n                                       # review.changes: paths from the repo root
-        if not f.is_file():
-            continue                                       # deleted
+        key = n.replace("\\", "/")
         try:
             data = f.read_bytes()
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
+            if key in per:                                 # the diff has its new side, so the run did not delete it
+                notes.append(f"{n}: not opened: its name is not UTF-8" if chr(0xFFFD) in n else   # z_names put it
+                             f"{n}: gone before it could be read")
+                unread += 1
             continue
-        old = rv._git(repo, "show", f"{snap['base']}:{n.replace(chr(92), '/')}") if snap.get("base") else ""
+        except OSError as e:
+            if not os.path.isdir(f):                       # a folder where the file was: the run removed the file
+                notes.append(f"{n}: {e.strerror or type(e).__name__}")
+                unread += 1
+            continue
+        old = rv._git(repo, "show", f"{snap['base']}:{key}") if snap.get("base") else ""
         if old:
-            lines = set(per.get(n) or per.get(n.replace("\\", "/")) or [])
+            lines = set(per.get(n) or per.get(key) or [])
             if not lines:
+                now = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+                if now != old:                             # changed, yet no line to go by (a binary diff)
+                    notes.append(f"{n}: changed, but git shows no changed lines (it may read the file as binary)")
+                    unread += 1
                 continue
             removed = defined_names(old) - defined_names(data)
         else:
@@ -383,9 +406,16 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
         hits, why = check_source(data, n.replace("\\", "/"), lines, removed)
         out["hits"] += hits
         if why:
-            notes.append(f"{n}: {why}")
+            (skips if isinstance(why, ByDesign) else notes).append(f"{n}: {why}")
+    listed = notes + skips
+    if listed:
+        out["not_checked"] = listed[:NOT_CHECKED_MAX]
+        if len(listed) > NOT_CHECKED_MAX:
+            out["not_checked_total"] = len(listed)
     if notes:
-        out["not_checked"] = notes[:NOT_CHECKED_MAX]
+        out["could_not_check"] = len(notes)
+    if unread:
+        out["not_read"] = unread
     out["hits"] = out["hits"][:20]
     out["ms"] = round((time.perf_counter() - t0) * 1000, 1)
     return out
@@ -393,6 +423,18 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
 
 def line(h: dict) -> str:
     return f"{h['file']}:{h['line']} {h['func']}() uses undefined name '{h['name']}'"
+
+
+def unchecked(nc: dict | None) -> dict | None:
+    """What a run's receipt says the check could not cover (None: nothing to add): how many changed files and the
+    first of them with why (not those skipped by design), or why none was looked at. A folder that is not a git repo
+    has no check to report on."""
+    nc = nc or {}
+    count = nc.get("could_not_check")
+    if count:
+        return {"count": count, "files": nc["not_checked"][:min(count, 5)]}
+    why = nc.get("error") or (nc.get("base") and nc.get("skipped"))
+    return {"reason": why[:200]} if why else None
 
 
 def for_run(req, cfg: dict, p, record: dict, cwd: Path) -> dict | None:

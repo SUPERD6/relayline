@@ -23,6 +23,8 @@ def cli(args, cwd, data=None):
 
 
 def test_default_blocks_match_original_bytes(tmp_path, monkeypatch):
+    from vendor_combo import installed
+    installed(monkeypatch, ("codex", "claude"))      # each block names the other tool only when it is installed (#1199)
     p = Paths(tmp_path / "hub")
     p.memory.mkdir(parents=True)
     p.memory_index.write_text("# snapshot\nkeep this\n", encoding="utf-8")

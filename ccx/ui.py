@@ -1044,8 +1044,13 @@ def quota_view(rd: Reader, wait: bool = True) -> list[dict]:
         threshold = 60
     threshold = threshold if threshold > 0 else 60
     now, out = time.time(), []
+    readers = agents.quota_readers()          # the adapters ccx reads quota for (#1199)
     for row in rows:
         row = dict(row)
+        if (row["agent"] in readers and row.get("read_at") is None and not row.get("loading")
+                and not (isinstance(probes, dict) and probes.get(row["agent"]))
+                and not rd.every(f"{row['agent']}-bin", 60, lambda a=row["agent"]: _lead_ready(a))):
+            continue                          # not installed, never read or probed: no row asking to probe it
         stamp = row.get("read_at")
         age = max(0, (now - stamp) / 60) if stamp is not None else None
         probe = probes.get(row["agent"]) if isinstance(probes, dict) else None
@@ -1056,7 +1061,7 @@ def quota_view(rd: Reader, wait: bool = True) -> list[dict]:
                    unknown=row.get("used") is None and not row.get("loading") and not row.get("read_error"),
                    error=(_clip(probe.get("error"), 240) or None) if isinstance(probe, dict) else None,
                    probe_at=probe.get("ts") if isinstance(probe, dict) else None)
-        row["reader"] = row["agent"] in ("claude", "codex")
+        row["reader"] = row["agent"] in readers
         row["refresh_command"] = {"claude": "ccx quota --probe", "codex": "ccx quota --refresh"}.get(row["agent"])
         out.append(row)
     return out
@@ -1220,9 +1225,13 @@ def lead_switch(rd: Reader, root: Path, tasks: list[dict]) -> dict:
         agent, since = current, newest[0]
     if agent:
         periods.append({"agent": agent, "since": since, "until": None})
-    targets = [a for a in ("claude", "codex") if a != current]
-    if current != "dsh" and rd.every("dsh-bin", 60, _dsh_ready):
-        targets.append("dsh")
+    # one button per other lead that is installed here (#1199: never one for a tool this machine does not have)
+    # A `ccx demo` hub keeps its buttons for the usual leads whatever this machine has: its leads are demo data and
+    # a handoff there only writes a demo file (as before #1199; dsh still only where installed)
+    from .demo import is_demo
+    shown = set(agents.auto_routed()) if is_demo(rd.p) else set()
+    targets = [a for a in LEAD_NAMES if a != current
+               and (a in shown or rd.every(f"{a}-bin", 60, lambda a=a: _lead_ready(a)))]
     ctl = []
     if current:
         for i, a in enumerate(targets):
@@ -1233,11 +1242,11 @@ def lead_switch(rd: Reader, root: Path, tasks: list[dict]) -> dict:
     return {"current": current, "ctl": ctl, "periods": periods[-12:], "switches": hist[-12:]}
 
 
-def _dsh_ready() -> bool:
-    """DeepSeek's own agent (dsh) is offered as a lead only where it is installed."""
+def _lead_ready(agent: str) -> bool:
+    """A lead is offered on the switch-lead panel only where its CLI is installed (dsh since U7, all of them #1199)."""
     try:
         from .runners import find_bin
-        return bool(find_bin("dsh"))
+        return bool(find_bin(agent))
     except Exception:  # noqa: BLE001
         return False
 

@@ -369,12 +369,13 @@ class TestQuotaRouting(Env):
         self.assertNotIn("gemini", out)
         self.assertNotIn("dsh", out)
         self.assertNotIn("recommended_agent", out)
-        # Main's keyword recommendation is not filtered by CLI discovery.
+        # #1199: only installed CLIs are offered (it used to list Claude Code here even when only Codex was there)
         from ccx.cli import parse
         from ccx.commands.delegation import _route
-        with mock.patch("ccx.commands.delegation.installed_agents", return_value=["codex"]):
+        with mock.patch("ccx.commands.common.installed_agents", return_value=["codex"]):
             out = _route(parse(["route", "implement parser"]))
-        self.assertIn("claude", out)
+        self.assertIn("codex", out)
+        self.assertNotIn("claude", out)
 
     def test_switching_from_provider_to_subscription_strips_the_keys_too(self):
         from ccx.delegate import _child_env

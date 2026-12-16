@@ -12,7 +12,8 @@ import uuid
 from pathlib import Path
 
 from .. import learn, ledger, quota, router, tiermodels
-from ..config import AGENTS, DELEGATE_AGENTS
+from ..agents import auto_routed, reads_lead
+from ..config import DELEGATE_AGENTS
 from ..runners import find_bin, same_process
 
 
@@ -143,10 +144,44 @@ def _brief(args) -> str:
     raise SystemExit("give the task as text, --brief-file FILE, or on stdin")
 
 
-def _target(to: str, caller: str) -> str:
+def _target(to: str, caller: str, pool: list[str] | None = None) -> str:
+    """The agent `--to auto` starts from before quota and readiness have their say: the first of `pool` (default:
+    auto_pool()) made by another vendor than the caller, else the first of the pool. With Codex and Claude Code both
+    installed: codex, or claude when the caller is codex (#1199 keeps that)."""
     if to != "auto":
         return to
-    return "codex" if caller != "codex" else "claude"
+    from ..agents import same_vendor
+    pool = auto_pool()[0] if pool is None else pool
+    other = [ag for ag in pool if not same_vendor(ag, caller)]
+    return (other or pool or ["codex"])[0]
+
+
+def auto_pool(cfg: dict | None = None) -> tuple[list[str], str | None]:
+    """Who `--to auto` may pick by itself on this machine, and a line for the person when an installed agent is
+    left out or used in place of the usual ones (#1199). The installed agents of agents.auto_routed() (they can work
+    and ccx reads their quota); when none of those is installed, the installed agents that can work on a
+    subscription. Never one that ships no model while the tiers table gives it none (agents.has_model): it is neither
+    picked nor suggested. Nothing installed at all: auto_routed() as it was, so the error names the usual CLI."""
+    from ..agents import NAMES, auto_routed, get
+    if cfg is None:
+        from ..config import load_config, paths
+        cfg = load_config(paths())
+    routed = list(auto_routed())
+    have = auto_agents(cfg, installed_agents())
+    pool = [ag for ag in routed if ag in have]
+    rest = [ag for ag in have if ag not in routed and ag in NAMES
+            and get(ag).can_work and not get(ag).pay_per_token]
+    if pool:
+        if not rest or len(pool) == len(routed):
+            return pool, None
+        alt, one = rest[0], len(pool) == 1
+        return pool, (f"--to auto picks {pool[0] if one else 'among ' + ', '.join(pool)}: ccx reads "
+                      f"{'its' if one else 'their'} quota, not {alt}'s. To use {alt}, name it: --to {alt}; or keep "
+                      f"it for building: ccx roles set build {alt}:auto, then ccx run --role build")
+    if rest:
+        return rest, (f"only {', '.join(rest)} installed: --to auto uses it, though ccx cannot read its quota "
+                      "(quota does not steer the pick)")
+    return routed, None
 
 
 def _tier(tier: str, text: str, files: int) -> tuple[str, dict | None]:
@@ -401,7 +436,9 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     keyword heuristic (fallback when no rubric is given)."""
     to = spec.get("to") or "auto"
     from ..plan import auto_quota_agents, quota_candidates
-    refresh_agents = [spec["provider"]] if spec.get("provider") else ["claude", "codex"] if to == "auto" else [to]
+    pool, pool_note = auto_pool(cfg) if to == "auto" else (None, None)
+    refresh_agents = ([spec["provider"]] if spec.get("provider") else quota.refresh_order() if to == "auto"
+                      else [to])
     _maybe_probe_claude(p, cfg, refresh_agents, spec.get("quota") or {})
     # the model pick: --tradeoff, else defaults.tradeoff, as before. A tier the person picked in their settings
     # (`ccx config set policy.picked <tier>`) is the whole-workflow tier when the lead names none (who does it, the
@@ -409,6 +446,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     tradeoff = spec.get("tradeoff") or cfg["defaults"].get("tradeoff", "save")
     policy_tier = spec.get("tradeoff") or picked_tier(cfg) or tradeoff
     route = {"tradeoff": tradeoff}
+    if pool_note:
+        route["auto_note"] = pool_note
     from ..self_first import decision
     gate = None if spec.get("_self_first_advisory") else decision(p, cfg, spec, caller)
     if gate is not None:
@@ -457,16 +496,27 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         return {"to": spec["provider"], "model": model, "effort": spec.get("effort") or "low",
                 "tier": "auto", "route": route, "provider": spec["provider"]}, route
     if spec.get("model"):
-        agent = to if to != "auto" else (_agent_of_model(spec["model"], cfg) or _target("auto", caller))
+        agent = to if to != "auto" else (_agent_of_model(spec["model"], cfg) or _target("auto", caller, pool))
         route["source"] = "explicit"
         default_effort = "default" if agent == "gemini" else "medium"
         return {"to": agent, "model": spec["model"], "effort": spec.get("effort") or default_effort,
                 "tier": "auto", "route": route}, route
+    agents = None
     if "b" in route and spec.get("tier", "auto") == "auto":
-        agents = ((auto_agents(cfg, installed_agents()) or list(AGENTS)) + cash_ready(p, cfg, spec.get("quota") or {})
+        agents = ((auto_agents(cfg, installed_agents()) or list(auto_routed()))
+                  + cash_ready(p, cfg, spec.get("quota") or {})
                   if to == "auto" else [to])
         if to == "auto":
-            agents = auto_quota_agents(cfg, agents)
+            # none of the agents ccx reads quota for is installed: the installed ones that can work on a
+            # subscription (auto_pool; never a pay-per-token one the cash rule did not authorise)
+            agents = auto_quota_agents(cfg, agents) or list(pool)
+            if not learn.rated(p, agents):
+                # e.g. only antigravity, given a model in tiers.toml: task-routing has no price rows for it, so
+                # the difficulty cannot rank it; pick by tier as without --b rather than fail (#1199)
+                route["unrated"] = (f"task-routing has no price rows for {', '.join(agents)}: --to auto picks "
+                                    "by tier instead of by difficulty")
+                agents = None
+    if agents is not None:
         ranked = quota_candidates(p, cfg, agents, spec.get("quota"))
         route["quota_routing"] = ranked
         if ranked.get("message"):
@@ -504,13 +554,13 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         # trial (the tier decided who does it). A plain --tradeoff (project-manager passes --tradeoff save) is a
         # model pick and keeps A/B and the H11 trial exactly as before
         explicit = bool(spec.get("tier_preauth"))
-        tr = (trial.active(p) if caller in AGENTS and not spec.get("force") and not spec.get("no_ab")
+        tr = (trial.active(p) if reads_lead(caller) and not spec.get("force") and not spec.get("no_ab")
               and not explicit else None)
         if tr:                                # H11: a formal comparison is running: balanced halves
             route.update(trial=tr["id"], bucket=trial.bucket(route["kind"], route["b"]))
             self_run = trial.assign(p, tr, route["kind"], route["b"]) == "self"
         else:
-            self_run = (rate > 0 and caller in AGENTS and not spec.get("force") and not spec.get("no_ab")
+            self_run = (rate > 0 and reads_lead(caller) and not spec.get("force") and not spec.get("no_ab")
                         and not explicit and random.random() < rate)
         if self_run:
             route["ab"] = _ab_open(p, caller, route["b"], pk["rung"], spec.get("brief", ""),
@@ -536,8 +586,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
             return None, route
     if tier == "T0":
         tier = "T1"
-    target = _target(to, caller)
-    candidates = [ag for ag in AGENTS if cfg["tiers"].get(tier, {}).get(ag)]
+    target = _target(to, caller, pool)
+    candidates = [ag for ag in pool or () if cfg["tiers"].get(tier, {}).get(ag)]     # only used with --to auto
     ranked = quota_candidates(p, cfg, candidates if to == "auto" else [target], spec.get("quota"))
     route["quota_routing"] = ranked
     if ranked.get("why"):
