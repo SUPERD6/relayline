@@ -2831,12 +2831,15 @@ class UI:
                  idle_s: float = IDLE_S, first_beat_s: float = FIRST_BEAT_S, hidden_idle_s: float = HIDDEN_IDLE_S,
                  *, workbench: bool = False):
         self.p, self.project, self.days = p, project, days
-        # The experimental workbench is read only: it answers GET requests and the page's heartbeat, refuses every
-        # other POST and does not post run start/finish notes to project boards (observe_runs).
+        # The experimental workbench answers its own reads, the page's heartbeat and its own two-step writes (a reply,
+        # a verdict: workbench_actions), refuses every other POST and does not post run start/finish notes to project
+        # boards (observe_runs).
         self.workbench = workbench
         if workbench:
             from .workbench import Desk
+            from .workbench_actions import Clerk
             self.desk = Desk(p, project, days)
+            self.clerk = Clerk(p, project, days)
         self.token = secrets.token_urlsafe(24)
         self.idle_s, self.first_beat_s, self.hidden_idle_s = idle_s, first_beat_s, hidden_idle_s
         self.started = time.time()
@@ -2982,8 +2985,10 @@ class UI:
                 if urlsplit(self.path).path == "/api/alive":
                     ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
                     return self._send(200, b'{"ok":true}')
-                if ui.workbench:                  # read only: nothing on this server writes a record
-                    return self._send(403, b'{"error":"read_only"}')
+                if ui.workbench:                  # its own writes only; the overview's buttons are not here
+                    step = {"/api/workbench/prepare": "prepare", "/api/workbench/confirm": "confirm"}.get(
+                        urlsplit(self.path).path)
+                    return self._desk(step) if step else self._send(403, b'{"error":"not_on_workbench"}')
                 if urlsplit(self.path).path == "/api/suggestion":
                     return self._suggestion()
                 if urlsplit(self.path).path in ("/api/act/prepare", "/api/act/run"):
@@ -3038,6 +3043,32 @@ class UI:
                 except (ValueError, TypeError, KeyError) as e:
                     return self._send(400, json.dumps({"error": str(e)[:300]}).encode())
                 return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
+
+            def _desk(self, step: str):
+                """The workbench's reply / verdict, two requests: prepare {key, revision, action, text, reason}
+                answers what would be written with a one-time nonce; confirm {nonce} writes it once. The same checks
+                as the overview's buttons (Host, token, Origin, JSON only, a size cap) come first."""
+                from .workbench_actions import Invalid, Refused, Unconfirmed
+                if not self._same_origin():
+                    return self._deny("origin")
+                if not self.headers.get("Content-Type", "").startswith("application/json"):
+                    return self._send(415, b'{"error":"json only"}')
+                try:
+                    body = self._body(SAY_BODY_MAX)
+                except (ValueError, TypeError):
+                    return self._send(400, b'{"error":"bad_request"}')
+                try:
+                    out = ui.clerk.prepare(body) if step == "prepare" else ui.clerk.confirm(body)
+                    code = 200
+                except Refused as e:
+                    code, out = 409, {"error": e.code, **e.info}
+                except Invalid as e:
+                    code, out = 400, {"error": e.code, **e.info}
+                except Unconfirmed as e:          # a write may have happened: the page says to look, never retries
+                    code, out = 500, {"error": "receipt_unknown", "detail": e.detail[:200]}
+                except Exception as e:  # noqa: BLE001 — prepare writes nothing: an odd record answers 500
+                    code, out = 500, {"error": "server", "detail": f"{type(e).__name__}"[:200]}
+                return self._send(code, json.dumps(out, ensure_ascii=True, allow_nan=False, default=str).encode("utf-8"))
 
             def _same_origin(self) -> bool:
                 """Writes (a note's yes / no, a button's command) only from this page. A browser always sends Origin on a POST; it must be this

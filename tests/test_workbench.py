@@ -1,16 +1,19 @@
-"""Live workbench (experimental, read only) contracts. Only isolated projects, synthetic records and local HTTP."""
+"""Live workbench (experimental) contracts: its index, and its two-step writes (reply, accept, return). Only isolated
+projects, synthetic records, local HTTP and `ccx` itself in-process; never a real agent CLI."""
 import http.client
 import json
 import os
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from ccx import board, ledger, projects, queue, ui, verdicts, workspace
+from ccx import board, cli, demo, ledger, projects, queue, ui, verdicts, workbench_actions, workspace
 from ccx.config import Paths
 from ccx.workbench import Desk
+from ccx.workbench_actions import Clerk, Invalid, Refused, Unconfirmed
 from test_ui_conv import get, post
 
 
@@ -32,6 +35,10 @@ def _find(work, **match):
     rows = [r for r in work.snapshot()["tasks"] if all(r.get(k) == v for k, v in match.items())]
     assert len(rows) == 1, rows
     return rows[0]
+
+
+def _job(row, action="accept", text="read the result"):
+    return {"key": row["key"], "revision": row["revision"], "action": action, "text": text}
 
 
 def _files(top):
@@ -438,7 +445,376 @@ def test_side_message_repair_never_replaces_the_real_task(tmp_path, desk):
     assert "accept" in _find(desk, run_id="main")["actions"]
 
 
-# ---------------------------------------------------------------- the server: read only, opt-in, overview unchanged
+# ---------------------------------------------------------------- the board: who answered whom
+def test_a_direct_reply_answers_its_own_question_only(tmp_path):
+    a = board.post(tmp_path, "codex:one", "all", "@person which file?", "scope")
+    b = board.post(tmp_path, "claude:two", "all", "@person which date?", "scope")
+    board.post(tmp_path, "user", "claude:two", "Friday", reply_to=b["id"])
+    assert [w["id"] for w in board.waiting_on_person(board.entries(tmp_path), {})] == [a["id"]]
+    board.post(tmp_path, "user", "all", "All settled", "scope")        # a plain message still settles the thread
+    assert not board.waiting_on_person(board.entries(tmp_path), {})
+
+
+# ---------------------------------------------------------------- writes: preview, then confirm once
+@pytest.fixture
+def clerk(desk):
+    return Clerk(desk.p, None, 7)
+
+
+def _verdict_events(p, rid):
+    return [{k: v for k, v in e.items() if k not in ("ts", "run_id")} for e in ledger.rows(p)
+            if e.get("type") == "verify" and e.get("run_id") == rid]
+
+
+def test_reply_writes_what_ccx_reply_writes_and_answers_its_question(tmp_path, desk, clerk):
+    root = tmp_path / "work"
+    _run(desk.p, root)
+    first = board.post(root, "codex:aa", "all", "@person which file?", "topic")
+    second = board.post(root, "claude:bb", "all", "@person which date?", "topic")
+    row = _find(desk, message_id=second["id"])
+    preview = clerk.prepare(_job(row, "reply", "  Friday <b>&</b> --help  "))
+    assert preview["to"] == "claude:bb" and preview["text"] == "Friday <b>&</b> --help"
+    assert preview["writes"] == ["board"] and preview["starts_agent"] is False
+    assert preview["cmd"].startswith(f"ccx reply {second['id']} ")
+    assert len(board.entries(root)) == 2                                # a preview writes nothing
+    receipt = clerk.confirm({"nonce": preview["nonce"]})
+    assert receipt["delivery"] == "recorded" and receipt["posted"]["reply_to"] == second["id"]
+    written = board.entries(root)[-1]
+    assert {k: written[k] for k in ("from", "to", "reply_to", "thread", "text", "via")} == {
+        "from": "user", "to": "claude:bb", "reply_to": second["id"], "thread": "topic",
+        "text": "Friday <b>&</b> --help", "via": "ui"}
+    assert _find(desk, message_id=second["id"])["status"] == "answered"
+    assert _find(desk, message_id=first["id"])["status"] == "asks"     # the other question still waits
+    again = clerk.confirm({"nonce": preview["nonce"]})                  # a second click: the same receipt
+    assert again["repeat"] is True and again["posted"] == receipt["posted"]
+    assert len(board.entries(root)) == 3
+
+
+@pytest.mark.parametrize("queued", [False, True])
+@pytest.mark.parametrize("ok", [True, False])
+def test_verdict_writes_what_the_command_line_writes(tmp_path, desk, clerk, ok, queued):
+    ours, theirs = tmp_path / "ours", tmp_path / "theirs"
+    for root, rid in ((ours, "mine"), (theirs, "cli")):
+        _run(desk.p, root, rid, check={"passed": True, "cmd": "pytest"}, task="feature", step=1)
+        plan = root / ".ccx" / "tasks" / "feature" / "plan.json"
+        plan.parent.mkdir(parents=True)
+        plan.write_text(json.dumps({"id": "feature", "title": "Feature", "steps": [{"n": 1, "title": "one", "status": "doing"}]}), "utf-8")
+        if queued:
+            queue.add(root, "piece", "brief")
+            queue.add(root, "after", "then this", deps=["q1"])
+            queue.update(root, "q1", status="done", run=rid, why="was stuck")
+    row = _find(desk, run_id="mine")
+    action = "accept" if ok else "reject"
+    preview = clerk.prepare(_job(row, action, "looked at the totals"))
+    assert preview["writes"] == ["run", "ledger", "checkpoint", *(["queue"] if queued else [])]
+    receipt = clerk.confirm({"nonce": preview["nonce"]})
+    assert receipt["verdict"] is ok and receipt["run_id"] == "mine"
+    flag = "1" if ok else "0"
+    argv = (["q", "done", "q1", "--ok", flag, "--note", "looked at the totals", "--cwd", str(theirs)] if queued else
+            ["verify", "cli", "--ok", flag, "--note", "looked at the totals"])
+    assert cli.main(argv) == 0
+    strip = lambda v: {k: x for k, x in v.items() if k != "ts"}
+    assert strip(ledger.load_run(desk.p, "mine")["verdict"]) == strip(ledger.load_run(desk.p, "cli")["verdict"])
+    assert _verdict_events(desk.p, "mine") == _verdict_events(desk.p, "cli")
+    for root in (ours, theirs):                        # checkpoint step, as `ccx verify` leaves it
+        plan = json.loads((root / ".ccx" / "tasks" / "feature" / "plan.json").read_text("utf-8"))
+        assert plan["steps"][0]["status"] == ("done" if ok else "failed"), plan
+    if queued:
+        keep = lambda it: {k: it.get(k) for k in ("status", "verdict", "why", "run")}
+        a, b = queue.load(ours)["items"], queue.load(theirs)["items"]
+        assert keep(a["q1"]) == {**keep(b["q1"]), "run": "mine"}
+        assert a["q2"]["status"] == b["q2"]["status"] == ("todo" if ok else "dep_blocked")
+    assert _find(desk, run_id="mine")["status"] == ("accepted" if ok else "rejected")
+    assert len(list(desk.p.runs.iterdir())) == 2                        # nothing was started
+
+
+def test_return_needs_words_and_a_known_reason(tmp_path, desk, clerk):
+    _run(desk.p, tmp_path / "work", check={"passed": False})
+    row = _find(desk, run_id="receipt")
+    assert row["actions"] == ["reject"]
+    with pytest.raises(Invalid, match="text_required"):
+        clerk.prepare(_job(row, "reject", "   "))
+    for bad in ({**_job(row, "reject"), "reason": "lazy"}, {**_job(row, "reject"), "cmd": "ccx run"},
+                {**_job(row, "reject"), "text": "x" * (ui.SAY_MAX + 1)}, {**_job(row, "reject"), "text": "a\0b"},
+                {**_job(row, "reject"), "text": "\ud800"}, {**_job(row), "key": "../../x"}, {"key": row["key"]}):
+        with pytest.raises(Invalid):
+            clerk.prepare(bad)
+    with pytest.raises(Refused, match="changed"):                       # not offered: a failed check
+        clerk.prepare(_job(row, "accept"))
+    receipt = clerk.confirm({"nonce": clerk.prepare({**_job(row, "reject", "fix the date"), "reason": "wrong"})["nonce"]})
+    assert receipt["verdict"] is False
+    assert ledger.load_run(desk.p, "receipt")["verdict"]["reason"] == "wrong"
+
+
+def test_accepting_without_a_passed_check_needs_your_note(tmp_path, desk, clerk):
+    _run(desk.p, tmp_path / "work", result={"status": "done", "verification": "ran it myself"})
+    row = _find(desk, run_id="receipt")
+    assert row["status"] == "unverified"
+    with pytest.raises(Invalid) as e:
+        clerk.prepare(_job(row, text=""))
+    assert e.value.code == "note_required" and e.value.info == {"why": "unverified"}
+    preview = clerk.prepare(_job(row, text="opened the page, totals match"))
+    assert preview["note_why"] == "unverified"
+    clerk.confirm({"nonce": preview["nonce"]})
+    assert ledger.load_run(desk.p, "receipt")["verdict"]["note"] == "opened the page, totals match"
+
+
+def test_a_write_run_is_accepted_only_as_previewed(tmp_path, desk, clerk):
+    root = tmp_path / "work"
+    root.mkdir()
+    _git(root, "init", "-q")
+    (root / "a.txt").write_text("one\n", "utf-8")
+    _git(root, "add", "--", "a.txt")
+    _git(root, "commit", "-qm", "start")
+    (root / "a.txt").write_text("two\n", "utf-8")                     # what the run delivered
+    _run(desk.p, root, mode="write", check={"passed": True}, checked_tree=workspace.full_tree(root))
+    row = _find(desk, run_id="receipt")
+    preview = clerk.prepare(_job(row, text=""))                         # same tree as checked: no note needed
+    assert preview["version"] == "same" and preview["note_why"] is None
+    (root / "a.txt").write_text("three\n", "utf-8")                   # edited after the preview
+    with pytest.raises(Refused, match="workspace_changed"):
+        clerk.confirm({"nonce": preview["nonce"]})
+    assert "verdict" not in ledger.load_run(desk.p, "receipt")
+    with pytest.raises(Invalid) as e:                                   # what is there now is not what was checked
+        clerk.prepare(_job(row, text=""))
+    assert e.value.info == {"why": "version_changed"}
+    preview = clerk.prepare(_job(row, text="read the new line too"))
+    assert preview["version"] == "changed"
+    assert clerk.confirm({"nonce": preview["nonce"]})["verdict"] is True
+    assert not _git(root, "status", "--porcelain").startswith("M  ")   # the real index was not touched
+
+
+@pytest.mark.parametrize("action", ["reply", "accept"])
+def test_two_windows_confirming_at_once_write_once(tmp_path, desk, action):
+    root = tmp_path / "work"
+    _run(desk.p, root, check={"passed": True})
+    question = board.post(root, "codex:aa", "all", "@person which?", "thread")
+    row = _find(desk, message_id=question["id"]) if action == "reply" else _find(desk, run_id="receipt")
+    windows = [Clerk(desk.p, None, 7), Clerk(desk.p, None, 7)]          # two servers on one hub
+    previews = [w.prepare(_job(row, action, "yes")) for w in windows]
+
+    def confirm(pair):
+        try:
+            return pair[0].confirm({"nonce": pair[1]["nonce"]})
+        except Refused as e:
+            return e.code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(confirm, zip(windows, previews)))
+    assert sorted(map(str, (isinstance(r, dict) for r in results))) == ["False", "True"], results
+    assert "changed" in results
+    if action == "reply":
+        assert [e["text"] for e in board.entries(root)] == ["@person which?", "yes"]
+    else:
+        assert len(_verdict_events(desk.p, "receipt")) == 1
+
+
+def test_a_record_that_changed_after_the_preview_is_not_written(tmp_path, desk, clerk):
+    root = tmp_path / "work"
+    _run(desk.p, root, "first", ts=10, task="feature", step=1, check={"passed": True})
+    question = board.post(root, "codex:aa", "all", "@person ready?", "thread")
+    accept = clerk.prepare(_job(_find(desk, run_id="first")))
+    reply = clerk.prepare(_job(_find(desk, message_id=question["id"]), "reply", "yes"))
+    _run(desk.p, root, "second", ts=20, task="feature", step=1, state="running")    # a newer attempt
+    board.post(root, "codex:aa", "all", "never mind, the date moved", thread="thread")
+    with pytest.raises(Refused) as e:
+        clerk.confirm({"nonce": accept["nonce"]})
+    assert e.value.code == "changed" and e.value.info["now"]["status"] in ("history", "conflict")
+    with pytest.raises(Refused, match="changed"):
+        clerk.confirm({"nonce": reply["nonce"]})
+    with pytest.raises(Refused, match="expired"):                       # a refused confirmation is spent
+        clerk.confirm({"nonce": accept["nonce"]})
+    assert "verdict" not in ledger.load_run(desk.p, "first")
+    assert len(board.entries(root)) == 2
+
+
+def test_a_step_another_session_took_over_is_not_written(tmp_path, desk, clerk):
+    root = tmp_path / "work"
+    _run(desk.p, root, "job", task="feature", step=1, session_id="first", check={"passed": True})
+    plan = root / ".ccx" / "tasks" / "feature" / "plan.json"
+    plan.parent.mkdir(parents=True)
+    step = {"n": 1, "status": "doing", "session": "first"}
+    plan.write_text(json.dumps({"steps": [step]}), "utf-8")
+    preview = clerk.prepare(_job(_find(desk, run_id="job")))
+    plan.write_text(json.dumps({"steps": [{**step, "session": "other"}]}), "utf-8")
+    with pytest.raises(Refused, match="changed"):
+        clerk.confirm({"nonce": preview["nonce"]})
+    assert json.loads(plan.read_text("utf-8"))["steps"][0]["session"] == "other"
+    assert "verdict" not in ledger.load_run(desk.p, "job")
+
+
+def test_a_message_added_inside_the_board_lock_window_is_caught(tmp_path, desk, clerk, monkeypatch):
+    # `ccx reply` in a terminal posts between the workbench's last read and its board write.
+    root = tmp_path / "work"
+    _run(desk.p, root)
+    question = board.post(root, "codex:aa", "all", "@person which?", "thread")
+    preview = clerk.prepare(_job(_find(desk, message_id=question["id"]), "reply", "from the page"))
+    real = clerk._find
+
+    def find_then_cli_reply(*a):
+        found = real(*a)
+        board.post(root, "user", "codex:aa", "from the terminal", reply_to=question["id"])
+        return found
+
+    monkeypatch.setattr(clerk, "_find", find_then_cli_reply)
+    with pytest.raises(Refused, match="changed"):
+        clerk.confirm({"nonce": preview["nonce"]})
+    assert [e["text"] for e in board.entries(root)][1:] == ["from the terminal"]
+
+
+def test_a_running_queue_refuses_a_verdict(tmp_path, desk, clerk):
+    from ccx.commands.workqueue import RUNNER
+    root = tmp_path / "work"
+    _run(desk.p, root, check={"passed": True})
+    queue.add(root, "piece", "brief")
+    queue.update(root, "q1", status="done", run="receipt")
+    row = _find(desk, queue_id="q1")
+    preview = clerk.prepare(_job(row))
+    lock = queue.qdir(root) / RUNNER
+    lock.write_text(json.dumps({"pid": os.getpid(), "started": time.time()}), "utf-8")   # a live `ccx q run`
+    with pytest.raises(Refused, match="queue_busy"):
+        clerk.confirm({"nonce": preview["nonce"]})
+    with pytest.raises(Refused, match="queue_busy"):
+        clerk.prepare(_job(row))
+    lock.unlink()
+    assert queue.load(root)["items"]["q1"].get("verdict") is None
+    assert clerk.confirm({"nonce": clerk.prepare(_job(row))["nonce"]})["queue_id"] == "q1"
+
+
+def test_confirmations_expire_and_are_used_once(tmp_path, desk, clerk):
+    _run(desk.p, tmp_path / "work", check={"passed": True})
+    row = _find(desk, run_id="receipt")
+    old = clerk.prepare(_job(row))
+    clerk.pending[old["nonce"]]["until"] = 0
+    for body in ({"nonce": old["nonce"]}, {"nonce": "never-issued"}):
+        with pytest.raises(Refused, match="expired"):
+            clerk.confirm(body)
+    for body in ({}, {"nonce": 5}, {"nonce": "x", "text": "more"}, {"nonce": "x" * 65}):
+        with pytest.raises(Invalid):
+            clerk.confirm(body)
+    for _ in range(workbench_actions.PENDING_MAX):
+        clerk.prepare(_job(row))
+    with pytest.raises(Refused, match="too_many"):
+        clerk.prepare(_job(row))
+    assert "verdict" not in ledger.load_run(desk.p, "receipt")
+
+
+def test_a_write_that_cannot_be_read_back_is_reported_not_retried(tmp_path, desk, clerk, monkeypatch):
+    root = tmp_path / "work"
+    _run(desk.p, root, check={"passed": True})
+    question = board.post(root, "codex:aa", "all", "@person which?", "thread")
+    calls = []
+
+    def ledger_down(*a, **kw):
+        calls.append(a)
+        raise OSError("ledger unavailable")
+
+    preview = clerk.prepare(_job(_find(desk, run_id="receipt")))
+    monkeypatch.setattr(ledger, "append_event", ledger_down)
+    for _ in range(2):
+        with pytest.raises(Unconfirmed):
+            clerk.confirm({"nonce": preview["nonce"]})
+    assert len(calls) == 1                                              # the second click wrote nothing more
+    broken = _find(desk, run_id="receipt")                              # the run record alone: shown, not decidable
+    assert broken["status"] == "conflict" and not broken["actions"]
+    monkeypatch.undo()
+    reply = clerk.prepare(_job(_find(desk, message_id=question["id"]), "reply", "yes"))
+    real, reads = board.entries, []
+
+    def lost_after_the_write(where):                                    # post's own read works; the read back not
+        reads.append(where)
+        return real(where) if len(reads) == 1 else []
+
+    monkeypatch.setattr(board, "entries", lost_after_the_write)
+    with pytest.raises(Unconfirmed):
+        clerk.confirm({"nonce": reply["nonce"]})
+    monkeypatch.undo()
+    assert [e["text"] for e in board.entries(root)] == ["@person which?", "yes"]
+
+
+def _wb_post(srv, path, body, **kw):
+    return post(srv, "/api/workbench/" + path, body, **kw)
+
+
+def test_workbench_writes_over_http_keep_the_overviews_request_checks(tmp_path, desk):
+    root = tmp_path / "work"
+    _run(desk.p, root, check={"passed": True})
+    question = board.post(root, "codex:1", "all", "@person which?", "t")
+    srv = ui.UI(desk.p, workbench=True)
+    t = _serve(srv)
+    try:
+        rows = get(srv, "/api/workbench")[1]["tasks"]
+        ask = next(r for r in rows if r.get("message_id") == question["id"])
+        run = next(r for r in rows if r.get("run_id") == "receipt")
+        body = _job(ask, "reply", "OK")
+        assert _wb_post(srv, "prepare", body, origin="https://other.invalid")[0] == 403
+        assert _wb_post(srv, "prepare", body, origin=None)[0] == 403
+        c = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=30)
+        c.request("POST", "/api/workbench/prepare", body=json.dumps(body), headers={
+            "Host": f"evil.invalid:{srv.port}", "X-CCX-Token": srv.token, "Content-Type": "application/json",
+            "Origin": f"http://127.0.0.1:{srv.port}"})
+        assert c.getresponse().status == 403
+        c = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=30)
+        c.request("POST", "/api/workbench/prepare", body=json.dumps(body), headers={
+            "Host": f"127.0.0.1:{srv.port}", "X-CCX-Token": "bad", "Content-Type": "application/json",
+            "Origin": f"http://127.0.0.1:{srv.port}"})
+        assert c.getresponse().status == 403
+        assert _wb_post(srv, "prepare", None, raw=b"not json")[0] == 400
+        assert _wb_post(srv, "prepare", None, raw=b"x" * (ui.SAY_BODY_MAX + 1))[0] == 400
+        assert _wb_post(srv, "prepare", None, raw=b"[1]")[0] == 400
+        assert _wb_post(srv, "prepare", {**body, "text": ""}) == (400, {"error": "text_required"})
+        assert _wb_post(srv, "prepare", {**_job(run), "text": "", "action": "accept"})[0] == 200
+        status, preview = _wb_post(srv, "prepare", body)
+        assert status == 200 and len(board.entries(root)) == 1
+        assert _wb_post(srv, "confirm", {"nonce": preview["nonce"], "text": "no"}) == (400, {"error": "bad_request"})
+        status, receipt = _wb_post(srv, "confirm", {"nonce": preview["nonce"]})
+        assert status == 200 and receipt["posted"]["reply_to"] == question["id"]
+        assert _wb_post(srv, "confirm", {"nonce": preview["nonce"]})[1]["repeat"] is True
+        status, refused = _wb_post(srv, "prepare", body)                # answered now: not offered
+        assert status == 409 and refused["error"] == "changed" and refused["now"]["status"] == "answered"
+        assert _wb_post(srv, "confirm", {"nonce": "nope"}) == (409, {"error": "expired"})
+        assert len(board.entries(root)) == 2
+    finally:
+        srv.stop()
+        t.join(5)
+
+
+def test_demo_workbench_practises_all_three_inside_the_demo_folder(tmp_path, monkeypatch):
+    base = tmp_path / "demo"
+    outside = tmp_path / "outside"
+    for key in ("CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR", "DSH_HOME", "CCX_HUB"):
+        monkeypatch.setenv(key, str(outside / key))                     # what a real machine would have
+    (outside / "CODEX_HOME").mkdir(parents=True)
+    p = demo.build(base)
+    demo.seed_workbench(p)
+    assert demo.env(base)["CODEX_SQLITE_HOME"].startswith(str(base))
+    for key, value in demo.env(base).items():
+        monkeypatch.setenv(key, value)                                  # as cmd_demo does
+    # Outside the demo folder only (inside it, the demo's fake session file has a path past 260 characters).
+    before = {**_files(outside), **{f: f.stat().st_mtime_ns for f in tmp_path.iterdir()}}
+    hub = _files(p.hub)
+    srv = ui.UI(p, workbench=True)
+    t = _serve(srv)
+    try:
+        rows = get(srv, "/api/workbench")[1]["tasks"]
+        ask = next(r for r in rows if r["status"] == "asks")
+        good = next(r for r in rows if r.get("run_id") == "demo-wb-links")
+        bare = next(r for r in rows if r.get("run_id") == "demo-wb-terms")
+        assert "accept" in good["actions"] and bare["status"] == "unverified"
+        for row, action, text in ((ask, "reply", "Ship it"), (good, "accept", ""),
+                                  (bare, "reject", "say which chapter")):
+            status, preview = _wb_post(srv, "prepare", _job(row, action, text))
+            assert status == 200, preview
+            assert _wb_post(srv, "confirm", {"nonce": preview["nonce"]})[0] == 200
+        assert _wb_post(srv, "prepare", _job(bare, "accept", ""))[0] == 409   # decided already
+    finally:
+        srv.stop()
+        t.join(5)
+    assert {**_files(outside), **{f: f.stat().st_mtime_ns for f in tmp_path.iterdir()}} == before
+    assert _files(p.hub) != hub                                         # the three writes went to the demo hub
+
+
+# ---------------------------------------------------------------- the server: opt-in, its own routes, overview unchanged
 def _raw(srv, path):
     c = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=30)
     c.request("GET", path, headers={"Host": f"127.0.0.1:{srv.port}"})
@@ -452,7 +828,7 @@ def _serve(srv):
     return t
 
 
-def test_workbench_server_is_read_only(tmp_path, desk):
+def test_workbench_server_writes_only_on_a_confirmed_preview(tmp_path, desk):
     root = tmp_path / "work"
     _run(desk.p, root, "one", check={"passed": True})
     _run(desk.p, root, "two", mode="write", check={"passed": True})
@@ -481,13 +857,15 @@ def test_workbench_server_is_read_only(tmp_path, desk):
         for path in ("/api/data", "/api/quota", "/api/runs", "/api/runs/one", "/api/run/one", "/api/chat/result/x",
                      "/api/ability", "/api/roles", "/api/conv/x", "/api/tokens", "/api/leadcost", "/api/nothing"):
             assert get(srv, path)[0] == 404, path
-        for path, body in (("/api/workbench/prepare", {"key": row["key"], "action": "reply", "text": "OK"}),
-                           ("/api/workbench/run", {"nonce": "x"}), ("/api/act/prepare", {}),
-                           ("/api/say/prepare", {}), ("/api/chat/prepare", {}), ("/api/suggestion", {})):
-            assert post(srv, path, body) == (403, {"error": "read_only"}), path
+        # Nor are the overview's writes: only the workbench's own two.
+        for path in ("/api/workbench/run", "/api/act/prepare", "/api/act/run", "/api/say/prepare", "/api/say/run",
+                     "/api/chat/prepare", "/api/chat/run", "/api/suggestion", "/api/nothing"):
+            assert post(srv, path, {"nonce": "x"}) == (403, {"error": "not_on_workbench"}), path
         assert post(srv, "/api/alive", {})[0] == 200
+        status, preview = post(srv, api + "/prepare", _job(row, "reply", "OK"))
+        assert status == 200 and preview["nonce"] and preview["starts_agent"] is False
         time.sleep(1.5)                     # the overview would post run notes to the board by now (observe_runs)
-        assert _files(tmp_path) == before
+        assert _files(tmp_path) == before   # reads and a preview write nothing
         assert len(board.entries(root)) == 1
     finally:
         srv.stop()

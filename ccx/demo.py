@@ -49,7 +49,8 @@ def env(base: Path) -> dict[str, str]:
     """The environment that keeps a demo process inside `base`: its hub and its own (fake) tool homes."""
     base = Path(base).resolve()
     return {"CCX_HUB": str(base / "hub"), "CLAUDE_CONFIG_DIR": str(base / "homes" / "claude"),
-            "CODEX_HOME": str(base / "homes" / "codex"), "DSH_HOME": str(base / "homes" / "dsh")}
+            "CODEX_HOME": str(base / "homes" / "codex"), "CODEX_SQLITE_HOME": str(base / "homes" / "codex"),
+            "DSH_HOME": str(base / "homes" / "dsh")}
 
 
 def new_base() -> Path:
@@ -406,6 +407,25 @@ def build(base: Path | None = None, now: float | None = None) -> Paths:
             else:
                 os.environ[k] = v
     return p
+
+
+def seed_workbench(p: Paths, now: float | None = None) -> None:
+    """`ccx demo --workbench`: two finished read runs in the docs project, one with a passed check of ccx's own (accept
+    or return it) and one with only the sub-agent's word (accepting it asks for your note). The plain demo has no
+    piece that can be accepted; it stays as it is."""
+    if not is_demo(p):
+        raise ValueError("workbench practice pieces go into a demo hub only")
+    now = now or time.time()
+    docs = p.hub.parent / "projects" / DOCS
+    _run(p, "demo-wb-links", docs, "Check every link in the install guide", now - 40 * 60, mode="read",
+         to="claude", model="sonnet", effort="low", caller="codex",
+         result={"status": "done", "summary": "All 42 links in the install guide resolve; two redirect to the new "
+                 "domain.", "files_changed": [], "verification": "ran the link checker"},
+         check={"cmd": "python check_links.py docs/install.md", "exit": 0, "passed": True,
+                "tail": "42 links checked, 0 broken, 2 redirects"})
+    _run(p, "demo-wb-terms", docs, "List the words the guide uses for the same setting", now - 25 * 60, mode="read",
+         result={"status": "done", "summary": "\"Workspace\", \"project folder\" and \"repo\" all name the same "
+                 "setting in chapters 2-4.", "files_changed": [], "verification": "read chapters 2 to 4"})
 
 
 def remove(base: Path, owned: bool = False) -> bool:

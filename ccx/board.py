@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -180,7 +181,10 @@ def _machine_run(es: list[dict], thread: str, humans: dict) -> int:
 
 
 def post(root: Path, frm: str, to: str, text: str, thread: str | None = None, reply_to: int | None = None,
-         via: str | None = None, max_machine: int = MAX_MACHINE) -> dict:
+         via: str | None = None, max_machine: int = MAX_MACHINE, *,
+         guard: Callable[[list[dict]], None] | None = None) -> dict:
+    """Append one message. `guard(entries)`, when given, runs inside the board lock before anything is written and
+    refuses the post by raising (the workbench: the thread it previewed has not changed since)."""
     text = text.strip()
     if not text:
         raise ValueError("empty message")
@@ -190,6 +194,8 @@ def post(root: Path, frm: str, to: str, text: str, thread: str | None = None, re
     new_file = not _file(root).exists()
     with _lock(root):
         es = entries(root)
+        if guard is not None:
+            guard(es)
         if reply_to is not None:
             parent = next((e for e in es if e["id"] == reply_to), None)
             if parent is None:
@@ -347,7 +353,9 @@ def asks_person(e: dict) -> bool:
 def waiting_on_person(es: list[dict], humans: dict, max_machine: int = MAX_MACHINE) -> list[dict]:
     """Threads that wait for the person, by the board's own rules (read only): `stuck` when the thread has
     `max_machine` machine messages in a row since a person last spoke (post refuses the next one), `asks` for each
-    message that asks the person (asks_person) with no message from the person after it in its thread.
+    message that asks the person (asks_person) and is not answered yet: a later message from the person in its thread
+    that answers no message in particular (no reply_to) answers every question before it; a direct reply
+    (`ccx reply N`, reply_to=N) answers message N only.
     [{kind, thread, id, run}], id = the message to answer (the thread's last one for `stuck`)."""
     good = [e for e in es if isinstance(e, dict) and e.get("thread") and isinstance(e.get("id"), int)
             and isinstance(e.get("from"), str) and isinstance(e.get("to"), str)]
@@ -359,9 +367,11 @@ def waiting_on_person(es: list[dict], humans: dict, max_machine: int = MAX_MACHI
         run = _machine_run(good, th, humans)
         if run >= max_machine:
             out.append({"kind": "stuck", "thread": th, "id": msgs[-1]["id"], "run": run})
-        last_user = max([e["id"] for e in msgs if vendor_of(e["from"]) == "user"] or [0])
+        mine = [e for e in msgs if vendor_of(e["from"]) == "user"]
+        answered = {e["reply_to"] for e in mine if type(e.get("reply_to")) is int and e["reply_to"] < e["id"]}
+        last_user = max([e["id"] for e in mine if e.get("reply_to") is None] or [0])
         for e in msgs:
-            if e["id"] > last_user and asks_person(e):
+            if e["id"] > last_user and e["id"] not in answered and asks_person(e):
                 out.append({"kind": "asks", "thread": th, "id": e["id"], "run": run})
     return out
 

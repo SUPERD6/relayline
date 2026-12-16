@@ -25,7 +25,8 @@ def _serve(p, project, days: float, a) -> int:
     print(f"ccx ui: {srv.url}", flush=True)
     print(f"next: open {srv.url} in a browser" + ("" if a.no_open else " (opening it now)"), file=sys.stderr,
           flush=True)
-    print(("the workbench (experimental) only shows records: it changes nothing" if workbench else
+    print(("the workbench (experimental): a reply, an accept or a return is previewed and written on a second click; "
+           "nothing starts an agent" if workbench else
            "buttons that change something show their ccx command and run it on a second click")
           + "; stops on its own about a minute after the page is closed, up to 5 minutes if it was a background tab (or Ctrl+C)", file=sys.stderr, flush=True)
     if not a.no_open:
@@ -54,6 +55,8 @@ def cmd_demo(a) -> int:
     base = Path(given).resolve() if given else demo.new_base()
     try:
         p = demo.build(base)
+        if getattr(a, "workbench", False) and not a.export:
+            demo.seed_workbench(p)             # two more pieces to practise accepting on; the plain demo is unchanged
         os.environ.update(demo.env(base))      # this process and the commands its buttons run stay in the demo
         print(f"ccx demo: made-up data in {base} (marked as demo data on the page; your hub and tools are untouched)",
               file=sys.stderr, flush=True)
@@ -71,8 +74,9 @@ def register(sub) -> None:
                        "for you, quota, this month's spend; buttons run ccx commands after a second click")
     u.add_argument("--project", help="only this project folder (default: every project with recent runs)")
     u.add_argument("--no-open", action="store_true", help="print the address, don't open a browser")
-    u.add_argument("--workbench", action="store_true", help="experimental: a read-only page of every project's "
-                   "tasks, what waits for you, and the conversations (no buttons that change anything)")
+    u.add_argument("--workbench", action="store_true", help="experimental: one page of every project's tasks, what "
+                   "waits for you and the conversations; reply, accept or return there after a preview (nothing "
+                   "starts an agent)")
     u.add_argument("--port", type=int, default=0, help="default: a random free port")
     u.add_argument("--days", type=float, default=7, help="runs from the last N days")
     u.add_argument("--export", metavar="FILE", help="write a static snapshot page instead of serving")
@@ -87,7 +91,8 @@ def register(sub) -> None:
                        "that would start an agent only show their command; the rest (a verdict, undo, a handoff) "
                        "act on the demo data. The folder is deleted when the page closes (--keep or --dir keep it).")
     d.add_argument("--no-open", action="store_true", help="print the address, don't open a browser")
-    d.add_argument("--workbench", action="store_true", help="experimental: the read-only workbench on the demo data")
+    d.add_argument("--workbench", action="store_true", help="experimental: the workbench on the demo data, with "
+                   "pieces to reply to, accept and return (written to the demo folder only)")
     d.add_argument("--port", type=int, default=0, help="default: a random free port")
     d.add_argument("--export", metavar="FILE", help="write a static snapshot of the demo page instead of serving")
     d.add_argument("--dir", help="build the demo in this folder and keep it: a new or empty folder, or an earlier demo folder")
