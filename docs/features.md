@@ -546,13 +546,15 @@ and in `brief_warnings` (`continue_skipped_session_busy`); `ccx resume` and `--s
 also when another run has just taken it and is still starting (an automatic continue marks the session it takes, for
 at most 30 minutes). Every run that continues a session also holds it from before it prepares until it ends (#1216), so
 of two `ccx resume`s started at the same moment the second exits 3 too; the hold ends with its ccx process however that
-ends, so a crashed one keeps nobody out (a resume waits up to a second for a hold that is only a quick look; on a file
-system that cannot lock, the run goes on as before and the receipt says `session_not_held`). `ccx resume` also exits 3
-while a sub-agent its killed ccx left behind still runs in that session (#1213). When the process is matched by its
-number and start time, `ccx stop <run_id>` ends that one process and the ones it started; when its start cannot be
-compared (macOS, older records), ccx only names the number and how to look at it, `ccx stop` ends nothing, and after
-checking it is not the sub-agent `ccx resume <run_id> --not-agent <pid>` goes on. The sweep's `interrupted` note says
-the same. A run that ended without a session (cut off, or failed before it began one) is continued in a new session
+ends, so a crashed one keeps nobody out (a resume waits up to a second for a hold that is only a quick look; where the
+lock file cannot be written or the file system cannot lock, the run goes on as before and the receipt says
+`session_not_held`). `ccx resume` also exits 3 while a sub-agent its killed ccx left behind still runs in that session
+(#1213). For a run already closed (the sweep's `interrupted`): when the process is matched by its number and start
+time, `ccx stop <run_id>` ends that one process and the ones it started; when its start cannot be compared (macOS,
+older records), ccx only names the number and how to look at it, `ccx stop` ends nothing, and after checking it is not
+the sub-agent `ccx resume <run_id> --not-agent <pid>` goes on (give `--not-agent` once per number). Such a guess is not
+made for a record older than 14 days. The sweep's `interrupted` note says the same. A record still `running` whose ccx
+is gone is stopped as before this change, by the older check that lets an unreadable start pass (#1233). A run that ended without a session (cut off, or failed before it began one) is continued in a new session
 that is sent the task as first given (its `brief.md`) with the new words, and the receipt says so (`fresh_session`);
 without that text `ccx resume` refuses and says how to send the task again, and once a run has been started anew that
 way, resuming the old one again points to the new one (#1215). When the project has another branch checked

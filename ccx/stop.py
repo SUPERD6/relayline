@@ -151,7 +151,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
             # but the person, who can look at it
             return {"run_id": run_id, "stopped": False, "state": rec.get("state"), "kind": rec.get("kind"),
                     "killed": False, "why": f"the run was already closed as {rec.get('state')}; "
-                    + recover.MAY_BE_LEFT.format(pid=left[0], run_id=run_id)}
+                    + recover.MAY_BE_LEFT.format(pid=left[0], run_id=run_id, skip="")}
         if left:
             # #1213: closed (by the sweep, as interrupted) after its ccx process ended, while the sub-agent it had
             # started kept running (its recorded start matches): end that one process and the ones it started,

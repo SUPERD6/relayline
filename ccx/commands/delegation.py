@@ -986,12 +986,12 @@ def _cmd_resume(a) -> int:
         # a session another run is still working in: refuse here, as the child would, instead of detaching a child
         # that exits without a record (plain --bg then printed `started` and `ccx show ID --wait` waited it out)
         from ..delegate import check_resumable, refuse_if_busy
-        refuse_if_busy(p, prev, claims=True, not_agent=getattr(a, "not_agent", None))
+        refuse_if_busy(p, prev, claims=True, not_agent=tuple(getattr(a, "not_agent", None) or ()))
         check_resumable(p, prev)                     # #1215: a run that never had a session, as the child would
         return _bg_maybe_wait(sys.argv[1:], p, a.wait)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
-                  not_agent=getattr(a, "not_agent", None),
+                  not_agent=tuple(getattr(a, "not_agent", None) or ()),
                   user_task=read_user_text(a.user_task_file) if getattr(a, "user_task_file", None) else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
                   lead_session=lead_session_id(_caller(a.caller)),     # #1092: none around -> run() keeps the earlier one
@@ -1810,9 +1810,9 @@ def register(sub) -> None:
                     "and print the final result, as ccx run --bg --wait")
     rs.add_argument("--env-fixed", action="store_true", help="resume a run that stopped on an environment problem "
                     "(kind env) after the person fixed it; without it such a resume is refused and nothing is spent")
-    rs.add_argument("--not-agent", type=int, metavar="PID", help="the process ccx named when it refused because the run's "
-                    "sub-agent may still be running (its start could not be checked): you looked, and it is not the "
-                    "sub-agent (#1213)")
+    rs.add_argument("--not-agent", type=int, action="append", metavar="PID", help="the process ccx named when it "
+                    "refused because the run's sub-agent may still be running (its start could not be checked): you "
+                    "looked, and it is not the sub-agent (#1213); give it once for each number")
     radv = rs.add_argument_group("advanced (routing, caller and limits; most follow-ups need none)")
     radv.add_argument("--tier", choices=["auto", *TIER_ORDER], default="auto")
     radv.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"])

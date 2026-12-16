@@ -259,11 +259,11 @@ LEFT_RUNNING = ("its sub-agent (process {pid}) was still running when this was n
 MAY_BE_LEFT = ("process {pid} was still running when this was noticed and may be its sub-agent (ccx cannot check its start "
                "here, so it ends nothing): look at it (`tasklist /FI \"PID eq {pid}\"` on Windows, `ps -p {pid} -o "
                "pid,lstart,command` elsewhere). If it is the sub-agent, end it yourself or let it finish; if it is not, "
-               "continue with `ccx resume {run_id} --not-agent {pid}`")
+               "continue with `ccx resume {run_id}{skip} --not-agent {pid}`")
 
 
 def left_note(left: tuple[int, bool], run_id: str) -> str:
-    return (LEFT_RUNNING if left[1] else MAY_BE_LEFT).format(pid=left[0], run_id=run_id)
+    return (LEFT_RUNNING if left[1] else MAY_BE_LEFT).format(pid=left[0], run_id=run_id, skip="")
 
 
 def _gone(rec: dict, run_dir: Path, now: float) -> bool:

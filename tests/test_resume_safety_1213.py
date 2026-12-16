@@ -154,7 +154,7 @@ class TestLeftRunning(Base):
         self.assertEqual(json.loads(stop.stdout)["killed"], False)
         self.assertTrue(pid_alive(rec["pid"]))
         self.assertEqual(self.ccx("resume", run_id, "go on", "--review", "off", "--not-agent", "1").returncode, 3)
-        out = self.j("resume", run_id, "go on", "--review", "off", "--not-agent", str(rec["pid"]))
+        out = self.j("resume", run_id, "go on", "--review", "off", "--not-agent", "1", "--not-agent", str(rec["pid"]))
         self.assertTrue(out["ok"], out)
         self.assertEqual(self.agent_calls()[-1]["argv"][:3], ["exec", "resume", rec["session_id"]])
 
@@ -226,6 +226,29 @@ class TestLeftRunningRules(Base):
         self.assertIsNone(left_running(self.record(d.name), d))
         self.assertIsNone(left_running({**self.rec(pid), "host": "another-machine"}, d))
         self.assertIsNone(left_running({**self.rec(pid), "state": "running", "ccx_pid": os.getpid()}, d))
+
+    def test_resume_names_the_run_asked_for_and_two_numbers_can_be_set_aside(self):
+        """Two runs in the session each left a number that cannot be checked; the person resumes a third run of it.
+        The hint names that third run (not the one that left the process) and keeps what was already set aside."""
+        first, second = self.live(), self.live()
+        self.closed(self.rec(first, run_id="20261216-000001-aaaa"), "sweep")
+        self.closed(self.rec(second, run_id="20261216-000002-bbbb"), "sweep")
+        asked = {"run_id": "20261216-000000-mine", "session_id": "s1"}
+        with mock.patch("ccx.runners.proc_start", return_value=None):
+            said = []
+            for skip in ((), (second,), (second, first)):
+                try:
+                    delegate.refuse_if_busy(self.p, asked, claims=True, not_agent=skip)
+                    said.append(None)
+                except delegate.SessionBusy as e:
+                    said.append(str(e))
+        self.assertIn(f"ccx resume 20261216-000000-mine --not-agent {second}`", said[0])     # newest first
+        self.assertIn(f"ccx resume 20261216-000000-mine --not-agent {second} --not-agent {first}`", said[1])
+        self.assertNotIn("ccx resume 20261216-000002-bbbb", said[0])
+        self.assertIsNone(said[2])                                        # both set aside: nothing left to refuse
+        from ccx.cli import build_parser
+        a = build_parser().parse_args(["resume", "R", "x", "--not-agent", "5", "--not-agent", "7"])
+        self.assertEqual(a.not_agent, [5, 7])
 
     def test_a_process_that_ended_does_not(self):
         pid = self.live()
@@ -388,6 +411,47 @@ class TestOneAtATime(Base):
         self.assertTrue(out["ok"], out)                                        # runs as before this guard
         self.assertIn("no locks available", out["session_not_held"])
         self.assertIn("session not held", out["recap"])
+
+    def test_a_lock_file_that_cannot_be_written_is_not_taken_for_a_held_session(self):
+        """A full disk (or a read-only share) while the lock file gets its first byte: nothing is held, the run goes
+        on and says so, as on a file system without locks."""
+        first = self.j(*CODEX, "x")["run_id"]
+        support = self.work.parent / "full-support"
+        support.mkdir()
+        (support / "sitecustomize.py").write_text(
+            "import builtins, errno, sys\n"
+            f"sys.path.insert(0, {str(ROOT)!r})\n"
+            "from ccx import sessionguard\n"
+            "class Full:\n"
+            "    def __init__(self, f):\n"
+            "        self.f = f\n"
+            "    def write(self, b):\n"
+            "        raise OSError(errno.ENOSPC, 'no space left on device')\n"
+            "    def __getattr__(self, name):\n"
+            "        return getattr(self.f, name)\n"
+            "def full_open(*a, **k):\n"
+            "    return Full(builtins.open(*a, **k))\n"
+            "sessionguard.open = full_open\n", encoding="utf-8")
+        out = self.j("resume", first, "go on", "--review", "off", env={"PYTHONPATH": str(support)})
+        self.assertTrue(out["ok"], out)                                        # runs as before this guard
+        self.assertIn("no space left on device", out["session_not_held"])
+        self.assertIn("session not held", out["recap"])
+        real = open
+
+        class Full:
+            def __init__(self, f):
+                self.f = f
+
+            def write(self, b):
+                raise OSError(errno.ENOSPC, "no space left on device")
+
+            def __getattr__(self, name):
+                return getattr(self.f, name)
+        with mock.patch("ccx.sessionguard.open", lambda *a, **k: Full(real(*a, **k)), create=True):
+            release = sessionguard.hold_session(self.p, "s-full", "test")
+        self.assertIn("no space left on device", release.not_held)
+        release()
+        self.assertEqual(sessionguard._sessions, {})
 
     def test_threads_of_one_process_do_not_hold_each_other_out_and_let_go(self):
         """Queue lanes run pieces in threads of one process (ccx ui starts each run as a process of its own)."""

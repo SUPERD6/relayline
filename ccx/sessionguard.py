@@ -140,9 +140,12 @@ def _take(p, key: str, wait: float):
     except OSError as e:
         raise _Unlockable(f"{type(e).__name__}: {e}") from None
     try:
-        if f.tell() == 0:
-            f.write(b"0")
-            f.flush()
+        try:
+            if f.tell() == 0:
+                f.write(b"0")
+                f.flush()
+        except OSError as e:             # a full disk, a read-only share: nothing to lock, as with a refused lock
+            raise _Unlockable(f"{type(e).__name__}: {e}") from None
         end = time.monotonic() + wait
         while True:
             try:
