@@ -224,3 +224,48 @@ def test_routing_never_hands_task_routing_an_empty_list(tmp_path, monkeypatch, h
         return real(p, b, agents, *args, **kw)
     monkeypatch.setattr(learn, "pick", pick)
     snapshot(tmp_path, monkeypatch, callers=("user",), switches=())
+
+
+def _agy_rows(rows=("T1", "T2", "T3", "T4")):
+    """Give antigravity (it ships no model, needs_tier_model) a model in the person's tiers.toml for `rows`."""
+    from ccx.config import paths
+    f = paths().state / "tiers.toml"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("".join(f'[tiers.{t}]\nantigravity = {{ model = "agy-test-model", effort = "default" }}\n'
+                         for t in rows), encoding="utf-8")
+
+
+def _notes(snap) -> str:
+    return json.dumps([r["route"].get("auto_note") for r in snap["resolve"].values()]
+                      + [out.get("auto_note") for out in snap["ccx_route"].values()])
+
+
+@pytest.mark.parametrize("have", [("codex", "antigravity"), ("claude", "antigravity"), ("antigravity",)])
+def test_agy_without_a_model_is_neither_picked_nor_suggested(tmp_path, monkeypatch, have):
+    """#1204 x #1199: installed but no model in the tiers table, `--to auto` does not pick antigravity and no line
+    tells the person to use it (the same as agents.has_model everywhere else)."""
+    snap = _seen(tmp_path, monkeypatch, have)
+    for key, r in snap["resolve"].items():
+        assert r["kwargs"]["to"] != "antigravity", (key, r)
+    for args, out in snap["ccx_route"].items():
+        assert out.get("to") != "antigravity", (args, out)
+    assert "antigravity" not in _notes(snap)
+
+
+@pytest.mark.parametrize("have,picked,note", [
+    (("codex", "antigravity"), "codex", "--to antigravity"),
+    (("claude", "antigravity"), "claude", "--to antigravity"),
+    (("antigravity",), "antigravity", "only antigravity installed"),
+])
+def test_agy_with_a_model_follows_the_rules(tmp_path, monkeypatch, have, picked, note):
+    _agy_rows()
+    snap = _seen(tmp_path, monkeypatch, have)
+    for key, r in snap["resolve"].items():
+        assert r["kwargs"]["to"] == picked, (key, r)
+        assert note in r["route"]["auto_note"], key
+    for args, out in snap["ccx_route"].items():
+        if "--lead" not in args:
+            assert note in out["auto_note"], args
+    # task-routing has no price rows for antigravity: with --b, alone it is picked by tier, not by failing
+    unrated = snap["resolve"]["user:difficulty"]["route"].get("unrated", "")
+    assert ("no price rows for antigravity" in unrated) is (picked == "antigravity")

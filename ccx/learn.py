@@ -222,6 +222,15 @@ def escalates_to(p: Paths, agent: str) -> str | None:
         return None
 
 
+def rated(p: Paths, agents: list[str]) -> list[str]:
+    """Those of `agents` task-routing has rungs (price rows) for; pick() raises when it is given none of them."""
+    try:
+        have = {r["agent"] for r in module(p, "routing").load_priors().get("rungs") or ()}
+    except Exception:  # noqa: BLE001
+        return list(agents)                       # unknown: leave it to pick(), as before
+    return [a for a in agents if a in have]
+
+
 def ladder_after(p: Paths, rung: str, n: int) -> list[str]:
     """Next n stronger rungs of the same agent (escalation path for an explicit --model/--effort), then of the
     agent it escalates to."""

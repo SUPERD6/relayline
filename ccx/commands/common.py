@@ -497,6 +497,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         default_effort = "default" if agent == "gemini" else "medium"
         return {"to": agent, "model": spec["model"], "effort": spec.get("effort") or default_effort,
                 "tier": "auto", "route": route}, route
+    agents = None
     if "b" in route and spec.get("tier", "auto") == "auto":
         agents = ((auto_agents(cfg, installed_agents()) or list(auto_routed()))
                   + cash_ready(p, cfg, spec.get("quota") or {})
@@ -505,6 +506,13 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
             # none of the agents ccx reads quota for is installed: the installed ones that can work on a
             # subscription (auto_pool; never a pay-per-token one the cash rule did not authorise)
             agents = auto_quota_agents(cfg, agents) or list(pool)
+            if not learn.rated(p, agents):
+                # e.g. only antigravity, given a model in tiers.toml: task-routing has no price rows for it, so
+                # the difficulty cannot rank it; pick by tier as without --b rather than fail (#1199)
+                route["unrated"] = (f"task-routing has no price rows for {', '.join(agents)}: --to auto picks "
+                                    "by tier instead of by difficulty")
+                agents = None
+    if agents is not None:
         ranked = quota_candidates(p, cfg, agents, spec.get("quota"))
         route["quota_routing"] = ranked
         if ranked.get("message"):
