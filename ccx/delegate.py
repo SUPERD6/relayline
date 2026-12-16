@@ -111,6 +111,7 @@ class Request:
     given: dict | None = None       # what the person named (to/model/effort/tier/provider): rung reasons only (#379)
     explicit_session: bool = False  # `ccx resume` / --seat: the person named this session, so a claim on it refuses (#855)
     allowlist_note: dict | None = None  # #1059: set by first_plan only when security.allowed_models limits an agent
+    pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
 
 
 def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
@@ -760,6 +761,8 @@ def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool =
 
 
 def max_escalations(req: Request, cfg: dict) -> int:
+    if req.pinned:
+        return 0
     escalate = cfg["defaults"].get("auto_escalate", True) if req.escalate is None else req.escalate
     return int(cfg["defaults"].get("max_escalations", 1)) if escalate else 0
 
@@ -826,7 +829,8 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         note["removed"].append({"rung": plan[0]["rung"], "agent": plan[0]["agent"],
                                 "wanted": plan[0]["model"], "role": "cheap-first"})
         plan, cheap_dispatch = planned, False
-    plan = [_usable(p, x, allow) for x in plan]
+    if not req.pinned:                       # #917: a pinned model is tried as it is; the CLI says if it cannot
+        plan = [_usable(p, x, allow) for x in plan]
     if allow is not None:
         kept = [x for x in plan if allow(x["agent"], x["model"])]
         note["removed"] += [{"rung": x["rung"], "agent": x["agent"], "wanted": x["model"], "role": "escalation"}
@@ -909,7 +913,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     depth_guard(cfg)
     if req.subagents == "off":
         req.allow_subagents = False
-    max_esc = max_escalations(req, cfg)
     timeout = int(cfg["defaults"].get("timeout_sec", 1800))
     stall_sec = stall_seconds(cfg)
 
@@ -947,16 +950,24 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # reviewed what the person had asked not to (found 2026-10-29); an explicit --review on the resume wins
         if req.review is None:
             req.review = prev.get("review_mode") or "auto"
+        req.pinned = req.pinned or bool(prev.get("pinned"))
         last = (prev.get("attempts") or [{}])[-1]
+        if req.pinned and not req.effort:          # `resume --model` on a pinned run keeps its effort
+            req.effort = last.get("effort")
         if not req.model and last.get("model"):
             req.model, req.effort = last["model"], last.get("effort")
         elif not req.model and prev.get("first_rung"):     # cut off before its first attempt was recorded
             _, req.model, req.effort = prev["first_rung"].split(":", 2)
+            if req.pinned:      # a model name may hold ':' (openrouter's ':free'); the effort is the last part
+                req.model, req.effort = prev["first_rung"].split(":", 1)[1].rsplit(":", 1)
         if req.tier == "auto":
             req.tier = prev.get("tier", "T2")
 
     if req.review is None:                 # nothing to inherit from (a fresh run, or a new task in an old session)
         req.review = "auto"
+    if req.pinned:                                  # here, after a resume inherited it
+        req.fallback = False
+    max_esc = max_escalations(req, cfg)
 
     if allowlist.predicate(cfg) is not None:
         # #1059: security.allowed_models refuses a first rung it does not allow before a run folder or a worktree is
@@ -1142,6 +1153,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # continued session (ccx run auto-continue, --seat) or a board message answered in its session is not: 0
         "resume_chain": (int(prev.get("resume_chain", 0)) + 1) if prev and not cont and not req.side_message else 0,
         "forked_from_lead": bool(req.fork_lead), "ephemeral": req.ephemeral,
+        **({"pinned": True, "actual_model": None} if req.pinned else {}),
         # #1060: unpriced_cap reads these: the cap, and what the chain had before this run (as `_capped` compares)
         **({"max_usd_cap": req.max_usd, "max_usd_chain": [req.chain_usd, req.chain_unknown]}
            if req.max_usd is not None else {}),
@@ -1336,6 +1348,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # Their tokens are added to this attempt and watched against the cap either way.
             from .tiermodels import ladder
             sp = subagents.plan("codex", spec["model"], req.subagents, learn.known_quota(None, p), ladder(cfg))
+            if req.pinned:
+                sp = {**sp, "model": None}       # its own sub-agents keep the pinned model too
             record.setdefault("subagent_plan", sp)
             if sp["threads"]:
                 perm += ["-c", f"agents.max_concurrent_threads_per_session={sp['threads']}"]
@@ -1573,6 +1587,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **({"codex_total": codex_total} if codex_total else {})})
         if capacity_signal:
             record["attempts"][-1]["capacity_stop"] = capacity_signal
+        if req.pinned:
+            from . import actual_model
+            record["actual_model"] = record["attempts"][-1]["actual_model"] = actual_model.read(
+                cli, so, session, t0, bool(resume_id), child_env)
         try:                           # how many requests, how big each one's input (ccx/reqstats.py): display only
             from . import reqstats
             record["attempts"][-1].update(reqstats.fields(reqstats.attempt_inputs(cli, so, oc.session_id or session,
@@ -1682,9 +1700,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             try:
                 learn.mark_unavailable(p, to, spec["model"])
                 listed = allowlist.predicate(cfg)
-                sub = learn.substitute(p, to, spec["model"], spec["effort"],
-                                       allow=None if listed is None else (lambda m, _to=to: listed(_to, m)))
-                if sub is None and listed is not None:
+                sub = None if req.pinned else learn.substitute(
+                    p, to, spec["model"], spec["effort"],
+                    allow=None if listed is None else (lambda m, _to=to: listed(_to, m)))
+                if sub is None and listed is not None and not req.pinned:
                     # #1059: say so when the list is what left nothing to swap in (the swap without it would exist)
                     unlimited = learn.substitute(p, to, spec["model"], spec["effort"])
                     v = allowlist.verdict(cfg, to, unlimited[0]) if unlimited else {"allowed": True}

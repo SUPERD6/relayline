@@ -746,11 +746,14 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
     text = (f"{own}\n\n(An earlier attempt at this step, run {last['run_id']}, was cut off before its session "
             "started. Look at `git diff` for anything it already changed; do not redo finished work.)\n\n" + brief)
     rung = (last.get("first_rung") or "").split(":")
+    if last.get("pinned") and len(rung) > 3:          # #917: a model name that holds ':'
+        rung = [rung[0], ":".join(rung[1:-1]), rung[-1]]
     model, effort = (rung[1], rung[2]) if len(rung) == 3 and rung[0] == last["to"] else (None, None)
     req = Request(to=last["to"], brief=text, mode=last.get("mode") or "write", cwd=Path(last.get("cwd") or root),
                   caller=_caller(a.caller), task=a.task, step=step["n"],
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
                   model=model, effort=effort, check=last.get("check_cmd"), provider=last.get("provider"),
+                  pinned=bool(last.get("pinned")),
                   review=last.get("review_mode") or "auto")
     rec = run(req, p)
     _out(compact(rec) | {"restarted": last["run_id"], "why": "the earlier run was cut off before its session "
@@ -793,7 +796,7 @@ def cmd_task(a) -> int:
               "brief": brief})
         return 0
     last = runs[-1]
-    quota_out = last.get("kind") == "quota" and not a.same
+    quota_out = last.get("kind") == "quota" and not a.same and not last.get("pinned")    # #917: no other agent
     if quota_out:
         # the old session's agent is (probably) still out of quota: a fresh session on the other agent,
         # handed the checkpoint brief + the diff, instead of waiting
