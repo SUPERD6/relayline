@@ -254,8 +254,30 @@ class TestLeftRunningRules(Base):
         pid = self.live()
         d = self.closed(self.rec(pid), "sweep")
         kill_tree(pid)
+        self.procs[-1].wait(timeout=20)          # reaped: on POSIX an unwaited child stays a zombie, still "alive"
         self.assertTrue(wait_for(lambda: not pid_alive(pid)))
         self.assertIsNone(left_running(self.record(d.name), d))
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="zombies are read from Linux's /proc")
+    def test_a_sub_agent_that_ended_but_was_never_reaped_does_not(self):
+        """As in a container whose process 1 never waits for orphans: the sub-agent ended, its number stays a zombie,
+        which os.kill(pid, 0) still answers. Neither the sure nor the guessed kind may keep refusing on it."""
+        from ccx.runners import unreaped
+        pid = self.live()
+        start = proc_start(pid)
+        sure = self.closed(self.rec(pid, **({"pid_start": start} if start else {})), "sweep")
+        guess = self.closed(self.rec(pid, run_id="20261216-000000-bbbb"), "sweep")
+        with mock.patch("ccx.runners.proc_start", return_value=None):
+            self.assertEqual(left_running(self.record(guess.name), guess), (pid, False))     # running: refused
+        kill_tree(pid)                                                    # ended, not waited for
+        if not wait_for(lambda: unreaped(pid)):
+            pytest.skip("/proc cannot be read here")
+        self.assertTrue(pid_alive(pid))                                   # what kept refusing before
+        self.assertIsNone(left_running(self.record(sure.name), sure))
+        with mock.patch("ccx.runners.proc_start", return_value=None):
+            self.assertIsNone(left_running(self.record(guess.name), guess))
+        self.procs[-1].wait(timeout=20)
+        self.assertFalse(unreaped(pid))
 
 
 # ------------------------------------------------------------------ #1215

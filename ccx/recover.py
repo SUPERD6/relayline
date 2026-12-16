@@ -223,7 +223,7 @@ def left_running(rec: dict, run_dir: Path) -> tuple[int, bool] | None:
     still looks like the sub-agent (Windows: the same program; POSIX: the leader of its own process group, as
     start_new_session made it), so a resume is refused and the person is asked to look, but nothing is ended. Never
     guessed: process 1, this process, its parent, or a record older than SWEEP_DAYS."""
-    from .runners import proc_start
+    from .runners import proc_start, unreaped
     pid = rec.get("pid")
     if type(pid) is not int or not 0 < pid < 2 ** 31 or rec.get("host") != socket.gethostname():
         return None
@@ -236,7 +236,7 @@ def left_running(rec: dict, run_dir: Path) -> tuple[int, bool] | None:
         held = ledger.final_holder(run_dir)
         if not held or held[1].get("by") in (None, "run"):
             return None
-    if not pid_alive(pid):
+    if not pid_alive(pid) or unreaped(pid):        # Linux: a sub-agent that ended but nobody reaped has ended
         return None
     sure = _start_matches(rec.get("pid_start"), proc_start(pid))
     if sure is not None:
