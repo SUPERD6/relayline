@@ -1,5 +1,12 @@
-"""Template for a new agent CLI (I1/I8). Copy to `ccx/agents/<name>.py`, add <name> to NAMES in __init__.py, and
-copy tests/fakes/fake_template.py to tests/fakes/fake_<name>.py. Nothing in the core changes.
+"""Template for a new agent CLI (I1/I8). Nothing in the core changes; the steps:
+  1. copy this file to `ccx/agents/<name>.py`;
+  2. add <name> at the END of DELEGATE_AGENTS in ccx/config.py (the one list; agents.NAMES is it): at the end, the
+     order others() breaks ties by and the order the lead is recognised in stay as they are;
+  3. add a <name> column to [tiers.T1] .. [tiers.T4] in config/tiers.toml (no T1: never asked to review on its own),
+     and [permissions.<name>];
+  4. optional: rungs in skills/task-routing/data/priors.toml (without them, picking a model by difficulty cannot
+     price it; --to, --tier and [roles] still work);
+  5. copy tests/fakes/fake_template.py to tests/fakes/fake_<name>.py.
 
 Before writing a line, read the CLI's own `--help` and docs and note here what you checked and its version, e.g.
   checked against `mytool --help` of mytool 1.4.0 (2026-10-25), not yet a real run:
@@ -80,4 +87,13 @@ ADAPTER = Adapter(
                                           # ccx/agents/takeover_codex.py); the shared flow then covers it unchanged
     command="",                           # the program's name when it is not NAME ("" = NAME)
     needs_tier_model=False,               # True: no model shipped; picked on its own only with a tiers.toml row
+    # #1199: what the core reads instead of spelling out tool names; empty = ccx skips that item for this tool
+    label="",                             # the name people read ("" = NAME), e.g. "Example CLI"
+    login_files=(),                       # files under home() that exist once logged in (never read); () = the
+                                          # login state shows as Unknown (unless login_env or doctor says more)
+    login_env=(),                         # only with login_files=(): variables whose being set means logged in
+    login_how=(),                         # how to log in, e.g. ("example login",) or ("example", "/login");
+                                          # () = hints name the program alone
+    lead_env=(),                          # variables it sets for the commands it runs; () = never taken as the lead
+    session_env=(),                       # the variable holding its conversation id; () = none read
 )

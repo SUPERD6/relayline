@@ -40,6 +40,8 @@ def installed(monkeypatch, names) -> None:
     for mod in [m for k, m in list(sys.modules.items()) if k == "ccx" or k.startswith("ccx.")]:
         if getattr(mod, "find_bin", None) is not None:
             monkeypatch.setattr(mod, "find_bin", find_bin, raising=False)
+        if getattr(mod, "path_bin", None) is not None:      # "on PATH" (sync.on_path) too: a real CLI is not seen
+            monkeypatch.setattr(mod, "path_bin", find_bin, raising=False)
     for agent in ("codex", "claude", "gemini", "dsh", "antigravity"):
         monkeypatch.delenv(f"CCX_{agent.upper()}_BIN", raising=False)
     # no lead tool around (run as CI does), no A/B sample, no probe of a real quota
