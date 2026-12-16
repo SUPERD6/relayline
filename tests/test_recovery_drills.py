@@ -399,7 +399,6 @@ class TestTwoAccepts(AcceptEnv):
             need(git(self.work, "rev-parse", "--verify", item["branch"]), "the piece's branch is gone")    # A
         return q1, b, item, landed
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="#1212")
     def test_never_accepted_while_its_merge_was_taken_back(self):
         _, b, item, landed = self.both(first_fails=True)
         need(not landed, "the first accept's failed check did not take the merge back")
@@ -407,7 +406,6 @@ class TestTwoAccepts(AcceptEnv):
                          f"the queue says accepted and merged ({item.get('merged')}), the project has no a.txt\n"
                          f"{b.stdout}")
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="#1212")
     def test_the_merge_is_recorded_once(self):
         _, _, _, landed = self.both(first_fails=False)
         need(landed, "nothing was merged")

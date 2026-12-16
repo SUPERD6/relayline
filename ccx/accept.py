@@ -476,7 +476,33 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
            dry_run: bool = False, into_protected: bool = False) -> tuple[dict, int]:
     """-> (what `ccx q accept` prints, exit code: 0 when everything asked for landed (or nothing was there),
     2 when something was refused, conflicted, rolled back or stopped). A rollback that does not go through, or a
-    joint check that leaves edits in tracked files, stops the batch: nothing more is merged on top."""
+    joint check that leaves edits in tracked files, stops the batch: nothing more is merged on top.
+    #1212: all of it, from the first look at the queue to the last record, is one autonomy.landing(): a second
+    accept (or `ccx autonomy merge --apply`) into the same branch meanwhile is turned away with `busy` and writes
+    nothing. A dry run does not hold it; it says so when something else does."""
+    top = _top(root)
+    if dry_run:
+        return _accept(p, cfg, root, ids, all_ready, check, True, into_protected, autonomy.landing_busy(p, top))
+    what = "ccx q accept " + ("--all-ready" if all_ready else " ".join(ids))
+    try:
+        with autonomy.landing(p, top, what) as not_locked:
+            out, code = _accept(p, cfg, root, ids, all_ready, check, False, into_protected, None)
+            return ({**out, "not_locked": not_locked} if not_locked else out), code
+    except autonomy.Busy as e:
+        q = wq.load(root)                                 # only read: the same keys as any refusal
+        items = q["items"]
+        if all_ready:
+            asked = [u["id"] for u in wq.unmerged(q)] + accepted_unmerged(root, q)
+            asked = [i for i in q["order"] if i in asked]
+        else:
+            asked = list(dict.fromkeys(wq.norm_id(x, items) for x in ids))     # `1` is shown as q1, as elsewhere
+        return _tidy({"busy": str(e), "accepted": [], "into": _confirmed(root)[0],
+                      "refused": [{"id": i, "why": str(e), **_assessment(p, items.get(i))} for i in asked],
+                      "next": f"`{what}` again once the other one has finished: it looks at everything anew"}), 2
+
+
+def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: str | None, dry_run: bool,
+            into_protected: bool, busy: str | None) -> tuple[dict, int]:
     q = wq.load(root)
     items = q["items"]
     target, ref, tip = _confirmed(root)                   # #1112: before anything is judged against it
@@ -508,7 +534,9 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
     out["into"] = target
     stop = None
     if order:
-        if not target:
+        if busy:                                     # a dry run's look (#1212); a real accept never gets here busy
+            stop = busy
+        elif not target:
             stop = "the project is not on a branch: check out a working branch first"
         elif not into_protected and autonomy.protected(root, ref.removeprefix("refs/heads/"),
                                                        autonomy.settings(cfg)["protected"]):

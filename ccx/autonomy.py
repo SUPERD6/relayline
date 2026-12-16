@@ -13,7 +13,9 @@ caps and approval rules (daily_usd, --budget, `ccx way --yes`, `ccx run --projec
 does not repeat those, it only decides dispatching and the L2 merge."""
 from __future__ import annotations
 
+import errno
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -21,13 +23,14 @@ import subprocess
 import tempfile
 import time
 import tomllib
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import ledger, projects
 from .assessment import assess
 from .config import Paths, load_config, paths
 from .printed import plain_name, shown
-from .runners import exe_path, real_objects
+from .runners import exe_path, pid_alive, real_objects
 
 LEVELS = ("L0", "L1", "L2")
 DEFAULTS = {"level": "L1", "max_lines": 80, "max_files": 5, "protected": ["main", "master", "trunk", "release/*"]}
@@ -163,6 +166,140 @@ def _repo_of(wt: Path) -> Path | None:
     from .workspace import canonical
     rc, common = _git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
     return canonical(common).parent if rc == 0 and common else None
+
+
+class Busy(Exception):
+    """#1212: another merge into the same working tree is under way; nothing was done."""
+
+
+def _landing_name(top: Path) -> str:
+    from .workspace import canonical
+    key = os.path.normcase(str(canonical(top)))
+    return "land-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16] + ".lock"
+
+
+LANDING_WAIT_S = 1.0       # only long enough to outlast a dry run's look (landing_busy), not another merge
+LOOK_WAIT_S = 0.25         # a dry run's look: long enough to outlast another look, never a merge
+# What locking a byte another process holds raises: Windows _locking (EACCES, EDEADLOCK), POSIX flock (EWOULDBLOCK).
+# Anything else (ENOLCK, EOPNOTSUPP on a file system without locks, a read-only hub) means "cannot lock here", not
+# "held". The same split as ccx/sessionguard.py (#1213); whichever of the two lands last puts them in one place.
+_HELD_ERRNOS = {e for e in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, getattr(errno, "EDEADLK", None),
+                            getattr(errno, "EDEADLOCK", None)) if e is not None}
+
+
+class _Unlockable(Exception):
+    """The lock file could not be made or locked for a reason other than another holder (the text says which)."""
+
+
+def _take_landing(p: Paths, name: str, wait: float):
+    """The open, locked lock file; Busy when another process holds it after `wait` seconds; _Unlockable when the file
+    cannot be made or opened, or this file system refuses locks."""
+    try:
+        p.state.mkdir(parents=True, exist_ok=True)
+        f = open(p.state / name, "a+b")
+    except OSError as e:
+        raise _Unlockable(f"{type(e).__name__}: {e}") from None
+    try:
+        if f.tell() == 0:
+            f.write(b"0")
+            f.flush()
+        end = time.monotonic() + wait
+        while True:
+            try:
+                f.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return f
+            except OSError as e:
+                if e.errno not in _HELD_ERRNOS:
+                    raise _Unlockable(f"{type(e).__name__}: {e}") from None
+                if time.monotonic() >= end:
+                    raise Busy(_holder(p, name)) from None
+                time.sleep(0.02)
+    except BaseException:
+        f.close()
+        raise
+
+
+def _let_go(f) -> None:
+    try:
+        f.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_UN)
+    except OSError:
+        pass                              # closing the file lets go of it as well
+    finally:
+        f.close()
+
+
+@contextmanager
+def landing(p: Paths, top: Path, what: str):
+    """#1212: one merge at a time into the branch checked out at `top` (a working tree's top folder): `ccx q accept`
+    (also the workbench's Merge button, which runs it) and `ccx autonomy merge --apply`. Without it, a second accept
+    saw the first one's merge while that one's joint check was still running, recorded it as accepted, and the first
+    then took it back. An OS file lock in the hub (as the ability table's): the system lets go of it when the process
+    ends however it ends, so a killed holder never blocks later merges and no process id is ever trusted. Raises Busy
+    instead of waiting for the other one: a joint check can hold it for many minutes (check_timeout_sec), and what
+    the other one landed has to be judged again anyway. Where nothing can be locked (the hub is read-only, the file
+    system refuses locks) the merge goes on as before this lock: it yields why, else None. `what`: said to the one
+    turned away."""
+    name = _landing_name(top)
+    try:
+        f = _take_landing(p, name, LANDING_WAIT_S)
+    except _Unlockable as e:
+        yield (f"the merge lock could not be taken here ({e}), so this ran without it: do not start two "
+               "accepts or merges in this project at once (没能加锁，照旧运行：别同时开两个验收或合并)")
+        return
+    who = p.state / (name + ".who")      # only told to the one turned away; the lock itself is the truth
+    try:
+        try:
+            who.write_text(json.dumps({"pid": os.getpid(), "since": time.time(), "what": what}), encoding="utf-8")
+        except OSError:
+            pass
+        yield None
+    finally:
+        try:
+            who.unlink()
+        except OSError:
+            pass
+        _let_go(f)
+
+
+def landing_busy(p: Paths, top: Path) -> str | None:
+    """What landing() would say now, without keeping it (for a dry run); None when nothing holds it, or when it cannot
+    be looked at (a read-only hub, a file system without locks): a look never fails for that. Creates nothing: with
+    no lock file yet, nobody can hold it (a dry run writes no hub files)."""
+    name = _landing_name(top)
+    if not (p.state / name).exists():
+        return None
+    try:
+        _let_go(_take_landing(p, name, LOOK_WAIT_S))
+    except Busy as e:
+        return str(e)
+    except _Unlockable:
+        return None
+    return None
+
+
+def _holder(p: Paths, name: str) -> str:
+    try:
+        w = json.loads((p.state / (name + ".who")).read_text(encoding="utf-8"))
+        if not pid_alive(int(w["pid"])):    # a note left by a killed holder: only who to name, never who holds it
+            raise ValueError("gone")
+        about = (f" ({' '.join(str(w['what']).split())[:120]}, process {int(w['pid'])}, since "
+                 f"{time.strftime('%H:%M:%S', time.localtime(float(w['since'])))})")
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        about = ""
+    return (f"another merge into this project is under way{about} (另一个验收或合并正在进行): nothing was done here; "
+            "wait until it has finished, then look again. When no ccx is running any more, its hold went with it")
 
 
 def protected(repo: Path, branch: str, patterns: list[str]) -> bool:
@@ -425,7 +562,29 @@ def _failed(m: dict) -> str:
 def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: list | None = None,
           apply: bool = False) -> dict:
     """L2: merge run `run_id`'s worktree branch (ccx/<run_id>; ccx/<first run_id> for a resume, #374) into the
-    branch the project is on, if every condition holds. Dry run unless apply. Any condition that fails is listed and nothing is merged."""
+    branch the project is on, if every condition holds. Dry run unless apply. Any condition that fails is listed and nothing is merged.
+    With apply, all of it is one landing() (#1212): not beside a `ccx q accept` into the same branch."""
+    from .workspace import worktree_repo
+    if apply:
+        rec = ledger.load_run(p, run_id)
+        wt = Path(rec.get("cwd") or "")
+        repo = _repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
+        if repo is not None:
+            try:
+                with landing(p, repo, f"ccx autonomy merge {run_id} --apply") as not_locked:
+                    out = _merge(p, run_id, info, cfg, rules, apply)
+                    return {**out, "not_locked": not_locked} if not_locked else out
+            except Busy as e:
+                rc, target = _git(repo, "symbolic-ref", "--short", "HEAD")    # the same keys as a refusal below
+                return {"run_id": run_id, "branch": f"ccx/{run_id}", "merged": False, "repo": str(repo),
+                        "into": target if rc == 0 else "", "can_merge": False, "busy": str(e),
+                        "why_not": [f"{e}; nothing was committed or merged: "
+                                    + _retry(run_id, "once it has finished", "等它结束后重新合并这次运行就行")],
+                        "assessment": assess(rec)}       # no fingerprint read here: revision unknown
+    return _merge(p, run_id, info, cfg, rules, apply)
+
+
+def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | None, apply: bool) -> dict:
     from .workspace import worktree_repo
     cfg = cfg if cfg is not None else load_config(p)
     st = settings(cfg)
