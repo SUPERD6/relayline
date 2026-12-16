@@ -29,7 +29,7 @@ class TestOldTopicDisplay(Env):
         line = [ln for ln in out.split("\n") if ln.startswith("- #1 ")]
         self.assertEqual(len(line), 1, (name, out))
         self.assertEqual(len(line[0].splitlines()), 1, (name, line[0]))     # no U+2028 / U+0085 inside it
-        self.assertTrue(line[0].endswith(": the words") or "the words" in line[0], line[0])
+        self.assertTrue(line[0].endswith(": the words"), line[0])
         self.assertIn(first, line[0])
 
     def test_format_delta(self):
