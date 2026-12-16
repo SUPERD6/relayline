@@ -1,8 +1,9 @@
 """What a killed or abandoned run spent, and closing runs whose ccx process is gone.
 
-A sub-agent stopped mid-run (timeout, spending cap, `ccx stop`, Ctrl+C) prints no final usage line: Codex's comes
-with turn.completed, Claude's with the result event. Its tokens were spent all the same, so they are read back from
-what is there: Claude's assistant events in the stream (or its transcript), Codex's session file (rollout). A run
+A sub-agent stopped mid-run (timeout, spending cap, `ccx stop`, Ctrl+C) or gone mid-run (#1214) prints no final usage
+line: Codex's comes with turn.completed, Claude's with the result event. Its tokens were spent all the same, so they
+are read back from what is there: Claude's transcript (never the stream's placeholders, #818), Codex's session file
+(rollout); with nothing to read, what it spent is unknown, never 0. A run
 whose ccx process died leaves a record that says `running` forever; `sweep` closes it as interrupted, with that
 usage, so `ccx stats` counts it and `ccx resume` continues it. A run whose closer died after the final record but
 before its ledger row gets that row from `sweep` too (#1132).
@@ -24,8 +25,9 @@ SWEEP_DAYS = 14            # only runs this young are looked at
 
 
 def _claude_usage(lines) -> dict:
-    """Sum of assistant messages' usage, each message once (one message spans several events/lines)."""
-    seen, tot = set(), usage_dict()
+    """Sum of assistant messages' usage, each message once (one message spans several events/lines): its last line, which
+    in a transcript holds the final output count (#818; an early row has the stream's placeholder)."""
+    by_id, tot = {}, usage_dict()
     for line in lines:
         if '"usage"' not in line or '"assistant"' not in line:
             continue
@@ -37,14 +39,15 @@ def _claude_usage(lines) -> dict:
             continue
         m = e.get("message") or {}
         u = m.get("usage")
-        if e.get("type") != "assistant" or not u or (m.get("id") and m.get("id") in seen):
+        if e.get("type") != "assistant" or not u:
             continue
-        seen.add(m.get("id"))
         cc = u.get("cache_creation") or {}
-        for k, v in usage_dict(fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
-                               write_1h=cc.get("ephemeral_1h_input_tokens", 0) or 0,
-                               cached=u.get("cache_read_input_tokens", 0) or 0,
-                               out=u.get("output_tokens", 0) or 0).items():
+        by_id[m.get("id") or len(by_id)] = usage_dict(
+            fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
+            write_1h=cc.get("ephemeral_1h_input_tokens", 0) or 0, cached=u.get("cache_read_input_tokens", 0) or 0,
+            out=u.get("output_tokens", 0) or 0)
+    for one in by_id.values():
+        for k, v in one.items():
             tot[k] += v
     return tot
 
@@ -88,25 +91,26 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None) -> tuple[di
     return spent, total
 
 
-def _claude_partial(stdout: str, sid: str | None, cwd: Path | None, since: float = 0.0) -> tuple[dict, list[str]]:
-    """(usage summed from the assistant events, the lines they were read from): the stream if it has any, else the
-    session's transcript, only the rows stamped at or after `since` (this attempt's start; a resumed session's
-    transcript also holds the earlier attempts, #813; see reqstats.attempt_lines). The lines also give each request's
-    own usage (`close_dead` prices them per request)."""
-    lines = stdout.splitlines()
-    u = _claude_usage(lines)
-    if not any(u.values()) and sid and cwd:
-        from .reqstats import attempt_lines
-        lines = attempt_lines(stdout, sid, cwd, since)
-        u = _claude_usage(lines)
-    return u, lines
+def _claude_partial(sid: str | None, cwd: Path | None, since: float = 0.0,
+                    home: Path | None = None) -> tuple[dict, list[str]]:
+    """(usage summed from the assistant rows, the lines they were read from): the session's transcript, only the rows
+    stamped at or after `since` (this attempt's start; a resumed session's transcript also holds the earlier attempts,
+    #813; see reqstats.attempt_lines), `home` the CLI's config folder (CLAUDE_CONFIG_DIR) when not this process's.
+    Never the stream (#818): its output_tokens are placeholders written when a message starts. No transcript (no
+    session id, an ephemeral run, a file moved or gone) or nothing in the window: nothing, so the usage is unknown. The
+    lines also give each request's own usage (`close_dead` prices them per request)."""
+    if not (sid and cwd):
+        return usage_dict(), []
+    from .reqstats import attempt_lines
+    lines = attempt_lines("", sid, cwd, since, home)       # "": no stream to fall back on
+    return _claude_usage(lines), lines
 
 
 def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: float,
-             before: dict | None) -> tuple[dict, dict | None, list[str]]:
+             before: dict | None, home: Path | None = None) -> tuple[dict, dict | None, list[str]]:
     """`partial_usage`'s result plus, for Claude, the lines the usage was read from (read once, not twice)."""
     if cli == "claude":
-        u, lines = _claude_partial(stdout, sid, cwd, since)
+        u, lines = _claude_partial(sid, cwd, since, home)
         return (u if any(u.values()) else {}), None, lines
     if cli == "codex" and sid:
         from .agents.codex import _codex_growth
@@ -122,12 +126,12 @@ def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: fl
 
 
 def partial_usage(cli: str, sid: str | None, stdout: str = "", cwd: Path | None = None, since: float = 0.0,
-                  before: dict | None = None) -> tuple[dict, dict | None]:
+                  before: dict | None = None, home: Path | None = None) -> tuple[dict, dict | None]:
     """What an attempt that ended without its final usage line spent: (usage, Codex's running total to remember
-    for the session, or None). Claude: its assistant events (stream, else the transcript's rows since the attempt
-    began, `since`). Codex: its per-request records since the attempt began (`since`); older Codex without them:
+    for the session, or None); empty usage: nothing could be read back, so what it spent is unknown. Claude: its
+    transcript's rows since the attempt began (`since`; `home`: its config folder), never the stream (#818). Codex: its per-request records since the attempt began (`since`); older Codex without them:
     the growth of its running total over `before`, the total already counted for the session."""
-    return _partial(cli, sid, stdout, cwd, since, before)[:2]
+    return _partial(cli, sid, stdout, cwd, since, before, home)[:2]
 
 
 def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
@@ -215,7 +219,8 @@ def _start_matches(recorded, now: str | None) -> bool | None:
 
 def left_running(rec: dict, run_dir: Path) -> tuple[int, bool] | None:
     """#1213: the sub-agent process a run left behind when its own ccx process ended (killed, crashed, closed window),
-    while that number still runs on this machine: (pid, sure), else None. Asked of a record that is `running` with its
+    while that number still runs on this machine, or (#1236, Linux) processes it started still run in its process
+    group after it ended itself: (pid, sure), else None. Asked of a record that is `running` with its
     ccx gone, or that someone other than the run's own ccx closed (the sweep, `ccx stop`): a run that closed itself
     waited for its sub-agent. Only the recorded process counts, never one found by name.
     sure: the record kept its start (`pid_start`) and the process holding the number now has that start (#1045): it is
@@ -223,7 +228,7 @@ def left_running(rec: dict, run_dir: Path) -> tuple[int, bool] | None:
     still looks like the sub-agent (Windows: the same program; POSIX: the leader of its own process group, as
     start_new_session made it), so a resume is refused and the person is asked to look, but nothing is ended. Never
     guessed: process 1, this process, its parent, or a record older than SWEEP_DAYS."""
-    from .runners import proc_start, unreaped
+    from .runners import group_left, proc_start, unreaped
     pid = rec.get("pid")
     if type(pid) is not int or not 0 < pid < 2 ** 31 or rec.get("host") != socket.gethostname():
         return None
@@ -236,7 +241,11 @@ def left_running(rec: dict, run_dir: Path) -> tuple[int, bool] | None:
         held = ledger.final_holder(run_dir)
         if not held or held[1].get("by") in (None, "run"):
             return None
-    if not pid_alive(pid) or unreaped(pid):        # Linux: a sub-agent that ended but nobody reaped has ended
+    # #1236: the sub-agent itself ended (or, on Linux, ended and nobody reaped it), but processes it started may still
+    # run in its process group: they count as it. Its number cannot be reused while that group has members, and an
+    # unreaped one still shows its start, so the same two kinds apply; a reaped one has no start left: a guess
+    ended = not pid_alive(pid) or unreaped(pid)
+    if ended and not group_left(pid):
         return None
     sure = _start_matches(rec.get("pid_start"), proc_start(pid))
     if sure is not None:
@@ -248,6 +257,8 @@ def left_running(rec: dict, run_dir: Path) -> tuple[int, bool] | None:
     if os.name == "nt":
         from .stop import _same_image        # a function import: stop imports this module
         return (pid, False) if rec.get("child") and _same_image(pid, rec.get("child")) else None
+    if ended:
+        return pid, False                   # what is left is in the group its number names (group_left above)
     try:
         return (pid, False) if os.getpgid(pid) == pid else None
     except OSError:
@@ -257,9 +268,10 @@ def left_running(rec: dict, run_dir: Path) -> tuple[int, bool] | None:
 LEFT_RUNNING = ("its sub-agent (process {pid}) was still running when this was noticed: end it with `ccx stop {run_id}` "
                 "(only that process and the ones it started), or let it finish, then continue with `ccx resume {run_id}`")
 MAY_BE_LEFT = ("process {pid} was still running when this was noticed and may be its sub-agent (ccx cannot check its start "
-               "here, so it ends nothing): look at it (`tasklist /FI \"PID eq {pid}\"` on Windows, `ps -p {pid} -o "
-               "pid,lstart,command` elsewhere). If it is the sub-agent, end it yourself or let it finish; if it is not, "
-               "continue with `ccx resume {run_id}{skip} --not-agent {pid}`")
+               "here, so it ends nothing): look at it (`tasklist /FI \"PID eq {pid}\"` on Windows, `ps -s {pid} -o "
+               "pid,lstart,command` on Linux (it and what it started), `ps -p {pid} -o pid,lstart,command` "
+               "elsewhere). If it is the sub-agent, end it yourself or let it finish; if it is not, continue with "
+               "`ccx resume {run_id}{skip} --not-agent {pid}`")
 
 
 def left_note(left: tuple[int, bool], run_id: str) -> str:

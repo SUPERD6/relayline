@@ -1713,11 +1713,19 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if capacity_signal:
             oc.kind = "capacity"
         recovered = None
-        if oc.kind in ("timeout", "over_budget", "user_stopped") and not any((oc.usage or {}).values()):
-            # killed before its final usage line: read back what it spent (Claude's stream, Codex's session file)
+        # #1214: a sub-agent that ended mid-run from outside (killed by the system or another program) failed with no
+        # final usage line and no price of its own: read back like a stopped one
+        lost = oc.kind == "error" and bool(oc.started_at) and oc.cost_usd is None
+        if (oc.kind in ("timeout", "over_budget", "user_stopped") or lost) and not any((oc.usage or {}).values()):
+            # killed before its final usage line: read back what it spent (Claude's transcript, Codex's session file)
             sid = oc.session_id or session
-            recovered = recover.partial_usage(cli, sid, so, cwd, since=t0, before=seen.get(sid))
+            ch = child_env.get("CLAUDE_CONFIG_DIR")
+            recovered = recover.partial_usage(cli, sid, so, cwd, since=t0, before=seen.get(sid),
+                                              home=Path(ch).expanduser() if ch else None)
             oc.usage = recovered[0] or oc.usage
+            # #1214, #818: it reached its session and nothing could be read back: what it spent is unknown, not 0
+            if sid and not any((oc.usage or {}).values()):
+                oc.usage = {}
         n = len(record["attempts"])
         (run_dir / f"events.{n}.log").write_text(so, encoding="utf-8")
         timeout_detail = None

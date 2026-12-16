@@ -11,7 +11,9 @@ answers `requested` after a moment, or `stopped` if the run closed by then. The 
 running check is ended with its process tree and recorded with no verdict; a review is not interrupted; the run ends
 as user_stopped (#828). When nothing was left to run it ends finished with stop_requested set instead (#849).
 A run already closed after its ccx process died whose sub-agent is still running (recover.left_running, its start
-checked) has that one process tree ended; one that cannot be checked is only named (#1213).
+checked) has that one process tree ended; one that cannot be checked is only named (#1213). The same two kinds hold for
+a record still `running` whose ccx process is gone (#1233); while that process is there, it holds the child and the
+number is ended as before.
 """
 from __future__ import annotations
 
@@ -206,9 +208,17 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
     preparing = (not parent and not rec.get("ccx_pid") and not rec.get("pid")
                  and not recover._gone(rec, run_dir, time.time()))
     parent = parent or preparing
-    # #1045: never end a process number that is provably not the recorded sub-agent any more (same_process: unknown = ok)
-    killed = (bool(rec.get("pid")) and same_process(rec["pid"], rec.get("pid_start"))
-              and (parent or _same_image(rec["pid"], rec.get("child"))) and kill_tree(rec["pid"]))
+    maybe = None
+    if parent:
+        # #1045: never end a process number that is provably not the recorded sub-agent any more (same_process: unknown
+        # = ok, as its own ccx is there and holds the child)
+        killed = bool(rec.get("pid")) and same_process(rec["pid"], rec.get("pid_start")) and kill_tree(rec["pid"])
+    else:
+        # #1233: its ccx is gone, so nothing vouches for the number any more: #1213's two kinds (recover.left_running).
+        # A start that matches is ended with what it started; a number that only looks like it is named, not ended
+        left = recover.left_running(rec, run_dir)
+        killed = bool(left and left[1]) and kill_tree(left[0])
+        maybe = left[0] if left and not left[1] else None
     if parent:
         # no sub-agent pid: past it (running the check or the review, #828), or not started yet. Nothing here can end
         # that step sooner, so wait only the moment a between-attempts stop needs, then answer
@@ -271,4 +281,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
             # resume command (which stays: JSON readers may use it)
             out["why"] = stopped_hint(rec)
         out["resume"] = f"ccx resume {run_id}"
+    if maybe:
+        note = recover.MAY_BE_LEFT.format(pid=maybe, run_id=run_id, skip="")
+        out["why"] = (out["why"] + "; " if out.get("why") else "") + note
     return out

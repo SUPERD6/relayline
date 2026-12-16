@@ -341,6 +341,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
             group["runs"] += 1
             group["ae"] = round(group["ae"] + r["ae"], 5)
 
+    unknown = sum(1 for r in data["runs"] if ledger.row_cost_unknown(r))     # #1214: not in sub_ae (what is known)
     return {
         "generated": time.strftime("%Y-%m-%d %H:%M"), "days": data["days"], "lead_seen": data["lead_seen"],
         **({"roles": sorted(by_role.values(), key=lambda r: r["role"] or "")} if by_role else {}),
@@ -352,6 +353,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                    "codex_credits": round(sum(by_stream[s]["ae"] for s in STREAMS if s[0] == "codex")
                                           * CREDITS_PER_USD, 1),
                    "runs": nsub, "done_rate": round(done / nsub, 3) if nsub else None,
+                   **({"sub_runs_cost_unknown": unknown} if unknown else {}),
                    "verified": len([r for r in run_rows if r["verdict"] is not None
                                     and not data["soft"].get(r["run_id"])]),
                    "soft_verified": len([r for r in run_rows if data["soft"].get(r["run_id"])]),

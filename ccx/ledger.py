@@ -293,6 +293,10 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     # not written as Infinity / NaN, and no OverflowError (#1158)
     ae = [a["ae_usd"] for a in atts if a.get("ae_usd") is not None and not _bad_num(a["ae_usd"])]
     slim["ae_usd"] = round(sum(ae), 6) if ae else None
+    from .learn import cost_unknown
+    unknown = sum(1 for a in atts if cost_unknown(a))
+    if unknown:              # #1214: attempts whose cost is unknown (ae_usd above leaves them out: a floor, not the sum)
+        slim["ae_unknown"] = unknown
     by: dict[str, float] = {}
     for a in atts:
         if a.get("ae_usd") is not None and not _bad_num(a["ae_usd"]):
@@ -602,7 +606,7 @@ def stats(p: Paths) -> list[dict]:
     agg: dict[tuple, dict] = defaultdict(lambda: {"runs": 0, "done": 0, "escalated": 0,
                                                  "input": 0, "cached": 0, "output": 0,
                                                  "seconds": 0.0, "cost_usd": 0.0, "cost_known": 0,
-                                                 "quota_units": 0.0, "ae_usd": 0.0, "ae_known": 0})
+                                                 "quota_units": 0.0, "ae_usd": 0.0, "ae_known": 0, "unknown": 0})
     for r in rows(p):
         if r.get("type"):
             continue
@@ -617,6 +621,7 @@ def stats(p: Paths) -> list[dict]:
         if r.get("ae_usd") is not None and not _bad_num(r["ae_usd"]):
             a["ae_usd"] += r["ae_usd"]
             a["ae_known"] += 1
+        a["unknown"] += row_cost_unknown(r)
         if r.get("cost_usd") is not None and not _bad_num(r["cost_usd"]):
             a["cost_usd"] += r["cost_usd"]
             a["cost_known"] += 1
@@ -629,8 +634,15 @@ def stats(p: Paths) -> list[dict]:
                     "avg_output": a["output"] // n, "avg_seconds": round(a["seconds"] / n, 1),
                     "cost_usd": round(a["cost_usd"], 4) if a["cost_known"] else None,
                     "ae_usd": round(a["ae_usd"], 6) if a["ae_known"] else None,
-                    "quota_units": round(a["quota_units"], 6)})
+                    "quota_units": round(a["quota_units"], 6), "cost_unknown_runs": a["unknown"]})
     return out
+
+
+def row_cost_unknown(r: dict) -> bool:
+    """#1214: some of this run's cost is unknown: an attempt of it (`ae_unknown`, rows written since), or, for an older
+    row, the row itself by learn.cost_unknown. Its ae_usd counts only the rest."""
+    from .learn import cost_unknown
+    return bool(r.get("ae_unknown")) or cost_unknown(r)
 
 
 REPAIR_LOCK_TIMEOUT = 10.0     # seconds `repair --apply` waits for the ledger lock before leaving the ledger alone
