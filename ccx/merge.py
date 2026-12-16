@@ -409,6 +409,9 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         out.pop("check", None)
         out.pop("kind", None)
         out.pop("hint", None)
+        # #1134: a piece has no run record of its own, and the merged run's assessment describes another check and
+        # the whole run: none here (its headline reads its own fields, as before); a spun-off piece has its run's
+        out.pop("assessment", None)
         if x.get("check"):
             c = x["check"]
             out["check"] = {"cmd": c["cmd"], "passed": c["passed"], "exit": c["exit"]}
