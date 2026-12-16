@@ -991,9 +991,9 @@ def _check_doubt(cmd: str, cwd: Path) -> dict:
     return {"weak": f"{g['wrong']}/{g['judged']} passed but judged wrong", "note": ledger.WEAK_CHECK_NOTE}
 
 
-def _git(cwd: Path, *args: str) -> tuple[int, str]:
+def _git(cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]:
     r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       stdin=subprocess.DEVNULL, env=real_objects())
+                       stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
     return r.returncode, r.stdout.strip()
 
 
@@ -1094,18 +1094,33 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
         pass
 
 
-def full_tree(cwd: Path) -> str | None:
+def full_tree(cwd: Path, timeout: float | None = None) -> str | None:
     """A git tree object of the working tree as it is now, new untracked files included, built in a throwaway index:
     the real index, the files and HEAD stay as they are. Left out: .gitignore'd files, and every `.ccx/` folder (an
     untracked one is absent, a tracked file there keeps its indexed version). None when git can't answer. Used by
     [review] fix_rereview = "focus" (end.json) and by the L2 merge's checked_tree (#1054); undo.json is never touched
-    by it."""
+    by it.
+
+    `timeout` (seconds, for all of its git calls together): past it the running git is ended (subprocess.run kills
+    it), the throwaway index is removed and the answer is None. The default waits as long as git takes."""
     import shutil
     import tempfile
-    rc, top = _git(cwd, "rev-parse", "--show-toplevel")
-    if rc != 0 or not top:
+    deadline = None if timeout is None else time.monotonic() + timeout
+
+    def left() -> float | None:
+        if deadline is None:
+            return None
+        rest = deadline - time.monotonic()
+        if rest <= 0:
+            raise subprocess.TimeoutExpired("git", timeout)
+        return rest
+    try:
+        rc, top = _git(cwd, "rev-parse", "--show-toplevel", timeout=left())
+        if rc != 0 or not top:
+            return None
+        rc, real = _git(Path(top), "rev-parse", "--git-path", "index", timeout=left())
+    except subprocess.TimeoutExpired:
         return None
-    rc, real = _git(Path(top), "rev-parse", "--git-path", "index")
     d = tempfile.mkdtemp(prefix="ccx-tree-")
     try:
         idx = Path(d) / "index"
@@ -1119,14 +1134,14 @@ def full_tree(cwd: Path) -> str | None:
 
         def g(*args: str) -> tuple[int, str]:
             r = subprocess.run([exe_path("git"), *args], cwd=top, capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", stdin=subprocess.DEVNULL, env=env)
+                               errors="replace", stdin=subprocess.DEVNULL, env=env, timeout=left())
             return r.returncode, r.stdout.strip()
         # the glob alone: a literal ":(exclude).ccx" makes `git add` exit 1 when .ccx/ is ignored (#1054)
         if g("add", "-A", "--", ".", ":(exclude,glob)**/.ccx/**")[0] != 0:
             return None
         rc, tree = g("write-tree")
         return tree if rc == 0 and tree else None
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return None
     finally:
         shutil.rmtree(d, ignore_errors=True)

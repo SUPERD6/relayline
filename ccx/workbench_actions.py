@@ -12,16 +12,18 @@ unknown and nothing is retried.
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 import threading
 import time
 from pathlib import Path
 
-from . import ability, board, ledger, queue, ui, verdicts, workbench, workspace
+from . import ability, archive, board, ledger, queue, ui, verdicts, workbench, workspace
 
 ACTIONS = ("reply", "accept", "reject")
 PENDING_MAX = 20
+TREE_TIMEOUT_S = 60          # comparing the working tree: past this, git is ended and the tree counts as unknown
 _KEY = re.compile(r"[0-9a-f]{32}")
 
 
@@ -42,11 +44,12 @@ class Invalid(ValueError):
 
 
 class Unconfirmed(RuntimeError):
-    """A write may have happened but could not be read back. Never retried: look at the records first."""
+    """A write may have happened but could not be read back. Never retried: look at the records first.
+    `code` is receipt_unknown, or queue_not_updated when the run's verdict is written and its queue item is not."""
 
-    def __init__(self, detail: str = ""):
-        super().__init__(detail or "receipt_unknown")
-        self.detail = detail
+    def __init__(self, detail: str = "", code: str = "receipt_unknown", **info):
+        super().__init__(detail or code)
+        self.detail, self.code, self.info = detail, code, info
 
 
 def _request(body: dict) -> tuple[str, str, str, str, str]:
@@ -77,7 +80,7 @@ def _tree(record: dict, end: str | None) -> tuple[str | None, str]:
         return None, "n/a"
     delivered = record.get("checked_tree") or end
     cwd = Path(str(record.get("cwd") or ""))
-    now = workspace.full_tree(cwd) if cwd.is_absolute() and cwd.is_dir() else None
+    now = workspace.full_tree(cwd, timeout=TREE_TIMEOUT_S) if cwd.is_absolute() and cwd.is_dir() else None
     if not now or not isinstance(delivered, str) or not delivered:
         return now, "unknown"
     return now, "same" if now == delivered else "changed"
@@ -94,7 +97,7 @@ def _note_why(row: dict, action: str, version: str) -> str | None:
 
 
 def _command(entry: workbench.Entry, action: str, reason: str) -> str:
-    """The command that writes the same records, shown in the preview (not run)."""
+    """The command that writes the same kind of record, shown in the preview (not run); the note goes in --note."""
     row = entry.row
     if action == "reply":
         return f"ccx reply {row['message_id']} --cwd {ui._q(str(entry.root))}"
@@ -104,12 +107,24 @@ def _command(entry: workbench.Entry, action: str, reason: str) -> str:
     return f"ccx verify {row['run_id']} --ok {ok}" + (f" --reason {reason}" if reason else "")
 
 
-def _writes(entry: workbench.Entry, action: str) -> list[str]:
+def _writes(p, entry: workbench.Entry, action: str) -> list[str]:
     if action == "reply":
         return ["board"]
     rec = entry.record or {}
     return ["run", "ledger", *(["checkpoint"] if rec.get("task") and rec.get("step") else []),
-            *(["queue"] if entry.item else [])]
+            *(["queue"] if entry.item else []), *(["archive"] if _archives(p, rec) else [])]
+
+
+def _archives(p, rec: dict) -> bool:
+    """Whether a verdict will archive the run's session (sessions.archive = after_run, archive.after_run): read only.
+    A verdict makes a run final, so only the setting and the record's own exclusions are left to check."""
+    try:
+        return (archive.mode(p) == "after_run" and os.environ.get("CCX_NO_AUTO_ARCHIVE") != "1"
+                and bool(rec.get("session_id")) and not rec.get("ephemeral")
+                and not str(rec.get("label") or "").startswith(archive.KEEP_LABELS)
+                and rec.get("run_id") not in archive.archived_ids(p))
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
 
 
 def _queue_busy(root: Path) -> bool:
@@ -142,6 +157,8 @@ class Clerk:
         key, revision, action, text, reason = _request(body)
         entry, name = self._find(key, revision, action)
         row, rec = entry.row, entry.record or {}
+        if reason and entry.item:
+            raise Invalid("bad_request")       # `ccx q done` has no reason: a queue piece is returned without one
         tree, version = _tree(rec, entry.end) if action == "accept" else (None, "n/a")
         why = _note_why(row, action, version)
         if why and not text:
@@ -162,7 +179,8 @@ class Clerk:
                 "path": str(entry.root), "title": row["title"], "status": row["status"], "run_id": row.get("run_id"),
                 "queue_id": row.get("queue_id"), "thread": row.get("thread"), "message_id": row.get("message_id"),
                 "to": row.get("to"), "text": text, "reason": reason, "version": version, "note_why": why,
-                "writes": _writes(entry, action), "starts_agent": False, "cmd": _command(entry, action, reason)}
+                "writes": _writes(self.p, entry, action), "starts_agent": False,
+                "cmd": _command(entry, action, reason)}
 
     def confirm(self, body: dict) -> dict:
         nonce = body.get("nonce") if set(body) == {"nonce"} else None
@@ -171,7 +189,8 @@ class Clerk:
         with self.lock:
             job = self.pending.get(nonce)
             if job is None:
-                raise Refused("expired")
+                # Never seen, or cleared after its time: it may have been written before, so never say it was not.
+                raise Refused("stale")
             if job["state"] == "done":
                 return {**job["receipt"], "repeat": True}    # the same click again: the first answer, no new write
             if job["state"] == "running":
@@ -219,14 +238,15 @@ class Clerk:
             # so the same folder), so nothing moves between the last check and the write.
             tree, _ = _tree(job["where"], job["end"])
         entry, _ = self._find(job["key"], job["revision"], action)
+        if job["until"] < time.time():
+            raise Refused("expired")
         if action == "reply":
             return self._reply(entry, job)
         if entry.item and _queue_busy(entry.root):
             raise Refused("queue_busy")
         if action == "accept" and job["version"] != "n/a" and tree != job["tree"]:
-            raise Refused("workspace_changed")
-        if job["until"] < time.time():
-            raise Refused("expired")
+            # compared at the preview, not now (git too slow or gone): that is not "unchanged"
+            raise Refused("workspace_unknown" if tree is None else "workspace_changed")
         return self._verdict(entry, job)
 
     def _log(self, what: dict) -> None:
@@ -240,8 +260,9 @@ class Clerk:
         seen = [m["id"] for m in entry.messages]
 
         def guard(es):     # inside board.post's lock: a message `ccx reply` or another window added meanwhile
-            now = [e.get("id") for e in es if e.get("thread") == row["thread"] and e.get("kind") != "run"]
-            if now != seen or sum(e.get("id") == row["message_id"] for e in es) != 1:
+            shown = workbench.thread_messages(es)       # the same lines the list was built from
+            now = [e["id"] for e in shown if e["thread"] == row["thread"]]
+            if now != seen or sum(e["id"] == row["message_id"] for e in shown) != 1:
                 raise Refused("changed", now=None)
 
         sent = board.post(entry.root, "user", row["to"], job["text"], thread=row["thread"],
@@ -271,7 +292,9 @@ class Clerk:
             with queue._lock(root):
                 now = queue.load(root)["items"].get(item["id"]) or {}
                 if any(now.get(k) != item.get(k) for k in ("run", "live", "status", "verdict", "worktree")):
-                    raise Unconfirmed("the run's verdict is written; the queue item changed meanwhile and was not")
+                    raise Unconfirmed("the run's verdict is written; the queue item changed meanwhile and was not",
+                                      code="queue_not_updated", queue_id=item["id"], run_id=rid,
+                                      cmd=f"ccx q done {item['id']} --ok {int(ok)} --cwd {ui._q(str(root))}")
                 fields = {"status": "done" if ok else "failed", "verdict": ok, **({"why": None} if now.get("why") else {})}
                 queue._append(root, {"ev": "update", "id": item["id"], **fields})
             out["closed_parents"] = queue.close_parents(root)

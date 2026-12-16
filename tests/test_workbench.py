@@ -628,7 +628,7 @@ def test_a_record_that_changed_after_the_preview_is_not_written(tmp_path, desk, 
     assert e.value.code == "changed" and e.value.info["now"]["status"] in ("history", "conflict")
     with pytest.raises(Refused, match="changed"):
         clerk.confirm({"nonce": reply["nonce"]})
-    with pytest.raises(Refused, match="expired"):                       # a refused confirmation is spent
+    with pytest.raises(Refused, match="stale"):                         # a refused confirmation is spent
         clerk.confirm({"nonce": accept["nonce"]})
     assert "verdict" not in ledger.load_run(desk.p, "first")
     assert len(board.entries(root)) == 2
@@ -692,8 +692,9 @@ def test_confirmations_expire_and_are_used_once(tmp_path, desk, clerk):
     row = _find(desk, run_id="receipt")
     old = clerk.prepare(_job(row))
     clerk.pending[old["nonce"]]["until"] = 0
-    for body in ({"nonce": old["nonce"]}, {"nonce": "never-issued"}):
-        with pytest.raises(Refused, match="expired"):
+    for body, code in (({"nonce": old["nonce"]}, "expired"), ({"nonce": old["nonce"]}, "stale"),
+                       ({"nonce": "never-issued"}, "stale")):
+        with pytest.raises(Refused, match=code):
             clerk.confirm(body)
     for body in ({}, {"nonce": 5}, {"nonce": "x", "text": "more"}, {"nonce": "x" * 65}):
         with pytest.raises(Invalid):
@@ -778,7 +779,7 @@ def test_workbench_writes_over_http_keep_the_overviews_request_checks(tmp_path, 
         assert _wb_post(srv, "confirm", {"nonce": preview["nonce"]})[1]["repeat"] is True
         status, refused = _wb_post(srv, "prepare", body)                # answered now: not offered
         assert status == 409 and refused["error"] == "changed" and refused["now"]["status"] == "answered"
-        assert _wb_post(srv, "confirm", {"nonce": "nope"}) == (409, {"error": "expired"})
+        assert _wb_post(srv, "confirm", {"nonce": "nope"}) == (409, {"error": "stale"})
         assert len(board.entries(root)) == 2
     finally:
         srv.stop()
@@ -826,6 +827,19 @@ def test_demo_workbench_practises_all_three_inside_the_demo_folder(tmp_path, mon
         t.join(5)
     assert {**_files(outside), **{f: f.stat().st_mtime_ns for f in tmp_path.iterdir()}} == before
     assert _files(p.hub) != hub                                         # the three writes went to the demo hub
+
+
+def test_demo_workbench_in_a_reused_folder_starts_again(tmp_path, monkeypatch):
+    for key in ("CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR", "DSH_HOME", "CCX_HUB"):
+        monkeypatch.setenv(key, str(tmp_path / "outside" / key))
+    base = tmp_path / "demo"
+
+    def seeded():
+        p = demo.build(base)                                            # `ccx demo --workbench --dir` again
+        demo.seed_workbench(p)
+        docs = base / "projects" / demo.DOCS
+        return sorted(d.name for d in p.runs.iterdir()), len(board.entries(docs))
+    assert seeded() == seeded()
 
 
 # ---------------------------------------------------------------- the server: opt-in, its own routes, overview unchanged
@@ -945,6 +959,168 @@ def test_workbench_cannot_export(tmp_path, capsys):
     assert "--workbench" in capsys.readouterr().err
 
 
+# ---------------------------------------------------------------- review round 1 (#1189)
+def _queued(desk, root, rid="receipt", **kw):
+    _run(desk.p, root, rid, check={"passed": True}, **kw)
+    queue.add(root, "piece", "brief")
+    queue.update(root, "q1", status="done", run=rid)
+    return _find(desk, run_id=rid)
+
+
+def test_a_queue_piece_is_returned_without_a_reason(tmp_path, desk, clerk):
+    row = _queued(desk, tmp_path / "work")
+    with pytest.raises(Invalid, match="bad_request"):                  # `ccx q done` cannot write a reason
+        clerk.prepare({**_job(row, "reject", "redo the totals"), "reason": "wrong"})
+    preview = clerk.prepare(_job(row, "reject", "redo the totals"))
+    assert preview["reason"] == "" and "--reason" not in preview["cmd"]
+
+
+def test_the_tree_comparison_has_a_time_limit_and_cleans_up(tmp_path, monkeypatch):
+    import sys
+    import tempfile
+    root = tmp_path / "work"
+    root.mkdir()
+    _git(root, "init", "-q")
+    (root / "a.txt").write_text("one\n", "utf-8")
+    started, made = tmp_path / "git-add.pid", []
+    real_run, real_mkdtemp = workspace.subprocess.run, tempfile.mkdtemp
+
+    def slow_add(cmd, *a, **kw):            # `git add` that never finishes: it must be ended, not waited for
+        if "add" in cmd:
+            cmd = [sys.executable, "-c", f"import os,time; open({str(started)!r},'w').write(str(os.getpid())); "
+                                         "time.sleep(60)"]
+        return real_run(cmd, *a, **kw)
+
+    monkeypatch.setattr(workspace.subprocess, "run", slow_add)
+    monkeypatch.setattr(tempfile, "mkdtemp", lambda *a, **kw: made.append(real_mkdtemp(*a, **kw)) or made[-1])
+    t0 = time.monotonic()
+    assert workspace.full_tree(root, timeout=3) is None
+    assert time.monotonic() - t0 < 20 and started.is_file()
+    from ccx.runners import pid_alive
+    assert not pid_alive(int(started.read_text("utf-8")))               # the slow git was ended
+    assert made and not Path(made[0]).exists()                         # and the throwaway index removed
+    monkeypatch.setattr(workspace.subprocess, "run", real_run)
+    assert workspace.full_tree(root) and workspace.full_tree(root, timeout=60) == workspace.full_tree(root)
+
+
+def test_a_tree_that_cannot_be_compared_at_confirm_is_refused(tmp_path, desk, clerk, monkeypatch):
+    root = tmp_path / "work"
+    _run(desk.p, root, mode="write", check={"passed": True}, checked_tree="abc")
+    asked = []
+    monkeypatch.setattr(workspace, "full_tree", lambda cwd, timeout=None: asked.append(timeout) or
+                        ("abc" if len(asked) == 1 else None))           # git answers at the preview, not later
+    preview = clerk.prepare(_job(_find(desk, run_id="receipt"), text=""))
+    assert preview["version"] == "same"
+    with pytest.raises(Refused, match="workspace_unknown"):
+        clerk.confirm({"nonce": preview["nonce"]})
+    assert asked == [workbench_actions.TREE_TIMEOUT_S] * 2 and "verdict" not in ledger.load_run(desk.p, "receipt")
+
+
+def test_a_spent_confirmation_cleared_later_never_reads_as_unwritten(tmp_path, desk, clerk):
+    _run(desk.p, tmp_path / "work", check={"passed": True})
+    _run(desk.p, tmp_path / "other", "other", check={"passed": True})
+    done = clerk.prepare(_job(_find(desk, run_id="receipt")))
+    clerk.confirm({"nonce": done["nonce"]})
+    clerk.pending[done["nonce"]]["until"] = 0
+    clerk.prepare(_job(_find(desk, run_id="other")))                    # a later preview clears old confirmations
+    assert done["nonce"] not in clerk.pending
+    with pytest.raises(Refused) as e:
+        clerk.confirm({"nonce": done["nonce"]})
+    assert e.value.code == "stale"                                      # "look at the records", not "nothing written"
+
+
+def test_a_verdict_written_while_its_queue_piece_moved_says_which_half(tmp_path, desk, clerk, monkeypatch):
+    root = tmp_path / "work"
+    row = _queued(desk, root)
+    preview = clerk.prepare(_job(row))
+    real = verdicts.verify
+
+    def verify_then_move(*a, **kw):          # another process rebinds the piece between the two writes
+        out = real(*a, **kw)
+        queue.update(root, "q1", worktree="elsewhere")
+        return out
+
+    monkeypatch.setattr(verdicts, "verify", verify_then_move)
+    with pytest.raises(Unconfirmed) as e:
+        clerk.confirm({"nonce": preview["nonce"]})
+    assert e.value.code == "queue_not_updated" and e.value.info["queue_id"] == "q1"
+    assert e.value.info["cmd"].startswith("ccx q done q1 --ok 1 --cwd ")
+    assert ledger.load_run(desk.p, "receipt")["verdict"]["ok"] is True
+    assert queue.load(root)["items"]["q1"].get("verdict") is None
+
+
+def test_a_reply_expiring_while_waiting_for_the_lock_is_not_written(tmp_path, desk, clerk, monkeypatch):
+    root = tmp_path / "work"
+    _run(desk.p, root)
+    board.post(root, "codex:aa", "all", "@person which file?", "topic")
+    preview = clerk.prepare(_job(_find(desk, source="message"), "reply", "the second one"))
+    real = clerk._find
+
+    def late(*a):                            # the lock came after the confirmation's time ran out
+        clerk.pending[preview["nonce"]]["until"] = 0
+        return real(*a)
+
+    monkeypatch.setattr(clerk, "_find", late)
+    with pytest.raises(Refused, match="expired"):
+        clerk.confirm({"nonce": preview["nonce"]})
+    assert len(board.entries(root)) == 1
+
+
+def test_a_broken_line_in_a_thread_does_not_block_replies(tmp_path, desk, clerk):
+    root = tmp_path / "work"
+    _run(desk.p, root)
+    asked = board.post(root, "codex:aa", "all", "@person which file?", "topic")
+    with open(root / ".ccx" / "board.jsonl", "a", encoding="utf-8") as fh:  # no addressee: the list skips it
+        fh.write(json.dumps({"id": asked["id"] + 1, "thread": "topic", "from": "codex:aa", "text": "x"}) + "\n")
+    preview = clerk.prepare(_job(_find(desk, source="message"), "reply", "the second one"))
+    assert clerk.confirm({"nonce": preview["nonce"]})["posted"]["reply_to"] == asked["id"]
+
+
+def test_a_folder_that_cannot_be_resolved_keeps_the_page(tmp_path, desk, monkeypatch):
+    from ccx import workbench, workbench_history
+    _linked(tmp_path / "repo", "loop")
+    (tmp_path / "repo" / ".git" / "HEAD").parent.mkdir(parents=True, exist_ok=True)
+    _run(desk.p, tmp_path / "repo" / ".claude" / "worktrees" / "loop", "looped", check={"passed": True})
+
+    def loop(_):
+        raise RuntimeError("Symlink loop")   # what Path.resolve raises on a symlink loop in 3.11 and 3.12
+    monkeypatch.setattr(workbench_history, "_owner", loop)
+    srv = ui.UI(desk.p, idle_s=60, workbench=True)
+    t = _serve(srv)
+    try:
+        status, data = get(srv, "/api/workbench")[:2]
+        assert status == 200 and [r["run_id"] for r in data["tasks"]] == ["looped"]
+        assert data["projects"][0]["path"].endswith("loop")
+    finally:
+        srv.stop()
+        t.join(5)
+    assert workbench._group(tmp_path) == tmp_path
+
+
+def test_rows_carry_the_folder_their_queue_and_board_live_in(tmp_path, desk):
+    main = tmp_path / "repo"
+    (main / ".git").mkdir(parents=True)
+    tree = _linked(main, "feature")
+    _run(desk.p, tree, "in-tree")
+    row = _find(desk, run_id="in-tree")
+    assert row["home"] == str(tree.resolve()) and row["home"] != _find_project(desk, row)["path"]
+
+
+def _find_project(desk, row):
+    return next(p for p in desk.snapshot()["projects"] if p["key"] == row["project"])
+
+
+def test_the_preview_says_when_a_verdict_archives_the_session(tmp_path, desk, clerk, monkeypatch):
+    _run(desk.p, tmp_path / "work", check={"passed": True}, session_id="s-1")
+    row = _find(desk, run_id="receipt")
+    assert "archive" not in clerk.prepare(_job(row))["writes"]           # tests switch auto-archiving off
+    monkeypatch.delenv("CCX_NO_AUTO_ARCHIVE")
+    assert clerk.prepare(_job(row))["writes"][-1] == "archive"          # sessions.archive = after_run (default)
+    from ccx import archive
+    monkeypatch.setattr(archive, "mode", lambda p: "off")
+    assert "archive" not in clerk.prepare(_job(row))["writes"]
+
+
 # ---------------------------------------------------------------- linked Git worktrees
 def _linked(main, name, broken=False):
     """A folder made by `git worktree add`: its `.git` file points into the main repository's `.git/worktrees`."""
@@ -1060,7 +1236,18 @@ def test_workbench_in_browser_replies_accepts_and_returns_only_on_confirm(tmp_pa
         # Accept: the preview shows the equivalent command; the confirmation records the verdict.
         open_task(keys["one"])
         assert "ccx verify one --ok 1" in preview("accept", "read the result")
-        b.evaluate("document.querySelector('#commit').click()")
+        from ccx import ability
+        hold = ability._lock(desk.p, name="workbench.lock")              # another window is writing: this one waits
+        hold.__enter__()
+        try:
+            b.evaluate("document.querySelector('#commit').click()")
+            b.wait_for("document.querySelector('#cancel').disabled")
+            for kind in ("keyDown", "keyUp") * 2:                           # Esc twice while it writes
+                b.call("Input.dispatchKeyEvent", {"type": kind, "key": "Escape", "code": "Escape",
+                                                  "windowsVirtualKeyCode": 27})
+            assert b.evaluate("document.querySelector('#confirm').open")
+        finally:
+            hold.__exit__(None, None, None)
         b.wait_for("!document.querySelector('#confirm').open")
         assert json.loads((desk.p.runs / "one" / "run.json").read_text(encoding="utf-8"))["verdict"]["ok"] is True
         # Return, overtaken: another writer records a verdict after the preview; the page writes nothing and says so.

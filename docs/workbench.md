@@ -35,7 +35,8 @@ there is written in that folder too. The server stops on its own after the page 
   name and path filter; projects with no recent task fold into one line until you open it (the filter still finds
   them). A linked Git worktree (made by `git worktree add`) shows under its repository, not as a project of its own;
   its queue and board stay its own, and replies and verdicts are written there. A broken `.git` file keeps that
-  folder apart. `--project` includes the project's linked worktrees. Progress counts recorded human acceptances among the visible work items; messages, superseded
+  folder apart. `--project` includes the project's linked worktrees; pointed at a worktree, it shows its repository and the
+  repository's other worktrees too. Progress counts recorded human acceptances among the visible work items; messages, superseded
   attempts and split parent items are not counted. Queue entries and open questions can be older than the run window.
 - **Middle: tasks.** Search by title, agent, model, run ID, queue ID or project path. Two tasks with the same title
   stay separate. On a narrow screen, choose a project first, then a task. Reloading the tab keeps the selection.
@@ -49,23 +50,29 @@ An item that waits for you shows a text box and its buttons: **Preview reply** u
 that waits for nobody, such as one agent's note to another, also offers a reply, marked as not waiting for you); **Preview
 accept** and **Preview return** under a delivery (only those its status allows: a failed check can be returned, not
 accepted). A preview writes nothing. The server reads the records again and answers exactly what it would write:
-the project, the item, to whom, your text, what happens (the records it touches), that no agent starts, and the
-command that writes the same records. The confirmation lasts 2 minutes and works once; pressing it again shows the
-first answer and writes nothing more.
+the project, the item, to whom, your text, what happens (the records it touches, and whether the run's session is
+archived: `sessions.archive = after_run`, the default), that no agent starts, and a command of the same kind (your
+text goes in separately). The confirmation lasts 2 minutes and works once; pressing it again shows the first answer
+and writes nothing more. A confirmation the server no longer knows (cleared after its time) is answered with "look at
+the records first", never with "nothing was written".
 
-| Action | Writes the same as | Notes |
+| Action | Same kind of record as | Notes |
 |---|---|---|
 | Reply | `ccx reply <id>` (one board message, `from: user`, `via: ui`, `reply_to` that question) | The receipt says the reply is on the board; whether the agent has read it is unknown. It answers that question only (see [board](board.md#seeing-it-and-answering-in-ccx-ui)). |
 | Accept | `ccx verify <run> --ok 1`, or `ccx q done <id> --ok 1` for a queue piece | Needs your note when no check of ccx's own passed, or when the working tree now is not the one that was checked (or cannot be compared). |
-| Return | `ccx verify <run> --ok 0`, or `ccx q done <id> --ok 0` | Needs a note (what should change); a reason (unfinished, wrong, changed too much, other) is optional. No rework is started. |
+| Return | `ccx verify <run> --ok 0`, or `ccx q done <id> --ok 0` | Needs a note (what should change); a reason (unfinished, wrong, changed too much, other) is optional for a run, and not offered for a queue piece (`ccx q done` has none). No rework is started. |
 
 Before it writes, the server takes a lock on the hub (one workbench write at a time, across tabs and servers) and
 reads everything again. It refuses, writes nothing and keeps your draft when anything moved since the preview: a newer
 attempt at the step, another session on the checkpoint step, a different queue binding, an answer or a new message in
 the thread, a verdict from another window or the command line, or (accepting a run that wrote files) a different
-working tree. It also refuses while a `ccx q run` is working on the item's queue. A board reply is checked once more
+working tree. Comparing the working tree has a 60-second limit: past it git is ended and the tree counts as
+"cannot be compared" (accepting then needs your note), and a tree compared at the preview that cannot be compared at
+the confirmation refuses the write. It also refuses while a `ccx q run` is working on the item's queue. A board reply is checked once more
 inside the board's own lock. After writing it reads the records back; when it cannot, the page says it cannot tell
-whether the write happened and to look at the records (`ccx show`, `ccx board`) first, and it never retries.
+whether the write happened and to look at the records (`ccx show`, `ccx board`) first, and it never retries. When
+the run's verdict was written and its queue piece changed meanwhile, it says so and shows the `ccx q done` command to
+run once you have looked at the queue.
 
 What is not covered: a `ccx verify` typed in a terminal at the same moment as a workbench confirmation is not held
 off (only other workbench windows are). Each write adds one line to `<hub>/ccx/ui-actions.jsonl` (what and which

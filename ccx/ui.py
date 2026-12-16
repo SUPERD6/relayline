@@ -3066,7 +3066,7 @@ class UI:
                 except Invalid as e:
                     code, out = 400, {"error": e.code, **e.info}
                 except Unconfirmed as e:          # a write may have happened: the page says to look, never retries
-                    code, out = 500, {"error": "receipt_unknown", "detail": e.detail[:200]}
+                    code, out = 500, {"error": e.code, "detail": e.detail[:200], **e.info}
                 except Exception as e:  # noqa: BLE001 — prepare writes nothing: an odd record answers 500
                     code, out = 500, {"error": "server", "detail": f"{type(e).__name__}"[:200]}
                 return self._send(code, json.dumps(out, ensure_ascii=True, allow_nan=False, default=str).encode("utf-8"))

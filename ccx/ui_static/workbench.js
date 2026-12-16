@@ -128,10 +128,14 @@
              "This record changed after the preview (a newer attempt, another window, a new message). Nothing was written and your draft is kept: check the latest record and preview again if needed."],
     workspace_changed:["预览之后工作区里的文件变了。什么也没写。请重新预览，看清现在的版本再决定。",
                        "Files in the workspace changed after the preview. Nothing was written. Preview again to see the current version."],
+    workspace_unknown:["预览时比较过工作区，确认时没法再比较（git 没在时限内回答）。什么也没写。请重新预览。",
+                       "The workspace was compared at the preview but could not be compared now (git did not answer in time). Nothing was written: preview again."],
     queue_busy:["这个队列正在运行（ccx q run）。等它停下再验收或退回，免得和它同时写。什么也没写。",
                 "This queue is running (ccx q run). Decide after it stops so the two do not write at once. Nothing was written."],
     expired:["这次确认已过期或已经用过（预览后 2 分钟内有效）。什么也没写，请重新预览。",
              "This confirmation expired or was already used (it lasts 2 minutes). Nothing was written: preview again."],
+    stale:["这个预览已失效。它之前可能已经写过：请先看记录（刷新后看这条的状态），需要的话再重新预览。",
+           "This preview is no longer valid. It may have been written before: check the records first (refresh), then preview again if needed."],
     in_progress:["这次确认正在写入，请稍等。","This confirmation is being written. Please wait."],
     busy:["另一个窗口正在写入。什么也没写，请过几秒再试。","Another window is writing. Nothing was written: try again in a few seconds."],
     too_many:["没确认的预览太多。先确认或取消一些，过两分钟再试。","Too many open previews. Confirm or cancel some, or wait two minutes."],
@@ -140,6 +144,8 @@
     note_required:["验收前请写下你核对了什么。","Before accepting, write what you checked."],
     bad_request:["请求格式不对，什么也没写。请刷新页面再试。","The request was malformed. Nothing was written: refresh and try again."],
     origin:["只能从这个页面写。请从启动命令给出的链接打开。","Writes only come from this page. Open the link from the launch command."],
+    queue_not_updated:["决定已写进运行记录，队列条目没更新：写入时它被别的地方改了。先看队列现在的状态，需要的话运行下面这条命令。",
+                       "The verdict is in the run record; the queue item was not updated (something else changed it meanwhile). Look at the queue first, then run this command if needed."],
     receipt_unknown:["没法确认写没写成。请先看记录（刷新后看这条的状态，或在命令行用 ccx show、ccx board 查），不要直接再点一次。",
                      "Cannot confirm whether this was written. Check the records first (refresh, or ccx show / ccx board): do not just press it again."]
   };
@@ -415,7 +421,7 @@
     box.append(field,input,hint);
     if (draft.text && draft.revision!==r.revision)
       box.append(dom("p","small",t("你写草稿之后这条记录有了变化。预览前请先看一眼最新内容。","This record changed after you began the draft. Check the latest before previewing.")));
-    if (!msg && r.actions.includes("reject")) {
+    if (!msg && r.actions.includes("reject") && !r.queue_id) {      // `ccx q done` has no reason
       const reason = dom("select"); reason.id = "reason";
       reason.setAttribute("aria-label",t("退回原因（可不选）","Reason for returning (optional)"));
       for (const [key,zh,en] of [["","退回原因：不选","Reason for returning: none"],["unfinished","没做完","Unfinished"],
@@ -585,8 +591,10 @@
   function render(r, target) {
     const p=projectOf(r.project);
     const crumb=dom("div","crumb");
-    const path=span(p.name+(r.thread?" / "+r.thread:""),"small"); path.title=p.path; crumb.append(path);
-    crumb.append(copyButton(t("复制路径","Copy path"),p.path));
+    // The folder this record lives in (its queue and board): a linked worktree's own, not its repository's.
+    const home=r.home || p.path;
+    const path=span(p.name+(r.thread?" / "+r.thread:""),"small"); path.title=home; crumb.append(path);
+    crumb.append(copyButton(t("复制路径","Copy path"),home));
     const top=dom("div","rowtop"); top.append(badge(r.status),dom("time","",date(r.at,true)));
     const worker=name(r.worker), who=span(null,"person"), by=dom("div","byline");
     who.append(span(worker[0]?.toUpperCase(),"avatar "+(r.worker?.startsWith("claude")?"warm":"blue")),span(worker));
@@ -640,6 +648,7 @@
     try {
       const p = await request(api+"/prepare",{key:r.key, revision:r.revision, action, text, reason});
       job = {preview:p, row:r}; showPreview(p);
+      drafts.set(r.key,{...drafts.get(r.key), revision:r.revision});   // previewed against this version
     } catch(e) {
       notes.set(r.key,{text:writeError(e), kind:"bad"});
       panel();
@@ -671,15 +680,16 @@
       run:ok ? t("运行记录里记下：验收。","Records your verdict on the run: accepted.") : t("运行记录里记下：退回。","Records your verdict on the run: returned."),
       ledger:t("账本记一行，之后选模型时会参考。","Adds a line to the ledger, which later model choices learn from."),
       checkpoint:ok ? t("任务进度里这一步标为完成。","Marks this step done in the task checkpoint.") : t("任务进度里这一步标为失败。","Marks this step failed in the task checkpoint."),
+      archive:t("按设置（sessions.archive = after_run）归档这次运行的会话。","Archives the run's session (sessions.archive = after_run)."),
       queue:ok ? t("队列里这一块标为完成，依赖它的块可以开始。","Marks the queue item done: items that depend on it can start.") :
                  t("队列里这一块标为失败，依赖它的块会被挡住。","Marks the queue item failed: items that depend on it are held.")};
     for (const w of p.writes) effects.append(dom("li","",said2[w] || w));
     if (p.action==="reject") effects.append(dom("li","",t("不会自动派返工。","No rework is started.")));
     effects.append(dom("li","",t("不会启动任何助手，不花钱。","Starts no agent and costs nothing.")));
     const what = dom("div","data"); what.append(span(t("会发生什么","What happens"),"small"), effects); box.append(what);
-    box.append(line(t("等同命令","Same as"),p.cmd,true),
-      dom("p","small",t("写的记录和这条命令相同（这里不会运行它）。确认在 "+Math.round(p.ttl_s/60)+" 分钟内有效。",
-        "Writes the same records as this command (it is not run). The confirmation lasts "+Math.round(p.ttl_s/60)+" minutes.")));
+    box.append(line(t("同类命令","Same kind as"),p.cmd,true),
+      dom("p","small",t((reply ? "回复内容" : "说明")+"要另外写（这条命令这里不会运行）。确认在 "+Math.round(p.ttl_s/60)+" 分钟内有效。",
+        "Your "+(reply ? "reply" : "note")+" is written separately (this command is not run). The confirmation lasts "+Math.round(p.ttl_s/60)+" minutes.")));
     $("confirmError").textContent = "";
     setLabel($("cancel"),t("取消","Cancel"));
     setLabel($("commit"),reply ? t("确认回复","Send reply") : accept ? t("确认验收","Accept") : t("确认退回","Return"));
@@ -707,10 +717,14 @@
       job = null; $("confirm").close(); toast(receiptText(out));
     } catch(e) {
       // Refused: nothing was written. Anything else (no answer, an unknown result): it may have been written.
-      const refused = Object.hasOwn(refusals,e.message) && e.message!=="receipt_unknown";
-      const text = refused ? writeError(e) : t(...refusals.receipt_unknown);
-      notes.set(r.key,{text, kind:"bad", unknown:!refused});
-      $("confirmError").textContent = text; $("cancel").disabled = false;
+      const maybe = ["receipt_unknown","queue_not_updated","stale"];         // these may have written something
+      const refused = Object.hasOwn(refusals,e.message) && !maybe.includes(e.message);
+      const text = refused || maybe.includes(e.message) ? writeError(e) : t(...refusals.receipt_unknown);
+      const cmd = e.message==="queue_not_updated" && typeof e.info?.cmd==="string" ? e.info.cmd : "";
+      notes.set(r.key,{text:text+(cmd ? " "+cmd : ""), kind:"bad", unknown:!refused});
+      $("confirmError").replaceChildren(text);
+      if (cmd) $("confirmError").append(" ",dom("code","",cmd));
+      $("cancel").disabled = false;
       $("commit").disabled = true; job = null;               // never the same confirmation twice from here
       setLabel($("cancel"),t("关闭并刷新","Close and refresh"));
     } finally {
@@ -760,6 +774,7 @@
   };
   $("menu").onclick=()=>{ body.classList.toggle("showMenu"); body.classList.remove("showItem"); };
   document.addEventListener("keydown",e=>{
+    if (saving && e.key==="Escape") { e.preventDefault(); e.stopPropagation(); return; }
     if ($("confirm").open || ["INPUT","SELECT","TEXTAREA"].includes(e.target.tagName)) return;
     if (e.key==="/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault(); body.classList.remove("showMenu","showItem"); $("query").focus();

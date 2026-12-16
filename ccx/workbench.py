@@ -45,7 +45,7 @@ def _group(home: Path) -> Path:
             repo = workbench_history._owner(home)
             if repo != home and (repo / ".git").is_dir():
                 return repo
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, UnicodeDecodeError, RuntimeError):    # RuntimeError: a symlink loop (3.11, 3.12)
         pass
     return home
 
@@ -225,10 +225,15 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
                  after=_dict(undo.get("after")))
 
 
+def thread_messages(es) -> list[dict]:
+    """The board lines the workbench lists, and the only ones its reply check compares: conversation messages with
+    a thread, a sender and an addressee (a run's own start and finish notes are not)."""
+    return [e for e in es if isinstance(e, dict) and isinstance(e.get("thread"), str) and e["thread"]
+            and e.get("kind") != "run" and isinstance(e.get("from"), str) and isinstance(e.get("to"), str)]
+
+
 def _threads(rd, root, since, cfg):
-    es = [e for e in ui.board_entries(rd, root)
-          if isinstance(e.get("thread"), str) and e["thread"] and e.get("kind") != "run"
-          and isinstance(e.get("from"), str) and isinstance(e.get("to"), str)]
+    es = thread_messages(ui.board_entries(rd, root))
     counts = Counter(e["id"] for e in es)
     waits = {w["id"]: w["kind"] for w in ui._waits(rd, root, es, cfg)}
     threads = defaultdict(list)
@@ -443,7 +448,7 @@ def collect(rd: ui.Reader, project: Path | None, days: float, now=None):
         for k in ("total", "accepted"):
             one["progress"][k] += progress[k]
         for e in rows:
-            e.row["project"] = one["key"]
+            e.row["project"], e.row["home"] = one["key"], str(root)        # home: where its queue and board are
         entries.update((e.row["key"], e) for e in rows)
     projects = [{**one, "counts": dict(one["counts"])} for one in shown.values()]
     projects.sort(key=lambda p: (-p["last"], p["name"].casefold()))
