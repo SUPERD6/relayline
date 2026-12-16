@@ -112,14 +112,15 @@ def assign(p: Paths, t: dict, kind: str | None, b: float | None, rng=random) -> 
 
 
 def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | None, subs: set[str],
-          compressed: bool = False) -> dict:
+          compressed: bool = False, memo: dict | None = None) -> dict:
     """The lead's own usage in a delegated run's window. "unmeasured" says why it could not be read (the lead
     conversation's files gone or unreadable): such a run is shown but left out of the comparison."""
     from . import learn, usage
     skipped: list = []
     unread: list = []                      # compressed Codex files in the window that were not read in full (#904)
-    evs = (usage.claude_events(start_ts, subs, skipped=skipped) if agent == "claude"
-           else usage.codex_events(start_ts, subs, skipped=skipped, unread=unread, compressed=compressed)[0])
+    evs = (usage.claude_events(start_ts, subs, skipped=skipped, memo=memo) if agent == "claude"
+           else usage.codex_events(start_ts, subs, skipped=skipped, unread=unread, compressed=compressed,
+                                   memo=memo)[0])
     why = next((r for d, r in skipped if session and session in str(d)), None)
     if why is None and session and agent == "claude" and not usage.session_files(session):
         why = "files gone"                 # e.g. a temporary scratchpad's conversation, deleted with it
@@ -156,6 +157,7 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
     subs = {s for r in rows if not r.get("type") for s in r.get("sessions", [])}
     verdicts = {r["run_id"]: r for r in rows if r.get("type") == "verify"}        # the last one wins
     out = []
+    memo: dict = {}        # every run's window looks at the same session files: read and parse each once (#844)
     for r in rows:
         if r.get("type") == "selfrun" and r.get("trial") == t["id"]:
             u = r.get("usage4") or {}
@@ -168,7 +170,7 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
         elif not r.get("type") and r.get("trial") == t["id"]:
             end_ts = float(r["ts"]) + float(r.get("seconds") or 0) + TAIL_S
             lead = _lead(p, r.get("caller") or "claude", float(r["ts"]), min(end_ts, now),
-                         r.get("lead_session"), subs, compressed)
+                         r.get("lead_session"), subs, compressed, memo=memo)
             v = verdicts.get(r["run_id"])
             ok = v["ok"] if v else (r.get("status") == "done")
             out.append({"arm": "delegated", "bucket": r.get("bucket") or bucket(r.get("kind"), r.get("b")),

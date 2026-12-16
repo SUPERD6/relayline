@@ -119,17 +119,22 @@ def _helper_parent(f: Path) -> str | None:
     return None
 
 
-def _claude_file(f: Path, since: float, exclude: set[str], msgs: dict[str, dict],
-                 skipped: list | None = None) -> None:
-    try:
-        lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError as e:
-        if skipped is not None:
-            skipped.append((f, "files gone" if isinstance(e, FileNotFoundError) else
-                            f"files unreadable ({type(e).__name__})"))
-        return
-    parent = _helper_parent(f)
-    for line in lines:
+def _lines_holding(data: bytes, marks: tuple):
+    """The lines of a session file's bytes that can hold one of `marks` (ASCII), cut as
+    `read_text().splitlines()` cuts them, without decoding the rest (#844). A newline byte is never part of a longer
+    UTF-8 character, so a piece decoded alone reads as it did in the whole file; a piece splitlines cuts further (a
+    raw U+2028) may give back lines without a mark."""
+    for raw in data.split(b"\n"):
+        for mark in marks:
+            if mark in raw:
+                yield from raw.decode("utf-8", errors="replace").splitlines()
+                break
+
+
+def _claude_entries(f: Path) -> list:
+    """The assistant lines of one Claude session file, parsed, without the message text (nothing here reads it)."""
+    out = []
+    for line in _lines_holding(f.read_bytes(), (b'"usage"',)):
         if '"assistant"' not in line or '"usage"' not in line:
             continue
         try:
@@ -138,6 +143,28 @@ def _claude_file(f: Path, since: float, exclude: set[str], msgs: dict[str, dict]
             continue
         if e.get("type") != "assistant":
             continue
+        if isinstance(e.get("message"), dict):
+            e["message"].pop("content", None)
+        out.append(e)
+    return out
+
+
+def _claude_file(f: Path, since: float, exclude: set[str], msgs: dict[str, dict],
+                 skipped: list | None = None, memo: dict | None = None) -> None:
+    """`memo` (#844): what was parsed of each file, for a caller that looks at the same files several times."""
+    try:
+        entries = None if memo is None else memo.get(f)
+        if entries is None:
+            entries = _claude_entries(f)
+            if memo is not None:
+                memo[f] = entries
+    except OSError as e:
+        if skipped is not None:
+            skipped.append((f, "files gone" if isinstance(e, FileNotFoundError) else
+                            f"files unreadable ({type(e).__name__})"))
+        return
+    parent = _helper_parent(f)
+    for e in entries:
         sid = e.get("sessionId") or f.stem
         if sid in exclude:          # a ccx sub-run (incl. its own built-in helpers): already in the ledger
             continue
@@ -162,7 +189,7 @@ def _claude_file(f: Path, since: float, exclude: set[str], msgs: dict[str, dict]
 
 
 def claude_events(since: float, exclude: set[str], home: Path | None = None,
-                  skipped: list | None = None) -> list[dict]:
+                  skipped: list | None = None, memo: dict | None = None) -> list[dict]:
     """Every Claude turn since `since`; folders that cannot be listed are noted in `skipped` (see walk)."""
     root = (home or claude_home()) / "projects"
     if not root.exists():
@@ -172,7 +199,7 @@ def claude_events(since: float, exclude: set[str], home: Path | None = None,
     # projects/<folder>/<session>/subagents/agent-*.jsonl with isSidechain = true, and a workflow's
     # agents under <session>/subagents/workflows/wf_*/
     for f in _recent(walk(root, "*.jsonl", skipped), since, skipped):
-        _claude_file(f, since, exclude, msgs, skipped)
+        _claude_file(f, since, exclude, msgs, skipped, memo)
     return list(msgs.values())
 
 
@@ -333,15 +360,26 @@ def _add_folded(out: list, quota: list, events: list, samples: list, since: floa
                           "used_percent": used, "resets_at": resets})
 
 
+def _codex_fold(f: Path, quota_since: float) -> tuple[list, list]:
+    """One plain rollout file through RolloutFolder -> (its usage rows, its quota samples from `quota_since` on)."""
+    folder = RolloutFolder(f.stem, quota_since)
+    for line in _lines_holding(f.read_bytes(), (b'"token_count"', b'"turn_context"', b'"session_meta"')):
+        folder.feed(line)
+    return folder.events, folder.quota
+
+
 def codex_events(since: float, exclude: set[str], home: Path | None = None,
                  skipped: list | None = None, unread: list | None = None,
-                 compressed: bool = False) -> tuple[list[dict], list[dict]]:
+                 compressed: bool = False, memo: dict | None = None) -> tuple[list[dict], list[dict]]:
     """-> (usage events, quota samples); folders that cannot be listed are noted in `skipped` (see walk), and
     compressed session files left out of both in `unread`.
 
     `compressed` (#904, experimental): also decode the rollout-*.jsonl.zst files in the window, when this machine has
     a decoder; a file not read in full is then still in `unread`, and in `skipped`. Off by default: only commands a
-    person waits for ask for it (ccx report, stats --summary, the lead list, trial report), never hooks."""
+    person waits for ask for it (ccx report, stats --summary, the lead list, trial report), never hooks.
+
+    `memo` (#844): a dict the caller keeps over several calls so each plain file is read and parsed once. Such a call
+    gives usage only: no quota samples from the plain files (they depend on `since`)."""
     root = (home or codex_home()) / "sessions"
     if not root.exists():
         return [], []
@@ -352,13 +390,15 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
     found = [] if compressed or unread is not None else None
     for f in _recent(walk(root, "rollout-*.jsonl", skipped, found), since, skipped):
         try:
-            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            if memo is None:
+                events, samples = _codex_fold(f, since)
+            else:
+                if f not in memo:
+                    memo[f] = _codex_fold(f, float("inf"))      # no sample is that late: usage only
+                events, samples = memo[f]
         except OSError:
             continue
-        folder = RolloutFolder(f.stem, since)
-        for line in lines:
-            folder.feed(line)
-        _add_folded(out, quota, folder.events, folder.quota, since, exclude)
+        _add_folded(out, quota, events, samples, since, exclude)
     if not compressed:
         if unread is not None:
             unread += _unread(found, since, exclude)
