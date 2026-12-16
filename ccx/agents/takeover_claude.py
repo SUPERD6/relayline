@@ -134,7 +134,7 @@ def read(f: Path, size: int, deadline: float) -> dict:
                     st.update(ask=first["ask"], key=first["key"], work=work or st["work"])
                     if not st["work"] and st["turn"] in ("open", "stopped") and end < start:
                         st["work"] = tk.rfind_back(fh, start, deadline, (b'"tool_use"',), _work_line,
-                                                   floor=end) is not None
+                                                   floor=at) is not None   # a line start; `end` may cut one
         return st
 
 

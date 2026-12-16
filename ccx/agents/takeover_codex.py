@@ -186,7 +186,10 @@ def read(f: Path, size: int, deadline: float) -> dict:
         st = state(lines)
         if not start:
             return st
-        cut = st["marks"] and not st["ask"] and st["turn"] in ("open", "stopped")   # its end here, its start before
+        has_start = any(_start_mark(x.encode("utf-8")) for x in lines if '"task_started"' in x or '"turn_started"' in x)
+        # its end (or its middle) here, its start and request before: look for the start. A turn whose start is
+        # here but no request (a compaction, a picture only) is whole in the tail already.
+        cut = st["marks"] and not has_start and not st["ask"] and st["turn"] in ("open", "stopped")
         if st["marks"] and not cut:
             return st
         at = tk.rfind_back(fh, start, deadline, _STARTS if cut else _MARKS, _start_mark if cut else _any_mark)

@@ -52,6 +52,7 @@ python -m pytest -q tests            # 每次提交前都必须全部通过
 4. `skills/task-routing/data/priors.toml`：档位（模型、强度、能力）和价格，并写明价格的出处。
 5. `tests/fakes/fake_<agent>.py`：一个输出和真命令行相同事件的替身，再仿照 `tests/test_adapters.py` 里的 `TestGemini` 写测试。
 6. 对真的命令行跑一次，在 PR 里写清楚（版本、跑了什么、得到了什么）。
+7. 可选：适配器里的 `takeover` 指向它会话记录的读取器，这样它断在半路时，下一家主导会被告知（`ccx/takeover.py`；例子见 `ccx/agents/takeover_codex.py`）。没填就跳过。读进度的命令（`ccx handoff --from-transcript`）暂时还不读新加的一家（#1220）。
 
 ## 提交 PR
 

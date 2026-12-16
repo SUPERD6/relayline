@@ -66,6 +66,8 @@ class Reader:
         key    what identifies this turn, so the same stop is shown once and a later one again
         at     the ISO time of the last record read ("" = the file's mtime is used)
         `tail`, `rfind_back`, `lines_between` read a file's end and search back within TAIL + SCAN.
+        `check` raises `Late` past the deadline: let it (and hookbudget.Exhausted) through, never catch it with a
+        broad `except Exception`. `full` and `final` in `blank()` are free for a reader's own use.
     parent_env: variables set when this tool started the current process (its own session is then busy waiting
         on this one, not stopped): that tool is skipped."""
     find: Callable
@@ -75,6 +77,9 @@ class Reader:
 
 class _Late(Exception):
     """This step ran past STEP_S: give up quietly."""
+
+
+Late = _Late                        # the name readers see
 
 
 def on(p) -> bool:
@@ -90,22 +95,40 @@ def check(deadline: float) -> None:
 
 
 def readers(me: str) -> list[tuple[str, Reader]]:
-    """(name, reader) of every other tool whose adapter names a reader; none named = not taken over, no error."""
+    """(name, reader) of every other tool whose adapter names a reader; none named = not taken over, no error. A
+    reader that cannot be loaded is noted and left out; the others still count."""
     import importlib
     from . import agents
     out = []
     for name in agents.NAMES:
-        ref = getattr(agents.get(name), "takeover", None) if name != me else None
-        if not ref:
+        if name == me:
             continue
-        mod, attr = ref.split(":")
-        out.append((name, getattr(importlib.import_module(mod), attr)))
+        try:
+            ref = getattr(agents.get(name), "takeover", None)
+            if not ref:
+                continue
+            mod, attr = ref.split(":")
+            rd = getattr(importlib.import_module(mod), attr)
+            if not isinstance(rd, Reader):
+                raise TypeError(f"{ref} is not a takeover.Reader")
+        except Exception as e:  # noqa: BLE001 — one tool's broken entry must not hide another's stop
+            hooktimeout.note(e, f"takeover reader {name}")
+            continue
+        out.append((name, rd))
     return out
 
 
 def known(name) -> bool:
+    """A tool ccx has an adapter for (a stored "from" names one)."""
     from . import agents
     return name in agents.NAMES
+
+
+def receives(me) -> bool:
+    """Can `me` get the notice: a lead with a session-start hook (`--as` of a tool without one is a person's
+    manual run; nothing is shown or marked)."""
+    from . import agents
+    return bool(me) and me in agents.leads() and bool(agents.get(me).start_hook)
 
 
 # ------------------------------------------------------------------ helpers for readers
@@ -366,22 +389,23 @@ def _quote(text: str) -> str:
     return t if len(t) <= 100 else t[:99] + "…"
 
 
-def _stops(me: str, folders: list[Path], deadline: float):
-    """(other, file, session id, mtime, state, verdict) of each other tool's newest main session here, newest
-    first, whatever its verdict. A tool that started this process, or whose reader fails, is left out."""
+def _stops(rds: list[tuple[str, Reader]], folders: list[Path], deadline: float):
+    """(other, file, session id, mtime, size, state) of each other tool's newest main session here, newest first,
+    whatever its verdict. A tool that started this process, or whose reader fails, is left out."""
     found = []
-    for name, rd in readers(me):
-        if any(os.environ.get(k) for k in rd.parent_env):
-            continue
+    for name, rd in rds:
         try:
+            if any(os.environ.get(k) for k in rd.parent_env):
+                continue
             hit = rd.find(folders, deadline)
+            if hit:
+                f, sid, mtime, size = hit
+                found.append((name, rd, Path(f), str(sid or ""), float(mtime), int(size)))
         except (_Late, hookbudget.Exhausted):
             raise
         except Exception as e:  # noqa: BLE001 — one tool's reader must not hide another's stop
             hooktimeout.note(e, f"takeover find {name}")
             continue
-        if hit:
-            found.append((name, rd, *hit))
     for name, rd, f, sid, mtime, size in sorted(found, key=lambda x: x[4], reverse=True):
         try:
             st = rd.read(f, size, deadline)
@@ -400,8 +424,9 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
     from .lang import current, say
     _pending = None
     from . import quota_signals, transcript  # noqa: F401 — imported before the clock starts
+    rds = readers(me)                                   # the readers' modules too
     deadline = deadline if deadline is not None else time.monotonic() + STEP_S
-    for other, f, sid, mtime, size, st in _stops(me, folders, deadline):
+    for other, f, sid, mtime, size, st in _stops(rds, folders, deadline):
         v = verdict(st)
         age = _age(st, mtime)
         if v is None or age > MAX_AGE_S:
@@ -440,7 +465,7 @@ def start_line(me: str | None, folders: list[Path], p, skip: bool = False) -> st
     global _pending
     _pending = None
     try:
-        if not me or not known(me) or os.environ.get("CCX_ROLE") == "subagent" or not on(p):
+        if not receives(me) or os.environ.get("CCX_ROLE") == "subagent" or not on(p):
             return ""
         folders = [x for x in folders if x]
         if folders:                                     # the repository's top too: a session begun there counts

@@ -631,7 +631,7 @@ same command when the person says "continue". Two layers: the rules above live o
 only says where its sessions for a folder are and where the last turn stands (a reader named by `takeover` in its
 adapter, see `ccx/agents/_template.py`). Claude Code and Codex have readers; a tool without one is skipped, and a new
 tool needs only its reader (a test registers a made-up third tool that way). `ccx handoff --from-transcript` still
-reads only Claude Code and Codex. Checked on synthetic session files only: a real usage-limit stop of
+reads only Claude Code and Codex, so for a new tool the notice comes but its read command does not work until #1220. Checked on synthetic session files only: a real usage-limit stop of
 either tool has not been read yet, and a session in another worktree of the same repository is not found; a terminal
 opened from inside the other tool's own session (a window its shell started) counts as started by it, so no notice.
 

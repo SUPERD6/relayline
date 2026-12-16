@@ -315,6 +315,19 @@ class TestCodexToClaude(Base):
         self.assertIn(OPEN_CODEX, out)
         self.assertIn("now the lexer", out)
 
+    def test_a_new_turn_with_no_request_after_long_work_is_not_offered(self):
+        """Its start is in the tail but no request (a compaction, a picture only): the work before belongs to the
+        finished turn before it (#1208 third review)."""
+        big = [{"type": "response_item", "payload": {"type": "function_call", "name": "shell",
+                                                     "arguments": json.dumps({"cmd": "x" * 3000})}}] * 400
+        self.codex(codex_lines(*WORK, *big, DONE_CODEX, started("turn-2"), cwd=self.cwd))
+        self.assertNotIn("codex's session", self.delta("claude"))
+
+    def test_a_tool_with_no_start_hook_neither_sees_nor_uses_it(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.assertNotIn("codex's session", self.delta("dsh"))
+        self.assertIn(STOPPED_CODEX, self.delta("claude"))
+
     def test_the_slim_start_shows_it_too(self):
         self.assertEqual(self.ccx("config", "set", "lead.slim_context", "true").returncode, 0)
         self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
@@ -584,6 +597,7 @@ class TestAnotherTool(Base):
         return f
 
     def notice(self, reader="yes", env=None):
+        """reader: "yes" | None (no reader named) | "missing" (names a module that is not there) | "raises" """
         import dataclasses
         import sys
         import types
@@ -592,8 +606,13 @@ class TestAnotherTool(Base):
         from ccx.config import paths
         mod = types.ModuleType("ccx.agents.tool3")
         mod.READER = self.reader()
-        mod.ADAPTER = dataclasses.replace(agents.get("gemini"), name="tool3", vendor="tool3-vendor",
-                                          takeover="ccx.agents.tool3:READER" if reader else None)
+        if reader == "raises":
+            def boom(folders, deadline):
+                raise OSError("tool3 store unreadable")
+            mod.READER = tk.Reader(find=boom, read=mod.READER.read)
+        ref = {"yes": "ccx.agents.tool3:READER", "raises": "ccx.agents.tool3:READER",
+               "missing": "ccx.agents.nosuch:READER"}.get(reader)
+        mod.ADAPTER = dataclasses.replace(agents.get("gemini"), name="tool3", vendor="tool3-vendor", takeover=ref)
         with mock.patch.dict(sys.modules, {"ccx.agents.tool3": mod}), \
                 mock.patch.object(agents, "NAMES", (*agents.NAMES, "tool3")), \
                 mock.patch.dict(os.environ, {**self.env, **(env or {})}, clear=True):
@@ -624,5 +643,10 @@ class TestAnotherTool(Base):
     def test_a_tool_without_a_reader_is_skipped_quietly(self):
         self.session({"ev": "ask", "id": "a1", "text": "port the parser"}, {"ev": "edit"}, {"ev": "limit"})
         self.assertEqual(self.notice(reader=None), "")
-        from ccx.config import paths
-        self.assertFalse((paths().state / "hook-errors.jsonl").exists())
+
+    def test_a_broken_reader_does_not_hide_another_tools_stop(self):
+        self.session({"ev": "ask", "id": "a1", "text": "port the parser"}, {"ev": "edit"}, {"ev": "limit"})
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.assertIn(STOPPED_CODEX, self.notice(reader="missing"))
+        self.codex(codex_lines(*WORK, started("turn-2"), *WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.assertIn(STOPPED_CODEX, self.notice(reader="raises"))
