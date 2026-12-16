@@ -470,7 +470,9 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
         with autonomy.landing(p, top, what):
             return _accept(p, cfg, root, ids, all_ready, check, False, into_protected, None)
     except autonomy.Busy as e:
-        return _tidy({"busy": str(e), "accepted": [], "refused": [{"id": i, "why": str(e)} for i in ids],
+        items = wq.load(root)["items"]                    # only read: `1` is shown as q1, as elsewhere
+        asked = list(dict.fromkeys(wq.norm_id(x, items) for x in ids))
+        return _tidy({"busy": str(e), "accepted": [], "refused": [{"id": i, "why": str(e)} for i in asked],
                       "next": f"`{what}` again once the other one has finished: it looks at everything anew"}), 2
 
 

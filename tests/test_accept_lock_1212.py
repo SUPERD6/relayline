@@ -239,7 +239,15 @@ def test_the_lock_is_kept_by_the_hub_not_the_project(tmp_path):
     # the project folder gets nothing new from it, so `git status` stays as it was
     repo, _ = repo_with_run(tmp_path)
     before = agit(repo, "status", "--porcelain", "--ignored")
-    with autonomy.landing(paths(), repo, "x"):
-        assert BUSY in autonomy.landing_busy(paths(), repo)
+    with autonomy.landing(paths(), repo, "ccx q accept q7"):
+        said = autonomy.landing_busy(paths(), repo)
+        assert BUSY in said and f"process {os.getpid()}" in said and "ccx q accept q7" in said
+        # a note a killed holder left behind names nobody
+        gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True)
+        note = paths().state / (autonomy._landing_name(repo) + ".who")
+        note.write_text(json.dumps({"pid": int(gone.stdout), "since": time.time(), "what": "ccx q accept q9"}),
+                        encoding="utf-8")
+        said = autonomy.landing_busy(paths(), repo)
+        assert BUSY in said and "q9" not in said and "process" not in said
     assert autonomy.landing_busy(paths(), repo) is None
     assert agit(repo, "status", "--porcelain", "--ignored") == before

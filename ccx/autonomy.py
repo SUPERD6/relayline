@@ -28,7 +28,7 @@ from pathlib import Path
 from . import ledger, projects
 from .config import Paths, load_config, paths
 from .printed import plain_name, shown
-from .runners import exe_path, real_objects
+from .runners import exe_path, pid_alive, real_objects
 
 LEVELS = ("L0", "L1", "L2")
 DEFAULTS = {"level": "L1", "max_lines": 80, "max_files": 5, "protected": ["main", "master", "trunk", "release/*"]}
@@ -226,6 +226,8 @@ def landing_busy(p: Paths, top: Path) -> str | None:
 def _holder(p: Paths, name: str) -> str:
     try:
         w = json.loads((p.state / (name + ".who")).read_text(encoding="utf-8"))
+        if not pid_alive(int(w["pid"])):    # a note left by a killed holder: only who to name, never who holds it
+            raise ValueError("gone")
         about = (f" ({' '.join(str(w['what']).split())[:120]}, process {int(w['pid'])}, since "
                  f"{time.strftime('%H:%M:%S', time.localtime(float(w['since'])))})")
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
