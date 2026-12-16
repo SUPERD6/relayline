@@ -14,9 +14,10 @@ DEMO_MARK).
 
 Nothing outside that folder is written: the hub, the tool homes (an empty Codex home and a Claude home holding one
 fake lead conversation) and the project folders are all inside it, and env() points CCX_HUB, CLAUDE_CONFIG_DIR,
-CODEX_HOME and DSH_HOME at them for the demo process only. No CLI is started; git is used, when installed, only inside
-the demo projects (with its own name, no signing, no hooks) for the snapshots. In a demo hub the page runs only
-commands that record something there (a verdict, a handoff); one that would start an agent is shown, not run."""
+CODEX_HOME, CODEX_SQLITE_HOME and DSH_HOME at them for the demo process only. No CLI is started; git is used, when
+installed, only inside the demo projects (with its own name, no signing, no hooks) for the snapshots. In a demo hub the
+page runs only commands that record something there (a verdict, a handoff); one that would start an agent is shown,
+not run."""
 from __future__ import annotations
 
 import json
@@ -46,11 +47,13 @@ def is_demo(p: Paths) -> bool:
 
 
 def env(base: Path) -> dict[str, str]:
-    """The environment that keeps a demo process inside `base`: its hub and its own (fake) tool homes."""
+    """The environment that keeps a demo process inside `base`: its hub and its own (fake) tool homes. Codex's
+    databases have a variable of their own (CODEX_SQLITE_HOME): the same folder as CODEX_HOME, so a person's own
+    setting of it does not reach the demo."""
     base = Path(base).resolve()
+    codex = str(base / "homes" / "codex")
     return {"CCX_HUB": str(base / "hub"), "CLAUDE_CONFIG_DIR": str(base / "homes" / "claude"),
-            "CODEX_HOME": str(base / "homes" / "codex"), "CODEX_SQLITE_HOME": str(base / "homes" / "codex"),
-            "DSH_HOME": str(base / "homes" / "dsh")}
+            "CODEX_HOME": codex, "CODEX_SQLITE_HOME": codex, "DSH_HOME": str(base / "homes" / "dsh")}
 
 
 def new_base() -> Path:
