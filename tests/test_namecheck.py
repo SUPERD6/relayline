@@ -571,7 +571,7 @@ def test_json_keeps_its_shape(three, capsys):
     good, broken, missing = three
     rc, out = by_hand(capsys, good, missing, broken, "--json")
     assert (rc, json.loads(out)) == (0, {"hits": [], "files": 2, "not_checked": [
-        unread(missing), f"{broken}: unparsed: SyntaxError line 1"]})
+        unread(missing), f"{broken}: unparsed: SyntaxError line 1"], "could_not_check": 2, "not_read": 1})
 
 
 def test_odd_characters_in_a_name_do_not_reach_the_terminal(tmp_path, capsys):
@@ -769,11 +769,36 @@ def test_json_is_all_of_stdout(tmp_path, monkeypatch, capsys, files, rc, hits, m
         assert (code, len(res["hits"]), len(res.get("not_checked") or [])) == (rc, hits, missed), argv
 
 
+STAR = "from os import *\n\n\ndef f():\n    return path\n"
+
+
+def test_a_skip_by_design_is_marked_not_told_from_its_words():
+    assert isinstance(namecheck.check_source(STAR, "m.py")[1], namecheck.ByDesign)
+    for src in ("def f(:\n", b"x = '\xff'\n"):
+        assert not isinstance(namecheck.check_source(src, "m.py")[1], namecheck.ByDesign), src
+
+
+def test_the_cut_never_hides_a_file_that_could_not_be_checked(tmp_path, monkeypatch, capsys):
+    changed_repo(tmp_path, monkeypatch, {**{f"a{i:02}.py": STAR for i in range(10)}, "z.py": "def f(:\n"})
+    rc, out = by_hand(capsys, "--json")
+    res = json.loads(out)
+    assert (res["could_not_check"], res["not_checked_total"], res["not_checked"][0]) == (
+        1, 11, "z.py: unparsed: SyntaxError line 1")
+    assert namecheck.unchecked(res) == {"count": 1, "files": ["z.py: unparsed: SyntaxError line 1"]}
+
+
+def test_only_skips_by_design_say_nothing_new(tmp_path, monkeypatch, capsys):
+    changed_repo(tmp_path, monkeypatch, {f"a{i:02}.py": STAR for i in range(11)})
+    res = json.loads(by_hand(capsys, "--json")[1])
+    assert "could_not_check" not in res and namecheck.unchecked(res) is None
+
+
 def test_what_the_receipt_says_was_not_checked():
     assert namecheck.unchecked(None) is None
     assert namecheck.unchecked({"hits": [], "files": 3}) is None
+    assert namecheck.unchecked({"hits": [], "files": 1, "not_checked": ["m.py: star import"]}) is None
     assert namecheck.unchecked({"hits": [], "files": 0, "skipped": "no undo snapshot (not a git repo?)"}) is None
-    assert namecheck.unchecked({"not_checked": [f"{i}.py: x" for i in range(7)]}) == {
+    assert namecheck.unchecked({"not_checked": [f"{i}.py: x" for i in range(7)], "could_not_check": 7}) == {
         "count": 7, "files": [f"{i}.py: x" for i in range(5)]}
     assert namecheck.unchecked({"files": 0, "base": "abc", "skipped": "the change could not be read: git diff"}) == {
         "reason": "the change could not be read: git diff"}
@@ -794,6 +819,38 @@ class TestReceiptTellsUncheckedFiles(InRepo):
         out, _ = self.go("def f(:\n", "--review", "off")
         self.assertEqual(out["namecheck_not_checked"]["count"], 1)
         self.assertIn("namecheck: 1 file not checked", out["recap"])
+
+    def clean_run(self, content):
+        """A run with a real passing check, so its receipt can be one line."""
+        (self.work / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+        check = f'"{sys.executable}" -m pytest -q -p no:cacheprovider test_ok.py'
+        return self.go(content, "--check", check, "--review", "off")
+
+    def receipts(self, rec):
+        """The three places a lead reads, from one record: compact, the one line, the recap."""
+        from ccx import leadview
+        from ccx.delegate import compact, recap
+        res = compact(rec)
+        res["recap"] = recap(rec, res)
+        return res, leadview.line(res), res["recap"]
+
+    def test_a_star_import_leaves_the_receipt_word_for_word(self):
+        out, rec = self.clean_run(STAR)
+        self.assertEqual(rec["namecheck"]["not_checked"], ["a.py: star import"])     # still in run.json
+        self.assertNotIn("namecheck_not_checked", out)
+        self.assertNotIn("not checked", out["recap"])
+        without = {**rec, "namecheck": {k: v for k, v in rec["namecheck"].items() if k != "not_checked"}}
+        self.assertEqual(self.receipts(rec), self.receipts(without))
+
+    def test_why_the_whole_check_did_not_happen_reaches_all_three(self):
+        _, rec = self.clean_run("def f():\n    return 2\n")
+        for whole in ({"error": "OSError: no"}, {"skipped": "the change could not be read: OSError: no"}):
+            nc = {"hits": [], "files": 0, "mode": "warn", "base": rec["namecheck"]["base"], **whole}
+            res, one, said = self.receipts({**rec, "namecheck": nc})
+            why = {"reason": next(iter(whole.values()))}
+            self.assertEqual((res["namecheck_not_checked"], one["namecheck_not_checked"]), (why, why))
+            self.assertIn("namecheck: the changed files were not checked", said)
+            self.assertIn("namecheck: the changed files were not checked", one["recap"])
 
     def test_all_read_says_nothing_new(self):
         out, _ = self.go("def f():\n    return 2\n", "--check", "exit 0", "--review", "off")

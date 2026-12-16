@@ -911,21 +911,27 @@ def cmd_namecheck(a) -> int:
     from .. import namecheck as nck
     from ..review import _git
     from ..workspace import run_snapshot
-    unread = 0                                  # files not opened, so not counted in res["files"]
     if a.files:
         res: dict = {"hits": [], "files": 0}
+        unread = failed = 0                      # as `scan` counts them (nck.scan's docstring)
         for f in a.files:
             try:
                 data = Path(f).read_bytes()
             except OSError as e:
                 res.setdefault("not_checked", []).append(f"{f}: {e.strerror or e}")
                 unread += 1
+                failed += 1
                 continue
             res["files"] += 1
             hits, why = nck.check_source(data, f)
             res["hits"] += hits
             if why:
                 res.setdefault("not_checked", []).append(f"{f}: {why}")
+                failed += not isinstance(why, nck.ByDesign)
+        if failed:
+            res["could_not_check"] = failed
+        if unread:
+            res["not_read"] = unread
     elif a.run:
         p = paths()
         rec = ledger.load_run(p, a.run)
@@ -956,7 +962,7 @@ def cmd_namecheck(a) -> int:
         if not res["hits"]:
             if not total:
                 print(f"namecheck: no undefined names ({res['files']} file{'s' if res['files'] != 1 else ''})")
-            elif res["files"] > total - res.get("not_read", unread):
+            elif res["files"] > total - res.get("not_read", 0):
                 print("namecheck: no undefined names in the files that were checked")
     return 1 if res["hits"] else 0
 

@@ -76,6 +76,11 @@ _TRY = tuple(t for t in (ast.Try, getattr(ast, "TryStar", None)) if t)
 NOT_CHECKED_MAX = 10          # how many unchecked files `scan` lists
 
 
+class ByDesign(str):
+    """Why a file is left out on purpose (names it may get from elsewhere), as against one the check could not do:
+    `run.json` and `ccx namecheck` list both, a run's receipt tells only of the latter."""
+
+
 def mode(req=None, cfg: dict | None = None) -> str:
     """The flag wins, then [defaults] namecheck, then warn."""
     m = (getattr(req, "namecheck", None) or ((cfg or {}).get("defaults") or {}).get("namecheck") or "warn")
@@ -304,7 +309,7 @@ def check_source(src: bytes | str, path: str = "<src>", changed: set[int] | None
         return [], f"unparsed: {type(e).__name__}{where}"
     why = _dynamic(tree)
     if why:
-        return [], why
+        return [], ByDesign(why)
     defined = module_names(tree, top) | KNOWN
     if path.replace("\\", "/").rsplit("/", 1)[-1] == "__init__.py":
         defined |= _package_submodules(tree)
@@ -349,7 +354,9 @@ def defined_names(src: bytes | str) -> set[str]:
 def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str | None = None) -> dict:
     """Check the .py files a run changed since its undo snapshot. `names`/`diff`: what review.changes() returned
     already (saves the git calls). Every changed file left unchecked is in `not_checked` with why (the first
-    NOT_CHECKED_MAX; `not_checked_total` when there are more); `not_read` counts those of them left out of `files`."""
+    NOT_CHECKED_MAX; `not_checked_total` when there are more). `could_not_check` counts those that are not skips by
+    design, and they come first, so the cut never drops one of them behind such a skip; `not_read` counts those left
+    out of `files`."""
     from . import review as rv
     t0 = time.perf_counter()
     out: dict = {"hits": [], "files": 0}
@@ -364,7 +371,7 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
             return {**out, "skipped": f"the change could not be read: {failed[0]}"}
     per = rv._per_file(diff)
     repo = Path(snap.get("repo") or cwd)
-    notes, unread = [], 0
+    notes, skips, unread = [], [], 0                      # notes: could not be checked; skips: by design
     for n in names:
         if not n.endswith(".py"):
             continue
@@ -399,11 +406,14 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
         hits, why = check_source(data, n.replace("\\", "/"), lines, removed)
         out["hits"] += hits
         if why:
-            notes.append(f"{n}: {why}")
+            (skips if isinstance(why, ByDesign) else notes).append(f"{n}: {why}")
+    listed = notes + skips
+    if listed:
+        out["not_checked"] = listed[:NOT_CHECKED_MAX]
+        if len(listed) > NOT_CHECKED_MAX:
+            out["not_checked_total"] = len(listed)
     if notes:
-        out["not_checked"] = notes[:NOT_CHECKED_MAX]
-        if len(notes) > NOT_CHECKED_MAX:
-            out["not_checked_total"] = len(notes)
+        out["could_not_check"] = len(notes)
     if unread:
         out["not_read"] = unread
     out["hits"] = out["hits"][:20]
@@ -416,12 +426,13 @@ def line(h: dict) -> str:
 
 
 def unchecked(nc: dict | None) -> dict | None:
-    """What a run's receipt says the check did not cover (None: nothing to add): how many changed files and the first
-    of them with why, or why none was looked at. A folder that is not a git repo has no check to report on."""
+    """What a run's receipt says the check could not cover (None: nothing to add): how many changed files and the
+    first of them with why (not those skipped by design), or why none was looked at. A folder that is not a git repo
+    has no check to report on."""
     nc = nc or {}
-    listed = nc.get("not_checked")
-    if listed:
-        return {"count": nc.get("not_checked_total", len(listed)), "files": listed[:5]}
+    count = nc.get("could_not_check")
+    if count:
+        return {"count": count, "files": nc["not_checked"][:min(count, 5)]}
     why = nc.get("error") or (nc.get("base") and nc.get("skipped"))
     return {"reason": why[:200]} if why else None
 
