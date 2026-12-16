@@ -874,7 +874,8 @@ and the lead and built-in sub-agent events in `ccx report`/`stats` (each event i
 watch prices each built-in helper request by its own prompt length too (#814: a Haiku helper request over 100k tokens is
 counted at the long tier, so it is cut off at the right time) and counts only the helper requests stamped at or after
 the attempt's start (#819: a resumed session's earlier attempts no longer count; a row with no usable timestamp is
-kept, as in #813; a message logged on several lines counts once, with its last line's output). Still at the flat
+kept, as in #813; a message logged on several lines counts once, with its last line's output). The watch runs with
+the default $2 cap when `max_usd` is unset, so this applies there too. Still at the flat
 rate, because no per-request usage is at hand: two calls that record real spend,
 `verify_builtin` in `ccx/verdicts.py` (reads a built-in sub-agent's cost from its transcript and feeds routing
 learning) and the A/B self-run rows written by `ccx/commands/delegation.py` (their `ae_usd` goes into the ledger).

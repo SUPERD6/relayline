@@ -115,6 +115,14 @@ class TestSpendWatch(Env):
         self.assertEqual(len(kids), 1)
         self.assertEqual(kids[0]["usage"]["output_tokens"], 771)
 
+    def test_rows_without_a_message_id_each_count(self):
+        d = self.folder("noid")
+        (d / "agent-a.jsonl").write_text(
+            row(None, "claude-sonnet-5-5", T0, fresh=10) + "\n" + row(None, "claude-sonnet-5-5", T0, fresh=20) + "\n",
+            encoding="utf-8")
+        kids = subagents.claude_children("noid", self.work, self.home_claude)
+        self.assertEqual(sorted(k["usage"]["input_tokens"] for k in kids), [10, 20])
+
 
 if __name__ == "__main__":
     unittest.main()

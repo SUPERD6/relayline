@@ -123,7 +123,9 @@ def claude_children(session: str, cwd: Path, home: Path | None = None, since: fl
                 t = _ts(stamp) if isinstance(stamp, str) else None
                 if t is not None and t < since:
                     continue
-            by_id[m.get("id")] = {"model": m.get("model") or "", "usage": usage_dict(
+            # a row with no message id cannot be matched to another: each counts on its own
+            key = m.get("id") if m.get("id") is not None else ("noid", len(by_id))
+            by_id[key] = {"model": m.get("model") or "", "usage": usage_dict(
                 fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
                 cached=u.get("cache_read_input_tokens", 0) or 0, out=u.get("output_tokens", 0) or 0)}
     return list(by_id.values())
