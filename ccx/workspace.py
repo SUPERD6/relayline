@@ -997,6 +997,14 @@ def _git(cwd: Path, *args: str) -> tuple[int, str]:
     return r.returncode, r.stdout.strip()
 
 
+def _git_said(cwd: Path, *args: str) -> tuple[int, str]:
+    """Like _git, for a command that changes files: (exit code, what git said on stderr and stdout), so that a failure
+    can say why (#896: `git checkout failed: ` with nothing after it)."""
+    r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       stdin=subprocess.DEVNULL, env=real_objects())
+    return r.returncode, "\n".join(x for x in (r.stderr.strip(), r.stdout.strip()) if x)
+
+
 def z_names(raw: bytes) -> list[str]:
     """The names in git's `-z` output: bytes split on NUL, each decoded as UTF-8 (a byte that is not UTF-8 becomes
     U+FFFD). Never read this output in text mode: that turns a CR or CR LF inside a name into LF (#1007)."""
@@ -1011,6 +1019,37 @@ def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
     r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd, capture_output=True,
                        stdin=subprocess.DEVNULL, env=real_objects())
     return r.returncode, z_names(r.stdout)
+
+
+def _added_since(repo: Path, base: str) -> tuple[int, list[str], set[str]]:
+    """(git's exit code, every path that differs from `base` now, the ones `base` does not have at all). Without
+    renames (#897): with them git names only the new side of a `git mv` (or of a file it pairs up as moved), and
+    the old name, which is in `base`, would be neither put back nor told about. A path `base` does not have but the
+    index has now (#896: `git add` of a new file, the new name of a `git mv`) cannot be checked out from `base`."""
+    rc, items = _git_z(repo, "diff", "--no-renames", "--name-status", base)
+    names: list[str] = []
+    letters: dict[str, set[str]] = {}
+    for letter, name in zip(items[::2], items[1::2]):
+        if name not in letters:
+            names.append(name)
+        letters.setdefault(name, set()).add(letter)
+    return rc, names, {n for n, ls in letters.items() if ls == {"A"}}
+
+
+def _same_blob(repo: Path, tree: str, rel: str) -> bool:
+    """#898: whether the regular file at `rel` holds what `tree` has there, read the way git would add it (its
+    filters, line endings). For a file out of the index but still on disk, which `git diff <tree>` always lists."""
+    rc, listed = _git_z(repo, "ls-tree", tree, "--", rel)    # ls-tree matches names as they are, no wildcards
+    want = None
+    for entry in listed if rc == 0 else []:
+        head, _, name = entry.partition("\t")
+        parts = head.split()
+        if name == rel and len(parts) == 3 and parts[1] == "blob" and parts[0].startswith("100"):
+            want = parts[2]
+    if want is None:
+        return False
+    rc, have = _git(repo, "hash-object", "--", rel)
+    return rc == 0 and have == want
 
 
 def undo_snapshot(cwd: Path) -> dict | None:
@@ -1599,7 +1638,7 @@ def _later_runs(p: Paths, run_id: str, snap: dict, repo: Path, broken: dict, lef
             if not _has_end(s):
                 unknown = True
                 continue
-            rc, names = _git_z(repo, "diff", "--name-only", str(s.get("base")), str(s["after"]["tree"]))
+            rc, names = _git_z(repo, "diff", "--no-renames", "--name-only", str(s.get("base")), str(s["after"]["tree"]))
             unknown = unknown or rc != 0
             touched |= set(names) if rc == 0 else set()
             then, was = _names_of(s["after"]["untracked"]), _names_of(s.get("untracked") or [])
@@ -1745,12 +1784,13 @@ def _copyable(repo: Path, rels: list[str]) -> tuple[list[str], list[str]]:
 
 
 def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str],
-               new_files: list[str]) -> tuple[list, list, str, list]:
+               new_files: list[str], off_index: set[str] = frozenset()) -> tuple[list, list, str, list]:
     """#833: what appeared or changed since the run ended: (tracked files, new files, what could be told: "all",
     "new" files only, or "", and which of those tracked files the run itself had changed: that change stays too).
     undo leaves these as they are, in a shared folder they may be another session's. A tracked file counts when it
     differs from the end tree; one that is gone now does not (putting it back loses nothing), nor a folder (#870
-    refuses)."""
+    refuses). `off_index`: tracked files out of the index but still on disk (#880's pairs). git compares through the
+    index, so it lists them as deleted whatever is on disk; their content is compared with the end tree's (#898)."""
     if ends is None:
         return [], [], "", []
     kind = _kinds(repo, restore)
@@ -1759,15 +1799,17 @@ def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str
     new = [n for n in new_files if n not in ended and not _inside(n, dirs)]
     changed: set[str] | None = None
     for e in ends:
-        rc, names = _git_z(repo, "diff", "--name-only", str(e["tree"]))
+        rc, names = _git_z(repo, "diff", "--no-renames", "--name-only", str(e["tree"]))
         if rc != 0:                          # that tree is gone (gc): tracked files cannot be told apart
             return [], new, "new", []
-        changed = set(names) if changed is None else changed & set(names)
+        names = set(names)
+        names -= {n for n in names & off_index if kind.get(n) == "file" and _same_blob(repo, str(e["tree"]), n)}
+        changed = names if changed is None else changed & names
     # a path in both lists (removed from the index, then made again) is late if either says so: never checked out
     tracked = [n for n in restore if kind[n] in ("file", "other") and (n in (changed or ()) or n in new)]
     ran: set[str] = set()
     for e in ends:
-        rc, names = _git_z(repo, "diff", "--name-only", base, str(e["tree"]))
+        rc, names = _git_z(repo, "diff", "--no-renames", "--name-only", base, str(e["tree"]))
         ran |= set(names) if rc == 0 else set(tracked)            # cannot tell: say it may be so
     return tracked, new, "all", [n for n in tracked if n in ran]
 
@@ -1960,7 +2002,7 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         raise _bad_record(run_id, run_id, "untracked", snap.get("untracked"), base)
     # real names, NUL-separated: with git's default core.quotepath a non-ASCII name comes back C-quoted, and the
     # checkout / move below would then fail or miss the file (#651)
-    rc_d, changed = _git_z(repo, "diff", "--name-only", base)
+    rc_d, changed, added = _added_since(repo, base)
     rc_u, untracked = _git_z(repo, "ls-files", "--others", "--exclude-standard")
     git_failed = rc_d != 0 or rc_u != 0
     # #890: runs that went on from this one and broke the chain only because untracked files were added are undone
@@ -1987,11 +2029,17 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         restore, new_files = restrict(restore, declared), restrict(new_files, declared)
     # #880: one file in both lists is only a tracked file to put back (copied, checked out, never moved aside after)
     pairs = _same_files(repo, restore, new_files)
+    # #896: likewise a path the run added to the index that is the same file as a tracked one to put back (`git mv
+    # a.txt A.txt` where case does not count): the tracked name is out of the index, but the file is on disk
+    staged_pairs = _same_files(repo, [x for x in restore if x not in added], [x for x in restore if x in added])
     late_tracked, late_new, told, carried = [], [], "", []
     if not git_failed:
-        late_tracked, late_new, told, carried = _undo_late(repo, base, ends, restore, new_files)
-    # late on either side: the whole file is left, under its tracked name
+        late_tracked, late_new, told, carried = _undo_late(repo, base, ends, restore, new_files,
+                                                           {*pairs.values(), *staged_pairs.values()})
+    # late on either side: the whole file is left, under its tracked name (and a staged other name: its index entry)
     held = {r for n, r in pairs.items() if r in late_tracked or n in late_new}
+    held |= {r for n, r in staged_pairs.items() if r in late_tracked or n in late_tracked}
+    held |= {n for n, r in staged_pairs.items() if r in held}
     late_tracked = [r for r in restore if r in held or r in late_tracked]
     carried = [r for r in restore if r in held or r in carried]
     late_new = [n for n in late_new if n not in pairs and n not in late_tracked]
@@ -2002,6 +2050,15 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     later = _later_runs(p, run_id, snap, repo, broken, sorted([*left, *other_names]), set(joined)) if left else ""
     restore = [x for x in restore if x not in left]
     new_files = [x for x in new_files if x not in left]
+    # #896: in the index now, not in the run's base (`git add` of a new file, the new name of a `git mv`): nothing to
+    # check out. Each is taken out of the index; then a file from before the run (untracked then) stays as it is, a
+    # second spelling of a tracked file put back is that file (#880's rule), and any other is the run's new file and
+    # is moved aside with the others
+    unstage = [x for x in restore if x in added]
+    restore = [x for x in restore if x not in added]
+    staged_pairs = {n: r for n, r in staged_pairs.items() if n in unstage and r in restore}
+    pairs.update(staged_pairs)
+    new_files = sorted({*new_files, *(x for x in unstage if x not in staged_pairs and x not in before_untracked)})
     aliases = {n: r for n, r in pairs.items() if n != r}
     back = sorted(set(pairs.values()) & set(restore))          # out of the index now: the checkout re-adds them
     # what --apply still takes although nobody can say it is the run's own
@@ -2017,6 +2074,8 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         out["apply_blocked"] = "--apply is refused now: " + _undo_running_text(run_id, *busy_run)
     if left:
         out["left_alone"] = left
+    if unstage:
+        out["unstage"] = unstage
     if aliases:
         out["aliases"] = aliases
     if piece is not None:
@@ -2057,6 +2116,20 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     if back:
         out["warning"] += (". --apply's checkout also puts back into the git index what was removed from it (the file "
                            f"is still on disk): {_names(back)}")
+    if unstage:                                   # #896: what --apply does with each of them
+        moved_new = [x for x in unstage if x in new_files]
+        kept_as_is = [x for x in unstage if x not in new_files and x not in staged_pairs]
+        said = [f"in the git index now but not before the run, so there is nothing to put back: --apply takes them "
+                f"out of the index: {_names(unstage)}"]
+        if moved_new:
+            said.append(f"new from the run, also moved aside with the other new files: {_names(moved_new)}")
+        if kept_as_is:
+            said.append("untracked before the run, left on disk as they are (undo has no copy of them from before the "
+                        f"run, so a change the run made in them stays): {_names(kept_as_is)}")
+        if staged_pairs:
+            said.append("another spelling of a tracked file that is put back, only that index entry goes: "
+                        f"{_names(sorted(staged_pairs))}")
+        out["warning"] += ". " + "; ".join(said)
     odd = _copyable(repo, restore)[1]             # also when git_failed
     if odd:
         out["warning"] += (". There is something at these tracked paths that is neither a file nor a link, so it cannot "
@@ -2068,7 +2141,7 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         # git could not list them (base commit gone after a gc or rebase, repo moved): say so, never "nothing to undo"
         out["git_error"] = (f"git could not list the run's files (diff exit {rc_d}, ls-files exit {rc_u}; base "
                             f"{base[:12]}): the lists above may be incomplete")
-    elif not restore and not new_files and left:
+    elif not restore and not new_files and not unstage and left:
         # everything that differs came after the run: no file is touched, and the run is not recorded as undone.
         # --wrong is about the work, not the files: it is still recorded
         del out["warning"]
@@ -2086,7 +2159,7 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
             msg += "No file was changed, but the run is recorded as wrong"
         out["nothing_to_undo"] = msg
         return out
-    elif not restore and not new_files:
+    elif not restore and not new_files and not unstage:
         # nothing to put back: one line instead of a warning about files that are not there (walkthrough 2026-10-29)
         del out["warning"]
         out["nothing_to_undo"] = "this run left no changed or new files: there is nothing to undo"
@@ -2136,10 +2209,22 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
                               + (f". The copies already made are in {trash}" if backed_up else ""))
             return out
         todo = [x for x in restore if x not in not_restored]
+        copies = f"; the copies made before it are in {trash}" if backed_up else ""
         if todo:
-            rc, msg = _git(repo, "--literal-pathspecs", "checkout", base, "--", *todo)
+            # a name git does not know (#896) or a locked index stops it before it writes anything
+            rc, msg = _git_said(repo, "--literal-pathspecs", "checkout", base, "--", *todo)
             if rc != 0:
-                raise RuntimeError("git checkout failed: " + msg)
+                raise RuntimeError(f"git checkout failed, no file was moved aside or taken out of the index{copies}: "
+                                   + (msg or f"exit {rc}, git said nothing"))
+        # #896: after the checkout, which may still find the other spelling's entry. Not the other spelling of a file
+        # that was not put back: that file stays as it is, in the index too
+        drop = [x for x in unstage if staged_pairs.get(x) not in not_restored]
+        if drop:
+            rc, msg = _git_said(repo, "update-index", "--force-remove", "--", *drop)
+            if rc != 0:
+                raise RuntimeError(f"git update-index failed: {_names(drop)} are still in the git index and no new "
+                                   f"file was moved aside, but the tracked files were put back already: "
+                                   f"{_names(todo)}{copies}: " + (msg or f"exit {rc}, git said nothing"))
         moved: list[str] = []
         not_moved: list[str] = []
         for rel in new_files:

@@ -689,6 +689,10 @@ def undo_preview(p: Paths, run_id: str) -> dict:
         more = f" and {len(left) - 5} more" if len(left) > 5 else ""
         raise LookupError(f"undo would leave files that appeared or changed after the run as they are "
                           f"({', '.join(left[:5])}{more}). `ccx undo {run_id}` in a terminal lists everything first")
+    only_index = [x for x in dry.get("unstage") or [] if x not in dry["move_aside"] and x not in (dry.get("aliases") or {})]
+    if only_index:                            # #896: the confirm box lists files put back or moved, not these
+        raise LookupError(f"undo would also take files out of the git index that it neither puts back nor moves "
+                          f"({', '.join(only_index[:5])}). `ccx undo {run_id}` in a terminal lists everything first")
     card = judge(p, run_id)
     if card.get("note") == "j_bad_record":
         raise LookupError(_record_unreadable(run_id))
