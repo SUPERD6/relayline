@@ -171,7 +171,8 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
                     "rung": f"{req.to}:{spec['model']}:{effort}"})
         tier = next_tier(tier)
     if not out:
-        raise ValueError(f"tier {req.tier} has no {req.to} model configured")
+        from .agents import model_hint
+        raise ValueError(f"tier {req.tier} has no {req.to} model configured{model_hint(req.to)}")
     return _strict_start(req, p, cfg, out)
 
 

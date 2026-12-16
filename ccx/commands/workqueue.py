@@ -12,6 +12,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from .. import lanes, ledger, printed, queue as wq
+from ..assessment import assess
 from ..config import load_config, paths
 from ..delegate import Request, compact, run, verify
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
@@ -214,7 +215,11 @@ PARTIAL = "partial"   # an item's `why`: blocked because its sub-agent reported 
 
 def _settle(rec: dict) -> tuple[str, str | None]:
     """(status, why) a finished run gives its item; why only when the status alone does not say it. `q run` writes
-    this and `q resume` asks it about a run that was cut off before it was written back, so both agree."""
+    this and `q resume` asks it about a run that was cut off before it was written back, so both agree.
+    #1134: a check that failed or tested nothing, or a review that found issues, fails the item whether the run's
+    kind says so or only assessment.assess does. No check, no review, a weak or self-written check stay done as
+    before: the queue asks for no evidence (`q accept` and `--gate` do). A baseline that already failed stays
+    blocked: not this run's fault, the lead settles it."""
     status = (rec.get("result") or {}).get("status")
     if rec.get("kind") == "needs_write":
         return "needs_write", None
@@ -227,6 +232,9 @@ def _settle(rec: dict) -> tuple[str, str | None]:
         return "blocked", None
     if status == PARTIAL:
         return "blocked", PARTIAL       # not done: nothing that waits on it may start
+    said = assess(rec)                  # only ever turns done into failed, never another status
+    if said["check"] in ("failed", "broken") or said["review"] == "issues":
+        return "failed", None
     return "done", None
 
 
@@ -468,7 +476,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if why:
             fields["why"] = why
         wq.update(root, it["id"], **fields)
-        out = {"id": it["id"], "status": fields["status"], "run": rec["run_id"]}
+        out = {"id": it["id"], "status": fields["status"], "run": rec["run_id"],
+               "assessment": res.get("assessment") or assess(rec)}
         if unknown or it.get("cost_unknown"):
             out["cost_unknown"] = True
         if why:
@@ -856,7 +865,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                               summary=str((last.get("result") or {}).get("summary") or "")[:300], resume=False,
                               live=None, **({"why": why} if why else {}), **where, **unk)
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
-                           "restored": "decide" if why else "finished", **unk}
+                           "restored": "decide" if why else "finished", **unk, "assessment": assess(last)}
                     if why:
                         row.update(why=why, next=_partial_next(it["id"], last["run_id"], where["worktree"]))
                     if where["worktree"]:

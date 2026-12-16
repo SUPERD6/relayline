@@ -14,6 +14,7 @@ bilingual in one file. This page moves, renames and removes nothing; it only poi
 | [faq](faq.md) | Common questions, and how relayline differs from similarly named projects |
 | [advanced](advanced.md) | Every command, option and config key on one page, each labelled Shipped, Experimental or Measured |
 | [features](features.md) | What ccx does and how, feature by feature, with the limits of each |
+| [split-and-dispatch](split-and-dispatch.md) | Say "split this up and get it done": the two ways to use it, and the split table you see |
 
 ## 2. One switch or one feature
 

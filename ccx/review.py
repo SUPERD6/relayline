@@ -583,13 +583,13 @@ def reviewers(cfg: dict, worker: str, installed, p=None, cheapest: bool = False)
     rungs = [by.get(worker)] + [v for k, v in by.items() if k != worker]
     # cheapest rung of each other vendor first: routing picked sonnet medium for reviews in the seven-cores A/B,
     # 20–40x the luna-low work it reviewed, with no gain in pass rate (PR #30); sonnet stays as the fallback (also)
-    for agent in filter(installed, others(worker, cfg, only_installed=False)):
+    for agent in filter(installed, others(worker, cfg, only_installed=False, tier="T1")):
         t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
         if isinstance(t1, dict) and t1.get("model"):
             rungs.append(f"{agent}:{t1['model']}:{t1.get('effort', 'low')}")
     if p is not None:
         from . import learn
-        for agent in filter(installed, others(worker, cfg, only_installed=False)):
+        for agent in filter(installed, others(worker, cfg, only_installed=False, tier="T1")):
             try:
                 rungs.append(learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read")["rung"])
             except Exception:  # noqa: BLE001 — no routing data for it: the pinned ones still apply

@@ -46,7 +46,7 @@ DEFAULT_TIERS = data_dir("config") / "tiers.toml"
 RESULT_SCHEMA = data_dir("config") / "result.schema.json"
 TIER_ORDER = ["T0", "T1", "T2", "T3", "T4"]
 AGENTS = ("codex", "claude")                 # wired for shared memory / skills / MCP / hooks
-DELEGATE_AGENTS = ("codex", "claude", "gemini", "dsh")   # can run headless sub-tasks (adapters in ccx/agents)
+DELEGATE_AGENTS = ("codex", "claude", "gemini", "dsh", "antigravity")  # can run headless sub-tasks (ccx/agents)
 LEAD_ALIASES = {"deepseek": "dsh"}           # a lead named by its vendor: DeepSeek's own agent is dsh
 
 
@@ -719,7 +719,8 @@ def tier_spec(cfg: dict, tier: str, agent: str) -> dict:
         raise ValueError(f"{tier} ({t.get('label')}) means: do it yourself, don't delegate.")
     spec = t.get(agent)
     if not spec:
-        raise ValueError(f"tier {tier} has no model configured for {agent}")
+        from .agents import model_hint
+        raise ValueError(f"tier {tier} has no model configured for {agent}{model_hint(agent)}")
     return spec
 
 

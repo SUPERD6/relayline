@@ -171,20 +171,35 @@ def exe_path(name: str) -> str:
     return found
 
 
+def _adapter(agent: str):
+    try:
+        from .agents import NAMES, get
+        return get(agent) if agent in NAMES else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def command_name(agent: str) -> str:
+    ad = _adapter(agent)
+    return (ad.command if ad else "") or agent
+
+
+def path_bin(agent: str) -> str | None:
+    """The agent's program on PATH, by the name its adapter gives."""
+    name = command_name(agent)
+    return which(name) or (which(name + ".cmd") if os.name == "nt" else None)
+
+
 def find_bin(agent: str) -> str | None:
     override = os.environ.get(f"CCX_{agent.upper()}_BIN")
     if override:
         if os.name == "nt" and not os.path.isabs(override) and not any(c in override for c in "/\\:"):
             return which(override)             # a bare program name: PATH decides, never the current directory
         return override
-    found = which(agent) or (which(agent + ".cmd") if os.name == "nt" else None)
+    found = path_bin(agent)
     if found or os.environ.get("CCX_NO_LOCATE"):     # tests set it: never find a real CLI by itself
         return found
-    try:                                  # not on PATH: the adapter may know where its app keeps it
-        from .agents import NAMES, get
-        ad = get(agent) if agent in NAMES else None
-    except Exception:  # noqa: BLE001
-        return None
+    ad = _adapter(agent)                  # not on PATH: the adapter may know where its app keeps it
     return ad.locate() if ad and ad.locate else None
 
 
@@ -193,7 +208,7 @@ def bin_argv(agent: str) -> list[str]:
     b = find_bin(agent)
     if not b:
         raise FileNotFoundError(
-            f"{agent} CLI not found on PATH. Install it or set CCX_{agent.upper()}_BIN.")
+            f"{command_name(agent)} CLI not found on PATH. Install it or set CCX_{agent.upper()}_BIN.")
     if b.endswith(".py"):
         import sys
         return [sys.executable, b]

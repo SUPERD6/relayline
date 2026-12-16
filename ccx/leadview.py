@@ -16,6 +16,8 @@ from __future__ import annotations
 import json
 import os
 
+from .assessment import assess
+
 SUMMARY_CHARS = 300
 COMMIT_FILES = 5     # a --worktree run's uncommitted files kept in the one line (#350); the rest as a count
 NOTE_CHARS = 200     # its note is cut to this; `next` is a command with the worktree path and stays whole
@@ -133,23 +135,35 @@ def receipt_outcome(res: dict) -> str:
 
 
 def receipt_headline(res: dict) -> str:
-    """Display cue only: execution ok is not acceptance. Keep JSON values and gates intact."""
+    """Display cue only: execution ok is not acceptance. Keep JSON values and gates intact.
+    #1134: where the receipt carries `assessment` (assessment.assess of its run record), a failed or broken check,
+    a run still going or stopped and a self-written check are read from it as well as from the receipt's own
+    fields, and DONE needs both to say the check (or the review) passed: the stricter of the two. A review kind
+    without a review verdict stays FAILED (its ok is false), as #848 has it. A receipt without an assessment is
+    read from its own fields, as before."""
     check = res.get("check") or {}
     review = res.get("review") or {}
-    if res.get("kind") == "check_broken" or check.get("status") == "check_broken":
+    a = res.get("assessment") if isinstance(res.get("assessment"), dict) else None
+    said = a or {}
+    if (res.get("kind") == "check_broken" or check.get("status") == "check_broken"
+            or said.get("check") == "broken"):
         return "CHECK_BROKEN"
-    if res.get("kind") == "check_failed" or check.get("passed") is False:
+    if res.get("kind") == "check_failed" or check.get("passed") is False or said.get("check") == "failed":
         return "CHECK_FAILED"
     if res.get("kind") == "user_stopped":          # #848: the person stopped it; a failed check above still shows
         return "STOPPED"
     if (res.get("review") or {}).get("verdict") in ("issues", "fail"):
         return "REVIEW_ISSUES"
     status = receipt_status(res)
+    if status not in ("partial", "blocked", "failed", "stopped", "running") and said.get("execution") == "running":
+        status = "running"
     if status in ("partial", "blocked", "failed", "stopped", "running"):
         return status.upper()
     if not res.get("ok"):
-        return "FAILED"
-    if res.get("kind") == "ok_self_checked" or check.get("basis"):
+        return "FAILED"            # #848: a stop other than `ccx stop`, a review kind: ok is false, so FAILED
+    if said.get("execution") == "stopped":
+        return "STOPPED"
+    if res.get("kind") == "ok_self_checked" or check.get("basis") or said.get("check") == "self_checked":
         return "SELF_CHECKED"
     namecheck = res.get("namecheck") or {}
     hits = namecheck.get("hits") if isinstance(namecheck, dict) else namecheck
@@ -159,6 +173,8 @@ def receipt_headline(res: dict) -> str:
                ("weak", "status", "note", "basis_changed", "covers_unknown")))
     reviewed = review.get("verdict") == "pass" and not any(review.get(k) for k in
                ("error", "downgraded", "edited_tests"))
+    if a is not None:
+        checked, reviewed = checked and a.get("check") == "passed", reviewed and a.get("review") == "passed"
     if status != "done" or not (checked or reviewed):
         return "UNVERIFIED"
     return "DONE"
@@ -182,12 +198,26 @@ def record_headline(record: dict) -> str:
     return receipt_headline({**record, "check": check,
                              "ok": exit_ok({"ok": False, **record}) and record.get("kind") != "env",
                              "status": "running" if record.get("state") == "running" else
-                             (record.get("result") or {}).get("status")})
+                             (record.get("result") or {}).get("status"),
+                             "assessment": assess(record)})
+
+
+def with_assessment(res: dict, assessment: dict) -> dict:
+    """`res` with `assessment` added (#1134): before `recap`, which stays last; every other value as it was."""
+    out = {k: v for k, v in res.items() if k not in ("assessment", "recap")}
+    out["assessment"] = assessment
+    if "recap" in res:
+        out["recap"] = res["recap"]
+    return out
 
 
 def with_headline(res: dict) -> dict:
-    """Add a display field; retain every existing value and keep recap last."""
-    headline = record_headline(res) if "attempts" in res else receipt_headline(res)
+    """Add a display field; retain every existing value and keep recap last. A whole run record (`ccx show`) also
+    gets its `assessment`, computed now and never written back; a receipt has it from `delegate.compact`."""
+    if "attempts" in res:
+        headline, res = record_headline(res), with_assessment(res, assess(res))
+    else:
+        headline = receipt_headline(res)
     return {"headline": headline, **{k: v for k, v in res.items() if k != "headline"}}
 
 
@@ -229,6 +259,8 @@ def line(res: dict) -> dict:
         out["commit_state"], uncommitted = compact_commit_state(cs)
         if uncommitted:
             notes.append(f"{uncommitted} file{'s' if uncommitted != 1 else ''} uncommitted, see commit_state.next")
+    if isinstance(res.get("assessment"), dict):
+        out["assessment"] = res["assessment"]     # #1134: what scripts read for "did it pass", beside `ok`
     out["view"] = "line"              # the rest: `ccx show <run_id>`
     out["recap"] = res.get("recap", "")
     for note in notes:
