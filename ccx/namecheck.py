@@ -374,7 +374,8 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
             data = f.read_bytes()
         except (FileNotFoundError, NotADirectoryError):
             if key in per:                                 # the diff has its new side, so the run did not delete it
-                notes.append(f"{n}: gone before it could be read")
+                notes.append(f"{n}: not opened: its name is not UTF-8" if chr(0xFFFD) in n else   # z_names put it
+                             f"{n}: gone before it could be read")
                 unread += 1
             continue
         except OSError as e:
