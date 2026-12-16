@@ -508,9 +508,9 @@ DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / m
 下面每一条都还要真机核对。`agy` 由你自己安装和登录，型号名从 `agy models` 里取，然后
 `ccx run "任务" --to antigravity --model <型号名>`。没有内置型号：不想每次写 `--model`，就在自己的 tiers.toml 里给
 `[tiers.T1]` 到 `[tiers.T4]` 加 `antigravity = { model = "<型号名>", effort = "default" }`。加之前 ccx 不会自己挑它
-（`ccx way`、`ccx discuss`、`other` 角色、`ccx selftest`）；只加了 T1 一行时只可能被请去审查。点名它（`--to`、`--with`、
+（`ccx way`、`ccx discuss`、`other` 角色、`ccx selftest`）；只加了 T1 一行时，它只可能被请去审查、以及被 `ccx selftest` 跑到。点名它（`--to`、`--with`、
 角色）又没给型号时，会说明该加什么。ccx 只找 `agy` 这个程序，从不用 `antigravity` 命令（可能是 IDE 的启动器）。
-只读运行传 `--mode plan --sandbox`（plan 不保证只读）。可写运行传 `--mode auto`：`accept-edits` 会拒绝一切命令（包括跑测试），
+只读运行传 `--mode plan --sandbox`（plan 不保证只读，ccx 目前也不检查只读运行有没有改文件）。可写运行传 `--mode auto`：`accept-edits` 会拒绝一切命令（包括跑测试），
 `--dangerously-skip-permissions` 是全部放行。`auto` 需要 CLI 的终端沙箱和个人账号，而且会改任务目录之外的其他 git 仓库；
 想只让它改任务目录，设 `[permissions.antigravity] write = ["--mode", "accept-edits"]`。ccx 只看任务目录，
 别处的改动它看不到、不审查、也撤销不了。可写运行什么都没改时，看运行目录里的 `stderr.<n>.log`：`auto` 用不了的警告会在那里。没获批准的工具调用会被拒绝、但

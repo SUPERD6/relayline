@@ -1341,7 +1341,7 @@ def _route_pick(a) -> dict:
             route["self_vs_delegate"] = learn.self_vs_delegate(p, route["b"], a.lead, route["rung"], ctx,
                                                                a.turns_left, route["tradeoff"], lead_ctx)
             route["self_vs_delegate"].update(ctx_tokens=ctx, lead_ctx_tokens=lead_ctx, ctx_source=src)
-            others = ((auto_agents(load_config(p), installed_agents()) or list(DELEGATE_AGENTS))
+            others = ((auto_agents(cfg, installed_agents()) or auto_agents(cfg, list(DELEGATE_AGENTS)))
                       + provider_agents(load_config(p))
                       if a.to == "auto" else [a.to])      # three_way holds pay-per-token agents back itself
             from ..plan import auto_quota_agents, quota_candidates

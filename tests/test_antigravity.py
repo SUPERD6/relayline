@@ -231,7 +231,7 @@ class TestNotPickedWithoutAModel(OnPath):
                          (["antigravity"], ["antigravity", "codex"], ["codex", "antigravity"]))
         self.assertEqual(got["review"], ["antigravity"])
 
-    def test_a_t1_row_alone_is_enough_to_review_and_nothing_more(self):
+    def test_a_t1_row_alone_serves_review_and_selftest_only(self):
         cfg = self.on_path("codex", "agy", rows=("T1",))
         got = self.picks(cfg, "codex", ("codex", "antigravity"))
         self.assertEqual((got["review"], got["selftest"], got["way"]),
@@ -264,6 +264,19 @@ class TestOlderAgentsUnchanged(OnPath):
                     self.assertEqual(tuple(" ".join(got[k]) for k in ("others", "way", "talk", "review")), expected)
                     self.assertEqual(got["selftest"], names)
                     self.doCleanups()
+
+
+class TestNothingInstalled(OnPath):
+    def test_the_estimate_falls_back_to_the_same_agents_as_before(self):
+        from ccx import learn
+        from ccx.cli import parse
+        from ccx.commands.delegation import _route
+        self.on_path()
+        hub = Path(os.environ["CCX_HUB"]) / "ccx"
+        (hub / "tiers.toml").write_text('[quota]\nrouting = "off"\n', encoding="utf-8")
+        with mock.patch.object(learn, "three_way", return_value=None) as seen:
+            _route(parse(["route", "--lead", "codex:gpt-6.1-sol:high", "--b", "5", "implement parser"]))
+        self.assertEqual(sorted(seen.call_args.args[3]), ["claude", "codex", "dsh", "gemini"])
 
 
 class TestNamedStillRuns(Env):
@@ -343,14 +356,13 @@ class TestCodexLead(AgyEnv):
         self.assertTrue(out["ok"], out)
         self.assertNotEqual(Path(self.agy_calls()[-1]["cwd"]).resolve(), self.work.resolve())
 
-    def test_read_only_review(self):
+    def test_a_read_run_passes_the_plan_flags(self):
+        # flags only: the fake writes nothing under plan, and ccx does not check whether a read run changed files
         out, rec = self.delegate(mode="read")
         self.assertEqual((out["status"], out["ok"]), ("done", True))
         argv = self.agy_calls()[-1]["argv"]
         self.assertEqual(argv[argv.index("--mode") + 1], "plan")
         self.assertIn("--sandbox", argv)
-        self.assertFalse((self.work / "agy.txt").exists())
-        self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_independent_review_of_codex_work(self):
         (self.hub / "ccx").mkdir(exist_ok=True)
