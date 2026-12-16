@@ -343,7 +343,11 @@ def stop_evidence(cli: str, stdout: str, stderr: str, error: str | None) -> dict
     match = match_hint(text, QUOTA_HINTS)
     if match:
         hint, i = match
-        return {"by": "hint", "hint": hint, "text": " ".join(text[max(0, i - 160): i + 160].split())}
+        end = i + 160
+        again = text.lower().find("try again at", i)       # #1190: the reset time sits after the hint; keep that sentence
+        if again != -1:
+            end = max(end, again + 80)
+        return {"by": "hint", "hint": hint, "text": " ".join(text[max(0, i - 160): end].split())}
     return {"by": "unknown"}
 
 
