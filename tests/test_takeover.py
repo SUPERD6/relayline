@@ -8,6 +8,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 from test_ccx import ROOT, Env
 
@@ -87,8 +88,12 @@ class Base(Env):
         self._write(f, lines, age)
         return f
 
-    def claude(self, lines, age=2 * HOUR, folder=None, sid=CSID):
+    def claude(self, lines, age=2 * HOUR, folder=None, sid=CSID, cwd=True):
+        """`cwd`: real records carry the folder the session began in; True = the folder's, False = none."""
         slug = re.sub(r"[^A-Za-z0-9]", "-", str(Path(folder or self.work).resolve()))
+        if cwd is True:
+            lines = [{"cwd": str(Path(folder or self.work).resolve()), **x} if isinstance(x, dict) else x
+                     for x in lines]
         d = self.home_claude / "projects" / slug
         d.mkdir(parents=True, exist_ok=True)
         f = d / f"{sid}.jsonl"
@@ -145,6 +150,15 @@ class TestCodexToClaude(Base):
         self.assertIn(OPEN_CODEX, out)
         self.assertIn("usage limit was full", out)
         self.assertNotIn(STOPPED_CODEX, out)
+
+    def test_a_new_turn_begun_by_a_message_forgets_the_full_window(self):
+        msg = {"type": "response_item", "payload": {"type": "message", "role": "user",
+                                                    "content": [{"type": "input_text", "text": "now the lexer"}]}}
+        silent = {"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": None}}
+        self.codex(codex_lines(*WORK, FULL_CODEX, silent, msg, *WORK, cwd=self.cwd), age=60)
+        out = self.delta("claude")
+        self.assertIn(OPEN_CODEX, out)
+        self.assertNotIn("usage limit was full", out)
 
     def test_a_plain_finish_with_a_full_window_is_finished(self):
         silent = {"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": None}}
@@ -525,6 +539,45 @@ class TestScope(Base):
         self.claude([{**claude_lines(*TOOL, QUOTA_CLAUDE)[0], "cwd": self.cwd}, *claude_lines(*TOOL, QUOTA_CLAUDE)[1:]])
         self.assertIn(STOPPED_CLAUDE, self.delta("codex"))
 
+    def test_a_claude_session_with_no_cwd_at_its_start_is_not_counted(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE), cwd=False)
+        self.assertNotIn("claude's session", self.delta("codex"))
+
+    def test_a_codex_first_line_is_read_in_small_pieces(self):
+        """A big file whose first line is short: only the first piece is read, not FIRST_LINE_MAX."""
+        from ccx.agents import takeover_codex as cx
+        f = self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        with open(f, "ab") as fh:
+            fh.write(b"x" * (3 << 20) + b"\n")
+        sizes = []
+        real = open
+
+        class Counting:
+            def __init__(self, fh):
+                self.fh = fh
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                self.fh.close()
+
+            def read(self, n=-1):
+                data = self.fh.read(n)
+                sizes.append(len(data))
+                return data
+
+        with mock.patch("builtins.open", lambda *a, **k: Counting(real(*a, **k))):
+            meta = cx._first(f)
+        self.assertEqual(meta.get("cwd"), self.cwd)
+        self.assertLessEqual(sum(sizes), 128 * 1024)                # not the 1 MB cap: a slow disk would eat 0.5 s
+
+    def test_a_long_codex_first_line_is_skipped(self):
+        from ccx.agents import takeover_codex as cx
+        f = self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        f.write_bytes(b'{"x": "' + b"y" * (cx.FIRST_LINE_MAX + 10) + b'"}\n' + f.read_bytes())
+        self.assertEqual(cx._first(f), {})
+
     def test_lines_split_on_newlines_only(self):
         """U+2028 inside a JSON string is legal raw; splitting on it would cut the record and lose the stop."""
         ask = "fix the parser\u2028and the lexer"
@@ -749,7 +802,6 @@ class TestAnotherTool(Base):
         import dataclasses
         import sys
         import types
-        from unittest import mock
         from ccx import agents, takeover as tk
         from ccx.config import paths
         mod = types.ModuleType("ccx.agents.tool3")

@@ -22,6 +22,7 @@ from ..commands.common import CODEX_RUN_VARS
 FOLDER_DAYS = 30            # date folders (the day a session began) looked in: a resumed session stays in its own
 MAX_HEADERS = 40            # first lines read before giving up
 FIRST_LINE_MAX = 1 << 20    # bytes of a first line (session_meta carries the instructions); longer: not read
+FIRST_CHUNK = 64 * 1024     # read in pieces of this size, stopping at the first newline
 NOT_WORK = {"update_plan", "view_image", "web_search", "request_user_input", "list_mcp_resources",
             "list_mcp_resource_templates", "read_mcp_resource"}    # tool calls that change nothing
 ASK = {"request_user_input"}
@@ -53,9 +54,16 @@ def _files(home: Path, now: float) -> list[tuple[float, int, Path]]:
 
 def _first(f: Path) -> dict:
     """The first line's payload, read up to FIRST_LINE_MAX bytes; {} when it is longer or not JSON."""
+    data, nl = b"", -1
     with open(f, "rb") as fh:
-        data = fh.read(FIRST_LINE_MAX + 1)
-    nl = data.find(b"\n")
+        while nl < 0 and len(data) <= FIRST_LINE_MAX:
+            piece = fh.read(FIRST_CHUNK)
+            if not piece:
+                break
+            nl = piece.find(b"\n")
+            if nl >= 0:
+                nl += len(data)
+            data += piece
     if nl < 0 and len(data) > FIRST_LINE_MAX:
         return {}
     e = tk.parse_line(data[:nl if nl >= 0 else len(data)].decode("utf-8", "replace"))
@@ -145,7 +153,7 @@ def state(lines: list[str], st: dict | None = None) -> dict:
             if ask:
                 st["ask"] = ask
                 if st["turn"] not in ("open", "asking"):    # a turn begun by a message alone gets its own key
-                    st.update(turn="open", work=False, key=tk.digest(f"{st['key']}|{ask}"))
+                    st.update(turn="open", work=False, full=False, key=tk.digest(f"{st['key']}|{ask}"))
             else:
                 continue
         if isinstance(e, dict):

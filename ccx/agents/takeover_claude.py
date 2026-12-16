@@ -3,8 +3,9 @@ shared flow is ccx/takeover.py; this file only reads Claude Code's files.
 
 Files: `<claude home>/projects/<folder>/<session id>.jsonl`. Records: user / assistant, `tool_use` blocks, an assistant
 record with `isApiErrorMessage` for an API error (usage limit included), "[Request interrupted by user" when the
-person stopped it; `isSidechain` / `isMeta` / `isCompactSummary` records are not the conversation itself. Not yet
-read from a real usage-limit stop."""
+person stopped it; `isSidechain` / `isMeta` / `isCompactSummary` records are not the conversation itself. A real
+usage-limit record (counted read-only on local sessions, 2026-12-16) carries `isApiErrorMessage`, `error:
+"rate_limit"` and `apiError`; other API errors seen: `server_error`, `authentication_failed`, `unknown`."""
 from __future__ import annotations
 
 import time
@@ -30,8 +31,8 @@ def _text(content) -> str:
 
 def _main_here(f: Path, here: set[str]) -> bool:
     """Is f a main session begun in exactly one of these folders? From its first HEAD bytes: the first record's `cwd`
-    (the folder name Claude Code files it under is lossy: `a-b` and `a/b` share one), and its first real user turn
-    is not a task brief (a session another agent started)."""
+    must be one of them (the folder name Claude Code files it under is lossy: `a-b` and `a/b` share one; no `cwd` in
+    those bytes: not counted), and its first real user turn is not a task brief (a session another agent started)."""
     from ..transcript import _TASK_BRIEF, _resolved, _user_text
     try:
         with open(f, "rb") as fh:
@@ -52,8 +53,8 @@ def _main_here(f: Path, here: set[str]) -> bool:
         msg = e.get("message") if isinstance(e.get("message"), dict) else {}
         text = _user_text(_text(msg.get("content")))
         if text:
-            return not _TASK_BRIEF.search(text)
-    return True
+            return cwd_seen and not _TASK_BRIEF.search(text)
+    return cwd_seen
 
 
 def find(folders: list[Path], deadline: float) -> tuple[Path, str, float, int] | None:
