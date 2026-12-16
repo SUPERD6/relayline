@@ -10,8 +10,8 @@ Past the sub-agent (the run is running its check or the review) there is no proc
 answers `requested` after a moment, or `stopped` if the run closed by then. The run's own ccx sees the request: a
 running check is ended with its process tree and recorded with no verdict; a review is not interrupted; the run ends
 as user_stopped (#828). When nothing was left to run it ends finished with stop_requested set instead (#849).
-A run already closed after its ccx process died whose sub-agent is still running (recover.left_running) has that
-one process tree ended (#1213).
+A run already closed after its ccx process died whose sub-agent is still running (recover.left_running, its start
+checked) has that one process tree ended; one that cannot be checked is only named (#1213).
 """
 from __future__ import annotations
 
@@ -146,16 +146,23 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
     rec = ledger.load_run(p, run_id)
     if rec.get("state") != "running":
         left = recover.left_running(rec, run_dir)
+        if left and not left[1]:
+            # #1213: a number that only looks like its sub-agent (its start cannot be checked here): ended by nobody
+            # but the person, who can look at it
+            return {"run_id": run_id, "stopped": False, "state": rec.get("state"), "kind": rec.get("kind"),
+                    "killed": False, "why": f"the run was already closed as {rec.get('state')}; "
+                    + recover.MAY_BE_LEFT.format(pid=left[0], run_id=run_id)}
         if left:
             # #1213: closed (by the sweep, as interrupted) after its ccx process ended, while the sub-agent it had
-            # started kept running: end that one process and the ones it started, nothing found by name
-            killed = kill_tree(left)
+            # started kept running (its recorded start matches): end that one process and the ones it started,
+            # nothing found by name
+            killed = kill_tree(left[0])
             out = {"run_id": run_id, "stopped": killed, "state": rec.get("state"), "kind": rec.get("kind"),
                    "killed": killed, "closed_by": "already closed (its ccx process was gone)",
-                   "why": (f"the run was already closed as {rec.get('state')}, but its sub-agent (process {left}) was "
-                           "still running: " + ("ccx stop ended it and the processes it started" if killed else
-                                                "ccx stop could not end it; end process " + str(left) +
-                                                " yourself, or wait until it finishes"))}
+                   "why": (f"the run was already closed as {rec.get('state')}, but its sub-agent (process {left[0]}) "
+                           "was still running: " + ("ccx stop ended it and the processes it started" if killed else
+                                                    "ccx stop could not end it; end process " + str(left[0]) +
+                                                    " yourself, or wait until it finishes"))}
             if killed and rec.get("session_id"):
                 out["resume"] = f"ccx resume {run_id}"
             return out

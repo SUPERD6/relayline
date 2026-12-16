@@ -1,5 +1,6 @@
 """Serialize archival with restoration and publication of a continuing run, and (#1216) hold a session for the one
 ccx process that is continuing it."""
+import errno
 import hashlib
 import json
 import os
@@ -8,7 +9,6 @@ import time
 from contextlib import ExitStack, contextmanager
 from threading import local
 
-from . import ability
 from .ability import _lock
 
 _held = local()
@@ -79,26 +79,93 @@ def running_sessions(p):
 
 
 # ---- #1216: one ccx at a time in a session, from before a run that continues it prepares until that run returns
-# The OS lock of the ability table (ability._lock, looked up there each time: apart from the name archive.lock uses
-# above), as #1212's landing(): the system lets go of it when the process ends however it ends, so a ccx that crashed
-# or was killed never keeps anyone out and no process id is trusted for it. A process holds a session once however
-# often it asks (a review fix round inside its run, queue lanes): only another process is turned away.
-_sessions: dict = {}                  # key -> [ExitStack holding the lock, how many holds of this process]
+# An OS file lock, as #1212's landing() (ability._lock), with two differences: it waits a moment only (LOCK_WAIT_S, so a
+# short look by another process is outlasted, not a run), and a file system that takes no locks at all is told apart
+# from a lock another process holds. The system lets go of it when the process ends however it ends, so a ccx that
+# crashed or was killed never keeps anyone out and no process id is trusted for it. A process holds a session once
+# however often it asks (a review fix round inside its run, queue lanes in threads): only another process is turned
+# away.
+LOCK_WAIT_S = 1.0
+_sessions: dict = {}                  # key -> [the open lock file, how many holds of this process]
 _sessions_guard = threading.Lock()
+# what locking a range another process holds raises: Windows _locking (EACCES, EDEADLOCK), POSIX flock (EWOULDBLOCK)
+_HELD_ERRNOS = {e for e in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, getattr(errno, "EDEADLK", None),
+                            getattr(errno, "EDEADLOCK", None)) if e is not None}
 
 
 class SessionHeld(Exception):
     """Another ccx process holds the session (hold_session); the text says who and what to do."""
 
 
+class _Unlockable(Exception):
+    """The lock file could not be made or locked for a reason other than another holder (the text says which)."""
+
+
 def _session_name(key: str) -> str:
     return "session-locks/" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24] + ".lock"
 
 
+def _lock_step(f) -> None:
+    """One try at the lock, without waiting (OSError when it is not taken)."""
+    f.seek(0)
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock(f) -> None:
+    try:
+        f.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_UN)
+    except OSError:
+        pass                              # closing the file lets go of it as well
+    finally:
+        f.close()
+
+
+def _take(p, key: str, wait: float):
+    """The open, locked file of `key`; SessionHeld when another process holds it after `wait` seconds; _Unlockable
+    when the file cannot be made or this file system refuses locks."""
+    try:
+        (p.state / "session-locks").mkdir(parents=True, exist_ok=True)
+        f = open(p.state / _session_name(key), "a+b")
+    except OSError as e:
+        raise _Unlockable(f"{type(e).__name__}: {e}") from None
+    try:
+        if f.tell() == 0:
+            f.write(b"0")
+            f.flush()
+        end = time.monotonic() + wait
+        while True:
+            try:
+                _lock_step(f)
+                return f
+            except OSError as e:
+                if e.errno not in _HELD_ERRNOS:
+                    raise _Unlockable(f"{type(e).__name__}: {e}") from None
+                if time.monotonic() >= end:
+                    raise SessionHeld(_session_holder(p, key)) from None
+                time.sleep(0.02)
+    except BaseException:
+        f.close()
+        raise
+
+
 def _session_holder(p, key: str) -> str:
+    from .runners import pid_alive
     try:
         w = json.loads((p.state / (_session_name(key) + ".who")).read_text(encoding="utf-8"))
         pid = int(w["pid"])
+        if not pid_alive(pid):               # a note a killed holder left: never name a process that is gone
+            raise ValueError("gone")
         about = (f" (process {pid}, {' '.join(str(w['what']).split())[:120]}, since "
                  f"{time.strftime('%H:%M:%S', time.localtime(float(w['since'])))})")
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
@@ -110,22 +177,22 @@ def _session_holder(p, key: str) -> str:
 
 def hold_session(p, key: str, what: str):
     """Hold `key` (a session id, or `run:<id>` for a run that never had one) for this process until the returned
-    function is called. Raises SessionHeld when another process holds it. A hub where the lock file cannot be made
-    (OSError) holds nothing: the run goes on as before this guard."""
+    function is called. Raises SessionHeld when another process holds it. Where nothing can be locked (the lock file
+    cannot be made, or the file system refuses locks), nothing is held and the run goes on as before this guard: the
+    returned function's `not_held` then says why (None otherwise)."""
     with _sessions_guard:
         mine = _sessions.get(key)
         if mine:
             mine[1] += 1
         else:
-            stack = ExitStack()
             try:
-                (p.state / "session-locks").mkdir(parents=True, exist_ok=True)
-                stack.enter_context(ability._lock(p, name=_session_name(key), timeout=0))
-            except TimeoutError:
-                raise SessionHeld(_session_holder(p, key)) from None
-            except OSError:
-                return lambda: None
-            _sessions[key] = [stack, 1]
+                f = _take(p, key, LOCK_WAIT_S)
+            except _Unlockable as e:
+                def nothing():
+                    return None
+                nothing.not_held = str(e)
+                return nothing
+            _sessions[key] = [f, 1]
             try:
                 (p.state / (_session_name(key) + ".who")).write_text(
                     json.dumps({"pid": os.getpid(), "since": time.time(), "what": what}), encoding="utf-8")
@@ -149,19 +216,23 @@ def hold_session(p, key: str, what: str):
                 (p.state / (_session_name(key) + ".who")).unlink()
             except OSError:
                 pass
-            mine[0].close()
+            _unlock(mine[0])
+    release.not_held = None
     return release
 
 
 def held_elsewhere(p, key: str) -> str | None:
-    """What hold_session would say now, without keeping the session: None when no other process holds it."""
+    """What hold_session would say now, without keeping the session: None when no other process holds it (or nothing
+    can be locked here)."""
     with _sessions_guard:
         if key in _sessions:
             return None
-    try:
-        with ability._lock(p, name=_session_name(key), timeout=0):
+        if not (p.state / _session_name(key)).exists():
+            return None                  # never held by anyone: nothing to look at, and no file made by looking
+        try:
+            _unlock(_take(p, key, LOCK_WAIT_S))
+        except SessionHeld as e:
+            return str(e)
+        except _Unlockable:
             return None
-    except TimeoutError:
-        return _session_holder(p, key)
-    except OSError:
-        return None
+    return None

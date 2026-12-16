@@ -985,11 +985,13 @@ def _cmd_resume(a) -> int:
         sweep(p)
         # a session another run is still working in: refuse here, as the child would, instead of detaching a child
         # that exits without a record (plain --bg then printed `started` and `ccx show ID --wait` waited it out)
-        from ..delegate import refuse_if_busy
-        refuse_if_busy(p, prev, claims=True)
+        from ..delegate import check_resumable, refuse_if_busy
+        refuse_if_busy(p, prev, claims=True, not_agent=getattr(a, "not_agent", None))
+        check_resumable(p, prev)                     # #1215: a run that never had a session, as the child would
         return _bg_maybe_wait(sys.argv[1:], p, a.wait)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
+                  not_agent=getattr(a, "not_agent", None),
                   user_task=read_user_text(a.user_task_file) if getattr(a, "user_task_file", None) else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
                   lead_session=lead_session_id(_caller(a.caller)),     # #1092: none around -> run() keeps the earlier one
@@ -999,9 +1001,14 @@ def _cmd_resume(a) -> int:
     if a.check:                         # replaces the stored check (one that named a missing file, say)
         prev = ledger.load_run(p, a.run_id)
         req.check = _check_names_real_tests(a.check, Path(prev.get("cwd") or os.getcwd()))
-    from ..delegate import ModelNotAllowed, SessionBusy
+    from ..delegate import ModelNotAllowed, NothingToResume, SessionBusy
     try:
         rec = run(req, p)
+    except NothingToResume as e:        # #1215: started anew meanwhile, or its task text went: a record, as below
+        prev = ledger.load_run(p, a.run_id)
+        _bg_refused(p, a, req.caller, str(e), cwd=prev.get("cwd"), to=prev.get("to"),
+                    next_step="see the error: continue the run it names, or send the task again with `ccx run`")
+        raise
     except SessionBusy as e:            # busy after the parent of a --bg resume checked: a record, not a silent exit
         prev = ledger.load_run(p, a.run_id)
         _bg_refused(p, a, req.caller, str(e), cwd=prev.get("cwd"), to=prev.get("to"),
@@ -1803,6 +1810,9 @@ def register(sub) -> None:
                     "and print the final result, as ccx run --bg --wait")
     rs.add_argument("--env-fixed", action="store_true", help="resume a run that stopped on an environment problem "
                     "(kind env) after the person fixed it; without it such a resume is refused and nothing is spent")
+    rs.add_argument("--not-agent", type=int, metavar="PID", help="the process ccx named when it refused because the run's "
+                    "sub-agent may still be running (its start could not be checked): you looked, and it is not the "
+                    "sub-agent (#1213)")
     radv = rs.add_argument_group("advanced (routing, caller and limits; most follow-ups need none)")
     radv.add_argument("--tier", choices=["auto", *TIER_ORDER], default="auto")
     radv.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"])

@@ -1,6 +1,7 @@
 """`ccx resume` when the earlier run was cut off: a sub-agent its killed ccx left running (#1213), a run that never had
 a session (#1215), two windows resuming at once (#1216), another branch checked out since (#1217). Fake CLIs and a
 throwaway hub only; only processes these tests started are ever ended, by their recorded number."""
+import errno
 import json
 import os
 import signal
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -30,6 +32,16 @@ def wait_for(cond, timeout=20.0):
         if got or time.monotonic() > end:
             return got
         time.sleep(0.02)
+
+
+BARE = ("import sys, time\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from pathlib import Path\n"
+        "from ccx.config import Paths\n"
+        "from ccx import sessionguard\n"
+        "f = sessionguard._take(Paths(Path(sys.argv[2])), sys.argv[3], 0)\n"
+        "print('held', flush=True)\n"
+        "time.sleep(float(sys.argv[4]))\n")
 
 
 HOLDER = ("import sys, time\n"
@@ -68,9 +80,11 @@ class Base(AdapterEnv):
     def record(self, run_id):
         return ledger.read_record(self.p.runs / run_id / "run.json")
 
-    def holder(self, key):
-        """Another process that holds `key` (sessionguard.hold_session) until it is ended."""
-        proc = subprocess.Popen([sys.executable, "-c", HOLDER, str(ROOT), str(self.hub), key], stdout=subprocess.PIPE,
+    def holder(self, key, script=None, *extra):
+        """Another process that holds `key` (sessionguard.hold_session; BARE: the lock alone, for `extra` seconds)
+        until it is ended."""
+        proc = subprocess.Popen([sys.executable, "-c", script or HOLDER, str(ROOT), str(self.hub), key, *extra],
+                                stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, encoding="utf-8", env=self.env)
         self.procs.append(proc)
         line = proc.stdout.readline().strip()
@@ -103,6 +117,8 @@ class TestLeftRunning(Base):
 
     def test_resume_refuses_says_how_and_stop_ends_only_that_process(self):
         run_id, rec = self.background()
+        if not rec.get("pid_start"):
+            pytest.skip("no process start reader on this platform: the sub-agent cannot be confirmed")
         r = self.ccx("resume", run_id, "go on", "--review", "off")
         said = r.stdout + r.stderr
         self.assertEqual(r.returncode, 3, said)
@@ -122,6 +138,26 @@ class TestLeftRunning(Base):
         self.assertTrue(again["ok"], again)
         self.assertEqual(self.agent_calls()[-1]["argv"][:3], ["exec", "resume", rec["session_id"]])
 
+    def test_a_number_that_cannot_be_checked_is_only_named_and_the_person_can_go_on(self):
+        run_id, rec = self.background()
+        self.ccx("show", run_id)                                       # the sweep closes it
+        closed = self.record(run_id)
+        closed.pop("pid_start", None)                                  # as a record without it (or macOS) has
+        ledger.write_record(self.p.runs / run_id, closed)
+        r = self.ccx("resume", run_id, "go on", "--review", "off")
+        said = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 3, said)
+        self.assertIn(f"--not-agent {rec['pid']}", said)
+        self.assertIn(f"process {rec['pid']} was still running", said)
+        stop = self.ccx("stop", run_id)                                # not sure: ends nothing
+        self.assertEqual(stop.returncode, 2, stop.stdout)
+        self.assertEqual(json.loads(stop.stdout)["killed"], False)
+        self.assertTrue(pid_alive(rec["pid"]))
+        self.assertEqual(self.ccx("resume", run_id, "go on", "--review", "off", "--not-agent", "1").returncode, 3)
+        out = self.j("resume", run_id, "go on", "--review", "off", "--not-agent", str(rec["pid"]))
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(self.agent_calls()[-1]["argv"][:3], ["exec", "resume", rec["session_id"]])
+
     def test_stop_on_a_closed_run_with_nothing_left_running_is_as_before(self):
         run_id = self.j(*CODEX, "x")["run_id"]
         r = self.ccx("stop", run_id)
@@ -130,9 +166,11 @@ class TestLeftRunning(Base):
 
 
 class TestLeftRunningRules(Base):
-    """recover.left_running on records made by hand, the live process being one this test started."""
+    """recover.left_running on records made by hand, the live process being one this test started (on POSIX the
+    leader of its own process group, as ccx starts a sub-agent)."""
     def live(self):
-        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                **({} if os.name == "nt" else {"start_new_session": True}))
         self.procs.append(proc)
         return proc.pid
 
@@ -147,13 +185,32 @@ class TestLeftRunningRules(Base):
     def rec(self, pid, **kw):
         import socket
         return {"run_id": "20261216-000000-aaaa", "state": "interrupted", "pid": pid, "host": socket.gethostname(),
-                "ccx_pid": 2 ** 30, "child": Path(sys.executable).name, "session_id": "s1", **kw}
+                "ccx_pid": 2 ** 30, "child": Path(sys.executable).name, "session_id": "s1", "ts": time.time(), **kw}
 
-    def test_the_recorded_process_closed_by_the_sweep_counts(self):
+    def test_the_recorded_process_with_its_start_is_sure(self):
+        pid = self.live()
+        start = proc_start(pid)
+        if not start:
+            pytest.skip("no process start reader on this platform")
+        d = self.closed(self.rec(pid, pid_start=start), "sweep")
+        self.assertEqual(left_running(self.record(d.name), d), (pid, True))
+
+    def test_without_a_start_to_compare_it_is_a_guess_only(self):
         pid = self.live()
         start = proc_start(pid)
         d = self.closed(self.rec(pid, **({"pid_start": start} if start else {})), "sweep")
-        self.assertEqual(left_running(self.record(d.name), d), pid)
+        with mock.patch("ccx.runners.proc_start", return_value=None):            # as on macOS
+            self.assertEqual(left_running(self.record(d.name), d), (pid, False))
+        d2 = self.closed(self.rec(pid, run_id="20261216-000000-bbbb"), "sweep")   # a record that kept no start
+        self.assertEqual(left_running(self.record(d2.name), d2), (pid, False))
+
+    def test_a_guess_is_never_process_1_this_process_its_parent_or_an_old_record(self):
+        d = self.closed(self.rec(os.getpid()), "sweep")
+        with mock.patch("ccx.runners.proc_start", return_value=None):
+            for pid in (1, os.getpid(), os.getppid()):
+                self.assertIsNone(left_running({**self.record(d.name), "pid": pid}, d), pid)
+            old = {**self.record(d.name), "pid": self.live(), "ts": time.time() - 15 * 86400}
+            self.assertIsNone(left_running(old, d))
 
     def test_a_number_now_held_by_another_process_does_not(self):
         pid = self.live()
@@ -216,6 +273,34 @@ class TestNoSessionToContinue(Base):
         self.assertEqual(len(self.agent_calls()), 1)
         self.assertEqual(sorted(x.name for x in self.p.runs.iterdir()), before)      # no run folder made
 
+    def test_a_run_already_started_anew_points_to_that_one(self):
+        run_id = self.without_session()
+        again = self.j("resume", run_id, "go on", "--review", "off")["run_id"]
+        calls = len(self.agent_calls())
+        r = self.ccx("resume", run_id, "go on", "--review", "off")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn(f"ccx resume {again}", r.stdout)
+        self.assertEqual(len(self.agent_calls()), calls)
+
+    def test_bg_refuses_before_it_detaches_and_its_detached_half_leaves_a_record(self):
+        run_id = self.without_session(keep_brief=False)
+        before = sorted(x.name for x in self.p.runs.iterdir())
+        r = self.ccx("resume", run_id, "go on", "--review", "off", "--bg")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("cannot be read", r.stdout)
+        self.assertEqual(sorted(x.name for x in self.p.runs.iterdir()), before)          # nothing detached
+        # the detached half, as `--bg` starts it (CCX_RUN_ID, bg.log), meeting the same refusal: a refused record, so
+        # `ccx show ID --wait` ends at once
+        child = self.p.runs / "20261216-000001-bgbg"
+        child.mkdir()
+        (child / "bg.log").write_text("", encoding="utf-8")
+        r = self.ccx("resume", run_id, "go on", "--review", "off", env={"CCX_RUN_ID": child.name})
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        rec = self.record(child.name)
+        self.assertEqual((rec["state"], rec["kind"]), ("finished", "refused"))
+        self.assertIn("cannot be read", rec["error"])
+        self.assertEqual(len(self.agent_calls()), 1)
+
     def test_words_that_already_hold_the_task_are_not_doubled(self):
         task = "BUILD-THE-PARSER"
         d = self.p.runs / "r1"
@@ -259,6 +344,107 @@ class TestOneAtATime(Base):
         holder.communicate(timeout=20)
         self.assertTrue(self.j("resume", first, "go on", "--review", "off")["ok"])     # free again: as before
         self.assertIsNone(sessionguard.held_elsewhere(self.p, self.record(first)["session_id"]))   # let go after
+
+
+    def test_a_short_look_by_another_process_is_waited_out(self):
+        holder = self.holder("s-short", BARE, "0.2")             # holds it 0.2 s, as a look does, then ends
+        release = sessionguard.hold_session(self.p, "s-short", "test")       # waits up to LOCK_WAIT_S
+        release()
+        holder.communicate(timeout=20)
+
+    def test_a_holder_that_is_gone_is_not_named(self):
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.communicate(timeout=20)
+        key = "s-who"
+        holder = self.holder(key, BARE, "60")                    # holds the lock, writes no note of its own
+        who = self.p.state / (sessionguard._session_name(key) + ".who")
+        who.write_text(json.dumps({"pid": gone.pid, "since": time.time(), "what": "an old run"}), encoding="utf-8")
+        said = sessionguard.held_elsewhere(self.p, key)
+        self.assertIn("starting or running a run in that session", said)
+        self.assertNotIn(str(gone.pid), said)
+        self.assertNotIn("an old run", said)
+        holder.kill()
+        holder.communicate(timeout=20)
+
+    def test_a_file_system_without_locks_is_not_taken_for_a_held_session(self):
+        (self.p.state / "session-locks").mkdir(parents=True, exist_ok=True)
+        (self.p.state / sessionguard._session_name("s-nolock")).write_bytes(b"0")
+        with mock.patch("ccx.sessionguard._lock_step", side_effect=OSError(errno.ENOLCK, "no locks available")):
+            release = sessionguard.hold_session(self.p, "s-nolock", "test")
+            self.assertIn("no locks available", release.not_held)
+            self.assertIsNone(sessionguard.held_elsewhere(self.p, "s-nolock"))
+            release()
+        first = self.j(*CODEX, "x")["run_id"]
+        support = self.work.parent / "nolock-support"
+        support.mkdir()
+        (support / "sitecustomize.py").write_text(
+            "import errno, sys\n"
+            f"sys.path.insert(0, {str(ROOT)!r})\n"
+            "from ccx import sessionguard\n"
+            "def refuse(f):\n"
+            "    raise OSError(errno.ENOLCK, 'no locks available')\n"
+            "sessionguard._lock_step = refuse\n", encoding="utf-8")
+        out = self.j("resume", first, "go on", "--review", "off", env={"PYTHONPATH": str(support)})
+        self.assertTrue(out["ok"], out)                                        # runs as before this guard
+        self.assertIn("no locks available", out["session_not_held"])
+        self.assertIn("session not held", out["recap"])
+
+    def test_threads_of_one_process_do_not_hold_each_other_out_and_let_go(self):
+        """Queue lanes run pieces in threads of one process (ccx ui starts each run as a process of its own)."""
+        import threading
+        barrier, errors = threading.Barrier(6), []
+
+        def work(key):
+            try:
+                barrier.wait(10)
+                release = sessionguard.hold_session(self.p, key, "a lane")
+                time.sleep(0.05)
+                release()
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+        threads = [threading.Thread(target=work, args=(k,)) for k in ("s-a", "s-a", "s-a", "s-b", "s-b", "s-c")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        self.assertEqual(errors, [])
+        self.assertEqual(sessionguard._sessions, {})
+        for key in ("s-a", "s-b", "s-c"):                       # free for another process now
+            holder = self.holder(key)
+            holder.kill()
+            holder.communicate(timeout=20)
+
+    def test_queue_lanes_continue_one_session_piece_after_piece(self):
+        ids = [self.j("q", "add", f"piece {i}", "--brief", f"PIECE-{i}", "--to", "codex", "--mode", "read")["id"]
+               for i in range(3)]
+        self.j("q", "run", "--from", "claude", "--lanes", "1")
+        from ccx import queue as wq
+        items = wq.load(self.work)["items"]
+        self.assertEqual([items[i]["status"] for i in ids], ["done"] * 3)
+        sessions = {self.record(items[i]["run"])["session_id"] for i in ids}
+        self.assertEqual(len(sessions), 1)                        # the lane kept one session: never held out by itself
+        for sid in sessions:
+            self.assertIsNone(sessionguard.held_elsewhere(self.p, sid))
+
+    def test_a_quota_stop_inside_a_continued_session_hands_over_and_lets_go(self):
+        """The session's hold is taken before the first attempt and kept across the handover to another vendor
+        (it is the same run), then let go: the run that takes over is never held out by its own hold."""
+        args = ["run", "--from", "codex", "--to", "codex", "--tier", "T2", "--mode", "read", "--no-ab",
+                "--review", "off"]
+        lead = {"CCX_LEAD_SESSION": "lead-1213", "CCX_NO_AUTO_ARCHIVE": "1"}
+        first = self.j(*args, "x", env=lead)
+        sid = self.record(first["run_id"])["session_id"]
+        out = self.j(*args, "y", env={**lead, "FAKE_STATUS_CODEX": "quota"})       # continues first's session
+        rec = self.record(out["run_id"])
+        self.assertEqual(out.get("continued_from"), first["run_id"])
+        self.assertEqual([(a["agent"], a["kind"]) for a in rec["attempts"]], [("codex", "quota"), ("claude", "ok")])
+        self.assertTrue(out["ok"], out)
+        self.assertIsNone(sessionguard.held_elsewhere(self.p, sid))           # let go after the run
+        # an explicit resume does not hand over on a quota stop (as before); it still lets go of the session
+        r = self.ccx("resume", first["run_id"], "z", "--review", "off", env={"FAKE_STATUS_CODEX": "quota"})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIsNone(sessionguard.held_elsewhere(self.p, sid))
+        self.assertEqual(self.j("resume", first["run_id"], "z", "--review", "off")["ok"], True)
 
 
 # ------------------------------------------------------------------ #1217

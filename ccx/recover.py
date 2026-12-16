@@ -193,14 +193,36 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     return rec
 
 
-def left_running(rec: dict, run_dir: Path) -> int | None:
-    """#1213: the sub-agent process a run left behind when its own ccx process ended (killed, crashed, closed window):
-    its pid while it still runs on this machine, else None. Asked of a record that is `running` with its ccx gone, or
-    that someone other than the run's own ccx closed (the sweep, `ccx stop`): a run that closed itself waited for its
-    sub-agent. Only the recorded process counts, never one found by name: where the record kept its start (`pid_start`)
-    and the start can be read now, they must match (#1045); where they cannot be compared (a record without it, macOS),
-    the number must still look like the sub-agent ccx started (Windows: the same program, as `ccx stop` asks; POSIX: the
-    leader of its own process group, as start_new_session made it)."""
+def _start_matches(recorded, now: str | None) -> bool | None:
+    """True when a recorded process start (runners.proc_start) and the one read now prove the same process, False when
+    they prove another one, None when they cannot be compared (nothing recorded or readable, another reader or pid
+    namespace). Stricter than runners.same_process, which answers True for "cannot tell"."""
+    if not (isinstance(recorded, str) and recorded and now):
+        return None
+    old, new = recorded.split(":"), now.split(":")
+    if old[0] != new[0]:
+        return None
+    if old[0] == "nt":
+        return recorded == now
+    if old[0] == "linux" and len(old) == 5 and len(new) == 5:
+        if old[1] != new[1]:
+            return False                 # another boot
+        if old[2] != new[2] or old[3] != new[3]:
+            return None
+        return old[4] == new[4]
+    return None
+
+
+def left_running(rec: dict, run_dir: Path) -> tuple[int, bool] | None:
+    """#1213: the sub-agent process a run left behind when its own ccx process ended (killed, crashed, closed window),
+    while that number still runs on this machine: (pid, sure), else None. Asked of a record that is `running` with its
+    ccx gone, or that someone other than the run's own ccx closed (the sweep, `ccx stop`): a run that closed itself
+    waited for its sub-agent. Only the recorded process counts, never one found by name.
+    sure: the record kept its start (`pid_start`) and the process holding the number now has that start (#1045): it is
+    the sub-agent, and `ccx stop` may end it. Not sure (a record without it, macOS, which has no reader): the number only
+    still looks like the sub-agent (Windows: the same program; POSIX: the leader of its own process group, as
+    start_new_session made it), so a resume is refused and the person is asked to look, but nothing is ended. Never
+    guessed: process 1, this process, its parent, or a record older than SWEEP_DAYS."""
     from .runners import proc_start
     pid = rec.get("pid")
     if type(pid) is not int or not 0 < pid < 2 ** 31 or rec.get("host") != socket.gethostname():
@@ -216,20 +238,32 @@ def left_running(rec: dict, run_dir: Path) -> int | None:
             return None
     if not pid_alive(pid):
         return None
-    recorded, now = rec.get("pid_start"), proc_start(pid)
-    if isinstance(recorded, str) and recorded and now:
-        return pid if same_process(pid, recorded) else None
+    sure = _start_matches(rec.get("pid_start"), proc_start(pid))
+    if sure is not None:
+        return (pid, True) if sure else None
+    ts = rec.get("ts")
+    if (pid in (1, os.getpid(), os.getppid())
+            or not isinstance(ts, (int, float)) or time.time() - ts > SWEEP_DAYS * 86400):
+        return None
     if os.name == "nt":
         from .stop import _same_image        # a function import: stop imports this module
-        return pid if _same_image(pid, rec.get("child")) else None
+        return (pid, False) if rec.get("child") and _same_image(pid, rec.get("child")) else None
     try:
-        return pid if os.getpgid(pid) == pid else None
+        return (pid, False) if os.getpgid(pid) == pid else None
     except OSError:
         return None
 
 
 LEFT_RUNNING = ("its sub-agent (process {pid}) was still running when this was noticed: end it with `ccx stop {run_id}` "
                 "(only that process and the ones it started), or let it finish, then continue with `ccx resume {run_id}`")
+MAY_BE_LEFT = ("process {pid} was still running when this was noticed and may be its sub-agent (ccx cannot check its start "
+               "here, so it ends nothing): look at it (`tasklist /FI \"PID eq {pid}\"` on Windows, `ps -p {pid} -o "
+               "pid,lstart,command` elsewhere). If it is the sub-agent, end it yourself or let it finish; if it is not, "
+               "continue with `ccx resume {run_id} --not-agent {pid}`")
+
+
+def left_note(left: tuple[int, bool], run_id: str) -> str:
+    return (LEFT_RUNNING if left[1] else MAY_BE_LEFT).format(pid=left[0], run_id=run_id)
 
 
 def _gone(rec: dict, run_dir: Path, now: float) -> bool:
@@ -353,7 +387,7 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
         left = _guarded(left_running, rec, d)       # #1213: say so when the sub-agent outlived its ccx
         if _guarded(close_dead, p, d.name, "interrupted", "interrupted",
                     "its ccx process ended before the run finished (closed window, crash or kill); "
-                    + (LEFT_RUNNING.format(pid=left, run_id=d.name) if left else f"continue with `ccx resume {d.name}`"),
+                    + (left_note(left, d.name) if left else f"continue with `ccx resume {d.name}`"),
                     "sweep", attempt_kind="killed"):
             out.append(d.name)
     return out
