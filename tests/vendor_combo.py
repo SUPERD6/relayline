@@ -41,6 +41,29 @@ def installed(monkeypatch, names) -> None:
     monkeypatch.setenv("CCX_NO_BENCH_REFRESH", "1")
 
 
+# What task-routing derives from data/priors.toml (prices, abilities) and from its date: the odds and costs, the
+# priors' age, and the rung, ladder and three-way choice they pick. They change with a price update or with the day,
+# not with which tools are installed, so the baseline keeps only who could be picked (the candidates), whether the
+# pick is one of them, the tier, the reasons and the notes (#1227 review).
+PRICED = frozenset({"p", "chain_p", "expected_usd", "stale", "usd", "total", "money", "self_usd", "delegate_usd",
+                    "value_of_time_per_min", "failure_cost", "rung", "ladder", "choice", "self_vs_delegate"})
+
+
+def stable(value):
+    """`value` (a snapshot or a part of one) without the PRICED keys; a task-routing pick (model, effort, agent)
+    becomes whether its agent is one of the candidates routing was given."""
+    if isinstance(value, list):
+        return [stable(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    if set(value) == {"kwargs", "route"} and isinstance(value["route"], dict) \
+            and value["route"].get("source") == "task-routing" and value["kwargs"]:
+        cands = (value["route"].get("quota_routing") or {}).get("candidates") or []
+        value = {"kwargs": {"to_is_a_candidate": value["kwargs"].get("to") in cands,
+                            "tier": value["kwargs"].get("tier")}, "route": value["route"]}
+    return {k: stable(v) for k, v in value.items() if k not in PRICED}
+
+
 def _plain(value, swaps: dict[str, str]):
     """JSON-safe, with this test's temporary paths replaced by names."""
     text = json.dumps(value, ensure_ascii=False, sort_keys=False, default=str)

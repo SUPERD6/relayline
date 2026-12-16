@@ -6,14 +6,14 @@ from unittest import mock
 
 import pytest
 
-from vendor_combo import BASELINE, installed, snapshot
+from vendor_combo import BASELINE, installed, snapshot, stable
 
 TOOLS = ("codex", "claude", "gemini")
 
 
 def test_both_installed_matches_the_baseline(tmp_path, monkeypatch):
     installed(monkeypatch, ("codex", "claude"))
-    got = snapshot(tmp_path, monkeypatch)
+    got = stable(snapshot(tmp_path, monkeypatch))
     if os.environ.get("CCX_WRITE_VENDOR_BASELINE") == "1":
         BASELINE.parent.mkdir(parents=True, exist_ok=True)
         with open(BASELINE, "w", encoding="utf-8", newline="") as fh:
@@ -22,6 +22,33 @@ def test_both_installed_matches_the_baseline(tmp_path, monkeypatch):
     for key in want:
         assert got.get(key) == want[key], key
     assert got == want
+
+
+def test_the_baseline_does_not_depend_on_the_day_or_the_prices(tmp_path, monkeypatch):
+    """A later day (the priors' age is in the output) or a price update (task-routing's pick) must not fail the
+    baseline: it keeps who could be picked, not what the prices pick among them (#1227 review)."""
+    import time
+    from ccx import learn
+    from ccx.config import paths
+    want = json.loads(BASELINE.read_text(encoding="utf-8"))
+    installed(monkeypatch, ("codex", "claude"))
+    tr = learn.module(paths(), "routing")
+    real = tr.load_priors()
+    assert "priors/prices are" not in json.dumps(want)
+    later = time.time() + 400 * 86400
+    monkeypatch.setattr(time, "time", lambda: later)
+    cheap_codex = json.loads(json.dumps(real))
+    for name, price in cheap_codex["prices"].items():
+        if name.startswith("gpt"):
+            for k, v in price.items():
+                if isinstance(v, (int, float)):
+                    price[k] = v / 100
+    monkeypatch.setattr(tr, "load_priors", lambda path=None: cheap_codex)
+    got = snapshot(tmp_path, monkeypatch)
+    assert got["resolve"]["user:difficulty"]["kwargs"]["to"] == "codex"     # the prices did change the pick
+    stale = got["resolve"]["user:difficulty"]["route"]["stale"]                # the day did reach the output
+    assert int(stale.split(" are ")[1].split()[0]) >= 400, stale
+    assert stable(got) == want
 
 
 def test_the_quota_readers_are_the_old_constant():
@@ -99,7 +126,7 @@ def test_with_both_and_gemini_nothing_changes_and_no_hint(tmp_path, monkeypatch)
     installed(monkeypatch, ("codex", "claude", "gemini"))
     snap = snapshot(tmp_path, monkeypatch)
     want = json.loads(BASELINE.read_text(encoding="utf-8"))
-    assert snap["resolve"] == want["resolve"]
+    assert stable(snap["resolve"]) == want["resolve"]
     assert snap["memory_blocks"] == want["memory_blocks"]
     assert snap["lead_switch"] == want["lead_switch"]
 
@@ -130,3 +157,70 @@ def test_quota_refresh_probe_without_claude(tmp_path, monkeypatch, capsys, have)
         assert cmd_quota(parse(["quota", "--refresh", "--probe"])) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["probe_readings"] == 0 and "claude" not in out["refresh"]
+
+
+@pytest.mark.parametrize("have,caller,to,same", [
+    (("claude",), "claude", "claude", True),           # one tool: --to auto asks the lead's own vendor
+    (("codex", "claude"), "claude", "codex", False),   # both: the other one, no note
+    (("codex",), "user", "codex", False),              # a person at a terminal has no vendor of their own
+])
+def test_ask_says_when_the_opinion_is_the_same_vendors(monkeypatch, capsys, have, caller, to, same):
+    installed(monkeypatch, have)
+    from ccx.cli import parse
+    from ccx.commands import delegation
+    seen = {}
+
+    def fake_run(req, p):
+        seen["to"] = req.to
+        return {}
+    monkeypatch.setattr(delegation, "run", fake_run)
+    monkeypatch.setattr(delegation, "compact", lambda rec: {"ok": True, "agent": seen["to"]})
+    assert delegation.cmd_ask(parse(["ask", "--from", caller, "is this right?"])) == 0
+    cap = capsys.readouterr()
+    out = json.loads(cap.out)
+    assert seen["to"] == to
+    assert ("note" in out) is same and ("same vendor as you" in cap.err) is same
+    if same:
+        assert "not another vendor's" in out["note"]
+
+
+def test_refresh_still_reports_codex_readings_on_disk_without_its_cli(monkeypatch, capsys):
+    """Codex's desktop app writes session files with no `codex` command on PATH: a current reading is still reported
+    as before; only a probe, which needs the CLI, is skipped (#1227 review)."""
+    import time
+    from datetime import datetime, timezone
+    from pathlib import Path
+    from ccx import quota
+    from ccx.config import paths
+    installed(monkeypatch, ("claude",))
+    now = time.time()
+    f = Path(os.environ["CODEX_HOME"]) / "sessions" / time.strftime("%Y/%m/%d") / "rollout-quota.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps({"timestamp": datetime.fromtimestamp(now - 60, timezone.utc).isoformat(),
+                             "type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"primary": {
+                                 "used_percent": 30, "window_minutes": 300, "resets_at": int(now + 3600)}}}}) + "\n",
+                 encoding="utf-8")
+    probed = []
+    with mock.patch.object(quota, "_probe_agent", lambda _p, agent: probed.append(agent) or {"agent": agent}):
+        out = quota.refresh(paths())
+    assert out["codex"]["source"] == "session_files" and out["codex"]["readings"] == 1
+    assert probed == ["claude"]
+    assert "codex: primary 30%" in quota.summary(paths())
+    f.unlink()                                                  # no reading and no CLI: nothing at all
+    with mock.patch.object(quota, "_probe_agent", lambda _p, agent: probed.append(agent) or {"agent": agent}):
+        out = quota.refresh(paths(), ["codex"])
+    assert out == {} and "codex" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("have", [(), *COMBOS.values()])
+def test_routing_never_hands_task_routing_an_empty_list(tmp_path, monkeypatch, have):
+    """learn.pick raises "no rungs available" on []: Gemini CLI alone used to reach it (#1227 review)."""
+    installed(monkeypatch, have)
+    from ccx import learn
+    real = learn.pick
+
+    def pick(p, b, agents, *args, **kw):
+        assert agents, "learn.pick got no agents"
+        return real(p, b, agents, *args, **kw)
+    monkeypatch.setattr(learn, "pick", pick)
+    snapshot(tmp_path, monkeypatch, callers=("user",), switches=())

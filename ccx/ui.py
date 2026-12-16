@@ -1222,7 +1222,12 @@ def lead_switch(rd: Reader, root: Path, tasks: list[dict]) -> dict:
     if agent:
         periods.append({"agent": agent, "since": since, "until": None})
     # one button per other lead that is installed here (#1199: never one for a tool this machine does not have)
-    targets = [a for a in LEAD_NAMES if a != current and rd.every(f"{a}-bin", 60, lambda a=a: _lead_ready(a))]
+    # A `ccx demo` hub keeps its buttons for the usual leads whatever this machine has: its leads are demo data and
+    # a handoff there only writes a demo file (as before #1199; dsh still only where installed)
+    from .demo import is_demo
+    shown = set(agents.auto_routed()) if is_demo(rd.p) else set()
+    targets = [a for a in LEAD_NAMES if a != current
+               and (a in shown or rd.every(f"{a}-bin", 60, lambda a=a: _lead_ready(a)))]
     ctl = []
     if current:
         for i, a in enumerate(targets):

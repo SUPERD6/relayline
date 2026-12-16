@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .. import lanes, learn, ledger, merge, quota, router, usage
-from ..agents import reads_lead
+from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
 from ..delegate import Request, compact, exit_ok, human_summary, recap, run, verify
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
@@ -728,10 +728,18 @@ def cmd_ask(a) -> int:
     effort = "default" if to == "gemini" else "low"
     req = Request(to=to, brief=_brief(a), mode="read", cwd=Path(a.cwd or os.getcwd()), caller=caller,
                   escalate=False, label="ask", model=spec["model"], effort=effort, ephemeral=True)
+    from ..agents import same_vendor
+    # #1199: with only one tool installed, --to auto asks that same tool (it used to fail on the missing one); say so,
+    # so the answer is not taken for another vendor's view
+    note = (f"same vendor as you: no other tool --to auto can use is installed, so this opinion is {to}'s own, "
+            "not another vendor's" if a.to == "auto" and caller in NAMES and same_vendor(to, caller, cfg) else None)
+    if note:
+        print(f"ccx: {note}", file=sys.stderr, flush=True)
     rec = run(req, p)
     c = compact(rec)
-    _out({k: c.get(k) for k in ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens", "kind",
-                                "hint") if k in c or k not in ("kind", "hint")})
+    _out({**{k: c.get(k) for k in ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens", "kind",
+                                   "hint") if k in c or k not in ("kind", "hint")},
+          **({"note": note} if note else {})})
     return 0 if c["ok"] else 2
 
 

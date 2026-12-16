@@ -55,8 +55,9 @@ def built(monkeypatch):
     """The demo in a new folder of the temporary folder (as `ccx demo` makes it: a short path, as Claude Code's own
     session folders need), built while this process still points at the test's own hub and tool homes (build()
     scopes its environment itself), then pointed at the demo. The own homes are kept to check nothing was written."""
-    # whether this machine has these CLIs is no input: Claude Code and Codex installed, dsh not (#1199)
-    monkeypatch.setattr(ui, "_lead_ready", lambda agent: agent != "dsh")
+    # whether this machine has these CLIs is no input: none here. The demo still offers its leads (Claude Code, Codex),
+    # not dsh (#1199, #1227 review)
+    monkeypatch.setattr(ui, "_lead_ready", lambda agent: False)
     own = {k: os.environ[k] for k in HOMES}
     before, env_before = listing(own), dict(os.environ)
     base = demo.new_base()

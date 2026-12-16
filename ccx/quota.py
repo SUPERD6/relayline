@@ -505,12 +505,16 @@ def refresh(p, agents: list[str] | None = None, *, max_age_min: float | None = N
     from .runners import find_bin
     state, out = _refresh_state(p), {}
     for agent in dict.fromkeys(agents if agents is not None else refresh_order()):
-        if agent not in refresh_order() or not find_bin(agent):
-            continue                           # nothing to read, or not installed: no probe, no warning (#1199)
+        if agent not in refresh_order():
+            continue
         rs = _readings(p, "codex") if agent == "codex" else []
         windows = pace(rs)
         current = bool(windows) and all(w.get("used") is not None and w["freshness"] <= max_age_min
                                         for w in windows.values())
+        if not current and not find_bin(agent):
+            # #1199: no CLI to probe with: no probe, no warning. A current reading on disk is still reported (Codex's
+            # desktop app writes session files without a `codex` command on PATH)
+            continue
         if not current:
             import sys
             print(f"refreshing {agent} quota…", file=sys.stderr, flush=True)
