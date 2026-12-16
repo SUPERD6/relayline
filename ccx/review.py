@@ -651,9 +651,11 @@ def _task_cut_note(n: int) -> str:
 def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check: dict | None = None,
           edited: list[str] | None = None, static: str = "", cwd: Path | None = None,
           focus: dict | None = None, covers: dict | None = None, rubric: bool = True,
-          repro: bool = False, self_checked: bool = False, plan: str = "") -> str:
+          repro: bool = False, self_checked: bool = False, plan: str = "", whole: bool = False) -> str:
     """The reviewer's brief. `plan` (`ccx way` plan_build): its own section after the task, never cut (the task's
     limit is not shared with it, #921).
+    `whole` (a `ccx way --preset` review stage, #917): the task is not cut, and `summary` is used as given (the caller
+    cut it and put it in a reference block).
     `repro` ([review] must_needs_repro on, ccx's check passed): a [must] needs a `repro:`.
     `edited` (default: found in `diff`) names pre-existing test files the change edited;
     `static`: what ccx's own static checks found (namecheck), as weak evidence under Checks.
@@ -698,13 +700,14 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
         except (OSError, ValueError, RecursionError, re.error):
             context = ""
     task = task.strip()
-    if len(task) > TASK_IN_BRIEF:            # #933: say so, or the reviewer takes the first part for the whole task
+    if len(task) > TASK_IN_BRIEF and not whole:     # #933: say so, or the reviewer takes the first part for the whole
         task = task[:TASK_IN_BRIEF] + _task_cut_note(len(task))
     if plan:
         task += "\n\n## The plan it was given\n" + plan.rstrip()
     if cut:
         shown += "\n" + cut_note(len(diff), max_chars)
-    return BRIEF.format(mark=MARK, run_id=run_id, task=task, summary=(summary or "")[:800],
+    said = (summary or "") if whole else (summary or "")[:800]
+    return BRIEF.format(mark=MARK, run_id=run_id, task=task, summary=said,
                         diff=shown or "(empty)", cut=cut, check=ran, edited=ed + static, context=context,
                         coverage=COVERAGE_RUBRIC if rubric else NO_COVERAGE_RUBRIC)
 

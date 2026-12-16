@@ -20,8 +20,24 @@ def way(prompt: str) -> dict | None:
             "open_questions": ["[reason] fewer lines"]}
 
 
+def review(prompt: str, agent: str, log: str | None) -> dict | None:
+    """A review brief, answered by a fake other than claude's only when FAKE_REVIEW_BY names it (#917: a pipeline with
+    no Claude). FAKE_REVIEW as fake_claude reads it ("issues,pass" = the answers of successive reviews), counted in the
+    same file."""
+    if "[ccx review" not in prompt or agent not in (os.environ.get("FAKE_REVIEW_BY") or "").split(","):
+        return None
+    seq = (os.environ.get("FAKE_REVIEW") or "pass").split(",")
+    cf = os.path.join(os.path.dirname(log or "."), "fake-review-count")
+    n = int(open(cf).read()) if os.path.exists(cf) else 0
+    open(cf, "w").write(str(n + 1))
+    v = seq[min(n, len(seq) - 1)]
+    return {"status": "done", "summary": f"REVIEW: {v}", "files_changed": [], "commands_run": [],
+            "verification": "not-run", "next_step": "",
+            "open_questions": ["[must] a.py:3 — off by one in the loop"] if v == "issues" else []}
+
+
 def answer(prompt: str, agent: str, log: str | None) -> dict | None:
-    w = way(prompt)
+    w = way(prompt) or review(prompt, agent, log)
     if w:
         return w
     m = re.search(r"\[ccx discuss \S+ role=(\w+) round=(\d+)", prompt)

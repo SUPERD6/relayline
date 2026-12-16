@@ -114,6 +114,7 @@ class Request:
     not_agent: tuple[int, ...] = ()  # #1213 `ccx resume --not-agent PID` (repeatable): the person looked, not the sub-agent
     allowlist_note: dict | None = None  # #1059: set by first_plan only when security.allowed_models limits an agent
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
+    pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume
 
 
 def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
@@ -1139,6 +1140,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if req.review is None:
             req.review = prev.get("review_mode") or "auto"
         req.pinned = req.pinned or bool(prev.get("pinned"))
+        req.pipeline = req.pipeline or prev.get("pipeline")
         last = (prev.get("attempts") or [{}])[-1]
         if req.pinned and not req.effort:          # `resume --model` on a pinned run keeps its effort
             # also when it was cut off before its first attempt was recorded: then first_rung has it, as its last part
@@ -1353,6 +1355,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "resume_chain": (int(prev.get("resume_chain", 0)) + 1) if prev and not cont and not req.side_message else 0,
         "forked_from_lead": bool(req.fork_lead), "ephemeral": req.ephemeral,
         **({"pinned": True, "actual_model": None} if req.pinned else {}),
+        **({"pipeline": req.pipeline} if req.pipeline else {}),
         # #1060: unpriced_cap reads these: the cap, and what the chain had before this run (as `_capped` compares)
         **({"max_usd_cap": req.max_usd, "max_usd_chain": [req.chain_usd, req.chain_unknown]}
            if req.max_usd is not None else {}),
