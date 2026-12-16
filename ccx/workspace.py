@@ -2146,7 +2146,7 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
             said.append(f"new from the run, also moved aside with the other new files: {_names(moved_new)}")
         if kept_as_is:
             said.append("may have been there before the run (untracked then, ignored by git so that it cannot be "
-                        "told, or in ccx's own .ccx/ folder): left on disk as they are (undo has no copy of them from "
+                        "told or git could not say which are ignored, or in ccx's own .ccx/ folder): left on disk as they are (undo has no copy of them from "
                         f"before the run, so a change the run made in them stays): {_names(kept_as_is)}")
         if staged_pairs:
             said.append("another spelling of a tracked file that is put back, only that index entry goes: "
