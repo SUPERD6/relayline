@@ -27,12 +27,14 @@ class Base(Env):
         kw.setdefault("ts", time.time() - 3600 + self.n)
         return put_run(self.hub, rid, cwd or self.work, **kw)
 
+    def patch(self, rid, **fields):
+        """Write fields into run.json as they are: put() would turn a cwd of None or 3 back into a usable one."""
+        f = self.p.runs / rid / "run.json"
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), **fields}), encoding="utf-8")
+
     def judge(self, rid, ok=True):
         """Both receipts, as `ccx verify` leaves them."""
-        f = self.p.runs / rid / "run.json"
-        rec = json.loads(f.read_text(encoding="utf-8"))
-        rec["verdict"] = {"ok": ok, "soft": False}
-        f.write_text(json.dumps(rec), encoding="utf-8")
+        self.patch(rid, verdict={"ok": ok, "soft": False})
         with self.p.ledger.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"type": "verify", "run_id": rid, "ok": ok}) + "\n")
 
@@ -135,6 +137,13 @@ class TestStillWaiting(Base):
         self.judge("c")
         self.assertEqual(self.waiting(), 2)
 
+    def test_two_ends_one_with_a_damaged_time(self):
+        self.put("a", **STOPPED)
+        for rid, kw in (("b", {}), ("c", {"ts": "yesterday"})):
+            self.put(rid, resumed_from="a", resume_chain=1, **kw)
+            self.judge(rid)
+        self.assertEqual(self.waiting(), 1)
+
 
 class TestDamagedRecords(Base):
     def test_damaged_records_do_not_raise_or_hide_anything(self):
@@ -143,16 +152,16 @@ class TestDamagedRecords(Base):
         self.judge("good")
         self.put("keep", **STOPPED)
         for n, kw in enumerate(({"resumed_from": ["keep"]}, {"resumed_from": 7}, {"review_of": {"x": 1}},
-                                {"task": "t"}, {"step": 1}, {"resumed_from": "keep", "cwd": None},
-                                {"resumed_from": "keep", "cwd": "relative"}, {"resumed_from": "keep", "cwd": 3},
-                                {"resumed_from": "keep", "ts": "yesterday"}, {"resumed_from": "nobody"},
+                                {"task": "t"}, {"step": 1}, {"resumed_from": "nobody"},
                                 {"task": ["t"], "step": {"n": 1}})):
             self.put(f"x{n}", **kw)
             self.judge(f"x{n}")
-        self.put("copy", resumed_from="keep", resume_chain=1)     # a record whose id is not its folder's name
-        self.judge("copy")
-        f = self.p.runs / "copy" / "run.json"
-        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "run_id": "else"}), encoding="utf-8")
+        # judged "redos" of "keep" whose record cannot be placed: no usable folder, or an id that is not its folder's
+        for rid, fields in (("nocwd", {"cwd": None}), ("numcwd", {"cwd": 3}), ("relcwd", {"cwd": "relative"}),
+                            ("copy", {"run_id": "else"})):
+            self.put(rid, resumed_from="keep", resume_chain=1)
+            self.judge(rid)
+            self.patch(rid, **fields)
         (self.p.runs / "torn").mkdir()
         (self.p.runs / "torn" / "run.json").write_text('{"run_id": "torn", "resumed_from": "ke', encoding="utf-8")
         (self.p.runs / "list").mkdir()

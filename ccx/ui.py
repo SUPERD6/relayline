@@ -3559,7 +3559,8 @@ def _moved_on(open_ids: list, recs: dict, verdicts: dict, scratch: list) -> set:
 
 def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
     """How many recent runs wait for the person (for the session-start line), evaluation runs left out, and runs a
-    later, judged run of the same work replaced. Run records only: cheap."""
+    later, judged run of the same work replaced. Reads run records and the ledger; only where a waiting run is linked
+    to a judged one does it also find their project roots and read `.git` files. Starts no git process."""
     now = time.time()
     rd = rd or Reader(p)
     files, stamps = [], []
