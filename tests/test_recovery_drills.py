@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -47,6 +48,28 @@ def need(cond, why):
     return cond
 
 
+@contextmanager
+def getting_there():
+    """An assert that fails on the way to a situation is Broken too: an xfail drill must not count it as its finding."""
+    try:
+        yield
+    except AssertionError as e:
+        raise Broken(str(e)) from e
+
+
+def gated_check(folder, code=0):
+    """A check command that writes `<gate>.held`, waits for the file <gate> (30 s at most) and exits with `code`."""
+    gate, script = folder / "check-gate", folder / "gated_check.py"
+    script.write_text("import os, sys, time\n"
+                      f"g = {str(gate)!r}\n"
+                      "open(g + '.held', 'w').close()\n"
+                      "end = time.monotonic() + 30\n"
+                      "while not os.path.exists(g) and time.monotonic() < end:\n"
+                      "    time.sleep(0.02)\n"
+                      f"sys.exit({code})\n", encoding="utf-8")
+    return gate, f'"{sys.executable}" "{script}"'
+
+
 def wait_for(cond, timeout=20.0):
     end = time.monotonic() + timeout
     while True:
@@ -74,14 +97,7 @@ class Drill(AdapterEnv):
             except (ValueError, OSError, subprocess.TimeoutExpired):
                 pass
         wait_for(lambda: not any(pid_alive(x) for x in self.pids), 10)
-        for i in range(40):
-            try:
-                super().tearDown()
-                return
-            except PermissionError:             # Windows lets go of a dead process's files a moment later
-                if i == 39:
-                    raise
-                time.sleep(0.25)
+        super().tearDown()
 
     # ---- what is on disk
     def records(self):
@@ -145,6 +161,7 @@ class Drill(AdapterEnv):
         """The run's ccx ends; the sub-agent it started is left as it is."""
         os.kill(rec["ccx_pid"], signal.SIGTERM if os.name == "nt" else signal.SIGKILL)
         need(wait_for(lambda: not pid_alive(rec["ccx_pid"])), "the run's ccx survived the kill (sandboxed?)")
+        self.pids.remove(rec["ccx_pid"])        # gone: its number may be someone else's by tearDown
 
     def age(self, run_id, seconds=700):
         """No sign of life from the run for `seconds`, without waiting for them."""
@@ -160,7 +177,7 @@ class TestQuotaHandover(Drill):
     def handover(self, second, env=None):
         args = ["run", "--from", "codex", "--to", "codex", "--tier", "T2", "--mode", "write", "--review", "off",
                 "--no-ab", "add the parser"]
-        out = self.j(*args, env={"FAKE_STATUS_CODEX": "quota_after_work", "FAKE_WRITE": "half.py=done = 1\n",
+        out = self.j(*args, env={"FAKE_STATUS_CODEX": "quota_after_work", "FAKE_WRITE_CODEX": "half.py=done = 1\n",
                                  **(env or {})})
         run_id, rec = self.only_run()
         self.assertEqual((self.work / "half.py").read_text(encoding="utf-8"), "done = 1\n")       # A: work kept
@@ -217,7 +234,15 @@ class TestCcxKilled(Drill):
         self.assertEqual(len(self.rows()), 2)
 
     def test_killed_while_the_check_runs(self):
-        run_id, rec = self.write_run("ccx.delegate:run_check:before")
+        gate, check = gated_check(self.work.parent)
+        proc = self.ccx_drill([*CODEX, "--mode", "write", "--review", "off", "--check", check, "BUILD-THE-PARSER"],
+                              {"FAKE_WRITE": "parser.py=x = 1\n"})
+        need(wait_for(lambda: Path(f"{gate}.held").exists() or proc.poll() is not None) and proc.poll() is None,
+             "the check never started")
+        run_id, rec = self.only_run()
+        os.kill(rec["ccx_pid"], signal.SIGTERM if os.name == "nt" else signal.SIGKILL)     # ccx only, mid-check
+        gate.write_text("go")
+        proc.communicate(timeout=60)
         self.assertEqual((rec["state"], len(rec["attempts"])), ("running", 1))
         self.closes_once_and_resumes(run_id, rec)
 
@@ -234,16 +259,14 @@ class TestCcxKilled(Drill):
         self.ccx("show", run_id)
         self.ccx("stats")
         self.assertEqual(self.record(run_id), before)                                              # B
-        self.assertTrue((self.work / "parser.py").exists())                                        # A
+        self.assertEqual((self.work / "parser.py").read_text(encoding="utf-8"), "x = 1\n")             # A
         self.assertEqual(len(self.rows(run_id)), 1)                                                # C, D
         self.assertEqual(len(self.agent_calls()), 1)
 
     def test_killed_before_the_sub_agent_started(self):
         run_id, rec = self.write_run("ccx.delegate:execute:before")
         self.assertEqual((rec["state"], rec["attempts"], self.agent_calls()), ("running", [], []))
-        self.ccx("show", run_id)
-        self.assertEqual(self.record(run_id)["state"], "running")      # no pid yet: only 10 quiet minutes tell
-        self.age(run_id)
+        self.age(run_id)                       # no pid on record yet (as today): only 10 quiet minutes tell
         self.ccx("show", run_id)
         self.assertEqual(self.record(run_id)["state"], "interrupted")
         self.ccx("stats")
@@ -297,8 +320,8 @@ class TestSubAgentLost(Drill):
     def test_what_it_spent_before_disappearing_is_counted_or_called_unknown(self):
         run_id, _ = self.agent_dies()
         attempt = self.record(run_id)["attempts"][-1]
-        self.assertTrue(attempt["usage"]["output_tokens"] > 0 or attempt["ae_usd"] is None,
-                        f"recorded as free: {attempt['usage']} ae_usd={attempt['ae_usd']}")
+        self.assertTrue((attempt.get("usage") or {}).get("output_tokens", 0) > 0 or attempt.get("ae_usd") is None,
+                        f"recorded as free: {attempt.get('usage')} ae_usd={attempt.get('ae_usd')}")
 
     def test_goes_quiet_after_writing_then_resume(self):
         (self.hub / "ccx").mkdir(exist_ok=True)
@@ -341,30 +364,26 @@ def test_confirming_again_from_the_old_page_writes_nothing(tmp_path, action):
 class TestTwoWindows(Drill):
     @pytest.mark.xfail(strict=True, raises=AssertionError, reason="#1216")
     def test_two_resumes_started_together_use_the_session_one_at_a_time(self):
-        first = self.j(*CODEX, "x")["run_id"]
+        with getting_there():
+            first = self.j(*CODEX, "x")["run_id"]
         a, gate = self.hold("ccx.delegate:execute", "resume", first, "go A", "--review", "off")
         b = self.ccx("resume", first, "go B", "--review", "off")
         gate.write_text("go")
         a.communicate(timeout=60)
         need(a.returncode == 0, "the first resume did not finish")
+        need(b.returncode in (0, 3) and "Traceback" not in b.stderr, b.stdout + b.stderr)     # it ran or was refused
         self.assertEqual((b.returncode, len(self.agent_calls())), (3, 2), b.stdout + b.stderr)
 
 
 class TestTwoAccepts(AcceptEnv):
     """One piece accepted from two windows; the first one's joint check is still running when the second starts."""
     def both(self, first_fails):
-        self.repo()
-        q1 = self.piece("piece", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
-        gate, script = self.work.parent / "gate", self.work.parent / "joint.py"
-        script.write_text("import os, sys, time\n"
-                          f"g = {str(gate)!r}\n"
-                          "open(g + '.held', 'w').close()\n"
-                          "end = time.monotonic() + 30\n"
-                          "while not os.path.exists(g) and time.monotonic() < end:\n"
-                          "    time.sleep(0.02)\n"
-                          f"sys.exit({int(first_fails)})\n", encoding="utf-8")
-        a = subprocess.Popen([sys.executable, str(FAKES / "ccx_drill.py"), "q", "accept", q1, "--check",
-                              f'"{sys.executable}" "{script}"'], cwd=self.work, env=self.env,
+        with getting_there():
+            self.repo()
+            q1 = self.piece("piece", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
+        gate, check = gated_check(self.work.parent, int(first_fails))
+        a = subprocess.Popen([sys.executable, str(FAKES / "ccx_drill.py"), "q", "accept", q1, "--check", check],
+                             cwd=self.work, env=self.env,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
         try:
             need(wait_for(lambda: Path(f"{gate}.held").exists() or a.poll() is not None) and a.poll() is None,
@@ -376,7 +395,8 @@ class TestTwoAccepts(AcceptEnv):
         need(a.returncode == (2 if first_fails else 0), f"first accept: {a.returncode}\n{out}\n{err}")
         item = wq.load(self.work)["items"][q1]
         landed = (self.work / "a.txt").exists()
-        need(git(self.work, "rev-parse", "--verify", item["branch"]), "the piece's branch is gone")        # A
+        with getting_there():
+            need(git(self.work, "rev-parse", "--verify", item["branch"]), "the piece's branch is gone")    # A
         return q1, b, item, landed
 
     @pytest.mark.xfail(strict=True, raises=AssertionError, reason="#1212")
@@ -396,6 +416,7 @@ class TestTwoAccepts(AcceptEnv):
 
 # ------------------------------------------------------------------ 6. the workspace changed in between
 class TestWorkspaceChanged(Drill):
+    @getting_there()
     def first_run_on_a_branch(self):
         git(self.work, "init", "-q")
         (self.work / "a.py").write_text("base\n", encoding="utf-8")
@@ -422,17 +443,19 @@ class TestWorkspaceChanged(Drill):
         run_id = self.first_run_on_a_branch()
         r = self.ccx("resume", run_id, "go on", "--review", "off", env={"FAKE_WRITE": "a.py=second\n"})
         said = r.stdout + r.stderr
-        need(len(self.agent_calls()) == 2 or r.returncode != 0, said)    # it either went on or refused
+        # it either went on or refused; a crash is neither
+        need(r.returncode in (0, 2, 3) and "Traceback" not in said, said)
+        need(r.returncode != 0 or len(self.agent_calls()) == 2, said)
         self.assertIn("feature", said)
 
     def test_project_folder_moved_away_and_back(self):
         folder = self.work / "project"
         folder.mkdir()
 
-        def ccx(cwd, *args):
-            return subprocess.run([sys.executable, str(self.ccx_entrypoint), *args], cwd=cwd, env=self.env,
-                                  capture_output=True, text=True, encoding="utf-8")
-        r = ccx(folder, *CODEX, "--mode", "write", "--review", "off", "x")
+        def ccx(cwd, *args, env=None):
+            return subprocess.run([sys.executable, str(self.ccx_entrypoint), *args], cwd=cwd,
+                                  env={**self.env, **(env or {})}, capture_output=True, text=True, encoding="utf-8")
+        r = ccx(folder, *CODEX, "--mode", "write", "--review", "off", "x", env={"FAKE_WRITE": "half.py=done = 1\n"})
         need(r.returncode == 0, r.stdout + r.stderr)
         run_id, first = self.only_run()
         folder.rename(self.work / "moved")
@@ -444,6 +467,7 @@ class TestWorkspaceChanged(Drill):
         refused = [x for x in self.rows() if x["run_id"] != run_id]
         self.assertEqual([(x["kind"], x["usage4"].get("output_tokens", 0)) for x in refused], [("env", 0)])     # D
         (self.work / "moved").rename(folder)
+        self.assertEqual((folder / "half.py").read_text(encoding="utf-8"), "done = 1\n")                # A
         r = ccx(self.work, "resume", run_id, "go on", "--review", "off")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.agent_calls()[-1]["argv"][:3], ["exec", "resume", first["session_id"]])
