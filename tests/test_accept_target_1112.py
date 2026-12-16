@@ -292,7 +292,7 @@ class TestDuringTheCheck(TargetEnv):
         self.assertEqual((code, out["accepted"], self.checks, self.verdict()), (2, [], [], None))
         self.assertIn("a.txt, shared.txt", out["refused"][0]["why"])
         self.assertNotIn("project_moved", out["refused"][0])
-        self.assertEqual(out["skipped"][0]["id"], q2)                          # what waits on it is not let go
+        self.assertEqual(out["refused"][1]["id"], q2)                          # what waits on it is not let go
         git(self.work, "revert", "--no-edit", "HEAD")
         self.assertEqual([x["id"] for x in self.land(self.q1, q2)[0]["accepted"]], [self.q1, q2])
 
@@ -303,12 +303,14 @@ class TestDuringTheCheck(TargetEnv):
         self.assertEqual(self.land()[0]["accepted"][0]["id"], self.q1)         # nothing came after it
         wq.update(self.work, self.q1, status="done", verdict=None, merged=None)
         git(self.work, "revert", "--no-edit", "HEAD")
-        self.assertIn("cannot tell", self.land()[0]["refused"][0]["why"])      # no record of where the run started
-        (self.hub / "ccx" / "runs" / run / "undo.json").write_text(json.dumps({"head": self.tip["work"]}),
-                                                                   encoding="utf-8")
-        for known in (True, False):
-            with self.subTest(known=known), mock.patch.object(acc, "_merge_tree", acc._merge_tree if known else
-                                                              lambda *a: None):
+        start = self.hub / "ccx" / "runs" / run / "undo.json"
+        start.unlink()
+        self.assertIn("no record of where its work started", self.land()[0]["refused"][0]["why"])
+        start.write_text(json.dumps({"head": self.tip["work"]}), encoding="utf-8")
+        self.assertIn("a.txt, shared.txt", self.land()[0]["refused"][0]["why"])
+        for known in (True, False):                             # a commit that ccx did not make is looked at only here
+            with self.subTest(known=known), mock.patch.object(acc, "_gone", return_value=set()), mock.patch.object(
+                    acc, "_merge_tree", acc._merge_tree if known else lambda *a: None):
                 why = self.land()[0]["refused"][0]["why"]
                 self.assertIn("does not mean lost: a.txt, shared.txt", why)
                 self.assertEqual(("2.40" in why, "cannot tell" in why), (not known, not known))

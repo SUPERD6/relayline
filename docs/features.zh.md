@@ -763,11 +763,25 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   两种合并（不论 `--base head` 还是 upstream）都合运行 worktree 当前检出的分支，且只在它是这次运行或其续跑链上某次
   运行的 `ccx/<id>` 时才合；worktree 处于 detached HEAD 或被切到别的分支时拒绝（`the worktree is not on a branch`
   / `the worktree is on X, not ...`），不按队列在运行结束时记下的分支名去合；`ccx q accept` 会提示把 worktree
-  切回（`git -C <worktree> switch ccx/<id>`）再 accept，或手动合并后 `ccx q done <id> --ok 1`。
+  切回（`git -C <worktree> switch ccx/<id>`，只在那是 ccx 为这块活建的分支时才给）再 accept，或手动合并后
+  `ccx q done <id> --ok 1`。
   `ccx autonomy merge` 还要求这条分支是从运行的起点直接往前长出来的、自己没有合并提交；续跑的运行，开始前 worktree 里不能有它那轮审查没看过的改动。不满足就拒绝，并给出手动合的步骤。
   只是项目那边这时变了，或者 git 一时读不出提交的内容时，拒绝说明会让你把同一条合并命令再跑一次。
   改动大小和审查看到的 diff 按运行起点的 `.gitattributes` 算（要 git 2.41 以上；更旧的 git 按现在的文件算），大小不会比按现在的属性算更小。
   新文件超过审查材料里给的 4000 字、或 diff 超过 `[review] max_diff_chars` 时，末尾有一行写明只显示了多少。git 读不出改动时，这次审查记 `not-run` 并写明原因。
+  `ccx q accept` 合并前先核对：合进去后项目里变的，和这一块从起点算起自己的改动是否一致。不一致时不合并，列出文件和手动合
+  的步骤（`--dry-run` 也会说）。在 worktree 里做的没有冲突的同步或 rebase 照常能过。报冲突后，由你自己把项目分支合进
+  worktree 解掉，再 accept；如果是运行解的（`ccx resume` 也算），或运行又改了它从项目同步来的那一行，就看过后手动合。
+  起点的记录没了，或 git 早于 2.38 而运行期间做过同步，也要手动合。
+  这一块以前合过一部分、后来被 revert 掉的，也不合并：列出文件，先撤销那次 revert 再 accept。
+  后来有人（例如另一块）有意去掉了那部分，看起来一样，这时手动合剩下的。
+  共用一个 worktree 的两块（warm lanes）在同一条分支上：先 accept 前一块再 accept 后一块，或一条命令一起。
+  合并出来的结果要和 git 事先算出的一样；`branch.<名>.mergeOptions` 或合并钩子让它变了样，就撤回，这时那一行用
+  `project_moved` 说明原因，虽然项目本身没动。这项核对需要 git 2.38 或更新版本（`merge-tree --write-tree`）。
+  把 `--base head` 的一块验收进更早的分支时，会把它起点之前的提交一起带进去，和直接 `git merge` 一样。
+  `--dry-run` 在合并之前看，可能放过真正验收时会拒的一块，例如同一个 worktree 里的前一块还没给结论、又不在同一条命令里。
+  某次运行在 worktree 里留下了没合完的合并，这一块就算你自己重新解过再提交，也不会自动合，请手动合。ccx 没有记下某次运行
+  有没有留下这种合并时，只要这一块和项目都改过、合并会冲突的文件，也一样手动合。
   `ccx q accept` 在项目目录里合并，再在那里跑联合验收，所以跑完之前别动项目。期间有人把项目切到别的分支，或在同一个分支上
   提交了东西：检查通过也不算验收，从确认过的那个分支上撤回这次合并（不动别的分支；本来就在分支里的提交留着），这一批停下；该行多出 `project_moved`
   （发生了什么）和 `warning`（怎么办）。只是改了文件或 `git add` 了的：仍算验收，这一批停下，和以前一样。`rolled_back`

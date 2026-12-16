@@ -48,6 +48,8 @@ class AcceptEnv(QEnv):
         d = self.hub / "ccx" / "runs" / run_id
         d.mkdir(parents=True, exist_ok=True)
         (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        head = git(self.work, "merge-base", "HEAD", f"ccx/{run_id}") if not info.get("base_sha") else info["base_sha"]
+        (d / "undo.json").write_text(json.dumps({"head": head, "base": head, "untracked": []}), encoding="utf-8")
         wq.update(self.work, it["id"], status=status, run=run_id, agent="codex", cost_usd=0.01, worktree=str(wt),
                   branch=f"ccx/{run_id}", verdict=None)
         return it["id"]
