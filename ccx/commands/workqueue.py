@@ -43,7 +43,7 @@ def cmd_q(a) -> int:
     elif a.q_cmd in ("ls", "tree"):
         from ..recover import sweep
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
-        q = wq.view(wq.load(root))      # a stuck dependency shows on what waits for it (shown, not written)
+        q = wq.view(wq.judged(paths(), wq.load(root)))   # stuck dependencies and rejected runs: shown, not written
         if a.q_cmd == "tree":
             print("\n".join(wq.tree(q)) or "(queue empty)")
         elif not getattr(a, "long", False):
@@ -64,13 +64,13 @@ def cmd_q(a) -> int:
         wq.set_budget(root, a.usd)
         _out({"budget_usd": a.usd})
     elif a.q_cmd == "done":
-        q = wq.load(root)
+        q = wq.judged(paths(), wq.load(root))
         ids = list(dict.fromkeys(wq.norm_id(x, q["items"]) for x in a.id))
         notes = done_notes(paths(), q, ids, bool(a.ok), a.note or [])
         for i in ids:
             it = q["items"][i]
             if it.get("run"):
-                verify(paths(), it["run"], bool(a.ok), notes[i])
+                verify(paths(), it.get("latest_run") or it["run"], bool(a.ok), notes[i])
             settled = {"why": None} if it.get("why") else {}     # your verdict settles why it was stuck (#1053)
             wq.update(root, i, status="done" if a.ok else "failed", verdict=bool(a.ok), **settled)
         out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
@@ -130,7 +130,8 @@ def done_notes(p, q: dict, ids: list[str], ok: bool, notes: list[str]) -> dict[s
     out, lacking = {}, []
     for i in ids:
         own = [n.partition(":")[2].strip() for n in notes if _note_for(n, i, items)]
-        rec = _run_record(p, items[i]["run"]) if items[i].get("run") else None
+        run_id = items[i].get("latest_run") or items[i].get("run")
+        rec = _run_record(p, run_id) if run_id else None
         ev = evidence(rec) if rec else None
         if ok and not own and not ev:
             lacking.append(i)
@@ -151,8 +152,10 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
     from ..accept import accepted_unmerged
     p, now, lines = paths(), time.time(), []
     loose = set(accepted_unmerged(root, q))
-    on_partial = {w["id"]: w for w in wq.waiting(q, gate) if w.get("partial")}     # #1079
+    waits = wq.waiting(q, gate)
+    on_partial = {w["id"]: w for w in waits if w.get("partial")}                  # #1079
     left = {u["id"]: u for u in _unfinished(root, q)}                             # #1070
+    on_rejected = {w["id"]: w["rejected"] for w in waits if w.get("rejected")}    # #1224
     for i in q["order"]:
         it = q["items"][i]
         st = it["status"]
@@ -162,10 +165,15 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         else:
             rec = _run_record(p, it["run"]) if it.get("run") else None
             secs = sum(float(x.get("seconds") or 0) for x in (rec or {}).get("attempts") or [])
-        row = (f"{i} {'unmerged' if unm else st} {it.get('agent') or '-'} {int(secs)}s "
+        row = (f"{i} {'rejected' if it.get('rejected') else 'unmerged' if unm else st} {it.get('agent') or '-'} "
+               f"{int(secs)}s "
                f"${float(it.get('cost_usd') or 0):.3f}" + (" (some cost unknown)" if it.get("cost_unknown") else ""))
         if st == "doing" and it.get("live"):
             row += f" live {it['live']}"
+        elif it.get("rejected"):
+            row += f" blocks what builds on it: {it['rejected']}"
+        elif st == "todo" and i in on_rejected:
+            row += f" blocked: {','.join(on_rejected[i])} judged wrong (see its line)"
         elif unm and it.get("verdict") is None and i not in loose:
             # one order, the same as ccx ui: your verdict first, then the merge
             row += f" next: ccx q done {i} --ok 1, then ccx q accept {i}"
@@ -608,7 +616,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         stop = _over_budget(root)
         if stop:
             return stop
-        batch = [it for it in wq.ready(wq.load(root), gate) if it["id"] not in started]
+        batch = [it for it in wq.ready(wq.judged(p, wq.load(root)), gate) if it["id"] not in started]
         if not batch:
             return None
         started.update(it["id"] for it in batch)
@@ -657,7 +665,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                 if stop is None:
                     running = [x[0] for x in live.values()]
                     new: list[dict] = []
-                    for it in wq.ready(wq.load(root), gate):
+                    for it in wq.ready(wq.judged(p, wq.load(root)), gate):
                         if len(live) + len(new) >= width:
                             break
                         if it["id"] in started:
@@ -765,7 +773,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     to say. `unfinished` (#1070) lists failed or blocked pieces that left changes on a worktree branch; `unmerged`
     stays the done ones."""
     wq.propagate(root)
-    q = wq.load(root)
+    q = wq.judged(paths(), wq.load(root))
     out = {"results": done, "open": [i for i in q["order"] if q["items"][i]["status"] not in ("done", "failed")],
            "spent_usd": wq.spent(q), "tree": wq.tree(q)}
     stuck = [i for i in q["order"] if q["items"][i]["status"] == "dep_blocked"]
@@ -775,12 +783,15 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         out["settle"] = ("each piece under dep_blocked waits on the pieces listed with it, which failed, got "
                          "blocked or need write access: fix or redo those, then `ccx q done <id> --ok 1` and "
                          "`ccx q run` again (or drop the waiting pieces)")
+    no = {i: q["items"][i]["rejected"] for i in q["order"] if q["items"][i].get("rejected")}
+    if no:
+        out["rejected"] = no             # #1224: judged wrong; nothing built on them starts
     waits = wq.waiting(q, gate)
     if waits:
         out["waiting"] = waits
         part = list(dict.fromkeys(x for w in waits for x in w.get("partial", [])))
         steps = []
-        if any(x not in w.get("partial", []) for w in waits for x in w["on"]):
+        if any(x not in w.get("partial", []) and x not in no for w in waits for x in w["on"]):
             steps.append("they wait for your verdict on what they depend on: a piece on a worktree branch lands with "
                          "`ccx q accept <id>` (merge + joint check), one in the project folder with "
                          "`ccx q done <id> --ok 1`")
@@ -791,12 +802,15 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
                          + _partial_next(part[0], first.get("run") or "<run>", first.get("worktree"))
                          + ("; `ccx q done` alone already releases them, so accept the branch first"
                             if first.get("worktree") else ""))
+        steps += [f"{x}: {no[x]}" for x in dict.fromkeys(x for w in waits for x in w.get("rejected", []))]
         out["next"] = "; ".join(steps) + "; then `ccx q run` again"
     waited_on = {x for w in waits for x in w["on"]}
     loose = [u for u in wq.unmerged(q) if u["id"] not in waited_on]
     if loose:
         out["unmerged"] = loose          # nothing waits on them, but their work is only on these branches
-        out.setdefault("next", "land the branches with `ccx q accept " + " ".join(u["id"] for u in loose) + "`")
+        landable = [u["id"] for u in loose if u["id"] not in no and not wq.rejected_behind(q, u["id"])]
+        if landable:
+            out.setdefault("next", "land the branches with `ccx q accept " + " ".join(landable) + "`")
     unfin = [u for u in _unfinished(root, q) if u["id"] not in waited_on]
     if unfin:                            # #1070: not done, so not for `q accept`; their work is only on these branches
         out["unfinished"] = [{k: v for k, v in u.items() if v} for u in unfin]
