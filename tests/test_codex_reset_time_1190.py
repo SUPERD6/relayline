@@ -5,7 +5,7 @@ import json
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from test_ccx import Env
+from test_adapters import AdapterEnv
 
 from ccx import quota
 from ccx.agents.codex import parse_codex
@@ -97,15 +97,65 @@ class TestStopText(unittest.TestCase):
         ev = quota.stop_evidence("codex", "", "", "usage limit reached")
         self.assertEqual(ev["text"], "usage limit reached")
 
+    def test_a_far_away_unrelated_sentence_does_not_stretch_the_text(self):
+        far = "x" * 3000 + " please try again at Dec 19th, 2026 12:30 AM " + "y" * 3000
+        ev = quota.stop_evidence("codex", far, "", "429 Too Many Requests")
+        joined = " ".join(("429 Too Many Requests", far[-4000:]))
+        self.assertEqual(ev["text"], " ".join(joined[:160].split()))      # what the 160-character window gave before
+        self.assertLessEqual(len(ev["text"]), 320)
+        self.assertNotIn("try again", ev["text"])
 
-class TestRunRecord(Env):
+    def test_the_sentence_is_kept_only_within_a_fixed_distance(self):
+        near = "429 " + "z" * 400 + " try again at Dec 19th, 2026 12:30 AM"
+        self.assertIn("12:30 AM", quota.stop_evidence("codex", "", "", near)["text"])
+        past = "429 " + "z" * 700 + " try again at Dec 19th, 2026 12:30 AM"
+        self.assertNotIn("12:30 AM", quota.stop_evidence("codex", "", "", past)["text"])
+
+    def test_upper_case_wording_is_found_too(self):
+        text = LONG.format(when="DEC 19TH, 2026 12:30 AM").upper()
+        self.assertIn("12:30 AM", quota.stop_evidence("codex", "", "", text)["text"])
+
+
+class TestMixedErrors(unittest.TestCase):
+    def test_only_quota_errors_give_the_time_newest_first(self):
+        events = "\n".join(json.dumps({"type": "error", "message": m}) for m in (
+            LONG.format(when="Dec 19th, 2026 12:30 AM"),
+            LONG.format(when="Dec 20th, 2026 1:00 AM"),
+            "network error, try again at Dec 25th, 2026 3:00 AM"))
+        out = parse_codex(events, "", 1, None)
+        self.assertEqual(out.kind, "quota")
+        self.assertEqual(out.retry_after, int(datetime(2026, 12, 20, 1, 0).astimezone().timestamp()))
+
+
+class TestRunRecord(AdapterEnv):
+    ARGS = ("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--mode", "read",
+            "--new", "--context", "off", "--no-ab", "--review", "off")
+    WANT = int(datetime(2026, 12, 2, 8, 9).astimezone().timestamp())
+
     def test_quota_stop_in_the_run_result_has_resets_at(self):
-        r = self.ccx("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",
-                     "--no-fallback", "x", env={"FAKE_STATUS": "quota_real"})
-        stop = json.loads(r.stdout)["quota_stop"]
-        self.assertEqual(stop["resets_at"], int(datetime(2026, 12, 2, 8, 9).astimezone().timestamp()))
+        out = self.j(*self.ARGS, "--no-fallback", "x", env={"FAKE_STATUS": "quota_real"}, code=2)
+        stop = out["quota_stop"]
+        self.assertEqual(stop["resets_at"], self.WANT)
         self.assertIn("try again at Dec 2nd, 2026 8:09 AM", stop["text"])
+        self.assertEqual(self.rec(out["run_id"])["attempts"][-1]["retry_after"], self.WANT)
+
+    def test_ccx_show_and_the_overview_carry_the_reset_time(self):
+        out = self.j(*self.ARGS, "--no-fallback", "x", env={"FAKE_STATUS": "quota_real"}, code=2)
+        shown = json.loads(self.ccx("show", out["run_id"]).stdout)
+        self.assertEqual(shown["quota_stop"]["resets_at"], self.WANT)
+        from ccx import ui
+        act = ui._act(self.rec(out["run_id"]), None, 0, None)
+        self.assertEqual((act["what"], act["why"][1]["at"]), ("a_quota", self.WANT))
+
+    def test_quota_fallback_hint_uses_the_time_in_the_error(self):
+        out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "read", "--new", "--context",
+                     "off", "--no-ab", "--review", "off", "x", env={"FAKE_STATUS_CODEX": "quota_real"})
+        fb = out["quota_fallback"]
+        self.assertEqual((fb["from"], fb["resets_at"]), ("codex", self.WANT))
+        self.assertIn("2026-12-02 08:09", fb["message"])
 
 
 if __name__ == "__main__":
     unittest.main()
+
+

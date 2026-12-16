@@ -324,6 +324,7 @@ def stop_evidence(cli: str, stdout: str, stderr: str, error: str | None) -> dict
     """Why an attempt was taken for a quota stop (H2): Claude's rejected rate_limit_event as it came, else the hint
     in runners.QUOTA_HINTS that matched and the words around it. Kept so a wrong call ("quota" in a task's own
     text, a new wording of a real limit) can be found and the hints corrected, without spending quota to test."""
+    from .quota_signals import _RESET_RE as RESET_RE
     from .runners import QUOTA_HINTS, match_hint
     if cli == "claude":
         for line in stdout.splitlines():
@@ -344,9 +345,11 @@ def stop_evidence(cli: str, stdout: str, stderr: str, error: str | None) -> dict
     if match:
         hint, i = match
         end = i + 160
-        again = text.lower().find("try again at", i)       # #1190: the reset time sits after the hint; keep that sentence
-        if again != -1:
-            end = max(end, again + 80)
+        # #1190: Codex's reset time sits after the hint; keep that sentence, but only a whole "try again at <date>
+        # <time>" within 600 characters of the hint, so the text stays bounded whatever else the output holds
+        again = RESET_RE.search(text, i, i + 600)
+        if again:
+            end = max(end, again.end())
         return {"by": "hint", "hint": hint, "text": " ".join(text[max(0, i - 160): end].split())}
     return {"by": "unknown"}
 
