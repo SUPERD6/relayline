@@ -94,7 +94,7 @@ def _printed(text: str, agent: str, f: Path) -> str:
         except (OSError, ValueError, AttributeError):
             sid = ""
     before = takeover.took_over_from(paths(), agent, sid) if sid else None
-    if before and before.get("from") and before.get("session"):
+    if before and before.get("from") in takeover.OTHER and takeover._SESSION_ID.fullmatch(str(before.get("session"))):
         text += (f"\n\n## Before this session\nIt was opened after {before['from']} session {before['session']} "
                  f"stopped mid-task; the original goal may be there: `ccx handoff --from-transcript {before['from']} "
                  f"--session {before['session']} --to any --print`")
@@ -299,14 +299,16 @@ def cmd_mem(a) -> int:
         if not getattr(a, "full", False) and minimal_context_on(p):
             from ..relay_hint import pending_line
             from ..sync import minimal_memory_block
-            from .. import takeover
+            from .. import project, takeover
             relay = pending_line(Path.cwd(), a.as_, p)
-            slim = [minimal_memory_block() if p.snapshot_external else "", relay,
-                    takeover.start_line(a.as_, [Path.cwd()], p, skip=bool(relay))]
-            if any(slim):
-                print(hook_text("\n\n".join(x for x in slim if x), a.as_))
+            slim = [minimal_memory_block() if p.snapshot_external else "", relay]
+            hints(slim, a.as_)
+            slim.append(takeover.start_line(a.as_, [Path.cwd(), project.find_root()], p, skip=bool(relay)))
+            hints(slim, a.as_)             # saved before the notice is marked shown, as on the full path
             if not a.peek:
                 takeover.commit(p)
+            if any(slim):
+                print(hook_text("\n\n".join(x for x in slim if x), a.as_))
             if not a.peek:
                 from ..startup_maintenance import maintain
                 maintain(p)
@@ -352,6 +354,8 @@ def cmd_mem(a) -> int:
         from .. import takeover                    # #1201: the other tool stopped mid-task in this folder
         from ..relay_hint import pending_line      # #523: an unfinished relay packet waits (relay.enabled only)
         relay = pending_line(Path.cwd(), a.as_, p)
+        parts.append(relay)
+        hints(parts, a.as_)
         parts.append(takeover.start_line(a.as_, [Path.cwd(), root], p, skip=bool(handoff or relay)))
         hints(parts, a.as_)
         if not a.peek:
@@ -383,7 +387,6 @@ def cmd_mem(a) -> int:
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "project catalog")
         hints(parts, a.as_)
-        parts.append(relay)
         out = "\n\n".join(x for x in parts if x)
         hints(parts, a.as_)
         if out:

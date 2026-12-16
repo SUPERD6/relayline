@@ -45,7 +45,7 @@ HEAD = 64 * 1024            # bytes of a Claude file's start read to tell a dele
 STEP_S = 0.5                # this step's own share of the session-start time limit
 SEEN_DAYS = 14
 SEEN_MAX = 200
-SOURCES = ("startup", "clear")      # hook sources that start a new conversation; resume / compact show nothing
+NOT_NEW = ("resume", "compact")     # hook sources that continue a conversation: no notice, nothing marked
 OTHER = {"claude": "codex", "codex": "claude"}
 _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{7,79}")
 # what counts as work: changing files or running commands (or a sub-agent doing that); reading does not
@@ -338,7 +338,7 @@ def codex_state(lines: list[str], st: dict | None = None) -> dict:
             if ask:
                 st["ask"] = ask
                 if st["turn"] not in ("open", "asking"):
-                    st.update(turn="open", work=False, key=st["key"] or _digest(ask))
+                    st.update(turn="open", work=False, key=_digest(f"{st['key']}|{ask}"))
             else:
                 continue
         if isinstance(e, dict):
@@ -394,10 +394,12 @@ def _claude_prompt(line: bytes) -> bool:
     if b'"tool_result"' in line:
         return False
     e = _json(line.decode("utf-8", "replace"))
-    if not isinstance(e, dict) or e.get("type") != "user" or e.get("isMeta") or e.get("isSidechain"):
+    if not isinstance(e, dict) or e.get("type") != "user" or e.get("isMeta") or e.get("isSidechain") \
+            or e.get("isCompactSummary"):
         return False
     msg = e.get("message") if isinstance(e.get("message"), dict) else {}
-    return bool(_user_text(_claude_text(msg.get("content"))))
+    raw = _claude_text(msg.get("content"))
+    return "[Request interrupted by user" not in raw and bool(_user_text(raw))
 
 
 def read_state(other: str, f: Path, size: int, deadline: float) -> dict:
@@ -405,7 +407,12 @@ def read_state(other: str, f: Path, size: int, deadline: float) -> dict:
     that turn began, the turn's start found by a byte search further back (at most SCAN)."""
     with open(f, "rb") as fh:
         tail_start = max(0, size - TAIL)
-        tail = _lines(fh, tail_start, size)
+        fh.seek(tail_start)
+        data = fh.read(size - tail_start)
+        if tail_start:                                  # the line cut by tail_start belongs to the search further back
+            nl = data.find(b"\n")
+            tail_start, data = (tail_start + nl + 1, data[nl + 1:]) if nl >= 0 else (size, b"")
+        tail = data.decode("utf-8", "replace").splitlines()
         if other == "codex":
             st = codex_state(tail)
             if tail_start and not st["marks"]:
@@ -413,11 +420,12 @@ def read_state(other: str, f: Path, size: int, deadline: float) -> dict:
                 if at is not None:
                     st = codex_state(_lines(fh, max(0, at - WINDOW), min(at + WINDOW, tail_start), at - WINDOW <= 0))
                     st = codex_state(tail, st)
-                elif st["work"] and st["turn"] is None:     # one turn longer than SCAN, still going at the end
+                elif tail_start > SCAN and st["work"] and st["turn"] is None:
+                    # the search stopped at SCAN, not at the file's start: one turn longer than SCAN, still going
                     st.update(turn="open", marks=True, key=_digest(f.name))
             return st
         st = claude_state(tail)
-        if tail_start and not st["ask"]:
+        if tail_start and not st["ask"] and (st["turn"] is None or verdict(st) is not None):
             at = _rfind_back(fh, tail_start, deadline, (b'"user"',), _claude_prompt)
             if at is not None:
                 first = claude_state(_lines(fh, at, min(at + WINDOW, tail_start), True))
@@ -525,9 +533,16 @@ def _hook_input() -> dict:
     box: list = []
 
     def read():
+        # os.read, not sys.stdin.buffer.read: a thread left waiting in the buffered reader holds its lock, and
+        # interpreter shutdown then dies with "could not acquire lock for <stdin>" (non-zero exit, no hook output)
         try:
-            raw = getattr(sys.stdin, "buffer", None)
-            box.append(raw.read() if raw is not None else sys.stdin.read().encode("utf-8"))
+            fd, got = sys.stdin.fileno(), []
+            while sum(map(len, got)) < (1 << 20):
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                got.append(chunk)
+            box.append(b"".join(got))
         except Exception:  # noqa: BLE001
             pass
 
@@ -564,6 +579,7 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
     other = OTHER.get(me)
     if not other:
         return ""
+    from . import quota_signals, sessionmeta, transcript, usage  # noqa: F401 — imported before the clock starts
     deadline = deadline if deadline is not None else time.monotonic() + STEP_S
     found = find(other, folders, deadline)
     if not found:
@@ -578,7 +594,7 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
     if key in _seen(p):
         return ""
     hook = _hook_input() if hook is None else hook
-    if str(hook.get("source") or "startup") not in SOURCES:
+    if str(hook.get("source") or "") in NOT_NEW:
         return ""
     _pending = {"key": key, "from": other, "session": sid, "by": me, "by_session": str(hook.get("session_id") or "")}
     lang = current(p)
@@ -591,13 +607,24 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
     return say("hint_takeover_open", p, lang=lang, **params)
 
 
+def _inside_other(me: str) -> bool:
+    """Started by the other tool itself (Claude Code's Bash running `codex`, Codex running `claude -p`): that
+    tool's own session is the parent, busy waiting on this one, not a stop to take over. The variables are the ones
+    `lead_identity` (ccx/commands/common.py) reads."""
+    from .commands.common import CODEX_RUN_VARS
+    env = os.environ
+    if me == "codex":
+        return bool(env.get("CLAUDECODE") or env.get("CLAUDE_CODE_ENTRYPOINT"))
+    return any(env.get(k) for k in CODEX_RUN_VARS)
+
+
 def start_line(me: str | None, folders: list[Path], p, skip: bool = False) -> str:
     """`notice` for the session-start hook: '' when switched off, for a sub-agent, or on any failure (noted, never
     raised). `skip`: a handoff or relay notice already covers it; nothing is shown, the stop is marked as seen."""
     global _pending
     _pending = None
     try:
-        if me not in OTHER or os.environ.get("CCX_ROLE") == "subagent" or not on(p):
+        if me not in OTHER or os.environ.get("CCX_ROLE") == "subagent" or _inside_other(me) or not on(p):
             return ""
         text = notice(me, list(dict.fromkeys(x.resolve() for x in folders if x)), p)
         return "" if skip else text

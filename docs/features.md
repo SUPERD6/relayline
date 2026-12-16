@@ -612,8 +612,9 @@ check with `python scripts/benchmark_hook_report.py`; see [the results](research
 a task in a folder (usage limit, an error, a crash, a closed window) and the person opens Claude Code in the same
 folder, or the other way round, the session-start hook says so once, without the person naming ccx. It reads only the
 end of the other tool's newest main session file for this folder (Codex `sessions/` from the last 30 days by start
-date; Claude Code `projects/<folder>/`; never a ccx-run or other delegated session), at most 0.5 s and 16 MB, no
-model, no network. It speaks only when that session's last turn changed files or ran commands and then ended on a
+date; Claude Code `projects/<folder>/`; never a ccx-run or other delegated session; not when this tool was started by the other one), the deciding part at
+most 0.5 s and 16 MB, no model, no network. It speaks only when that session's last turn changed files or ran
+commands (Codex reads files by running commands, so a Codex turn that read files counts) and then ended on a
 usage limit or an error ("stopped mid-task": read, check `git status` / `git diff`, continue when the person says
 continue), or has no finish mark at all ("crashed, closed, or still running": read only, and ask whether that session
 is stopped before changing files). A finished turn, a turn the person stopped (Esc / Ctrl+C), one waiting on the
@@ -621,7 +622,7 @@ person's answer, one that only read files, and a stop older than 72 hours say no
 last request there (redacted, one line, marked as data) and gives one read-only command:
 `ccx handoff --from-transcript <tool> --session <id> --to <this tool> --print` (assembles goal, plan, last messages, changed files and
 git state; writes nothing, never starts a model). Shown once per stopped turn, only when a conversation starts
-(`startup` / `clear`, not `resume` / `compact`), not at all when a handoff or relay notice already covers it; a
+(not on `resume` / `compact`), not at all when a handoff or relay notice already covers it; a
 sub-agent never sees it. This passes the person's words from one vendor's session to the other's model; switch it
 off with `ccx config set hooks.takeover false` (`[relay]` is separate and unchanged). Claude Code gets it from the
 plugin's hook or `ccx sync`; Codex from `ccx sync` (Codex can carry plugin hooks only after the person trusts them, so

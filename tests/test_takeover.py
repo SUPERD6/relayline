@@ -99,8 +99,8 @@ class Base(Env):
         t = time.time() - age
         os.utime(f, (t, t))
 
-    def delta(self, as_, *extra, hook=None):
-        r = self.ccx("mem", "delta", "--as", as_, *extra, stdin=json.dumps(hook) if hook else "")
+    def delta(self, as_, *extra, hook=None, env=None):
+        r = self.ccx("mem", "delta", "--as", as_, *extra, stdin=json.dumps(hook) if hook else "", env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
@@ -241,6 +241,47 @@ class TestCodexToClaude(Base):
         self.assertIn(OPEN_CODEX, out)
         self.assertIn("fix the parser and add tests", out)
 
+    def test_a_whole_file_with_no_turn_mark_is_not_offered(self):
+        """Longer than the tail but shorter than the search: the search reached the file's start and found no
+        turn mark, so the format is not understood (#1208 review)."""
+        meta, *_ = codex_lines(cwd=self.cwd)
+        big = [{"type": "response_item", "payload": {"type": "function_call", "name": "shell",
+                                                     "arguments": json.dumps({"cmd": "x" * 3000})}}] * 200
+        self.codex([meta, *big])
+        self.assertNotIn("codex's session", self.delta("claude"))
+
+    def test_a_turn_begun_by_a_message_alone_is_its_own_stop(self):
+        ask = lambda t: {"type": "event_msg", "payload": {"type": "user_message", "message": t}}   # noqa: E731
+        f = self.codex(codex_lines(*WORK, DONE_CODEX, ask("now the lexer"), *WORK, cwd=self.cwd), age=3 * HOUR)
+        out = self.delta("claude")
+        self.assertIn(OPEN_CODEX, out)
+        self.assertIn("now the lexer", out)
+        self._append(f, [ask("and the tests too"), *WORK], age=2 * HOUR)     # steering the same turn: shown once
+        self.assertNotIn("codex's session", self.delta("claude"))
+        self._append(f, [DONE_CODEX, ask("then the docs"), *WORK], age=HOUR)
+        out = self.delta("claude")
+        self.assertIn(OPEN_CODEX, out)
+        self.assertIn("then the docs", out)
+
+    def test_a_turn_mark_far_back_across_search_chunks(self):
+        """A file over 2 MB whose last turn mark is more than one search chunk back and far from the file's start:
+        the right turn and its request are found, not the first one."""
+        pad = [{"type": "response_item", "payload": {"type": "function_call", "name": "shell",
+                                                     "arguments": json.dumps({"cmd": "x" * 3000})}}] * 400
+        second = [started("turn-2"), {"type": "event_msg", "payload": {"type": "user_message",
+                                                                       "message": "second ask: the lexer"}}]
+        self.codex(codex_lines(*WORK, DONE_CODEX, *pad, *second, *pad, cwd=self.cwd))
+        out = self.delta("claude")
+        self.assertIn(OPEN_CODEX, out)
+        self.assertIn("second ask: the lexer", out)
+        self.assertNotIn("fix the parser", out)
+
+    def test_started_by_claude_itself_is_not_offered(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        for var in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
+            self.assertNotIn("claude's session", self.delta("codex", env={var: "1"}))
+        self.assertIn(STOPPED_CLAUDE, self.delta("codex"))
+
     def test_peek_does_not_use_up_the_notice(self):
         self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
         self.assertIn(STOPPED_CODEX, self.delta("claude", "--peek"))
@@ -250,7 +291,7 @@ class TestCodexToClaude(Base):
         self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
         for source in ("compact", "resume"):
             self.assertNotIn("codex's session", self.delta("claude", hook={"source": source}))
-        self.assertIn(STOPPED_CODEX, self.delta("claude", hook={"source": "startup"}))
+        self.assertIn(STOPPED_CODEX, self.delta("claude", hook={"source": "a-new-start-kind"}))
 
     def test_a_handoff_already_shown_covers_it(self):
         self.assertEqual(self.ccx("project", "init").returncode, 0)
@@ -384,6 +425,26 @@ class TestClaudeToCodex(Base):
         out = self.delta("codex")
         self.assertIn(STOPPED_CLAUDE, out)
         self.assertIn("fix the parser and add tests", out)
+
+    def test_the_last_request_far_back_across_search_chunks(self):
+        """Over 2 MB, the last request more than one search chunk back; a compaction summary after it is not taken
+        for the request."""
+        pad = [{"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": f"t{i}", "name": "Bash", "input": {"command": "x" * 3000}}]}}
+               for i in range(400)]
+        summary = {"type": "user", "isCompactSummary": True, "message": {"role": "user",
+                                                                        "content": "summary of the work so far"}}
+        self.claude(claude_lines(*TOOL, DONE_CLAUDE, ask="first ask", uuid="u-1")
+                    + claude_lines(*pad, summary, *pad, QUOTA_CLAUDE, ask="second ask: the lexer", uuid="u-2"))
+        out = self.delta("codex")
+        self.assertIn(STOPPED_CLAUDE, out)
+        self.assertIn("second ask: the lexer", out)
+        self.assertNotIn("summary of the work", out)
+
+    def test_started_by_codex_itself_is_not_offered(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.assertNotIn("codex's session", self.delta("claude", env={"CODEX_THREAD_ID": "parent"}))
+        self.assertIn(STOPPED_CODEX, self.delta("claude"))
 
     def test_a_second_takeover_points_back_at_the_first(self):
         """Codex stopped, Claude took over (its first message only says 'continue') and stopped too; Codex is
