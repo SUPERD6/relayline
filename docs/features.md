@@ -903,6 +903,23 @@ model without a known price is refused, since its spend couldn't be counted agai
 a quota fallback or as a reviewer on their own; only DeepSeek through Claude Code is in automatic routing (it has
 calibration and prices), the others need `--provider` / `--to` until they are calibrated.
 
+**Antigravity CLI (`agy`, experimental).** Sub-agent only, written from Google's pages and tested with a stand-in;
+never run with a real `agy`, so treat every line here as to be checked. Install and sign in to `agy` yourself, take a
+model slug from `agy models`, then `ccx run "task" --to antigravity --model <slug>`. No model is built in: without
+`--model`, add `antigravity = { model = "<slug>", effort = "default" }` rows under `[tiers.T1]` .. `[tiers.T4]` in your
+own tiers.toml. Until then ccx does not pick it on its own (`ccx way`, `ccx discuss`, the `other` role, `ccx
+selftest`); with a T1 row alone it may be asked to review and `ccx selftest` runs it, nothing more. Naming it (`--to`, `--with`, a role) without a
+model says what to add. ccx looks for the program `agy` only, never an `antigravity` command (which may be the
+IDE's launcher). A read run passes `--mode plan --sandbox` (plan is not a
+read-only guarantee, and ccx does not check whether a read run changed files). A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
+`--dangerously-skip-permissions` approves everything. `auto` needs the CLI's terminal sandbox and a personal account,
+and it also edits other git repositories outside the task's folder; set
+`[permissions.antigravity] write = ["--mode", "accept-edits"]` to keep edits inside it. ccx looks only at the
+task's folder, so it neither shows, reviews nor undoes a change made elsewhere. If a write run changes nothing,
+read `stderr.<n>.log` in its run folder: a warning that `auto` was not available lands there. A tool call that is not approved
+is denied while `agy` still exits 0, so give write tasks a `--check`. An API-key setup (`GEMINI_API_KEY`) needs that
+name in `security.env_pass`.
+
 ## Experimental, measured, not recommended
 
 These options remain available for reproduction, but are not recommended for routine use: the measured

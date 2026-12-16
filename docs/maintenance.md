@@ -32,6 +32,7 @@ in [STATUS](STATUS.md).
 | Cost and comparison scope | Historical hc1: $0.063 per success, about 30% below self (external tasks 15%); candidate hc2: $0.088 (clean), 28/30 overall, 25/27 clean. Self and built-in not rerun; historical savings do not describe the current version | [measured](measured.md) |
 | Routing priors | The difficulty → model odds are uncalibrated beyond the evaluation tasks | [features](features.md) |
 | Experimental: Gemini CLI | Adapter written from its docs, tested with a stand-in; never run for real; sub-agent only | [faq](faq.md) |
+| Experimental: Antigravity CLI (`agy`) | Adapter written from Google's pages, tested with a stand-in; never run for real (#613); sub-agent only | [features](features.md) |
 | Experimental: a real quota stop | The fallback to the other tool is tested with stand-ins only | [features](features.md) |
 | Experimental: macOS and Linux | CI only; every real run was on one Windows machine | [README](../README.md) |
 | Experimental: using the Codex plugin's skills in a session | Install from GitHub ran for real (2026-11-28, codex-cli 0.164.0); a session using the skills needs login, not run | [install](install.md) |

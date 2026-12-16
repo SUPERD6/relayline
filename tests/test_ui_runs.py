@@ -282,7 +282,7 @@ def test_daily_quota_first_read_and_scan_failure_keep_vendor_rows(server, monkey
     monkeypatch.setattr(quota, "claude_readings", lambda p: [])
     monkeypatch.setattr(ui, "leads", lambda *a: [])
     monkeypatch.setattr(ui, "month_view", lambda *a: None)
-    expected = {"codex", "claude", "gemini", "dsh", "remote-provider"}
+    expected = {"codex", "claude", "gemini", "dsh", "antigravity", "remote-provider"}
     try:
         code, out = request(srv, "/api/quota")
         assert code == 200 and {w["agent"] for w in out["quota"]} == expected
