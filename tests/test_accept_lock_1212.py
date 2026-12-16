@@ -95,7 +95,9 @@ class LockEnv(AcceptEnv):
         out = json.loads(b.stdout)
         self.assertIn(BUSY, out.get("busy", ""), b.stdout)
         self.assertIn(f"ccx q accept {holder or q}", out["busy"])        # which one holds it
-        self.assertEqual(out["refused"], [{"id": q, "why": out["busy"]}])
+        self.assertEqual([(x["id"], x["why"]) for x in out["refused"]], [(q, out["busy"])])
+        self.assertIn("assessment", out["refused"][0])                # the keys of any refusal
+        self.assertEqual(out["into"], "work")
         self.assertEqual(out["accepted"], [])
         self.assertEqual(self.written(), before, "the accept that was turned away wrote something")
         return out
@@ -196,8 +198,90 @@ class TestWhatIsNotHeld(LockEnv):
         dry = self.accept(q2, "--dry-run")                   # a dry run held nothing for later
         self.assertEqual([x["id"] for x in dry["plan"]], [q2])
 
+    def test_all_ready_turned_away(self):
+        self.repo()
+        q1 = self.piece("one", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
+        q2 = self.piece("two", {"b.txt": "b\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
+        self.holding(q1, 0)
+        before = self.written()
+        r = self.ccx("q", "accept", "--all-ready")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertIn(BUSY, out["busy"])
+        self.assertIn("ccx q accept q1", out["busy"])
+        self.assertEqual(out["into"], "work")
+        self.assertIn(q2, [x["id"] for x in out["refused"]])
+        self.assertTrue(all(x["why"] == out["busy"] and "assessment" in x for x in out["refused"]), out)
+        self.assertEqual(self.written(), before)
 
-HOLD = """import sys, time
+
+class TestCannotLock(LockEnv):
+    """Where nothing can be locked, merging goes on as before #1212 and says so; a look never fails for it."""
+    def test_a_file_system_without_locks_neither_blocks_nor_hides_it(self):
+        import errno as en
+        from unittest import mock
+        p = Paths(self.hub)
+        p.state.mkdir(parents=True, exist_ok=True)
+        refused = OSError(getattr(en, "ENOLCK", en.EINVAL), "No locks available")
+        target = "msvcrt.locking" if os.name == "nt" else "fcntl.flock"
+        with mock.patch(target, side_effect=refused):
+            with self.assertRaises(autonomy._Unlockable):
+                autonomy._take_landing(p, autonomy._landing_name(self.work), 0.1)
+        for held in (en.EACCES, en.EWOULDBLOCK):            # what another holder looks like
+            with mock.patch(target, side_effect=OSError(held, "held")):
+                with self.assertRaises(autonomy.Busy):
+                    autonomy._take_landing(p, autonomy._landing_name(self.work), 0.05)
+
+    def test_an_accept_runs_without_the_lock_and_says_so(self):
+        from unittest import mock
+        from ccx.accept import accept
+        from ccx.config import load_config
+        self.repo()
+        q1 = self.piece("one", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
+        p = Paths(self.hub)
+        why = autonomy._Unlockable("OSError: [Errno 37] No locks available")
+        with mock.patch.object(autonomy, "_take_landing", side_effect=why):
+            out, code = accept(p, load_config(p), self.work, [q1], check=f'"{sys.executable}" -c "pass"')
+        self.assertEqual(code, 0, out)
+        self.assertEqual([x["id"] for x in out["accepted"]], [q1])
+        self.assertIn("No locks available", out["not_locked"])
+        self.assertIn("do not start two accepts", out["not_locked"])
+        self.assertNotIn("busy", out)
+
+    def test_a_read_only_lock_file_does_not_stop_a_look(self):
+        import stat
+        self.repo()
+        q1 = self.piece("one", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
+        p = Paths(self.hub)
+        with autonomy.landing(p, self.work, "x"):           # the lock file exists from an earlier merge
+            pass
+        lock = p.state / autonomy._landing_name(_top(self.work))
+        lock.chmod(stat.S_IREAD)
+        try:
+            self.assertIsNone(autonomy.landing_busy(p, _top(self.work)))
+            dry = self.accept(q1, "--dry-run")
+            self.assertEqual([x["id"] for x in dry["plan"]], [q1])
+            from ccx.ui import merge_preview
+            merge_preview(p, ["ccx", "q", "accept", q1, "--cwd", str(self.work)])     # no LookupError
+        finally:
+            lock.chmod(stat.S_IREAD | stat.S_IWRITE)      # so the temp folder can go
+
+    def test_two_looks_at_once_do_not_call_each_other_busy(self):
+        import threading
+        p = Paths(self.hub)
+        name = autonomy._landing_name(self.work)
+        with autonomy.landing(p, self.work, "x"):           # the lock file exists
+            pass
+        mine = autonomy._take_landing(p, name, 0)           # another look, holding it for a moment
+        said = []
+        t = threading.Thread(target=lambda: said.append(autonomy.landing_busy(p, self.work)))
+        t.start()
+        autonomy._let_go(mine)
+        t.join(timeout=30)
+        self.assertEqual(said, [None])
+
+
+HOLD ="""import sys, time
 sys.path.insert(0, {root!r})
 from pathlib import Path
 from ccx import autonomy

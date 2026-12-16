@@ -485,12 +485,19 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
         return _accept(p, cfg, root, ids, all_ready, check, True, into_protected, autonomy.landing_busy(p, top))
     what = "ccx q accept " + ("--all-ready" if all_ready else " ".join(ids))
     try:
-        with autonomy.landing(p, top, what):
-            return _accept(p, cfg, root, ids, all_ready, check, False, into_protected, None)
+        with autonomy.landing(p, top, what) as not_locked:
+            out, code = _accept(p, cfg, root, ids, all_ready, check, False, into_protected, None)
+            return ({**out, "not_locked": not_locked} if not_locked else out), code
     except autonomy.Busy as e:
-        items = wq.load(root)["items"]                    # only read: `1` is shown as q1, as elsewhere
-        asked = list(dict.fromkeys(wq.norm_id(x, items) for x in ids))
-        return _tidy({"busy": str(e), "accepted": [], "refused": [{"id": i, "why": str(e)} for i in asked],
+        q = wq.load(root)                                 # only read: the same keys as any refusal
+        items = q["items"]
+        if all_ready:
+            asked = [u["id"] for u in wq.unmerged(q)] + accepted_unmerged(root, q)
+            asked = [i for i in q["order"] if i in asked]
+        else:
+            asked = list(dict.fromkeys(wq.norm_id(x, items) for x in ids))     # `1` is shown as q1, as elsewhere
+        return _tidy({"busy": str(e), "accepted": [], "into": _confirmed(root)[0],
+                      "refused": [{"id": i, "why": str(e), **_assessment(p, items.get(i))} for i in asked],
                       "next": f"`{what}` again once the other one has finished: it looks at everything anew"}), 2
 
 
