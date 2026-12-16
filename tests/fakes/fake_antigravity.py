@@ -17,6 +17,12 @@ argv = sys.argv[1:]
 if argv[:1] == ["--version"]:
     print("1.5.31")
     sys.exit(0)
+if argv[:2] == ["login", "--status"]:
+    # The pages say only "exits 0 if signed in, 1 otherwise" (antigravity.google/docs/install, read 2026-12-16); the
+    # printed words are made up. FAKE_AGY_LOGIN=out: not signed in.
+    out = os.environ.get("FAKE_AGY_LOGIN") == "out"
+    print("Not signed in." if out else "Signed in.")
+    sys.exit(1 if out else 0)
 
 
 def opt(name):

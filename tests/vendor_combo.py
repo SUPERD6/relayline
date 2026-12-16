@@ -145,3 +145,97 @@ def snapshot(tmp_path: Path, monkeypatch, callers=("claude", "codex", "user"),
     out["memory_blocks"] = {"claude": sync.claude_memory_block(p), "codex": sync.codex_memory_block(p),
                             "dsh": sync.lead_memory_block(p, "dsh")}
     return _plain(out, {str(tmp_path): "<tmp>"})        # the hub and the tool homes are under it (conftest)
+
+
+INSTALL_BASELINE = Path(__file__).resolve().parent / "data" / "vendor_baseline_install.json"
+# environments a command can run in: which tool started it (#1199 PR 2 reads these from adapter fields)
+LEAD_ENVS = {
+    "plain": {}, "claude": {"CLAUDECODE": "1"}, "claude-entry": {"CLAUDE_CODE_ENTRYPOINT": "cli"},
+    "codex-thread": {"CODEX_THREAD_ID": "t"}, "codex-ci": {"CODEX_CI": "1"}, "codex-sandbox": {"CODEX_SANDBOX": "x"},
+    "codex-home-only": {"CODEX_HOME": "h", "CODEX_SQLITE_HOME": "h"}, "dsh": {"DSH_SESSION_ID": "d"},
+    "claude-in-codex": {"CLAUDECODE": "1", "CODEX_THREAD_ID": "t"}, "dsh-in-claude": {"DSH_SESSION_ID": "d",
+                                                                                     "CLAUDECODE": "1"},
+    "named": {"CCX_LEAD": "codex", "CLAUDECODE": "1"},
+}
+SESSION_ENVS = {
+    "none": {}, "claude": {"CLAUDE_CODE_SESSION_ID": "c"}, "codex": {"CODEX_THREAD_ID": "t"},
+    "codex-old": {"CODEX_SESSION_ID": "s"}, "dsh": {"DSH_SESSION_ID": "d"},
+    "claude+codex": {"CLAUDE_CODE_SESSION_ID": "c", "CODEX_THREAD_ID": "t"},
+    "codex+dsh": {"CODEX_THREAD_ID": "t", "DSH_SESSION_ID": "d"},
+    "named": {"CCX_LEAD_SESSION": "n", "CLAUDE_CODE_SESSION_ID": "c"},
+}
+SESSION_VARS = ("CCX_LEAD_SESSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "DSH_SESSION_ID")
+
+
+def install_snapshot(tmp_path: Path, monkeypatch) -> dict:
+    """What `ccx setup` (--yes, and the plan shown off a terminal), `ccx doctor`'s login rows, `ccx sync`'s plan,
+    `ccx agents`, the login evidence and the lead checks say, for the agents installed() made present. The fake CLIs
+    answer `--version` and their login-status command; nothing else is started (sync, doctor and the selftest
+    inside setup are stubbed; doctor is called on its own). Recorded from the code before #1199 PR 2:
+    CCX_WRITE_VENDOR_BASELINE=1 python -m pytest -q tests/test_vendor_install.py -k baseline"""
+    import contextlib
+    import io
+    from ccx import agents, doctor, setup, sync
+    from ccx.commands import common
+    from ccx.commands import install as inst
+    from ccx.config import load_config, paths
+    out: dict = {}
+    p = paths()
+
+    def setup_text(**kw) -> tuple[int, str]:
+        buf = io.StringIO()
+        with mock.patch.object(sys.stdin, "isatty", lambda: False), contextlib.redirect_stdout(buf):
+            rc = setup.run(**kw)
+        return rc, buf.getvalue()
+    with mock.patch.object(sync, "sync_all", lambda _p, apply, parts: sync.Plan(apply=False)), \
+            mock.patch.object(doctor, "doctor", lambda *a, **k: True), \
+            mock.patch.object(setup, "cold_start", lambda w, p: w.say("  (notes scan stubbed)")), \
+            mock.patch.object(inst, "cmd_selftest", lambda a: print(json.dumps({"selftest": []}))):
+        rc, text = setup_text(yes=True)
+        out["setup_yes"] = {"rc": rc, "text": text}
+        rc, text = setup_text(yes=False, hub=str(tmp_path / "plan-hub"))
+        out["setup_plan"] = {"rc": rc, "text": text}
+
+    def doctor_rows(env: dict) -> list[str]:
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            doctor.doctor(paths())
+        for k in env:
+            monkeypatch.delenv(k)
+        lines = buf.getvalue().splitlines()
+        todo = lines.index("To do, in this order:") if "To do, in this order:" in lines else len(lines)
+        return [x for x in lines[:todo] if " login " in x or " CLI" in x.split("  ")[0]] + lines[todo:]
+    out["doctor_logged_in"] = doctor_rows({})
+    out["doctor_logged_out"] = doctor_rows({"FAKE_CODEX_LOGIN": "Not logged in",
+                                            "FAKE_CLAUDE_AUTH": json.dumps({"loggedIn": False})})
+    plan = sync.sync_all(p, apply=False, parts=["skills", "memory", "hooks", "mcp"])
+    out["sync_plan"] = {"actions": plan.actions, "warnings": plan.warnings}
+    cfg = load_config(p)
+    out["readiness"] = {a: {k: row[k] for k in ("installed", "logged_in", "login_state", "source", "why")}
+                        for a, row in agents.readiness(p, cfg).items()}
+    buf = io.StringIO()
+    from ccx.cli import parse
+    from ccx.commands.records import cmd_agents
+    with contextlib.redirect_stdout(buf):
+        cmd_agents(parse(["agents"]))
+    out["agents"] = json.loads(buf.getvalue())
+
+    for var in [k for k in os.environ if k.startswith(("CODEX_", "CLAUDE_CODE_", "CLAUDECODE", "DSH_", "CCX_LEAD"))]:
+        monkeypatch.delenv(var, raising=False)
+    out["lead_identity"] = {name: common.lead_identity(env, cfg) for name, env in LEAD_ENVS.items()}
+    sessions = {}
+    for name, env in SESSION_ENVS.items():
+        for var in SESSION_VARS:
+            monkeypatch.delenv(var, raising=False)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        sessions[name] = {str(c): common.lead_session_id(c) for c in ("claude", "codex", "dsh", "user", None)}
+    for var in SESSION_VARS:
+        monkeypatch.delenv(var, raising=False)
+    out["lead_session_id"] = sessions
+    # this checkout's bundled skills and the temp folders by name, one kind of slash: the same file on every machine
+    got = _plain(out, {str(tmp_path): "<tmp>", sys.executable: "<python>", str(FAKES): "<fakes>",
+                       str(FAKES.parents[1]): "<repo>"})
+    return json.loads(json.dumps(got, ensure_ascii=False).replace("\\\\", "/"))

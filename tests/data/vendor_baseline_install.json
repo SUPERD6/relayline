@@ -1,0 +1,351 @@
+{
+ "setup_yes": {
+  "rc": 0,
+  "text": "ccx setup — every change is shown first and only made after you say yes.\n  Keep working when quota runs out (experimental; real quota recovery is not verified).\n  Share memory and context between Claude Code and Codex.\n  Keep one ledger across tools (API-equivalent costs; subscriptions use quota).\n\n[1/7] Check the tools\n  codex   installed, logged in\n  claude  installed, logged in\n  gemini  not installed\n\n[2/7] Your hub (personal folder for memory, skills, MCP and the ledger)\n  hub: <tmp>/hub\n  Already have a shared AGENTS.md or your own sync script? Stop here and use `ccx init --hub … --snapshot … --external-sync …` instead.\n\n[3/7] Create the hub skeleton (only adds files, never changes existing ones)\n  Create/update ccx files in <tmp>/hub? yes (--yes)\n  done: hub <tmp>/hub\n\n[4/7] Wire both tools (session-start hook, skills, MCP)\n  nothing to change — already wired\n\n[5/7] Health check\n\n[6/7] Notes from your recent sessions (optional)\n  (notes scan stubbed)\n\n[7/7] Try it\n  Run one tiny real task per installed agent (cheapest model, a few cents at most)? yes (--yes)\n\nYour first delegation (from a project folder containing README.md, inside Claude Code or Codex, or a terminal):\n  ccx run --to codex --mode read \"Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try\"\nInspect it with ccx show <run_id>, then record your verdict: ccx verify <run_id> --ok 1 (correct) or --ok 0 (wrong)\n"
+ },
+ "setup_plan": {
+  "rc": 0,
+  "text": "ccx setup — every change is shown first and only made after you say yes.\n  Keep working when quota runs out (experimental; real quota recovery is not verified).\n  Share memory and context between Claude Code and Codex.\n  Keep one ledger across tools (API-equivalent costs; subscriptions use quota).\n\n[1/7] Check the tools\n  codex   installed, logged in\n  claude  installed, logged in\n  gemini  not installed\n\n[2/7] Your hub (personal folder for memory, skills, MCP and the ledger)\n  hub: <tmp>/plan-hub\n  this replaces the hub set before (<tmp>/hub); nothing in it is moved or deleted\n  Already have a shared AGENTS.md or your own sync script? Stop here and use `ccx init --hub … --snapshot … --external-sync …` instead.\n\n  Not on a terminal, so setup changes nothing here. The remaining steps as commands (run them yourself,\n  or let your agent run them; `ccx setup` in a terminal of your own asks before each change instead):\n    1. create the hub skeleton (only adds files): ccx init --hub \"<tmp>/plan-hub\" --force\n    2. preview the wiring (session-start hook, skills, MCP): ccx sync\n    3. make those changes (each changed file is backed up; `ccx uninstall` removes them): ccx sync --apply\n    4. health check: ccx doctor\n    5. optional, downloads from GitHub (the plugin brings skills, and in Claude Code the hooks; MCP stays with ccx sync): claude plugin install relayline --marketplace SUPERD6/relayline\n    6. optional, downloads from GitHub (the plugin brings skills, and in Claude Code the hooks; MCP stays with ccx sync): codex plugin marketplace add SUPERD6/relayline\n    7. optional, downloads from GitHub (the plugin brings skills, and in Claude Code the hooks; MCP stays with ccx sync): codex plugin add relayline@relayline\n  Then your first delegation:\n    ccx run --to codex --mode read \"Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try\"\n  Or accept every step at once: ccx setup --yes --hub \"<tmp>/plan-hub\"\n  Nothing was changed.\n"
+ },
+ "doctor_logged_in": [
+  "codex CLI                  ok       codex-cli 0.163.0 (fake) (flags checked against 0.164.0; official; openai; can_lead, can_work, can_resume, builtin_subagents, quota_readable, live_cost)",
+  "codex login                ok       Logged in using ChatGPT",
+  "claude CLI                 ok       2.1.316 (Claude Code, fake) (flags checked against 2.1.309; official; anthropic; can_lead, can_work, can_resume, builtin_subagents, quota_readable, live_cost, turn_hook)",
+  "claude login               ok       claude.ai"
+ ],
+ "doctor_logged_out": [
+  "codex CLI                  ok       codex-cli 0.163.0 (fake) (flags checked against 0.164.0; official; openai; can_lead, can_work, can_resume, builtin_subagents, quota_readable, live_cost)",
+  "codex login                FAIL     Not logged in -> run `codex login`",
+  "claude CLI                 ok       2.1.316 (Claude Code, fake) (flags checked against 2.1.309; official; anthropic; can_lead, can_work, can_resume, builtin_subagents, quota_readable, live_cost, turn_hook)",
+  "claude login               FAIL     not logged in -> run `claude`, then /login",
+  "To do, in this order:",
+  "  1. log in to codex: run `codex login`",
+  "  2. log in to claude: run `claude`, then /login",
+  "  3. missing items: run `ccx sync` (dry run) then `ccx sync --apply`"
+ ],
+ "sync_plan": {
+  "actions": [
+   "[dry-run] link skill agent-delegate: <tmp>/claude-home/skills/agent-delegate -> <repo>/skills/agent-delegate",
+   "[dry-run] link skill agent-delegate: <tmp>/codex-home/skills/agent-delegate -> <repo>/skills/agent-delegate",
+   "[dry-run] link skill project-manager: <tmp>/claude-home/skills/project-manager -> <repo>/skills/project-manager",
+   "[dry-run] link skill project-manager: <tmp>/codex-home/skills/project-manager -> <repo>/skills/project-manager",
+   "[dry-run] link skill task-checkpoint: <tmp>/claude-home/skills/task-checkpoint -> <repo>/skills/task-checkpoint",
+   "[dry-run] link skill task-checkpoint: <tmp>/codex-home/skills/task-checkpoint -> <repo>/skills/task-checkpoint",
+   "[dry-run] link skill task-routing: <tmp>/claude-home/skills/task-routing -> <repo>/skills/task-routing",
+   "[dry-run] link skill task-routing: <tmp>/codex-home/skills/task-routing -> <repo>/skills/task-routing",
+   "[dry-run] link skill task-split: <tmp>/claude-home/skills/task-split -> <repo>/skills/task-split",
+   "[dry-run] link skill task-split: <tmp>/codex-home/skills/task-split -> <repo>/skills/task-split",
+   "[dry-run] create <tmp>/codex-home/AGENTS.md with the managed block",
+   "[dry-run] create <tmp>/claude-home/CLAUDE.md with the managed block",
+   "[dry-run] add SessionStart hook to <tmp>/claude-home/settings.json",
+   "[dry-run] add UserPromptSubmit hook to <tmp>/claude-home/settings.json (board messages and shared-document changes each turn, a one-line hint when the conversation gets long)",
+   "[dry-run] will create <tmp>/codex-home/config.toml with the SessionStart + UserPromptSubmit hook block (trust each once via /hooks in Codex)",
+   "[dry-run] register registry servers missing from claude/codex"
+  ],
+  "warnings": []
+ },
+ "readiness": {
+  "codex": {
+   "installed": true,
+   "logged_in": false,
+   "login_state": "not_logged_in",
+   "source": "doctor",
+   "why": "codex: installed, not logged in"
+  },
+  "claude": {
+   "installed": true,
+   "logged_in": false,
+   "login_state": "not_logged_in",
+   "source": "doctor",
+   "why": "claude: installed, not logged in"
+  },
+  "gemini": {
+   "installed": false,
+   "logged_in": null,
+   "login_state": "unknown",
+   "source": "file existence",
+   "why": "gemini: not installed"
+  },
+  "dsh": {
+   "installed": false,
+   "logged_in": null,
+   "login_state": "unknown",
+   "source": "provider environment",
+   "why": "dsh: not installed"
+  },
+  "antigravity": {
+   "installed": false,
+   "logged_in": null,
+   "login_state": "unknown",
+   "source": "file existence",
+   "why": "antigravity: not installed"
+  }
+ },
+ "agents": {
+  "agents": [
+   {
+    "agent": "codex",
+    "vendor": "openai",
+    "support": "official",
+    "tested_version": "0.164.0",
+    "installed": true,
+    "can_lead": true,
+    "can_work": true,
+    "can_resume": true,
+    "builtin_subagents": true,
+    "quota_readable": true,
+    "live_cost": true,
+    "turn_hook": false,
+    "pay_per_token": false,
+    "context_file": "AGENTS.md",
+    "start_hook": "config.toml [hooks] SessionStart (trust once in /hooks)",
+    "session_files": "<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl (session_meta has cwd and, for its own sub-agents, the parent thread)"
+   },
+   {
+    "agent": "claude",
+    "vendor": "anthropic",
+    "support": "official",
+    "tested_version": "2.1.309",
+    "installed": true,
+    "can_lead": true,
+    "can_work": true,
+    "can_resume": true,
+    "builtin_subagents": true,
+    "quota_readable": true,
+    "live_cost": true,
+    "turn_hook": true,
+    "pay_per_token": false,
+    "context_file": "CLAUDE.md",
+    "start_hook": "settings.json hooks SessionStart (+ UserPromptSubmit for `ccx lead --hint`)",
+    "session_files": "<CLAUDE_CONFIG_DIR>/projects/<folder slug>/<session>.jsonl; its own sub-agents in <session>/subagents/agent-*.jsonl"
+   },
+   {
+    "agent": "gemini",
+    "vendor": "google",
+    "support": "community",
+    "tested_version": "0.65.0",
+    "installed": false,
+    "can_lead": false,
+    "can_work": true,
+    "can_resume": true,
+    "builtin_subagents": false,
+    "quota_readable": false,
+    "live_cost": false,
+    "turn_hook": false,
+    "pay_per_token": false,
+    "context_file": "GEMINI.md",
+    "start_hook": null,
+    "session_files": "not read by ccx yet"
+   },
+   {
+    "agent": "dsh",
+    "vendor": "deepseek",
+    "support": "community",
+    "tested_version": "0.2.1-rc.3",
+    "installed": false,
+    "can_lead": true,
+    "can_work": true,
+    "can_resume": true,
+    "builtin_subagents": false,
+    "quota_readable": false,
+    "live_cost": false,
+    "turn_hook": false,
+    "pay_per_token": true,
+    "context_file": "AGENTS.md",
+    "start_hook": null,
+    "session_files": "<DSH_HOME>/... (not read by ccx yet)",
+    "daily_usd": 1.0
+   },
+   {
+    "agent": "antigravity",
+    "vendor": "google",
+    "support": "community",
+    "tested_version": "1.5.31",
+    "installed": false,
+    "can_lead": false,
+    "can_work": true,
+    "can_resume": true,
+    "builtin_subagents": true,
+    "quota_readable": false,
+    "live_cost": false,
+    "turn_hook": false,
+    "pay_per_token": false,
+    "context_file": "AGENTS.md",
+    "start_hook": null,
+    "session_files": "not read by ccx yet (experimental adapter, #612)"
+   },
+   {
+    "agent": "deepseek",
+    "vendor": "deepseek",
+    "support": "community",
+    "provider_of": "claude",
+    "can_work": true,
+    "can_lead": false,
+    "pay_per_token": true,
+    "ready": false,
+    "models": [
+     "deepseek-flash"
+    ],
+    "needs_env": [
+     "DEEPSEEK_API_KEY"
+    ],
+    "daily_usd": 1.0
+   },
+   {
+    "agent": "deepseek-codex",
+    "vendor": "deepseek",
+    "support": "community",
+    "provider_of": "codex",
+    "can_work": true,
+    "can_lead": false,
+    "pay_per_token": true,
+    "ready": false,
+    "models": [
+     "deepseek-flash"
+    ],
+    "needs_env": [
+     "DEEPSEEK_API_KEY"
+    ],
+    "daily_usd": 1.0
+   },
+   {
+    "agent": "kimi",
+    "vendor": "kimi",
+    "support": "community",
+    "provider_of": "claude",
+    "can_work": true,
+    "can_lead": false,
+    "pay_per_token": true,
+    "ready": false,
+    "models": [
+     "kimi-k3.1-pro"
+    ],
+    "needs_env": [
+     "MOONSHOT_API_KEY"
+    ],
+    "daily_usd": 1.0
+   },
+   {
+    "agent": "glm",
+    "vendor": "glm",
+    "support": "community",
+    "provider_of": "claude",
+    "can_work": true,
+    "can_lead": false,
+    "pay_per_token": true,
+    "ready": false,
+    "models": [
+     "glm-5.3-flash"
+    ],
+    "needs_env": [
+     "ZAI_API_KEY"
+    ],
+    "daily_usd": 1.0
+   },
+   {
+    "agent": "qwen",
+    "vendor": "qwen",
+    "support": "community",
+    "provider_of": "claude",
+    "can_work": true,
+    "can_lead": false,
+    "pay_per_token": true,
+    "ready": false,
+    "models": [
+     "qwen3.7-plus"
+    ],
+    "needs_env": [
+     "DASHSCOPE_ANTHROPIC_BASE_URL",
+     "DASHSCOPE_API_KEY"
+    ],
+    "daily_usd": 1.0
+   },
+   {
+    "agent": "openrouter",
+    "vendor": "openrouter",
+    "support": "community",
+    "provider_of": "claude",
+    "can_work": true,
+    "can_lead": false,
+    "pay_per_token": true,
+    "ready": false,
+    "models": [],
+    "needs_env": [
+     "OPENROUTER_API_KEY"
+    ],
+    "daily_usd": 1.0
+   }
+  ]
+ },
+ "lead_identity": {
+  "plain": "user",
+  "claude": "claude",
+  "claude-entry": "claude",
+  "codex-thread": "codex",
+  "codex-ci": "codex",
+  "codex-sandbox": "codex",
+  "codex-home-only": "user",
+  "dsh": "dsh",
+  "claude-in-codex": "claude",
+  "dsh-in-claude": "dsh",
+  "named": "codex"
+ },
+ "lead_session_id": {
+  "none": {
+   "claude": null,
+   "codex": null,
+   "dsh": null,
+   "user": null,
+   "None": null
+  },
+  "claude": {
+   "claude": "c",
+   "codex": "c",
+   "dsh": "c",
+   "user": "c",
+   "None": "c"
+  },
+  "codex": {
+   "claude": "t",
+   "codex": "t",
+   "dsh": "t",
+   "user": "t",
+   "None": "t"
+  },
+  "codex-old": {
+   "claude": "s",
+   "codex": "s",
+   "dsh": "s",
+   "user": "s",
+   "None": "s"
+  },
+  "dsh": {
+   "claude": "d",
+   "codex": "d",
+   "dsh": "d",
+   "user": "d",
+   "None": "d"
+  },
+  "claude+codex": {
+   "claude": "c",
+   "codex": "t",
+   "dsh": "c",
+   "user": "c",
+   "None": "c"
+  },
+  "codex+dsh": {
+   "claude": "t",
+   "codex": "t",
+   "dsh": "d",
+   "user": "t",
+   "None": "t"
+  },
+  "named": {
+   "claude": "n",
+   "codex": "n",
+   "dsh": "n",
+   "user": "n",
+   "None": "n"
+  }
+ }
+}
