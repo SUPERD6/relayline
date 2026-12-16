@@ -131,33 +131,58 @@ def _lines_holding(data: bytes, marks: tuple):
                 break
 
 
-def _claude_entries(f: Path) -> list:
-    """The assistant lines of one Claude session file, parsed, without the message text (nothing here reads it)."""
-    out = []
-    for line in _lines_holding(f.read_bytes(), (b'"usage"',)):
+def _claude_entries(data: bytes):
+    """The assistant lines of one Claude session file's bytes, parsed, one at a time."""
+    for line in _lines_holding(data, (b'"usage"',)):
         if '"assistant"' not in line or '"usage"' not in line:
             continue
         try:
             e = loads_deep_safe(line)
         except ValueError:
             continue
-        if e.get("type") != "assistant":
-            continue
-        if isinstance(e.get("message"), dict):
-            e["message"].pop("content", None)
-        out.append(e)
-    return out
+        if e.get("type") == "assistant":
+            yield e
+
+
+# Everything _claude_file reads of an assistant line, of its message and of that message's usage. A shared read keeps
+# no more than this: a field read there and not named here would be missing from a trial's numbers.
+_KEPT_LINE = ("sessionId", "isSidechain", "timestamp", "uuid", "requestedModel", "message")
+_KEPT_MESSAGE = ("id", "model", "usage")
+_KEPT_USAGE = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens",
+               "cache_creation")
+_KEPT_CACHE = ("ephemeral_1h_input_tokens",)
+
+
+def _kept(d, keys: tuple):
+    """`d` with only `keys`. What is not a table, or would be left empty (an empty one reads differently: a usage
+    with nothing in it is no turn), stays as it is."""
+    if not isinstance(d, dict):
+        return d
+    return {k: d[k] for k in keys if k in d} or d
+
+
+def _slim(e: dict) -> dict:
+    """An assistant line cut to what counts, to be held while other files are read (#844): the message text and
+    the rest of the line are dropped."""
+    e = _kept(e, _KEPT_LINE)
+    if "message" in e:
+        m = e["message"] = _kept(e["message"], _KEPT_MESSAGE)
+        if isinstance(m, dict) and "usage" in m:
+            u = m["usage"] = _kept(m["usage"], _KEPT_USAGE)
+            if isinstance(u, dict) and "cache_creation" in u:
+                u["cache_creation"] = _kept(u["cache_creation"], _KEPT_CACHE)
+    return e
 
 
 def _claude_file(f: Path, since: float, exclude: set[str], msgs: dict[str, dict],
                  skipped: list | None = None, memo: dict | None = None) -> None:
-    """`memo` (#844): what was parsed of each file, for a caller that looks at the same files several times."""
+    """`memo` (#844): what counts of each file, kept for a caller that looks at the same files several times."""
     try:
-        entries = None if memo is None else memo.get(f)
+        entries = None if memo is None else memo.get(("claude", f))
         if entries is None:
-            entries = _claude_entries(f)
+            entries = _claude_entries(f.read_bytes())       # read here, parsed as the loop below asks
             if memo is not None:
-                memo[f] = entries
+                entries = memo["claude", f] = [_slim(e) for e in entries]
     except OSError as e:
         if skipped is not None:
             skipped.append((f, "files gone" if isinstance(e, FileNotFoundError) else
@@ -393,9 +418,9 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
             if memo is None:
                 events, samples = _codex_fold(f, since)
             else:
-                if f not in memo:
-                    memo[f] = _codex_fold(f, float("inf"))      # no sample is that late: usage only
-                events, samples = memo[f]
+                if ("codex", f) not in memo:
+                    memo["codex", f] = _codex_fold(f, float("inf"))      # no sample is that late: usage only
+                events, samples = memo["codex", f]
         except OSError:
             continue
         _add_folded(out, quota, events, samples, since, exclude)

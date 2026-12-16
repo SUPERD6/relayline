@@ -157,7 +157,9 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
     subs = {s for r in rows if not r.get("type") for s in r.get("sessions", [])}
     verdicts = {r["run_id"]: r for r in rows if r.get("type") == "verify"}        # the last one wins
     out = []
-    memo: dict = {}        # every run's window looks at the same session files: read and parse each once (#844)
+    # Every run's window looks at the same session files: read and parse each once (#844). What counts of them is held
+    # until this returns, so it grows with the history since the trial's first run.
+    memo: dict = {}
     for r in rows:
         if r.get("type") == "selfrun" and r.get("trial") == t["id"]:
             u = r.get("usage4") or {}

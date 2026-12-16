@@ -107,8 +107,13 @@ class TestStatsReads(Env):
         self.assertEqual(many, few)
         self.assertEqual(sorted(many), sorted(f.name for f in self.files))
         self.assertLessEqual(max(many.values()), 2)            # the window's read, and one shared by the trial's runs
-        self.assertEqual(sum(a["quota"] is not None for a in [out]), 1)
-        self.assertTrue(out["quota"])
+        # the window's quota reading is the newest sample of the two files
+        self.assertEqual([(q["agent"], q["window"], q["ts"], q["used_percent"]) for q in out["quota"]],
+                         [("codex", "primary", usage._ts(iso(self.times[-1])), len(self.times))])
+        real = trial._lead
+        with mock.patch.object(trial, "_lead", lambda *a, **k: real(*a, **{**k, "memo": None})):
+            alone, _, _ = self.summary()
+        self.assertEqual(out, alone)                           # every printed number, without the shared read
 
     def test_a_trial_counts_the_same_with_and_without_the_shared_read(self):
         self.ledger(8)
@@ -129,12 +134,17 @@ class TestStatsReads(Env):
             if path.name == "c1.jsonl":
                 raise PermissionError(13, "denied")
             return real(path, *a, **k)
+        def c1(events):
+            return sum(e["session"] == "c1" and e["role"] == "lead" for e in events)
         for _ in range(2):
             skipped: list = []
             with mock.patch.object(Path, "read_bytes", denied):
-                usage.claude_events(0, set(), skipped=skipped, memo=memo)
+                without = usage.claude_events(0, set(), skipped=skipped, memo=memo)
             self.assertEqual([Path(f).name for f, _ in skipped], ["c1.jsonl"])
-        self.assertIn("m1", {m for m in ("m1",) if usage.claude_events(0, set(), memo=memo)})
+            self.assertEqual(c1(without), 0)
+        again = usage.claude_events(0, set(), memo=memo)          # readable again: read now, nothing was kept of it
+        self.assertEqual(again, usage.claude_events(0, set()))
+        self.assertGreaterEqual(c1(again), len(self.times) - 1)   # m0 counts for whichever of c1, c2 is listed last
 
     def test_only_lines_that_can_count_are_decoded_and_they_read_as_before(self):
         marks = (b'"token_count"', b'"usage"')
@@ -161,10 +171,54 @@ class TestStatsReads(Env):
         self.assertEqual(sorted(events, key=key), sorted(want_events, key=key))
         self.assertEqual(sorted(quota, key=key), sorted(want_quota, key=key))
         self.assertTrue(events and quota)
-        claude = {(e["session"], e["role"], e["ts"]) for e in usage.claude_events(0, set())}
-        self.assertEqual(len(claude), len(self.times) + 2)      # c1's turns, c2's own one, the helper's one
 
-    def test_old_lines_of_an_odd_shape_do_not_stop_the_trial_read(self):
+    def test_every_claude_event_is_what_the_whole_file_reader_gave(self):
+        """One line for each thing the reader looks at, so that a field the shared read drops shows."""
+        at = [self.times[1] + k for k in range(1, 5)]
+        proj = self.home_claude / "projects" / "proj"
+
+        def line(t, uuid, message, **extra):
+            return {"type": "assistant", "timestamp": iso(t), "sessionId": "c3", "uuid": uuid, "cwd": "x",
+                    "message": message, **extra}
+        full = {"input_tokens": 1, "cache_creation_input_tokens": 20, "cache_read_input_tokens": 300,
+                "output_tokens": 2, "service_tier": "standard",
+                "cache_creation": {"ephemeral_1h_input_tokens": 15, "ephemeral_5m_input_tokens": 5}}
+        put(proj / "c3.jsonl", [
+            line(at[0], "u1", {"usage": full, "content": "text"}, requestedModel="asked-model"),     # no id, no model
+            line(at[1], "u2", {"id": "odd", "model": "m", "usage": {"service_tier": "standard"}}),   # nothing counted
+            line(at[2], "u3", {"id": "side", "model": "m", "usage": {"output_tokens": 3}}, isSidechain=True),
+            line(at[2], "u4", {"id": "empty", "model": "m", "usage": {}}),
+            # a second line without an id, one message over two lines, and a session id that is not the file's name
+            line(at[0] + 0.1, "u5", {"model": "m", "usage": {"output_tokens": 4}}),
+            line(at[1] + 0.1, "u6", {"id": "twice", "model": "m", "usage": {"output_tokens": 5}}),
+            line(at[1] + 0.2, "u7", {"id": "twice", "model": "m", "usage": {"output_tokens": 6}}),
+            {**line(at[2] + 0.1, "u8", {"id": "far", "model": "m", "usage": {"output_tokens": 7}}),
+             "sessionId": "resumed"}])
+        put(proj / "c3" / "subagents" / "workflows" / "wf_1" / "agent-2.jsonl",
+            [turn(at[3], "w1", sid="c3", isSidechain=True)])
+
+        def whole(data, marks):
+            return data.decode("utf-8", errors="replace").splitlines()
+        with mock.patch.object(usage, "_lines_holding", whole):
+            want = usage.claude_events(0, set())
+        memo: dict = {}
+        self.assertEqual(usage.claude_events(0, set()), want)                  # the marked lines only
+        self.assertEqual(usage.claude_events(0, set(), memo=memo), want)       # cut down, as it is read
+        self.assertEqual(usage.claude_events(0, set(), memo=memo), want)       # from what was kept
+        self.assertEqual(len(want), len(self.times) + 2 + 7)     # c1, c2's own, the helper; c3's six and w1
+        self.assertIn("resumed", {e["session"] for e in want})
+        by = {e["ts"]: e for e in want}
+        first, odd, side, flow = (by[usage._ts(iso(t))] for t in at)
+        self.assertEqual(first["model"], "asked-model")
+        self.assertEqual(first["usage"], usage.usage_dict(fresh=1, write=20, write_1h=15, cached=300, out=2))
+        self.assertEqual(odd["usage"], usage.usage_dict())
+        self.assertEqual((side["role"], side["usage"]["output_tokens"]), ("builtin", 3))
+        self.assertEqual((flow["parent"], flow["workflow"]), ("c3", "wf_1"))
+        self.assertNotIn("text", repr(memo))
+        self.assertNotIn("cwd", repr(memo))
+
+    def test_a_shared_read_takes_no_quota_samples_so_an_odd_rate_limits_does_not_stop_it(self):
+        """Only the trial's shared read. The window's read still raises on such a line, as it did before (#1026)."""
         day = self.home_codex / "sessions" / "2026" / "01" / "01"
         lines = rollout("x3", self.times[0], [self.times[0]], limits="not a table")
         lines += rollout("x3", self.times[0], self.times[6:8])[3:]
