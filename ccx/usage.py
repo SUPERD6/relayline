@@ -119,25 +119,77 @@ def _helper_parent(f: Path) -> str | None:
     return None
 
 
-def _claude_file(f: Path, since: float, exclude: set[str], msgs: dict[str, dict],
-                 skipped: list | None = None) -> None:
-    try:
-        lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError as e:
-        if skipped is not None:
-            skipped.append((f, "files gone" if isinstance(e, FileNotFoundError) else
-                            f"files unreadable ({type(e).__name__})"))
-        return
-    parent = _helper_parent(f)
-    for line in lines:
+def _lines_holding(data: bytes, marks: tuple):
+    """The lines of a session file's bytes that can hold one of `marks` (ASCII), cut as
+    `read_text().splitlines()` cuts them, without decoding the rest (#844). A newline byte is never part of a longer
+    UTF-8 character, so a piece decoded alone reads as it did in the whole file; a piece splitlines cuts further (a
+    raw U+2028) may give back lines without a mark."""
+    for raw in data.split(b"\n"):
+        for mark in marks:
+            if mark in raw:
+                yield from raw.decode("utf-8", errors="replace").splitlines()
+                break
+
+
+def _claude_entries(data: bytes):
+    """The assistant lines of one Claude session file's bytes, parsed, one at a time."""
+    for line in _lines_holding(data, (b'"usage"',)):
         if '"assistant"' not in line or '"usage"' not in line:
             continue
         try:
             e = loads_deep_safe(line)
         except ValueError:
             continue
-        if e.get("type") != "assistant":
-            continue
+        if e.get("type") == "assistant":
+            yield e
+
+
+# Everything _claude_file reads of an assistant line, of its message and of that message's usage. A shared read keeps
+# no more than this: a field read there and not named here would be missing from a trial's numbers.
+_KEPT_LINE = ("sessionId", "isSidechain", "timestamp", "uuid", "requestedModel", "message")
+_KEPT_MESSAGE = ("id", "model", "usage")
+_KEPT_USAGE = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens",
+               "cache_creation")
+_KEPT_CACHE = ("ephemeral_1h_input_tokens",)
+
+
+def _kept(d, keys: tuple):
+    """`d` with only `keys`. What is not a table, or would be left empty (an empty one reads differently: a usage
+    with nothing in it is no turn), stays as it is."""
+    if not isinstance(d, dict):
+        return d
+    return {k: d[k] for k in keys if k in d} or d
+
+
+def _slim(e: dict) -> dict:
+    """An assistant line cut to what counts, to be held while other files are read (#844): the message text and
+    the rest of the line are dropped."""
+    e = _kept(e, _KEPT_LINE)
+    if "message" in e:
+        m = e["message"] = _kept(e["message"], _KEPT_MESSAGE)
+        if isinstance(m, dict) and "usage" in m:
+            u = m["usage"] = _kept(m["usage"], _KEPT_USAGE)
+            if isinstance(u, dict) and "cache_creation" in u:
+                u["cache_creation"] = _kept(u["cache_creation"], _KEPT_CACHE)
+    return e
+
+
+def _claude_file(f: Path, since: float, exclude: set[str], msgs: dict[str, dict],
+                 skipped: list | None = None, memo: dict | None = None) -> None:
+    """`memo` (#844): what counts of each file, kept for a caller that looks at the same files several times."""
+    try:
+        entries = None if memo is None else memo.get(("claude", f))
+        if entries is None:
+            entries = _claude_entries(f.read_bytes())       # read here, parsed as the loop below asks
+            if memo is not None:
+                entries = memo["claude", f] = [_slim(e) for e in entries]
+    except OSError as e:
+        if skipped is not None:
+            skipped.append((f, "files gone" if isinstance(e, FileNotFoundError) else
+                            f"files unreadable ({type(e).__name__})"))
+        return
+    parent = _helper_parent(f)
+    for e in entries:
         sid = e.get("sessionId") or f.stem
         if sid in exclude:          # a ccx sub-run (incl. its own built-in helpers): already in the ledger
             continue
@@ -162,7 +214,7 @@ def _claude_file(f: Path, since: float, exclude: set[str], msgs: dict[str, dict]
 
 
 def claude_events(since: float, exclude: set[str], home: Path | None = None,
-                  skipped: list | None = None) -> list[dict]:
+                  skipped: list | None = None, memo: dict | None = None) -> list[dict]:
     """Every Claude turn since `since`; folders that cannot be listed are noted in `skipped` (see walk)."""
     root = (home or claude_home()) / "projects"
     if not root.exists():
@@ -172,7 +224,7 @@ def claude_events(since: float, exclude: set[str], home: Path | None = None,
     # projects/<folder>/<session>/subagents/agent-*.jsonl with isSidechain = true, and a workflow's
     # agents under <session>/subagents/workflows/wf_*/
     for f in _recent(walk(root, "*.jsonl", skipped), since, skipped):
-        _claude_file(f, since, exclude, msgs, skipped)
+        _claude_file(f, since, exclude, msgs, skipped, memo)
     return list(msgs.values())
 
 
@@ -333,15 +385,26 @@ def _add_folded(out: list, quota: list, events: list, samples: list, since: floa
                           "used_percent": used, "resets_at": resets})
 
 
+def _codex_fold(f: Path, quota_since: float) -> tuple[list, list]:
+    """One plain rollout file through RolloutFolder -> (its usage rows, its quota samples from `quota_since` on)."""
+    folder = RolloutFolder(f.stem, quota_since)
+    for line in _lines_holding(f.read_bytes(), (b'"token_count"', b'"turn_context"', b'"session_meta"')):
+        folder.feed(line)
+    return folder.events, folder.quota
+
+
 def codex_events(since: float, exclude: set[str], home: Path | None = None,
                  skipped: list | None = None, unread: list | None = None,
-                 compressed: bool = False) -> tuple[list[dict], list[dict]]:
+                 compressed: bool = False, memo: dict | None = None) -> tuple[list[dict], list[dict]]:
     """-> (usage events, quota samples); folders that cannot be listed are noted in `skipped` (see walk), and
     compressed session files left out of both in `unread`.
 
     `compressed` (#904, experimental): also decode the rollout-*.jsonl.zst files in the window, when this machine has
     a decoder; a file not read in full is then still in `unread`, and in `skipped`. Off by default: only commands a
-    person waits for ask for it (ccx report, stats --summary, the lead list, trial report), never hooks."""
+    person waits for ask for it (ccx report, stats --summary, the lead list, trial report), never hooks.
+
+    `memo` (#844): a dict the caller keeps over several calls so each plain file is read and parsed once. Such a call
+    gives usage only: no quota samples from the plain files (they depend on `since`)."""
     root = (home or codex_home()) / "sessions"
     if not root.exists():
         return [], []
@@ -352,13 +415,15 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
     found = [] if compressed or unread is not None else None
     for f in _recent(walk(root, "rollout-*.jsonl", skipped, found), since, skipped):
         try:
-            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            if memo is None:
+                events, samples = _codex_fold(f, since)
+            else:
+                if ("codex", f) not in memo:
+                    memo["codex", f] = _codex_fold(f, float("inf"))      # no sample is that late: usage only
+                events, samples = memo["codex", f]
         except OSError:
             continue
-        folder = RolloutFolder(f.stem, since)
-        for line in lines:
-            folder.feed(line)
-        _add_folded(out, quota, folder.events, folder.quota, since, exclude)
+        _add_folded(out, quota, events, samples, since, exclude)
     if not compressed:
         if unread is not None:
             unread += _unread(found, since, exclude)
