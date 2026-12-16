@@ -107,8 +107,9 @@ class Reader:
     """Keeps what it read between polls: a file is parsed again only when its mtime or size changed, and the
     ledger and live session files are read from where the last read stopped."""
 
-    def __init__(self, p: Paths):
+    def __init__(self, p: Paths, *, keep_last: bool = True):
         self.p = p
+        self.keep_last = keep_last                  # False: a half-written file reads as None, not the last copy
         self._json: dict[Path, tuple] = {}
         self._tail: dict[tuple, dict] = {}
         self._busy: set[str] = set()
@@ -120,9 +121,9 @@ class Reader:
         self._line_generation = 0
         self._waiting = None
 
-    def json_file(self, f: Path):
+    def json_file(self, f: Path, *, stat=None):
         try:
-            st = f.stat()
+            st = stat if stat is not None else f.stat()
         except OSError:
             return None
         key = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
@@ -132,7 +133,7 @@ class Reader:
         try:
             val = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return hit[1] if hit else None          # half-written: keep the last good copy
+            return hit[1] if hit and self.keep_last else None  # half-written: the last good copy, if kept
         self._json[f] = (key, val)
         return val
 
@@ -2819,14 +2820,24 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 TYPES = {"index.html": "text/html; charset=utf-8", "app.js": "text/javascript; charset=utf-8",
          "app.css": "text/css; charset=utf-8", "strings.json": "application/json; charset=utf-8"}
+# `ccx ui --workbench` (experimental) serves only these files, and the overview never serves them.
+WORKBENCH_TYPES = {"workbench.html": "text/html; charset=utf-8", "workbench.js": "text/javascript; charset=utf-8",
+                   "workbench.css": "text/css; charset=utf-8"}
 
 
 class UI:
     """The running server. `serve()` blocks until the page has been gone for IDLE_S (or stop())."""
 
     def __init__(self, p: Paths, project: Path | None = None, days: float = 7, port: int = 0,
-                 idle_s: float = IDLE_S, first_beat_s: float = FIRST_BEAT_S, hidden_idle_s: float = HIDDEN_IDLE_S):
+                 idle_s: float = IDLE_S, first_beat_s: float = FIRST_BEAT_S, hidden_idle_s: float = HIDDEN_IDLE_S,
+                 *, workbench: bool = False):
         self.p, self.project, self.days = p, project, days
+        # The experimental workbench is read only: it answers GET requests and the page's heartbeat, refuses every
+        # other POST and does not post run start/finish notes to project boards (observe_runs).
+        self.workbench = workbench
+        if workbench:
+            from .workbench import Desk
+            self.desk = Desk(p, project, days)
         self.token = secrets.token_urlsafe(24)
         self.idle_s, self.first_beat_s, self.hidden_idle_s = idle_s, first_beat_s, hidden_idle_s
         self.started = time.time()
@@ -2847,8 +2858,8 @@ class UI:
         self.demo = is_demo(p)                    # U6: a `ccx demo` hub: commands that start an agent are not run
         if self.demo:
             seed_run_visibility(p)
-        self.run_seen = {f.parent.name: "finished" for f in p.runs.glob("*/run.json")
-                         if (self.reader.json_file(f) or {}).get("state") != "running"}
+        self.run_seen = {} if workbench else {f.parent.name: "finished" for f in p.runs.glob("*/run.json")
+                                              if (self.reader.json_file(f) or {}).get("state") != "running"}
         ui = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -2886,6 +2897,12 @@ class UI:
                 if not self._host_ok():
                     return self._deny("host")
                 path = urlsplit(self.path).path
+                if ui.workbench:
+                    name = {"/": "workbench.html", "/workbench": "workbench.html"}.get(path, path.lstrip("/"))
+                    if name in WORKBENCH_TYPES:
+                        return self._send(200, _static(name), WORKBENCH_TYPES[name])
+                    if not path.startswith("/api/"):
+                        return self._send(404, b'{"error":"not found"}')
                 name = {"/": "index.html"}.get(path, path.lstrip("/"))
                 if re.fullmatch(r"/runs(?:/[A-Za-z0-9_-]{1,64})?/?", path):
                     name = "index.html"
@@ -2896,6 +2913,12 @@ class UI:
                 if not self._token_ok():
                     return self._deny("token")
                 try:
+                    if ui.workbench:              # its own reads and one run's recorded diff (/api/judge/), no more
+                        if path == "/api/workbench" or re.fullmatch(r"/api/workbench/[0-9a-f]{32}", path):
+                            out = ui.desk.snapshot() if path == "/api/workbench" else ui.desk.detail(path.rsplit("/", 1)[1])
+                            return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                        if not re.fullmatch(r"/api/judge/[A-Za-z0-9_-]{1,64}", path):   # one run id, nothing else
+                            return self._send(404, b'{"error":"not found"}')
                     if path == "/api/data":
                         with ui.lock:
                             data = collect(ui.p, ui.project, ui.days, ui.reader, quota_wait=False)
@@ -2960,6 +2983,8 @@ class UI:
                 if urlsplit(self.path).path == "/api/alive":
                     ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
                     return self._send(200, b'{"ok":true}')
+                if ui.workbench:                  # read only: nothing on this server writes a record
+                    return self._send(403, b'{"error":"read_only"}')
                 if urlsplit(self.path).path == "/api/suggestion":
                     return self._suggestion()
                 if urlsplit(self.path).path in ("/api/act/prepare", "/api/act/run"):
@@ -3352,7 +3377,7 @@ class UI:
 
     @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/#k={self.token}"
+        return f"http://127.0.0.1:{self.port}/{'workbench' if self.workbench else ''}#k={self.token}"
 
     def judge(self, run_id: str) -> dict:
         """judge(), kept while the run's record is unchanged (the page asks again on every redraw of the card)."""
@@ -3401,7 +3426,7 @@ class UI:
     def _watch(self):
         observed = 0.0
         while not self._done.wait(1.0):
-            if time.time() - observed >= 5:
+            if not self.workbench and time.time() - observed >= 5:
                 try:
                     self.observe_runs()
                 except (OSError, ValueError):          # run.json may be replaced while a process finishes

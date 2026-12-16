@@ -1,0 +1,1 @@
+| 2026-12-15 | Ship the workbench read only first; buttons that write come in a separate PR | 工作台先只读上线，会写记录的按钮另开 PR | A smaller first change is easier to review, and a stale page cannot write anything / 第一步小、好审，旧页面也写不了东西 | [Workbench](workbench.md) · [工作台](workbench.zh.md) |
