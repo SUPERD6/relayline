@@ -24,7 +24,8 @@
   let toastId, lastIndex = "", lastList = "", force = false;
   let idleOpen = false;                                 // projects with no recent task: folded into one line
   let job = null, saving = false;                       // the open preview; a confirmation on its way
-  const drafts = new Map(), notes = new Map();          // by item key: the person's text; the last answer about it
+  // by item key: the person's text; the last answer about it (its text a function, so it follows the language)
+  const drafts = new Map(), notes = new Map();
   const t = (zh, en) => lang === "zh" ? zh : en;
   const statuses = {
     asks:["等你答复","Needs reply","warm","message"], stuck:["等你决定","Needs input","warm","message"],
@@ -141,7 +142,9 @@
     in_progress:["这次确认正在写入，请稍等。","This confirmation is being written. Please wait."],
     busy:["另一个窗口正在写入。什么也没写，请过几秒再试。","Another window is writing. Nothing was written: try again in a few seconds."],
     too_many:["没确认的预览太多。先确认或取消一些，过两分钟再试。","Too many open previews. Confirm or cancel some, or wait two minutes."],
-    text_required:["请先写下回复内容或退回原因。","Write your reply, or what should change, first."],
+    // The server says text_required for a return and a reply alike: each names its own box.
+    text_required:["请先在说明里写要改什么。","Write what should change in the Note box first."],
+    reply_required:["请先写回复内容。","Write your reply first."],
     too_long:["最多 4000 个字符。什么也没写，也没有截断。","At most 4,000 characters. Nothing was written or cut."],
     note_required:["验收前请写下你核对了什么。","Before accepting, write what you checked."],
     bad_request:["请求格式不对，什么也没写。请刷新页面再试。","The request was malformed. Nothing was written: refresh and try again."],
@@ -173,7 +176,8 @@
                  changed.includes("worktree") ? t("工作树变了","its worktree changed") : t("别处改过它","it was changed elsewhere");
     return t("条目在这期间被改过（"+what+"）；","The queue item was changed meanwhile ("+what+"); ")+only;
   }
-  const writeError = e => {
+  const writeError = (e, action) => {
+    if (e.message==="text_required" && action==="reply") return t(...refusals.reply_required);
     if (e.message==="queue_not_updated") return halfWritten(e.info);
     if (e.message==="workspace_unknown" && e.info?.at==="preview") return t(...refusals.workspace_unknown_preview);
     if (e.message==="note_required" && Object.hasOwn(noteWhy,e.info?.why)) return t(...noteWhy[e.info.why]);
@@ -413,7 +417,7 @@
   };
   // The last answer about an item (a refusal, an unknown result, a receipt), shown until the next preview.
   function noteBox(key) {
-    const n = notes.get(key), p = dom("p","note"+(n ? " "+n.kind : ""), n?.text || "");
+    const n = notes.get(key), p = dom("p","note"+(n ? " "+n.kind : ""), n?.text() || "");
     p.id = "draftError"; p.setAttribute("role","alert"); return p;
   }
   // What waits for the person: write a reply, or accept / return, after a preview. Nothing is written here.
@@ -674,7 +678,7 @@
       job = {preview:p, row:r}; showPreview(p);
       drafts.set(r.key,{...drafts.get(r.key), revision:r.revision});   // previewed against this version
     } catch(e) {
-      notes.set(r.key,{text:writeError(e), kind:"bad"});
+      notes.set(r.key,{text:()=>writeError(e,action), kind:"bad"});
       panel();
       if (["note_required","text_required","too_long"].includes(e.message)) $("draft")?.focus();
       if (e.message==="changed") refresh(true);
@@ -711,9 +715,13 @@
     if (p.action==="reject") effects.append(dom("li","",t("不会自动派返工。","No rework is started.")));
     effects.append(dom("li","",t("不会启动任何助手，不花钱。","Starts no agent and costs nothing.")));
     const what = dom("div","data"); what.append(span(t("会发生什么","What happens"),"small"), effects); box.append(what);
+    // Only an accept can come without words: then there is nothing to write separately.
+    const apart = p.text ? t((reply ? "回复内容" : "说明")+"要另外写（这条命令这里不会运行）。",
+                             "Your "+(reply ? "reply" : "note")+" is written separately (this command is not run). ")
+                         : t("这条命令这里不会运行。","This command is not run. ");
     box.append(line(t("同类命令","Same kind as"),p.cmd,true),
-      dom("p","small",t((reply ? "回复内容" : "说明")+"要另外写（这条命令这里不会运行）。确认在 "+Math.round(p.ttl_s/60)+" 分钟内有效。",
-        "Your "+(reply ? "reply" : "note")+" is written separately (this command is not run). The confirmation lasts "+Math.round(p.ttl_s/60)+" minutes.")));
+      dom("p","small",apart+t("确认在 "+Math.round(p.ttl_s/60)+" 分钟内有效。",
+                              "The confirmation lasts "+Math.round(p.ttl_s/60)+" minutes.")));
     $("confirmError").textContent = "";
     setLabel($("cancel"),t("取消","Cancel"));
     setLabel($("commit"),reply ? t("确认回复","Send reply") : accept ? t("确认验收","Accept") : t("确认退回","Return"));
@@ -737,15 +745,15 @@
     $("confirmError").textContent = t("正在写入…","Writing…");
     try {
       const out = await request(api+"/confirm",{nonce:p.nonce});
-      drafts.delete(r.key); notes.set(r.key,{text:receiptText(out), kind:"good"});
+      drafts.delete(r.key); notes.set(r.key,{text:()=>receiptText(out), kind:"good"});
       job = null; $("confirm").close(); toast(receiptText(out));
     } catch(e) {
       // Refused: nothing was written. Anything else (no answer, an unknown result): it may have been written.
       const maybe = ["receipt_unknown","queue_not_updated","stale"];         // these may have written something
       const refused = Object.hasOwn(refusals,e.message) && !maybe.includes(e.message);
-      const text = refused || maybe.includes(e.message) ? writeError(e) : t(...refusals.receipt_unknown);
+      const text = () => refused || maybe.includes(e.message) ? writeError(e) : t(...refusals.receipt_unknown);
       notes.set(r.key,{text, kind:"bad", unknown:!refused});
-      $("confirmError").textContent = text; $("cancel").disabled = false;
+      $("confirmError").textContent = text(); $("cancel").disabled = false;
       $("commit").disabled = true; job = null;               // never the same confirmation twice from here
       setLabel($("cancel"),t("关闭并刷新","Close and refresh"));
     } finally {
@@ -788,6 +796,7 @@
   $("skip").onclick=e=>{ e.preventDefault(); body.classList.remove("showMenu","showItem"); $("tasks").focus(); };
   $("language").onclick=()=>{
     lang=lang==="zh"?"en":"zh"; storage("localStorage","ccx-lang",lang);
+    $("toast").hidden=true;                       // a passing message in the old language: put it away
     shell(); lastList=""; renderList(); panel(); refresh(true);
   };
   $("theme").onclick=()=>{

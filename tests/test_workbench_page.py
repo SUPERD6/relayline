@@ -1,0 +1,138 @@
+"""The workbench page's own words (experimental), as a person sees them: the real workbench.js in node with a small
+stand-in for the DOM, clicked through. The server's answers are the real ones from isolated synthetic records."""
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from ccx import board, ui
+from ccx.workbench_actions import Invalid
+from test_workbench import _find, _job, _run, clerk, desk  # noqa: F401 — desk and clerk are fixtures
+
+pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+
+STATIC = Path(ui.__file__).resolve().parent / "ui_static"
+
+# Only what workbench.js touches. `steps` is the test's clicks, run after the first load; its result is printed.
+PAGE = r"""
+const vm = require("vm");
+const input = JSON.parse(require("fs").readFileSync(0, "utf8"));
+class El {
+  constructor(tag) {
+    Object.assign(this, {tag, kids:[], own:"", id:"", value:"", hidden:false, open:false, dataset:{}});
+    const set = new Set();
+    this.classList = {add:x => set.add(x), remove:(...x) => x.forEach(v => set.delete(v)), contains:x => set.has(x),
+                      toggle:(x, on) => (on ?? !set.has(x)) ? set.add(x) : set.delete(x)};
+  }
+  get textContent() { return this.own + this.kids.map(k => k instanceof El ? k.textContent : String(k)).join(""); }
+  set textContent(v) { this.own = String(v); this.kids = []; }
+  append(...k) { this.kids.push(...k); }
+  replaceChildren(...k) { this.own = ""; this.kids = k; }
+  *all() { for (const k of this.kids) if (k instanceof El) { yield k; yield* k.all(); } }
+  setAttribute() {} focus() {} setSelectionRange() {}
+  querySelector() { return null; }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.onclose?.(); }
+}
+const fixed = new Map(input.ids.map(id => [id, new El("div")]));
+const find = id => fixed.get(id) || [...fixed.values()].flatMap(e => [...e.all()]).find(e => e.id === id) || null;
+const made = () => [...fixed.values()].flatMap(e => [...e.all()]);
+const store = {"ccx-lang":"zh"};
+const storage = {getItem:k => store[k] ?? null, setItem:(k, v) => { store[k] = v; }};
+const reply = ([status, body]) => ({ok:status < 300, json:async () => body});
+const sandbox = {
+  window:{localStorage:storage, sessionStorage:storage}, location:{hash:"#k=t", pathname:"/workbench", search:""},
+  history:{replaceState() {}}, navigator:{language:"zh-CN"}, matchMedia:() => ({matches:false}),
+  document:{getElementById:find, documentElement:new El("html"), body:new El("body"), hidden:false,
+            createElement:t => new El(t), createElementNS:(_, t) => new El(t), addEventListener() {},
+            querySelectorAll:() => [], querySelector:() => null},
+  setInterval:() => 0, setTimeout:() => 0, clearTimeout() {},
+  fetch:async path => {
+    if (path.startsWith("/api/alive")) return reply([200, {}]);
+    if (path === "/api/workbench") return reply([200, input.index]);
+    const post = path.match(/^\/api\/workbench\/(prepare|confirm)$/);
+    return reply(post ? input[post[1]].shift() : [200, input.details[path.split("/").pop()]]);
+  }
+};
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(setImmediate); };
+const $ = find;
+const click = async e => { await e.onclick({currentTarget:e}); await settle(); };
+const open = key => click(made().find(e => e.dataset.key === key));
+const preview = verb => click(made().find(e => e.dataset.action === "preview" && e.dataset.verb === verb));
+const type = text => { $("draft").value = text; $("draft").oninput(); };
+const said = () => $("draftError").textContent;
+vm.runInNewContext(input.script, sandbox);
+settle().then(async () => {
+  const run = new Function("$", "click", "open", "preview", "type", "said",
+                           "return (async () => {" + input.steps + "})()");
+  console.log(JSON.stringify(await run($, click, open, preview, type, said)));
+}).catch(e => { console.error(e.stack); process.exit(1); });
+"""
+
+
+def _records(work):
+    """What the page is served: the index and each entry's detail, as they are now."""
+    index = work.snapshot()
+    return {"index": index, "details": {r["key"]: work.detail(r["key"]) for r in index["tasks"]}}
+
+
+def _page(records, steps, prepare=(), confirm=()):
+    html = (STATIC / "workbench.html").read_text("utf-8")
+    given = {"script": (STATIC / "workbench.js").read_text("utf-8"), "ids": re.findall(r'\bid="([\w-]+)"', html),
+             **records, "prepare": list(prepare), "confirm": list(confirm), "steps": steps}
+    out = subprocess.run([shutil.which("node"), "-e", PAGE], input=json.dumps(given), capture_output=True,
+                         text=True, encoding="utf-8", timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_a_preview_without_words_names_the_box_to_fill(tmp_path, desk, clerk):
+    root = tmp_path / "work"
+    _run(desk.p, root, check={"passed": False})
+    board.post(root, "codex:aa", "all", "@person which file?", "topic")
+    returned, asked = _find(desk, run_id="receipt"), _find(desk, source="message")
+    errors = []
+    for job in (_job(returned, "reject", ""), _job(asked, "reply", "")):
+        with pytest.raises(Invalid) as e:
+            clerk.prepare(job)
+        errors.append([400, {"error": e.value.code}])
+    out = _page(_records(desk), f"""
+        const seen = [];
+        for (const [key, verb] of [["{returned['key']}", "reject"], ["{asked['key']}", "reply"]]) {{
+          await open(key); await preview(verb); seen.push(said());
+          await click($("language")); seen.push(said());
+          await click($("language"));
+        }}
+        return seen;""", prepare=errors)
+    assert out == ["请先在说明里写要改什么。", "Write what should change in the Note box first.",
+                   "请先写回复内容。", "Write your reply first."]
+
+
+@pytest.mark.parametrize("note", ["", "looked at the page"])
+def test_the_dialog_speaks_of_a_note_only_when_there_is_one(tmp_path, desk, clerk, note):
+    _run(desk.p, tmp_path / "work", check={"passed": True})
+    row = _find(desk, run_id="receipt")
+    preview = clerk.prepare(_job(row, text=note))
+    out = _page(_records(desk), f"""
+        await open("{row['key']}"); type({json.dumps(note)}); await preview("accept");
+        return $("preview").textContent;""", prepare=[[200, preview]])
+    assert "这条命令这里不会运行" in out and "确认在 2 分钟内有效" in out
+    assert ("要另外写" in out) is bool(note)
+
+
+def test_the_receipt_follows_the_language(tmp_path, desk, clerk):
+    _run(desk.p, tmp_path / "work", check={"passed": True})
+    row = _find(desk, run_id="receipt")
+    preview = clerk.prepare(_job(row, text=""))
+    before = _records(desk)                      # as they were before the write: the preview button is still there
+    receipt = clerk.confirm({"nonce": preview["nonce"]})
+    shown = _page(before, f"""
+        await open("{row['key']}"); await preview("accept"); await click($("commit"));
+        const seen = [said(), $("toast").hidden];
+        await click($("language")); seen.push(said(), $("toast").hidden);
+        await click($("language")); seen.push(said());
+        return seen;""", prepare=[[200, preview]], confirm=[[200, receipt]])
+    assert shown == ["已记下验收（运行 receipt）。", False, "Accepted (run receipt).", True, "已记下验收（运行 receipt）。"]
