@@ -934,23 +934,26 @@ def cmd_namecheck(a) -> int:
             print("ccx namecheck: not in a git repo; name the files to check", file=sys.stderr)
             return 2
         res = nck.scan(cwd, {"repo": top, "base": a.base, "untracked": []})
+    if a.json:
+        # the only thing on stdout, the hits are in it (#1188). A file name UTF-8 cannot hold becomes its JSON
+        # escape (backslashreplace writes exactly that), not a crash that loses the result.
+        print(json.dumps(res, ensure_ascii=False, indent=2).encode("utf-8", "backslashreplace").decode("utf-8"))
+        return 1 if res["hits"] else 0
     for h in res["hits"]:
         _namecheck_say(nck.line(h))
-    if a.json:
-        _out(res)
-    elif res.get("skipped"):
+    if res.get("skipped"):
         _namecheck_say(f"namecheck: not checked: {res['skipped']}")
     else:
         missed = res.get("not_checked") or []
+        total = res.get("not_checked_total", len(missed))
         for m in missed:
             _namecheck_say(f"namecheck: not checked: {m}")
-        full = not a.files and len(missed) == nck.NOT_CHECKED_MAX      # then how many were checked is unknown
-        if full:
-            print(f"namecheck: that list stops at {nck.NOT_CHECKED_MAX} files; more may not have been checked")
+        if total > len(missed):
+            print(f"namecheck: {total} files were not checked; only the first {len(missed)} are listed")
         if not res["hits"]:
-            if not missed:
+            if not total:
                 print(f"namecheck: no undefined names ({res['files']} file{'s' if res['files'] != 1 else ''})")
-            elif not full and res["files"] > len(missed) - unread:
+            elif res["files"] > total - res.get("not_read", unread):
                 print("namecheck: no undefined names in the files that were checked")
     return 1 if res["hits"] else 0
 

@@ -2541,6 +2541,11 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     if (record.get("namecheck") or {}).get("hits"):     # weak evidence for the lead; mode fail: also the check
         from .namecheck import line
         out["namecheck"] = [line(h) for h in record["namecheck"]["hits"][:5]]
+    if record.get("namecheck"):                      # #1188: a changed file the check could not cover is said so
+        from .namecheck import unchecked
+        missed = unchecked(record["namecheck"])
+        if missed:
+            out["namecheck_not_checked"] = missed
     if record.get("edited_tests") and "edited_tests" not in out:
         out["edited_tests"] = record["edited_tests"]
     if worktree_repo(record["cwd"]) is not None:
