@@ -2,7 +2,8 @@ name: tests
 # A pull request runs a small set: Windows 3.11 and Ubuntu 3.13 (the oldest Python on the OS every real run used, the
 # newest on Linux), plus the package check on Ubuntu. A push to main, a version tag and a run by hand run the full
 # matrix (3 OS x 3.11-3.13, package on 3 OS), so whatever a pull request did not cover is checked once it lands
-# (CONTRIBUTING says who looks at main's run and what happens when it is red).
+# (CONTRIBUTING says who looks at main's run and what happens when it is red). Windows runs the suite in two parts at
+# once (scripts/test_part.py, issue #1192): one job took 95-113 minutes of its 120.
 # Why: results come back in minutes and a PR, pushed several times, no longer queues for the few macOS runners a free
 # account gets at once. While the repository was private every minute was billed (macOS 10x, Windows 2x) and the full
 # matrix on every push used up the free minutes in October 2026; if it goes private again, this also keeps the bill
@@ -48,22 +49,22 @@ jobs:
             if grep -E -q '^(ccx/readguard\.py|tests/test_readguard_[^/]*\.py|\.github/workflows/test\.yml)$' <<< "$files"; then
               echo "readguard=true" >> "$GITHUB_OUTPUT"
             fi
-            echo 'test={"include":[{"os":"windows-latest","python":"3.11"},{"os":"ubuntu-latest","python":"3.13"}]}' >> "$GITHUB_OUTPUT"
+            echo 'test={"include":[{"os":"windows-latest","python":"3.11","part":"1/2"},{"os":"windows-latest","python":"3.11","part":"2/2"},{"os":"ubuntu-latest","python":"3.13","part":"1/1"}]}' >> "$GITHUB_OUTPUT"
             echo 'package={"os":["ubuntu-latest"]}' >> "$GITHUB_OUTPUT"
           else
-            echo 'test={"os":["ubuntu-latest","windows-latest","macos-latest"],"python":["3.11","3.12","3.13"]}' >> "$GITHUB_OUTPUT"
+            echo 'test={"os":["ubuntu-latest","macos-latest"],"python":["3.11","3.12","3.13"],"part":["1/1"],"include":[{"os":"windows-latest","python":"3.11","part":"1/2"},{"os":"windows-latest","python":"3.11","part":"2/2"},{"os":"windows-latest","python":"3.12","part":"1/2"},{"os":"windows-latest","python":"3.12","part":"2/2"},{"os":"windows-latest","python":"3.13","part":"1/2"},{"os":"windows-latest","python":"3.13","part":"2/2"}]}' >> "$GITHUB_OUTPUT"
             echo 'package={"os":["ubuntu-latest","windows-latest","macos-latest"]}' >> "$GITHUB_OUTPUT"
           fi
 
   test:
     needs: plan
-    name: test (${{ matrix.os }}, ${{ matrix.python }})
+    name: test (${{ matrix.os }}, ${{ matrix.python }}${{ matrix.part != '1/1' && format(', part {0}', matrix.part) || '' }})
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.test) }}
     runs-on: ${{ matrix.os }}
-    # a hung test otherwise holds the job for GitHub's default 6 hours (issue #373); the slowest job, Windows, now
-    # takes about 75-90 minutes for the whole suite, so the limit is 120 (issue #1003)
+    # a hung test otherwise holds the job for GitHub's default 6 hours (issue #373). Windows needed this much for the
+    # whole suite (issue #1003) before it ran in two parts (issue #1192)
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -84,7 +85,7 @@ jobs:
       - run: python -m pip install pytest
       # faulthandler_timeout (built into pytest): a test still running after 10 minutes prints every thread's stack
       # into the log, so a hang shows where it is before the job is cut off
-      - run: python -m pytest -q tests -o faulthandler_timeout=600
+      - run: python scripts/test_part.py ${{ matrix.part }} -q -o faulthandler_timeout=600
         env:
           PYTHONUTF8: "1"
 
