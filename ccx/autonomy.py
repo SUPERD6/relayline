@@ -24,6 +24,7 @@ import tomllib
 from pathlib import Path
 
 from . import ledger, projects
+from .assessment import assess
 from .config import Paths, load_config, paths
 from .printed import plain_name, shown
 from .runners import exe_path, real_objects
@@ -209,8 +210,10 @@ def _retry(run_id: str, when: str = "once that is settled", when_zh: str = "处�
             "(#1071)")
 
 
-def _unverified(rec: dict, wt: Path, base: str | None, run_id: str) -> list[str]:
-    """#1054: why the run's check and review don't speak for what a merge would bring in; [] when nothing says so."""
+def _unverified(rec: dict, wt: Path, base: str | None, run_id: str, seen: dict | None = None) -> list[str]:
+    """#1054: why the run's check and review don't speak for what a merge would bring in; [] when nothing says so.
+    #1134: whether the content moved is assessment.assess's `revision`, on the fingerprint read here; `seen`, when
+    given, gets that assessment (the merge preview shows it)."""
     from .workspace import full_tree
     why = []
     # `git add -A` commits what changed under a .ccx/ git does not ignore, and checked_tree leaves .ccx/ out
@@ -231,14 +234,37 @@ def _unverified(rec: dict, wt: Path, base: str | None, run_id: str) -> list[str]
             now = full_tree(wt)
         except Exception as e:  # noqa: BLE001
             err = " ".join(f"{type(e).__name__}: {e}".split())[:200]
-    if not now:
+    said = assess(rec, current_tree=now)
+    if seen is not None:
+        seen["assessment"] = said
+    if said["revision"] == "unknown":           # no checked_tree, or no fingerprint now: never taken as the same
         note = f" (read error, 读取出错: {err})" if err else ""
         why.append(f"cannot tell whether the content changed since the check (无法确认检查之后内容有没有变){note}: "
                    f"{next_step}")
-    elif now != checked:
+    elif said["revision"] == "changed":
         why.append("the worktree changed after the run's check and review (检查之后内容变了，先重新验收): "
                    f"{next_step}")
     return why
+
+
+def _assessed(said: dict, told: set[str]) -> list[str]:
+    """#1134: what assessment.assess says against an automatic merge, for each of its keys the record's own fields
+    have not refused already (`told`: "check", "review", "delivery"); [] for a run that ended finished and done
+    with its check and review passed. The stricter reading wins, with one exception kept as before: a check that
+    is weak only because the run edited the tests it runs (basis_changed) is not refused here, as an edited test
+    is an ordinary run (its headline says UNVERIFIED). A J7 weak check is refused by the record's own `weak`."""
+    out = []
+    if said["execution"] != "finished":
+        out.append(f"the run did not finish (execution: {said['execution']})")
+    if said["delivery"] != "done" and "delivery" not in told:
+        out.append(f"the sub-agent did not report done (delivery: {said['delivery']})")
+    if said["check"] not in ("passed", "weak") and "check" not in told:
+        out.append(f"the check did not pass ({said['check']})")
+    if said["review"] != "passed" and "review" not in told:
+        out.append(f"the independent review did not pass ({said['review']}): use --review on")
+    if said["decision"] == "rejected":
+        out.append("you rejected this run (`ccx verify --ok 0`): the person decides")
+    return out
 
 
 def _merge_commits(repo: Path, ref: str, branch: str, wt: Path) -> list[str]:
@@ -436,13 +462,19 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
         no.append(f"the independent review did not pass ({rv or 'none ran'}): use --review on")
     if (rec.get("result") or {}).get("status") == "partial":
         no.append("the sub-agent reported partial: the work is not finished")
+    # #1134: what the record's own fields refused already; assessment.assess adds only what they missed
+    told = {k for k, said in (("check", not c or c.get("stopped") or not c.get("passed") or c.get("weak")),
+                              ("review", rv != "pass" or (rec.get("review") or {}).get("downgraded")),
+                              ("delivery", (rec.get("result") or {}).get("status") == "partial")) if said}
     if rec.get("risk") in ("visible", "critical"):
         no.append(f"risk is {rec['risk']}")
     out = {"run_id": run_id, "branch": branch, "merged": False}
     repo = _repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
     if not repo:
         no.append("not a --worktree run (nothing separate to merge)")
-        return {**out, "can_merge": False, "why_not": no}
+        said = assess(rec)                    # no worktree, so no fingerprint: revision unknown
+        no.extend(_assessed(said, told))
+        return {**out, "can_merge": False, "why_not": no, "assessment": said}
     rc, target = _git(repo, "symbolic-ref", "--short", "HEAD")
     target = target if rc == 0 else ""
     rc, head0 = _git(repo, "rev-parse", "HEAD")      # #1086: where the project stood when the branch was confirmed
@@ -481,7 +513,10 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     else:
         rc, base = _git(repo, "merge-base", target or "HEAD", branch)
     since = base if rc == 0 else None
-    no.extend(_unverified(rec, wt, since, run_id))
+    seen: dict = {}
+    no.extend(_unverified(rec, wt, since, run_id, seen))
+    out["assessment"] = seen["assessment"]
+    no.extend(_assessed(seen["assessment"], told))
     if found and not why:    # `why`: the target lacks where the run started, which says what to do first
         no.extend(_not_straight(p, rec, run_id, start, repo, f"refs/heads/{branch}", branch, wt))
     lines, files = 0, []

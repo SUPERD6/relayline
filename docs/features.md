@@ -342,6 +342,18 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    reading `check`, `kind`, review and outstanding work; `ok=true` alone never establishes it.
    The P4-only wrapper also puts the headline first in execution-ok task receipts; see the
    [eight-receipt audit](research/2026-11-05-receipt-audit.md).
+   The receipt (whole and one-line), `ccx show`, `ccx autonomy merge`, `ccx q accept` (each refused or planned
+   piece) and the rows of `ccx q run` / `q resume` also carry `assessment` (#1134), read from the run record when
+   shown and never written back: `{"version": 1, "execution", "delivery", "check", "review", "decision",
+   "revision"}`, the same seven keys as `ccx/assessment.py`'s `assess` (`revision` is `same` / `changed` only where
+   the command already read the worktree's fingerprint, as the merge preview does; elsewhere `unknown`). It is the
+   one field a script reads for "did it pass": `ok`, `status`, `state` and exit codes keep their meaning. The
+   queue, both merge previews and `headline` take their reading from it as well as from their own fields, the
+   stricter of the two, so a clean run's output gains only this field. Kept as before on purpose: the queue asks
+   no evidence (no check or review still settles `done`), a check on tests the sub-agent wrote or edited still
+   counts for `q accept`, and one on tests it edited still counts for the automatic merge. A probable (`soft`) verdict is shown as `provisional` and moves
+   nothing. For a step that should run only after the previous one passed, `assessment.why_stop(assessment,
+   ok=receipt_ok)` gives `None` or the reason to stop.
    Claude reads only that, glances at `git diff`, and records its verdict with `ccx verify <run_id> --ok 1`.
    A passed check says what it passed on: `check passed (covers: tests/test_x.py)` lists the test files the
    pytest / unittest command names (folders expanded; "not known" for other commands), adds `(only -k …)` when a

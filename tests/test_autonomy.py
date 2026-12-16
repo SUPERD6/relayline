@@ -147,7 +147,8 @@ def repo_with_run(tmp_path, branch="work", lines=3, review="pass", check=True):
     (p.runs / run_id).mkdir(parents=True)
     (p.runs / run_id / "undo.json").write_text(json.dumps(undo_snapshot(wt)), encoding="utf-8")   # as a write run does
     (wt / "a.py").write_text("x = 1\n" + "".join(f"y{i} = {i}\n" for i in range(lines)), encoding="utf-8")
-    rec = {"run_id": run_id, "ok": True, "kind": None, "state": "done", "cwd": str(wt), "label": "add ys",
+    rec = {"run_id": run_id, "ok": True, "kind": None, "state": "finished", "cwd": str(wt), "label": "add ys",
+           "result": {"status": "done"},
            "check": {"cmd": "true", "passed": check, "exit": 0 if check else 1}, "review": {"verdict": review},
            "checked_tree": full_tree(wt)}
     (p.runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
@@ -233,7 +234,8 @@ def repo_behind_upstream(tmp_path):
     p = paths()
     (p.runs / run_id).mkdir(parents=True)
     (p.runs / run_id / "undo.json").write_text(start, encoding="utf-8")                           # as a write run does
-    rec = {"run_id": run_id, "ok": True, "kind": None, "state": "done", "cwd": str(wt), "label": "add ys",
+    rec = {"run_id": run_id, "ok": True, "kind": None, "state": "finished", "cwd": str(wt), "label": "add ys",
+           "result": {"status": "done"},
            "check": {"cmd": "true", "passed": True, "exit": 0}, "review": {"verdict": "pass"},
            "checked_tree": full_tree(wt), **info}
     (p.runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")

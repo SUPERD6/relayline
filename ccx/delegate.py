@@ -46,7 +46,7 @@ from .prompts import (READ_GIT_NOTE, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, 
                       with_project_notes,
                       is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
-from .assessment import positive_self_report, review_status
+from .assessment import assess, positive_self_report, review_status
 from .merge import REVIEW_LINE
 from .review import review_run as _review  # noqa: F401
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, soft_verdicts, verify,  # noqa: F401
@@ -2594,6 +2594,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     status = receipt_status(out)
     if status != out["status"]:
         out["reported_status"], out["status"] = out["status"], status
+    out["assessment"] = assess(record)          # #1134: read from the record now, never stored back
     return out
 
 

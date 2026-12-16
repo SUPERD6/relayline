@@ -219,6 +219,15 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
    `status` 是子智能体报告加已有收据调整，也不代表独立正确性判定。验收须看 `check`、`kind`、审查和未完成事项，
    不能仅凭 `ok=true` 接受。P4 专用包装器也在执行成功的任务收据最前加入标签，见
    [8 单收据核查](research/2026-11-05-receipt-audit.zh.md)。
+   回执（完整和一行的）、`ccx show`、`ccx autonomy merge`、`ccx q accept`（每个被拒或计划合入的块）以及
+   `ccx q run` / `q resume` 的每行结果还带 `assessment` 字段（#1134）：显示时从运行记录现算，不写回记录，
+   内容是 `{"version": 1, "execution", "delivery", "check", "review", "decision", "revision"}`，和
+   `ccx/assessment.py` 里 `assess` 的七个键相同（只有已经读过工作树指纹的命令，比如合并预览，`revision` 才会是
+   `same` / `changed`，其余为 `unknown`）。脚本要问「过没过」就读这一个字段；`ok`、`status`、`state` 和退出码含义不变。
+   队列、两种合并预览和 `headline` 除了看自己原来的字段，也从它取依据，两边取更严的，所以正常跑完的输出只多这一个字段。
+   有意保留原样的：队列不要求证据（没有检查或审查仍算 `done`）；子智能体自己写或改过的测试跑出的检查，
+   在 `q accept` 里仍算数，改过已有测试的检查在自动合并里也仍算数。推测的（`soft`）结论显示为 `provisional`，不影响任何放行。
+   要「上一步过了才跑下一步」时，用 `assessment.why_stop(assessment, ok=回执的 ok)`，返回 `None` 或停下的理由。
    角色收据、`route` 和 `ccx show` 紧凑输出保留 `effort=auto → xhigh: <依据>`，列出难度分数与触发的 rubric 项或关键词依据。
    已失败的运行即使带提示也保留原状态和 `ok=false`；只有本来成功报 done 的运行才因预算变为 `stopped`，
    或因配额改派、审查不可用变为 `partial ok?`（也包括没有 error 字段的 `verdict=not-run`）。
