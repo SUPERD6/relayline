@@ -173,10 +173,10 @@ def lines_between(fh, start: int, end: int, whole_first: bool = False) -> list[s
     return data.decode("utf-8", "replace").splitlines()
 
 
-def rfind_back(fh, end: int, deadline: float, needles: tuple[bytes, ...], wanted=None) -> int | None:
-    """The start of the last line before `end` (at most SCAN back) holding one of the needles and, when `wanted`
-    is given, for which wanted(line) is true."""
-    lo = max(0, end - SCAN)
+def rfind_back(fh, end: int, deadline: float, needles: tuple[bytes, ...], wanted=None, floor: int = 0) -> int | None:
+    """The start of the last line before `end` (at most SCAN back, not before `floor`) holding one of the needles
+    and, when `wanted` is given, for which wanted(line) is true."""
+    lo = max(floor, end - SCAN)
     pos, carry = end, b""
     while pos > lo:
         check(deadline)
@@ -184,8 +184,9 @@ def rfind_back(fh, end: int, deadline: float, needles: tuple[bytes, ...], wanted
         fh.seek(start)
         buf = fh.read(pos - start) + carry
         lines = buf.split(b"\n")
-        carry = lines[0] if start > 0 else b""
-        body = lines[1:] if start > 0 else lines
+        whole = start == floor                          # a line begins here; anywhere else the first piece is cut
+        carry = b"" if whole else lines[0]
+        body = lines if whole else lines[1:]
         at = start + len(buf)                           # end of the line looked at; walks back line by line
         for line in reversed(body):
             line_start = at - len(line)
@@ -322,16 +323,23 @@ def _hook_input() -> dict:
     def read():
         # os.read, not sys.stdin.buffer.read: a thread left waiting in the buffered reader holds its lock, and
         # interpreter shutdown then dies with "could not acquire lock for <stdin>" (non-zero exit, no hook output)
+        got: list = []
         try:
-            fd, got = sys.stdin.fileno(), []
+            fd = sys.stdin.fileno()
             while sum(map(len, got)) < (1 << 20):
                 chunk = os.read(fd, 65536)
                 if not chunk:
                     break
                 got.append(chunk)
-            box.append(b"".join(got))
+                try:                                    # whole JSON already: a tool that keeps stdin open
+                    json.loads(b"".join(got).decode("utf-8-sig"))
+                    break
+                except ValueError:
+                    continue
         except Exception:  # noqa: BLE001
             pass
+        finally:
+            box.append(b"".join(got))
 
     t = threading.Thread(target=read, daemon=True)
     t.start()
@@ -417,6 +425,15 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
     return ""
 
 
+def _repo_top(d: Path) -> Path | None:
+    """The nearest folder upward holding `.git` (a few stats, no git process), or None."""
+    d = Path(d).resolve()
+    for x in (d, *d.parents):
+        if (x / ".git").exists():
+            return x
+    return None
+
+
 def start_line(me: str | None, folders: list[Path], p, skip: bool = False) -> str:
     """`notice` for the session-start hook: '' when switched off, for a sub-agent, or on any failure (noted, never
     raised). `skip`: a handoff or relay notice already covers it; nothing is shown, the stop is marked as seen."""
@@ -425,6 +442,9 @@ def start_line(me: str | None, folders: list[Path], p, skip: bool = False) -> st
     try:
         if not me or not known(me) or os.environ.get("CCX_ROLE") == "subagent" or not on(p):
             return ""
+        folders = [x for x in folders if x]
+        if folders:                                     # the repository's top too: a session begun there counts
+            folders.append(_repo_top(folders[0]))
         text = notice(me, list(dict.fromkeys(x.resolve() for x in folders if x)), p)
         return "" if skip else text
     except hookbudget.Exhausted:

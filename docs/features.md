@@ -632,7 +632,8 @@ only says where its sessions for a folder are and where the last turn stands (a 
 adapter, see `ccx/agents/_template.py`). Claude Code and Codex have readers; a tool without one is skipped, and a new
 tool needs only its reader (a test registers a made-up third tool that way). `ccx handoff --from-transcript` still
 reads only Claude Code and Codex. Checked on synthetic session files only: a real usage-limit stop of
-either tool has not been read yet, and a session in another worktree of the same repository is not found.
+either tool has not been read yet, and a session in another worktree of the same repository is not found; a terminal
+opened from inside the other tool's own session (a window its shell started) counts as started by it, so no notice.
 
 **Swallowed hook errors are counted.** A step of `ccx turn`, `ccx mem delta` or `ccx lead --hint` that fails and is
 skipped, and damaged records a hook skips, add one line to `ccx/hook-errors.jsonl` in the hub: time, hook command,

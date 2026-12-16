@@ -110,20 +110,31 @@ def _prompt(line: bytes) -> bool:
     return "[Request interrupted by user" not in raw and bool(_user_text(raw))
 
 
+def _work_line(line: bytes) -> bool:
+    e = tk.parse_line(line.decode("utf-8", "replace"))
+    return isinstance(e, dict) and e.get("type") == "assistant" and state([line.decode("utf-8", "replace")])["work"]
+
+
 def read(f: Path, size: int, deadline: float) -> dict:
-    """The file's last TAIL bytes; when they hold no request and could still lead to a notice, the last request
-    further back (at most SCAN), for the quote and the turn's key."""
+    """The file's last TAIL bytes; when they hold no request and the turn is not already settled (finished, waiting
+    on the person, stopped by them), the last request further back (at most SCAN), for the quote and the turn's key,
+    and whether the turn did any work between that request and the tail."""
     with open(f, "rb") as fh:
         start, lines = tk.tail(fh, size)
         st = state(lines)
-        if start and not st["ask"] and (st["turn"] is None or tk.verdict(st) is not None):
+        if start and not st["ask"] and st["turn"] in (None, "open", "stopped"):
             at = tk.rfind_back(fh, start, deadline, (b'"user"',), _prompt)
             if at is not None:
-                first = state(tk.lines_between(fh, at, min(at + tk.WINDOW, start), True))
+                end = min(at + tk.WINDOW, start)
+                first = state(tk.lines_between(fh, at, end, True))
                 if first["ask"]:
-                    st.update(ask=first["ask"], key=first["key"])
+                    work = st["work"] or first["work"]
                     if st["turn"] is None and first["turn"] is not None:
                         st = state(lines, first)
+                    st.update(ask=first["ask"], key=first["key"], work=work or st["work"])
+                    if not st["work"] and st["turn"] in ("open", "stopped") and end < start:
+                        st["work"] = tk.rfind_back(fh, start, deadline, (b'"tool_use"',), _work_line,
+                                                   floor=end) is not None
         return st
 
 

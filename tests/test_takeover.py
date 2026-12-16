@@ -282,6 +282,45 @@ class TestCodexToClaude(Base):
             self.assertNotIn("claude's session", self.delta("codex", env={var: "1"}))
         self.assertIn(STOPPED_CLAUDE, self.delta("codex"))
 
+    def test_a_long_turn_ending_on_the_limit_quotes_its_request_and_is_shown_once(self):
+        """The end mark is in the tail, the turn's start and request are not (#1208 second review)."""
+        big = [{"type": "response_item", "payload": {"type": "function_call", "name": "shell",
+                                                     "arguments": json.dumps({"cmd": "x" * 3000})}}] * 400
+        f = self.codex(codex_lines(*big, cwd=self.cwd))
+        out = self.delta("claude")
+        self.assertIn(OPEN_CODEX, out)
+        self._append(f, [QUOTA_CODEX])
+        self.assertNotIn("codex's session", self.delta("claude"))           # the same turn: once
+
+    def test_a_long_turn_seen_only_after_it_hit_the_limit_quotes_its_request(self):
+        big = [{"type": "response_item", "payload": {"type": "function_call", "name": "shell",
+                                                     "arguments": json.dumps({"cmd": "x" * 3000})}}] * 400
+        self.codex(codex_lines(*big, QUOTA_CODEX, cwd=self.cwd, ask="port the lexer"))
+        out = self.delta("claude")
+        self.assertIn(STOPPED_CODEX, out)
+        self.assertIn("port the lexer", out)
+
+    def test_work_before_the_tail_counts(self):
+        """The turn changed files early, then only read for longer than the tail."""
+        reads = [{"type": "response_item", "payload": {"type": "function_call", "name": "view_image",
+                                                       "arguments": json.dumps({"path": "x" * 3000})}}] * 200
+        self.codex(codex_lines(*WORK, *reads, *reads, QUOTA_CODEX, cwd=self.cwd))
+        self.assertIn(STOPPED_CODEX, self.delta("claude"))
+
+    def test_a_new_turn_after_a_full_window_is_not_taken_for_a_stop(self):
+        f = self.codex(codex_lines(*WORK, FULL_CODEX, DONE_CODEX, cwd=self.cwd), age=3 * HOUR)
+        self._append(f, [started("turn-2"), {"type": "event_msg", "payload": {"type": "user_message",
+                                                                              "message": "now the lexer"}}, *WORK])
+        out = self.delta("claude")
+        self.assertIn(OPEN_CODEX, out)
+        self.assertIn("now the lexer", out)
+
+    def test_the_slim_start_shows_it_too(self):
+        self.assertEqual(self.ccx("config", "set", "lead.slim_context", "true").returncode, 0)
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.assertIn(STOPPED_CODEX, self.delta("claude"))
+        self.assertNotIn("codex's session", self.delta("claude"))
+
     def test_peek_does_not_use_up_the_notice(self):
         self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
         self.assertIn(STOPPED_CODEX, self.delta("claude", "--peek"))
@@ -440,6 +479,26 @@ class TestClaudeToCodex(Base):
         self.assertIn(STOPPED_CLAUDE, out)
         self.assertIn("second ask: the lexer", out)
         self.assertNotIn("summary of the work", out)
+
+    def test_work_before_the_tail_counts(self):
+        """Edited early, then only read for longer than the tail; the window was closed."""
+        reads = [{"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": f"r{i}", "name": "Read", "input": {"file_path": "x" * 3000}}]}}
+                 for i in range(200)]
+        pad = [{"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": f"p{i}", "name": "Grep", "input": {"pattern": "y" * 3000}}]}}
+               for i in range(30)]
+        self.claude(claude_lines(*pad, *TOOL, *reads, ask="rename the module"))
+        out = self.delta("codex")
+        self.assertIn(OPEN_CLAUDE, out)
+        self.assertIn("rename the module", out)
+
+    def test_reading_only_beyond_the_tail_is_not_offered(self):
+        reads = [{"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": f"r{i}", "name": "Read", "input": {"file_path": "x" * 3000}}]}}
+                 for i in range(200)]
+        self.claude(claude_lines(*reads, ask="explain the module"))
+        self.assertNotIn("claude's session", self.delta("codex"))
 
     def test_started_by_codex_itself_is_not_offered(self):
         self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))

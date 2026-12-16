@@ -299,11 +299,11 @@ def cmd_mem(a) -> int:
         if not getattr(a, "full", False) and minimal_context_on(p):
             from ..relay_hint import pending_line
             from ..sync import minimal_memory_block
-            from .. import project, takeover
+            from .. import takeover
             relay = pending_line(Path.cwd(), a.as_, p)
             slim = [minimal_memory_block() if p.snapshot_external else "", relay]
             hints(slim, a.as_)
-            slim.append(takeover.start_line(a.as_, [Path.cwd(), project.find_root()], p, skip=bool(relay)))
+            slim.append(takeover.start_line(a.as_, [Path.cwd()], p, skip=bool(relay)))
             hints(slim, a.as_)             # saved before the notice is marked shown, as on the full path
             if not a.peek:
                 takeover.commit(p)

@@ -22,7 +22,10 @@ MAX_HEADERS = 40            # first lines read before giving up
 NOT_WORK = {"update_plan", "view_image", "web_search", "request_user_input", "list_mcp_resources",
             "list_mcp_resource_templates", "read_mcp_resource"}    # tool calls that change nothing
 ASK = {"request_user_input"}
-_MARKS = (b'"task_started"', b'"turn_started"', b'"task_complete"', b'"turn_complete"', b'"turn_aborted"')
+_STARTS = (b'"task_started"', b'"turn_started"')
+_MARKS = (*_STARTS, b'"task_complete"', b'"turn_complete"', b'"turn_aborted"')
+_WORK = (b'"function_call"', b'"custom_tool_call"', b'"local_shell_call"', b'"exec_command_end"', b'"patch_apply_end"',
+         b'"CommandExecution"', b'"FileChange"')
 
 
 def _files(home: Path, now: float) -> list[tuple[float, int, Path]]:
@@ -84,16 +87,18 @@ def state(lines: list[str], st: dict | None = None) -> dict:
         kind, typ = e.get("type"), pl.get("type")
         item = pl.get("item") if isinstance(pl.get("item"), dict) else {}
         if kind == "event_msg" and typ in ("task_started", "turn_started"):
-            st.update(turn="open", work=False, marks=True, final=None,
+            st.update(turn="open", work=False, marks=True, final=None, ask="", full=False,
                       key=str(pl.get("turn_id") or e.get("timestamp") or ""))
         elif kind == "event_msg" and typ in ("task_complete", "turn_complete"):
             st["marks"] = True
+            st["key"] = st["key"] or str(pl.get("turn_id") or "")
             if pl.get("error"):
                 st.update(turn="stopped", why=_why(pl["error"]))
             else:
                 st.update(turn="done", final=pl.get("last_agent_message"))
         elif kind == "event_msg" and typ == "turn_aborted":
             st["marks"] = True
+            st["key"] = st["key"] or str(pl.get("turn_id") or "")
             if pl.get("reason") == "budget_limited":
                 st.update(turn="stopped", why="quota")
             elif pl.get("reason") != "interrupted" and pl.get("error"):
@@ -156,27 +161,43 @@ def _why(err) -> str:
     return "quota" if re.search(r"usage_limit|spend_limit|budget_limit", info) or tk.looks_like_quota(info) else "error"
 
 
-def _mark(line: bytes) -> bool:
-    e = tk.parse_line(line.decode("utf-8", "replace"))
-    pl = e.get("payload") if isinstance(e, dict) else None
-    return isinstance(pl, dict) and e.get("type") == "event_msg" and pl.get("type") in (
-        "task_started", "turn_started", "task_complete", "turn_complete", "turn_aborted")
+def _mark(types):
+    def wanted(line: bytes) -> bool:
+        e = tk.parse_line(line.decode("utf-8", "replace"))
+        pl = e.get("payload") if isinstance(e, dict) else None
+        return isinstance(pl, dict) and e.get("type") == "event_msg" and pl.get("type") in types
+    return wanted
+
+
+_any_mark = _mark(("task_started", "turn_started", "task_complete", "turn_complete", "turn_aborted"))
+_start_mark = _mark(("task_started", "turn_started"))
+
+
+def _work_line(line: bytes) -> bool:
+    return state([line.decode("utf-8", "replace")])["work"]
 
 
 def read(f: Path, size: int, deadline: float) -> dict:
-    """The file's last TAIL bytes; when they hold no turn mark, the last mark further back (at most SCAN)."""
+    """The file's last TAIL bytes. When they hold no turn mark, or end a turn whose start (and request) they do
+    not hold, the last mark further back (at most SCAN); when that turn shows no work in what was read, a search for
+    work between its start and the tail."""
     with open(f, "rb") as fh:
         start, lines = tk.tail(fh, size)
         st = state(lines)
-        if start and not st["marks"]:
-            at = tk.rfind_back(fh, start, deadline, _MARKS, _mark)
-            if at is not None:
-                st = state(tk.lines_between(fh, max(0, at - tk.WINDOW), min(at + tk.WINDOW, start),
-                                            at - tk.WINDOW <= 0))
-                st = state(lines, st)
-            elif start > tk.SCAN and st["work"] and st["turn"] is None:
-                # the search stopped at SCAN, not at the file's start: one turn longer than SCAN, still going
-                st.update(turn="open", marks=True, key=tk.digest(f.name))
+        if not start:
+            return st
+        cut = st["marks"] and not st["ask"] and st["turn"] in ("open", "stopped")   # its end here, its start before
+        if st["marks"] and not cut:
+            return st
+        at = tk.rfind_back(fh, start, deadline, _STARTS if cut else _MARKS, _start_mark if cut else _any_mark)
+        if at is not None:
+            st = state(tk.lines_between(fh, max(0, at - tk.WINDOW), min(at + tk.WINDOW, start), at - tk.WINDOW <= 0))
+            st = state(lines, st)
+            if not st["work"] and st["turn"] in ("open", "stopped") and at + tk.WINDOW < start:
+                st["work"] = tk.rfind_back(fh, start, deadline, _WORK, _work_line, floor=at) is not None
+        elif not cut and start > tk.SCAN and st["work"] and st["turn"] is None:
+            # the search stopped at SCAN, not at the file's start: one turn longer than SCAN, still going
+            st.update(turn="open", marks=True, key=tk.digest(f.name))
         return st
 
 

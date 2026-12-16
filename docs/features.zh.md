@@ -295,7 +295,7 @@ git 状态；什么都不写，也不起模型）。同一轮只提示一次，�
 用户说「继续」时跑同一条命令。分两层：上面这些规则在 `ccx/takeover.py` 里只写一份；每一家只说明自己在这个文件夹的会话记录在哪、
 最后一轮停在哪（适配器里的 `takeover` 指向它的读取器，见 `ccx/agents/_template.py`）。现在 Claude Code 和 Codex 有读取器；
 没有读取器的一家直接跳过，接新的一家只加它的读取器（有测试注册一个编出来的第三家来验证）。`ccx handoff --from-transcript`
-仍只读 Claude Code 和 Codex。只在假会话记录上验过：两家真实的额度停记录都还没读过；同一仓库另一个 worktree 里的会话找不到。
+仍只读 Claude Code 和 Codex。只在假会话记录上验过：两家真实的额度停记录都还没读过；同一仓库另一个 worktree 里的会话找不到；从另一家会话里开出来的终端（它的命令行启动的窗口）算作被它启动，不提示。
 
 **钩子里吞掉的错误有计数。** `ccx turn`、`ccx mem delta`、`ccx lead --hint` 里某一步出错被跳过，或跳过了坏记录，
 会在 hub 的 `ccx/hook-errors.jsonl` 记一行：时间、钩子命令、步骤、异常类型名、条数；不记异常内容、记录内容或路径。
