@@ -258,6 +258,23 @@ def shown_root(cwd: str | None) -> Path | None:
     return home and shown_project(home)
 
 
+def _has_linked_worktrees(root: Path) -> bool:
+    """A main checkout with `git worktree add` folders that still exist (ccx's own write worktrees do not count).
+    Reads git's list under .git/worktrees; no git process."""
+    from .workspace import worktree_repo
+    try:
+        for entry in (root / ".git" / "worktrees").iterdir():
+            try:
+                marker = entry / (entry / "gitdir").read_text(encoding="utf-8").strip()   # that folder's .git file
+                if marker.is_file() and worktree_repo(marker.parent) is None:
+                    return True
+            except (OSError, ValueError):
+                continue
+    except OSError:                                    # no worktrees, or `root` is itself a linked one
+        pass
+    return False
+
+
 def scratch_roots(p: Paths) -> list[Path]:
     """Where tests and evaluations work: the system's temporary folder. None when the hub itself is in it (a
     throwaway hub, e.g. an A/B round's: there everything is scratch, so nothing is set apart)."""
@@ -271,7 +288,8 @@ def scratch_roots(p: Paths) -> list[Path]:
 
 
 def is_scratch(path: str | Path | None, roots: list[Path]) -> bool:
-    """A folder in the temporary folder or inside a project's .ccx folder (ccx's own trials): not real work."""
+    """A folder in the temporary folder, or inside a project's .ccx folder (ccx's own trials): not real work. A ccx
+    worktree is judged by its repository instead, so the .ccx/worktrees layout alone does not make it one."""
     if not path:
         return False
     c = _work_folder(str(path))
@@ -3297,12 +3315,15 @@ class UI:
             self.chats[nonce] = {"argv": argv, "root": root, "until": now + CHAT_TTL_S,
                                  **({"role_preview": role_preview} if role_preview else {})}
         hint = role_preview["mode_hint"] if role_preview else None
+        # one entry stands for the repository and its worktrees: say which of them a command goes to (#1174)
+        where = Path(argv[5]) if argv[4:5] == ["--cwd"] else root
+        main = argv[1] != "show" and where == root and _has_linked_worktrees(root)
         if hint and want.get("mode"):
             hint = {**hint, "source": "explicit", "why": "--mode given", "evidence": ""}
         return {"nonce": nonce, "argv": argv, "cmd": "ccx " + " ".join(json.dumps(x, ensure_ascii=False) for x in argv[1:]),
                 "estimate": "unknown" if argv[1] in ("run", "discuss") else 0, "ttl_s": CHAT_TTL_S,
                 **({"role": role_preview["role"], "brief": role_preview["brief"]} if role_preview else {}),
-                **({"mode_hint": hint} if hint else {}),
+                **({"mode_hint": hint} if hint else {}), **({"main_repo": root.name} if main else {}),
                 "demo": self.demo, "spends": argv[1] in ("run", "discuss")}
 
     def role_preview(self, root: Path, argv: list[str]) -> dict | None:

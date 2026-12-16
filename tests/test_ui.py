@@ -56,6 +56,7 @@ def linked_worktree(main: Path, name: str) -> Path:
     tree = main / ".claude" / "worktrees" / name
     tree.mkdir(parents=True)
     (tree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    (gitdir / "gitdir").write_text(f"{tree / '.git'}\n", encoding="utf-8")
     return tree
 
 
@@ -257,6 +258,38 @@ class TestData(Env):
         argv = ui._chat_words_argv(["review", "r1"], main, srv.reader)
         self.assertEqual(argv[argv.index("--cwd") + 1], str(linked.resolve()))
 
+    def test_the_chat_preview_says_when_it_runs_in_the_main_repository(self):
+        """A project with linked worktrees is one entry: before confirming, the person is told a command runs in the
+        main repository, not in a worktree; not said for a project without one."""
+        put_run(self.hub, "r-main", self.work, caller="codex", to="deepseek")
+        srv = ui.UI(self.p)
+        self.addCleanup(srv.httpd.server_close)
+        main, pid = self.work.resolve(), ui._pid(self.work)
+
+        def said(text="look around", at=srv, project=pid):
+            return at.prepare_chat({"project": project, "text": text}).get("main_repo")
+
+        self.assertIsNone(said())
+        own = linked_worktree(self.work, "own")          # ccx's own write worktree is not one of the person's
+        (self.work / ".git" / "worktrees" / "own" / "gitdir").write_text(
+            str(worktree_path(self.work, "r9", "inside") / ".git"), encoding="utf-8")
+        worktree_path(self.work, "r9", "inside").mkdir(parents=True)
+        (worktree_path(self.work, "r9", "inside") / ".git").write_bytes((own / ".git").read_bytes())
+        self.assertIsNone(said())
+        linked = linked_worktree(self.work, "feature")
+        put_run(self.hub, "r-linked", linked, caller="codex", to="deepseek")
+        for text in ("look around", "ccx discuss what next", "ccx say --to codex hello", "ccx review r-main"):
+            self.assertEqual(said(text), main.name, text)
+        self.assertIsNone(said("ccx review r-linked"))           # that one runs in the worktree of the run
+        self.assertIsNone(said("ccx show r-main"))
+        there = ui.UI(self.p, project=linked)                     # --project on a worktree runs there
+        self.addCleanup(there.httpd.server_close)
+        self.assertIsNone(said(at=there))
+        (linked / ".git").unlink()                                # removed, not pruned yet
+        self.assertIsNone(said())
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertIn('t("chat_in_main", {name: CHATPREP.main_repo})', js)
+
     def test_a_write_run_in_an_inside_worktree_still_waits(self):
         """#1198 item 4: with worktree.location = inside the run's folder is under <repo>/.ccx: it is the person's
         work, not one of ccx's trials."""
@@ -296,15 +329,21 @@ class TestServer(Env):
     def test_an_exception_stays_on_the_server(self):
         """#1177: the page gets a fixed line; the path and the traceback go to the server's own output."""
         path = str(self.work / "private-name.json")
-        for error, code in ((PermissionError(13, "denied", path), 500), (RuntimeError(f"broke at {path}"), 500),
-                            (FileNotFoundError(2, "gone", path), 404)):
+        fixed = "the local server could not handle this request: see the output of ccx ui"
+        for error, code, said in ((PermissionError(13, "denied", path), 500, fixed),
+                                  (RuntimeError(f"broke at {path}"), 500, fixed),
+                                  (FileNotFoundError(2, "gone", path), 404, "not found")):
             out = io.StringIO()
             with mock.patch.object(ui, "collect", side_effect=error), mock.patch.object(sys, "stderr", out):
                 status, _, body = get(self.srv, "/api/data", token=self.srv.token)
-            self.assertEqual(status, code, error)
+            self.assertEqual((status, json.loads(body)), (code, {"error": said}), error)
             self.assertNotIn("private-name", body)
             self.assertIn("private-name", out.getvalue())
             self.assertIn("Traceback", out.getvalue())
+        for error in (FileNotFoundError("no conversation for that project"), ValueError("bad project id")):
+            with mock.patch.object(ui, "collect", side_effect=error):    # ccx's own lines still reach the page
+                status, _, body = get(self.srv, "/api/data", token=self.srv.token)
+            self.assertEqual((status, json.loads(body)), (404, {"error": str(error)}))
 
     def test_token_and_host_are_checked(self):
         self.assertEqual(get(self.srv, "/api/data")[0], 403)                        # no token
