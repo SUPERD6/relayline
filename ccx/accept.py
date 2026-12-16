@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 from . import autonomy, ledger, queue as wq
+from .assessment import assess
 from .workspace import canonical, full_tree, run_check, worktree_repo
 
 FAILED_WHY = {
@@ -70,6 +71,13 @@ def evidence(rec: dict) -> str | None:
     return None
 
 
+def _assessment(p, it: dict | None) -> dict:
+    """#1134: {"assessment": ...} of the piece's run, read now (no fingerprint here: revision unknown); {} with no
+    run record."""
+    rec = _rec(p, (it or {}).get("run"))
+    return {"assessment": assess(rec)} if rec else {}
+
+
 def why_not(p, q: dict, it: dict | None, joint: bool, root: Path) -> str | None:
     """Why this piece cannot be accepted now, or None. joint: a --check is given here (it counts as evidence)."""
     if it is None:
@@ -112,7 +120,17 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path) -> str | None:
     branch, why = autonomy.run_branch(p, rec, Path(it["worktree"]), rec["run_id"])   # #384: what accept merges
     if not branch:
         return off_branch(p, it, why)
-    if not joint and not evidence(rec):
+    said = assess(rec)
+    if said["decision"] != "accepted" and (said["check"] in ("failed", "broken") or said["review"] == "issues"):
+        # #1134: a piece left `done` while its run's check failed or its review found issues (an item settled before
+        # these were read, or edited): only your verdict lands it, a --check given here does not
+        return (f"its run's check {said['check']}" if said["check"] in ("failed", "broken") else
+                "its run's review found issues") + (f": fix it (`ccx resume {rec['run_id']}`), or verify it ok "
+                                                    f"first (`ccx verify {rec['run_id']} --ok 1`)")
+    if not joint and not (evidence(rec) and (said["decision"] == "accepted" or said["review"] == "passed"
+                                             or said["check"] in ("passed", "self_checked", "weak"))):
+        # #1134: evidence() as before, and assessment.assess must say so too (a check it cannot read is none).
+        # A self-written or edited check stays evidence here, as before: an ordinary run
         return ("not verified: no check passed, no review passed and no verdict of yours; look at the diff and "
                 f"`ccx verify {rec['run_id']} --ok 1 --note \"...\"`, or give --check here")
     start = autonomy.upstream_start(p, rec)
@@ -494,7 +512,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     for i in asked:
         why = why_not(p, q, items.get(i), bool(check), root)
         if why:
-            out["refused"].append({"id": i, "why": why})
+            out["refused"].append({"id": i, "why": why, **_assessment(p, items.get(i))})
         else:
             ok_ids.append(i)
     # a piece waiting on another that is not accepted, and not landing here before it, cannot land first
@@ -532,7 +550,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         held = sorted(_upstream(q, i) & lost)
         if branch and not held:
             plan.append({"id": i, "run": items[i].get("run"), "branch": branch,
-                         "check": check or items[i].get("check")})
+                         "check": check or items[i].get("check"), **_assessment(p, items[i])})
             continue
         lost.add(i)                 # its worktree left its branch since why_not looked: never merge a None branch
         order.remove(i)
