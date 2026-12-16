@@ -185,6 +185,23 @@ class TestResume(Base):
         out = self.j("task", "resume", tid)
         self.assertEqual((self.models("codex"), self.rec(out["run_id"])["pinned"]), ([CHEAP], True))
 
+    def test_a_model_name_with_a_colon_survives_a_restart_and_a_resume(self):
+        name = "vendor/x:free"
+        tid = self.checkpoint("init", "--title", "long job", "--step", "part a")
+        for run_id, extra in (("20261216-000000-early", {"session_id": None, "task": tid, "step": 1}),
+                              ("20261216-000001-early", {"session_id": "th-killed"})):
+            d = self.hub / "ccx" / "runs" / run_id          # cut off before its first attempt was recorded
+            d.mkdir(parents=True)
+            (d / "brief.md").write_text("look at a.py", encoding="utf-8")
+            (d / "run.json").write_text(json.dumps({
+                "run_id": run_id, "to": "codex", "caller": "claude", "tier": "rung", "mode": "read",
+                "cwd": str(self.work), "attempts": [], "state": "running", "ok": False,
+                "first_rung": f"codex:{name}:low", "review_mode": "off", "pinned": True, "ts": 1, **extra}),
+                encoding="utf-8")
+        self.j("task", "resume", tid)
+        self.j("resume", "20261216-000001-early", "go on")
+        self.assertEqual(self.models("codex"), [name, name])
+
 
 # ---- actual_model ------------------------------------------------------------------------------------------------
 

@@ -148,6 +148,8 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
     if req.model:
         effort = req.effort or "medium"
         rung = f"{req.to}:{req.model}:{effort}"
+        if req.pinned:      # #917: one rung, the name as given (splitting the text would cut a model that holds ':')
+            return [{"agent": req.to, "model": req.model, "effort": effort, "lean": effort == "low", "rung": rung}]
         ladder = list((req.route or {}).get("ladder") or [])
         if not ladder and not (req.route or {}).get("role_fixed_model"):
             try:

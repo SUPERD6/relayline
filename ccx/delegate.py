@@ -958,6 +958,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             req.model, req.effort = last["model"], last.get("effort")
         elif not req.model and prev.get("first_rung"):     # cut off before its first attempt was recorded
             _, req.model, req.effort = prev["first_rung"].split(":", 2)
+            if req.pinned:      # a model name may hold ':' (openrouter's ':free'); the effort is the last part
+                req.model, req.effort = prev["first_rung"].split(":", 1)[1].rsplit(":", 1)
         if req.tier == "auto":
             req.tier = prev.get("tier", "T2")
 
