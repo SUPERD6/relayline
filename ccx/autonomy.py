@@ -14,6 +14,7 @@ does not repeat those, it only decides dispatching and the L2 merge."""
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from . import ledger, projects
@@ -162,6 +164,74 @@ def _repo_of(wt: Path) -> Path | None:
     from .workspace import canonical
     rc, common = _git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
     return canonical(common).parent if rc == 0 and common else None
+
+
+class Busy(Exception):
+    """#1212: another merge into the same working tree is under way; nothing was done."""
+
+
+def _landing_name(top: Path) -> str:
+    from .workspace import canonical
+    key = os.path.normcase(str(canonical(top)))
+    return "land-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16] + ".lock"
+
+
+LANDING_WAIT_S = 1.0       # only long enough to outlast a dry run's look (landing_busy), not another merge
+
+
+@contextmanager
+def landing(p: Paths, top: Path, what: str | None):
+    """#1212: one merge at a time into the branch checked out at `top` (a working tree's top folder): `ccx q accept`
+    (also the workbench's Merge button, which runs it) and `ccx autonomy merge --apply`. Without it, a second accept
+    saw the first one's merge while that one's joint check was still running, recorded it as accepted, and the first
+    then took it back. The OS lock of the ability table (ability._lock): the system lets go of it when the process
+    ends however it ends, so a killed holder never blocks later merges and no process id is ever trusted. Raises Busy
+    instead of waiting for the other one: a joint check can hold it for many minutes (check_timeout_sec), and what
+    the other one landed has to be judged again anyway. `what`: said to the one turned away; None for a look that
+    writes nothing of its own."""
+    from .ability import _lock
+    name = _landing_name(top)
+    held = ExitStack()
+    try:
+        held.enter_context(_lock(p, name=name, timeout=LANDING_WAIT_S if what else 0))
+    except TimeoutError:
+        raise Busy(_holder(p, name)) from None
+    who = p.state / (name + ".who")      # only told to the one turned away; the lock itself is the truth
+    with held:
+        if what:
+            try:
+                who.write_text(json.dumps({"pid": os.getpid(), "since": time.time(), "what": what}),
+                               encoding="utf-8")
+            except OSError:
+                pass
+        try:
+            yield
+        finally:
+            if what:
+                try:
+                    who.unlink()
+                except OSError:
+                    pass
+
+
+def landing_busy(p: Paths, top: Path) -> str | None:
+    """What landing() would say now, without keeping it (for a dry run); None when nothing holds it."""
+    try:
+        with landing(p, top, None):
+            return None
+    except Busy as e:
+        return str(e)
+
+
+def _holder(p: Paths, name: str) -> str:
+    try:
+        w = json.loads((p.state / (name + ".who")).read_text(encoding="utf-8"))
+        about = (f" ({' '.join(str(w['what']).split())[:120]}, process {int(w['pid'])}, since "
+                 f"{time.strftime('%H:%M:%S', time.localtime(float(w['since'])))})")
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        about = ""
+    return (f"another merge into this project is under way{about} (另一个验收或合并正在进行): nothing was done here; "
+            "wait until it has finished, then look again. When no ccx is running any more, its hold went with it")
 
 
 def protected(repo: Path, branch: str, patterns: list[str]) -> bool:
@@ -399,7 +469,24 @@ def _failed(m: dict) -> str:
 def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: list | None = None,
           apply: bool = False) -> dict:
     """L2: merge run `run_id`'s worktree branch (ccx/<run_id>; ccx/<first run_id> for a resume, #374) into the
-    branch the project is on, if every condition holds. Dry run unless apply. Any condition that fails is listed and nothing is merged."""
+    branch the project is on, if every condition holds. Dry run unless apply. Any condition that fails is listed and nothing is merged.
+    With apply, all of it is one landing() (#1212): not beside a `ccx q accept` into the same branch."""
+    from .workspace import worktree_repo
+    if apply:
+        wt = Path(ledger.load_run(p, run_id).get("cwd") or "")
+        repo = _repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
+        if repo is not None:
+            try:
+                with landing(p, repo, f"ccx autonomy merge {run_id} --apply"):
+                    return _merge(p, run_id, info, cfg, rules, apply)
+            except Busy as e:
+                return {"run_id": run_id, "branch": f"ccx/{run_id}", "merged": False, "can_merge": False,
+                        "why_not": [f"{e}; nothing was committed or merged: "
+                                    + _retry(run_id, "once it has finished", "等它结束后重新合并这次运行就行")]}
+    return _merge(p, run_id, info, cfg, rules, apply)
+
+
+def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | None, apply: bool) -> dict:
     from .workspace import worktree_repo
     cfg = cfg if cfg is not None else load_config(p)
     st = settings(cfg)
