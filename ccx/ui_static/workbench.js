@@ -157,14 +157,21 @@
     version_unknown:["没法核对现在的文件是不是检查过的那一版。验收前请写下你核对了什么。","Cannot tell whether the files now are the checked version. Write what you checked."]
   };
   // Which half of a verdict was written: never a command to finish it (the item may point at another run now).
+  // Said by what really changed: a `ccx q done` typed meanwhile on a piece already "done" changes only its verdict.
   function halfWritten(i) {
     const run = String(i?.run_id ?? "?"), bound = i?.bound ? String(i.bound) : "";
-    if (bound && bound!==run)
-      return t("条目现在指向另一次运行 "+bound+"，这次的决定只记在运行 "+run+" 上，没有改队列。请刷新后再看。",
-               "The queue item now points at another run, "+bound+"; this verdict is recorded on run "+run+" only and the queue was not changed. Refresh and look again.");
-    const status = i?.status ? String(i.status) : t("（未知）","(unknown)");
-    return t("队列条目的状态已被改成 "+status+"，没有覆盖它；这次的决定只记在运行 "+run+" 上。请刷新后再看。",
-             "The queue item's status was changed to "+status+" meanwhile and was not overwritten; this verdict is recorded on run "+run+" only. Refresh and look again.");
+    const changed = Array.isArray(i?.changed) ? i.changed : [];
+    const only = t("这次的决定只记在运行 "+run+" 上，没有改队列。请刷新后再看。",
+                   "this verdict is recorded on run "+run+" only and the queue was not changed. Refresh and look again.");
+    if (i?.gone) return t("条目已经不在队列里了；","The queue item is no longer in the queue; ")+only;
+    if ((changed.includes("run") || changed.includes("live")) && bound && bound!==run)
+      return t("条目现在指向另一次运行 "+bound+"；","The queue item now points at another run, "+bound+"; ")+only;
+    if (changed.includes("status"))
+      return t("条目的状态已被改成 "+String(i?.status ?? "?")+"，没有覆盖它；",
+               "The queue item's status was changed to "+String(i?.status ?? "?")+" and was not overwritten; ")+only;
+    const what = changed.includes("verdict") ? t("别处已给过决定","a verdict was given elsewhere") :
+                 changed.includes("worktree") ? t("工作树变了","its worktree changed") : t("别处改过它","it was changed elsewhere");
+    return t("条目在这期间被改过（"+what+"）；","The queue item was changed meanwhile ("+what+"); ")+only;
   }
   const writeError = e => {
     if (e.message==="queue_not_updated") return halfWritten(e.info);
@@ -431,8 +438,9 @@
         "Accept: what you checked"+(r.status==="unverified" ? " (required: no passed check)" : " (optional)")+". Return: what should change (required)."));
     hint.id = "draftHint"; input.setAttribute("aria-describedby","draftHint draftError");
     // the version as recorded now: a preview in between may have moved it on
+    // a draft already removed (written, or discarded) starts again from the record as it is now
     const save = () => drafts.set(r.key,{text:input.value, reason:$("reason")?.value || "",
-                                         revision:drafts.get(r.key)?.revision || draft.revision});
+                                         revision:drafts.get(r.key)?.revision || (detail?.key===r.key ? detail : r).revision});
     input.oninput = save;
     box.append(field,input,hint);
     if (draft.text && draft.revision!==r.revision)

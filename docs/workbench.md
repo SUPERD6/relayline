@@ -72,13 +72,16 @@ comparisons, at the preview or at the confirmation, could not be made, the write
 to preview again. It also refuses while a `ccx q run` is working on the item's queue. A board reply is checked once more
 inside the board's own lock. After writing it reads the records back; when it cannot, the page says it cannot tell
 whether the write happened and to look at the records (`ccx show`, `ccx board`) first, and it never retries. When
-the run's verdict was written and its queue piece changed meanwhile, it says which half was written: the piece now
-points at another run, or its status was changed and was not overwritten. It offers no command to finish it (`ccx q
+the run's verdict was written and its queue piece changed meanwhile, it says which half was written, by what really
+changed: the piece now points at another run; its status was changed (and was not overwritten); it was changed in
+another way (a verdict given elsewhere, say a `ccx q done` typed meanwhile on a piece already done, or a different
+worktree); or it is no longer in the queue. It offers no command to finish it (`ccx q
 done` would verify whatever run the piece points at now): refresh and look. That half write is also logged.
 
 What is not covered: a `ccx verify` typed in a terminal at the same moment as a workbench confirmation is not held
 off (only other workbench windows are). Each write adds one line to `<hub>/ccx/ui-actions.jsonl` (what and which
-record; not the text).
+record; not the text). That line is best effort: when it cannot be written, a write that was read back is still
+reported as written (the answer carries `logged: false`).
 
 ## Read a status
 

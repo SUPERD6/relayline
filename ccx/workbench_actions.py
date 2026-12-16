@@ -251,11 +251,17 @@ class Clerk:
             raise Refused("workspace_changed")
         return self._verdict(entry, job)
 
-    def _log(self, what: dict) -> None:
-        log = self.p.state / "ui-actions.jsonl"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with open(log, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"ts": time.time(), "workbench": what, "via": "ui"}, ensure_ascii=False) + "\n")
+    def _log(self, what: dict) -> bool:
+        """One line in ui-actions.jsonl, after the records themselves are written and read back. Best effort: a log
+        that cannot be written never turns a confirmed write into an unknown one (False, and the receipt says so)."""
+        try:
+            log = self.p.state / "ui-actions.jsonl"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with open(log, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"ts": time.time(), "workbench": what, "via": "ui"}, ensure_ascii=False) + "\n")
+            return True
+        except OSError:
+            return False
 
     def _reply(self, entry: workbench.Entry, job: dict) -> dict:
         row = entry.row
@@ -278,10 +284,11 @@ class Clerk:
                 "thread": row["thread"]}
         if len(back) != 1 or any(back[0].get(k) != v for k, v in want.items()):
             raise Unconfirmed("board read back")
-        self._log({"action": "reply", "id": sent["id"], "reply_to": row["message_id"], "to": row["to"],
-                   "chars": len(job["text"])})
+        logged = self._log({"action": "reply", "id": sent["id"], "reply_to": row["message_id"], "to": row["to"],
+                            "chars": len(job["text"])})
         return {"ok": True, "action": "reply", "key": row["key"], "delivery": "recorded",
-                "posted": {k: sent.get(k) for k in ("id", "thread", "to", "reply_to", "ts")}}
+                "posted": {k: sent.get(k) for k in ("id", "thread", "to", "reply_to", "ts")},
+                **({} if logged else {"logged": False})}
 
     def _verdict(self, entry: workbench.Entry, job: dict) -> dict:
         """What `ccx verify` writes, and for a queue piece what `ccx q done` adds, in the same order."""
@@ -293,14 +300,18 @@ class Clerk:
         if item:
             with queue._lock(root):
                 now = queue.load(root)["items"].get(item["id"]) or {}
-                if any(now.get(k) != item.get(k) for k in ("run", "live", "status", "verdict", "worktree")):
+                changed = [k for k in ("run", "live", "status", "verdict", "worktree") if now.get(k) != item.get(k)]
+                if changed:
                     # No command to finish it: `ccx q done` verifies the run the item is bound to now, which may be
-                    # another one, and would write this verdict again without its note.
+                    # another one, and would write this verdict again without its note. `changed` names what moved
+                    # (a `ccx q done` typed meanwhile on a piece already "done" changes only its verdict); an empty
+                    # `now` is a piece no longer in the queue.
                     self._log({"action": job["action"], "run_id": rid, "queue_id": item["id"], "ok": ok,
                                "partial": True})
                     raise Unconfirmed("the run's verdict is written; the queue item changed meanwhile and was not",
-                                      code="queue_not_updated", queue_id=item["id"], run_id=rid,
-                                      status=now.get("status"), bound=workbench._bound_run(now) or None)
+                                      code="queue_not_updated", queue_id=item["id"], run_id=rid, changed=changed,
+                                      gone=not now, status=now.get("status"),
+                                      bound=workbench._bound_run(now) or None)
                 fields = {"status": "done" if ok else "failed", "verdict": ok, **({"why": None} if now.get("why") else {})}
                 queue._append(root, {"ev": "update", "id": item["id"], **fields})
             out["closed_parents"] = queue.close_parents(root)
@@ -313,5 +324,5 @@ class Clerk:
                 or saved.get("reason") != job["reason"] or event.get("ok") is not ok or event.get("soft")
                 or (item and (settled.get("verdict") is not ok or settled.get("status") != ("done" if ok else "failed")))):
             raise Unconfirmed("verdict read back")
-        self._log({"action": job["action"], "run_id": rid, "queue_id": row.get("queue_id"), "ok": ok})
-        return {**out, "ts": saved.get("ts")}
+        logged = self._log({"action": job["action"], "run_id": rid, "queue_id": row.get("queue_id"), "ok": ok})
+        return {**out, "ts": saved.get("ts"), **({} if logged else {"logged": False})}

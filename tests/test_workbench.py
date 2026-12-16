@@ -1002,13 +1002,14 @@ def test_the_tree_comparison_has_a_time_limit_and_ends_git_and_its_filter(tmp_pa
     _git(root, "config", "filter.slow.clean", f'"{exe}" "{path}"')
     (root / ".gitattributes").write_text("*.txt filter=slow\n", "utf-8")
     (root / "a.txt").write_text("one\n", "utf-8")
+    subprocess.run([sys.executable, "-c", "pass"], check=True)      # a cold interpreter start is not the filter's time
     made, real_mkdtemp = [], tempfile.mkdtemp
     monkeypatch.setattr(tempfile, "mkdtemp", lambda *a, **kw: made.append(real_mkdtemp(*a, **kw)) or made[-1])
     t0 = time.monotonic()
-    assert workspace.full_tree(root, timeout=2) is None
+    assert workspace.full_tree(root, timeout=5) is None
     took = time.monotonic() - t0
-    print(f"full_tree(timeout=2) returned None after {took:.1f} s")
-    assert took < 12 and seen.is_file()
+    print(f"full_tree(timeout=5) returned None after {took:.1f} s")
+    assert took < 20 and seen.is_file()          # 5 s, then at most about 5 s for the tree to end: far below the 30 s
     pids = [int(x) for x in seen.read_text("utf-8").split()]
     deadline = time.monotonic() + 5
     while any(pid_alive(x) for x in pids) and time.monotonic() < deadline:
@@ -1058,15 +1059,15 @@ def test_a_spent_confirmation_cleared_later_never_reads_as_unwritten(tmp_path, d
     assert e.value.code == "stale"                                      # "look at the records", not "nothing written"
 
 
-def _half_written(tmp_path, desk, clerk, monkeypatch, **move):
+def _half_written(tmp_path, desk, clerk, monkeypatch, move):
     root = tmp_path / "work"
     row = _queued(desk, root)
     preview = clerk.prepare(_job(row))
-    real = verdicts.verify
+    real, load = verdicts.verify, queue.load
 
     def verify_then_move(*a, **kw):          # another process changes the piece between the two writes
         out = real(*a, **kw)
-        queue.update(root, "q1", **move)
+        move(root)
         return out
 
     monkeypatch.setattr(verdicts, "verify", verify_then_move)
@@ -1074,7 +1075,7 @@ def _half_written(tmp_path, desk, clerk, monkeypatch, **move):
         clerk.confirm({"nonce": preview["nonce"]})
     assert e.value.code == "queue_not_updated"
     assert ledger.load_run(desk.p, "receipt")["verdict"]["ok"] is True
-    assert queue.load(root)["items"]["q1"].get("verdict") is None
+    assert (load(root)["items"]["q1"].get("verdict"), load(root)["items"]["q1"].get("note")) != (True, "read the result")
     logged = [json.loads(x)["workbench"] for x in (desk.p.state / "ui-actions.jsonl").read_text("utf-8").splitlines()]
     assert logged[-1] == {"action": "accept", "run_id": "receipt", "queue_id": "q1", "ok": True, "partial": True}
     # No command to finish it by hand: `ccx q done` would verify whatever run the piece points at now.
@@ -1083,22 +1084,102 @@ def _half_written(tmp_path, desk, clerk, monkeypatch, **move):
 
 
 def test_a_verdict_written_while_its_queue_piece_moved_to_another_run_says_so(tmp_path, desk, clerk, monkeypatch):
-    info = _half_written(tmp_path, desk, clerk, monkeypatch, run="later")
-    assert (info["queue_id"], info["run_id"], info["bound"]) == ("q1", "receipt", "later")
+    info = _half_written(tmp_path, desk, clerk, monkeypatch, lambda root: queue.update(root, "q1", run="later"))
+    assert (info["queue_id"], info["run_id"], info["bound"], info["changed"]) == ("q1", "receipt", "later", ["run"])
 
 
 def test_a_verdict_written_while_its_queue_piece_changed_status_says_so(tmp_path, desk, clerk, monkeypatch):
-    info = _half_written(tmp_path, desk, clerk, monkeypatch, status="failed")
+    info = _half_written(tmp_path, desk, clerk, monkeypatch, lambda root: queue.update(root, "q1", status="failed"))
     assert (info["queue_id"], info["run_id"], info["status"], info["bound"]) == ("q1", "receipt", "failed", "receipt")
+    assert info["changed"] == ["status"] and info["gone"] is False
 
 
-def test_the_page_offers_no_command_for_a_half_written_verdict():
+def test_a_verdict_given_in_a_terminal_meanwhile_is_not_called_a_status_change(tmp_path, desk, clerk, monkeypatch):
+    # The piece is already "done" and waits for a verdict; `ccx q done q1 --ok 1` typed meanwhile sets its verdict only.
+    info = _half_written(tmp_path, desk, clerk, monkeypatch, lambda root: queue.update(root, "q1", verdict=True))
+    assert (info["changed"], info["status"], info["gone"]) == (["verdict"], "done", False)
+
+
+def test_a_verdict_written_while_its_queue_piece_left_the_queue_says_so(tmp_path, desk, clerk, monkeypatch):
+    real = queue.load
+
+    def without_q1(root):
+        q = real(root)
+        return {**q, "items": {k: v for k, v in q["items"].items() if k != "q1"}}
+
+    info = _half_written(tmp_path, desk, clerk, monkeypatch,
+                         lambda root: monkeypatch.setattr(queue, "load", without_q1))
+    assert (info["gone"], info["status"], info["bound"]) == (True, None, None)
+
+
+def test_a_half_written_verdict_still_says_so_when_its_log_line_cannot_be_written(tmp_path, desk, clerk, monkeypatch):
+    root = tmp_path / "work"
+    row = _queued(desk, root)
+    preview = clerk.prepare(_job(row))
+    real = verdicts.verify
+
+    def verify_then_move(*a, **kw):
+        out = real(*a, **kw)
+        queue.update(root, "q1", run="later")
+        _no_log(monkeypatch)
+        return out
+
+    monkeypatch.setattr(verdicts, "verify", verify_then_move)
+    with pytest.raises(Unconfirmed) as e:
+        clerk.confirm({"nonce": preview["nonce"]})
+    assert e.value.code == "queue_not_updated" and e.value.info["bound"] == "later"
+
+
+def _no_log(monkeypatch):
+    real = open
+
+    def refuse(f, *a, **kw):
+        if str(f).endswith("ui-actions.jsonl"):
+            raise PermissionError(13, "read-only", str(f))
+        return real(f, *a, **kw)
+
+    monkeypatch.setattr("builtins.open", refuse)
+
+
+def test_a_written_verdict_and_reply_stay_confirmed_when_the_log_cannot_be_written(tmp_path, desk, clerk, monkeypatch):
+    root = tmp_path / "work"
+    _run(desk.p, root, check={"passed": True})
+    asked = board.post(root, "codex:aa", "all", "@person which file?", "topic")
+    accept = clerk.prepare(_job(_find(desk, run_id="receipt")))
+    reply = clerk.prepare(_job(_find(desk, source="message"), "reply", "the second one"))
+    _no_log(monkeypatch)
+    out = clerk.confirm({"nonce": accept["nonce"]})
+    assert (out["ok"], out["logged"]) == (True, False) and ledger.load_run(desk.p, "receipt")["verdict"]["ok"] is True
+    out = clerk.confirm({"nonce": reply["nonce"]})
+    assert (out["ok"], out["logged"]) == (True, False) and board.entries(root)[-1]["reply_to"] == asked["id"]
+
+
+def _said(infos):
+    """halfWritten from the page, run by node with the Chinese wording, for each answer from the server."""
+    import subprocess
     js = (Path(workbench_actions.__file__).parent / "ui_static" / "workbench.js").read_text("utf-8")
-    said = js[js.index("function halfWritten("):js.index("const writeError")]
-    said += next(x for x in js.splitlines() if "queue_not_updated:[" in x)
-    said += js[js.index("queue_not_updated:["):].splitlines()[1]
-    assert "ccx" not in said and "info.cmd" not in js and "info?.cmd" not in js
-    assert "e.message===\"queue_not_updated\") return halfWritten(e.info)" in js
+    fn = js[js.index("  function halfWritten("):js.index("  const writeError")]
+    code = "const t=(zh,en)=>zh;\n" + fn + "\nconsole.log(JSON.stringify(" + json.dumps(infos) + ".map(halfWritten)));"
+    out = subprocess.run([shutil.which("node"), "-e", code], capture_output=True, text=True, encoding="utf-8")
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_the_page_says_which_half_by_what_really_changed():
+    base = {"queue_id": "q1", "run_id": "r1", "gone": False}
+    rebound, status, verdict, tree, gone = _said([
+        {**base, "changed": ["run"], "status": "done", "bound": "r2"},
+        {**base, "changed": ["status"], "status": "failed", "bound": "r1"},
+        {**base, "changed": ["verdict"], "status": "done", "bound": "r1"},
+        {**base, "changed": ["worktree"], "status": "done", "bound": "r1"},
+        {**base, "changed": [], "gone": True, "status": None, "bound": None}])
+    assert "现在指向另一次运行 r2" in rebound and "只记在运行 r1 上" in rebound
+    assert "状态已被改成 failed" in status
+    assert "别处已给过决定" in verdict and "状态" not in verdict
+    assert "工作树变了" in tree and "状态" not in tree
+    assert "条目已经不在队列里了" in gone
+    assert all("刷新" in x and "ccx" not in x for x in (rebound, status, verdict, tree, gone))
 
 
 def test_a_reply_expiring_while_waiting_for_the_lock_is_not_written(tmp_path, desk, clerk, monkeypatch):
