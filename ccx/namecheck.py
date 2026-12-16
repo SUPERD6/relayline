@@ -45,6 +45,8 @@ import time
 import tokenize
 from pathlib import Path
 
+from .printed import spaced
+
 MODES = ("warn", "fail", "off")
 
 _BUILTINS_FIXED = frozenset("""
@@ -371,6 +373,7 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
             return {**out, "skipped": f"the change could not be read: {failed[0]}"}
     per = rv._per_file(diff)
     repo = Path(snap.get("repo") or cwd)
+    base = rv.diff_base(repo, snap) if snap.get("base") else None     # the one review.changes() diffed against
     notes, skips, unread = [], [], 0                      # notes: could not be checked; skips: by design
     for n in names:
         if not n.endswith(".py"):
@@ -390,7 +393,7 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
                 notes.append(f"{n}: {e.strerror or type(e).__name__}")
                 unread += 1
             continue
-        old = rv._git(repo, "show", f"{snap['base']}:{key}") if snap.get("base") else ""
+        old = rv._git(repo, "show", f"{base}:{key}") if base else ""
         if old:
             lines = set(per.get(n) or per.get(key) or [])
             if not lines:
@@ -461,8 +464,19 @@ def as_check(nc: dict, cmd: str | None) -> dict:
 
 
 def brief_note(nc: dict | None) -> str:
-    """For the reviewer: weak evidence, to confirm or dismiss."""
-    if not nc or not nc.get("hits"):
-        return ""
-    return ("\nA static check (`ccx namecheck`, weak evidence: confirm by reading the code) found names that no "
-            "scope defines in the changed functions:\n" + "".join(f"- {line(h)}\n" for h in nc["hits"][:8]))
+    """For the reviewer: the hits, as weak evidence to confirm or dismiss, and what the check could not cover (the
+    same files a run's receipt tells of; not those skipped by design)."""
+    note = ""
+    if nc and nc.get("hits"):
+        note = ("\nA static check (`ccx namecheck`, weak evidence: confirm by reading the code) found names that no "
+                "scope defines in the changed functions:\n" + "".join(f"- {line(h)}\n" for h in nc["hits"][:8]))
+    missed = unchecked(nc)
+    if not missed:
+        return note
+    if "reason" in missed:
+        return (f"{note}\nThe static check (`ccx namecheck`) could not run on this change "
+                f"({spaced(missed['reason'])}), so it says nothing about it.\n")
+    more = missed["count"] - len(missed["files"])
+    return (f"{note}\nThe static check (`ccx namecheck`) could not check {missed['count']} changed file(s); it says "
+            "nothing about these, so read them:\n" + "".join(f"- {spaced(x)}\n" for x in missed["files"])
+            + (f"({more} more)\n" if more else ""))

@@ -35,10 +35,11 @@ def outline(text: str) -> str:
 
 
 def before_change(p, record: dict, cwd: Path, limit: int = 24000) -> str:
-    from .review import _git, is_test_file
+    from .review import _git, diff_base, is_test_file
     from .workspace import run_snapshot
     snap = run_snapshot(p, record)
-    base = (snap or {}).get("base") or record.get("review_interface_base")
+    # diff_base: with no commit at the start, `HEAD` is by now whatever the run itself committed (#1232)
+    base = diff_base(cwd, snap) if (snap or {}).get("base") else record.get("review_interface_base")
     if not base:
         return "Unknown: no pre-change Python interface available"
     root = Path((snap or {}).get("repo") or _git(cwd, "rev-parse", "--show-toplevel").strip() or cwd)
