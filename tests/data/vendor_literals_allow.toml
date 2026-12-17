@@ -436,15 +436,15 @@ why = "the last reply of a timed-out run, in each tool's own event shape"
 file = "ccx/ui.py"
 code = '''agent == 'claude''''
 kind = "own"
-why = "each tool's quota readings (two readers)"
-count = 4
+why = "each tool's quota readings (two readers) and the title and model read out of its own session file (_first_user_text, _claude_leads, _lead_of_session)"
+count = 3
 
 [[allow]]
 file = "ccx/ui.py"
 code = '''agent == 'codex''''
 kind = "own"
-why = "the wording of Codex's Windows sandbox error"
-count = 6
+why = "the wording of Codex's Windows sandbox error, its quota readings, and the title and model read out of its own rollout file"
+count = 5
 
 [[allow]]
 file = "ccx/wake.py"
@@ -552,8 +552,8 @@ why = "the demo page's made-up records"
 [[allow]]
 file = "ccx/ability.py"
 code = '''dict keys 'dsh''''
-kind = "later"
-why = "ability rows are kept under these tool names (the seed file's keys); could be made from each adapter's vendor, which changes the stored keys (the lead schedules it into #1199 step 4)"
+kind = "own"
+why = "old spellings of the seed file's tool keys (anthropic, openai, google, dsh); a tool added later keeps its adapter's vendor (one that shares a vendor already in the table, such as google, joins that row), as a test pins"
 
 [[allow]]
 file = "ccx/pipeline.py"
@@ -581,18 +581,6 @@ why = "the last reply of a timed-out Gemini CLI run, in its own event shape; an 
 count = 2
 
 [[allow]]
-file = "ccx/ui.py"
-code = '''('claude', 'codex', 'dsh')'''
-kind = "later"
-why = "the tools the page offers for the lead's chair (LEAD_NAMES, LEAD_LABEL); could follow can_lead (the lead schedules it into #1199 step 4)"
-
-[[allow]]
-file = "ccx/ui.py"
-code = '''dict keys 'claude', 'codex', 'dsh''''
-kind = "later"
-why = "the tools the page offers for the lead's chair (LEAD_NAMES, LEAD_LABEL); could follow can_lead (the lead schedules it into #1199 step 4)"
-
-[[allow]]
 file = "ccx/archive.py"
 code = '''agent == 'claude''''
 kind = "own"
@@ -617,53 +605,53 @@ count = 2
 file = "ccx/context_share.py"
 code = '''('claude', 'codex', 'deepseek')'''
 kind = "step4"
-why = "the shared working context reads each tool's own session files; step 4 (`sessions` field)"
+why = "the shared working context has one reader each for Claude Code, Codex and dsh (find, events, session id); a fourth tool needs the same three from its adapter: left for the next #1199 PR (it would add one adapter field), not done here"
 
 [[allow]]
 file = "ccx/context_share.py"
 code = '''agent == 'claude''''
 kind = "step4"
-why = "the shared working context reads each tool's own session files; step 4 (`sessions` field)"
+why = "the shared working context has one reader each for Claude Code, Codex and dsh (find, events, session id); a fourth tool needs the same three from its adapter: left for the next #1199 PR (it would add one adapter field), not done here"
 count = 2
 
 [[allow]]
 file = "ccx/context_share.py"
 code = '''agent == 'codex''''
 kind = "step4"
-why = "the shared working context reads each tool's own session files; step 4 (`sessions` field)"
+why = "the shared working context has one reader each for Claude Code, Codex and dsh (find, events, session id); a fourth tool needs the same three from its adapter: left for the next #1199 PR (it would add one adapter field), not done here"
 count = 2
 
 [[allow]]
 file = "ccx/context_share.py"
 code = '''agent == 'deepseek''''
 kind = "step4"
-why = "the shared working context reads each tool's own session files; step 4 (`sessions` field)"
+why = "the shared working context has one reader each for Claude Code, Codex and dsh (find, events, session id); a fourth tool needs the same three from its adapter: left for the next #1199 PR (it would add one adapter field), not done here"
 count = 2
 
 [[allow]]
 file = "ccx/context_share.py"
 code = '''agent in ('claude', 'codex')'''
 kind = "step4"
-why = "the shared working context reads each tool's own session files; step 4 (`sessions` field)"
+why = "the shared working context has one reader each for Claude Code, Codex and dsh (find, events, session id); a fourth tool needs the same three from its adapter: left for the next #1199 PR (it would add one adapter field), not done here"
 count = 2
 
 [[allow]]
 file = "ccx/context_share.py"
 code = '''caller == 'deepseek''''
 kind = "step4"
-why = "the shared working context reads each tool's own session files; step 4 (`sessions` field)"
+why = "the shared working context has one reader each for Claude Code, Codex and dsh (find, events, session id); a fourth tool needs the same three from its adapter: left for the next #1199 PR (it would add one adapter field), not done here"
 
 [[allow]]
 file = "ccx/context_share.py"
 code = '''caller not in ('claude', 'codex', 'deepseek')'''
 kind = "step4"
-why = "the shared working context reads each tool's own session files; step 4 (`sessions` field)"
+why = "the shared working context has one reader each for Claude Code, Codex and dsh (find, events, session id); a fourth tool needs the same three from its adapter: left for the next #1199 PR (it would add one adapter field), not done here"
 
 [[allow]]
 file = "ccx/context_share.py"
 code = '''dict keys 'dsh''''
 kind = "step4"
-why = "the shared working context reads each tool's own session files; step 4 (`sessions` field)"
+why = "the shared working context has one reader each for Claude Code, Codex and dsh (find, events, session id); a fourth tool needs the same three from its adapter: left for the next #1199 PR (it would add one adapter field), not done here"
 count = 4
 
 [[allow]]
@@ -680,12 +668,6 @@ why = "the parts of a turn and the cache breaks are parsed from each tool's own 
 count = 4
 
 [[allow]]
-file = "ccx/plan.py"
-code = '''spec['agent'] in ('codex', 'claude', 'gemini', 'dsh')'''
-kind = "step4"
-why = "plan.py is changed in step 4 (#1199 plan, part 1: a list like agents.NAMES, and the default other side)"
-
-[[allow]]
 file = "ccx/report.py"
 code = '''[('claude', 'lead'), ('claude', 'sub'), ('codex', 'lead'), ('codex', 'sub'), ('gemini', 'sub'), ('claude', 'builtin'), ('codex', 'builtin'), ('deepseek', 'sub'), ('other', 'sub')]'''
 kind = "own"
@@ -699,15 +681,9 @@ why = "the labels of those fixed streams, worded as before; another tool's label
 
 [[allow]]
 file = "ccx/skillstats.py"
-code = '''(('claude', claude_loads(claude_home, since)), ('codex', codex_loads(codex_home, since)))'''
-kind = "step4"
-why = "skill loads read from Claude Code's or Codex's conversations; step 4"
-
-[[allow]]
-file = "ccx/skillstats.py"
 code = '''dict keys 'claude', 'codex''''
-kind = "step4"
-why = "skill loads read from Claude Code's or Codex's conversations; step 4"
+kind = "own"
+why = "the two older positional arguments of stats() (claude_home, codex_home) are those tools' folders; every other tool is read in the folder its adapter names"
 
 [[allow]]
 file = "ccx/tokenflow.py"
@@ -723,47 +699,22 @@ why = "a Claude Code conversation whose files are gone is told by its own file l
 
 [[allow]]
 file = "ccx/ui.py"
-code = '''['claude', 'codex']'''
-kind = "step4"
-why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
-
-[[allow]]
-file = "ccx/ui.py"
-code = '''by not in ('claude', 'codex')'''
-kind = "step4"
-why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
-
-[[allow]]
-file = "ccx/ui.py"
-code = '''caller in ('claude', 'codex')'''
-kind = "step4"
-why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
-count = 2
-
-[[allow]]
-file = "ccx/ui.py"
 code = '''cli == 'codex''''
-kind = "step4"
-why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+kind = "own"
+why = "the page folds each tool's own log into live tokens (_fold_claude, _fold_codex, both in ui.py); a tool whose log it has no fold for shows no live tokens, not a zero"
 
 [[allow]]
 file = "ccx/ui.py"
 code = '''cli in ('codex', 'claude')'''
-kind = "step4"
-why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+kind = "own"
+why = "the live tokens and the run's own activity are read from these two logs' lines (_fold_*, reqstats.activity_event); another tool's file is found through its adapter but not parsed here, so its run shows the stream ccx kept"
 count = 2
 
 [[allow]]
 file = "ccx/ui.py"
 code = '''dict keys 'claude', 'codex''''
-kind = "step4"
-why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
-
-[[allow]]
-file = "ccx/ui.py"
-code = '''first.get('caller') in ('claude', 'codex')'''
-kind = "step4"
-why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+kind = "own"
+why = "the command that re-reads each tool's quota differs: Claude Code's is a probe, Codex's re-reads its own files"
 
 [[allow]]
 file = "ccx/usage.py"

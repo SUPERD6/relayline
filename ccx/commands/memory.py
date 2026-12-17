@@ -21,7 +21,7 @@ def cmd_handoff(a) -> int:
     root = project.find_root(here) or learn.cp_root(here)
     by = a.by or a.from_transcript or _caller(None)    # from a transcript, the old lead is the one handing off
     if by == "user" and not (getattr(a, "print", False) and not a.from_transcript):   # --print says what it needs
-        raise ValueError("say who hands off: --by claude|codex|gemini")
+        raise ValueError("say who hands off: --by " + "|".join(sorted(leads())))
     if getattr(a, "print", False):          # #1201: read-only, for a lead taking over a stopped session
         if not a.from_transcript:
             have = _installed_readable()

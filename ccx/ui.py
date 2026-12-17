@@ -85,7 +85,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
 
-from . import agents, board, leadview, printed
+from . import agents, board, leadview, printed, sessions
 from . import queue as wq
 from .config import Paths, claude_home, codex_home, load_config
 from .ledger import is_eval
@@ -381,23 +381,13 @@ def _fold_claude(state: dict, line: str) -> dict:
 
 
 def _session_file(rd: Reader, agent: str, sid: str) -> Path | None:
-    """The session file of `sid` under the agent's own folder (its adapter's home). Only Codex and Claude Code
-    sessions are read; the layout is each tool's own (see their adapters' session_files)."""
+    """The session file of `sid` under the agent's own folder (its adapter's home), found by the reader its adapter
+    names (`live_file`, else `session_file`); None for a tool whose reader does not find a file by its id (#1199)."""
     def search():
+        s = sessions.of(agent)
         home = agents.get(agent).home() if agent in agents.NAMES and agents.get(agent).home else None
-        if home is None:
-            return None
-        if agent == "codex":
-            root = home / "sessions"
-            from .usage import walk
-            hits = sorted(walk(root, f"rollout-*{sid}.jsonl"),   # newest last, a \\?\ prefix aside
-                          key=lambda f: Path(str(f).removeprefix("\\\\?\\")))
-        elif agent == "claude":
-            root = home / "projects"
-            hits = sorted(root.glob(f"*/{sid}.jsonl")) if root.exists() else []
-        else:
-            hits = []
-        return hits[-1] if hits else None
+        find = s and (s.live_file or s.session_file)
+        return find(sid, home) if find and home is not None else None
     return rd.find(f"{agent}:{sid}", search)
 
 
@@ -1009,7 +999,8 @@ def leads(rd: Reader, mine: set[str]) -> list[dict]:
 def _lead_of_session(rd: Reader, sid: str, caller: str | None) -> dict:
     """agent/model/title of the conversation that sent runs out (read once per session)."""
     def look():
-        for agent in ([caller] if caller in ("claude", "codex") else []) + ["claude", "codex"]:
+        readable = sorted(sessions.readable())              # claude, codex: the two whose files the page reads
+        for agent in ([caller] if caller in readable else []) + readable:
             f = _session_file(rd, agent, sid)
             if f:
                 model = _last_model(f) if agent == "claude" else ""
@@ -1022,7 +1013,7 @@ def _lead_of_session(rd: Reader, sid: str, caller: str | None) -> dict:
                                 continue
                             break
                 return {"agent": agent, "model": model, "title": _first_user_text(f, agent)}
-        return {"agent": caller if caller in ("claude", "codex") else None, "model": "", "title": ""}
+        return {"agent": caller if _can_lead(caller) else None, "model": "", "title": ""}
     return rd.every(f"lead:{sid}", 30, look)
 
 
@@ -1216,9 +1207,18 @@ def month_view(rd: Reader, wait: bool = True) -> dict | None:
 
 
 # ------------------------------------------------------------------ U7: who leads a project, and switching
-LEAD_NAMES = ("claude", "codex", "dsh")          # `ccx handoff --to` choices that can sit in the lead's chair
-LEAD_LABEL = {"claude": "b_cont_claude", "codex": "b_cont_codex", "dsh": "b_cont_dsh"}
 HANDOFFS_MAX = 50
+
+
+def _can_lead(name) -> bool:
+    """A tool whose own sessions ccx reads (the lead's name is shown as it was for Claude Code and Codex)."""
+    return name in sessions.readable()
+
+
+def _lead_names() -> tuple[str, ...]:
+    """`ccx handoff --to` choices that can sit in the lead's chair: the adapters that can lead (#1199), by name (the
+    page always listed claude, codex, dsh in that order)."""
+    return tuple(sorted(agents.leads()))
 
 
 def handoff_history(rd: Reader, root: Path) -> list[dict]:
@@ -1267,9 +1267,10 @@ def lead_switch(rd: Reader, root: Path, tasks: list[dict]) -> dict:
     `ccx handoff --to <it> --by <current> --cwd <project>` through the usual prepare / confirm (the server adds
     --from-transcript when the current lead's session file for this folder exists). No lead known: no buttons."""
     hist = handoff_history(rd, root)
-    cands = [(h["ts"], h["to"]) for h in hist if h["to"] in LEAD_NAMES]
+    names = _lead_names()
+    cands = [(h["ts"], h["to"]) for h in hist if h["to"] in names]
     cands += [(float(t.get("last") or t.get("asked") or 0), (t.get("lead") or {}).get("agent")) for t in tasks
-              if (t.get("lead") or {}).get("agent") in LEAD_NAMES]
+              if (t.get("lead") or {}).get("agent") in names]
     newest = max(cands, key=lambda c: c[0]) if cands else None
     current = newest[1] if newest else None
     # the periods come from the handoff records; a task led by someone else after the last handoff starts one more
@@ -1287,12 +1288,12 @@ def lead_switch(rd: Reader, root: Path, tasks: list[dict]) -> dict:
     # a handoff there only writes a demo file (as before #1199; dsh still only where installed)
     from .demo import is_demo
     shown = set(agents.auto_routed()) if is_demo(rd.p) else set()
-    targets = [a for a in LEAD_NAMES if a != current
+    targets = [a for a in names if a != current
                and (a in shown or rd.every(f"{a}-bin", 60, lambda a=a: _lead_ready(a)))]
     ctl = []
     if current:
         for i, a in enumerate(targets):
-            b = _btn(LEAD_LABEL[a], ["ccx", "handoff", "--to", a, "--by", current, "--cwd", str(root)],
+            b = _btn(f"b_cont_{a}", ["ccx", "handoff", "--to", a, "--by", current, "--cwd", str(root)],
                      "primary" if i == 0 else "")
             b["handoff"] = {"to": a, "by": current}
             ctl.append(b)
@@ -1740,7 +1741,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         first = shown[heads[0]]
         root = root_of(first)
         lead = _lead_of_session(rd, first["lead_session"], first.get("caller")) if first.get("lead_session") else \
-            {"agent": first.get("caller") if first.get("caller") in ("claude", "codex") else None, "model": "", "title": ""}
+            {"agent": first.get("caller") if _can_lead(first.get("caller")) else None, "model": "", "title": ""}
         pieces, hist, last = [], [], 0.0
         for head in heads:
             runs = sorted([rid for rid, h in chains.items() if h == head], key=lambda x: shown[x].get("ts") or 0)
@@ -1811,7 +1812,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     providers = set((cfg.get("providers") or {}).keys())
     week = [r for r in shown.values() if float(r.get("ts") or 0) >= now - 7 * 86400]   # a review is in its run's
     hard = [v for v in verdicts.values() if not v.get("soft")]
-    agents = sorted({pc["worker"] for pr in projects for t in pr["tasks"] for pc in _walk(t["pieces"])
+    workers = sorted({pc["worker"] for pr in projects for t in pr["tasks"] for pc in _walk(t["pieces"])
                      if pc.get("worker")} | {x["agent"] for x in current})
     from . import discuss, ways
     try:
@@ -1861,7 +1862,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         "billing": {"mode": billing["mode"]},
         "start": start_hint(),                   # what an empty overview tells a new user to do first
         "projects": projects, "running": running, "quota": quota_view(rd, quota_wait), "leads": current,
-        "agents": agents,
+        "agents": workers,
         "maps": maps, "measured_ref": measured_ref(rd),
         "discussions": talks, "conversations": convs[:CONV_PROJECTS_MAX], "track": track, "track_min": ways.MIN_JUDGED, "suggestions": sugs,
         "suggestions_total": n_sugs, "others": others, "others_total": len(quiet),
@@ -2564,7 +2565,7 @@ def handoff_argv(p: Paths, argv: list[str], by: str) -> tuple[list[str], str | N
     """The handoff button's argv, with `--from-transcript <current lead> --no-model` when that lead's session file for
     the project folder exists (the handoff is then assembled by code from it, never by a model: the page spends
     nothing); and that file, or None."""
-    if by not in ("claude", "codex") or "--cwd" not in argv:
+    if by not in sessions.readable() or "--cwd" not in argv:
         return argv, None
     i = argv.index("--cwd")
     root = Path(argv[i + 1])
@@ -2914,7 +2915,21 @@ def seed_run_visibility(p: Paths, run_ids: list[str] | None = None) -> None:
 
 # ------------------------------------------------------------------ the server
 def _static(name: str) -> bytes:
-    return (STATIC / name).read_bytes()
+    raw = (STATIC / name).read_bytes()
+    return _lead_strings(raw) if name == "strings.json" else raw
+
+
+def _lead_strings(raw: bytes) -> bytes:
+    """The page's strings; a tool that can lead and has no "continue with" label of its own gets one made from its
+    adapter's label, so its switch-lead button reads like the others (#1199). Unchanged when every one has it."""
+    strings = json.loads(raw)
+    lacking = [a for a in agents.leads() if f"b_cont_{a}" not in strings["en"]]
+    if not lacking:
+        return raw
+    for lang, said in (("en", "Continue with {}"), ("zh", "交给 {} 继续")):
+        for a in lacking:
+            strings[lang].setdefault(f"b_cont_{a}", said.format(agents.get(a).display()))
+    return json.dumps(strings, ensure_ascii=False).encode("utf-8")
 
 
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
