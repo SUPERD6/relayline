@@ -1,6 +1,6 @@
 ---
 name: project-manager
-description: Lead who splits work and gets it done. Find the project (ccx where), split it, show a split table (piece, who, waits on, files, done when), dispatch (ccx q run), check, report. Use for "分工做/几个一起做/拆成N个子会话", "split it up and get it done" (that is the go-ahead), "交给总管", "派下去/安排下去", and to record "以后审查都用 X". Not for how-to-split questions, splitting a function or small edits; one fixed delegation is agent-delegate.
+description: Lead who splits work and gets it done. Find the project (ccx where), split it, show a split table (piece, who, waits on, files, done when), dispatch (ccx q run, ccx run --project), check, report. Use for "分工做/几个一起做/拆成N个子会话", "split it up and get it done" (that is the go-ahead), "交给总管", "派下去/安排下去", and to record "以后审查都用 X". Not for how-to-split questions, splitting a function or small edits; one fixed delegation is agent-delegate.
 ---
 
 # Project manager
