@@ -183,6 +183,13 @@ class TestRoleCommands(Env):
             assert "wins_here" not in out, out
             out = self.json("roles", "set", "review", "claude:auto", "--project")
             assert "before" not in out and "undo" not in out, out
+            assert "replaced a value" in out["note"] and text not in out["note"]        # gone, and said so
+
+    def test_unset_still_works_and_says_how_to_undo_when_the_settings_cannot_be_read(self):
+        self.json("roles", "set", "review", "claude:auto")
+        with mock.patch("ccx.roles.load_config", side_effect=PermissionError("settings")):
+            out = roles.set_role(Paths(self.hub), self.work, "review", None)
+        assert (out["before"], out["undo"]) == ("claude:auto", "ccx roles set review claude:auto")
 
     def test_undo_for_a_value_a_shell_would_read_otherwise_has_a_placeholder(self):
         self.json("roles", "set", "review", "claude:a$b:auto")

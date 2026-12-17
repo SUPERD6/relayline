@@ -234,7 +234,11 @@ def _told(p: Paths, name: str, value: str | None, before, cwd: Path, project: bo
     passed on only when it is a role assignment, not any words."""
     def said(v) -> bool:
         try:
-            return len(v) <= 200 and bool(parse(v, load_config(p)))
+            cfg = load_config(p)
+        except (OSError, ValueError):       # `unset` does not need the settings: only a provider of one's own does here
+            cfg = {}
+        try:
+            return len(v) <= 200 and bool(parse(v, cfg))
         except (TypeError, ValueError):
             return False
     flag = " --project" if project else ""
@@ -247,6 +251,8 @@ def _told(p: Paths, name: str, value: str | None, before, cwd: Path, project: bo
         if said(before):
             out["before"] = before
             out["undo"] = f"ccx roles set {name} {before if printed.word(before) == before else '<before>'}{flag}"
+        else:
+            out["note"] = "it replaced a value that is not a role assignment (not shown); ccx keeps no copy of it"
     elif value is not None:
         out["undo"] = f"ccx roles unset {name}{flag}"
     if not project:
