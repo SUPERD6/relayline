@@ -109,7 +109,13 @@ class TestStop(StopEnv):
         self.assertEqual((out["stopped"], out["state"]), (False, "finished"))
         self.assertFalse((self.run_dir(run_id) / "stop.request").exists())
 
-    def test_parent_gone_stop_closes_the_record_itself(self):
+    def _parent_gone_stop(self, readable):
+        """A run whose ccx is gone and whose sub-agent still runs, then `ccx stop` (#1240, #1272). readable: the start of
+        the process is readable and matches the record (ended with its tree); else it cannot be read (macOS, which has no
+        reader, or a failed read: runners.proc_start is None): the number is only named, nothing is ended. Both run
+        on every system: the readers are patched in this process (a ccx started as a process could not be told to)."""
+        import socket
+        from unittest import mock
         dead = subprocess.Popen([sys.executable, "-c", "pass"])
         dead.wait()
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], **group_flags())
@@ -117,27 +123,45 @@ class TestStop(StopEnv):
             run_id = "20261025-000000-dead"
             d = self.run_dir(run_id)
             d.mkdir(parents=True)
-            import socket
-            from ccx.runners import proc_start
-            start = proc_start(child.pid)        # as on_start records it; #1233: without it the number is not ended
+            start = "nt:fake-start" if readable else None   # `nt:` is compared as text on any system (_start_matches)
             ledger.write_record(d, {"run_id": run_id, "to": "codex", "state": "running", "attempts": [],
                                     "session_id": "thread-x", "pid": child.pid, "ccx_pid": dead.pid,
                                     "host": socket.gethostname(), **({"pid_start": start} if start else {}),
                                     "child": "python.exe" if sys.platform == "win32" else "python", "ts": time.time()})
-            out = stop(Paths(self.hub), run_id, wait=1)
-            self.assertEqual((out["stopped"], out["kind"], out["killed"]), (True, "user_stopped", bool(start)))
-            self.assertIn("gone", out["closed_by"])
-            if start:
-                self.assertTrue(wait_for(lambda: child.poll() is not None, 10))
-            rec = self.record(run_id)
-            self.assertEqual((rec["state"], rec["kind"]), ("stopped", "user_stopped"))
-            self.assertEqual(len(self.ledger_rows(run_id)), 1)
-            out = stop(Paths(self.hub), run_id, wait=1)                 # again: nothing more happens
-            self.assertFalse(out["stopped"])
-            self.assertEqual(len(self.ledger_rows(run_id)), 1)
+            with mock.patch("ccx.runners.proc_start", lambda pid: start):
+                out = stop(Paths(self.hub), run_id, wait=1)
+                self.assertEqual((out["kind"], out["killed"]), ("user_stopped", readable), out)
+                self.assertIn("gone", out["closed_by"])
+                rec = self.record(run_id)
+                self.assertEqual((rec["state"], rec["kind"]), ("stopped", "user_stopped"))   # closed either way
+                if readable:
+                    self.assertTrue(out["stopped"])
+                    self.assertEqual(out["resume"], f"ccx resume {run_id}")
+                    self.assertNotIn("left_running", out)
+                    self.assertTrue(wait_for(lambda: child.poll() is not None, 10))
+                else:
+                    self.assertFalse(out["stopped"])         # a process that may be the sub-agent was left running
+                    self.assertNotIn("resume", out)
+                    self.assertEqual(out["left_running"],
+                                     {"pid": child.pid, "recorded_command": rec["child"], "ended": False})
+                    self.assertIn(f"process {child.pid} was still running", out["why"])
+                    self.assertIn("ends nothing", out["why"])
+                    self.assertIsNone(child.poll(), "ccx ended a process it could not identify")
+                self.assertEqual(len(self.ledger_rows(run_id)), 1)
+                out = stop(Paths(self.hub), run_id, wait=1)             # again: nothing more happens
+                self.assertFalse(out["stopped"])
+                self.assertEqual(len(self.ledger_rows(run_id)), 1)
         finally:
             if child.poll() is None:
+                kill_tree(child.pid)
                 child.kill()
+                child.wait()
+
+    def test_parent_gone_stop_closes_the_record_itself(self):
+        self._parent_gone_stop(readable=True)
+
+    def test_parent_gone_stop_with_unreadable_start_closes_the_record_and_ends_nothing(self):
+        self._parent_gone_stop(readable=False)
 
     def test_stop_as_it_finishes_keeps_the_result(self):
         # the stop request lands just as the sub-agent finished: its finished work is kept, nothing is lost
