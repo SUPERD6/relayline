@@ -130,6 +130,7 @@ class TestRun(Env):
         said = "must be 0 (no limit) or a positive amount"
         go = ("run", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low")
         for args in ((*go, "--max-usd", "inf", "--bg", "x"), ("resume", "some-run", "--max-usd", "inf", "x"),
+                     ("resume", "w-20261217-000000-abcd", "--max-usd", "inf"),        # a pipeline: its own branch
                      ("config", "set", "run.max_usd", "inf")):
             r = self.ccx(*args)
             self.assertNotEqual(r.returncode, 0, args)

@@ -81,8 +81,8 @@ def _preset(a, p) -> int:
         if not a.force and _refused_off(p, cfg, a, "ccx way"):
             return 0
     try:
-        cap = max_usd(a, cfg)                 # --max-usd, else [run] max_usd: the whole pipeline's cap; a bad one
-                                              # fails before anything starts
+        # --max-usd, else [run] max_usd: the whole pipeline's cap; a bad one fails before anything starts
+        cap = max_usd(a, cfg)
     except ValueError:
         if given or not a.dry_run:
             raise
