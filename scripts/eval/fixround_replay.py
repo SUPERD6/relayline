@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 NEW_FILE_CUT = 4000          # review.changes(): a new (untracked) file's text is cut to this many characters
 DIFF_HEAD = "## The change (git diff against the tree before it started"
 DIFF_END = "\n```\n\n## Checks"
+FENCED = re.compile(r"<<<ccx-ref (\w+)\n(.*?)\nccx-ref \1>>>", re.S)     # since #917: the diff in a reference block
 LABEL = re.compile(r"^eval-r5:(?P<tag>[^:]+):(?P<round>\d+):(?P<task>[^:]+):(?P<arm>[^:]+)$")
 
 
@@ -50,6 +51,11 @@ def extract_diff(prompt: str) -> tuple[str | None, bool]:
         return None, False
     head_end = prompt.find("\n", i)
     cut = "cut to" in prompt[i:head_end]
+    if prompt.startswith("<<<ccx-ref ", head_end + 1):
+        m = FENCED.match(prompt, head_end + 1)
+        if not m:
+            return None, cut
+        return ("" if m.group(2) == "(empty)" else m.group(2)), cut
     start = prompt.find("```diff\n", head_end)
     end = prompt.rfind(DIFF_END)
     if start < 0 or end < start:

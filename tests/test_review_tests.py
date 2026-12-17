@@ -2,6 +2,7 @@
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -129,7 +130,8 @@ class TestTestReview(Env):
                 mock.patch("ccx.delegate.run", side_effect=fake_run):
             review.review_run(req, Paths(self.hub), cfg, record, self.work, self.hub)
         expected = review.brief("r", req.brief, "done", "+x = 2\n", cfg["review"]["max_diff_chars"])
-        self.assertEqual(captured, [expected])
+        t = lambda b: re.sub(r"ccx-ref [0-9a-f]{8}", "ccx-ref T", b)       # the diff's end marker is random
+        self.assertEqual([t(b) for b in captured], [t(expected)])
 
     def test_same_vendor_explicitly_not_independent(self):
         rec = {"run_id": "r"}

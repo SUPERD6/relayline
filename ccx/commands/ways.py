@@ -42,9 +42,21 @@ def cost_lines(out: dict) -> list[str]:
             "a review fix."]
 
 
+def _max_diff(cfg: dict) -> tuple[int, str | None]:
+    """[review] max_diff_chars as the review of a plain `ccx run` reads it (review.py), 12000 when unset. A value that
+    is not a whole number falls back to 12000 and says so, instead of refusing to run (#934)."""
+    raw = (cfg.get("review") or {}).get("max_diff_chars", 12000)
+    try:
+        return int(raw), None
+    except (TypeError, ValueError):
+        return 12000, f"[review] max_diff_chars is {raw!r}, not a whole number: used 12000"
+
+
 def _preset(a, p) -> int:
-    """`ccx way --preset NAME` (experimental, #917): in this version it only previews who would do each stage."""
+    """`ccx way --preset NAME` (experimental, #917): the lineup first, then with --yes the stages one after another."""
+    import sys
     from .. import pipeline
+    from ..learn import task_kind
     # --risk keeps its "low" default (what `-h` shows), so "was it given" is read from the options typed
     clash = [flag for flag, given in (("--risk", "--risk" in getattr(a, "_explicit", set()) or a.risk != "low"),
                                       ("--with", a.with_ is not None)) if given]
@@ -59,25 +71,44 @@ def _preset(a, p) -> int:
         raise ValueError("give the task: ccx way --preset NAME \"...\" (or --brief-file)")
     cfg = load_config(p)
     if not a.dry_run:
-        from .delegation import _refused_off  # routing.mode=off, as for every other way
-        # with --force it would announce a delegation to stderr; nothing is delegated here either way
+        from .delegation import _refused_off, max_usd  # routing.mode=off, as for every other way
+        # with --force it would announce a delegation to stderr; that line is for `ccx run`, not for a preset
         if not a.force and _refused_off(p, cfg, a, "ccx way"):
             return 0
-        pipeline.load(cfg, a.preset)          # a mistyped preset is said now, not after the next version ships
-        _out({"preset": a.preset, "experimental": True, "ran": False,
-              "error": "running a preset is not built yet (it comes in a later change): nothing ran, $0",
-              "next": "add --dry-run to see who would do each stage"})
-        return 1
+        cap = max_usd(a, cfg)                 # [run] max_usd: the whole pipeline's cap; a bad one fails before anything
     lineup = pipeline.resolve(p, cfg, a.preset, cwd=Path(a.cwd).resolve() if a.cwd else Path.cwd().resolve(),
                               caller=_caller(a.caller))
-    out = pipeline.describe(p, lineup)
+    out = pipeline.describe(p, lineup, cfg)
     if not a.check:
-        out["notes"].append("no --check: nothing would be executed to verify the work, and the result would be "
-                            "UNVERIFIED; consider --check \"<test command>\"")
-    out["next"] = ("preview only: running a preset is not built yet" if lineup.ok else
-                   "fix the problems above; nothing can start as it is")
-    _out(out)
-    return 0 if lineup.ok else 1
+        out["notes"].append(pipeline.NO_CHECK)
+    docs = any(s.kind == "docs" for s in lineup.seats)
+    if a.dry_run:
+        if docs:
+            out["notes"].append(f"{pipeline.DOCS_LATER}: without --dry-run this preset is refused")
+        out["next"] = ("run it: the same command with --yes, after the person agreed to the cost" if lineup.ok
+                       else "fix the problems above; nothing can start as it is")
+        _out(out)
+        return 0 if lineup.ok else 1
+    why = (f"{pipeline.DOCS_LATER}; use a preset without one (e.g. code)" if docs else
+           "fix the problems above" if not lineup.ok else
+           "it needs the person's yes to the cost: ask, then run the same command with --yes" if not a.yes else "")
+    if why:
+        _out({**out, "ran": False, **({"needs_yes": True} if lineup.ok and not docs else {}),
+              "next": f"nothing ran, $0: {why}"})
+        return 1
+    max_diff, note = _max_diff(cfg)
+    print("\n".join([f"ccx way --preset {a.preset} (experimental), starting in {lineup.cwd}:"] +
+                    [f"  {s['stage']:<7} {s['who']:<32} from {s['from']}"
+                     + ("  [pays per token]" if s.get("pays_per_token") else "") for s in out["stages"]] +
+                    [f"  note: {n}" for n in out["notes"]]), file=sys.stderr, flush=True)
+    res = pipeline.run(p, cfg, lineup, brief, check=a.check, label=a.label or "", kind=task_kind("write", a.kind),
+                       max_usd=cap, max_diff=max_diff)
+    res["lineup"] = {k: out[k] for k in ("stages", "notes", "lead")}
+    if note:
+        res["note"] = note
+    _out(res)
+    human_tail(pipeline.receipt_lines(res))
+    return 0 if res.get("state") == "done" else 1
 
 
 def cmd_way(a) -> int:
@@ -107,14 +138,7 @@ def cmd_way(a) -> int:
         _out({**choice, "kind": kind, "next": "two_versions: ask the person, then run with --yes" if choice["needs_yes"]
               else "run the same command without --dry-run"})
         return 0
-    # [review] max_diff_chars as the review of a plain `ccx run` reads it (review.py), 12000 when unset. A value that
-    # is not a whole number falls back to 12000 and says so in out["note"], instead of refusing to run (#934)
-    raw = (cfg.get("review") or {}).get("max_diff_chars", 12000)
-    try:
-        max_diff, note = int(raw), None
-    except (TypeError, ValueError):
-        max_diff = 12000
-        note = f"[review] max_diff_chars is {raw!r}, not a whole number: used 12000"
+    max_diff, note = _max_diff(cfg)
     out = ways.run(p, brief, choice, cwd=Path(a.cwd).resolve() if a.cwd else Path.cwd().resolve(), check=a.check,
                    caller=caller, risk=a.risk, kind=kind, yes=a.yes, label=a.label or "", max_diff=max_diff)
     if note:
@@ -139,8 +163,9 @@ def register(sub) -> None:
                         "specified medium tasks only, it spent about 39x what one cheap model did, with no "
                         "significant gain in correctness; use `ccx run --review on`")
     w.add_argument("--preset", metavar="NAME", help="experimental, effect Unknown: a fixed pipeline from [presets] "
-                   "(built in: code = plan, build, review; full = also docs) instead of --risk / --with. This version "
-                   "only previews it: use with --dry-run")
+                   "(built in: code = plan, build, review; full = also docs) instead of --risk / --with; each stage "
+                   "keeps its agent, model and effort and a stage that does not pass stops it. Needs --yes; --dry-run "
+                   "shows who does each stage. A docs stage does not run yet")
     adv.add_argument("--kind", choices=["code", "read", "research", "write"])
     adv.add_argument("--with", dest="with_", metavar="A,B[,C]", help="who may take part, preferred first")
     w.add_argument("--check", help="acceptance command, run by the builder and again by ccx")

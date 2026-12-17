@@ -186,3 +186,36 @@ def test_r5_summary_keeps_tags_and_rounds_apart_with_mean_and_p75():
     assert s["by_tag"]["t2"]["ccx2"]["wall_p75"] == 1000 and s["by_tag"]["t2"]["ccx2"]["cps"] == 0.1
     assert s["arms"]["ccx2"]["wall_mean"] == 400.0 and s["arms"]["ccx2"]["wall_p75"] == 400
     assert r5.wall_stats([])["wall_med"] is None
+
+
+# a review prompt.md as ccx wrote it before #917 (the diff in a ```diff block), kept as it is: recorded runs still
+# have it
+OLD_PROMPT = """[ccx review of run r1] Review a change another agent made. Do not edit anything.
+
+## The task it was given
+t
+
+## What it says it did
+s
+
+## The change (git diff against the tree before it started)
+```diff
+--- a/m.py
++++ b/m.py
+@@ -1 +1 @@
+-x = 1
++x = 2
+
+```
+
+## Checks
+No acceptance command was given; nobody ran the tests for you.
+
+## Answer
+Status done."""
+
+
+def test_extract_diff_still_reads_the_old_format():
+    assert F.extract_diff(OLD_PROMPT) == ("--- a/m.py\n+++ b/m.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n", False)
+    cut = OLD_PROMPT.replace("started)", "started; cut to 10 characters, open the files for the rest)")
+    assert F.extract_diff(cut)[1] is True

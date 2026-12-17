@@ -115,6 +115,7 @@ class Request:
     not_agent: tuple[int, ...] = ()  # #1213 `ccx resume --not-agent PID` (repeatable): the person looked, not the sub-agent
     allowlist_note: dict | None = None  # #1059: set by first_plan only when security.allowed_models limits an agent
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
+    pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume
 
 
 def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
@@ -1143,9 +1144,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if req.review is None:
             req.review = prev.get("review_mode") or "auto"
         req.pinned = req.pinned or bool(prev.get("pinned"))
+        req.pipeline = req.pipeline or prev.get("pipeline")
         last = (prev.get("attempts") or [{}])[-1]
         if req.pinned and not req.effort:          # `resume --model` on a pinned run keeps its effort
-            req.effort = last.get("effort")
+            # also when it was cut off before its first attempt was recorded: then first_rung has it, as its last part
+            # (a model name may hold ':'), #1205 review item 3
+            first = str(prev.get("first_rung") or "")
+            req.effort = last.get("effort") or (first.rsplit(":", 1)[1] if first.count(":") >= 2 else None)
         if not req.model and last.get("model"):
             req.model, req.effort = last["model"], last.get("effort")
         elif not req.model and prev.get("first_rung"):     # cut off before its first attempt was recorded
@@ -1353,6 +1358,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "resume_chain": (int(prev.get("resume_chain", 0)) + 1) if prev and not cont and not req.side_message else 0,
         "forked_from_lead": bool(req.fork_lead), "ephemeral": req.ephemeral,
         **({"pinned": True, "actual_model": None} if req.pinned else {}),
+        **({"pipeline": req.pipeline} if req.pipeline else {}),
         # #1060: unpriced_cap reads these: the cap, and what the chain had before this run (as `_capped` compares)
         **({"max_usd_cap": req.max_usd, "max_usd_chain": [req.chain_usd, req.chain_unknown]}
            if req.max_usd is not None else {}),
@@ -1548,7 +1554,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             from .tiermodels import ladder
             sp = subagents.plan("codex", spec["model"], req.subagents, learn.known_quota(None, p), ladder(cfg))
             if req.pinned:
-                sp = {**sp, "model": None}       # its own sub-agents keep the pinned model too
+                # its own sub-agents are given the pinned model too, said out loud: without the key Codex picks their
+                # model itself, and ccx would not know which (#917, #1205 review item 1)
+                sp = {**sp, "model": spec["model"]}
             record.setdefault("subagent_plan", sp)
             if sp["threads"]:
                 perm += ["-c", f"agents.max_concurrent_threads_per_session={sp['threads']}"]
@@ -1923,7 +1931,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 prompt, session = first_prompt, None
                 i += 1
                 continue
-            why = learn.unrated_refusal(p, to, spec["model"], oc.error)
+            why = learn.unrated_refusal(p, to, spec["model"], oc.error, pinned=req.pinned)
             if why:                    # #841: no swap for a model ccx knows nothing about; say so, the CLI's words kept
                 oc = Outcome(**{**oc.__dict__, "error": why})
                 record["attempts"][-1]["error"] = record["model_refusal"] = oc.error

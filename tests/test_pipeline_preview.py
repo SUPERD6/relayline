@@ -375,11 +375,11 @@ class TestCommand(WayEnv):
         self.assertIn("allowed_models", out["problems"][0])
         self.nothing_ran()
 
-    def test_without_dry_run_nothing_runs_even_with_yes(self):
-        for extra in ((), ("--yes",)):
-            out = self.way("--preset", "code", *extra, "change x", code=1)
-            self.assertEqual(out["ran"], False)
-            self.assertIn("not built yet", out["error"])
+    def test_without_yes_nothing_runs(self):
+        # #917 PR C: with --yes it runs (tests/test_pipeline_run_917.py); without it, the lineup and $0
+        out = self.way("--preset", "code", "change x", code=1)
+        self.assertEqual(out["ran"], False)
+        self.assertIn("nothing ran, $0", out["next"])
         self.assertIn("unknown preset", self.way("--preset", "nope", "change x", code=3)["error"])
         self.nothing_ran()
 
