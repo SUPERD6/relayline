@@ -56,7 +56,7 @@ class TestDescriptions(unittest.TestCase):
     def test_project_manager_is_the_entry_for_split_and_do(self):
         d = desc("project-manager")
         for w in ("分工做", "几个一起做", "拆成N个子会话", "split it up and get it done", "go-ahead", "ccx q run",
-                  "split table"):
+                  "split table", "以后审查都用 X"):        # the last: recorded, not only promised (#1303)
             self.assertIn(w, d)
         for w in ("how-to-split questions", "splitting a function", "small edits"):    # the negatives, named
             self.assertIn(w, d)
