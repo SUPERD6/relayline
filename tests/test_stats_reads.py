@@ -167,7 +167,8 @@ class TestStatsReads(Env):
             for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
                 folder.feed(line)
             usage._add_folded(want_events, want_quota, folder.events, folder.quota, 0, set())
-        key = lambda e: (e["ts"], e.get("session", ""), e.get("window", ""))     # noqa: E731
+        # two rollouts can hold a quota sample of the same moment; which is read first is up to the file system (#1282)
+        key = lambda e: (e["ts"], e.get("session", ""), e.get("window", ""), e.get("used_percent", 0))  # noqa: E731
         self.assertEqual(sorted(events, key=key), sorted(want_events, key=key))
         self.assertEqual(sorted(quota, key=key), sorted(want_quota, key=key))
         self.assertTrue(events and quota)
