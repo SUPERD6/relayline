@@ -24,6 +24,7 @@
   let toastId, lastIndex = "", lastList = "", force = false;
   let idleOpen = false;                                 // projects with no recent task: folded into one line
   let job = null, saving = false;                       // the open preview; a confirmation on its way
+  let armed = null, marking = false;                    // "all seen": first click arms it for a few seconds; writing
   // by item key: the person's text; the last answer about it (its text a function, so it follows the language)
   const drafts = new Map(), notes = new Map();
   const t = (zh, en) => lang === "zh" ? zh : en;
@@ -107,8 +108,10 @@
     changed:["该任务或讨论已更新。请看最新记录。","This task or thread changed. Check the latest record."],
     token:["请从启动命令给出的完整本机链接重新打开。","Open the full local link from the launch command."],
     server:["本机服务读这条记录时出错。请刷新，或在命令行用 ccx show 查看。","The local service could not read this record. Refresh, or use ccx show."],
-    offline:["无法连接本机服务，显示的是上次记录。请刷新或重新启动工作台。","Cannot reach the local service. Showing the last snapshot. Refresh or restart."]
+    offline:["无法连接本机服务，显示的是上次记录。请刷新或重新启动工作台。","Cannot reach the local service. Showing the last snapshot. Refresh or restart."],
+    seen_write:["没能把位置写进本机的记录，标记没有变化。","Could not write the position on this machine. Nothing was marked."]
   };
+  const seenChanged = ["列表刚刚更新了。请看一眼新的内容，再点一次。","The list just updated. Look at it again, then press once more."];
   const errorText = e => t(...(Object.hasOwn(errors,e.message) ? errors[e.message] : errors.offline));
   async function request(path, body) {
     if (!token) throw Error("token");
@@ -219,16 +222,19 @@
   const projectOf = p => data.projects.find(proj => proj.key === p);
   const filterNames = () => ({
     all:[t("所有任务","All tasks"),"grid"], attention:[t("待我处理","Needs me"),"inbox"],
+    ...(filter === "away" || data?.tasks.some(r => r.changed && (!project || r.project === project)) ? {away:[t("离开后","Since last look"),"clock"]} : {}),
     running:[t("执行中","Running"),"work"], message:[t("消息","Messages"),"message"],
     review:[t("待验收","Awaiting review"),"review"], accepted:[t("已验收","Accepted"),"check"]
   });
   function matches(r,f) {
     if (f === "attention") return data.attention.includes(r.status);
+    if (f === "away") return !!r.changed;
     if (f === "message") return r.source === "message";
     if (f === "review") return ["review","unverified"].includes(r.status);
     return f === "all" || r.status === f;
   }
   function choose(p, f) {
+    clearTimeout(armed); armed = null;                 // a half-made "all seen" is for the view it was started in
     project = p; filter = f; $("query").value = ""; selected = ""; lastList = "";
     body.classList.remove("showMenu","showItem"); renderList(); $("tasks").scrollTop = 0;
     $("heading").focus();
@@ -285,9 +291,52 @@
     }
     $("projects").replaceChildren(all,...list);
   }
+  // #1257: what moved since this machine's last look, as small tags on a row (text only, never markup)
+  const tagNames = {
+    new:["新","New","blue"], decision:["决定变了","Decision changed","warm"], check:["检查变了","Check changed","warm"],
+    files:["文件变了","Files changed","warm"], unknown:["无法判断","Can't tell","bad"]
+  };
+  function tags(list) {
+    const box = span(null,"tags");
+    for (const what of list) if (Object.hasOwn(tagNames,what)) box.append(span(t(tagNames[what][0],tagNames[what][1]),"pill "+tagNames[what][2]));
+    return box;
+  }
+  function seenBar(rows) {
+    const bar = $("seenbar"), news = rows.filter(r => r.changed).length, bad = data.seen?.unreadable || [];
+    const state = project && bad.includes(project) ? "unreadable" : data.seen?.state;
+    const text = state === "ok" ? [news ? t(news+" 项在你上次查看后有变化","Changed since you last looked: "+news) : "",
+        !project && bad.length ? t(bad.length+" 个项目的上次位置读不出，没有标「新」。",bad.length+" project(s) have an unreadable last-look position and show nothing as new.") : ""].filter(Boolean).join(" ") :
+      state === "unreadable" ? t("上次看到的位置读不出来，按没记过处理，所以没有标「新」。","The saved last-look position could not be read, so it counts as never seen and nothing is marked new.") :
+      t("这台机器还没记过你上次看到哪，所以没有标「新」。","This machine has not recorded what you last saw, so nothing is marked new.");
+    bar.hidden = !rows.length || !text;
+    if (bar.hidden) return;
+    $("seentext").textContent = text;
+    const b = $("seenbtn");
+    b.disabled = marking;
+    b.textContent = armed ? t("再点一次确认","Press again to confirm") : t("都看过了","All seen");
+    b.title = t("只在本机记下现在的位置（"+(project ? "当前项目" : "全部项目")+"），不改任何任务。",
+                "Only records this moment on this machine ("+(project ? "this project" : "all projects")+"); no task changes.");
+    b.setAttribute("aria-label", b.textContent+" — "+b.title);
+  }
+  function seenClick() {
+    if (marking) return;
+    if (!armed) { armed = setTimeout(() => { armed = null; if (data) seenBar(data.tasks.filter(r => !project || r.project === project)); }, 5000); }
+    else { clearTimeout(armed); armed = null; markSeen(); }
+    seenBar(data.tasks.filter(r => !project || r.project === project));
+  }
+  async function markSeen() {
+    marking = true; seenBar(data.tasks.filter(r => !project || r.project === project));
+    try {
+      await request(api+"/seen",{generated:data.generated, project:project || null});
+      toast(t("已记下这个位置。","Position saved."));
+    } catch(e) {
+      toast(e.message === "changed" ? t(...seenChanged) : writeError(e, "seen"));
+    } finally { marking = false; refresh(true); }
+  }
   function renderList() {
     if (!data) return;
     const rows = data.tasks.filter(r => !project || r.project === project);
+    seenBar(rows);
     const q = $("query").value.trim().toLowerCase();
     const shown = rows.filter(r => matches(r,filter) && (!q || [r.title,r.worker,r.model,r.run_id,r.thread,r.queue_id,
       projectOf(r.project)?.name,projectOf(r.project)?.path].join(" ").toLowerCase().includes(q)));
@@ -314,6 +363,7 @@
           b.dataset.key = r.key; b.setAttribute("aria-current",r===active);
           const head = span(null,"rowtop"); head.append(badge(r.status),dom("time","",date(r.at)));
           b.append(head,dom("b","",r.title),span(projectOf(r.project).name+" · "+name(r.worker),"small"));
+          if (r.changed?.length) b.append(tags(r.changed));
           list.push(b);
         }
       }
@@ -604,7 +654,7 @@
     }
     const related = block(t("关联运行","Related runs"));
     for (const x of r.related) related.append(button(x.run_id+" · "+name(x.worker)+" · "+t(...statuses[x.status]),"outline",()=>{
-      filter="all"; project=r.project; $("query").value=""; selected=x.key; lastList=""; renderList();
+      clearTimeout(armed); armed = null; filter="all"; project=r.project; $("query").value=""; selected=x.key; lastList=""; renderList();
       history.replaceState(null,"","#task="+x.key);
     },"next"));
     if (r.related.length) b.append(related);
@@ -774,7 +824,7 @@
         if (initial && next.tasks.some(r=>r.key===initial[1])) body.classList.add("showItem");
         else if (initial) toast(t("未找到该任务，已显示当前列表。","That task is unavailable. Showing the current list."));
       }
-      const sig=JSON.stringify([next.projects,next.tasks]);
+      const sig=JSON.stringify([next.projects,next.tasks,next.seen]);
       const redraw=manual || !online || sig!==lastIndex;
       data=next; lastIndex=sig;
       if (redraw) shell();
@@ -789,6 +839,7 @@
     }
   }
   $("refresh").onclick=()=>refresh(true);
+  $("seenbtn").onclick=seenClick;
   $("commit").onclick=commit;
   $("cancel").onclick=()=>{ if (!saving) $("confirm").close(); };
   $("confirm").oncancel=e=>{ if (saving) e.preventDefault(); };          // Esc: like Cancel, never mid-write

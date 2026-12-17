@@ -9,7 +9,8 @@ that never appear in ccx records are outside this view.
 **Experimental.** It has been checked only on made-up data (the tests in `tests/test_workbench.py` and `ccx demo
 --workbench`), not on real projects over time. Three things on it write a record: **reply** to a board question,
 **accept** a delivery, **return** it. Each is previewed first and written on a second click, and none of them starts an
-agent or spends anything (see [Reply, accept, return](#reply-accept-return)). Everything else is read only.
+agent or spends anything (see [Reply, accept, return](#reply-accept-return)). The one other thing the page writes is
+your own last-look position (below), and only when you press **All seen**. Everything else is read only.
 
 ## Open the page
 
@@ -25,7 +26,7 @@ of `ccx`. The page listens on this machine only; its link carries an access toke
 `--workbench` is a live page only: for a snapshot use `ccx ui --export FILE` without it.
 
 Without `--workbench`, `ccx ui` is unchanged. With it, the server serves only the workbench: its own reads, a run's
-recorded diff, the page's heartbeat and its own two write requests (preview, confirm). It refuses every other request
+recorded diff, the page's heartbeat, its two write requests (preview, confirm) and the last-look write (below). It refuses every other request
 (the overview's buttons are not there), and it does not post run start and finish notes to project boards (the
 overview does), so on your own hub it writes only what you confirm. `ccx demo --workbench` writes its made-up data
 into the temporary demo folder, as `ccx demo` does, with two more pieces to practise accepting on; what you confirm
@@ -43,6 +44,19 @@ there is written in that folder too. The server stops on its own after the page 
 - **Right: the record.** Evidence shows the check command, exit status, review and the recorded diff. Handoff shows
   the working directory, session, related runs and a command to inspect the run. Usage separates this run's attempts
   from a recorded repair chain. Missing readings stay unknown; the API-equivalent cost is an estimate, not a bill.
+
+## What changed since you last looked
+
+The page remembers, per machine, what you last saw: `<hub>/ccx/desk-seen.json` (machine, then project, then three
+fingerprints per row: the decision, the check result and the changed files). A row is marked **New** (it did not exist
+then), **Decision changed**, **Check changed**, **Files changed** or **Can't tell** (a field could not be read), and a
+**Since last look** filter lists them. A heartbeat or a rewritten record is not news. **All seen** (press twice) records
+now, for the project you have open or for all of them; it records what the page showed, so a change that arrived after
+the last refresh stays new. Nothing marks anything new until something has been recorded: with no record, or a damaged
+one, the page says so instead of calling old work new. Nothing else writes it, except `ccx ui --changes --seen` after an
+assistant has shown you the list; `ccx ui --changes` alone only reads and prints at most 10 items as JSON. What you saw
+on another machine is not known here. Experimental, like the rest of the page; the same data checks as above, not yet
+used on a real hub.
 
 ## Reply, accept, return
 

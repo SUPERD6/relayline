@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import board, ledger, queue, runners, ui, workbench_history, workspace
+from . import board, desk_seen, ledger, queue, runners, ui, workbench_history, workspace
 from .assessment import assess
 from .workbench_history import parent as _parent
 
@@ -449,6 +449,7 @@ def collect(rd: ui.Reader, project: Path | None, days: float, now=None):
             one["progress"][k] += progress[k]
         for e in rows:
             e.row["project"], e.row["home"] = one["key"], str(root)        # home: where its queue and board are
+            e.row["marks"] = desk_seen.marks(e.row, e.record, e.end)       # #1257: what "seen since" compares
         entries.update((e.row["key"], e) for e in rows)
     projects = [{**one, "counts": dict(one["counts"])} for one in shown.values()]
     projects.sort(key=lambda p: (-p["last"], p["name"].casefold()))
@@ -458,18 +459,42 @@ def collect(rd: ui.Reader, project: Path | None, days: float, now=None):
 
 
 class Desk:
-    """What the workbench page reads: the index and one entry's detail. It never writes a file."""
+    """What the workbench page reads: the index and one entry's detail. It reads and never writes a record; the one
+    thing it writes is this machine's "last seen" position, and only when the person says so (`mark_seen`)."""
+
+    SNAPSHOTS = 6                                   # recent snapshots whose rows a "seen" may still name
 
     def __init__(self, p, project, days):
         self.p, self.project, self.days = p, project, days
         self.reader = ui.Reader(p, keep_last=False)     # a half-written record shows as unreadable, not old
         self.lock = threading.Lock()
         self.entries = {}
+        self.shown = {}                                 # generated -> the rows of that snapshot, as `mark` wants them
 
     def snapshot(self):
         with self.lock:
             index, self.entries = collect(self.reader, self.project, self.days)
+            judged, state, bad = desk_seen.judge(index["tasks"], *desk_seen.read(self.p))
+            index["tasks"] = [{**row, "changed": hit[0]} if hit else row for row, hit in judged]
+            index["seen"] = {"state": state, "unreadable": bad}
+            self.shown[index["generated"]] = desk_seen.groups_of(index["projects"], index["tasks"])
+            for old in sorted(self.shown)[:-self.SNAPSHOTS]:
+                del self.shown[old]
             return index
+
+    def mark_seen(self, generated, project=None):
+        """Move this machine's position to what the snapshot `generated` showed (every project, or just `project`):
+        not to what is on disk now, so a change that came in after the person looked stays news. LookupError when
+        that snapshot is gone or does not have that project."""
+        with self.lock:
+            if not isinstance(generated, (int, float)) or isinstance(generated, bool) or generated not in self.shown:
+                raise LookupError("changed")
+            groups = self.shown[generated]
+            if project is not None:
+                if project not in groups:
+                    raise LookupError("changed")
+                groups = {project: groups[project]}
+            return desk_seen.mark(self.p, groups, generated)
 
     def detail(self, key):
         with self.lock:

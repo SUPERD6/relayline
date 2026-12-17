@@ -1,6 +1,6 @@
 ---
 name: task-checkpoint
-description: Make 20+ minute tasks resumable after a quota cut, crash or closed window, and resume them: an "unfinished task" notice, "从断点继续/resume", or "继续" after switching Codex/Claude Code.
+description: Make 20+ minute tasks resumable after a quota cut or crash, and resume them ("unfinished task", "从断点继续", "继续" after switching tools). "我不在时怎么样了": `ccx ui --changes`.
 ---
 
 # Task checkpoint: never redo finished work
@@ -23,6 +23,16 @@ For a listed task, read **only** `cp brief <task>` (a few hundred tokens). Then:
 3. If that session can't continue (quota still out, other agent), start the step fresh
    from the brief + `git diff <last snapshot>`; uncommitted work is still in the tree.
 4. `retry after` shown for a quota stop → wait, or hand off only if delegation is authorized.
+
+## The person comes back and asks what happened ("我不在时怎么样了", "what's new in <project>")
+
+`ccx ui --changes [--project DIR] [--days N]` prints, as JSON, what is new since this machine's last look: a new piece,
+a check or the files that changed, a verdict (at most 10, with `total`, and the `ccx show ...` to open each). It only
+reads. If it says `baseline: none` or `unreadable` there is no usable record of the last look: say so, read the list by
+time, and do not call any of it new. Show the list to the person first; only then run `ccx ui --changes --seen`, which
+moves the position to now (so "new" is not used up before they have read it). It is kept per machine. If `total` is
+more than the items listed, say how many are left out: `--seen` leaves those as new. `open` is a command with `<cwd>`
+(and maybe `<thread>`): put the item's `cwd` (and `thread`) field there, in double quotes. Experimental: not yet used on a real hub.
 
 ## Switched tools mid-task (Codex <-> Claude Code)
 
