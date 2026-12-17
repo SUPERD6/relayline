@@ -261,6 +261,26 @@ def user_fixed_text(route: dict | None, given: dict | None) -> str | None:
     return f"user-fixed / 用户固定: {', '.join(items)}; automatic selection keeps them as given"
 
 
+def tier_for_difficulty(cfg: dict, kind: str, b: float) -> str | None:
+    """The tier difficulty `b` maps to by the [cold_start] bands (the table for `kind`, else `default`): the first of
+    T1..T3 whose bound `b` does not pass, else T4. None when there is no such table. Only reads the table; whether
+    routing.cold_start is switched on is for the caller (#426 uses it for the first rung, #1235 for an agent the price
+    table has no rows for, where nothing else maps a difficulty to a tier)."""
+    table = cfg.get("cold_start") or {}
+    bands = table.get(kind) if isinstance(table.get(kind), dict) else table.get("default")
+    if not isinstance(bands, dict):
+        return None
+    tier = COLD_START_TIERS[-1]
+    for t in COLD_START_TIERS:
+        try:
+            if t in bands and float(b) <= float(bands[t]):
+                tier = t
+                break
+        except (TypeError, ValueError):
+            continue                                  # a bad hand-edited bound is skipped, not fatal
+    return tier
+
+
 def cold_start(p: Paths, cfg: dict, spec: dict, route: dict, pk: dict, agents: list[str],
                max_esc: int = 1) -> dict | None:
     """Experimental, off unless routing.cold_start is on (#426). When task-routing has no learned outcome yet of this
@@ -305,20 +325,11 @@ def cold_start(p: Paths, cfg: dict, spec: dict, route: dict, pk: dict, agents: l
             return None
         cold_why = (f"judged by kind {kind}: no learned outcome of kind {kind} for {names}"
                     + (f" ({hist['other']} of other kinds)" if hist["other"] else ""))
-    table = cfg.get("cold_start") or {}
-    bands = table.get(kind) if isinstance(table.get(kind), dict) else table.get("default")
-    if not isinstance(bands, dict):
+    b = float(route["b"])
+    tier = tier_for_difficulty(cfg, kind, b)
+    if tier is None:
         route["cold_start"] = {"applied": False, "why": f"no [cold_start] table for {kind} or default"}
         return None
-    b = float(route["b"])
-    tier = COLD_START_TIERS[-1]
-    for t in COLD_START_TIERS:
-        try:
-            if t in bands and b <= float(bands[t]):
-                tier = t
-                break
-        except (TypeError, ValueError):
-            continue                                  # a bad hand-edited bound is skipped, not fatal
     agent = pk["agent"]
     if not (cfg.get("tiers") or {}).get(tier, {}).get(agent):
         route["cold_start"] = {"applied": False, "why": f"no tiers.{tier}.{agent} configured: task-routing's pick"}
@@ -380,7 +391,10 @@ def pick_reasons(route: dict | None, kw: dict, caller: str, given: dict | None) 
             why_agent += f"; {default} skipped: {why}; first eligible: {agent}"
     if quota and src == "task-routing":
         why_agent += f"; quota: {quota}"
-    tier_src = ("--tier" if given.get("tier") or src == "tier" else
+    b = route.get("b")
+    tier_src = ("difficulty b=%g through the [cold_start] bands (task-routing has no price rows for the agent)" % b
+                if route.get("unrated") and src == "tier" and not given.get("tier") and isinstance(b, (int, float))
+                else "--tier" if given.get("tier") or src == "tier" else
                 "keywords: " + "; ".join((route.get("why") or {}).get("reasons") or ["none matched"])
                 if isinstance(route.get("why"), dict) and "reasons" in route["why"] else "keywords")
     if given.get("model"):

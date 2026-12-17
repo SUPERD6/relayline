@@ -520,6 +520,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         return {"to": agent, "model": spec["model"], "effort": spec.get("effort") or default_effort(cfg, agent, "medium"),
                 "tier": "auto", "route": route}, route
     agents = None
+    named_tier = None
     if "b" in route and spec.get("tier", "auto") == "auto":
         agents = ((auto_agents(cfg, installed_agents()) or list(auto_routed()))
                   + cash_ready(p, cfg, spec.get("quota") or {})
@@ -534,6 +535,12 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
                 route["unrated"] = (f"task-routing has no price rows for {', '.join(agents)}: --to auto picks "
                                     "by tier instead of by difficulty")
                 agents = None
+        elif not learn.rated(p, agents):
+            # a named agent with no price rows (antigravity; dsh, rated under another name): task-routing cannot rank
+            # it, so it runs on the tier the difficulty maps to, with the model tiers.toml gives it there (#1235)
+            named_tier, route["unrated"] = _named_unrated_tier(cfg, to, learn.task_kind(spec.get("mode"),
+                                                               spec.get("kind")), route["b"])
+            agents = None
     if agents is not None:
         ranked = quota_candidates(p, cfg, agents, spec.get("quota"))
         route["quota_routing"] = ranked
@@ -604,8 +611,11 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
             return None, route
         return {"to": pk["agent"], "model": pk["model"], "effort": pk["effort"], "tier": "auto",
                 "route": route}, route
-    tier, why = _tier(spec.get("tier", "auto"), spec.get("brief", ""), int(spec.get("files") or 0))
-    route.update(source="tier" if spec.get("tier", "auto") != "auto" else "keywords", tier=tier)
+    if named_tier:
+        tier, why = named_tier, None
+    else:
+        tier, why = _tier(spec.get("tier", "auto"), spec.get("brief", ""), int(spec.get("files") or 0))
+    route.update(source="tier" if named_tier or spec.get("tier", "auto") != "auto" else "keywords", tier=tier)
     if why:
         route["why"] = why
     if tier == "T0" and not spec.get("force"):
@@ -639,6 +649,40 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
             or (allow is not None and target not in candidates)):
         target = ranked["eligible"][0]
     return {"to": target, "tier": tier, "route": route}, route
+
+
+def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str | None, str]:
+    """#1235: `--to <agent> --b N` for an agent task-routing has no price rows for. -> (tier, the line route.unrated
+    carries). The tier is the one the [cold_start] bands map `b` to; when tiers.toml gives the agent no model there
+    (or security.allowed_models does not list it) the nearest tier that has a listed one, a higher one first. None
+    (the tier then comes from the words of the task, as without --b) when there is no [cold_start] table or the agent
+    has no model in any tier: the run then says what to add (the hint of `plan.first_plan`). When every model it has
+    is left out by security.allowed_models: ModelNotAllowed, as for the agents task-routing ranks (#1059)."""
+    from ..agents import model_hint
+    from ..allowlist import ModelNotAllowed, predicate
+    from ..plan import COLD_START_TIERS, tier_for_difficulty
+    base = (f"task-routing has no price rows for {agent}: --to {agent} runs on the tier its difficulty b={b:g} maps "
+            "to ([cold_start] bands) instead of being ranked")
+    want = tier_for_difficulty(cfg, kind, b)
+    if want is None:
+        return None, (f"task-routing has no price rows for {agent} and there is no [cold_start] table to map "
+                      f"difficulty b={b:g} to a tier: --to {agent} picks a tier by the words of the task")
+    configured = {t: (cfg.get("tiers", {}).get(t) or {}).get(agent) for t in COLD_START_TIERS}
+    configured = {t: s["model"] for t, s in configured.items() if isinstance(s, dict) and s.get("model")}
+    if not configured:
+        return None, base + f"; tiers.toml gives {agent} no model{model_hint(agent)}"
+    allow = predicate(cfg)
+    usable = {t: m for t, m in configured.items() if allow is None or allow(agent, m)}
+    if not usable:
+        raise ModelNotAllowed(f"not delegated, not started: none of the models tiers.toml gives {agent} "
+                              f"({', '.join(dict.fromkeys(configured.values()))}) is in security.allowed_models; "
+                              "name a listed one with --model, or add one to the list")
+    at = COLD_START_TIERS.index(want)
+    tier = min(usable, key=lambda t: (abs(COLD_START_TIERS.index(t) - at), -COLD_START_TIERS.index(t)))
+    if tier == want:
+        return tier, f"{base}: {tier}"
+    why = ("security.allowed_models does not list it" if want in configured else "tiers.toml gives it no model there")
+    return tier, f"{base}: {want}, but {why}, so the nearest tier with a usable model, {tier}"
 
 
 PERSON_TO_NOTE = ("small enough that doing it yourself would be cheaper; delegated anyway because you named --to "

@@ -641,7 +641,7 @@ def _cmd_run(a) -> int:
 
 ROUTE_KEYS = ("source", "b", "rung", "p", "chain_p", "tier", "stale", "mode", "trial", "cheaper_self", "role",
               "role_effort_auto", "role_fallback", "why", "rubric", "difficulty", "role_effort_reason",
-              "strict_escalate", "self_first", "cold_start")
+              "strict_escalate", "self_first", "cold_start", "unrated")
 
 
 def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
@@ -1369,7 +1369,8 @@ def _route_summary(out: dict) -> list[str]:
     else:
         nxt = f"ccx run --tier {tier} \"<the task>\""
     return ([f"Tier: {tier} ({label})" + (f": {why}" if why else "")] + ([out["auto_note"]] if out.get("auto_note")
-                                                                         else []) + [f"Next: {nxt}"])
+                                                                         else [])
+            + ([out["unrated"]] if out.get("unrated") else []) + [f"Next: {nxt}"])
 
 
 @quota.reading_scope()
