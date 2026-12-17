@@ -470,6 +470,9 @@ def cmd_agents(a) -> int:
     rows = [{"agent": ad.name, "vendor": ad.vendor, "support": ad.support, "tested_version": ad.tested_version,
              "installed": bool(find_bin(ad.name)), **ad.capabilities(), "context_file": ad.context_file,
              "start_hook": ad.start_hook, "session_files": ad.session_files,
+             # what it cannot do in ccx (#1199); only when something is missing, so Claude Code's and Codex's rows
+             # read as before
+             **({"unavailable": agents.unavailable(ad.name)} if agents.unavailable(ad.name) else {}),
              **({"daily_usd": daily_cap(cfg, ad.name)} if ad.pay_per_token else {})} for ad in agents.all_adapters()]
     ready = set(provider_agents(cfg))
     for name, pv in (cfg.get("providers") or {}).items():

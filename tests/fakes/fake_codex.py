@@ -181,6 +181,9 @@ for spec in filter(None, _writes.split(";")):   # "path=content;path2=content"
     path, _, content = spec.partition("=")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(content)
+for path in filter(None, "" if "[ccx review" in prompt else os.environ.get("FAKE_STAGE", "").split(";")):   # files the builder `git add`s
+    import subprocess
+    subprocess.run(["git", "-c", "core.autocrlf=false", "add", "--", path], check=True)
 for path in filter(None, "" if "[ccx review" in prompt else os.environ.get("FAKE_DELETE", "").split(";")):   # files the builder deletes
     os.remove(path)
 if os.environ.get("FAKE_TOUCH") and "[ccx review" not in prompt:         # a change of its own on every call: a new file in its working folder

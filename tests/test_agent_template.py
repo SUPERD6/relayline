@@ -31,6 +31,20 @@ class TestTemplate(unittest.TestCase):
         self.assertNotIn("example", NAMES)
         self.assertEqual(_template.ADAPTER.support, "community")
 
+    def test_template_spells_out_every_field_at_its_default(self):
+        """#1199: the template shows each field the core reads instead of tool names, empty, so a copy starts with
+        ccx skipping those items rather than guessing; and an adapter that leaves them out still loads."""
+        import dataclasses
+        from ccx.agents.base import Adapter
+        defaults = {f.name: f.default for f in dataclasses.fields(Adapter) if f.default is not dataclasses.MISSING}
+        for name in ("label", "login_files", "login_env", "login_how", "lead_env", "session_env"):
+            self.assertEqual(getattr(_template.ADAPTER, name), defaults[name], name)
+        src = Path(_template.__file__).read_text(encoding="utf-8")
+        for name in ("label=", "login_files=", "login_env=", "login_how=", "lead_env=", "session_env="):
+            self.assertIn(name, src)
+        self.assertEqual(_template.ADAPTER.display(), "example")
+        self.assertEqual(_template.ADAPTER.login_hint(), "`example`")
+
     def test_build_and_parse_round_trip(self):
         inv, out = self.run_fake()
         self.assertTrue(out.ok, out.error)

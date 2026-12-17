@@ -159,4 +159,8 @@ ADAPTER = Adapter(
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=False, quota_readable=False,
     live_cost=False, turn_hook=False, pay_per_token=True, run_env=dsh_env, locate=locate_desktop,
     model_args=MODEL_ARGS,
+    # it logs in with DEEPSEEK_API_KEY and has no login-status command or auth file; DeepSeek Harness gives the
+    # commands it runs DSH_SESSION_ID (0.2.1-rc.3, checked on a real run)
+    label="DeepSeek (dsh)", login_env=("DEEPSEEK_API_KEY",), lead_env=("DSH_SESSION_ID",),
+    session_env=("DSH_SESSION_ID",),
 )

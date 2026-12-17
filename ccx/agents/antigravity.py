@@ -152,9 +152,15 @@ MODEL_ARGS = finder(long=("--model",))
 ADAPTER = Adapter(
     name="antigravity", vendor="google", support="community", tested_version="1.5.31",
     build=antigravity_invocation, parse=parse_antigravity,
-    # `agy login --status` (1.5.28+) would answer this, but doctor's sign-in hint would still say to run
-    # `antigravity` (#1199): not set yet. A signed-out CLI shows on its first run ("authentication required")
-    login_argv=None,
+    # antigravity.google/docs/install ("Authenticate", read 2026-12-16): `agy login` signs in through the browser
+    # (`--no-browser` prints a URL instead); `agy login --status` is said to exit 0 if signed in, 1 otherwise. Not
+    # run here, and the pages do not say what it prints nor since which version it exists (`agy login` itself:
+    # 1.5.28 in the changelog). So ccx does not run it by itself yet: an older agy could take it for a plain
+    # `agy login` and open a browser, and a non-zero exit would be recorded as "not logged in" and steer routing.
+    # login_argv stays None (the login state shows Unknown) until the real-machine check (#613) confirms it.
+    # Credentials live in the OS keyring, so there is no login file (login_files=()), and an API key needs
+    # modelProvider in settings.json too, so a variable alone proves nothing (login_env=()).
+    login_argv=None, login_how=("agy login",),
     home=antigravity_home,
     session_files="not read by ccx yet (experimental adapter, #612)",
     lead_events=None,
@@ -163,4 +169,5 @@ ADAPTER = Adapter(
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=False,
     live_cost=False, turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
     command="agy", needs_tier_model=True,
+    label="Antigravity CLI (agy)",          # cannot lead: no lead_env / session_env; sessions are #612
 )

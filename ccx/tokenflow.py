@@ -187,7 +187,7 @@ class Flow:
     def tokens(self, rows: list[dict], period: str = "7d", project: str | None = None, tests: bool = False,
                now: float | None = None) -> dict:
         from . import ledger
-        from .ui import _brief_of, _pid, _short, project_root, is_scratch, scratch_roots
+        from .ui import _brief_of, _pid, _short, is_scratch, scratch_roots, shown_root
         now = now or time.time()
         period = period if period in PERIODS else "7d"
         since = since_of(period, now)
@@ -196,7 +196,7 @@ class Flow:
 
         def root(cwd):
             if cwd not in roots:
-                roots[cwd] = project_root(cwd)
+                roots[cwd] = shown_root(cwd)
             return roots[cwd]
 
         runs = [r for r in rows if not r.get("type") and r.get("run_id") and not r.get("ephemeral")
