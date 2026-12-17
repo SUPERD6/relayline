@@ -81,25 +81,22 @@ def _preset(a, p) -> int:
     out = pipeline.describe(p, lineup, cfg)
     if not a.check:
         out["notes"].append(pipeline.NO_CHECK)
-    docs = any(s.kind == "docs" for s in lineup.seats)
     if a.dry_run:
-        if docs:
-            out["notes"].append(f"{pipeline.DOCS_LATER}: without --dry-run this preset is refused")
         out["next"] = ("run it: the same command with --yes, after the person agreed to the cost" if lineup.ok
                        else "fix the problems above; nothing can start as it is")
         _out(out)
         return 0 if lineup.ok else 1
-    why = (f"{pipeline.DOCS_LATER}; use a preset without one (e.g. code)" if docs else
-           "fix the problems above" if not lineup.ok else
+    why = ("fix the problems above" if not lineup.ok else
            "it needs the person's yes to the cost: ask, then run the same command with --yes" if not a.yes else "")
     if why:
-        _out({**out, "ran": False, **({"needs_yes": True} if lineup.ok and not docs else {}),
-              "next": f"nothing ran, $0: {why}"})
+        _out({**out, "ran": False, **({"needs_yes": True} if lineup.ok else {}), "next": f"nothing ran, $0: {why}"})
         return 1
     max_diff, note = _max_diff(cfg)
     print("\n".join([f"ccx way --preset {a.preset} (experimental), starting in {lineup.cwd}:"] +
                     [f"  {s['stage']:<7} {s['who']:<32} from {s['from']}"
-                     + ("  [pays per token]" if s.get("pays_per_token") else "") for s in out["stages"]] +
+                     + ("  [pays per token]" if s.get("pays_per_token") else "")
+                     + (f"  may change only: {', '.join(s['paths'])}" if s["stage"] == "docs" else "")
+                     for s in out["stages"]] +
                     [f"  note: {n}" for n in out["notes"]]), file=sys.stderr, flush=True)
     res = pipeline.run(p, cfg, lineup, brief, check=a.check, label=a.label or "", kind=task_kind("write", a.kind),
                        max_usd=cap, max_diff=max_diff)
@@ -165,7 +162,8 @@ def register(sub) -> None:
     w.add_argument("--preset", metavar="NAME", help="experimental, effect Unknown: a fixed pipeline from [presets] "
                    "(built in: code = plan, build, review; full = also docs) instead of --risk / --with; each stage "
                    "keeps its agent, model and effort and a stage that does not pass stops it. Needs --yes; --dry-run "
-                   "shows who does each stage. A docs stage does not run yet")
+                   "shows who does each stage. A docs stage runs after the review passed and may change only "
+                   "*.md, *.rst, *.adoc (or its `paths`)")
     adv.add_argument("--kind", choices=["code", "read", "research", "write"])
     adv.add_argument("--with", dest="with_", metavar="A,B[,C]", help="who may take part, preferred first")
     w.add_argument("--check", help="acceptance command, run by the builder and again by ccx")
