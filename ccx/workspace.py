@@ -1065,11 +1065,14 @@ def _staged_and_gone(repo: Path, base: str, head: str | None, listed: set[str],
         if not index_start:
             return []
         start = index_start
-    elif head and base != head:
+    elif not head:
+        return []                                  # nothing says what the index held at the start
+    elif base != head:
         rc, line = _git(repo, "rev-list", "--parents", "-n", "1", base)
         parts = line.split()
-        if rc == 0 and len(parts) == 3 and parts[1] == head:
-            start = parts[2]                       # the commit `git stash create` made of the index
+        if rc != 0 or len(parts) != 3 or parts[1] != head:
+            return []                              # not the stash of a dirty start: the same
+        start = parts[2]                           # the commit `git stash create` made of the index
     if start != base:
         rc, items = _git_z(repo, "diff", "--cached", "--no-renames", "--name-status", start)
         if rc != 0:
@@ -1095,8 +1098,12 @@ def _same_blob(repo: Path, tree: str, rel: str) -> bool:
     return rc == 0 and have == want
 
 
+_REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+              "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+
+
 def _is_ignore_file(name: str) -> bool:
-    return name.rstrip("/").rsplit("/", 1)[-1] == ".gitignore"
+    return name.rstrip("/").rsplit("/", 1)[-1].casefold() == ".gitignore"       # git reads it so on a case-folding disk
 
 
 def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str]) -> set[str]:
@@ -1105,10 +1112,11 @@ def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str])
     rules of now are wrong once the run changed a .gitignore (it dropped the line that ignored `secret.env`, and the
     file looked like the run's new one). The start's files: the tracked ones as `base` holds them (it is the working
     tree of the start), the untracked ones (`before`) as they are now (a record of them is not kept: an untracked
-    .gitignore the run edited cannot be told), and `.git/info/exclude`. They are put into a throwaway repository, and
-    git's own `check-ignore` judges the names there (it needs no file to be there). Every path when that cannot be
-    done: in doubt a file stays. Not read: git's global excludes file and a `core.excludesFile` in the repository's
-    config, which a run does not change as a rule."""
+    .gitignore the run edited cannot be told; one that is gone now means the run deleted it, and nothing can be told),
+    and `.git/info/exclude` as it is now. They are put into a throwaway repository (no template, none of the
+    environment's GIT_DIR and the like), and git's own `check-ignore` judges the names there (it needs no file to be
+    there). Every path when that cannot be done: in doubt a file stays. Not read: git's global excludes file and a
+    `core.excludesFile` in the repository's config, which a run does not change as a rule."""
     import tempfile
     everything = set(paths)
     rc, tracked = _git_z(repo, "ls-tree", "-r", "--name-only", "--full-tree", base)
@@ -1117,9 +1125,10 @@ def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str])
     rules = [n for n in tracked if _is_ignore_file(n)]
     rules_there = {n for n in before if _is_ignore_file(n) and not n.endswith("/")}
     work = Path(tempfile.mkdtemp(prefix="ccx-ignore-"))
+    clean = real_objects({k: v for k, v in os.environ.items() if k not in _REPO_VARS})
     try:
-        r = subprocess.run([exe_path("git"), "init", "-q", str(work)], capture_output=True, stdin=subprocess.DEVNULL,
-                           env=real_objects())
+        r = subprocess.run([exe_path("git"), "init", "-q", "--template=", str(work)], capture_output=True,
+                           stdin=subprocess.DEVNULL, env=clean)
         if r.returncode != 0:
             return everything
         for n in rules:
@@ -1143,7 +1152,7 @@ def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str])
             shutil.copyfile(exclude, work / ".git" / "info" / "exclude")
         r = subprocess.run([exe_path("git"), "check-ignore", "--no-index", "-z", "--stdin"], cwd=work,
                            input=b"".join(b"./" + x.encode("utf-8") + b"\0" for x in paths), capture_output=True,
-                           env=real_objects())
+                           env=clean)
         if r.returncode not in (0, 1):
             return everything
         return {n[2:] for n in z_names(r.stdout)} & everything
@@ -1227,7 +1236,7 @@ def undo_snapshot(cwd: Path) -> dict | None:
     snap = {"repo": top, "base": base, "head": head, "untracked": untracked}
     # #1232: with no commit yet, `stash create` gives nothing and `base` is the word HEAD, which names no tree. Keep
     # one of the tracked files as they are now, so that what the run changes can still be told (review.diff_base);
-    # `ccx undo` does not read it
+    # undo and a resume read it for the base when there is no commit (git_base)
     if born != 0 and (tree := full_tree(cwd, tracked_only=True)):
         snap["start_tree"] = tree
         # #1210: the index as it was, to tell what the run added to it (a commit's second parent says it otherwise)
@@ -1299,6 +1308,9 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
         if f.exists():
             snap = json.loads(f.read_text(encoding="utf-8"))
             snap["after"] = tree_state(cwd)
+            # #1210: the index as the run left it (beside `after`, not in it: a resume compares `after` as a whole), to
+            # tell a staged-then-deleted entry of the run from one made after it ended
+            snap["end_index"] = _index_tree(Path(str(snap.get("repo") or cwd)))
             snap["merging"] = {0: True, 1: False}.get(_git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0])
             f.write_text(json.dumps(snap), encoding="utf-8")
     except (OSError, ValueError, TypeError):    # best effort: without it a resume just checks HEAD
@@ -1438,7 +1450,7 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
         return snap
     # chain_gap is about how *that* run broke away from its predecessor, not about this link
     # chain_gap_error is likewise about how that run broke away (#948), not about this link's own check
-    snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error")}
+    snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index")}
     snap["chain_from"] = inherited.get("chain_from") or prev_id
     return snap
 
@@ -2027,9 +2039,48 @@ _BLIND = ("this run started in a repository with no commit, and its snapshot hol
           "older ccx wrote it, before #1232), so there is nothing to put back from")
 
 
+def _late_staged_gone(p: Paths, runs: list[str], ends: list[dict] | None, gone: list[str], repo: Path) -> list[str]:
+    """#1210: of the index entries the run seems to have added and deleted from the disk, those that were not in the
+    index when the run ended (an end record has `end_index`, see mark_run_end): staged and deleted after it, by
+    someone else, so left as they are like any file that appeared after the run (#833). Without an end record nothing
+    is told apart, as for every other file. With one that has no `end_index` (written by an older ccx), or one git
+    cannot read, none of these is known to be the run's, so all of them are left."""
+    if ends is None or not gone:
+        return []
+    held: set[str] = set()
+    for name in runs:
+        rec = _json_or_none(p.runs / name / "undo.json")
+        idx = rec.get("end_index") if isinstance(rec, dict) else None
+        if isinstance(idx, str) and idx:
+            rc, names = _git_z(repo, "ls-tree", "-r", "--name-only", "--full-tree", idx)
+            if rc == 0:
+                held |= set(names)
+    return [x for x in gone if x not in held]
+
+
+def _save_index_entry(repo: Path, rel: str, dst: Path) -> None:
+    """Write what the git index holds for `rel` to `dst` (which does not exist), through a temporary name: for an
+    entry whose file is gone from the disk, that blob is the only copy of its content. OSError when it cannot."""
+    r = subprocess.run([exe_path("git"), "cat-file", "blob", f":0:{rel}"], cwd=repo, capture_output=True,
+                       stdin=subprocess.DEVNULL, env=real_objects())
+    if r.returncode != 0:
+        raise OSError(f"git cannot read the index entry of {rel}")
+    tmp = dst.with_name(dst.name + ".ccx-tmp")
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_bytes(r.stdout)
+        os.replace(tmp, dst)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def _ignored_left(names: list[str]) -> str:
-    return (f"left as they are, because git ignored them when the run started (the run changed a .gitignore): "
-            f"{_names(names)}")
+    return ("left as they are, because git ignored them when the run started, or it could not be told (the run "
+            f"changed a .gitignore): {_names(names)}")
 
 
 def _not_undone(carried: list[str]) -> str:
@@ -2246,6 +2297,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     if not git_failed:
         late_tracked, late_new, told, carried = _undo_late(repo, base, ends, restore, new_files,
                                                            {*pairs.values(), *staged_pairs.values()})
+        # #1210: an entry staged and deleted after the run ended is no different from a file that appeared after it
+        late_new = sorted({*late_new, *_late_staged_gone(
+            p, ended_by, ends, [x for x in restore if x in added and not os.path.lexists(repo / x)], repo)})
     # late on either side: the whole file is left, under its tracked name (and a staged other name: its index entry)
     held = {r for n, r in pairs.items() if r in late_tracked or n in late_new}
     held |= {r for n, r in staged_pairs.items() if r in late_tracked or n in late_tracked}
@@ -2263,7 +2317,10 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     # #1222: the run changed a .gitignore: a file it ignored when the run started was not in the snapshot's list, and
     # looks new now. Judged by the rules of the start (also for what the run put into the index, below); one such
     # file is left where it is, and said
-    rules_changed = any(_is_ignore_file(x) for x in changed)
+    # (a tracked one edited or deleted, a new one the run made, an untracked one of the start that is gone now)
+    rules_changed = (any(_is_ignore_file(x) for x in [*changed, *new_files])
+                     or any(_is_ignore_file(n) and not n.endswith("/") and not os.path.lexists(repo / n)
+                            for n in before_untracked))
 
     def at_start(paths: list[str]) -> set[str]:
         return _ignored_at_start(repo, base, before_untracked, paths) if rules_changed and paths else set()
@@ -2349,21 +2406,23 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         if moved_new:
             said.append(f"new from the run, also moved aside with the other new files: {_names(moved_new)}")
         if gone:                                  # #1210
-            said.append("already gone from the disk (added to the index by the run, then deleted), so only their "
-                        f"entry in the index goes and nothing is moved: {_names(gone)}")
+            said.append("already gone from the disk (added to the index by the run, then deleted), so nothing is moved: "
+                        "--apply first saves what the index holds for each into the same folder as the moved files, "
+                        f"then takes the entry out of the index: {_names(gone)}")
         if kept_as_is:
-            said.append("may have been there before the run (untracked then, ignored by git (by the .gitignore the run "
-                        "started with, when it changed one) so that it cannot be told, or git could not say which are "
-                        "ignored, or in ccx's own .ccx/ folder): left on disk as they are (undo has no copy of them from "
+            said.append("may have been there before the run (untracked then; ignored by git, so that it cannot be "
+                        "told, by the .gitignore the run started with when it changed one; git could not say which are "
+                        "ignored; or in ccx's own .ccx/ folder): left on disk as they are (undo has no copy of them from "
                         f"before the run, so a change the run made in them stays): {_names(kept_as_is)}")
         if staged_pairs:
             said.append("another spelling of a tracked file that is put back, only that index entry goes: "
                         f"{_names(sorted(staged_pairs))}")
         out["warning"] += ". " + "; ".join(said)
     if ignored_then:                              # #1222
-        out["warning"] += (f". LEFT AS THEY ARE, ignored by git when the run started: {_names(ignored_then)}. The run "
-                           "changed a .gitignore, so they look new now; they were probably there before the run, and "
-                           "undo cannot tell them from the run's own files (delete or move them yourself if they are)")
+        out["warning"] += (f". LEFT AS THEY ARE, ignored by git when the run started, or that could not be told: "
+                           f"{_names(ignored_then)}. The run changed a .gitignore, so they look new now; they were "
+                           "probably there before the run, and undo cannot tell them from the run's own files (delete "
+                           "or move them yourself if they are)")
     odd = _copyable(repo, restore)[1]             # also when git_failed
     if odd:
         out["warning"] += (". There is something at these tracked paths that is neither a file nor a link, so it cannot "
@@ -2401,7 +2460,8 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         del out["warning"]
         out["nothing_to_undo"] = ("this run left no changed or new files: there is nothing to undo"
                                   if not ignored_then else f"nothing to put back or move. {_ignored_left(ignored_then)}")
-    why = [f"{_BLIND}. Look at `git status` and `git diff --cached`, and put files back by hand"] if blind else []
+    why = ([f"{_BLIND}. Look at `git status` and `git diff --cached`, and put files back by hand. To only record a "
+            f"verdict: `ccx verify {run_id} --ok 0`"] if blind else [])
     named = None if piece is None else printed.option("--piece", piece)      # shown inside JSON: no double quotes
     which = "" if piece is None else f" {named or '--piece <id>'}"
     again = f"`ccx undo {run_id} --apply{which}` again"
@@ -2425,10 +2485,16 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         # #833: a tracked file put back loses what is in it now, and nothing tells which of that is the run's own
         # work (another session may have written there during the run): every such file is copied first, next to
         # the files moved aside. A file whose copy fails is not put back.
-        trash = _free_root(repo / ".ccx" / "undo" / run_id, [*copyable, *new_files])
+        trash = _free_root(repo / ".ccx" / "undo" / run_id, [*copyable, *new_files, *gone])
         for rel in copyable:
             try:
                 _copy_aside(repo / rel, trash / rel)
+                backed_up.append(rel)
+            except OSError:
+                not_restored.append(rel)
+        for rel in gone:                         # #1210: the index holds the only copy: keep it before the entry goes
+            try:
+                _save_index_entry(repo, rel, trash / rel)
                 backed_up.append(rel)
             except OSError:
                 not_restored.append(rel)
@@ -2437,7 +2503,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         # Only copies exist so far. #902: and the folder the files are moved into
         late = _blocked_parents(repo, restore)
         late_aside = _aside_blocked(repo, new_files, late)
-        late_trash = _blocked_parents(trash, [n.rstrip("/") for n in [*copyable, *new_files]])
+        late_trash = _blocked_parents(trash, [n.rstrip("/") for n in [*copyable, *new_files, *gone]])
         if late or late_aside or late_trash:
             said = [f"{_in_the_way(late, late_aside)}. {_way_out(again)}"] if late or late_aside else []
             if late_trash:
@@ -2456,7 +2522,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                                    + (msg or f"exit {rc}, git said nothing"))
         # #896: after the checkout, which may still find the other spelling's entry. Not the other spelling of a file
         # that was not put back: that file stays as it is, in the index too
-        drop = [x for x in unstage if staged_pairs.get(x) not in not_restored]
+        drop = [x for x in unstage if x not in not_restored and staged_pairs.get(x) not in not_restored]
         if drop:
             rc, msg = _git_said(repo, "update-index", "--force-remove", "--", *drop)
             if rc != 0:

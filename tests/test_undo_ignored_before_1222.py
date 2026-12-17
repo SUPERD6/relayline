@@ -177,3 +177,63 @@ def test_only_a_left_file_and_nothing_else_says_so_instead_of_nothing_to_undo(en
     dry = undo(p, RID)
     assert dry["restore"] == [] and dry["left_alone"] == [".gitignore"] and dry["left_ignored"] == ["secret.env"]
     assert "secret.env" in dry["nothing_to_undo"]
+
+
+def test_a_gitignore_the_run_made_in_a_folder_unignores_what_the_start_ignored(env):
+    repo, p, run_dir = env
+    committed_ignore(repo, "*.env\n")
+    write(repo / "sub/secret.env", "token\n")                # ignored by the root file at the start
+    start(repo, run_dir)
+    write(repo / "sub/.gitignore", "!*.env\n")               # the run's own new file: it un-ignores the secret
+    end(repo, p, run_dir, ["sub/.gitignore"])
+    dry = undo(p, RID)
+    assert dry["move_aside"] == ["sub/.gitignore"] and dry["left_ignored"] == ["sub/secret.env"]
+    undo(p, RID, apply=True)
+    assert read(repo / "sub/secret.env") == "token\n" and not (repo / "sub/.gitignore").exists()
+
+
+def test_an_untracked_gitignore_the_run_deleted_leaves_what_it_ignored_and_what_cannot_be_told(env):
+    repo, p, run_dir = env
+    write(repo / ".gitignore", "secret.env\n")                # never committed
+    write(repo / "secret.env", "token\n")
+    start(repo, run_dir)
+    (repo / ".gitignore").unlink()
+    write(repo / "new.txt", "new\n")
+    end(repo, p, run_dir, ["new.txt"])
+    dry = undo(p, RID)
+    assert dry["move_aside"] == [] and sorted(dry["left_ignored"]) == ["new.txt", "secret.env"]
+    out = undo(p, RID, apply=True)
+    assert out["applied"] and read(repo / "secret.env") == "token\n" and read(repo / "new.txt") == "new\n"
+
+
+def test_an_untracked_gitignore_of_the_start_that_is_still_there_is_read(env):
+    repo, p, run_dir = env
+    write(repo / ".gitignore", "*.cache\n")                   # never committed, still there at the end
+    write(repo / "sub dir/data.cache", "kept\n")
+    start(repo, run_dir)
+    write(repo / "sub dir/.gitignore", "!*.cache\n")          # the run's own new file: it un-ignores the cache
+    write(repo / "new.txt", "new\n")
+    end(repo, p, run_dir, ["sub dir/.gitignore", "new.txt"])
+    dry = undo(p, RID)
+    assert dry["left_ignored"] == ["sub dir/data.cache"]
+    assert sorted(dry["move_aside"]) == ["new.txt", "sub dir/.gitignore"]
+
+
+def test_a_gitignore_is_known_by_its_name_whatever_the_case_the_disk_folds():
+    from ccx.workspace import _is_ignore_file
+    assert [_is_ignore_file(n) for n in (".gitignore", "a/.GitIgnore", "sub dir/.gitignore", ".gitignore2", "x.gitignore")] \
+        == [True, True, True, False, False]
+
+
+def test_the_start_rules_are_read_whatever_git_variables_the_caller_has_set(env, monkeypatch):
+    """ccx may run from a git hook, with GIT_DIR / GIT_WORK_TREE in its environment."""
+    repo, p, run_dir = env
+    committed_ignore(repo, "secret.env\n")
+    write(repo / "secret.env", "token\n")
+    start(repo, run_dir)
+    drop_rule(repo)
+    end(repo, p, run_dir, [".gitignore"])
+    monkeypatch.setenv("GIT_DIR", str(repo / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(repo))
+    dry = undo(p, RID)
+    assert dry["left_ignored"] == ["secret.env"] and dry["move_aside"] == []

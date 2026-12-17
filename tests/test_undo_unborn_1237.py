@@ -253,3 +253,22 @@ def test_the_snapshot_still_leaves_the_index_file_as_it_was(fresh):
     before = (repo / ".git" / "index").read_bytes()
     assert undo_snapshot(repo)["start_index"]
     assert (repo / ".git" / "index").read_bytes() == before
+
+
+def test_an_entry_staged_and_deleted_after_the_run_ended_is_left_with_no_commit_too(fresh):
+    repo, p = fresh
+    write(repo / "a.py", "v1\n")
+    git(repo, "add", "a.py")
+    d, _ = begin(repo, p)
+    write(repo / "gone.txt", "by the run\n")
+    git(repo, "add", "gone.txt")
+    (repo / "gone.txt").unlink()
+    write(repo / "a.py", "v2\n")
+    finish(repo, p, d)
+    write(repo / "late.txt", "someone else, after the run\n")
+    git(repo, "add", "late.txt")
+    (repo / "late.txt").unlink()
+    dry = undo(p, RID)
+    assert dry["unstage"] == ["gone.txt"] and dry["left_alone"] == ["late.txt"] and dry["restore"] == ["a.py"]
+    undo(p, RID, apply=True)
+    assert index(repo) == ["a.py", "late.txt"]

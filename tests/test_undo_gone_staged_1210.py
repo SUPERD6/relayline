@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from ccx.workspace import undo, undo_snapshot  # noqa: E402
 from test_undo_shared_dir_833 import RID, end, env, start  # noqa: E402,F401  (env is a fixture)
-from test_undo_staged_896 import git, index, status, trash, write  # noqa: E402
+from test_undo_staged_896 import git, index, read, status, trash, write  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="the undo snapshot needs git")
 NAMES = ["gone.txt", "sub dir/新 文件.txt"]          # plain; a folder with a space and a Chinese name
@@ -36,8 +36,11 @@ def test_a_file_staged_and_deleted_by_the_run_is_listed_and_taken_out_of_the_ind
     dry = undo(p, RID)
     assert (dry["restore"], dry["move_aside"], dry["unstage"]) == ([], [], [name])
     assert "nothing_to_undo" not in dry and "already gone from the disk" in dry["warning"]
+    assert "saves what the index holds" in dry["warning"]
     out = undo(p, RID, apply=True)
-    assert out["applied"] and out["moved_to"] is None and not trash(repo).exists()      # nothing on disk to move
+    # nothing on disk to move, but the index held the only copy of the content: it is kept before the entry goes
+    assert out["applied"] and out["backed_up"] == [name] and out["moved_to"] == str(trash(repo))
+    assert read(trash(repo) / name) == "from the run\n"
     assert name not in index(repo) and status(repo) == []
 
 
@@ -169,3 +172,77 @@ def test_a_staged_new_file_that_is_still_on_disk_is_unchanged_by_this(env):
     dry = undo(p, RID)
     assert (dry["restore"], dry["move_aside"], dry["unstage"]) == ([], ["new.txt"], ["new.txt"])
     assert "already gone from the disk" not in dry["warning"]
+
+
+def test_an_entry_whose_content_cannot_be_saved_stays_in_the_index(env, monkeypatch):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    stage_and_delete(repo, "gone.txt")
+    write(repo / "mine.py", "by the run\n")
+    end(repo, p, run_dir, ["gone.txt", "mine.py"])
+    from ccx import workspace
+
+    def refuse(*a):
+        raise OSError("disk full")
+    monkeypatch.setattr(workspace, "_save_index_entry", refuse)
+    out = undo(p, RID, apply=True)
+    assert out["not_restored"] == ["gone.txt"] and "NOT put back" in out["warning"]
+    assert "gone.txt" in index(repo) and read(repo / "mine.py") == "orig\n"       # the rest is undone as always
+
+
+# ---- after the run ended: not the run's ---------------------------------------------------------------------------
+
+def test_an_entry_staged_and_deleted_after_the_run_ended_is_left_as_it_is(env):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    write(repo / "mine.py", "by the run\n")
+    stage_and_delete(repo, "mine too.txt")                 # the run's own
+    end(repo, p, run_dir, ["mine.py", "mine too.txt"])
+    stage_and_delete(repo, "late.txt")                     # someone else's, after the end
+    dry = undo(p, RID)
+    assert dry["unstage"] == ["mine too.txt"] and dry["left_alone"] == ["late.txt"]
+    assert "late.txt" in dry["warning"] and "new since the run ended" in dry["warning"]
+    undo(p, RID, apply=True)
+    assert "late.txt" in index(repo) and "mine too.txt" not in index(repo)
+    assert read(trash(repo) / "mine too.txt") == "from the run\n"
+
+
+def test_an_end_record_without_the_end_index_leaves_every_such_entry(env):
+    """Written by a ccx that did not record it: none of them is known to be the run's, so none is touched."""
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    stage_and_delete(repo, "gone.txt")
+    write(repo / "mine.py", "by the run\n")
+    end(repo, p, run_dir, ["gone.txt", "mine.py"])
+    f = run_dir / "undo.json"
+    rec = json.loads(f.read_text(encoding="utf-8"))
+    assert rec.pop("end_index")
+    f.write_text(json.dumps(rec), encoding="utf-8")
+    dry = undo(p, RID)
+    assert dry["left_alone"] == ["gone.txt"] and dry["restore"] == ["mine.py"] and "unstage" not in dry
+    undo(p, RID, apply=True)
+    assert "gone.txt" in index(repo)
+
+
+def test_a_run_with_no_end_record_is_undone_as_every_listed_file_is(env):
+    """A killed run: nothing can be told apart, so what is listed is undone (the rule for every file)."""
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    stage_and_delete(repo, "gone.txt")
+    dry = undo(p, RID)
+    assert dry["unstage"] == ["gone.txt"] and "left_alone" not in dry
+    undo(p, RID, apply=True)
+    assert "gone.txt" not in index(repo)
+
+
+def test_a_base_that_is_not_the_stash_of_a_dirty_start_adds_nothing(env):
+    """Nothing says what the index held, so no entry is told for the run's: undo does less, never more."""
+    repo, p, run_dir = env
+    write(repo / "mine.py", "second commit\n")
+    git(repo, "commit", "-qam", "second")
+    snap = undo_snapshot(repo)
+    (run_dir / "undo.json").write_text(json.dumps({**snap, "base": git(repo, "rev-parse", "HEAD~1").strip()}),
+                                       encoding="utf-8")
+    stage_and_delete(repo, "gone.txt")
+    end(repo, p, run_dir, ["gone.txt"])
+    assert "gone.txt" not in undo(p, RID).get("unstage", [])
