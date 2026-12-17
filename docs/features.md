@@ -770,7 +770,26 @@ These outputs say how many compressed files they did not read in full (`codex_co
 - `ccx send --to codex --list`: files changed in the last 48 hours, headless `codex_exec` runs included.
 - `ccx handoff --from-transcript codex` and `ccx fresh` (also a line in the handoff, or in the "no session file
   found" error): only files newer than the session that was picked (all of them when none is picked; with `--session`,
-  only the ones named after it). They do not decode.
+  only the ones named after it). With a decoder they can now pick a compressed session (#904): the one named after
+  `--session`, else the newest of up to 20 compressed files newer than the newest plain one, whose first line says this
+  folder. The decoder cannot stop after the first line, so each is decoded whole: at most 10 s a file, and all the
+  decoding of one handoff (picking and reading) within 30 s; each file is decoded once per handoff, kept in memory only
+  and dropped when the handoff is done (a failed read is never kept). Files not looked at, or that cannot be read, are
+  counted. The handoff is written from what could be read and says so in a "Not read in full" section near its top,
+  next to a line saying the file is zstd-compressed (the one-page cut does not reach them). When the file was found
+  but nothing of it could be read, the error names the file, why (time ran out, damaged, too large) and what to do
+  (decompress a copy elsewhere); the exit code is the same as before. The notes suggested after a handoff are skipped
+  for a compressed file. The session-start hook and the other callers of the session search do not decode.
+
+**Archived Codex sessions (#961).** Codex moves an archived conversation to `<CODEX_HOME>/archived_sessions/`. The
+commands above (and the quota reading, `ccx setup`'s scan, request counts by session id) now look there as well as in
+`sessions/`, through one finder (`usage.codex_rollouts`): one file per session name, `sessions/` before
+`archived_sessions/`; of a plain and a compressed copy, the one changed last (the plain one when their times are within
+2 s; when the plain one's time cannot be read, the compressed one, read or counted as not read). Sessions of ccx's own runs are still left out by the ledger. Numbers that
+can grow because of this: `ccx report`, `ccx stats --summary`, the `ccx lead` list and `ccx trial report` (lead and
+built-in sub-agent tokens, AE$, quota readings over a window that holds archived sessions). `ccx stats --summary` and the
+`ccx lead` list add `codex_unread_note`, a sentence saying that the Codex numbers are low by the files not read.
+The session-start hook and `ccx send --to codex --list` still look in `sessions/` only.
 
 Everything else that reads Codex session files does not decode and still skips compressed ones silently, for example
 hooks (`ccx turn`, `ccx mem delta`, `ccx lead --hint`), `ccx route --lead`, `ccx ab done` (the lead's usage), relay
