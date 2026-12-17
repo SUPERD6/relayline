@@ -47,7 +47,7 @@ a plain terminal ccx cannot tell who leads: add `--from claude` (or `--from code
 that sets `use` on every stage, as below, needs no `--from`.
 
 Once you have a lineup of your own, the session start tells your assistant its name and the command (one line,
-about 75 tokens; nothing for the built-in ones or a lineup written wrong), so "use my lineup" is enough.
+about 100–110 tokens; nothing for the built-in ones or a lineup written wrong), so "use my lineup" is enough.
 
 Example 1, Claude and Codex both installed:
 

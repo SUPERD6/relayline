@@ -89,21 +89,21 @@ def own_presets(cfg: dict) -> list[str]:
         from .config import DEFAULT_TIERS
         with open(DEFAULT_TIERS, "rb") as f:
             built_in = set((tomllib.load(f).get("presets") or {}))
-        presets = cfg.get("presets")
-        if not isinstance(presets, dict):
-            return []
-        out = []
-        for name in sorted(presets):
-            if name in built_in or not isinstance(name, str):
-                continue
-            try:
-                load(cfg, name)
-            except (ValueError, TypeError, KeyError, AttributeError):
-                continue
-            out.append(name)
-        return out
-    except Exception:  # noqa: BLE001 — a hint only
+    except Exception:  # noqa: BLE001 — the built-in names as shipped
+        built_in = {"code", "full"}
+    presets = cfg.get("presets") if isinstance(cfg, dict) else None
+    if not isinstance(presets, dict):
         return []
+    out = []
+    for name in presets:
+        if not isinstance(name, str) or name in built_in:
+            continue
+        try:
+            load(cfg, name)
+        except Exception:  # noqa: BLE001 — one that cannot be read is left out, the others still shown
+            continue
+        out.append(name)
+    return sorted(out)
 
 
 def load(cfg: dict, name: str) -> tuple[Stage, ...]:

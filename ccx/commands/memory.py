@@ -11,6 +11,11 @@ from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, 
 from ..agents import leads
 from .common import _caller, _out, hook_text, read_user_text
 
+import re
+
+PRESET_NAME = re.compile(r"[\w.-]{1,40}")   # #1269: a lineup name put into the session start; others only counted
+PRESETS_SHOWN = 5
+
 
 def cmd_handoff(a) -> int:
     """Switch leads mid-project (e.g. Claude did tasks 1-4, Codex continues with 5-8)."""
@@ -418,9 +423,14 @@ def cmd_mem(a) -> int:
             from .. import pipeline
             from ..config import load_config
             from ..lang import say
-            mine = pipeline.own_presets(load_config(p))
+            from ..plan import routing_mode
+            cfg = load_config(p)
+            mine = pipeline.own_presets(cfg) if routing_mode(cfg) != "off" else []   # off: `ccx way` refuses
             if mine:
-                parts.append(say("hint_presets", p, names=", ".join(mine)))
+                shown = [n for n in mine if PRESET_NAME.fullmatch(n)][:PRESETS_SHOWN]   # names go into the prompt
+                more = len(mine) - len(shown)
+                names = ", ".join(shown) + (say("hint_presets_more", p, n=more) if more else "")
+                parts.append(say("hint_presets", p, names=names))
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "presets")
         hints(parts, a.as_)
