@@ -114,7 +114,7 @@ def test_ccx_route_and_run_say_why(monkeypatch, capsys):
     rc, out, _ = _main(capsys, "run", "--dry-run", "--to", "antigravity", "--b", "4", "--no-ab", "implement parser")
     assert rc == 0, out
     assert out["route"]["unrated"] and out["route"]["tier"] == "T2"
-    assert out["rungs"][0].startswith(f"antigravity:{AGY_MODEL}:") if "rungs" in out else True
+    assert out["rungs"][0].startswith(f"antigravity:{AGY_MODEL}:")
 
 
 def test_any_agent_without_price_rows_takes_the_same_path(monkeypatch):
@@ -130,7 +130,7 @@ def test_agents_with_price_rows_are_picked_by_task_routing_as_before(monkeypatch
     _setup(monkeypatch, ("codex", "claude", "antigravity"))
     kw, route = _resolve({"to": to, "brief": "implement parser", "b": 4})
     assert route["source"] == "task-routing" and "unrated" not in route
-    assert kw["to"] == to or to == "deepseek"
+    assert kw["to"] == to
 
 
 def test_a_tier_or_a_model_given_with_the_difficulty_is_not_touched(monkeypatch):
@@ -163,3 +163,34 @@ def test_ccx_batch_and_the_queue_go_through_the_same_resolver(monkeypatch, capsy
     text = json.dumps(out)
     assert "no rungs available" not in text and '"tier": "T2"' in text and AGY_MODEL in text
     assert "price rows" in text                                  # rung_why names the tier's source
+
+
+def test_a_tie_in_distance_takes_the_higher_tier(monkeypatch):
+    _setup(monkeypatch, ("antigravity",), {"T1": "agy-low", "T3": "agy-high"})
+    kw, route = _resolve({"to": "antigravity", "brief": "x", "b": 4})       # T2 wanted: T1 and T3 are one step away
+    assert kw["tier"] == "T3", route
+
+
+def test_without_a_cold_start_table_the_tier_comes_from_the_words(monkeypatch):
+    _setup(monkeypatch, ("antigravity",))
+    monkeypatch.setattr("ccx.plan.tier_for_difficulty", lambda cfg, kind, b: None)
+    kw, route = _resolve({"to": "antigravity", "brief": "implement parser", "b": 9})
+    assert kw["to"] == "antigravity" and route["source"] == "keywords" and "no [cold_start] table" in route["unrated"]
+
+
+def test_nothing_configured_does_not_claim_a_tier(monkeypatch):
+    _setup(monkeypatch, ("antigravity",), {})
+    _, route = _resolve({"to": "antigravity", "brief": "x", "b": 4})
+    assert "runs on the tier" not in route["unrated"] and "no model in any tier" in route["unrated"]
+
+
+def test_the_line_for_to_auto_is_not_shown_where_it_was_not(monkeypatch, capsys):
+    """The `unrated` key and its plain line are shown for the named path only; `--to auto` (#1227) prints as before."""
+    from ccx.commands.delegation import ROUTE_KEYS, _route_summary, _shown_route
+    _setup(monkeypatch, ("antigravity",))
+    _, route = _resolve({"to": "auto", "brief": "implement parser", "b": 4})
+    assert "unrated" in route and "unrated" not in _shown_route(route) and "unrated" not in ROUTE_KEYS
+    rc, out, _ = _main(capsys, "route", "--b", "4", "implement parser")
+    assert rc == 0 and out["unrated"] and not any("price rows" in line for line in _route_summary(out))
+    _, named = _resolve({"to": "antigravity", "brief": "x", "b": 4})
+    assert "unrated" in _shown_route(named)

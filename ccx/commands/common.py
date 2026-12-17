@@ -670,7 +670,8 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
     configured = {t: (cfg.get("tiers", {}).get(t) or {}).get(agent) for t in COLD_START_TIERS}
     configured = {t: s["model"] for t, s in configured.items() if isinstance(s, dict) and s.get("model")}
     if not configured:
-        return None, base + f"; tiers.toml gives {agent} no model{model_hint(agent)}"
+        return None, (f"task-routing has no price rows for {agent}, and tiers.toml gives it no model in any tier, so there "
+                      f"is no tier to run it on{model_hint(agent)}")
     allow = predicate(cfg)
     usable = {t: m for t, m in configured.items() if allow is None or allow(agent, m)}
     if not usable:

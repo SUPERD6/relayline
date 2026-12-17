@@ -392,7 +392,8 @@ def pick_reasons(route: dict | None, kw: dict, caller: str, given: dict | None) 
     if quota and src == "task-routing":
         why_agent += f"; quota: {quota}"
     b = route.get("b")
-    tier_src = ("difficulty b=%g through the [cold_start] bands (task-routing has no price rows for the agent)" % b
+    tier_src = (("difficulty b=%g through the [cold_start] bands (task-routing has no price rows for the agent; route.unrated says "
+                 "when the nearest tier with a usable model was taken instead)") % b
                 if route.get("unrated") and src == "tier" and not given.get("tier") and isinstance(b, (int, float))
                 else "--tier" if given.get("tier") or src == "tier" else
                 "keywords: " + "; ".join((route.get("why") or {}).get("reasons") or ["none matched"])
