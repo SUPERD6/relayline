@@ -8,7 +8,7 @@ from unittest import mock
 
 import pytest
 
-from vendor_combo import BASELINE, FROZEN_PRIORS, cheaper, installed, snapshot
+from vendor_combo import BASELINE, FROZEN_PRIORS, added_since, cheaper, installed, only_recorded, snapshot
 
 TOOLS = ("codex", "claude", "gemini")
 
@@ -21,6 +21,7 @@ def test_both_installed_matches_the_baseline(tmp_path, monkeypatch):
         with open(BASELINE, "w", encoding="utf-8", newline="") as fh:
             fh.write(json.dumps(got, ensure_ascii=False, indent=1) + "\n")
     want = json.loads(BASELINE.read_text(encoding="utf-8"))
+    got = only_recorded(got, added_since(want))           # a tool added later is not in the recording (#1253)
     for key in want:
         assert got.get(key) == want[key], key
     assert got == want
@@ -42,7 +43,7 @@ def test_the_baseline_does_not_depend_on_the_day_or_the_prices(tmp_path, monkeyp
         got = real_load(fh)
         return cheaper(got, "codex") if "rungs" in got else got
     monkeypatch.setattr(tomllib, "load", updated_prices)
-    assert snapshot(tmp_path, monkeypatch) == want
+    assert only_recorded(snapshot(tmp_path, monkeypatch), added_since(want)) == want
 
 
 def test_a_different_pick_fails_the_baseline(tmp_path, monkeypatch):

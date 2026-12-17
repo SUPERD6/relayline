@@ -1,7 +1,9 @@
 """Stand-in for `claude -p` used by tests (Claude Code 2.1.309 shapes).
 
 --output-format stream-json (+ --verbose): system/init event first, then a final type=result event.
-FAKE_STATUS: done | blocked | blocked_then_done | quota | real_quota | hang | trickle | gone (a resume finds no conversation)
+FAKE_STATUS: done | blocked | blocked_then_done | quota | real_quota | hang | vanish (exits mid-run, no result event) |
+             trickle | gone (a resume finds no conversation)
+FAKE_TRANSCRIPT_OUT (hang / vanish): also write the transcript, whose final row has this output count.
 real_quota replays the scrubbed Claude Code 2.1.316 refusal, then exits normally (code 0).
 """
 import json
@@ -76,13 +78,27 @@ if mode == "real_quota":
         if line and not line.startswith("#"):
             print(line, flush=True)
     sys.exit(0)
-if mode == "hang":
+if mode in ("hang", "vanish"):
+    usage = {"input_tokens": 10, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": 5000, "output_tokens": 300}
     if stream:   # one request already answered (as stream-json prints it, twice for one message) before it hangs
-        msg = {"type": "assistant", "session_id": sid, "message": {"id": "msg_1", "model": "claude-sonnet", "usage": {
-            "input_tokens": 10, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": 5000,
-            "output_tokens": 300}}}
+        msg = {"type": "assistant", "session_id": sid, "message": {"id": "msg_1", "model": "claude-sonnet", "usage": usage}}
         print(json.dumps(msg), flush=True)
         print(json.dumps(msg), flush=True)
+    if os.environ.get("FAKE_TRANSCRIPT_OUT") and os.environ.get("CLAUDE_CONFIG_DIR"):
+        # #818: the transcript has the message's early row (the stream's placeholder output) and its final row
+        import re
+        from datetime import datetime, timezone
+        tx = (Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(Path.cwd().resolve()))
+              / f"{sid}.jsonl")
+        tx.parent.mkdir(parents=True, exist_ok=True)
+        with open(tx, "a", encoding="utf-8", newline="") as fh:
+            for out in (300, int(os.environ["FAKE_TRANSCRIPT_OUT"])):
+                fh.write(json.dumps({"type": "assistant", "sessionId": sid, "timestamp": datetime.now(
+                    timezone.utc).isoformat().replace("+00:00", "Z"), "message": {
+                    "id": "msg_1", "model": "claude-sonnet", "usage": {**usage, "output_tokens": out}}}) + "\n")
+    if mode == "vanish":    # ended from outside mid-run (#1214)
+        sys.stdout.flush()
+        os._exit(137)
     time.sleep(float(os.environ.get("FAKE_HANG_S") or 30))
 if mode == "trickle":   # slow but alive: one event every FAKE_TRICKLE_EVERY s for FAKE_HANG_S s, then done
     end = time.time() + float(os.environ.get("FAKE_HANG_S") or 6)

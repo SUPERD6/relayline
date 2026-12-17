@@ -11,7 +11,9 @@ answers `requested` after a moment, or `stopped` if the run closed by then. The 
 running check is ended with its process tree and recorded with no verdict; a review is not interrupted; the run ends
 as user_stopped (#828). When nothing was left to run it ends finished with stop_requested set instead (#849).
 A run already closed after its ccx process died whose sub-agent is still running (recover.left_running, its start
-checked) has that one process tree ended; one that cannot be checked is only named (#1213).
+checked) has that one process tree ended; one that cannot be checked is only named (#1213). The same two kinds hold for
+a record still `running` whose ccx process is gone (#1233); while that process is there, it holds the child and the
+number is ended as before.
 """
 from __future__ import annotations
 
@@ -151,7 +153,8 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
             # but the person, who can look at it
             return {"run_id": run_id, "stopped": False, "state": rec.get("state"), "kind": rec.get("kind"),
                     "killed": False, "why": f"the run was already closed as {rec.get('state')}; "
-                    + recover.MAY_BE_LEFT.format(pid=left[0], run_id=run_id, skip="")}
+                    + recover.MAY_BE_LEFT.format(pid=left[0], run_id=run_id, skip=""),
+                    "left_running": {"pid": left[0], "recorded_command": rec.get("child"), "ended": False}}
         if left:
             # #1213: closed (by the sweep, as interrupted) after its ccx process ended, while the sub-agent it had
             # started kept running (its recorded start matches): end that one process and the ones it started,
@@ -206,9 +209,24 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
     preparing = (not parent and not rec.get("ccx_pid") and not rec.get("pid")
                  and not recover._gone(rec, run_dir, time.time()))
     parent = parent or preparing
-    # #1045: never end a process number that is provably not the recorded sub-agent any more (same_process: unknown = ok)
-    killed = (bool(rec.get("pid")) and same_process(rec["pid"], rec.get("pid_start"))
-              and (parent or _same_image(rec["pid"], rec.get("child"))) and kill_tree(rec["pid"]))
+    maybe, maybe_pid = None, None
+    if parent:
+        # #1045: never end a process number that is provably not the recorded sub-agent any more (same_process: unknown
+        # = ok, as its own ccx is there and holds the child)
+        killed = bool(rec.get("pid")) and same_process(rec["pid"], rec.get("pid_start")) and kill_tree(rec["pid"])
+    else:
+        # #1233: its ccx is gone, so nothing vouches for the number any more: #1213's two kinds (recover.left_running).
+        # A start that matches is ended with what it started; a number that only looks like it is named, not ended
+        left = recover.left_running(rec, run_dir)
+        killed = bool(left and left[1]) and kill_tree(left[0])
+        if left and not left[1]:
+            maybe_pid = left[0]
+            maybe = recover.MAY_BE_LEFT.format(pid=left[0], run_id=run_id, skip="")
+        elif not left:
+            # a record left_running does not judge (no `host`: an older version's; older than 14 days): if its
+            # number still runs and is not proven another process, say so; nothing is ended
+            maybe_pid = recover.unjudged_left(rec)
+            maybe = recover.UNJUDGED.format(pid=maybe_pid) if maybe_pid else None
     if parent:
         # no sub-agent pid: past it (running the check or the review, #828), or not started yet. Nothing here can end
         # that step sooner, so wait only the moment a between-attempts stop needs, then answer
@@ -271,4 +289,14 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
             # resume command (which stays: JSON readers may use it)
             out["why"] = stopped_hint(rec)
         out["resume"] = f"ccx resume {run_id}"
+    if maybe:
+        # the record may be closed, but a process that may be the sub-agent was left running: not "stopped" (exit 2), as
+        # a second `ccx stop` on the closed record says too, and no `resume` (it would be refused while that runs; the
+        # note gives the --not-agent way once the person has looked)
+        out["stopped"] = False
+        out.pop("resume", None)
+        out["why"] = (out["why"] + "; " if out.get("why") else "") + maybe
+        # #1233: what the person needs to handle it themselves, also for JSON readers: the number, the command the
+        # record says it ran (`child`, the program's name), and that ccx ended nothing
+        out["left_running"] = {"pid": maybe_pid, "recorded_command": rec.get("child"), "ended": False}
     return out

@@ -117,13 +117,18 @@ class TestStop(StopEnv):
             run_id = "20261025-000000-dead"
             d = self.run_dir(run_id)
             d.mkdir(parents=True)
+            import socket
+            from ccx.runners import proc_start
+            start = proc_start(child.pid)        # as on_start records it; #1233: without it the number is not ended
             ledger.write_record(d, {"run_id": run_id, "to": "codex", "state": "running", "attempts": [],
                                     "session_id": "thread-x", "pid": child.pid, "ccx_pid": dead.pid,
+                                    "host": socket.gethostname(), **({"pid_start": start} if start else {}),
                                     "child": "python.exe" if sys.platform == "win32" else "python", "ts": time.time()})
             out = stop(Paths(self.hub), run_id, wait=1)
-            self.assertEqual((out["stopped"], out["kind"], out["killed"]), (True, "user_stopped", True))
+            self.assertEqual((out["stopped"], out["kind"], out["killed"]), (True, "user_stopped", bool(start)))
             self.assertIn("gone", out["closed_by"])
-            self.assertTrue(wait_for(lambda: child.poll() is not None, 10))
+            if start:
+                self.assertTrue(wait_for(lambda: child.poll() is not None, 10))
             rec = self.record(run_id)
             self.assertEqual((rec["state"], rec["kind"]), ("stopped", "user_stopped"))
             self.assertEqual(len(self.ledger_rows(run_id)), 1)
