@@ -2,13 +2,16 @@
 [docs], each stage pinned to one agent:model:effort.
 
 This module reads [presets], settles who does each stage and checks, at no cost, that it could start (`resolve`),
-then runs exactly those seats one after another (`run`): plan, build, review with one fix round. A docs stage does not
-run yet (a later change). Nothing here swaps a vendor or a model for another one on its own: a choice that cannot be
+then runs exactly those seats one after another (`run`): plan, build, review with one fix round, docs. The docs stage
+may change documentation files only (`DOC_PATHS`, or its `paths`): the working tree is compared before and after it.
+Nothing here swaps a vendor or a model for another one on its own: a choice that cannot be
 used is a problem, unless the person wrote a list of choices (or left the stage to the default "another vendor"), and
 then what was passed over is said; once running, a stage that does not pass stops the pipeline."""
 from __future__ import annotations
 
+import fnmatch
 import json
+import os
 import re
 import time
 import uuid
@@ -18,11 +21,13 @@ from statistics import median
 
 from . import agents, allowlist, ledger, roles
 from .config import Paths, provider_env, provider_of
+from .rungs import split_rung
 
 KINDS = ("plan", "build", "review", "docs")          # the only shape: each at most once, in this order, build always
 MODES = {"plan": "read", "build": "write", "review": "read", "docs": "write"}      # by the kind, not configurable
 TIERS = {"plan": "T3", "build": "T2", "review": "T2", "docs": "T1"}               # where "model = auto" looks
 STAGE_FIELDS = ("kind", "use", "note", "paths")
+DOC_PATHS = ("*.md", "*.rst", "*.adoc")    # what a docs stage may change unless its `paths` says; not .txt (#917 §6)
 MIN_PAST_RUNS = 5
 
 COST_WARNING = ("This is the expensive way. In the one comparison there is (2026-10-25, ccx 0.4.0, clearly specified "
@@ -106,6 +111,20 @@ def load(cfg: dict, name: str) -> tuple[Stage, ...]:
     return stages
 
 
+def _never_matches(pattern: str) -> str:
+    """Why a docs `paths` pattern can never match a file the docs stage changes ("" = it can): the files compared are
+    paths inside the repository, so a drive, `..` or a folder written with a trailing slash finds nothing. A bare
+    `docs` may be a file of that name: allowed."""
+    x = pattern.strip().replace("\\", "/")
+    if re.match(r"^[A-Za-z]:", x):
+        return "is an absolute path with a drive, which no path inside the repository matches"
+    if ".." in x.split("/"):
+        return "goes up with `..`, out of the repository, where nothing is compared"
+    if x.endswith("/"):
+        return "ends with `/`: a folder matches no file; for the files in it write \"<folder>/**\""
+    return ""
+
+
 def _stage(cfg: dict, row, at: str) -> Stage:
     if not isinstance(row, dict):
         raise ValueError(f"{at}: must be a table such as {{ kind = \"build\" }}")
@@ -135,6 +154,11 @@ def _stage(cfg: dict, row, at: str) -> Stage:
         value = row["paths"]
         if not isinstance(value, list) or not value or not all(isinstance(x, str) and x.strip() for x in value):
             raise ValueError(f"{at}, field paths: a non-empty list of file patterns")
+        for x in value:
+            why = _never_matches(x)
+            if why:
+                raise ValueError(f"{at}, field paths: {x!r} {why}; write paths from the repository root with "
+                                 "forward slashes, e.g. \"docs/**\" for everything under docs, or \"*.md\"")
         paths = tuple(value)
     return Stage(kind, use, note, paths)
 
@@ -337,7 +361,11 @@ def past_costs(p: Paths, seats: tuple[Seat, ...]) -> dict[str, str]:
             continue
         if not isinstance(rungs[-1], str) or not isinstance(usd, (int, float)) or ledger._bad_num(usd):
             continue
-        found.setdefault((rungs[-1].rsplit(":", 1)[0], str(row.get("mode"))), []).append(float(usd))
+        try:
+            agent, model, _ = split_rung(rungs[-1])          # a model may hold a colon (#1223)
+        except ValueError:
+            continue
+        found.setdefault((f"{agent}:{model}", str(row.get("mode"))), []).append(float(usd))
     out = {}
     for s in seats:
         if not s.agent:
@@ -365,8 +393,8 @@ def describe(p: Paths, lineup: Lineup, cfg: dict | None = None) -> dict:
             row["pays_per_token"] = True
         if s.note:
             row["note"] = s.note
-        if s.paths:
-            row["paths"] = list(s.paths)
+        if s.kind == "docs":                        # the files it may change, said before anything runs
+            row["paths"], row["paths_from"] = list(s.paths or DOC_PATHS), "preset" if s.paths else "default"
         if s.problem:
             row["problem"] = s.problem
         if s.kind in costs:
@@ -395,7 +423,48 @@ FIX = ("A reviewer checked your change and found the problems in the reference b
        "which you think are wrong and why); do nothing beyond the Task you were given.")
 NO_CHECK = ("no --check: nothing is executed to verify the work, so the result is UNVERIFIED (check=none); consider "
             "--check \"<test command>\"")
-DOCS_LATER = "a docs stage cannot run yet (it comes in a later change)"
+DOCS = """[ccx way {wid}: docs] The change for the Task below is built and reviewed. Bring the documentation up to date with
+it: change documentation files only.
+
+## Task
+{task}{note}
+
+## Files you may change
+Only files whose path from the repository root matches one of: {patterns}. A pattern without `/` is matched against
+the file name alone. Changing, adding, deleting or renaming any other file (code, tests, configuration) stops the
+pipeline. If no documentation needs a change, change nothing and say so: that is not a failure.
+
+{refs}
+
+## Answer
+summary: which documentation files you changed and why, in at most 80 words, or that none needed a change."""
+REVIEW_CHARS = 2000                         # the review handed to the docs stage (#917 §5)
+
+
+def is_doc(path: str, patterns, *, windows: bool | None = None) -> bool:
+    """Does `path` (from the repository root) count as documentation by `patterns` (#917 §6)? Both are read with
+    forward slashes; `fnmatch`, where `*` goes across `/`; a pattern without `/` is matched against the file name
+    alone. On Windows case does not count (as workspace.worktree_repo compares paths), elsewhere it does."""
+    win = os.name == "nt" if windows is None else windows
+
+    def norm(x: str) -> str:
+        x = x.strip().replace("\\", "/")
+        while x.startswith(("./", "/")):
+            x = x[1:] if x.startswith("/") else x[2:]
+        return x.casefold() if win else x
+    rel = norm(path)
+    name = rel.rsplit("/", 1)[-1]
+    return any(fnmatch.fnmatchcase(rel if "/" in q else name, q) for q in map(norm, patterns))
+
+
+def tree_changes(cwd: Path, before: str, after: str) -> list[str] | None:
+    """Every path that differs between two `workspace.full_tree` trees, from the repository root: added, changed and
+    deleted, a rename as its old and its new path (no rename detection). None: git could not say."""
+    from .workspace import _git_z
+    if before == after:
+        return []
+    rc, names = _git_z(cwd, "diff-tree", "-r", "--no-renames", "--name-only", before, after)
+    return sorted(set(names)) if rc == 0 else None
 
 
 def _cut(text, n: int) -> str:
@@ -455,9 +524,10 @@ def _aliases(cfg: dict, agent: str) -> tuple:
 
 def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = None, label: str = "",
         kind: str = "code", max_usd: float | None = None, max_diff: int = 12000, runner=None) -> dict:
-    """Run the stages of `lineup` (ok, no docs stage) one after another, each pinned to its seat: no other agent, model
+    """Run the stages of `lineup` (ok) one after another, each pinned to its seat: no other agent, model
     or effort, no review of ccx's own, no fallback. Whether the next stage starts is `assessment.why_stop` of the stage
-    before (plus `ccx stop`, a plan without a `[step]` and the review's verdict); the first that says no ends the
+    before (plus `ccx stop`, a plan without a `[step]`, the review's verdict and, for docs, files outside its list
+    and the check run again after it); the first that says no ends the
     pipeline, and the result says where, why, what was changed and what it cost. `runner(**request fields) -> run
     record` is delegate.run. `max_usd`: the whole pipeline's cap, looked at before each stage and given to it."""
     from . import review as rv
@@ -482,23 +552,37 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
     def end(state: str, name: str, why: str) -> None:
         out.update(state=state, stopped_at=name, why=why)
 
-    def start(name: str, s: Seat, brief: str, **kw):
+    def start(name: str, s: Seat, brief: str, *, before=None, inspect=None, nothing_ok: bool = False, **kw):
+        """One stage. `before()` (after the cap is looked at, before the run): why it cannot start, or "". `inspect(rec,
+        row)` (right after it ran, before anything else is judged): why the pipeline stops, or "". `nothing_ok`: a
+        write run that changed nothing (kind no_changes) passes."""
         at["stage"] = name
         if max_usd and spent["usd"] >= max_usd:
             return end("stopped", name, f"budget cap: ${spent['usd']:.4f} of [run] max_usd ${max_usd:g} was spent "
                                         "before this stage")
+        why = before() if before else ""
+        if why:
+            return end("failed", name, why)
         (folder / f"{re.sub(r'[^a-z]+', '-', name).strip('-')}.brief.md").write_text(brief, encoding="utf-8")
         req = dict(to=s.agent, model=s.model, effort=s.effort, tier=s.tier, mode=s.mode, brief=brief, cwd=lineup.cwd,
                    caller=lineup.lead, pinned=True, fallback=False, escalate=False, review="off",
                    allow_subagents=False, label=label, pipeline={"id": wid, "stage": name}, user_task=task, **kw)
         if max_usd:
             req.update(max_usd=max_usd, chain_usd=spent["usd"], chain_unknown=spent["unknown"])
+        req["run_id"] = rid = ledger.new_run_id(p)   # named here: an error on the way can tell whether it started
         at["running"] = True                      # left True only by an error that cuts the run off
         try:
             rec = runner(**req)
-        except (ValueError, OSError) as e:        # refused before it started (security.allowed_models, ...)
+        except (ValueError, OSError) as e:
             at["running"] = False
-            return end("failed", name, f"it could not start: {e}")
+            if not (p.runs / rid / "run.json").exists():    # refused before it started (allowed_models, ...)
+                try:
+                    (p.runs / rid).rmdir()        # the empty folder new_run_id reserved; left if anything is in it
+                except OSError:
+                    pass
+                return end("failed", name, f"it could not start: {e}")
+            spent["unknown"] += 1                 # it had started: what it spent is not known, not $0
+            return end("failed", name, f"run {rid} stopped with an error: {type(e).__name__}: {e}"[:600])
         at["running"] = False
         usd, unknown = _usd(rec), _unknown_n(_attempts(rec))
         spent["usd"] += usd
@@ -517,6 +601,9 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
         if s.kind == "review":
             row["executed"] = "nothing: a read-only review judges from the diff and the files"
         out["stages"].append(row)
+        why = inspect(rec, row) if inspect else ""
+        if why:
+            return end("failed", name, why)
         if rec.get("kind") == "user_stopped" or rec.get("stop_requested"):
             return end("stopped", name, "stopped by `ccx stop`")
         if rec.get("max_usd") or rec.get("kind") == "max_usd":    # the cap was reached inside this stage
@@ -524,6 +611,9 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
             return end("stopped", name, f"budget cap: [run] max_usd ${max_usd:g} was reached during this stage "
                                         f"(${m.get('spent', spent['usd']):.4f} spent; its next {m.get('stopped_before', 'step')} "
                                         "did not start)")
+        if nothing_ok and rec.get("kind") == "no_changes" and res.get("status") == "done":
+            row["headline"] = "NOTHING_TO_CHANGE"         # its receipt says FAILED (not ok): here it is no failure
+            return rec                                    # (#917 §6)
         why = why_stop(res.get("assessment"), ok=res.get("ok"))
         if not why:
             return rec
@@ -549,6 +639,7 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
         if rec is None:
             return None
         v = rv.verdict(rec.get("result"))
+        made["review"] = v
         out["stages"][-1]["verdict"] = v["verdict"]
         if check or v["verdict"] == "issues":
             # on the build's record, as `ccx way` does; not a pass without a check: the headline would read it as
@@ -562,12 +653,14 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
         return v
 
     plan = ""
+    made: dict = {}                     # the first build's record and the last review's verdict, for the docs stage
 
     def build_and_review() -> None:
         b = seat["build"]
         route = {"kind": kind, "way": "preset"}
         build = start("build", b, task + _note(b) + (f"\n\n{reference(plan)}\n{BUILD}" if plan else ""),
                       check=check, route=route)
+        made["build"] = build
         if build is None or "review" not in seat:
             return
         for rnd in (0, 1):
@@ -588,6 +681,80 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
                           check=check, route=route)
             if build is None:
                 return
+            made["last"] = build
+
+    def docs_stage() -> None:
+        s = seat["docs"]
+        pats = tuple(s.paths or DOC_PATHS)
+        first = made["build"]
+        last = made.get("last") or first
+        files = sorted({f for r in out["stages"] if r["stage"].startswith("build") for f in r.get("files_changed") or []})
+        built = _cut((last.get("result") or {}).get("summary"), SUMMARY_CHARS) + \
+            f"\nFiles changed: {', '.join(files) or 'none reported'}"
+        refs = [f"## The plan\n{reference(plan)}"] if plan else []
+        refs.append(f"## What was built\n{reference(built)}")
+        refs.append(f"## The change (from before the build stage to now)\n{reference(_diff(p, first, max_diff))}")
+        v = made.get("review")
+        if v:
+            said = "\n".join([f"REVIEW: {v['verdict']}", *(f"- {x}" for x in v.get("issues_full") or v.get("issues")
+                                                            or [])])
+            refs.append(f"## The review\n{reference(_cut(said, REVIEW_CHARS))}")
+        brief = DOCS.format(wid=wid, task=task, note=_note(s), patterns=", ".join(pats), refs="\n\n".join(refs))
+        tree: dict = {}
+
+        def before() -> str:
+            from .workspace import full_tree
+            tree["before"] = full_tree(lineup.cwd)
+            return "" if tree["before"] else ("git could not record the working tree before the docs stage, so "
+                                              "what it changes could not be checked: it did not start")
+
+        def inspect(rec: dict, row: dict) -> str:
+            from .workspace import full_tree
+            row["allowed_paths"] = list(pats)
+            undo = (f"See what it changed with `ccx undo {rec.get('run_id')}` and put it back with `ccx undo "
+                    f"{rec.get('run_id')} --apply` (new files are moved aside, not deleted)")
+            after = full_tree(lineup.cwd)
+            changed = tree_changes(lineup.cwd, tree["before"], after) if after else None
+            row["changed_files"] = changed
+            if changed is None:
+                return f"git could not tell which files the docs stage changed, so 'documentation only' is unchecked. {undo}"
+            if not changed:
+                row["nothing_to_change"] = True
+            outside = [f for f in changed if not is_doc(f, pats)]
+            if outside:
+                row["outside_paths"] = outside
+                return (f"the docs stage changed {len(outside)} file(s) that are not documentation: "
+                        f"{', '.join(outside[:20])}{' ...' if len(outside) > 20 else ''} (allowed: {', '.join(pats)}). "
+                        f"{undo}, or add them to the docs stage's `paths`")
+            return ""
+        rec = start("docs", s, brief, before=before, inspect=inspect, nothing_ok=True)
+        if rec is None or not check:
+            return
+        # the check is run by ccx after the stage, not handed to it (#917 §6), and written back on its record
+        from .workspace import run_check
+        run_dir = p.runs / str(rec.get("run_id"))
+        # its output kept in this run's folder; `ccx stop <docs run>` ends it (stop.request, as in delegate.run)
+        chk = run_check(check, lineup.cwd, log_dir=run_dir if run_dir.is_dir() else None,
+                        log_name="check-after-docs", stop_file=run_dir / "stop.request")
+        rec["check"] = {**chk, "by": "the pipeline, after the docs stage"}
+        said = ("stopped" if chk.get("stopped") else "broken" if chk.get("broken") else
+                "passed" if chk.get("passed") else "failed")
+        if said in ("broken", "failed") and rec.get("kind") in (None, "ok", "no_changes"):
+            rec["kind"] = "check_broken" if said == "broken" else "check_failed"
+        _save_record(p, rec)
+        row = out["stages"][-1]
+        row["check"] = said
+        row["headline"] = receipt_headline(compact(rec, cfg))
+        undo = (f"See what the docs stage changed with `ccx undo {rec.get('run_id')}` and put it back with "
+                f"`ccx undo {rec.get('run_id')} --apply`")
+        if said == "stopped":
+            end("stopped", "docs", "stopped by `ccx stop` during the check after the docs stage (no result)")
+        elif said == "broken":
+            end("failed", "docs", f"the check after the docs stage could not test anything (check_broken, exit "
+                                  f"{chk.get('exit')}): this says nothing about the docs; fix the check command. "
+                                  f"{undo}")
+        elif said == "failed":
+            end("failed", "docs", f"the check failed after the docs stage (exit {chk.get('exit')}). {undo}")
 
     def stages() -> None:
         nonlocal plan
@@ -599,6 +766,8 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
             if not steps:
                 return end("failed", "plan", "the plan has no [step] item")
         build_and_review()
+        if "docs" in seat and "state" not in out:          # every stage before it passed
+            docs_stage()
 
     try:
         stages()
@@ -661,5 +830,11 @@ def receipt_lines(out: dict) -> list[str]:
         cost = f"${s['usd']:.4f}" + (" + unknown" if s.get("missing_cost_n") else "")
         said = f"  review {s['verdict']}, nothing executed" if s.get("executed") and s.get("verdict") else ""
         rows.append(f"{s['stage']:<16}{s['who']} (model ran: {ran})  {s['headline']}{said}  {cost}  {s['run_id']}")
+        if "allowed_paths" in s:                          # the docs stage: what it might change and what it did
+            did = ("nothing to change" if s.get("nothing_to_change") else
+                   "unknown" if s.get("changed_files") is None else ", ".join(s["changed_files"]))
+            rows.append(f"{'':<16}docs changed: {did} (allowed: {', '.join(s['allowed_paths'])})"
+                        + (f"; NOT documentation: {', '.join(s['outside_paths'])}" if s.get("outside_paths") else "")
+                        + (f"; check after it {s['check']}" if s.get("check") else ""))
     return [head, *rows, f"total {out['cost']} · {out['headline']}"] + ([out["cost_note"]] if out.get("cost_note")
                                                                       else [])

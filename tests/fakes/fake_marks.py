@@ -1,7 +1,8 @@
 """Per-piece behaviour for the fake CLIs, written into each piece's own brief (several pieces of one queue run in
 one test, and FAKE_WRITE would write the same files for every one of them):
 
-  WRITE[path=content]   the builder writes that file (in its working folder: the piece's worktree)
+  WRITE[path=content]   the builder writes that file (in its working folder: the piece's worktree), making its folders
+  DELETE[path]          the builder deletes that file (before any WRITE: DELETE[a] WRITE[b=...] is a rename)
   FAILPIECE             the builder gives up: status blocked, and so does every later turn of that same
                         conversation (a resume or a climb sends a follow-up without the brief)
   FAILONCE              the builder gives up at once, writing nothing; a later turn (a resume whose message carries
@@ -18,7 +19,11 @@ def apply(prompt: str, session: str) -> bool:
         return False
     if "FAILONCE" in prompt:
         return True
+    for path in re.findall(r"DELETE\[([^\]]+)\]", prompt):
+        os.remove(path)
     for path, content in re.findall(r"WRITE\[([^=\]]+)=([^\]]*)\]", prompt):
+        if os.path.dirname(path):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(content)
     log = os.environ.get("FAKE_LOG")

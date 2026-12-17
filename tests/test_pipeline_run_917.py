@@ -204,12 +204,7 @@ class TestBeforeItStarts(Base):
         self.assertIn("38.7x", out["cost_warning"])
         self.assertEqual(self.runs(), [])
 
-    def test_a_docs_stage_is_refused_before_anything_runs(self):
-        out = self.go("change x to 2", preset="full", code=1)
-        self.assertIn("docs stage cannot run yet", out["next"])
-        self.assertEqual(self.runs(), [])
-        out = self.way("--preset", "full", "--dry-run", "change x to 2")
-        self.assertTrue(any("docs stage cannot run yet" in n for n in out["notes"]))
+    # a preset with a docs stage now runs: tests/test_pipeline_docs_917.py
 
     def test_a_lineup_that_cannot_start_runs_nothing(self):
         self.conf('[presets.t]\nstages = [{ kind = "build", use = "nobody-here:x:low" }]\n')
