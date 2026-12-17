@@ -213,6 +213,17 @@ class TestBatch(Base):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.check(json.loads(r.stdout))
 
+    def test_a_task_whose_pick_has_nothing_listed_is_refused_and_the_others_run(self):
+        self.allow("codex:an-unpriced-model")           # codex has nothing task-routing can rank; claude is free
+        tasks = [{"id": "no", "to": "codex", "b": 4, "brief": "reformat a.py"},
+                 {"id": "free", "to": "claude", "tier": "T2", "brief": "review c.py"}]
+        r = self.ccx("batch", self.plan(*tasks), "--from", "user")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual([x["agent"] for x in out["results"]], ["claude"])
+        self.assertEqual([(x["id"], x.get("refused")) for x in out["do_yourself"]], [("no", "security.allowed_models")])
+        self.assertEqual(self.models("codex"), [])
+
     def test_the_same_with_lanes(self):
         self.allow(f"codex:{LUNA}")
         r = self.ccx("batch", self.plan(*self.tasks()), "--from", "user", "--lanes", "2")
@@ -260,17 +271,46 @@ class TestPicksAmongTheListed(Base):
         rung = self.j("route", "--b", "4")["rung"]
         self.assertIn(rung.split(":")[1], ("opus", LUNA))
 
-    def test_nothing_priced_in_the_list_is_not_delegated_and_says_why(self):
+    def nothing_priced(self):
         self.allow("claude:an-unpriced-model", "codex:an-unpriced-model")
+
+    def test_nothing_priced_in_the_list_is_refused_as_before_and_says_why(self):
+        self.nothing_priced()
         r = self.ccx("run", "--from", "user", "--b", "4", "--review", "off", "implement parser")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        out = json.loads(r.stdout)
-        self.assertIs(out["delegated"], False)
-        self.assertIn("security.allowed_models", out["advice"])
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("security.allowed_models", r.stdout + r.stderr)
+        self.assertIn("not delegated", r.stdout + r.stderr)          # the reason: nothing task-routing can rank
         self.assertEqual(self.started(), [])
 
+    def test_the_same_under_bg_is_a_finished_refused_record(self):
+        self.nothing_priced()
+        r = self.ccx("run", "--from", "user", "--b", "4", "--review", "off", "--bg", "implement parser")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rid = json.loads(r.stdout)["run_id"]
+        shown = self.ccx("show", rid, "--wait", "60")              # the detached half writes the record
+        rec = self.rec(rid)
+        self.assertEqual((rec["state"], rec["ok"], rec["kind"]), ("finished", False, "refused"), shown.stdout)
+        self.assertIn("security.allowed_models", rec["error"])
+        self.assertEqual(self.started(), [])
+
+    def test_route_and_the_other_advice_commands_say_it_and_do_not_crash(self):
+        self.nothing_priced()
+        for args in (("route", "--b", "4"), ("route", "--b", "4", "--lead", "claude:opus:high")):
+            r = self.ccx(*args)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertIn("security.allowed_models", json.loads(r.stdout)["advice"])
+
+    def test_a_listed_pick_in_the_queue_is_made_among_the_listed(self):
+        self.allow(f"codex:{SOL}")                      # codex's default pick, luna, is out; sol is listed and priced
+        (self.work / "a.txt").write_text("fix a", encoding="utf-8")
+        item = self.j("q", "add", "fix a", "--brief", "a.txt", "--minutes", "5", "--to", "codex")
+        out = self.j("q", "run", "--max", "1", "--from", "claude")
+        self.assertEqual(out["results"][0]["status"], "done", out)
+        self.assertEqual(self.models("codex"), [SOL])
+
     def test_an_error_that_is_not_the_lists_is_said_as_it_is(self):
-        self.allow("claude:an-unpriced-model", "codex:an-unpriced-model")
+        self.nothing_priced()
         r = self.ccx("run", "--from", "user", "--b", "4", "--tradeoff", "no-such-tradeoff", "--review", "off", "x")
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("not delegated", r.stdout + r.stderr)
@@ -417,3 +457,16 @@ class TestPipelinePreset(PipelineBase):
         out = self.go("change x", code=1)
         self.assertIn("allowed_models", out["problems"][0])
         self.assertEqual((self.runs(), self.prompts("claude"), self.prompts("codex")), ([], [], []))
+
+
+class TestHandoffByModel(Base):
+    def test_a_list_with_nothing_to_pick_gives_no_model_handoff_and_no_crash(self):
+        from ccx.commands import memory
+        from ccx.config import load_config, paths
+        self.nothing_priced = lambda: self.allow("claude:an-unpriced-model", "codex:an-unpriced-model")
+        self.nothing_priced()
+        f = self.work / "session.jsonl"
+        f.write_text("{}\n", encoding="utf-8")
+        with mock.patch.dict("os.environ", self.env):
+            self.assertIsNone(memory._handoff_by_model(paths(), self.work, "claude", f))
+        self.assertEqual(self.started(), [])

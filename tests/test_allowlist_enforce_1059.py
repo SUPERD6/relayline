@@ -84,14 +84,15 @@ class TestFirstRung(Base):
         self.assertEqual(self.started(), [])
 
     def test_a_pick_by_routing_outside_the_list_is_not_started(self):
-        # #1059: routing now picks among the listed models; with nothing it can rank in the list it delegates nothing
-        # (a model the person names is refused, see the tests above)
+        # #1059: routing now picks among the listed models; with nothing it can rank in the list the run is refused
+        # as before (a model the person names is refused too, see the tests above)
         args = ("--from", "claude", "--files", "2", "--coupling", "one", "--clarity", "goal", "--mode", "read", *QUIET)
         picked = self.j("run", *args, "--dry-run", "x")["first_rung"]          # routing picks this one
         agent, model = picked.split(":")[:2]
         self.allow(*(f"{a}:a-model-routing-did-not-pick" for a in ("codex", "claude", "gemini", "dsh")))
-        out = self.j("run", *args, "x")
-        self.assertIn("security.allowed_models", json.dumps(out))
+        r = self.ccx("run", *args, "x")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("security.allowed_models", r.stdout + r.stderr)
         self.assertEqual(self.started(), [])
 
     def test_resume_of_a_model_the_list_no_longer_has_stops(self):

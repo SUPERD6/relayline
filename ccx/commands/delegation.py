@@ -497,13 +497,17 @@ def _cmd_run(a) -> int:
             # a proposal the picked tier planned "self" was never offered: sending it out is the lead's own call
             tier_self = proposals.tier_decided(proposals.get(p, a.proposal) or {})
     mode = apply_mode(spec)                      # before routing: start-up cost depends on read/write
-    if role:
-        from ..plan import resolve_role
-        kw, route = resolve_role(spec, caller, p, cfg, resolve=resolve)
-        if role_settings.get("check_notice"):
-            route["role_check_notice"] = role_settings["check_notice"]
-    else:
-        kw, route = resolve(spec, caller, p, cfg)
+    try:
+        if role:
+            from ..plan import resolve_role
+            kw, route = resolve_role(spec, caller, p, cfg, resolve=resolve)
+            if role_settings.get("check_notice"):
+                route["role_check_notice"] = role_settings["check_notice"]
+        else:
+            kw, route = resolve(spec, caller, p, cfg)
+    except ModelNotAllowed as e:          # #1059: nothing the list allows for the pick; under --bg a finished record too
+        _bg_refused(p, a, caller, str(e), next_step=NOT_LISTED_NEXT)
+        raise
     route["mode"] = mode
     if a.proposal and not dry_run:
         if preauth:
@@ -1165,7 +1169,11 @@ def cmd_batch(a) -> int:
         return git and tidy
     reqs, skipped, req_tasks = [], [], []
     for i, t in enumerate(tasks):
-        kw, route = resolve({**t, "_user_force": getattr(a, "_user_force", False)}, caller, p, cfg)
+        try:
+            kw, route = resolve({**t, "_user_force": getattr(a, "_user_force", False)}, caller, p, cfg)
+        except ModelNotAllowed as e:          # #1059: the pick has nothing the list allows: this task only
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
+            continue
         if kw is None:
             skipped.append({"id": t.get("id"), "advice": route.get("advice")})
             continue
@@ -1380,7 +1388,10 @@ def _route_pick(a) -> dict:
                 "cwd": a.cwd, "kind": a.kind, "quota": parse_quota(a.quota),
                 "explicit": getattr(a, "_explicit", set()), "_self_first_advisory": True}
         mode = apply_mode(spec)
-        _, out = resolve_role(spec, _caller(None), p, cfg, resolve=resolve)
+        try:
+            _, out = resolve_role(spec, _caller(None), p, cfg, resolve=resolve)
+        except ModelNotAllowed as e:          # advice only: say it, do not fail
+            out = {"advice": str(e), "refused": "security.allowed_models"}
         out["mode"] = mode
         if out.get("rung"):
             agent, model, effort = split_rung(out["rung"])
@@ -1398,7 +1409,10 @@ def _route_pick(a) -> dict:
                 "brief": " ".join(a.text or []), "mode": getattr(a, "mode", None), "kind": a.kind,
                 "_self_first_advisory": True}
         mode = apply_mode(spec)
-        kw, route = resolve(spec, _caller(None), p, cfg)
+        try:
+            kw, route = resolve(spec, _caller(None), p, cfg)
+        except ModelNotAllowed as e:          # #1059: advice only: say it, do not fail
+            kw, route = None, {"advice": str(e), "refused": "security.allowed_models", "b": a.b}
         route["mode"] = mode            # recommended read/write and why; routing priced the start-up with it
         lead_ctx = a.lead_ctx or 0
         if a.lead and route.get("rung") and not (route.get("quota_routing") or {}).get("all_tight"):

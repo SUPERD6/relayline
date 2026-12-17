@@ -546,10 +546,10 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
             if allow is None:
                 raise
             learn.pick(*pick_args, **pick_kw)       # without the list too: the error is not the list's, say it as it is
-            route["advice"] = ("not delegated: none of the models task-routing can rank for "
-                               f"{', '.join(eligible)} is in security.allowed_models; name a listed one with --model, "
-                               "or add one to the list")
-            return None, route
+            from ..allowlist import ModelNotAllowed     # a refusal, as it was when ccx picked first and the run said no
+            raise ModelNotAllowed("not delegated, not started: none of the models task-routing can rank for "
+                                  f"{', '.join(eligible)} is in security.allowed_models; name a listed one with "
+                                  "--model, or add one to the list")
         route["kind"] = learn.task_kind(spec.get("mode"), spec.get("kind"))
         from ..plan import cold_start
         cold = cold_start(p, cfg, spec, route, pk, eligible,      # #426: experimental, off unless switched on
