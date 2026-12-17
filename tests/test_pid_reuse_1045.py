@@ -3,6 +3,7 @@
 process that was recorded as `ccx_start`); `ccx stop` ends `pid` only if it is still the recorded `pid_start`. Only
 "readable and different" counts as reused: everything unreadable is "still there". Fake records and plain Python
 processes started here (and ended here, by pid); no real CLI."""
+import contextlib
 import json
 import os
 import socket
@@ -253,12 +254,38 @@ class TestStopDoesNotEndAReusedChildPid(ReuseEnv):
         self.assertTrue(wait_for(lambda: child.poll() is not None, 10))
 
     def test_unreadable_or_old_records_keep_killing_as_before(self):
+        # Changed by #1233 (the name is kept so the history reads): with its ccx gone and no pid_start, nothing proves
+        # the number is still the sub-agent (macOS records never have one; the number may be reused), so it is named
+        # with what the person needs to handle it, not ended, and the stop is not reported as done (exit 2)
         child = self.sleeper(**group_flags())
         rid = self.rid("1045i")                                             # an old record: no pid_start
-        self.put(rid, ccx_pid=self.dead_pid(), pid=child.pid, child="python.exe" if WIN else "python")
+        name = "python.exe" if WIN else "python"
+        self.put(rid, ccx_pid=self.dead_pid(), pid=child.pid, child=name)
         out = stop_mod.stop(Paths(self.hub), rid, wait=1)
-        self.assertTrue(out["killed"])
-        self.assertTrue(wait_for(lambda: child.poll() is not None, 10))
+        self.assertFalse(out["killed"])
+        self.assertFalse(out["stopped"])
+        self.assertNotIn("resume", out)
+        self.assertEqual(out["left_running"], {"pid": child.pid, "recorded_command": name, "ended": False})
+        for said in (str(child.pid), "ends nothing", "ps -", "tasklist", f"kill -- -{child.pid}", "taskkill"):
+            self.assertIn(said, out["why"])
+        self.assertIsNone(child.poll())
+        r = self.ccx("stop", rid, "--wait", "1")                          # the command: not success
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIsNone(child.poll())
+
+    def test_with_ccx_alive_a_record_without_pid_start_is_still_stopped(self):
+        # #1233 keeps this: its own ccx is there and holds the child, so the number is its sub-agent, also where no
+        # start time is written or read (macOS: neither)
+        for reader in (True, False):
+            with self.subTest(start_reader=reader):
+                child = self.sleeper(**group_flags())
+                rid = self.rid("1045n" + str(reader))
+                self.put(rid, ccx_pid=os.getpid(), pid=child.pid, child="python.exe" if WIN else "python")
+                with (contextlib.nullcontext() if reader else mock.patch.object(runners, "proc_start", return_value=None)):
+                    out = stop_mod.stop(Paths(self.hub), rid, wait=1)
+                self.assertTrue(out["killed"])
+                self.assertNotIn("left_running", out)
+                self.assertTrue(wait_for(lambda: child.poll() is not None, 10))
 
 
 class TestSweepAndSessionBusy(ReuseEnv):

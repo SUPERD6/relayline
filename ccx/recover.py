@@ -281,13 +281,15 @@ LEFT_RUNNING = ("its sub-agent (process {pid}) was still running when this was n
 MAY_BE_LEFT = ("process {pid} was still running when this was noticed and may be its sub-agent (ccx cannot check its start "
                "here, so it ends nothing): look at it (`tasklist /FI \"PID eq {pid}\"` on Windows, `ps -s {pid} -o "
                "pid,lstart,command` on Linux (it and what it started), `ps -p {pid} -o pid,lstart,command` "
-               "elsewhere). If it is the sub-agent, end it yourself or let it finish; if it is not, continue with "
+               "elsewhere). If it is the sub-agent, end it yourself (`taskkill /PID {pid} /T /F` on Windows, `kill -- "
+               "-{pid}` elsewhere: it and what it started) or let it finish; if it is not, continue with "
                "`ccx resume {run_id}{skip} --not-agent {pid}`")
 
 
 UNJUDGED = ("process {pid} still runs and may be its sub-agent, but this record is from an older version or older than "
             "14 days, so ccx does not judge it and ends nothing: look at it (`tasklist /FI \"PID eq {pid}\"` on "
-            "Windows, `ps -p {pid} -o pid,lstart,command` elsewhere) and end it yourself if it is")
+            "Windows, `ps -p {pid} -o pid,lstart,command` elsewhere) and end it yourself if it is (`taskkill /PID "
+            "{pid} /T /F` on Windows, `kill -- -{pid}` elsewhere)")
 
 
 def unjudged_left(rec: dict) -> int | None:
