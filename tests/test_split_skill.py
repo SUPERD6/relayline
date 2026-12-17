@@ -112,6 +112,12 @@ class TestSection7(unittest.TestCase):
         self.assertIn("Look where the project says what is left", step)
         zh = section7("README.zh.md")
         self.assertLess(zh.index("先别问，去看项目自己写的"), zh.index("才问这一个问题"))
+        # section 1 says to ask before anything else: it and the opening line must both point here
+        self.assertIn("look first, section 7, step 2", en)
+        whole = "".join((SKILLS / "project-manager" / "README.zh.md").read_text(encoding="utf-8").split())
+        self.assertIn("只有一个例外：用户让分工去做、却没说做什么（第7节第2步）", whole)
+        self.assertIn("却没说做什么时先去看，见第7节第2步", whole)
+        self.assertIn("shows is done already", step)
 
     def test_who_does_what_is_never_fixed(self):
         """Maintainer, 2026-12-16: the order is this sentence, saved preferences (ccx roles), routing, what is

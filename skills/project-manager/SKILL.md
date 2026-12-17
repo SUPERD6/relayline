@@ -15,7 +15,8 @@ one exception: a request to split and do the work that does not say which work (
 ## 1. Understand the sentence
 
 Restate it in one line: outcome, what "done" looks like (a test, a command, a file), and anything the person said
-about speed or money. If "done" can't be checked at all, ask that one question before anything else.
+about speed or money. If "done" can't be checked at all, ask that one question before anything else
+(a request to split and do the work that does not say which work: look first, section 7, step 2).
 
 ## 2. Find the project
 
@@ -138,15 +139,16 @@ asking.
   splitting: agent-delegate section 0 (`ccx propose`); a small one: do it yourself and say nothing.
 
 Such a sentence is the person's yes to dispatch the table you make from it: show the table, then start, without
-asking again; only what step 7 lists stops you.
+asking again; only step 2's one question and what step 7 lists stop you.
 
 **From the sentence to the report** (existing commands only):
 1. `ccx config get routing.mode`: `off` → dispatch nothing; do the pieces yourself in the table's order and say once
    that delegation is off (`ccx config set routing.mode auto` turns it on; the person's call).
 2. One line: the result and what "done" is. Neither the sentence nor this conversation says which work ("这个项目分工去做"
    in a fresh one): don't ask yet. Look where the project says what is left: its README, the plan or status file it
-   points to, pieces still in `ccx q ls`. One clear list: that is the job and its own checks are "done"; name the file
-   in a line above the table. Nothing written down, or lists that disagree: ask that one question.
+   points to, pieces still in `ccx q ls` (those are planned already: step 8's `ccx q run`, not added again). One clear
+   list: that is the job, without what the code or `git log` shows is done already, and its own checks are "done"; name
+   the file in a line above the table. Nothing written down, or lists that disagree: ask that one question.
    Another project named: `ccx where` (section 2). Its level:
    `ccx autonomy --project <name>`; its approval rules: `ccx projects show <name>` (this folder: its AGENTS.md /
    CLAUDE.md, which you have).
