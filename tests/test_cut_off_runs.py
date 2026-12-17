@@ -134,6 +134,158 @@ GROUP = ("import subprocess, sys, time\n"
          "time.sleep(60)\n")
 
 
+class TestWhatTheSubAgentLeftOnWindows(t13.Base):
+    """Windows has no process group to ask for: what is left is found through the processes that name the sub-agent as
+    their parent (and theirs). The number can be reused, so it is only ever named, never ended (#1236)."""
+    NT = os.name == "nt"
+
+    def setUp(self):
+        if not self.NT:
+            self.skipTest("Windows only")
+        super().setUp()
+
+    def leader(self, script=GROUP):
+        """A leader as ccx starts a sub-agent (its own process group) with a child that stays: (Popen, child pid)."""
+        proc = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True,
+                                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        self.procs.append(proc)
+        first = proc.stdout.readline().split()
+        self.pids.extend(int(x) for x in first)
+        return proc, [int(x) for x in first]
+
+    def closed(self, pid, **kw):
+        return t13.TestLeftRunningRules.closed(self, t13.TestLeftRunningRules.rec(self, pid, **kw), "sweep")
+
+    def end(self, proc):
+        proc.kill()                                     # the leader only: its child is left, as when a sub-agent ends
+        proc.wait(timeout=20)
+        self.assertFalse(pid_alive(proc.pid))
+
+    def test_a_leader_gone_with_its_child_running_is_named_with_the_child_not_ended(self):
+        proc, (child,) = self.leader()
+        start = proc_start(proc.pid)
+        self.assertTrue(start)
+        d = self.closed(proc.pid, pid_start=start)
+        self.end(proc)
+        self.assertTrue(pid_alive(child))
+        left = left_running(self.record(d.name), d)
+        self.assertEqual(left, (proc.pid, False))       # before #1236: None, and the resume went ahead
+        self.assertEqual([o[0] for o in left.others], [child])
+        out = stop.stop(self.p, d.name, 1)
+        self.assertEqual((out["killed"], out["stopped"]), (False, False), out)
+        self.assertIn(f"--not-agent {proc.pid}", out["why"])
+        self.assertIn(str(child), out["why"])
+        self.assertEqual([o["pid"] for o in out["left_running"]["others"]], [child])
+        self.assertTrue(pid_alive(child), "a process ccx cannot tell for sure was ended")
+
+    def test_resume_is_refused_naming_them_and_goes_on_once_the_person_has_looked(self):
+        from ccx import delegate
+        proc, (child,) = self.leader()
+        d = self.closed(proc.pid, pid_start=proc_start(proc.pid))
+        self.end(proc)
+        asked = {"run_id": "20261217-000000-mine", "session_id": "s1"}
+        with self.assertRaises(delegate.SessionBusy) as cm:
+            delegate.refuse_if_busy(self.p, asked)
+        said = str(cm.exception)
+        self.assertIn(str(child), said)
+        self.assertIn(f"--not-agent {proc.pid}", said)
+        self.assertIn("ccx resume 20261217-000000-mine", said)
+        delegate.refuse_if_busy(self.p, asked, not_agent=(proc.pid,))        # the way out stays
+
+    def test_what_a_live_child_started_is_found_too(self):
+        mid = ("import subprocess, sys, time\n"
+               "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+               "print(g.pid, flush=True)\n"
+               "time.sleep(60)\n")
+        top = ("import subprocess, sys, time\n"
+               f"m = subprocess.Popen([sys.executable, '-c', {mid!r}], stdout=subprocess.PIPE, text=True)\n"
+               "print(m.pid, m.stdout.readline().strip(), flush=True)\n"
+               "time.sleep(60)\n")
+        proc, (middle, grand) = self.leader(top)
+        d = self.closed(proc.pid, pid_start=proc_start(proc.pid))
+        self.end(proc)
+        left = left_running(self.record(d.name), d)
+        self.assertEqual(sorted(o[0] for o in left.others), sorted([middle, grand]))
+
+    def test_nothing_started_by_it_running_is_as_before(self):
+        proc, (child,) = self.leader()
+        d = self.closed(proc.pid, pid_start=proc_start(proc.pid))
+        self.end(proc)
+        kill_child = subprocess.run(["taskkill", "/PID", str(child), "/F"], capture_output=True)   # our own child
+        self.assertEqual(kill_child.returncode, 0)
+        self.assertTrue(wait_for(lambda: not pid_alive(child)))
+        self.assertIsNone(left_running(self.record(d.name), d))
+
+    def test_a_process_older_than_the_recorded_start_is_not_taken_for_its_child(self):
+        """A number reused by another process: what names that number as its parent but started before the recorded
+        sub-agent did cannot be its child."""
+        proc, (child,) = self.leader()
+        later = "nt:" + str(int(proc_start(child).split(":")[1]) + 10 ** 7 * 60)    # a minute after the child began
+        d = self.closed(proc.pid, pid_start=later)
+        self.end(proc)
+        self.assertIsNone(left_running(self.record(d.name), d))
+
+    def test_a_number_now_held_by_another_process_loses_what_started_after_it_began(self):
+        proc, (child,) = self.leader()
+        earlier = "nt:" + str(int(proc_start(proc.pid).split(":")[1]) - 10 ** 7 * 60)   # recorded start differs: another
+        d = self.closed(proc.pid, pid_start=earlier)                                     # process holds the number now
+        self.assertIsNone(left_running(self.record(d.name), d))                          # the child began after it
+
+    def test_without_a_recorded_start_nothing_is_judged(self):
+        proc, _ = self.leader()
+        d = self.closed(proc.pid)
+        self.end(proc)
+        self.assertIsNone(left_running(self.record(d.name), d))
+
+    def test_this_process_and_what_it_started_are_never_counted(self):
+        """ccx run by the sub-agent itself (a tool of it): its own line of ancestors and what it started are not left."""
+        from ccx import runners
+        me = os.getpid()
+        mine = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.procs.append(mine)
+        got = runners.win_left(os.getppid(), proc_start(os.getppid()))
+        self.assertNotIn(me, [o[0] for o in got])
+        self.assertNotIn(mine.pid, [o[0] for o in got])
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a process group's members are read through macOS's libproc")
+class TestWhatTheSubAgentLeftOnMacOS(t13.Base):
+    """The same as Linux's: the group the sub-agent's number names (start_new_session) outlives its leader. Written
+    without a Mac to run it on (#1236): CI on main is the first place it runs."""
+    def leader(self):
+        proc = subprocess.Popen([sys.executable, "-c", GROUP], stdout=subprocess.PIPE, text=True,
+                                start_new_session=True)
+        self.procs.append(proc)
+        child = int(proc.stdout.readline())
+        self.pids.append(child)
+        return proc, child
+
+    def test_a_leader_gone_with_its_child_running_is_named_not_ended(self):
+        from ccx import delegate, runners
+        proc, child = self.leader()
+        d = t13.TestLeftRunningRules.closed(
+            self, t13.TestLeftRunningRules.rec(self, proc.pid, pid_start=proc_start(proc.pid)), "sweep")
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=20)
+        self.assertEqual(runners.group_left(proc.pid), [child])
+        self.assertEqual(left_running(self.record(d.name), d), (proc.pid, False))
+        out = stop.stop(self.p, d.name, 1)
+        self.assertFalse(out["killed"], out)
+        self.assertIn(f"--not-agent {proc.pid}", out["why"])
+        self.assertTrue(pid_alive(child))
+        with self.assertRaises(delegate.SessionBusy):
+            delegate.refuse_if_busy(self.p, {"run_id": "20261217-000000-mine", "session_id": "s1"})
+
+    def test_a_group_with_nothing_left_running_is_ended(self):
+        from ccx import runners
+        proc, child = self.leader()
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=20)
+        os.kill(child, signal.SIGKILL)
+        self.assertTrue(wait_for(lambda: not pid_alive(child) or not runners.group_left(proc.pid)))
+        self.assertEqual(runners.group_left(proc.pid), [])
+
+
 @pytest.mark.skipif(not LINUX, reason="a process group's members are read from Linux's /proc")
 class TestWhatTheSubAgentLeftInItsGroup(t13.Base):
     def setUp(self):
@@ -201,8 +353,18 @@ class TestWhatTheSubAgentLeftInItsGroup(t13.Base):
         self.assertTrue(wait_for(lambda: not pid_alive(child) or unreaped(child)))
         self.assertIsNone(left_running(self.record(d.name), d))
 
+
+@pytest.mark.skipif(not (LINUX or os.name == "nt"), reason="what a sub-agent left is looked for on Linux and Windows")
+class TestResumeAfterTheSubAgentItselfEnded(t13.Base):
+    def setUp(self):
+        super().setUp()
+        why = _proc_scan_unavailable() if LINUX else ""
+        if why:
+            pytest.skip(f"/proc cannot be read as ours here: {why}")
+
     def test_resume_and_stop_after_the_sub_agent_itself_ended(self):
         """End to end: ccx killed, then the sub-agent's own process; the tool process it started keeps running."""
+        kill = getattr(signal, "SIGKILL", signal.SIGTERM)          # Windows: TerminateProcess, the one process only
         gc_file = self.work.parent / "grandchild-1236.pid"
         pid_file = self.work.parent / "agent-1236.pid"
         r = self.ccx(*t13.CODEX, "--mode", "write", "--review", "off", "x", "--bg",
@@ -219,11 +381,14 @@ class TestWhatTheSubAgentLeftInItsGroup(t13.Base):
         self.assertTrue(rec, "the background run never started its sub-agent")
         gc = int(gc_file.read_text())
         self.pids += [rec["ccx_pid"], rec["pid"], gc]
-        os.kill(rec["ccx_pid"], signal.SIGKILL)
+        os.kill(rec["ccx_pid"], kill)
         self.assertTrue(wait_for(lambda: not pid_alive(rec["ccx_pid"]) or unreaped(rec["ccx_pid"])))
-        os.kill(rec["pid"], signal.SIGKILL)                       # the sub-agent's own process, not its group
+        os.kill(rec["pid"], kill)                                 # the sub-agent's own process, not its group
         self.assertTrue(wait_for(lambda: not pid_alive(rec["pid"]) or unreaped(rec["pid"])))
         self.assertTrue(pid_alive(gc), "the process the sub-agent started ended with it")
+        if os.name == "nt":              # a shim or the CLI itself between it and the tool: ours too, ended in tearDown
+            from ccx import runners
+            self.pids += [o[0] for o in runners.win_left(rec["pid"], rec.get("pid_start"))]
         r = self.ccx("resume", run_id, "go on", "--review", "off")
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)    # before #1236: resumed beside the process
         self.assertEqual(len(self.agent_calls()), 1)
