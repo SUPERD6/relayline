@@ -127,6 +127,7 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
      <那块> 的改动，列出必须改的地方，带 file:line」）。谁来审也按上面的顺序（有 `review` 角色用它，否则另一家装了且
      `can_work` 的）。只有一家：同一家、新会话审，表里写明不是跨家审查。默认的审查（`--review` auto）不会每块都审。
 6. 分工表：`python <task-split>/scripts/split_plan.py check .ccx/split-plan.json --lanes <N> --table zh`（英文用 `en`），原样亮给用户。
+   `<task-split>` 就是本技能文件夹旁边的那个（从本文件看是 `../task-split`），不要在硬盘上搜，可能搜到旧副本。
    N 取下面几个里最小的：用户说的数；不共用文件的最宽一批（表里会打出来）；`defaults.max_parallel`（3）；route 显示选中的
    那家额度 `tight` 时取 1（`q run` 只有一个对所有家都生效的 `--max`）。花多少 token 由块数决定（每块一次运行约 9.3 万输入），
    N 只决定额度用得多快。

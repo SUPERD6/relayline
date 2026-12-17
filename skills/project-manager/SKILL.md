@@ -189,7 +189,8 @@ asking again; only what step 7 lists stops you.
      vendor: the same one in a fresh session, and the table says it is not a cross-vendor review. The default review
      (`--review` auto) does not read every piece.
 6. The table: `python <task-split>/scripts/split_plan.py check .ccx/split-plan.json --lanes <N> --table zh` (`en` for English);
-   show it as it prints. N is the smallest of: the number the person said; the widest wave with no shared file (the
+   `<task-split>` is the folder next to this skill's own (`../task-split` from this file): don't search the disk, an old
+   copy may turn up. Show the table as it prints. N is the smallest of: the number the person said; the widest wave with no shared file (the
    table prints it); `defaults.max_parallel` (3); 1 when route shows a chosen vendor's quota `tight` (`q run` has one
    `--max` for every vendor). The number of pieces decides the tokens (each run ~93k input); N only how fast the quota
    goes.
