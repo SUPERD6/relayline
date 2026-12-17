@@ -81,6 +81,31 @@ class Lineup:
 
 # ------------------------------------------------------------------ [presets]
 
+def own_presets(cfg: dict) -> list[str]:
+    """The presets the person set up themselves and that can be read (#1269): not the built-in ones (by name), and
+    one written wrong is left out without a word. Never raises: the session start calls it."""
+    try:
+        import tomllib
+        from .config import DEFAULT_TIERS
+        with open(DEFAULT_TIERS, "rb") as f:
+            built_in = set((tomllib.load(f).get("presets") or {}))
+        presets = cfg.get("presets")
+        if not isinstance(presets, dict):
+            return []
+        out = []
+        for name in sorted(presets):
+            if name in built_in or not isinstance(name, str):
+                continue
+            try:
+                load(cfg, name)
+            except (ValueError, TypeError, KeyError, AttributeError):
+                continue
+            out.append(name)
+        return out
+    except Exception:  # noqa: BLE001 — a hint only
+        return []
+
+
 def load(cfg: dict, name: str) -> tuple[Stage, ...]:
     """The stages of one preset; ValueError names the stage and the field that is wrong. Only this preset is read, so a
     mistake in another one does not get in the way."""

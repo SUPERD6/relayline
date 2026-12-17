@@ -413,6 +413,16 @@ def cmd_mem(a) -> int:
                 parts.append(say("hint_projects", p, n=n))
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "project catalog")
+        try:                           # #1269: lineups the person set up -> "照我的阵容做" finds them
+            hints(parts, a.as_)
+            from .. import pipeline
+            from ..config import load_config
+            from ..lang import say
+            mine = pipeline.own_presets(load_config(p))
+            if mine:
+                parts.append(say("hint_presets", p, names=", ".join(mine)))
+        except Exception as e:  # noqa: BLE001 — never break session start
+            hooktimeout.note(e, "presets")
         hints(parts, a.as_)
         out = "\n\n".join(x for x in parts if x)
         hints(parts, a.as_)
