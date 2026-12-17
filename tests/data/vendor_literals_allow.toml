@@ -953,3 +953,9 @@ file = "ccx/verdicts.py"
 code = '''rung.startswith('claude')'''
 kind = "step4"
 why = "a built-in sub-agent's result read from that lead's conversation; step 4"
+
+[[allow]]
+file = "ccx/recover.py"
+code = '''cli != 'claude''''
+kind = "step4"
+why = "a stopped attempt's usage floor read from its stream: only Claude Code's stream has usage before the end (stream_floor, #1240; listed ahead of its merge); step 4"
