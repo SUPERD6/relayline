@@ -101,6 +101,7 @@ def main():
         big.write_text(json.dumps({"data": "x" * 5_000_000}), encoding="utf-8")
         reader = Reader(p)
         env = {"CCX_CONFIG": str(root / "absent.toml"), "CODEX_HOME": str(home),
+               "CODEX_SQLITE_HOME": str(home),
                "CLAUDE_CONFIG_DIR": str(root / "claude"), "DSH_HOME": str(root / "dsh"),
                "CCX_HUB": str(p.hub), "CCX_NO_AUTO_ARCHIVE": "0",
                "CCX_CODEX_BIN": str(Path(__file__).resolve().parents[1] / "tests" / "fakes" / "fake_codex.py"),

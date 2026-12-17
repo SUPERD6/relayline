@@ -42,7 +42,7 @@ def session() -> dict:
         for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "start"]):
             subprocess.run([*g, *args], cwd=work, check=True, capture_output=True)
         env = {**os.environ, "CCX_HUB": str(t / "hub"), "CODEX_HOME": str(t / "codex"),
-               "CLAUDE_CONFIG_DIR": str(t / "claude"), "CCX_CONFIG": str(t / "cfg.toml"),
+               "CODEX_SQLITE_HOME": str(t / "codex"), "CLAUDE_CONFIG_DIR": str(t / "claude"), "CCX_CONFIG": str(t / "cfg.toml"),
                "CCX_CODEX_BIN": str(FAKES / "fake_codex.py"), "CCX_CLAUDE_BIN": str(FAKES / "fake_claude.py"),
                "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1", "CCX_NO_QUOTA_PROBE": "1", "PYTHONUTF8": "1",
                "FAKE_WRITE": WRITE, "FAKE_REVIEW": "pass", "FAKE_SUMMARY": "slugify() in slug.py, with a test",
