@@ -565,6 +565,11 @@ def group_left(pgid: int | None) -> list[int]:
     """#1236, Linux: the processes other than `pgid` itself still running (not zombies) in process group `pgid`, what a
     sub-agent started (start_new_session made its pid its group's id) and left running when it ended. [] on other
     platforms and whenever /proc cannot be read as ours (the leftover scan's check): the old answer."""
+    if sys.platform == "darwin" and pgid:
+        try:
+            return [x[0] for x in _mac_group(int(pgid))]
+        except Exception:  # noqa: BLE001 — not readable: the old answer
+            return []
     if not pgid or not _linux() or _proc_scan_unavailable():
         return []
     found = []
@@ -582,6 +587,186 @@ def group_left(pgid: int | None) -> list[int]:
         except (OSError, ValueError, IndexError):
             continue                       # gone meanwhile, or not readable: not counted
     return found
+
+
+def _iso(unix_seconds: float) -> str:
+    from datetime import datetime, timezone
+    try:
+        return datetime.fromtimestamp(unix_seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def _linux_one(pid: int) -> tuple[int, str, str]:
+    """(pid, program name, start as UTC text) of a process, as far as /proc says; "" for what cannot be read."""
+    comm, started = "", ""
+    try:
+        fd = _proc_open(pid)
+        try:
+            comm, _, ticks = _stat_fields(_proc_read(fd, "stat"))
+        finally:
+            os.close(fd)
+        boot = _boot()
+        started = _iso(boot[0] + ticks / boot[1]) if boot else ""
+    except Exception:  # noqa: BLE001 — a label only
+        pass
+    return pid, comm, started
+
+
+def _mac_lib():
+    import ctypes
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    lib.proc_pidinfo.restype = ctypes.c_int
+    lib.proc_pidinfo.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
+    lib.proc_listpids.restype = ctypes.c_int
+    lib.proc_listpids.argtypes = (ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_int)
+    return lib
+
+
+def _mac_member(raw: bytes, pgid: int) -> tuple[str, str] | None:
+    """(program name, start as UTC text) of the process a struct proc_bsdinfo (see _mac_start: 136 bytes) describes when
+    it is in process group `pgid` and not already ended (a zombie, pbi_status 5: SZOMB); None otherwise. pbi_status is at
+    4, pbi_comm (16 bytes) at 48, pbi_pgid at 100, pbi_start_tvsec at 120."""
+    import struct
+    if len(raw) != 136:
+        return None
+    status, = struct.unpack_from("=I", raw, 4)
+    group, = struct.unpack_from("=I", raw, 100)
+    sec, = struct.unpack_from("=Q", raw, 120)
+    if status == 5 or group != pgid:
+        return None
+    return raw[48:64].split(b"\0")[0].decode("utf-8", "replace"), _iso(sec) if sec else ""
+
+
+def _mac_group(pgid: int) -> list[tuple[int, str, str]]:
+    """#1236, macOS: the processes other than `pgid` itself still running in process group `pgid`, as Linux's group_left
+    finds them: libproc lists a group's members (PROC_PGRP_ONLY), each is read again and kept only when its own record
+    says that group and a state other than zombie. Written without a Mac to run it on."""
+    import ctypes
+    lib = _mac_lib()
+    buf = (ctypes.c_int * 4096)()
+    lib.proc_listpids(2, int(pgid), buf, ctypes.sizeof(buf))          # 2: PROC_PGRP_ONLY
+    found = []
+    for pid in buf:
+        if pid <= 0 or pid == pgid:
+            continue
+        raw = ctypes.create_string_buffer(136)
+        if lib.proc_pidinfo(pid, 3, 0, raw, len(raw)) != len(raw):    # 3: PROC_PIDTBSDINFO
+            continue
+        import struct
+        if struct.unpack_from("=I", raw.raw, 12)[0] != pid:
+            continue
+        one = _mac_member(raw.raw, int(pgid))
+        if one:
+            found.append((pid, *one))
+    return found
+
+
+def _win_table() -> dict[int, tuple[int, str]] | None:
+    """Windows: {process number: (its parent's number, program name)} for every process, from one Toolhelp snapshot;
+    None when it cannot be taken. A process keeps naming the parent that started it after that parent ended."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", wintypes.WCHAR * 260)]
+    k = ctypes.WinDLL("kernel32", use_last_error=True)     # private: windll's shared prototypes stay as they are
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    k.Process32FirstW.restype = k.Process32NextW.restype = wintypes.BOOL
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.POINTER(Entry))
+    k.CloseHandle.argtypes = (wintypes.HANDLE,)
+    snap = k.CreateToolhelp32Snapshot(0x2, 0)               # TH32CS_SNAPPROCESS
+    if snap in (None, 0, ctypes.c_void_p(-1).value):
+        return None
+    try:
+        e = Entry()
+        e.dwSize = ctypes.sizeof(Entry)
+        table, ok = {}, k.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            table[e.th32ProcessID] = (e.th32ParentProcessID, e.szExeFile)
+            ok = k.Process32NextW(snap, ctypes.byref(e))
+        return table
+    finally:
+        k.CloseHandle(snap)
+
+
+def _win_start_int(pid: int) -> int | None:
+    s = _win_start(pid)
+    return int(s[3:]) if s else None
+
+
+def win_left(pid: int | None, recorded: str | None) -> list[tuple[int, str, str]]:
+    """#1236, Windows: the processes still running that were started by the sub-agent `pid` (its recorded start
+    `recorded`, proc_start's `nt:...`) or by what it started, after it ended itself: [(number, program name, start as UTC
+    text)] oldest first. Windows has no process group to ask for, so this follows the parent each process names (it still
+    names it when that parent has ended), from the sub-agent down through parents that are still running, and keeps a
+    process only when it began after its parent did (a number reused by another process did not start what began
+    before it). While another process holds the sub-agent's number, only what began before that process did counts.
+    This is evidence, not proof: a number reused and then ended in its turn cannot be told from the sub-agent, and a
+    process whose own parent has ended too is not linked to it any more: so what this finds is only named, never ended
+    (recover.left_running says not sure). [] with no recorded start, on another platform and whenever it cannot be
+    read: the old answer (nothing left)."""
+    if not pid or not isinstance(recorded, str) or not recorded.startswith("nt:"):
+        return []
+    try:                                       # (off Windows the snapshot raises: left_others only asks there)
+        s0 = int(recorded[3:])
+        table = _win_table()
+        if not table:
+            return []
+        holder = None
+        if pid in table:
+            holder = _win_start_int(pid)
+            if holder is None:
+                return []                      # something holds the number and cannot be read: nothing to compare with
+            if holder == s0 and pid_alive(pid):
+                return []                      # the sub-agent itself is still there: nothing was left
+            holder = None if holder == s0 else holder
+        mine, x = set(), os.getpid()           # this process, its ancestors and what it started: never counted
+        while x and x not in mine:
+            mine.add(x)
+            x = table.get(x, (0, ""))[0]
+        mine_below, grow = {os.getpid()}, True
+        while grow:
+            grow = False
+            for p, (parent, _) in table.items():
+                if parent in mine_below and p not in mine_below:
+                    mine_below.add(p)
+                    grow = True
+        mine |= mine_below
+        found, todo = {}, [(pid, s0)]
+        while todo:
+            parent, began = todo.pop()
+            for p, (up, name) in table.items():
+                if up != parent or p in found or p in mine or p == pid or not pid_alive(p):
+                    continue
+                at = _win_start_int(p)
+                if at is None or at < began or (parent == pid and holder is not None and at >= holder):
+                    continue
+                found[p] = (at, name)
+                todo.append((p, at))
+        return [(p, name, _iso((at - 116444736000000000) / 1e7)) for p, (at, name) in
+                sorted(found.items(), key=lambda kv: (kv[1][0], kv[0]))]
+    except Exception:  # noqa: BLE001 — not readable: nothing is judged
+        return []
+
+
+def left_others(pid: int | None, recorded: str | None) -> list[tuple[int, str, str]]:
+    """#1236: what a sub-agent that ended itself left running, (number, program name, start as UTC text) each: on Linux and
+    macOS the other members of the process group its number names (group_left), on Windows the processes that began
+    under it (win_left). [] when there are none or they cannot be looked for here."""
+    if os.name == "nt":
+        return win_left(pid, recorded)
+    if sys.platform == "darwin":
+        try:
+            return _mac_group(int(pid)) if pid else []
+        except Exception:  # noqa: BLE001
+            return []
+    return [_linux_one(p) for p in group_left(pid)]
 
 
 def _carries(environ: bytes, token: str) -> bool:

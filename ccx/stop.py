@@ -47,6 +47,16 @@ def _same_image(pid: int, child: str | None) -> bool:
     return r.stdout.strip().strip('"').split('","')[0].lower() == want
 
 
+def _left_json(pid: int, rec: dict, left=None) -> dict:
+    """The answer's `left_running`: the number, the command the record says it ran, that ccx ended nothing and, when the
+    sub-agent itself had ended but what it started still runs (#1236), those processes."""
+    out = {"pid": pid, "recorded_command": rec.get("child"), "ended": False}
+    others = getattr(left, "others", ())
+    if others:
+        out["others"] = [{"pid": p, "name": name, "started": at} for p, name, at in others]
+    return out
+
+
 def _running_fix_round(p: Paths, rec: dict) -> dict | None:
     """#847: the review fix round of this finished run (its own: review_round >= 1 and pointing back at it), when it is
     running now, else None. A `ccx resume` the person started later is no fix round and is not followed."""
@@ -153,8 +163,8 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
             # but the person, who can look at it
             return {"run_id": run_id, "stopped": False, "state": rec.get("state"), "kind": rec.get("kind"),
                     "killed": False, "why": f"the run was already closed as {rec.get('state')}; "
-                    + recover.MAY_BE_LEFT.format(pid=left[0], run_id=run_id, skip=""),
-                    "left_running": {"pid": left[0], "recorded_command": rec.get("child"), "ended": False}}
+                    + recover.may_be_left(left, run_id),
+                    "left_running": _left_json(left[0], rec, left)}
         if left:
             # #1213: closed (by the sweep, as interrupted) after its ccx process ended, while the sub-agent it had
             # started kept running (its recorded start matches): end that one process and the ones it started,
@@ -209,7 +219,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
     preparing = (not parent and not rec.get("ccx_pid") and not rec.get("pid")
                  and not recover._gone(rec, run_dir, time.time()))
     parent = parent or preparing
-    maybe, maybe_pid = None, None
+    maybe, maybe_pid, maybe_left = None, None, None
     if parent:
         # #1045: never end a process number that is provably not the recorded sub-agent any more (same_process: unknown
         # = ok, as its own ccx is there and holds the child)
@@ -220,8 +230,8 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
         left = recover.left_running(rec, run_dir)
         killed = bool(left and left[1]) and kill_tree(left[0])
         if left and not left[1]:
-            maybe_pid = left[0]
-            maybe = recover.MAY_BE_LEFT.format(pid=left[0], run_id=run_id, skip="")
+            maybe_pid, maybe_left = left[0], left
+            maybe = recover.may_be_left(left, run_id)
         elif not left:
             # a record left_running does not judge (no `host`: an older version's; older than 14 days): if its
             # number still runs and is not proven another process, say so; nothing is ended
@@ -298,5 +308,5 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
         out["why"] = (out["why"] + "; " if out.get("why") else "") + maybe
         # #1233: what the person needs to handle it themselves, also for JSON readers: the number, the command the
         # record says it ran (`child`, the program's name), and that ccx ended nothing
-        out["left_running"] = {"pid": maybe_pid, "recorded_command": rec.get("child"), "ended": False}
+        out["left_running"] = _left_json(maybe_pid, rec, maybe_left)
     return out

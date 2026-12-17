@@ -233,10 +233,23 @@ def _start_matches(recorded, now: str | None) -> bool | None:
     return None
 
 
-def left_running(rec: dict, run_dir: Path) -> tuple[int, bool] | None:
+class Left(tuple):
+    """What left_running answers: (pid, sure), as before (it unpacks and compares as that pair), and, when the sub-agent
+    itself ended but processes it started still run (#1236), `others`: (number, program name, start as UTC text) of
+    each, for the messages to name."""
+    others: tuple = ()
+
+    def __new__(cls, pid: int, sure: bool, others=()):
+        self = super().__new__(cls, (pid, sure))
+        self.others = tuple(others)
+        return self
+
+
+def left_running(rec: dict, run_dir: Path) -> Left | None:
     """#1213: the sub-agent process a run left behind when its own ccx process ended (killed, crashed, closed window),
-    while that number still runs on this machine, or (#1236, Linux) processes it started still run in its process
-    group after it ended itself: (pid, sure), else None. Asked of a record that is `running` with its
+    while that number still runs on this machine, or (#1236) processes it started still run after it ended itself (Linux
+    and macOS: in the process group its number names; Windows: found through the parent each names, never sure):
+    (pid, sure), else None. Asked of a record that is `running` with its
     ccx gone, or that someone other than the run's own ccx closed (the sweep, `ccx stop`): a run that closed itself
     waited for its sub-agent. Only the recorded process counts, never one found by name.
     sure: the record kept its start (`pid_start`) and the process holding the number now has that start (#1045): it is
@@ -244,7 +257,7 @@ def left_running(rec: dict, run_dir: Path) -> tuple[int, bool] | None:
     still looks like the sub-agent (Windows: the same program; POSIX: the leader of its own process group, as
     start_new_session made it), so a resume is refused and the person is asked to look, but nothing is ended. Never
     guessed: process 1, this process, its parent, or a record older than SWEEP_DAYS."""
-    from .runners import group_left, proc_start, unreaped
+    from .runners import left_others, proc_start, unreaped
     pid = rec.get("pid")
     if type(pid) is not int or not 0 < pid < 2 ** 31 or rec.get("host") != socket.gethostname():
         return None
@@ -261,22 +274,28 @@ def left_running(rec: dict, run_dir: Path) -> tuple[int, bool] | None:
     # run in its process group: they count as it. Its number cannot be reused while that group has members, and an
     # unreaped one still shows its start, so the same two kinds apply; a reaped one has no start left: a guess
     ended = not pid_alive(pid) or unreaped(pid)
-    if ended and not group_left(pid):
+    others = left_others(pid, rec.get("pid_start")) if ended else []
+    if ended and not others:
         return None
-    sure = _start_matches(rec.get("pid_start"), proc_start(pid))
-    if sure is not None:
-        return (pid, True) if sure else None
+    # Windows (#1236): the number of an ended sub-agent holds no start to read (or another process's, which says the
+    # sub-agent ended), so what the sub-agent began is looked for with the recorded start (runners.win_left, not sure)
+    sure = None if ended and os.name == "nt" else _start_matches(rec.get("pid_start"), proc_start(pid))
+    if os.name == "nt" and sure is False:
+        ended, others = True, left_others(pid, rec.get("pid_start"))
+    elif sure is not None:
+        return Left(pid, True, others) if sure else None
     ts = rec.get("ts")
     if (pid in (1, os.getpid(), os.getppid())
             or not isinstance(ts, (int, float)) or time.time() - ts > SWEEP_DAYS * 86400):
         return None
+    if ended:
+        # what is left: processes in the group its number names (Linux, macOS), or that began under it (Windows): named
+        return Left(pid, False, others) if others else None
     if os.name == "nt":
         from .stop import _same_image        # a function import: stop imports this module
-        return (pid, False) if rec.get("child") and _same_image(pid, rec.get("child")) else None
-    if ended:
-        return pid, False                   # what is left is in the group its number names (group_left above)
+        return Left(pid, False) if rec.get("child") and _same_image(pid, rec.get("child")) else None
     try:
-        return (pid, False) if os.getpgid(pid) == pid else None
+        return Left(pid, False) if os.getpgid(pid) == pid else None
     except OSError:
         return None
 
@@ -289,6 +308,29 @@ MAY_BE_LEFT = ("process {pid} was still running when this was noticed and may be
                "elsewhere). If it is the sub-agent, end it yourself (`taskkill /PID {pid} /T /F` on Windows, `kill -- "
                "-{pid}` elsewhere: it and what it started) or let it finish; if it is not, continue with "
                "`ccx resume {run_id}{skip} --not-agent {pid}`")
+
+
+ORPHANS_LEFT = ("its sub-agent (process {pid}) has ended, but {count} process(es) it started still run: {listing}. ccx "
+                "cannot be sure they are from this run (a process number can be reused, and ccx finds them only through "
+                "what started them), so it ends nothing: look at them (`tasklist /FI \"PID eq <number>\"` on Windows, `ps "
+                "-p <number> -o pid,lstart,command` elsewhere). If they are working in that folder, end them yourself "
+                "(`taskkill {pids} /T /F` on Windows, `kill -- -{pid}` elsewhere: them and what they started) or let them "
+                "finish; if they are not from this run, continue with `ccx resume {run_id}{skip} --not-agent {pid}`")
+SHOWN_LEFT = 10                     # processes named in a message; the rest are counted
+
+
+def may_be_left(left, run_id: str, skip: str = "") -> str:
+    """The sentence for a number that may be the sub-agent but ccx is not sure of (nothing is ended): when the sub-agent
+    itself has ended and `left.others` names what it started that still runs (#1236), those; else the number itself."""
+    others = tuple(getattr(left, "others", ()) or ())
+    if not others:
+        return MAY_BE_LEFT.format(pid=left[0], run_id=run_id, skip=skip)
+    shown = ", ".join(f"process {p}" + (f" ({name}{', started ' + at if at else ''})" if name or at else "")
+                      for p, name, at in others[:SHOWN_LEFT])
+    more = (f" (+{len(others) - SHOWN_LEFT} more: `ccx stop` lists all of them in `left_running.others`)"
+            if len(others) > SHOWN_LEFT else "")
+    return ORPHANS_LEFT.format(pid=left[0], run_id=run_id, skip=skip, count=len(others), listing=shown + more,
+                               pids=" ".join(f"/PID {p}" for p, _, _ in others[:SHOWN_LEFT]))
 
 
 UNJUDGED = ("process {pid} still runs and may be its sub-agent, but this record is from an older version or older than "
@@ -314,7 +356,7 @@ def unjudged_left(rec: dict) -> int | None:
 
 
 def left_note(left: tuple[int, bool], run_id: str) -> str:
-    return (LEFT_RUNNING if left[1] else MAY_BE_LEFT).format(pid=left[0], run_id=run_id, skip="")
+    return LEFT_RUNNING.format(pid=left[0], run_id=run_id) if left[1] else may_be_left(left, run_id)
 
 
 def _gone(rec: dict, run_dir: Path, now: float) -> bool:

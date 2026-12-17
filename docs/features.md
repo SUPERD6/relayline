@@ -610,10 +610,17 @@ time, `ccx stop <run_id>` ends that one process and the ones it started; when it
 readable, older records), ccx only names the number and how to look at it, `ccx stop` ends nothing, and after checking it is not
 the sub-agent `ccx resume <run_id> --not-agent <pid>` goes on (give `--not-agent` once per number). Such a guess is not
 made for a record older than 14 days. The sweep's `interrupted` note says the same. The same two kinds hold for a record
-still `running` whose ccx is gone (#1233; before, an unreadable start let `ccx stop` end the number); a stop that leaves such a process running answers `stopped: false` (exit 2) with no `resume`, the first time as the second, and a record ccx does not judge (no `host`; older than 14 days) whose number still runs is named the same way (records in an older format are therefore named, not ended, once their ccx is gone). The answer's `left_running` gives the number, the command the record says it ran and `ended: false`; `why` says how to look at it and end it. On Linux, a
-sub-agent that ended itself while processes it started still run in its process group counts as still running (#1236):
-an unreaped one whose start matches is ended with its group, a reaped one is only named; Windows and macOS do not look
-for them yet. A run that ended without a session (cut off, or failed before it began one) is continued in a new session
+still `running` whose ccx is gone (#1233; before, an unreadable start let `ccx stop` end the number); a stop that leaves such a process running answers `stopped: false` (exit 2) with no `resume`, the first time as the second, and a record ccx does not judge (no `host`; older than 14 days) whose number still runs is named the same way (records in an older format are therefore named, not ended, once their ccx is gone). The answer's `left_running` gives the number, the command the record says it ran and `ended: false`; `why` says how to look at it and end it. A
+sub-agent that ended itself while processes it started still run counts as still running (#1236). Linux: those in
+its process group; an unreaped leader whose start matches is ended with its group, a reaped one is only named. macOS
+(experimental): the same group, read through libproc (written without a Mac to run it on; CI on main is the first place it runs).
+Windows has no group to ask for, so ccx follows the parent each process names (still named after that parent has
+ended), from the recorded sub-agent down through parents still running, and keeps a process only when it began after
+its parent did; with the sub-agent's recorded start missing, nothing is judged. A number can be reused, so on Windows
+and macOS these are only ever named, never ended: `ccx resume` exits 3 listing them (number, program, start), `ccx
+stop` ends nothing and its answer's `left_running.others` lists them, and `--not-agent <sub-agent's number>` goes on
+once they were looked at. A process whose own parent has ended too is not linked to the sub-agent any more, and is
+not found. A run that ended without a session (cut off, or failed before it began one) is continued in a new session
 that is sent the task as first given (its `brief.md`) with the new words, and the receipt says so (`fresh_session`);
 without that text `ccx resume` refuses and says how to send the task again, and once a run has been started anew that
 way, resuming the old one again points to the new one (#1215). When the project has another branch checked

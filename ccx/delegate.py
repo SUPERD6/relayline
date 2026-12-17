@@ -194,11 +194,11 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
             f"`ccx stop {busy}` (that process and the ones it started, nothing else), or wait until it ends, then "
             f"`ccx resume {mine}`. What it changes meanwhile stays in the folder (`git status`).")
     if found:
-        from .recover import MAY_BE_LEFT
-        busy, (pid, _) = found
+        from .recover import may_be_left
+        busy, left = found
         skip = "".join(f" --not-agent {n}" for n in (not_agent or ()))      # the numbers already looked at, kept
         raise SessionBusy(f"run {busy}'s ccx process is gone, and "
-                          + MAY_BE_LEFT.format(pid=pid, run_id=mine, skip=skip)
+                          + may_be_left(left, mine, skip)
                           + ". Starting another one beside the sub-agent would put two agents to work on the same files.")
     if held:                                # a run of its own is named above, once it has a record
         raise SessionBusy(held)
