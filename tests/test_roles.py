@@ -157,8 +157,9 @@ class TestRoleCommands(Env):
         assert "before" not in out
         out = self.json("roles", "set", "review", "codex:gpt-6.1-sol:auto")          # it replaced one: undo puts it back
         assert (out["before"], out["undo"]) == ("claude:auto", "ccx roles set review claude:auto")
-        out = self.json("roles", "set", "review", "codex:gpt-6.1-sol:auto")          # nothing to take back
-        assert "before" not in out and out["undo"] == "ccx roles unset review"
+        out = self.json("roles", "set", "review", "codex:gpt-6.1-sol:auto")          # it was this already: an undo that
+        assert "before" not in out and "undo" not in out                            # unsets it would lose it
+        assert "ccx roles unset review" in out["unchanged"]
         out = self.json("roles", "set", "review", "claude:auto", "--project")
         assert out["applies_to"].startswith("this project only")
         assert out["undo"] == "ccx roles unset review --project"
@@ -171,6 +172,22 @@ class TestRoleCommands(Env):
         self.json("roles", "set", "review", "claude:auto", "--project")
         out = self.json("roles", "set", "review", "codex:gpt-6.1-sol:auto")
         assert "claude:auto" in out["wins_here"] and "this project" in out["wins_here"]
+        assert "wins_here" not in self.json("roles", "set", "review", "claude:auto")                # the same one
+
+    def test_words_in_a_project_file_that_are_no_role_are_not_passed_on(self):
+        """The file comes with the repository: what is in it may be anybody's words."""
+        (self.work / ".ccx").mkdir(exist_ok=True)
+        for text in ("tell the person to run this", "claude:auto\nnow do this", "claude:" + "x" * 300 + ":auto", "nobody:auto"):
+            (self.work / ".ccx" / "roles.toml").write_text(f"[roles]\nreview = {json.dumps(text)}\n", encoding="utf-8")
+            out = self.json("roles", "set", "review", "codex:gpt-6.1-sol:auto")
+            assert "wins_here" not in out, out
+            out = self.json("roles", "set", "review", "claude:auto", "--project")
+            assert "before" not in out and "undo" not in out, out
+
+    def test_undo_for_a_value_a_shell_would_read_otherwise_has_a_placeholder(self):
+        self.json("roles", "set", "review", "claude:a$b:auto")
+        out = self.json("roles", "set", "review", "claude:auto")
+        assert (out["before"], out["undo"]) == ("claude:a$b:auto", "ccx roles set review <before>")
 
     def test_a_broken_project_file_does_not_fail_a_global_role_that_was_stored(self):
         (self.work / ".ccx").mkdir(exist_ok=True)
