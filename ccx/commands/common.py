@@ -87,27 +87,27 @@ def _provider_lead(cli: str, env, cfg: dict | None = None) -> str | None:
     return None
 
 
-# What Codex sets for the commands it runs (codex-cli 0.164, checked on a real run 2026-10-25: also
-# CODEX_VERSION and CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS). Not any CODEX_*: people set CODEX_HOME,
-# CODEX_SQLITE_HOME or the installer's CODEX_INSTALL_DIR for good, and then a plain terminal looked like Codex.
-CODEX_RUN_VARS = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID", "CODEX_CI", "CODEX_SANDBOX",
-                  "CODEX_SANDBOX_NETWORK_DISABLED")
+# What Codex sets for the commands it runs: its adapter's lead_env (kept under this name for its takeover reader)
+from ..agents.codex import RUN_VARS as CODEX_RUN_VARS  # noqa: E402
+
+
+def _leads_innermost_first() -> list:
+    """The adapters that say which variables they set for the commands they run (lead_env), the last added first:
+    a tool started from another tool's terminal is the innermost one (dsh before Claude Code before Codex, #1199)."""
+    from ..agents import all_adapters
+    return [ad for ad in reversed(all_adapters()) if ad.lead_env]
 
 
 def lead_identity(env=None, cfg: dict | None = None) -> str:
-    """Who is running this command, from the environment: a lead tool (claude, codex, dsh), the provider behind
-    one (deepseek through Claude Code, deepseek-codex through Codex), or "user" at a plain terminal. CCX_LEAD
-    names it outright. DeepSeek Harness gives the commands it runs DSH_SESSION_ID (0.2.1-rc.3, checked on a real
-    run); it is checked first because a dsh started from another tool's terminal is the innermost one."""
+    """Who is running this command, from the environment: a lead tool (claude, codex, dsh: any adapter with
+    lead_env), the provider behind one (deepseek through Claude Code, deepseek-codex through Codex), or "user" at a
+    plain terminal. CCX_LEAD names it outright."""
     env = os.environ if env is None else env
     if env.get("CCX_LEAD"):
         return env["CCX_LEAD"]
-    if env.get("DSH_SESSION_ID"):
-        return "dsh"
-    if env.get("CLAUDECODE") or env.get("CLAUDE_CODE_ENTRYPOINT"):
-        return _provider_lead("claude", env, cfg) or "claude"
-    if any(env.get(k) for k in CODEX_RUN_VARS):
-        return _provider_lead("codex", env, cfg) or "codex"
+    for ad in _leads_innermost_first():
+        if any(env.get(k) for k in ad.lead_env):
+            return _provider_lead(ad.name, env, cfg) or ad.name
     return "user"
 
 
@@ -206,15 +206,13 @@ def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
     return None
 
 
-LEAD_VARS = {"claude": ("CLAUDE_CODE_SESSION_ID",), "codex": ("CODEX_THREAD_ID", "CODEX_SESSION_ID"),
-             "dsh": ("DSH_SESSION_ID",)}
-
-
 def lead_session_id(caller: str | None = None) -> str | None:
-    """The conversation the lead is in right now (set by Claude Code / Codex for the commands they run).
-    The caller's own variable wins: a Codex started from inside Claude Code also inherits Claude's."""
-    own = LEAD_VARS.get(caller or "", ())
-    rest = tuple(k for ks in LEAD_VARS.values() for k in ks if k not in own)
+    """The conversation the lead is in right now (its adapter's session_env, set by Claude Code / Codex / dsh for
+    the commands they run). The caller's own variable wins: a Codex started from inside Claude Code also inherits
+    Claude's. Then the others, the innermost first, as lead_identity checks them."""
+    from ..agents import NAMES, all_adapters, get
+    own = get(caller).session_env if caller in NAMES else ()
+    rest = tuple(k for ad in reversed(all_adapters()) for k in ad.session_env if k not in own)
     for k in ("CCX_LEAD_SESSION", *own, *rest):
         if os.environ.get(k):
             return os.environ[k]

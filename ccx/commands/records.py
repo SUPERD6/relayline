@@ -9,6 +9,7 @@ from ..config import SETTINGS, daily_cap, load_config, paths, set_setting
 from ..agents import leads
 from ..delegate import compact, recap, undo
 from .common import _out, lead_out, lead_session_id, provider_agents
+from ..usage import unread_note
 
 
 def cmd_report(a) -> int:
@@ -335,6 +336,7 @@ def cmd_stats(a) -> int:
             result["billing"] = s["billing"]
         if "codex_compressed_unread" in s:
             result["codex_compressed_unread"] = s["codex_compressed_unread"]
+            result["codex_unread_note"] = unread_note(s["codex_compressed_unread"])
         _out(result)
         return 0
     p = paths()
@@ -402,7 +404,8 @@ def cmd_lead(a) -> int:
     for r in rows:
         r["advice"] = context.advice(r, a.threshold) or None
     _out({"sessions": rows[: a.limit], "threshold_tokens": a.threshold,
-          **({"codex_compressed_unread": len(unread)} if unread else {}),
+          **({"codex_compressed_unread": len(unread), "codex_unread_note": unread_note(len(unread))}
+             if unread else {}),
           "note": "each turn re-reads the whole conversation; a shorter lead conversation is the biggest saving"})
     return 0
 
@@ -470,6 +473,9 @@ def cmd_agents(a) -> int:
     rows = [{"agent": ad.name, "vendor": ad.vendor, "support": ad.support, "tested_version": ad.tested_version,
              "installed": bool(find_bin(ad.name)), **ad.capabilities(), "context_file": ad.context_file,
              "start_hook": ad.start_hook, "session_files": ad.session_files,
+             # what it cannot do in ccx (#1199); only when something is missing, so Claude Code's and Codex's rows
+             # read as before
+             **({"unavailable": agents.unavailable(ad.name)} if agents.unavailable(ad.name) else {}),
              **({"daily_usd": daily_cap(cfg, ad.name)} if ad.pay_per_token else {})} for ad in agents.all_adapters()]
     ready = set(provider_agents(cfg))
     for name, pv in (cfg.get("providers") or {}).items():

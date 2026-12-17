@@ -46,8 +46,8 @@ python -m pytest -q tests            # 每次提交前都必须全部通过
 
 复制 `ccx/agents/_template.py`（能跑的骨架，带说明）和 `tests/fakes/fake_template.py`；Gemini CLI（`ccx/agents/gemini.py`）是真实的例子。
 
-1. `ccx/agents/<agent>.py`：后台运行的参数（续接和权限参数）和输出的解析（状态、JSON 结果、按 `usage_dict` 四类整理的用量、会话 ID、失败类型），放进一个 `ADAPTER`，`support="community"`，`tested_version` 写你核对过的版本。把名字加进 `ccx/agents/__init__.py` 的 `NAMES`。
-2. `ccx/config.py`：把它加进 `DELEGATE_AGENTS`。
+1. `ccx/agents/<agent>.py`：后台运行的参数（续接和权限参数）和输出的解析（状态、JSON 结果、按 `usage_dict` 四类整理的用量、会话 ID、失败类型），放进一个 `ADAPTER`，`support="community"`，`tested_version` 写你核对过的版本。再填通用代码用来代替写死名字的字段（#1199；都有默认值，留空时 ccx 跳过那一项）：`label`（给人看的名字）、`login_argv`（查登录状态的命令）和 `login_how`（怎么登录，`ccx doctor` 和 `ccx setup` 的提示用）、`login_files` / `login_env`（表示已登录的文件或环境变量，只看在不在，从不读内容）、`lead_env` / `session_env`（它给自己运行的命令设的变量，能当主导时才填）。每个字段留空是什么意思，模板里写着。
+2. `ccx/config.py`：把它加在 `DELEGATE_AGENTS` 末尾。这是唯一一份名单（`ccx/agents` 的 `NAMES` 就是它）；加在末尾，排平手的先后和认主导的先后都不变。
 3. `config/tiers.toml`：每一档的模型和强度，以及 `[permissions.<agent>]` 的 `read` 和 `write`。
 4. `skills/task-routing/data/priors.toml`：档位（模型、强度、能力）和价格，并写明价格的出处。
 5. `tests/fakes/fake_<agent>.py`：一个输出和真命令行相同事件的替身，再仿照 `tests/test_adapters.py` 里的 `TestGemini` 写测试。

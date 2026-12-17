@@ -149,7 +149,7 @@ def delta_text(root: Path, me: str, advance: bool = True) -> str:
     if not new:
         return ""
     lines = [f"[ccx project {root.name}: new since your last session]"]
-    lines += [f"- #{e['seq']} ({e['by']}, {e['topic']}): {e['text']}" for e in new]
+    lines += [f"- #{e['seq']} ({e['by']}, {memory.defang(memory.topic_line(e['topic']))}): {e['text']}" for e in new]
     return "\n".join(lines)
 
 

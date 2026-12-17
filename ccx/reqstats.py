@@ -249,10 +249,9 @@ def codex_inputs(sid: str | None, since: float, home: Path | None = None) -> lis
     if not sid:
         return []
     from .config import codex_home
-    from .usage import _ts, walk
-    root = (home or codex_home()) / "sessions"
+    from .usage import _ts, codex_rollouts
     out: list[tuple[float, int]] = []
-    for f in walk(root, f"rollout-*{sid}.jsonl"):
+    for f in codex_rollouts(home or codex_home(), f"rollout-*{sid}.jsonl"):
         try:
             lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:

@@ -86,14 +86,22 @@ def cap_usd(budget: float | None, cfg: dict) -> float:
     return float((cfg.get("subagents") or {}).get("max_usd", DEFAULT_CAP_USD))
 
 
-def claude_children(session: str, cwd: Path, home: Path | None = None) -> list[dict]:
-    """Usage of a Claude session's own sub-agents so far, from <projects>/<cwd slug>/<session>/subagents/."""
+def claude_children(session: str, cwd: Path, home: Path | None = None, since: float = 0.0) -> list[dict]:
+    """Usage of a Claude session's own sub-agents so far, from <projects>/<cwd slug>/<session>/subagents/.
+
+    One entry per request (message id): a message logged on several lines keeps its last line, which has the final
+    output count (#811). `since` (#819, `time.time()` seconds, default 0 = everything, as before) is the start of
+    this attempt: a resumed session appends to the same files, so a row stamped before it belongs to an earlier
+    attempt and is left out; a row stamped exactly `since` is kept, and a row with no usable `timestamp` is kept
+    (it cannot be shown to be old), the same rules as `reqstats.attempt_lines` (#813)."""
     from .config import claude_home
     from .runners import usage_dict
     from .transcript import claude_project_dirs
+    if since:
+        from .usage import _ts
     d = next((x / session / "subagents" for x in claude_project_dirs(Path(cwd), home or claude_home())
               if (x / session / "subagents").exists()), Path(cwd) / session / "subagents")
-    out, seen = [], set()
+    by_id: dict = {}
     for f in sorted(d.glob("agent-*.jsonl")) if d.exists() else []:
         try:
             lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -108,10 +116,16 @@ def claude_children(session: str, cwd: Path, home: Path | None = None) -> list[d
                 continue
             m = e.get("message") or {}
             u = m.get("usage")
-            if e.get("type") != "assistant" or not u or m.get("id") in seen:
+            if e.get("type") != "assistant" or not u:
                 continue
-            seen.add(m.get("id"))
-            out.append({"model": m.get("model") or "", "usage": usage_dict(
+            if since:
+                stamp = e.get("timestamp")
+                t = _ts(stamp) if isinstance(stamp, str) else None
+                if t is not None and t < since:
+                    continue
+            # a row with no message id cannot be matched to another: each counts on its own
+            key = m.get("id") if m.get("id") is not None else ("noid", len(by_id))
+            by_id[key] = {"model": m.get("model") or "", "usage": usage_dict(
                 fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
-                cached=u.get("cache_read_input_tokens", 0) or 0, out=u.get("output_tokens", 0) or 0)})
-    return out
+                cached=u.get("cache_read_input_tokens", 0) or 0, out=u.get("output_tokens", 0) or 0)}
+    return list(by_id.values())

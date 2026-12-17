@@ -18,7 +18,10 @@ from test_ccx import Env, FAKES
 def test_readiness_checks_only_file_existence(tmp_path, monkeypatch, agent, filename):
     home = tmp_path / "tool-home"
     home.mkdir()
-    monkeypatch.setattr("ccx.agents.get", lambda name: mock.Mock(home=lambda: home))
+    import dataclasses
+    from ccx import agents
+    real_get = agents.get          # the real adapter (its login_files, #1199), its home moved here
+    monkeypatch.setattr("ccx.agents.get", lambda name: dataclasses.replace(real_get(name), home=lambda: home))
     monkeypatch.setattr("ccx.runners.find_bin", lambda name: "fake")
     credential = home / filename
     credential.write_text("must never read this", encoding="utf-8")
