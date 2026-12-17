@@ -309,7 +309,8 @@ def _row_unpriced(row: dict) -> int:
     count one that never started or that the service refused on the spot, which the row cannot tell apart (its
     `kind` is the whole run's). A row with a price is only the known part: since #1214 its `ae_unknown` counts the
     attempts beside the priced ones that have none (a row of before that key shows none)."""
-    if row.get("ae_usd") is None:
+    from .learn import _no_price
+    if _no_price(row.get("ae_usd")):                    # none, or a number that is no price (#1158, #1240)
         k = row.get("attempts")
         return max(1, k) if isinstance(k, int) and not isinstance(k, bool) else 1
     n = row.get("ae_unknown")

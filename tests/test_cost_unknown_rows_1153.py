@@ -74,6 +74,10 @@ class TestWayRows(Hub):
         self.assertEqual(ways._unpriced_attempts(self.p, {"run_id": "gone", "ae_usd": 0.1, "attempts": 4}), (0, True))
         self.assertEqual(ways._unpriced_attempts(self.p, {"run_id": "gone", "ae_usd": None, "ae_unknown": "x"}), (1, True))
 
+    def test_a_row_price_that_is_no_number_is_no_price(self):
+        for bad in (float("nan"), float("inf")):
+            self.assertEqual(ways._unpriced_attempts(self.p, {"run_id": "gone", "ae_usd": bad, "attempts": 2}), (2, True))
+
     def _way_with_review(self, review_attempts, with_record):
         t = str(self.dir)
 
@@ -116,6 +120,29 @@ class TestQueueRows(Hub):
         """`ccx way` counts the timeout of this run (above); the queue now agrees with it."""
         self.put("c1", TIMEOUT_THEN_QUOTA, kind="quota", label="review:r0")
         self.assertTrue(workqueue._cost_unknown(self.p, self.piece("c1")))
+
+    def test_the_record_can_also_say_known_where_the_row_said_unknown(self):
+        """The run's last attempt never started and the first was refused on the spot: the row (`kind` error, started)
+        reads as unknown, the attempts as they are do not: the queue now says what `ccx way` says."""
+        atts = [_att(None, kind="quota", usage={}), {"agent": "codex", "seconds": 0, "ae_usd": None, "usage": {},
+                                                     "kind": "error"}]
+        row = self.put("n1", atts, kind="error", label="review:r0")
+        self.assertTrue(workqueue._unpriced({**row, "ae_usd": None, "kind": "error", "startup_seconds": 1}))   # the row alone
+        self.assertFalse(workqueue._row_unpriced(self.p, row))                                                 # the record
+        self.assertFalse(workqueue._cost_unknown(self.p, self.piece("n1")))
+
+    def test_a_record_with_nothing_readable_leaves_the_row_to_say(self):
+        row = self.put("s1", PART_PRICED, label="review:r0")
+        for shape in ("[]", "{}", '{"attempts": "x"}'):
+            with self.subTest(shape=shape):
+                (self.p.runs / "s1" / "run.json").write_text(shape, encoding="utf-8")
+                self.assertTrue(workqueue._cost_unknown(self.p, self.piece("s1")))
+
+    def test_a_bad_ae_unknown_or_price_in_a_row_is_not_taken(self):
+        for extra in ({"ae_unknown": "x"}, {"ae_unknown": -1}, {"ae_unknown": True}, {"ae_unknown": 1.0}):
+            with self.subTest(extra=extra):
+                self.assertFalse(workqueue._row_unpriced(self.p, {"run_id": "gone", "ae_usd": 0.1, **extra}))
+        self.assertTrue(workqueue._row_unpriced(self.p, {"run_id": "gone", "ae_usd": 0.1, "ae_unknown": 2}))
 
     def test_a_record_with_every_attempt_refused_on_the_spot_is_known(self):
         self.put("q1", [_att(None, kind="quota", usage={})], kind="quota", label="review:r0")

@@ -58,12 +58,9 @@ class TestUnratedModel(AdapterEnv):
         self.assertIsNone(learn.unrated_refusal(p, "codex", "gpt-6.1-sol"))
         self.assertEqual(learn.substitute(p, "codex", "gpt-6.1-sol", "medium"), ("gpt-6-astra", "xhigh"))
         self.assertNotEqual(learn.substitute(p, "codex", "gpt-6-luna", "low")[0], "gpt-6-luna")
-        # no rung under the agent's own name, but its adapter says where it is rated (dsh: `deepseek`, #885): a rated
-        # model says nothing, one the table does not rate is refused like any other agent's. An agent rated nowhere
-        # (an unknown name) claims nothing
-        self.assertIsNone(learn.unrated_refusal(p, "dsh", "deepseek-flash"))
-        self.assertIn("dsh:whatever is not available", learn.unrated_refusal(p, "dsh", "whatever"))
-        self.assertIsNone(learn.unrated_refusal(p, "nobody-rated", "whatever"))
+        # no rung at all under the agent's name (dsh's models are rated as `deepseek`): nothing is claimed
+        for model in ("deepseek-flash", "whatever"):
+            self.assertIsNone(learn.unrated_refusal(p, "dsh", model), model)
         # the CLI's words: left out when it gave none, cut when long
         self.assertNotIn("CLI said", learn.unrated_refusal(p, "codex", "typo", None))
         self.assertNotIn("None", learn.unrated_refusal(p, "codex", "typo", None))

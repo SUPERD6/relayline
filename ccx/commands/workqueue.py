@@ -16,7 +16,7 @@ from ..assessment import assess
 from ..config import load_config, paths
 from ..delegate import Request, compact, run, verify
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
-from ..learn import cost_unknown
+from ..learn import _no_price, cost_unknown
 from ..modes import resolve_mode
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve
@@ -318,14 +318,18 @@ def _unpriced(row: dict) -> bool:
 
 def _row_unpriced(p, row: dict) -> bool:
     """Whether one ledger row of a piece's chain has an attempt of unknown cost (#1153). The record of the run, when it
-    can be read, decides attempt by attempt (`_unpriced`): the row's `kind` is the run's last one, so a timeout
+    has attempts that can be read, decides attempt by attempt (`_unpriced`): the row's `kind` is the run's last one, so a timeout
     before a quota stop shows only there. Without it the row stands in: a row with no price is judged as before
     (`_unpriced`); one with a price is only the known part, and its `ae_unknown` (#1214) counts the attempts beside it
     that have none (a row of before that key shows none)."""
     try:
-        return any(_unpriced(a) for a in ledger.attempts_of(ledger.load_run(p, str(row.get("run_id")))))
+        atts = ledger.attempts_of(ledger.load_run(p, str(row.get("run_id"))))
     except (OSError, ValueError):
-        return _unpriced(row) or (row.get("ae_usd") is not None and bool(row.get("ae_unknown")))
+        atts = []
+    if atts:
+        return any(_unpriced(a) for a in atts)
+    n = row.get("ae_unknown")                            # no record, or one with no attempt that can be read
+    return _unpriced(row) or (not _no_price(row.get("ae_usd")) and isinstance(n, int) and not isinstance(n, bool) and n > 0)
 
 
 def _cost_unknown(p, rec: dict) -> bool:
