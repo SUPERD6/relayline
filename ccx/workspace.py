@@ -1079,12 +1079,18 @@ def undo_snapshot(cwd: Path) -> dict | None:
     if rc != 0:
         return None
     _, stash = _git(cwd, "stash", "create")          # a commit object of the dirty tree; "" if clean
-    _, head = _git(cwd, "rev-parse", "HEAD")
+    born, head = _git(cwd, "rev-parse", "HEAD")
     base = stash or head
     if not base:
         return None
     _, untracked = _untracked_record(Path(top))
-    return {"repo": top, "base": base, "head": head, "untracked": untracked}
+    snap = {"repo": top, "base": base, "head": head, "untracked": untracked}
+    # #1232: with no commit yet, `stash create` gives nothing and `base` is the word HEAD, which names no tree. Keep
+    # one of the tracked files as they are now, so that what the run changes can still be told (review.diff_base);
+    # `ccx undo` does not read it
+    if born != 0 and (tree := full_tree(cwd, tracked_only=True)):
+        snap["start_tree"] = tree
+    return snap
 
 
 _C_ESCAPES = {7: "a", 8: "b", 9: "t", 10: "n", 11: "v", 12: "f", 13: "r", 34: '"', 92: "\\"}
@@ -1156,12 +1162,12 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
         pass
 
 
-def full_tree(cwd: Path, timeout: float | None = None) -> str | None:
+def full_tree(cwd: Path, timeout: float | None = None, tracked_only: bool = False) -> str | None:
     """A git tree object of the working tree as it is now, new untracked files included, built in a throwaway index:
     the real index, the files and HEAD stay as they are. Left out: .gitignore'd files, and every `.ccx/` folder (an
     untracked one is absent, a tracked file there keeps its indexed version). None when git can't answer. Used by
     [review] fix_rereview = "focus" (end.json) and by the L2 merge's checked_tree (#1054); undo.json is never touched
-    by it.
+    by it. `tracked_only`: the files the index has, as they are on disk now (no untracked file is added).
 
     `timeout` (seconds, for all of its git calls together): each git then runs through _run_tree, so past it the
     whole process tree is ended (on Windows `git.exe` in Git's cmd folder is a launcher and the real git, with any
@@ -1211,7 +1217,9 @@ def full_tree(cwd: Path, timeout: float | None = None) -> str | None:
                                errors="replace", stdin=subprocess.DEVNULL, env=env)
             return r.returncode, r.stdout.strip()
         # the glob alone: a literal ":(exclude).ccx" makes `git add` exit 1 when .ccx/ is ignored (#1054)
-        if g("add", "-A", "--", ".", ":(exclude,glob)**/.ccx/**")[0] != 0:
+        # `add -u` takes no pathspec: one that matches nothing tracked (an empty index) is an error
+        add = ("-u",) if tracked_only else ("-A", "--", ".", ":(exclude,glob)**/.ccx/**")
+        if g("add", *add)[0] != 0:
             return None
         rc, tree = g("write-tree")
         return tree if rc == 0 and tree else None
