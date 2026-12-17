@@ -50,9 +50,11 @@ def ladder(cfg: dict) -> dict[str, list[str]]:
 
 def agent_of(cfg: dict, name: str) -> str | None:
     """The agent whose column has exactly this model; None when none does, or when columns of different vendors do
-    (a name two makers share says nothing about whose it is). Two tools of the same vendor can run the same models
-    (Gemini CLI and Antigravity CLI): the one earlier in the list of agents is taken, the one that had the name
-    before the other was added, so adding a tool never takes a name away from one that had it."""
+    (a name two makers share says nothing about whose it is). Only within one vendor, whose tools can run the same
+    models (Gemini CLI and Antigravity CLI), is the one earlier in the list of agents taken, the one that had the name
+    before the other was added: adding a tool of that vendor never takes a name away from one that had it. A tool of
+    another vendor with the same name in its column makes the name nobody's. A name only in one tool's column is
+    that tool's (a name only in the antigravity column is now antigravity's)."""
     from .agents import vendor
     want = name.strip().lower()
     found = [a for a in named() if any(_text(_row(cfg, t, a), "model").lower() == want

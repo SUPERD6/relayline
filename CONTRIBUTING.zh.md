@@ -53,7 +53,8 @@ python -m pytest -q tests            # 每次提交前都必须全部通过
 5. `tests/fakes/fake_<agent>.py`：一个输出和真命令行相同事件的替身，再仿照 `tests/test_adapters.py` 里的 `TestGemini` 写测试。
 6. 通用代码一行不改，你写的测试和下面这些都通过，就算接好了：
    `python -m pytest -q tests/test_adapters.py tests/test_vendor_literals.py tests/test_vendor_combos.py tests/test_vendor_install.py tests/test_third_vendor.py tests/test_cli_surface.py`。
-   `tests/test_third_vendor.py` 用一个编出来的工具（就是模板）把整条路走一遍：能接活并记下用量；只装 Codex 和它时，由它审 Codex 的活；`ccx agents` 列出它和它做不了什么；角色点名它时会用它。照着它给你的工具写同样几条。`tests/test_vendor_literals.py` 在通用代码写死工具名（`agent == "codex"`、`("claude", "codex")`）时失败：改成问适配器字段；确实只有那一家这样做的，把那一行连同原因加进 `tests/data/vendor_literals_allow.toml`。两个 `vendor_*` 测试保证同时装 Claude Code 和 Codex 的人看到的输出和录下来的一字不差。
+   `tests/test_third_vendor.py` 用一个编出来的工具（就是模板）把整条路走一遍：能接活并记下用量；只装 Codex 和它时，由它审 Codex 的活；`ccx agents` 列出它和它做不了什么；角色点名它时会用它。照着它给你的工具写同样几条。`tests/test_vendor_literals.py` 在通用代码写死工具名（`agent == "codex"`、`("claude", "codex")`）时失败：改成问适配器字段；确实只有那一家这样做的，把那一处连同原因加进 `tests/data/vendor_literals_allow.toml`（失败信息里印好了要贴的条目）。两个 `vendor_*` 测试保证同时装 Claude Code 和 Codex 的人看到的输出和录下来的一字不差；它们只比录下来的那几家，所以加一家不用重录。`tests/test_cli_surface.py` 允许选项（`--to`、`--from` 等）的可选值多出你这一家的名字，所以 `tests/data/cli_surface.json` 不用改。只有你有意改了同时装两家的人看到的东西，才重录基准（一条命令写两个文件），并在 PR 里说明原因：
+   `CCX_WRITE_VENDOR_BASELINE=1 python -m pytest -q tests/test_vendor_combos.py::test_both_installed_matches_the_baseline tests/test_vendor_install.py::test_both_installed_matches_the_install_baseline`。
 7. 对真的命令行跑一次，在 PR 里写清楚（版本、跑了什么、得到了什么）。
 8. 可选：适配器里的 `takeover` 指向它会话记录的读取器，这样它断在半路时，下一家主导会被告知（`ccx/takeover.py`；例子见 `ccx/agents/takeover_codex.py`）。没填就跳过。读进度的命令（`ccx handoff --from-transcript`）暂时还不读新加的一家（#1220）。
 

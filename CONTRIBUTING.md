@@ -96,8 +96,13 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
    usage, reviews Codex's work when only the two are installed, is listed by `ccx agents` with what it cannot do,
    and is used when a role names it; copy its cases for your tool. `tests/test_vendor_literals.py` fails when the
    core spells out a tool's name (`agent == "codex"`, `("claude", "codex")`): ask an adapter field instead, or,
-   when only that tool behaves so, add the line to `tests/data/vendor_literals_allow.toml` with a reason. The two
-   `vendor_*` tests keep what people with Claude Code and Codex see exactly as recorded.
+   when only that tool behaves so, add the place to `tests/data/vendor_literals_allow.toml` with a reason (the
+   failure prints the entry to paste). The two `vendor_*` tests keep what people with Claude Code and Codex see
+   exactly as recorded; they compare only the tools in the recording, so a new tool needs nothing recorded again.
+   `tests/test_cli_surface.py` lets an option's choices grow by your tool's name (`--to`, `--from`, ...), so
+   `tests/data/cli_surface.json` is not edited. Only if you change on purpose what people with both tools see, record
+   the baselines again (one command, which writes both files) and say why in the PR:
+   `CCX_WRITE_VENDOR_BASELINE=1 python -m pytest -q tests/test_vendor_combos.py::test_both_installed_matches_the_baseline tests/test_vendor_install.py::test_both_installed_matches_the_install_baseline`.
 7. Run it once against the real CLI and say so in the PR (version, what you ran, what came back).
 8. Optional: `takeover` in the adapter names a reader of its session files, so the next lead (another tool) is told
    when it stopped mid-task (`ccx/takeover.py`; `ccx/agents/takeover_codex.py` is an example). Without one the tool
