@@ -139,9 +139,9 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
         tok += turn_tokens(e["usage"]) + int(e["usage"].get("output_tokens", 0) or 0)
         usd += learn.price_usd(p, agent, e.get("model") or "", e["usage"]) or 0.0
         n += 1
-    if session and n == 0 and agent != "claude" and not usage.has_codex_session(session, compressed):
-        # No turns and no session file of this lead at all (its Codex date folder was not listed, or the file is
-        # gone): not counted as a zero spend. A lead whose own file was found and read but has no turns in the
+    if session and n == 0 and not sessions.has_session(agent, session, compressed):
+        # No turns and no session file of this lead at all, asked of its own reader (e.g. its Codex date folder was
+        # not listed, or the file is gone): not counted as a zero spend. A lead whose own file was found and read but has no turns in the
         # window (it sat idle) is a real zero, as before; a file that could not be read is caught above.
         why = "no lead turns found and no session file for it"
         if skipped:
