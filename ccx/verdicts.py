@@ -121,7 +121,8 @@ def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None
     if agent_id:
         since = time.time() - 7 * 86400
         ids = {agent_id, f"agent-{agent_id}"}
-        events = sessions.events(rung.split(":", 1)[0], since, set())[0]     # the lead's own reader (#1199 step 4)
+        lead = rung.split(":", 1)[0].removesuffix("-builtin")           # "claude-builtin:haiku:low" -> claude
+        events = sessions.events(lead, since, set())[0]                     # the lead's own reader (#1199 step 4)
         mine = [e for e in events if e.get("role") == "builtin" and e.get("session") in ids]
         if mine:
             agent = rung.split("-")[0]
