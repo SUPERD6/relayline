@@ -7,9 +7,12 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import unittest
 from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -145,12 +148,19 @@ class TestCutOff(StopResume):
         proc = self.start()
         self.hanging("b")
         wid = self.wid()
-        run = self.wait_for(lambda: next((json.loads(f.read_text(encoding="utf-8"))
-                                          for f in (self.hub / "ccx" / "runs").glob("*/run.json")
-                                          if '"build"' in f.read_text(encoding="utf-8")), None))
+        def builder_pid():                         # waited for: run.json may be there before the pid is in it
+            for f in (self.hub / "ccx" / "runs").glob("*/run.json"):
+                try:
+                    rec = json.loads(f.read_text(encoding="utf-8"))
+                except ValueError:                 # being written
+                    continue
+                if (rec.get("pipeline") or {}).get("stage") == "build" and rec.get("pid"):
+                    return rec["pid"]
+            return None
+        pid = self.wait_for(builder_pid)
         proc.kill()                                # the ccx process this test started, by its own handle
         proc.communicate(timeout=60)
-        self.wait_for(lambda: not pid_alive(run.get("pid")), timeout=60)   # the fake builder ends after its wait
+        self.wait_for(lambda: not pid_alive(pid), timeout=60)   # the fake builder ends after its wait
         saved = json.loads((self.hub / "ccx" / "ways" / wid / "pipeline.json").read_text(encoding="utf-8"))
         self.assertEqual((saved["state"], saved["progress"]["running"]["stage"]), ("running", "build"))
         # the builder wrote a.py before it was cut off: that is not as the pipeline left the tree, so it asks first
@@ -262,6 +272,24 @@ class TestDocsAcrossRuns(StopResume):
         self.assertEqual(out["state"], "done")
         self.assertEqual(self.per_stage(wid)["docs"], 2)                    # looked at again, not run again
 
+    def test_the_receipt_s_undo_puts_back_both_docs_runs_and_not_the_build(self):
+        self.env["FAKE_MARKS_WHEN_CONTINUED"] = "WRITE[NOTES.md=more]"     # the continued docs run writes too
+        readme = (self.work / "README.md").read_text(encoding="utf-8") if (self.work / "README.md").exists() else None
+        wid = self.stop_at("docs", "d", docs="WRITE[README.md=x is 2] HANGONCE[d]")
+        out = self.cli("resume", wid)
+        self.assertEqual(out["state"], "done")
+        self.assertEqual(self.per_stage(wid)["docs"], 2)
+        self.assertEqual((self.work / "NOTES.md").read_text(encoding="utf-8"), "more")
+        docs = {s["run_id"] for s in out["stages"] if s["stage"] == "docs"}
+        listed = [c.split()[2] for c in out["undo"]]
+        for rid in [r for r in listed if r in docs]:                        # in the receipt's order
+            r = self.ccx("undo", rid, "--apply", env=self.env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((self.work / "NOTES.md").exists())
+        now = (self.work / "README.md").read_text(encoding="utf-8") if (self.work / "README.md").exists() else None
+        self.assertEqual(now, readme)
+        self.assertEqual((self.work / "a.py").read_text(encoding="utf-8"), "x = 2\n")    # the build's change stays
+
 
 class TestOneAtATime(StopResume):
     def test_a_second_resume_is_refused_while_one_runs(self):
@@ -318,6 +346,8 @@ class TestRefusals(StopResume):
                       self.cli("resume", "20261216-101500-ab12", "--yes", code=3)["error"])
         err = self.cli("resume", "w-20261216-101500-ab12", "--model", "m", "--check", "x", code=3)["error"]
         self.assertIn("--model, --check can't go with a pipeline id", err)
+        err = self.cli("resume", "w-20261216-101500-ab12", "--yes", "--max-usd", "2", code=3)["error"]
+        self.assertIn("no pipeline w-20261216-101500-ab12", err)          # taken: only the id is unknown
 
     def test_a_usage_limit_says_when_it_resets_and_how_to_go_on(self):
         out = self.go("change x to 2", preset="full", env={"FAKE_STATUS_CODEX": "quota_real"}, code=1)
@@ -343,15 +373,16 @@ def test_costs_add_up_across_a_stop_and_a_resume():
         seats = {"plan": "read", "build": "write", "review": "read"}
         lineup = pipeline.Lineup("t", cwd, "claude", tuple(
             pipeline.Seat(k, m, "T2", "test", "codex", "gpt-6.1-sol", "low") for k, m in seats.items()), (), ())
-        asked, n = [], Counter()
+        asked, n, ids = [], Counter(), {}
 
         def runner(**req):
             stage = req["pipeline"]["stage"]
-            asked.append((stage, req.get("resume_run")))
             n[stage] += 1
-            rid = f"r-{stage}-{n[stage]}"
+            rid = req["run_id"]
+            ids[f"{stage}-{n[stage]}"] = rid
+            asked.append((stage, req.get("resume_run") and next(k for k, v in ids.items() if v == req["resume_run"])))
             stopped = stage == "review" and n[stage] == 1
-            (p.runs / rid).mkdir(parents=True)
+            (p.runs / rid).mkdir(parents=True, exist_ok=True)
             rec = {"run_id": rid, "to": "codex", "tier": "T2", "cwd": str(cwd), "status": "done", "ok": not stopped,
                    "kind": "user_stopped" if stopped else "ok", "state": "stopped" if stopped else "finished",
                    "session_id": "s", "pipeline": req["pipeline"],
@@ -364,6 +395,337 @@ def test_costs_add_up_across_a_stop_and_a_resume():
         out = pipeline.run(p, {}, lineup, "change x", runner=runner)
         assert (out["state"], out["stopped_at"], out["usd"]) == ("stopped", "review", 0.03)
         out = pipeline_resume.resume(p, {}, out["pipeline"], runner=runner)
-    assert asked == [("plan", None), ("build", None), ("review", None), ("review", "r-review-1")]
+    assert asked == [("plan", None), ("build", None), ("review", None), ("review", "review-1")]
     assert (out["state"], out["usd"], out["cost"]) == ("done", 0.04, "$0.0400")
     assert "missing_cost_n" not in out
+
+
+# ---- #1256's first review: each case where it happens, with the same stand-in (no process, fast) ----
+
+G = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+MODES = {"plan": "read", "build": "write", "review": "read", "docs": "write"}
+NOWHERE = "0" * 40                               # a tree id in the right form that git does not have
+
+
+def stopped(rec):
+    rec.update(ok=False, kind="user_stopped", state="stopped")
+
+
+class Unit(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.cwd = self.root / "w"
+        self.cwd.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=self.cwd, check=True)
+        (self.cwd / "a.py").write_text("x = 1\n", encoding="utf-8")
+        self.git("add", "a.py")
+        self.git("commit", "-qm", "init")
+        self.p = Paths(self.root / "hub")
+        self.asked, self.briefs, self.n, self.ids = [], [], Counter(), {}
+        self.act = {}            # stage -> fn(n, rec, req): changes the record or the files; an exception it returns is
+        #                          raised once run.json is written (the stage ended, its ccx did not get to record it)
+        patcher = mock.patch.object(pipeline_resume, "_reseat", lambda *a: ([], [], {}))    # no [presets] here
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def git(self, *args):
+        return subprocess.run([*G, *args], cwd=self.cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+    def runner(self, **req):
+        stage = req["pipeline"]["stage"]
+        self.n[stage] += 1
+        rid = req["run_id"]
+        self.ids[f"{stage}-{self.n[stage]}"] = rid
+        prior = req.get("resume_run")
+        self.asked.append((stage, prior and next(k for k, v in self.ids.items() if v == prior)))
+        self.briefs.append((stage, req["brief"]))
+        rec = {"run_id": rid, "to": "codex", "tier": "T2", "cwd": str(self.cwd), "status": "done", "ok": True,
+               "kind": "ok", "state": "finished", "session_id": "s", "pipeline": req["pipeline"],
+               "result": {"status": "done", "summary": "REVIEW: pass" if stage.startswith("review") else "s",
+                          "files_changed": [], "open_questions": ["[step] a"]},
+               "planned_first_rung": "codex:x:low", "rung_why": "",
+               "attempts": [{"ae_usd": 0.01, "started_at": 1, "kind": "ok"}]}
+        if prior:
+            rec["resumed_from"] = prior
+        then = self.act[stage](self.n[stage], rec, req) if stage in self.act else None
+        (self.p.runs / rid).mkdir(parents=True, exist_ok=True)
+        (self.p.runs / rid / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        if isinstance(then, BaseException):
+            raise then
+        return rec
+
+    def go(self, kinds=("plan", "build", "review"), **kw):
+        lineup = pipeline.Lineup("t", self.cwd, "claude", tuple(
+            pipeline.Seat(k, MODES[k], "T2", "test", "codex", "gpt-6.1-sol", "low") for k in kinds), (), ())
+        return pipeline.run(self.p, {}, lineup, "change x", runner=self.runner, **kw)
+
+    def resume(self, wid, **kw):
+        return pipeline_resume.resume(self.p, {}, wid, runner=self.runner, **kw)
+
+    def folder(self, wid):
+        return self.p.state / "ways" / wid
+
+    def doc(self, wid):
+        return json.loads((self.folder(wid) / "pipeline.json").read_text(encoding="utf-8"))
+
+    def edit(self, wid, fn):
+        d = self.doc(wid)
+        fn(d)
+        (self.folder(wid) / "pipeline.json").write_text(json.dumps(d), encoding="utf-8")
+
+    def stop_file(self, wid):
+        return self.folder(wid) / pipeline.STOP_FILE
+
+    def stopped_at_review(self, **kw):
+        self.act["review"] = lambda n, rec, req: stopped(rec) if n == 1 else None
+        out = self.go(**kw)
+        self.assertEqual((out["state"], out["stopped_at"]), ("stopped", "review"))
+        return out["pipeline"]
+
+
+class TestStopRequests(Unit):
+    def test_a_stop_during_the_check_before_going_on_starts_nothing_and_is_not_left_for_the_next_resume(self):
+        wid = self.stopped_at_review(check=f'"{sys.executable}" -c 0')
+        (self.cwd / "b.txt").write_text("by hand", encoding="utf-8")     # a change made outside: checked first
+        script = self.root / "slow_check.py"                               # stands in for `ccx stop w-...` meanwhile
+        script.write_text(f"import pathlib, time\npathlib.Path({str(self.stop_file(wid))!r}).write_text('x')\n"
+                          "time.sleep(30)\n", encoding="utf-8")
+        self.edit(wid, lambda d: d.update(check=f'"{sys.executable}" "{script}"'))
+        t0 = time.time()
+        out = self.resume(wid, yes=True)
+        self.assertLess(time.time() - t0, 25)                              # ended by the stop, not waited out
+        self.assertEqual((out["state"], out["stopped_at"]), ("stopped", "review"), out.get("why"))
+        self.assertEqual(out["resumes"][-1]["check"], "stopped")
+        self.assertEqual(self.n["review"], 1)                              # the next stage did not start
+        self.assertTrue(self.stop_file(wid).exists())
+        self.edit(wid, lambda d: d.update(check=f'"{sys.executable}" -c 0'))
+        out = self.resume(wid, yes=True)                                   # the request left behind is not a new one
+        self.assertEqual(out["state"], "done", out.get("why"))
+        self.assertEqual(self.asked[-1], ("review", "review-1"))
+
+    def test_a_stop_between_two_stages_keeps_the_next_from_starting(self):
+        def build(n, rec, req):          # `ccx stop w-...` arrives as the build stage ends
+            self.stop_file(req["pipeline"]["id"]).write_text("x", encoding="utf-8")
+        self.act["build"] = build
+        out = self.go()
+        self.assertEqual((out["state"], out["stopped_at"]), ("stopped", "review"))
+        self.assertIn("before this stage started", out["why"])
+        self.assertEqual(self.n["review"], 0)
+        out = self.resume(out["pipeline"])
+        self.assertEqual(out["state"], "done")
+        self.assertEqual(self.asked, [("plan", None), ("build", None), ("review", None)])
+
+    def test_a_stop_after_the_docs_stage_before_its_check_runs_only_the_check_on_resume(self):
+        def docs(n, rec, req):
+            (self.cwd / "README.md").write_text("x is 2", encoding="utf-8")
+            self.stop_file(req["pipeline"]["id"]).write_text("x", encoding="utf-8")
+        self.act["docs"] = docs
+        out = self.go(("build", "docs"), check=f'"{sys.executable}" -c 0')
+        self.assertEqual((out["state"], out["stopped_at"]), ("stopped", "docs"), out.get("why"))
+        self.assertIn("before the check", out["why"])
+        done = self.doc(out["pipeline"])["progress"]["done"]
+        self.assertIn("docs", done)
+        self.assertNotIn("docs check", done)
+        out = self.resume(out["pipeline"])
+        self.assertEqual((out["state"], out["stages"][-1]["check"]), ("done", "passed"))
+        self.assertEqual(self.n["docs"], 1)
+
+
+class TestFinishedButNotRecorded(Unit):
+    def test_a_stage_that_ended_before_its_ccx_was_cut_off_is_not_run_again(self):
+        self.act["build"] = lambda n, rec, req: KeyboardInterrupt() if n == 1 else None
+        with self.assertRaises(KeyboardInterrupt):
+            self.go()
+        wid = next(self.folder("x").parent.iterdir()).name
+        self.assertEqual(self.doc(wid)["progress"]["running"]["stage"], "build")
+        out = self.resume(wid)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        self.assertEqual(self.asked, [("plan", None), ("build", None), ("review", None)])
+        self.assertFalse(any(s.get("cut_off") for s in out["stages"]))
+        self.assertEqual(out["usd"], 0.03)
+
+    def test_its_result_is_judged_as_it_would_have_been(self):
+        def review(n, rec, req):
+            if n == 1:
+                rec["result"].update(summary="REVIEW: issues", open_questions=["[must] fix it"])
+                return KeyboardInterrupt()
+        self.act["review"] = review
+        with self.assertRaises(KeyboardInterrupt):
+            self.go()
+        wid = next(self.folder("x").parent.iterdir()).name
+        out = self.resume(wid)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        self.assertEqual(self.asked, [("plan", None), ("build", None), ("review", None), ("build (fix)", "build-1"),
+                                      ("review (again)", None)])
+
+
+class TestOneLock(Unit):
+    def test_two_taking_over_a_lock_left_behind_never_both_hold_it(self):
+        wid = "w-20261216-101500-ab12"
+        folder = self.folder(wid)
+        folder.mkdir(parents=True)
+        (folder / pipeline_resume.LOCK_FILE).write_text(json.dumps({"pid": 999999, "start": "1", "since": 1}),
+                                                        encoding="utf-8")
+        for hold in (0.2, 0.2, 0.2, 3.0):
+            inside, most, busy, guard = [0], [0], [], threading.Lock()
+            gate = threading.Barrier(2)
+
+            def take():
+                gate.wait()
+                try:
+                    with pipeline_resume._Lock(folder, wid):
+                        with guard:
+                            inside[0] += 1
+                            most[0] = max(most[0], inside[0])
+                        time.sleep(hold)
+                        with guard:
+                            inside[0] -= 1
+                except pipeline_resume.Busy:
+                    busy.append(1)
+            ts = [threading.Thread(target=take) for _ in range(2)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(60)
+            self.assertEqual(most[0], 1)
+            if hold > 2:                     # held longer than the other one waits: it is turned away
+                self.assertEqual(len(busy), 1)
+
+
+class TestCap(Unit):
+    def test_the_cap_is_kept_and_going_on_past_it_takes_a_higher_one(self):
+        out = self.go(max_usd=0.015)
+        wid = out["pipeline"]
+        self.assertEqual((out["state"], out["stopped_at"]), ("stopped", "review"))
+        self.assertIn(f"ccx resume {wid} --max-usd", out["next"])
+        self.assertIn("--max-usd", out["resume"])
+        self.assertEqual(self.doc(wid)["progress"]["max_usd"], 0.015)
+        for given in (pipeline_resume.KEEP, 0.01):         # the cap it was given; a lower one
+            res = self.resume(wid, max_usd=given)
+            self.assertFalse(res["ran"], res)
+            self.assertIn("--max-usd", res["why"])
+        self.assertEqual(self.n["review"], 0)
+        out = self.resume(wid, max_usd=1.0)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        self.assertEqual(self.doc(wid)["progress"]["max_usd"], 1.0)
+
+
+class TestRecordChecked(Unit):
+    def test_a_damaged_field_inside_the_progress_is_refused(self):
+        wid = self.stopped_at_review()
+        good = self.doc(wid)
+        for bad in (lambda d: d["progress"]["runs"].update(build="../../x"),
+                    lambda d: d["progress"].update(running="build"),
+                    lambda d: d["progress"]["docs"].update(runs=[["a"]]),
+                    lambda d: d["progress"]["unsettled"].update({"..": "build"})):
+            self.edit(wid, bad)
+            for call in (lambda: self.resume(wid), lambda: pipeline_resume.stop(self.p, wid, wait=0)):
+                with self.assertRaises(ValueError) as e:
+                    call()
+                self.assertIn("damaged", str(e.exception))
+            self.edit(wid, lambda d: d.update(good))
+        self.assertEqual(self.n["review"], 1)
+
+    def test_a_run_of_another_pipeline_is_refused(self):
+        wid = self.stopped_at_review()
+        other = "20261216-101500-beef"
+        (self.p.runs / other).mkdir(parents=True)
+        (self.p.runs / other / "run.json").write_text(json.dumps(
+            {"run_id": other, "state": "finished", "pipeline": {"id": "w-20261216-101500-ffff", "stage": "review"}}),
+            encoding="utf-8")
+        self.edit(wid, lambda d: d["progress"]["runs"].update(review=other))
+        for call in (lambda: self.resume(wid), lambda: pipeline_resume.stop(self.p, wid, wait=0)):
+            with self.assertRaises(ValueError) as e:
+                call()
+            self.assertIn("not a run of this pipeline", str(e.exception))
+        self.assertEqual(self.n["review"], 1)
+
+
+class TestWhatChangedMeanwhileUnit(Unit):
+    def test_a_tree_that_cannot_be_compared_with_yes_still_runs_the_check(self):
+        wid = self.stopped_at_review(check=f'"{sys.executable}" -c 0')
+        self.edit(wid, lambda d: d["progress"].update(tree=NOWHERE))
+        ask = self.resume(wid)
+        self.assertTrue(ask["needs_yes"])
+        out = self.resume(wid, yes=True)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        self.assertEqual(out["resumes"][-1]["check"], "passed")
+        self.assertIn("not_compared", out["resumes"][-1])
+
+    def test_a_commit_made_meanwhile_is_said_as_one_and_needs_yes(self):
+        self.act["build"] = lambda n, rec, req: (self.cwd / "a.py").write_text("x = 2\n", encoding="utf-8") and None
+        wid = self.stopped_at_review()
+        self.git("commit", "-qam", "mine")                    # the person commits what the build stage changed
+        ask = self.resume(wid)
+        self.assertTrue(ask["needs_yes"], ask)
+        item = next(a for a in ask["to_agree"] if a["what"] == "HEAD")
+        self.assertIn("1 new commit", item["why"])
+        self.assertIn("the files are as the pipeline left them", item["why"])
+        self.assertFalse(any(a["what"] == "working tree" for a in ask["to_agree"]))
+        out = self.resume(wid, yes=True)
+        self.assertEqual(out["state"], "done", out.get("why"))
+
+    def test_an_open_run_resume_names_is_one_stop_stops(self):
+        wid = self.stopped_at_review()
+        f = self.p.runs / self.ids["review-1"] / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        f.write_text(json.dumps({**rec, "state": "running"}), encoding="utf-8")
+        res = self.resume(wid)
+        self.assertIn(f"ccx stop {wid}", res["why"])
+        s = pipeline_resume.stop(self.p, wid, wait=0)
+        self.assertEqual(s.get("run_id"), self.ids["review-1"], s)
+        self.assertNotIn("nothing to stop", s["why"])
+
+
+class TestContinuedReview(Unit):
+    def test_the_review_after_the_fix_is_told_the_fix_round_s_run(self):
+        def review(n, rec, req):
+            rec["result"].update(summary="REVIEW: issues", open_questions=["[must] fix it"])
+        self.act["review"] = review
+        self.act["review (again)"] = lambda n, rec, req: stopped(rec) if n == 1 else None
+        out = self.go()
+        self.assertEqual(out["stopped_at"], "review (again)")
+        out = self.resume(out["pipeline"])
+        self.assertEqual(out["state"], "done", out.get("why"))
+        brief = [b for s, b in self.briefs if s == "review (again)"][-1]
+        self.assertIn(f"of run {self.ids['build (fix)-1']}]", brief)
+
+
+class TestDocsSnapshots(Unit):
+    def refs(self, wid):
+        return self.git("for-each-ref", "--format=%(refname)", f"refs/ccx/way/{wid}/")
+
+    def test_kept_by_git_until_the_pipeline_is_done(self):
+        def docs(n, rec, req):
+            if n == 1:
+                (self.cwd / "README.md").write_text("x is 2", encoding="utf-8")
+                stopped(rec)
+        self.act["docs"] = docs
+        out = self.go(("build", "docs"))
+        wid = out["pipeline"]
+        self.assertEqual(out["stopped_at"], "docs")
+        self.assertTrue(self.refs(wid))
+        out = self.resume(wid)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        self.assertEqual(self.refs(wid), "")
+
+    def test_one_git_lost_is_said_and_can_be_agreed_to(self):
+        def docs(n, rec, req):
+            (self.cwd / "README.md").write_text("x is 2", encoding="utf-8")
+            (self.cwd / "b.py").write_text("y = 1\n", encoding="utf-8")
+        self.act["docs"] = docs
+        out = self.go(("build", "docs"))
+        wid = out["pipeline"]
+        self.assertEqual((out["state"], out["stages"][-1]["outside_paths"]), ("failed", ["b.py"]))
+        self.edit(wid, lambda d: d["progress"]["docs"].update(start=NOWHERE))
+        ask = self.resume(wid)
+        item = next(a for a in ask["to_agree"] if a["what"] == "docs check")
+        self.assertIn("no longer has", item["why"])
+        out = self.resume(wid, yes=True)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        self.assertTrue(out["stages"][-1]["docs_unchecked"])
+        self.assertEqual(self.n["docs"], 1)

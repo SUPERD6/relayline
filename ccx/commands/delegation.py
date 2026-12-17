@@ -981,19 +981,21 @@ def cmd_namecheck(a) -> int:
 
 
 def _pipeline_resume(a, p) -> int:
-    """`ccx resume w-...` (experimental, #917 §6): go on with a `ccx way --preset` pipeline. Only --yes goes with it."""
+    """`ccx resume w-...` (experimental, #917 §6): go on with a `ccx way --preset` pipeline. Only --yes and --max-usd
+    go with it; without --max-usd it keeps the cap it was started with (#1256)."""
     from .. import pipeline, pipeline_resume
     given = [flag for flag, on in (
         ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--user-task-file", a.user_task_file),
         ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
         ("--tier", a.tier != "auto"), ("--from", a.caller), ("--no-escalate", a.no_escalate), ("--model", a.model),
-        ("--effort", a.effort), ("--budget", a.budget is not None), ("--max-usd", a.max_usd is not None),
+        ("--effort", a.effort), ("--budget", a.budget is not None),
         ("--review", a.review), ("--check", a.check), ("--namecheck", a.namecheck)) if on]
     if given:
-        raise ValueError(f"{', '.join(given)} can't go with a pipeline id: `ccx resume {a.run_id}` takes only --yes "
-                         "(experimental); the stages keep what they were started with")
+        raise ValueError(f"{', '.join(given)} can't go with a pipeline id: `ccx resume {a.run_id}` takes only --yes and "
+                         "--max-usd (experimental); the stages keep what they were started with")
     cfg = load_config(p)
-    res = pipeline_resume.resume(p, cfg, a.run_id, yes=a.yes, max_usd=max_usd(a, cfg),
+    cap = pipeline_resume.KEEP if a.max_usd is None else max_usd(a, cfg)        # 0: no cap
+    res = pipeline_resume.resume(p, cfg, a.run_id, yes=a.yes, max_usd=cap,
                                  say=lambda lines: print("\n".join(lines), file=sys.stderr, flush=True))
     _out(res)
     if "stages" in res and res.get("state"):

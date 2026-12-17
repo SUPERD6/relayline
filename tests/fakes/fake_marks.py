@@ -11,6 +11,8 @@ one test, and FAKE_WRITE would write the same files for every one of them):
   HANGONCE[key]         after any WRITE / DELETE, the first call whose prompt has it waits FAKE_HANG_ONCE_S seconds
                         (default 60) before it answers, so it can be stopped or cut off there; later calls with the same
                         key (a file next to FAKE_LOG remembers it) do not wait. A review prompt waits too
+  FAKE_MARKS_WHEN_CONTINUED (env)  marks added to a prompt that says "(continued)", the words `ccx resume w-...`
+                        sends a stage cut off in its run instead of its note
 
 A review prompt (it quotes the brief) writes nothing and never fails."""
 import os
@@ -29,6 +31,8 @@ def _hang_once(prompt: str) -> None:
 
 def apply(prompt: str, session: str) -> bool:
     """Write the files the prompt asks for; True when this piece is to fail."""
+    if "(continued)" in prompt:      # `ccx resume w-...` sends its own words, not the note: marks for that call
+        prompt += " " + os.environ.get("FAKE_MARKS_WHEN_CONTINUED", "")
     if "[ccx review" in prompt:
         _hang_once(prompt)
         return False

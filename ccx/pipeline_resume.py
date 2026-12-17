@@ -1,6 +1,7 @@
 """`ccx stop w-...` and `ccx resume w-...` (experimental, effect Unknown; #917 §6): stopping a `ccx way --preset`
-pipeline and going on from where it stopped. Moved out of pipeline.py unchanged; the running itself stays there
-(`pipeline._drive`)."""
+pipeline and going on from where it stopped. The running itself is `pipeline._drive`; this reads and checks its record
+(`pipeline.json` in `<hub>/ccx/ways/<id>/`), holds the one lock that keeps two ccx processes from running it at once,
+and works out what has to be agreed to before it goes on."""
 from __future__ import annotations
 
 import json
@@ -10,16 +11,20 @@ import socket
 import time
 from pathlib import Path
 
-from . import ledger
+from . import ledger, oslock
 from .config import Paths
-from .pipeline import (DOC_PATHS, STOP_FILE, _drive, _finish, _kind_of, _record, _save, _seat_doc, _seat_of,
-                       load, resolve, tree_changes)
+from .pipeline import (DOC_PATHS, STOP_FILE, _drive, _finish, _kind_of, _pin, _record, _save, _seat_doc, _seat_of,
+                       _spent, gone_trees, head_of, load, resolve, tree_changes)
 
 
 WID = re.compile(r"w-[0-9A-Za-z][0-9A-Za-z-]{0,63}")
-
-
-LOCK_FILE = "run.lock"                      # held by the one ccx process that runs the pipeline now
+RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9A-Za-z]{1,32}")      # ledger.new_run_id's form: no path, no ".."
+TREE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+LOCK_FILE = "run.lock"          # an OS lock (oslock) held by the one ccx process that runs the pipeline now
+WHO_FILE = "run.lock.who"       # who that is, for the one turned away; the lock itself is the truth
+LOCK_WAIT_S = 1.0               # outlasts `ccx stop` looking at the lock, not a run
+CUT_KINDS = ("user_stopped", "interrupted")     # a run that ended like this did not finish: its session goes on
+KEEP = object()                 # resume(max_usd=KEEP): the cap the pipeline was started with
 
 
 class Busy(ValueError):
@@ -28,106 +33,168 @@ class Busy(ValueError):
 
 PROGRESS = {"task": str, "seats": dict, "done": list, "runs": dict, "costs": dict, "unsettled": dict, "recheck": list,
             "docs": dict, "lead": str}
+BROKEN = ("It cannot be stopped or continued by its id; each stage's run is still there (`ccx show <run id>`), and "
+          "running the preset again starts from the first stage.")
+
+
+def _folder(p: Paths, wid: str) -> Path:
+    if not isinstance(wid, str) or not WID.fullmatch(wid):
+        raise ValueError(f"{wid!r} is not a pipeline id: they look like w-20261216-101500-ab12 (`ccx way --preset` "
+                         "prints it)")
+    folder = p.state / "ways" / wid
+    if not folder.is_dir():
+        raise ValueError(f"there is no pipeline {wid} on this machine (nothing in {folder})")
+    return folder
+
+
+def _shape(rs: dict) -> str:
+    """The first field of the progress that is not of the form ccx writes, or "" (#1256: a run id from the record
+    becomes a path, a tree id a git argument)."""
+    def rid(x) -> bool:
+        return isinstance(x, str) and RUN_ID.fullmatch(x) is not None
+
+    def tree(x) -> bool:
+        return x is None or (isinstance(x, str) and TREE.fullmatch(x) is not None)
+    bad = next((k for k, t in PROGRESS.items() if not isinstance(rs.get(k), t)), "")
+    if bad:
+        return bad
+    checks = (
+        ("runs", all(isinstance(k, str) and rid(v) for k, v in rs["runs"].items())),
+        ("unsettled", all(rid(k) and isinstance(v, str) for k, v in rs["unsettled"].items())),
+        ("costs", all(rid(k) for k in rs["costs"])),
+        ("done", all(isinstance(x, str) for x in rs["done"] + rs["recheck"])),
+        ("running", rs.get("running") is None or (
+            isinstance(rs["running"], dict) and isinstance(rs["running"].get("stage"), str)
+            and all(rs["running"].get(k) is None or rid(rs["running"][k]) for k in ("run_id", "continues")))),
+        ("checking", rs.get("checking") is None or rid(rs["checking"])),
+        ("docs", isinstance(rs["docs"].get("runs"), list) and tree(rs["docs"].get("start")) and all(
+            isinstance(r, list) and len(r) == 2 and tree(r[0]) and tree(r[1]) for r in rs["docs"]["runs"])),
+        ("tree", tree(rs.get("tree"))),
+        ("judge", isinstance(rs.get("judge", {}), dict) and all(
+            isinstance(k, str) and (v is None or rid(v)) for k, v in rs.get("judge", {}).items())),
+        ("max_usd", rs.get("max_usd") is None or (isinstance(rs["max_usd"], (int, float))
+                                                 and not isinstance(rs["max_usd"], bool) and rs["max_usd"] >= 0)),
+    )
+    return next((k for k, ok in checks if not ok), "")
 
 
 def read(p: Paths, wid: str) -> tuple[dict, dict]:
     """The receipt and the progress of pipeline `wid`. ValueError, in words a person can act on, when the id is not a
     pipeline's, there is no such pipeline or its record cannot be read."""
-    if not isinstance(wid, str) or not WID.fullmatch(wid):
-        raise ValueError(f"{wid!r} is not a pipeline id: they look like w-20261216-101500-ab12 (`ccx way --preset` "
-                         "prints it)")
-    folder = p.state / "ways" / wid
+    folder = _folder(p, wid)
     f = folder / "pipeline.json"
-    if not folder.is_dir():
-        raise ValueError(f"there is no pipeline {wid} on this machine (nothing in {folder})")
-    broken = ("It cannot be stopped or continued by its id; each stage's run is still there (`ccx show <run id>`), "
-              "and running the preset again starts from the first stage.")
     try:
         doc = json.loads(f.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise ValueError(f"pipeline {wid} has no record ({f} is missing). {broken}") from None
+        raise ValueError(f"pipeline {wid} has no record ({f} is missing). {BROKEN}") from None
     except (OSError, ValueError) as e:
         raise ValueError(f"the record of pipeline {wid} ({f}) cannot be read ({type(e).__name__}): it may have been "
-                         f"damaged or edited by hand. {broken}") from None
+                         f"damaged or edited by hand. {BROKEN}") from None
     rs = doc.get("progress") if isinstance(doc, dict) else None
     if not isinstance(rs, dict):
         raise ValueError(f"the record of pipeline {wid} ({f}) has nothing to continue from: it was written by a ccx "
-                         f"that could not continue a pipeline yet, or it was damaged. {broken}")
-    bad = [k for k, t in PROGRESS.items() if not isinstance(rs.get(k), t)]
-    if not bad and not isinstance(rs["docs"].get("runs"), list):
-        bad = ["docs"]
+                         f"that could not continue a pipeline yet, or it was damaged. {BROKEN}")
+    bad = _shape(rs)
     if bad or not isinstance(doc.get("stages"), list) or not all(isinstance(s, dict) for s in doc["stages"]):
-        raise ValueError(f"the record of pipeline {wid} ({f}) is damaged (field {(bad or ['stages'])[0]!r}). {broken}")
+        raise ValueError(f"the record of pipeline {wid} ({f}) is damaged (field {bad or 'stages'!r}). {BROKEN}")
     try:
         for d in rs["seats"].values():
             _seat_of(d)
     except (KeyError, TypeError, AttributeError):
-        raise ValueError(f"the record of pipeline {wid} ({f}) is damaged (field 'seats'). {broken}") from None
+        raise ValueError(f"the record of pipeline {wid} ({f}) is damaged (field 'seats'). {BROKEN}") from None
     out = {k: v for k, v in doc.items() if k != "progress"}
     return out, rs
 
 
-def _holder(folder: Path) -> dict | None:
-    """Who runs the pipeline now (the lock's content), or None when nobody does: no lock, or its process is gone."""
-    from .runners import pid_alive, same_process
-    f = folder / LOCK_FILE
+def _vouch(p: Paths, wid: str, rs: dict) -> None:
+    """Every run the record names that has a record of its own says it is a run of this pipeline; ValueError when
+    one does not (the record was edited or damaged): nothing is stopped or continued then (#1256)."""
+    run = rs.get("running") or {}
+    ids = ({*rs["runs"].values(), *rs["unsettled"], *rs["costs"], rs.get("checking"), run.get("run_id"),
+            run.get("continues"), *rs.get("judge", {}).values()} - {None})
+    for rid in sorted(ids):
+        f = p.runs / rid / "run.json"
+        if not f.exists():
+            continue                                   # set in advance and never started: nothing to trust or not
+        try:
+            rec = ledger.read_record(f)
+        except (OSError, ValueError):
+            continue                                   # unreadable: said where it is used
+        pl = rec.get("pipeline") if isinstance(rec, dict) else None
+        own = pl.get("id") if isinstance(pl, dict) else None
+        if own != wid:
+            raise ValueError(f"the record of pipeline {wid} names run {rid}, which is not a run of this pipeline ("
+                             + (f"it belongs to {own}" if own else "it belongs to no pipeline") + "): the record was "
+                             f"edited or damaged, so nothing was stopped or continued. {BROKEN}")
+
+
+class _Taken(Exception):
+    pass
+
+
+def _who(folder: Path) -> dict:
     try:
-        text = f.read_text(encoding="utf-8")
-        age = time.time() - f.stat().st_mtime
-    except OSError:
+        w = json.loads((folder / WHO_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"pid": None}
+    return w if isinstance(w, dict) else {"pid": None}
+
+
+def _holder(folder: Path) -> dict | None:
+    """Who runs the pipeline now (its note), or None when nobody does. The OS lets go of the lock when its process
+    ends however it ends, so a ccx that was killed never keeps anyone out."""
+    f = folder / LOCK_FILE
+    if not f.exists():
         return None
     try:
-        held = json.loads(text)
-    except ValueError:
-        held = None
-    if not isinstance(held, dict) or type(held.get("pid")) is not int:
-        return {"pid": None} if age < 5 else None          # being written right now, or left half-written long ago
-    if held.get("host") != socket.gethostname():
-        return held                                         # another machine (a shared hub): cannot be asked from here
-    alive = pid_alive(held["pid"]) and same_process(held["pid"], held.get("start"))
-    return held if alive else None
+        oslock.let_go(oslock.take(f, 0, _Taken))
+    except _Taken:
+        return _who(folder)
+    except oslock.Unlockable:
+        return None
+    return None
 
 
 class _Lock:
     """One ccx process at a time runs a pipeline: a fresh run and every `ccx resume` take this, and a second one is
-    refused (Busy) instead of running the same stages again beside it. A lock whose process is gone is taken over."""
+    refused (Busy) instead of running the same stages again beside it. An OS lock (ccx/oslock.py, as the merge and
+    session locks): nothing is taken over by hand, so two that find one left behind cannot both get it. Where this
+    file system takes no locks, it goes on without one and says so (`not_held`)."""
 
     def __init__(self, folder: Path, wid: str):
-        self.f, self.wid, self.mine = folder / LOCK_FILE, wid, None
+        self.folder, self.f, self.wid, self.fh, self.not_held = folder, folder / LOCK_FILE, wid, None, None
+
+    def _busy(self) -> Busy:
+        held = _who(self.folder)
+        pid = held.get("pid")
+        where = "" if held.get("host") in (None, socket.gethostname()) else f" on {held['host']}"
+        return Busy(f"pipeline {self.wid} is already running (ccx process {pid or '?'}{where}): only one ccx runs it "
+                    f"at a time, so nothing was started here. Wait for it to end, or stop it with `ccx stop "
+                    f"{self.wid}`, then `ccx resume {self.wid}`")
 
     def __enter__(self):
         from .runners import proc_start
-        me = {"pid": os.getpid(), "start": proc_start(os.getpid()), "host": socket.gethostname(), "since": time.time()}
-        for _ in range(3):
-            try:
-                fd = os.open(self.f, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                held = _holder(self.f.parent)
-                if held:
-                    pid = held.get("pid")
-                    where = "" if held.get("host") in (None, socket.gethostname()) else f" on {held['host']}"
-                    raise Busy(f"pipeline {self.wid} is already running (ccx process {pid or '?'}{where}): only one ccx "
-                               f"runs it at a time, so nothing was started here. Wait for it to end, or stop it with "
-                               f"`ccx stop {self.wid}`, then `ccx resume {self.wid}`") from None
-                try:
-                    before = self.f.read_bytes()
-                    if self.f.read_bytes() == before:          # still the one judged gone: take it over
-                        self.f.unlink()
-                except OSError:
-                    pass
-                continue
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(me, fh)
-            self.mine = me
+        try:
+            self.fh = oslock.take(self.f, LOCK_WAIT_S, self._busy)
+        except oslock.Unlockable as e:
+            self.not_held = (f"the pipeline's lock could not be taken here ({e}): a second `ccx resume` of it would "
+                             "not be turned away")
             return self
-        raise Busy(f"pipeline {self.wid}: its lock ({self.f}) could not be taken; try again in a moment")
+        me = {"pid": os.getpid(), "start": proc_start(os.getpid()), "host": socket.gethostname(), "since": time.time()}
+        try:
+            (self.folder / WHO_FILE).write_text(json.dumps(me), encoding="utf-8")
+        except OSError:
+            pass
+        return self
 
     def __exit__(self, *exc):
-        try:
-            if json.loads(self.f.read_text(encoding="utf-8")).get("pid") == os.getpid():
-                self.f.unlink()
-        except (OSError, ValueError, AttributeError):
-            pass
+        if self.fh is not None:
+            try:
+                (self.folder / WHO_FILE).unlink()
+            except OSError:
+                pass
+            oslock.let_go(self.fh)
+            self.fh = None
         return False
 
 
@@ -152,6 +219,26 @@ def _find_run(p: Paths, wid: str, stage: str, rs: dict, *, open_only: bool, scan
     return ""
 
 
+def _open_runs(p: Paths, wid: str, rs: dict) -> list[tuple[str, str]]:
+    """(stage, run id) of this pipeline's runs whose record still says running: the stages not passed, and the one
+    `running` names. `ccx resume` refuses to go on past one; `ccx stop w-...` stops it (the same list, #1256)."""
+    found = [(n, r) for n, r in rs["runs"].items() if n not in rs["done"]]
+    run = rs.get("running") or {}
+    if run.get("stage"):
+        rid = run.get("run_id") or _find_run(p, wid, run["stage"], rs, open_only=True)
+        if rid:
+            found.append((run["stage"], rid))
+    out = []
+    for n, r in found:
+        try:
+            open_ = _record(p, r).get("state") == "running"
+        except (OSError, ValueError):
+            open_ = False
+        if open_ and (n, r) not in out:
+            out.append((n, r))
+    return out
+
+
 def is_id(p: Paths, any_id: str) -> bool:
     """Does `ccx stop` / `ccx resume` mean a pipeline? Its id starts with w- (a run id is digits) and names no run."""
     return isinstance(any_id, str) and any_id.startswith("w-") and not (p.runs / any_id).is_dir()
@@ -162,16 +249,18 @@ def stop(p: Paths, wid: str, wait: float = 15.0) -> dict:
     stops a run. The answer says at which stage it stopped; when nothing runs it says so."""
     from .stop import stop as stop_run
     out, rs = read(p, wid)
+    _vouch(p, wid, rs)
     folder = p.state / "ways" / wid
     base = {"pipeline": wid}
     stage = (rs.get("running") or {}).get("stage")
     if _holder(folder) is None:
-        rid = _find_run(p, wid, stage, rs, open_only=True) if stage else ""
-        if rid:          # its ccx was cut off while the stage ran, and that run is still open: close it as `ccx stop` does
+        opened = _open_runs(p, wid, rs)
+        if opened:       # its ccx is gone and a run of it is still open: close that as `ccx stop` does
+            stage, rid = opened[-1]
             res = stop_run(p, rid, wait)
             return {**base, "stopped": bool(res.get("stopped")), "stage": stage, "run_id": rid, "run": res,
-                    "why": f"the pipeline's own ccx process was gone (cut off at {stage}); its run {rid} was still "
-                           f"open: {res.get('why') or 'it is stopped now'}", "resume": f"ccx resume {wid}"}
+                    "why": f"the pipeline's own ccx process was gone; its {stage} run {rid} was still open: "
+                           f"{res.get('why') or 'it is stopped now'}", "resume": f"ccx resume {wid}"}
         state = out.get("state")
         why = "not running: nothing to stop"
         if state == "running":
@@ -181,19 +270,23 @@ def stop(p: Paths, wid: str, wait: float = 15.0) -> dict:
         if out.get("stopped_at"):
             r["stopped_at"] = out["stopped_at"]
         if state != "done" and not rs.get("final"):
-            r["resume"] = f"ccx resume {wid}"
+            r["resume"] = out.get("resume") or f"ccx resume {wid}"
         return r
     request = json.dumps({"ts": time.time(), "pid": os.getpid(), "host": socket.gethostname()})
     (folder / STOP_FILE).write_text(request, encoding="utf-8")
+    try:                     # read again after the request went in: a check after the docs stage that started
+        _, rs = read(p, wid)  # meanwhile is seen here, or it saw the request itself (#1256)
+    except ValueError:
+        pass
     checking = rs.get("checking")
-    if isinstance(checking, str) and (p.runs / checking).is_dir() and checking == Path(checking).name:
+    if isinstance(checking, str) and (p.runs / checking).is_dir():
         # the check after the docs stage: that run has finished (`ccx stop <run id>` would say "not running"), so
         # the signal the check watches is put down here
         (p.runs / checking / "stop.request").write_text(request, encoding="utf-8")
         stage = "docs"
     running = rs.get("running") or {}
     rid = running.get("run_id") if isinstance(running.get("run_id"), str) else ""
-    rid, until = rid, time.time() + min(wait, 5.0)
+    until = time.time() + min(wait, 5.0)
     while not rid:                    # a record from before run ids were set in advance: look for it
         try:
             _, rs = read(p, wid)
@@ -230,14 +323,16 @@ def stop(p: Paths, wid: str, wait: float = 15.0) -> dict:
     if rid:
         r.update(run_id=rid, run=res)
     if out.get("state") != "done":
-        r["resume"] = f"ccx resume {wid}"
+        r["resume"] = out.get("resume") or f"ccx resume {wid}"
     return r
 
 
 def _settle(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> None:
     """Before going on: the run a cut-off ccx was in (found by its pipeline field, closed by the sweep) becomes that
     stage's run, and what each unsettled run spent is read from its record now, so nothing is counted twice or left
-    out. A docs run cut off before its tree after it was taken counts as having made every change since (safe side)."""
+    out. One that had ended on its own before its ccx was cut off is judged on the way, not continued (`judge`,
+    #1256). A docs run cut off before its tree after it was taken counts as having made every change since (safe
+    side)."""
     from .delegate import compact
     from .leadview import receipt_headline
     from .ways import _attempts, _unknown_n, _usd
@@ -250,6 +345,12 @@ def _settle(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> None:
         if rid:
             rs["unsettled"].setdefault(rid, cut["stage"])
             rs["runs"][cut["stage"]] = rid
+            try:
+                rec = _record(p, rid)
+            except (OSError, ValueError):
+                rec = {}
+            if rec.get("state") not in (None, "running") and rec.get("kind") not in CUT_KINDS:
+                rs.setdefault("judge", {})[cut["stage"]] = cut.get("continues")
         rs["running"] = None
     for rid, name in list(rs["unsettled"].items()):
         try:
@@ -264,7 +365,7 @@ def _settle(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> None:
             unknown = max(unknown, 1)
         rs["costs"][rid] = [round(usd, 6), unknown]
         del rs["unsettled"][rid]
-        if not any(r.get("run_id") == rid for r in out["stages"]):
+        if name not in rs.get("judge", {}) and not any(r.get("run_id") == rid for r in out["stages"]):
             s = _seat_of(rs["seats"][_kind_of(name)])
             out["stages"].append({"stage": name, "run_id": rid, "who": s.rung, "pinned_model": s.model,
                                   "actual_model": rec.get("actual_model"),
@@ -274,6 +375,7 @@ def _settle(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> None:
     runs = rs["docs"]["runs"]
     if runs and runs[-1][1] is None and rs["runs"].get("docs") and "docs" not in rs["done"]:
         runs[-1][1] = full_tree(cwd)
+        _pin(cwd, out["pipeline"], runs[-1][1])
 
 
 def _reseat(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> tuple[list[str], list[str], dict]:
@@ -318,24 +420,59 @@ def _reseat(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> tuple[list[s
     return changes, problems, seats
 
 
-def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd: float | None = None, runner=None,
-           say=None) -> dict:
+def _moved(cwd: Path, then: dict | None, now: dict | None, files_same: bool) -> dict | None:
+    """What `ccx resume` says when HEAD or the branch is not where the pipeline left it (#1256), or None. Committing
+    what the stages changed is common: then the files are as they were, and it says so."""
+    from .workspace import _git
+    if not then or not now or then == now:
+        return None
+    a, b = then["sha"], now["sha"]
+    if then.get("branch") != now.get("branch"):
+        why = (f"you are on {('branch ' + now['branch']) if now.get('branch') else 'a detached HEAD'} now, not "
+               f"{('branch ' + then['branch']) if then.get('branch') else 'the detached HEAD'} the pipeline ran on "
+               f"(HEAD {a[:12]} -> {b[:12]})")
+    else:
+        on = f"branch {then['branch']}" if then.get("branch") else "the detached HEAD"
+        if _git(cwd, "merge-base", "--is-ancestor", a, b)[0] == 0:
+            rc, n = _git(cwd, "rev-list", "--count", f"{a}..{b}")
+            why = f"{n if rc == 0 else 'some'} new commit(s) on {on} since it stopped (HEAD {a[:12]} -> {b[:12]})"
+        else:
+            why = (f"HEAD of {on} moved from {a[:12]} to {b[:12]}, and not by new commits on top (a reset, rebase or "
+                   "amend)")
+    why += ("; the files are as the pipeline left them, so only what is committed changed" if files_same else
+            "; the files changed too (above)")
+    return {"what": "HEAD", "then": then, "now": now,
+            "why": why + ". `ccx undo` of its stages puts files back, not commits"}
+
+
+def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, runner=None, say=None) -> dict:
     """`ccx resume w-...` (experimental, effect Unknown): go on from where the pipeline stopped. The stages that
-    passed are not run again; one cut off in its run continues that run (its session, model and effort); the rest
-    start as usual. Two things need the person's yes (`--yes`) first, and without it nothing runs ($0): the working
-    tree is not as the pipeline left it, or a stage not started yet would now be done by someone else. With a check,
-    changes made outside the pipeline are checked first. Busy: another ccx runs it now."""
+    passed are not run again; one cut off in its run continues that run (its session, model and effort); one that had
+    ended before its ccx recorded it is judged, not run again; the rest start as usual. What needs the person's yes
+    (`--yes`) first, without which nothing runs ($0): the working tree, HEAD or the branch is not as the pipeline left
+    it (or cannot be compared), a stage not started yet would now be done by someone else, the last stage met a
+    problem with the machine, or a snapshot the docs check needs is gone. With a check, changes made outside the
+    pipeline are checked first; `ccx stop w-...` ends that check. `max_usd`: KEEP = the cap it was started with
+    (kept in its record), None = no cap, a number = that cap; what was spent already counts towards it. Busy: another
+    ccx runs it now."""
     from .recover import sweep
     from .workspace import full_tree, run_check
-    out, rs = read(p, wid)
-    folder = p.state / "ways" / wid
-    cwd = Path(out["cwd"])
-    with _Lock(folder, wid):
+    folder = _folder(p, wid)
+    with _Lock(folder, wid) as lock:
+        try:             # a stop from before this resume; from here on a new one is only looked at, never removed
+            (folder / STOP_FILE).unlink()
+        except FileNotFoundError:
+            pass
+        out, rs = read(p, wid)                     # read once it is ours: nobody writes it meanwhile
+        _vouch(p, wid, rs)
+        cwd = Path(out["cwd"])
         sweep(p)
         cut = (rs.get("running") or {}).get("stage")
         _settle(p, cfg, out, rs, cwd)
         _save(folder, out, rs)
         base = {"pipeline": wid, "preset": out.get("preset"), "experimental": True, "ran": False}
+        if lock.not_held:
+            base["lock_note"] = lock.not_held
         if out.get("state") == "done":
             return {**base, "state": "done", "why": "it is done: nothing to go on with"}
         if rs.get("final"):
@@ -346,26 +483,41 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd: float |
         if not cwd.is_dir():
             return {**base, "state": out.get("state"), "why": f"its folder {cwd} is not there any more: nothing ran"}
         at = out.get("stopped_at") or cut or "?"
-        busy = [(n, r) for n, r in rs["runs"].items() if n not in rs["done"]]
-        for name, rid in busy:
-            try:
-                open_ = _record(p, rid).get("state") == "running"
-            except (OSError, ValueError):
-                open_ = False
-            if open_:
-                return {**base, "state": out.get("state"), "why": f"its {name} run {rid} is still open (its sub-agent "
-                        f"may still be running): stop it first with `ccx stop {wid}`, then `ccx resume {wid}`. "
-                        "Nothing ran"}
+        for name, rid in _open_runs(p, wid, rs)[:1]:
+            return {**base, "state": out.get("state"), "why": f"its {name} run {rid} is still open (its sub-agent "
+                    f"may still be running): stop it first with `ccx stop {wid}`, then `ccx resume {wid}`. "
+                    "Nothing ran"}
+        cap = rs.get("max_usd") if max_usd is KEEP else max_usd
+        spent = _spent(rs)
+        if cap and spent["usd"] >= cap:
+            started = rs.get("max_usd")
+            said = (f"the cap it was started with is ${cap:g}" + (f" ({rs['max_usd_from']})" if rs.get("max_usd_from")
+                                                                    else "")
+                    if max_usd is KEEP else f"--max-usd ${cap:g} is not more than that"
+                    + (f" (it was started with ${started:g})" if started else ""))
+            return {**base, "state": out.get("state"), "stopped_at": at, "spent_usd": round(spent["usd"], 6),
+                    "max_usd": cap,
+                    "why": f"nothing ran, $0: it has spent ${spent['usd']:.4f} so far, and {said}. To go on, give a "
+                           f"higher cap: `ccx resume {wid} --max-usd <more than {spent['usd']:.4f}>`"}
         asks: list[dict] = []
         now = full_tree(cwd)
         changed = tree_changes(cwd, rs["tree"], now) if rs.get("tree") and now else None
+        judged = cut and cut in rs.get("judge", {})
         if changed is None:
             asks.append({"what": "working tree", "why": "git could not compare the working tree with how the pipeline "
-                         "left it, so changes made since cannot be listed"})
+                         "left it" + (" (git no longer has that snapshot)" if rs.get("tree") and gone_trees(
+                             cwd, [rs["tree"]]) else "") + ", so changes made since cannot be listed"})
         elif changed:
             asks.append({"what": "working tree", "files": changed, "why": f"{len(changed)} file(s) differ from how the "
-                         "pipeline left them" + (f" (its {cut} stage was cut off while it ran: some may be its own "
-                                                 "unfinished work)" if cut else "")})
+                         "pipeline left them" + (
+                             f" (its {cut} stage had ended, but the pipeline had not written that down: these may be "
+                             "its own changes)" if judged else
+                             f" (its {cut} stage was cut off while it ran: some may be its own unfinished work)"
+                             if cut else "")})
+        head = head_of(cwd)
+        moved = _moved(cwd, rs.get("head"), head, changed == [])
+        if moved:
+            asks.append(moved)
         lineup_changes, problems, seats = _reseat(p, cfg, out, rs, cwd)
         if problems:
             return {**base, "state": out.get("state"), "problems": problems,
@@ -382,6 +534,15 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd: float |
         if env:
             asks.append({"what": "environment", "why": f"its {at} stage stopped on a problem with the machine (kind "
                          "env): go on only once that is fixed, or the same wall is met and paid for again"})
+        docs = rs["docs"]
+        lost = (gone_trees(cwd, [docs.get("start"), *(t for r in docs["runs"] for t in r)])
+                if "docs" in rs["recheck"] and not docs.get("unchecked_ok") else [])
+        if lost:
+            asks.append({"what": "docs check", "why": f"git no longer has {len(lost)} snapshot(s) of the working tree "
+                         "the docs stage is compared with (removed by git's clean-up, or this is another repository "
+                         "now), so 'documentation only' cannot be checked. Look at what it changed first with `ccx "
+                         f"undo {rs['runs'].get('docs')}`: with --yes the docs stage counts as passed without that "
+                         "check"})
         if asks and not yes:
             return {**base, "state": out.get("state"), "stopped_at": at, "needs_yes": True, "to_agree": asks,
                     "next": f"nothing ran, $0: look at the items above; to go on with them, `ccx resume {wid} --yes`"}
@@ -396,22 +557,38 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd: float |
         if changed:
             entry["accepted_changes"] = changed
             out["outside_changes_accepted"] = True        # "changes made outside the pipeline were accepted on resume"
+        elif changed is None:
+            entry["not_compared"] = ("git could not compare the working tree with how the pipeline left it; you "
+                                     "agreed to go on (--yes)")
+            out["outside_changes_accepted"] = True
+        if moved:
+            entry["accepted_head"] = moved["why"].split(". `ccx undo`")[0]
+        if lost:
+            docs["unchecked_ok"] = True
+        if max_usd is not KEEP:
+            entry["max_usd"] = cap
+            rs["max_usd"], rs["max_usd_from"] = cap, "--max-usd on ccx resume" if cap else ""
         out.setdefault("resumes", []).append(entry)
-        if changed and out.get("check"):
-            chk = run_check(out["check"], cwd)
-            entry["check"] = "passed" if chk.get("passed") else "failed"
-            if not chk.get("passed"):
-                out.update(state="failed", stopped_at=at, why=f"the check failed on the working tree with the changes "
-                           f"made outside the pipeline (exit {chk.get('exit')}), before anything went on: fix that, "
-                           "then resume again")
-                return _finish(p, out, rs, folder, max_usd)
+        if (changed or changed is None) and out.get("check"):
+            chk = run_check(out["check"], cwd, stop_file=folder / STOP_FILE)
+            said = ("stopped" if chk.get("stopped") else "passed" if chk.get("passed") else
+                    "broken" if chk.get("broken") else "failed")
+            entry["check"] = said
+            if said == "stopped":
+                out.update(state="stopped", stopped_at=at, why="stopped by `ccx stop` during the check run before "
+                           "going on (no result): nothing went on")
+                return _finish(p, out, rs, folder, cap)
+            if said != "passed":
+                out.update(state="failed", stopped_at=at, why=(
+                    f"the check could not test anything (check_broken, exit {chk.get('exit')})" if said == "broken"
+                    else f"the check failed on the working tree with the changes made outside the pipeline (exit "
+                         f"{chk.get('exit')})") + ", before anything went on: fix that, then resume again")
+                return _finish(p, out, rs, folder, cap)
         rs["tree"] = now or rs.get("tree")
+        _pin(cwd, wid, rs["tree"])
+        rs["head"] = head or rs.get("head")
         rs["seats"].update(seats)
-        try:
-            (folder / STOP_FILE).unlink()
-        except FileNotFoundError:
-            pass
         for k in ("state", "stopped_at", "why", "headline", "summary", "next", "resume", "undo", "resets_at",
-                  "unverified"):
+                  "unverified", "max_usd_reached"):
             out.pop(k, None)
-        return _drive(p, cfg, out, rs, folder, max_usd, runner)
+        return _drive(p, cfg, out, rs, folder, cap, runner)
