@@ -1455,7 +1455,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   lines given. After line 1 (`revert`) git still counts the piece's commits as merged, so accepting that piece again is
   refused until you revert that revert; after line 2 (`reset --keep`) it lands anew. To keep the merge without a check, delete the
   record file it names. The record is per branch: an accept into another branch goes on and says in a line
-  (`unfinished_elsewhere`) that one is left there; the commands name the branch to switch back to. When that branch has
+  (`unfinished_elsewhere`) that one is left there; the commands name the branch to switch back to. `ccx autonomy
+  merge --apply` (so L2's auto-merge, and `--auto` after a run) looks at the same records, holding the same lock,
+  before it commits or merges anything (#1254): one for the branch the project is on stops it (exit 2, nothing
+  committed or merged, the same `unfinished` as above); its preview says so and deletes nothing; a record that no
+  longer matches is dropped once with a note (`unfinished_cleared`), as in an accept. When that branch has
   commits after the merge (somebody's, or a post-merge hook's), a failing check cannot take it back by itself, and
   `next` says so; the record then stays, and the piece is reported under `rollback_failed` (nothing was taken back)
   with the lines to take it out. Nothing new of that piece is merged on top of it either: when its worktree

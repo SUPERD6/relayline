@@ -512,16 +512,33 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
           apply: bool = False) -> dict:
     """L2: merge run `run_id`'s worktree branch (ccx/<run_id>; ccx/<first run_id> for a resume, #374) into the
     branch the project is on, if every condition holds. Dry run unless apply. Any condition that fails is listed and nothing is merged.
-    With apply, all of it is one landing() (#1212): not beside a `ccx q accept` into the same branch."""
+    With apply, all of it is one landing() (#1212): not beside a `ccx q accept` into the same branch. #1254: and,
+    holding it, it first looks at what a `ccx q accept` killed after its merge left (ccx/unfinished.py): that merge
+    is in the branch unchecked, so nothing is committed or merged on top of it (see _cut_off); a dry run says so."""
     from .workspace import worktree_repo
+    rec = ledger.load_run(p, run_id)
+    wt = Path(rec.get("cwd") or "")
+    repo = _repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
+    if not apply and repo is not None:        # the look only, nothing deleted, no lock (as before)
+        out = _merge(p, run_id, info, cfg, rules, apply)
+        cut, extra = _cut_off(p, repo, False)
+        if cut:
+            out = {**out, "can_merge": False, "why_not": [*out.get("why_not", []), cut["why"]],
+                   "unfinished": _shown_cut(cut)}
+            out.pop("next", None)
+        return {**out, **extra}
     if apply:
-        rec = ledger.load_run(p, run_id)
-        wt = Path(rec.get("cwd") or "")
-        repo = _repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
         if repo is not None:
             try:
                 with landing(p, repo, f"ccx autonomy merge {run_id} --apply") as not_locked:
-                    out = _merge(p, run_id, info, cfg, rules, apply)
+                    cut, extra = _cut_off(p, repo, True)
+                    if cut:
+                        rc, target = _git(repo, "symbolic-ref", "--short", "HEAD")   # the keys of a refusal below
+                        return {"run_id": run_id, "branch": f"ccx/{run_id}", "merged": False, "repo": str(repo),
+                                "into": target if rc == 0 else "", "can_merge": False, "why_not": [cut["why"]],
+                                "unfinished": _shown_cut(cut), "assessment": assess(rec), **extra,
+                                **({"not_locked": not_locked} if not_locked else {})}
+                    out = {**_merge(p, run_id, info, cfg, rules, apply), **extra}
                     return {**out, "not_locked": not_locked} if not_locked else out
             except Busy as e:
                 rc, target = _git(repo, "symbolic-ref", "--short", "HEAD")    # the same keys as a refusal below
@@ -531,6 +548,30 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
                                     + _retry(run_id, "once it has finished", "等它结束后重新合并这次运行就行")],
                         "assessment": assess(rec)}       # no fingerprint read here: revision unknown
     return _merge(p, run_id, info, cfg, rules, apply)
+
+
+def _shown_cut(cut: dict) -> dict:
+    return {k: v for k, v in cut.items() if k != "elsewhere"}      # as `ccx q accept` shows it
+
+
+def _cut_off(p: Paths, repo: Path, clear: bool) -> tuple[dict | None, dict]:
+    """#1254: what `ccx q accept` killed after its merge left in the branch the project is on (ccx/unfinished.py, the
+    same records and the same judging as an accept's) -> (that, or None; the keys to add to the answer:
+    `unfinished_cleared` for records that no longer matched, dropped (only with `clear`, a real merge holding the
+    lock), `unfinished_elsewhere` for one of another branch). No records: nothing, the answer is as it was. Each record
+    names the queue its piece is in (`root`); one without (older) is judged against the project's own queue."""
+    from . import queue as wq, unfinished
+    from .project import find_root
+    rc, ref = _git(repo, "symbolic-ref", "-q", "HEAD")
+    queues: dict = {}
+
+    def items(rec: dict) -> dict:
+        root = Path(rec["root"]) if rec.get("root") else (find_root(repo) or repo)
+        if root not in queues:
+            queues[root] = wq.judged(p, wq.load(root))["items"]
+        return queues[root]
+    cut, cleared, elsewhere = unfinished.look(p, repo, repo, items, ref if rc == 0 else "", clear)
+    return cut, {k: v for k, v in (("unfinished_cleared", cleared), ("unfinished_elsewhere", elsewhere)) if v}
 
 
 def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | None, apply: bool) -> dict:

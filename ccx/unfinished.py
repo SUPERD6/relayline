@@ -11,7 +11,9 @@ A record goes only once its merge is settled: the queue recorded the piece as me
 given `ccx q done --ok 1` before its accept is exactly the kind that gets cut off), or the merge is out of the branch
 (taken back, reverted), or no local branch has it any more (a renamed branch still has it: the record then speaks for
 the branch that does), or the file cannot be read. Then it is dropped with a note; deleting the
-file always lets accepts through again, and the stop says where it is."""
+file always lets accepts through again, and the stop says where it is.
+#1254: `ccx autonomy merge --apply` (so L2's auto-merge) holds the same lock and looks at the same records before it
+commits or merges anything: it stops where an accept would (autonomy.merge)."""
 from __future__ import annotations
 
 import hashlib
@@ -33,8 +35,8 @@ def record_file(p, top: Path, ref: str) -> Path:
 
 
 def begin(p, top: Path, about: dict) -> Path | None:
-    """Written right before the merge (`about`: id, run, branch, into, ref, prev, sha, check, what, and `head` when an
-    earlier merge of this piece is under it); None when it cannot be written: the accept goes on as before."""
+    """Written right before the merge (`about`: id, run, branch, into, ref, prev, sha, check, what, root (the folder of
+    the queue the piece is in, #1254), and `head` when an earlier merge of this piece is under it); None when it cannot be written: the accept goes on as before."""
     f = record_file(p, top, about["ref"])
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -86,10 +88,12 @@ def settle_first(top: Path, cut: dict, i: str) -> str:
               "again (用第二行撤回后再验收，新旧改动一起合并、一起检查；用第一行 revert 撤回的，要先撤销那次 revert 才能再验收)")
 
 
-def look(p, root: Path, top: Path, items: dict, ref: str, clear: bool) -> tuple[dict | None, str | None, str | None]:
+def look(p, root: Path, top: Path, items, ref: str, clear: bool) -> tuple[dict | None, str | None, str | None]:
     """(what a cut-off accept into `ref` left, when its merge is still in that branch and the queue has not recorded it;
     why old records were dropped, when some no longer match; a line about such a merge in another branch). Only `clear`
-    (a real accept, which holds the merge lock) deletes a record; a dry run only looks."""
+    (a real accept, which holds the merge lock) deletes a record; a dry run only looks. `items`: the queue's items, or
+    a function from a record to its queue's items (#1254: `ccx autonomy merge` is not run from the queue's folder, so
+    each record says which queue it is about, see `begin`)."""
     cut, cleared, elsewhere = None, [], []
     for f in sorted(p.state.glob(f"{_stem(top)}-*.open.json")) if p.state.is_dir() else []:
         found, why = _judge(p, root, top, f, items, ref)
@@ -131,7 +135,7 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str) -> tuple[di
     except (OSError, ValueError, TypeError, KeyError):
         return gone(f"its record {f} cannot be read")
     who = i
-    it = items.get(i)
+    it = (items(rec) if callable(items) else items).get(i)
     if not it:
         return gone(f"{i} is not in the queue any more")
     if it.get("merged"):                       # a verdict alone is not a merge: `q done --ok 1` comes before accept
