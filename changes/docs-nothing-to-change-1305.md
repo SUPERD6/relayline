@@ -1,0 +1,1 @@
+- `ccx way --preset` 带 `--check` 时，文档段没什么要改不再显示成 `FAILED`，而是 `NOTHING_TO_CHANGE`（#1305，真实运行里看到）。

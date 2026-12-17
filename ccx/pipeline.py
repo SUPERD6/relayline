@@ -1060,7 +1060,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                                         f"(${m.get('spent', spent['usd']):.4f} spent; its next {m.get('stopped_before', 'step')} "
                                         "did not start)")
         if nothing:
-            row["headline"] = "NOTHING_TO_CHANGE"         # its receipt says FAILED (not ok): here it is no failure
+            row["headline"], row["ok"] = "NOTHING_TO_CHANGE", True   # its receipt says FAILED (not ok): no failure here
             passed(name)                                  # (#917 §6)
             return rec
         if not stop:
@@ -1290,7 +1290,10 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         _save_record(p, rec)
         row = row_of("docs")
         row["check"] = said
-        row["headline"] = receipt_headline(compact(rec, cfg))
+        if said in ("broken", "failed"):
+            row["headline"], row["ok"] = receipt_headline(compact(rec, cfg)), False
+        elif row["headline"] != "NOTHING_TO_CHANGE":             # that one stays: the run's own receipt says FAILED (#1305)
+            row["headline"] = receipt_headline(compact(rec, cfg))
         undo = (f"See what the docs stage changed with `ccx undo {rec.get('run_id')}` and put it back with "
                 f"`ccx undo {rec.get('run_id')} --apply`")
         if said == "stopped":       # the docs stage stays done: `ccx resume` runs only this check again
