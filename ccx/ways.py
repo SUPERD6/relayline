@@ -303,17 +303,29 @@ def _unknown_n(attempts: list[dict]) -> int:
     return sum(cost_unknown(a) for a in attempts)
 
 
-def _unpriced_attempts(p: Paths, row: dict) -> int:
-    """Attempts with an unknown cost behind one ledger row. The row only adds up the known ones, so ask the record.
-    With no record only the row is left: it has no `kind` of each attempt (the one on it is the whole run's) and no
-    `started_at`, so it counts as before, by its own `ae_usd` (None: no attempt of it has a price), which is the
-    conservative side and may count an attempt that never started."""
+def _row_unpriced(row: dict) -> int:
+    """What one ledger row says on its own about its attempts with an unknown cost (#1153). A row with no price at all
+    stands for all its attempts (`attempts`, at least one: a row exists because an attempt did): conservative, it may
+    count one that never started or that the service refused on the spot, which the row cannot tell apart (its
+    `kind` is the whole run's). A row with a price is only the known part: since #1214 its `ae_unknown` counts the
+    attempts beside the priced ones that have none (a row of before that key shows none)."""
+    if row.get("ae_usd") is None:
+        k = row.get("attempts")
+        return max(1, k) if isinstance(k, int) and not isinstance(k, bool) else 1
+    n = row.get("ae_unknown")
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+
+def _unpriced_attempts(p: Paths, row: dict) -> tuple[int, bool]:
+    """(attempts with an unknown cost behind one ledger row, whether the row alone decided). The row only adds up the
+    known prices, so ask the record: its attempts are judged one by one (#1124). With no record only the row is left
+    (`_row_unpriced`), and the second item says so, so the output can too (#1153)."""
     from . import ledger
     try:
         atts = _attempts(ledger.load_run(p, str(row.get("run_id"))))
     except (OSError, ValueError):                       # no record: all the row can say
-        return (row.get("attempts") or 1) if row.get("ae_usd") is None else 0
-    return _unknown_n(atts)
+        return _row_unpriced(row), True
+    return _unknown_n(atts), False
 
 
 def _whole(p: Paths, ids: list[str], steps: list[dict]) -> dict:
@@ -322,7 +334,9 @@ def _whole(p: Paths, ids: list[str], steps: list[dict]) -> dict:
     plus `missing_cost_n` when some attempts have an unknown cost (`ae_usd` is then a floor, None when none has one).
     The two never disagree: when `ae_usd` is None (no row of the chain has a price) `missing_cost_n` is at least 1,
     counted by rows when the attempts themselves did not say (a conservative cell: as before #1124, it may count a
-    refused-on-the-spot attempt). {} when every run is a step: the output is then as before."""
+    refused-on-the-spot attempt). A run whose record is gone is counted from its ledger row alone (`_row_unpriced`),
+    and `cost_from_rows_only` says how many runs were (#1153; absent when every record was read). {} when every run
+    is a step: the output is then as before."""
     from . import ledger
     try:
         labels = {f"review:{i}" for i in ids}
@@ -330,10 +344,13 @@ def _whole(p: Paths, ids: list[str], steps: list[dict]) -> dict:
         if all(r.get("run_id") in {s["run_id"] for s in steps} for r in mine):
             return {}
         chain = ledger.chain_cost(p, ids)
-        n = sum(_unpriced_attempts(p, r) for r in mine)
+        found = [_unpriced_attempts(p, r) for r in mine]
+        n = sum(c for c, _ in found)
+        rows_only = sum(1 for _, by_row in found if by_row)
         if chain.get("ae_usd") is None and not n:       # no row has a price: the total is unknown, so is the count
             n = len(mine)
-        return {"cost_chain": {**chain, **_missing(n)}}
+        # #1153: a run whose record is gone is judged from its ledger row alone; the output says how many were
+        return {"cost_chain": {**chain, **_missing(n), **({"cost_from_rows_only": rows_only} if rows_only else {})}}
     except Exception as e:  # noqa: BLE001 — accounting only; never fails the way, but says why it is missing
         return {"cost_chain_error": repr(e)[:300]}
 

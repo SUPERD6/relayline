@@ -299,7 +299,7 @@ def _partial_next(item_id: str, run_id: str, worktree: str | None) -> str:
 
 def _cost(rec: dict) -> float:
     """What this one run cost: its attempts and its review (not a review's fix round, which is another run)."""
-    return sum(a.get("ae_usd") or 0 for a in rec.get("attempts", [])) + ((rec.get("review") or {}).get("usd") or 0)
+    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(rec)) + ((rec.get("review") or {}).get("usd") or 0)
 
 
 def _item_cost(rec: dict) -> float:
@@ -316,11 +316,23 @@ def _unpriced(row: dict) -> bool:
     return cost_unknown(row)                            # #1124: the one rule, shared with `ccx way` and the receipt
 
 
+def _row_unpriced(p, row: dict) -> bool:
+    """Whether one ledger row of a piece's chain has an attempt of unknown cost (#1153). The record of the run, when it
+    can be read, decides attempt by attempt (`_unpriced`): the row's `kind` is the run's last one, so a timeout
+    before a quota stop shows only there. Without it the row stands in: a row with no price is judged as before
+    (`_unpriced`); one with a price is only the known part, and its `ae_unknown` (#1214) counts the attempts beside it
+    that have none (a row of before that key shows none)."""
+    try:
+        return any(_unpriced(a) for a in ledger.attempts_of(ledger.load_run(p, str(row.get("run_id")))))
+    except (OSError, ValueError):
+        return _unpriced(row) or (row.get("ae_usd") is not None and bool(row.get("ae_unknown")))
+
+
 def _cost_unknown(p, rec: dict) -> bool:
     """Whether some part of a piece's chain (its runs, their reviews) has an attempt of unknown cost (`_unpriced`), so
     `_item_cost` is a floor, not the whole. Only marks it (the stop for an unpriced model is #1060's); False when
     nothing is unpriced."""
-    if any(_unpriced(a) for a in rec.get("attempts") or []):
+    if any(_unpriced(a) for a in ledger.attempts_of(rec)):
         return True
     chain = (rec.get("cost_chain") or {}).get("runs")
     if rec.get("cost_chain_error") or (rec.get("review_of") and not chain):
@@ -328,10 +340,9 @@ def _cost_unknown(p, rec: dict) -> bool:
     if not chain and not (rec.get("review") or {}).get("run_id"):
         return False                                   # no review, no fix round: its attempts were all there was
     try:
-        from .. import ledger
         ids = set(chain or [rec.get("run_id")])
         labels = {f"review:{i}" for i in ids}
-        return any(_unpriced(r) for r in ledger.rows(p)
+        return any(_row_unpriced(p, r) for r in ledger.rows(p)
                    if not r.get("type") and (r.get("run_id") in ids or r.get("label") in labels))
     except Exception:  # noqa: BLE001 — cannot tell: say so rather than count it as known
         return True
