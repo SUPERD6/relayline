@@ -537,13 +537,15 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         eligible = ranked["eligible"] if to == "auto" and ranked["eligible"] else agents
         from ..allowlist import predicate
         allow = predicate(cfg)               # #1059: ccx picks among the models the list allows, not one it then refuses
+        pick_args = (p, route["b"], eligible, tradeoff)
+        pick_kw = dict(max_escalations=int(cfg["defaults"].get("max_escalations", 1)), mode=spec.get("mode"),
+                       kind=spec.get("kind"), quota=spec.get("quota"), risk=spec.get("risk"))
         try:
-            pk = learn.pick(p, route["b"], eligible, tradeoff,
-                            max_escalations=int(cfg["defaults"].get("max_escalations", 1)), mode=spec.get("mode"),
-                            kind=spec.get("kind"), quota=spec.get("quota"), risk=spec.get("risk"), allow=allow)
+            pk = learn.pick(*pick_args, **pick_kw, allow=allow)
         except ValueError:
             if allow is None:
                 raise
+            learn.pick(*pick_args, **pick_kw)       # without the list too: the error is not the list's, say it as it is
             route["advice"] = ("not delegated: none of the models task-routing can rank for "
                                f"{', '.join(eligible)} is in security.allowed_models; name a listed one with --model, "
                                "or add one to the list")

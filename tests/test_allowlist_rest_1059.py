@@ -269,6 +269,13 @@ class TestPicksAmongTheListed(Base):
         self.assertIn("security.allowed_models", out["advice"])
         self.assertEqual(self.started(), [])
 
+    def test_an_error_that_is_not_the_lists_is_said_as_it_is(self):
+        self.allow("claude:an-unpriced-model", "codex:an-unpriced-model")
+        r = self.ccx("run", "--from", "user", "--b", "4", "--tradeoff", "no-such-tradeoff", "--review", "off", "x")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("not delegated", r.stdout + r.stderr)
+        self.assertEqual(self.started(), [])
+
     def test_to_auto_by_tier_takes_the_agent_whose_tier_model_is_listed(self):
         self.allow(f"codex:{LUNA}")                       # T2 codex = sol is out; claude is not limited
         out = self.j("run", "--from", "user", "--tier", "T2", "--review", "off", *QUIET[:-2], "--mode", "read", "x")
@@ -356,7 +363,6 @@ class TestReceipt(Base):
 
     def test_the_plain_receipt_says_which_step_the_list_stopped_and_why(self):
         out = self.stopped_fallback()
-        print("DBG", json.dumps({k: out.get(k) for k in ("kind","agent","model","quota_fallback","model_allowlist")}), self.started())
         note = out["model_allowlist"]                   # not only in run.json: the lead reads this
         self.assertIn("quota fallback", note["step"])
         self.assertEqual(note["action"], "stop")
