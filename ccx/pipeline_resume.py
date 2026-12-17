@@ -70,6 +70,15 @@ def _shape(rs: dict) -> str:
         ("docs", isinstance(rs["docs"].get("runs"), list) and tree(rs["docs"].get("start")) and all(
             isinstance(r, list) and len(r) == 2 and tree(r[0]) and tree(r[1]) for r in rs["docs"]["runs"])),
         ("tree", tree(rs.get("tree"))),
+        ("spans", isinstance(rs.get("spans", {}), dict) and all(   # trees become git arguments (#1265)
+            isinstance(k, str) and isinstance(v, list) and all(
+                isinstance(x, dict) and rid(x.get("run")) and tree(x.get("from")) and tree(x.get("to")) for x in v)
+            for k, v in rs.get("spans", {}).items())),
+        ("parts", isinstance(rs.get("parts", {}), dict) and all(
+            isinstance(v, dict) and all(isinstance(n, list) and all(isinstance(x, str) for x in n) for n in v.values())
+            for v in rs.get("parts", {}).values())),
+        ("counted", isinstance(rs.get("counted", {}), dict) and all(
+            rid(k) and v in ("own", "unclear") for k, v in rs.get("counted", {}).items())),
         ("head", rs.get("head") is None or (           # becomes a git argument too (`ccx resume` compares it)
             isinstance(rs["head"], dict) and isinstance(rs["head"].get("sha"), str)
             and TREE.fullmatch(rs["head"]["sha"]) is not None

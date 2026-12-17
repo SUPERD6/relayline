@@ -286,8 +286,8 @@ why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_l
 file = "ccx/quota.py"
 code = '''agent == 'claude''''
 kind = "own"
-why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe)"
-count = 2
+why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe); another tool has no readings kept here"
+count = 3
 
 [[allow]]
 file = "ccx/quota.py"
@@ -556,40 +556,10 @@ kind = "later"
 why = "ability rows are kept under these tool names (the seed file's keys); could be made from each adapter's vendor, which changes the stored keys (the lead schedules it into #1199 step 4)"
 
 [[allow]]
-file = "ccx/board.py"
-code = '''('claude', 'codex', 'deepseek')'''
-kind = "later"
-why = "the board's readers and writers by vendor; a new tool that can lead would need its vendor here (no tool other than these leads today)"
-
-[[allow]]
-file = "ccx/commands/common.py"
-code = '''agent == 'gemini''''
-kind = "later"
-why = "Gemini CLI takes no effort flag, so its default effort is spelled \"default\" (#1204 comment); an adapter field could say so"
-
-[[allow]]
-file = "ccx/commands/delegation.py"
-code = '''to == 'gemini''''
-kind = "later"
-why = "Gemini CLI takes no effort flag (same as commands/common.py default_effort)"
-
-[[allow]]
 file = "ccx/pipeline.py"
 code = ''''gemini' in ' '.join((s.agent, s.problem, *s.skipped))'''
 kind = "later"
 why = "a line about Gemini when it was named in a step; pipeline.py is changed by another session (the lead schedules it into #1199 step 4)"
-
-[[allow]]
-file = "ccx/quota.py"
-code = '''('claude', 'codex')'''
-kind = "later"
-why = "as above, the freshness of those readings"
-
-[[allow]]
-file = "ccx/quota.py"
-code = '''('codex', 'claude')'''
-kind = "later"
-why = "the subscription pressure of the two tools whose quota ccx reads; could loop over quota_readable adapters (same two today)"
 
 [[allow]]
 file = "ccx/runners.py"
@@ -626,7 +596,7 @@ why = "the tools the page offers for the lead's chair (LEAD_NAMES, LEAD_LABEL); 
 file = "ccx/archive.py"
 code = '''agent == 'claude''''
 kind = "own"
-why = "each tool archives its own sessions its own way (Claude Code: the file moved under ccx-archive; Codex: `codex archive`; dsh: the desktop app's archived list)"
+why = "each tool archives its own sessions its own way (Claude Code: the file moved under ccx-archive; Codex: `codex archive`; dsh: the desktop app's archived list). Not moved into the adapter's `sessions` reader: that reader only reads, while archiving changes the tool's own files or app state and is undone by `ccx archive --restore`, which keeps one record format for all three; a fourth tool would add a branch here, after its archive behaviour is checked on the real tool"
 count = 2
 
 [[allow]]
@@ -642,12 +612,6 @@ code = '''agent == 'dsh''''
 kind = "own"
 why = "as above: the dsh desktop app's archivedSessionIds"
 count = 2
-
-[[allow]]
-file = "ccx/commands/board.py"
-code = '''['claude', 'codex', 'deepseek', 'dsh']'''
-kind = "step4"
-why = "`ccx peek` reads that tool's open session; its choices follow the `sessions` field in step 4 (no choice is removed)"
 
 [[allow]]
 file = "ccx/context_share.py"
@@ -717,12 +681,6 @@ count = 4
 
 [[allow]]
 file = "ccx/plan.py"
-code = '''caller != 'codex''''
-kind = "step4"
-why = "plan.py is changed in step 4 (#1199 plan, part 1: a list like agents.NAMES, and the default other side)"
-
-[[allow]]
-file = "ccx/plan.py"
 code = '''spec['agent'] in ('codex', 'claude', 'gemini', 'dsh')'''
 kind = "step4"
 why = "plan.py is changed in step 4 (#1199 plan, part 1: a list like agents.NAMES, and the default other side)"
@@ -730,20 +688,14 @@ why = "plan.py is changed in step 4 (#1199 plan, part 1: a list like agents.NAME
 [[allow]]
 file = "ccx/report.py"
 code = '''[('claude', 'lead'), ('claude', 'sub'), ('codex', 'lead'), ('codex', 'sub'), ('gemini', 'sub'), ('claude', 'builtin'), ('codex', 'builtin'), ('deepseek', 'sub'), ('other', 'sub')]'''
-kind = "step4"
-why = "the report's streams (a tool and lead / sub-agent / built-in): the leads' own usage is read in step 4"
-
-[[allow]]
-file = "ccx/report.py"
-code = '''caller in ('claude', 'codex')'''
-kind = "step4"
-why = "what the lead would have spent itself needs its own usage; step 4"
+kind = "own"
+why = "the fixed streams of the usage page, in their colour slots, as people have seen them; another tool's lead, sub-agent or built-in stream is added after them from its adapter (report._label, #1199 step 4)"
 
 [[allow]]
 file = "ccx/report.py"
 code = '''dict keys ('claude', 'lead'), ('claude', 'sub'), ('codex', 'lead'), ('codex', 'sub'), ('gemini', 'sub'), ('claude', 'builtin'), ('codex', 'builtin'), ('deepseek', 'sub')'''
-kind = "step4"
-why = "the report's streams (a tool and lead / sub-agent / built-in): the leads' own usage is read in step 4"
+kind = "own"
+why = "the labels of those fixed streams, worded as before; another tool's label comes from its adapter (report._label)"
 
 [[allow]]
 file = "ccx/skillstats.py"
@@ -762,12 +714,6 @@ file = "ccx/tokenflow.py"
 code = '''a.get('agent') == 'claude''''
 kind = "own"
 why = "Claude Code's built-in helpers of a run are read from its session files; Codex's come in the run's record"
-
-[[allow]]
-file = "ccx/trial.py"
-code = '''agent != 'claude''''
-kind = "own"
-why = "a Codex lead with no turns is told from a missing session by its own rollout layout (usage.has_codex_session)"
 
 [[allow]]
 file = "ccx/trial.py"

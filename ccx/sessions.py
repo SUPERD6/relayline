@@ -27,7 +27,11 @@ class Sessions:
         file (state_file keeps the offset between calls); None = not read this way (no per-turn hint).
     latest_user(path) -> str: the person's last message in that conversation, for a brief that carries their own
         words (delegate.user_words); None = not read.
-    session_id(path) -> str: the id of the conversation in that file ("" when it cannot be told)."""
+    session_id(path) -> str: the id of the conversation in that file ("" when it cannot be told).
+    has_session(session, compressed=False) -> bool: whether that conversation's file is there at all (a lead with no
+        turns in a window sat idle, a real zero, only when it is); None = asked of `find` by its id.
+    turn_parts: ccx.leadcost has a parser for its log format (`ccx lead --breakdown / --cache`, /api/leadcost);
+        False = it says it cannot break that tool's turns down yet."""
     find: Callable
     read: Callable
     events: Callable
@@ -36,6 +40,8 @@ class Sessions:
     last_turn: Callable | None = None
     latest_user: Callable | None = None
     session_id: Callable | None = None
+    has_session: Callable | None = None
+    turn_parts: bool = False
 
 
 def _load(ref: str | None):
@@ -82,3 +88,25 @@ def events(agent: str, since: float, exclude: set[str], **kw) -> tuple[list[dict
 def stream_floor(agent: str, stdout: str) -> dict:
     s = of(agent)
     return s.stream_floor(stdout) if s and s.stream_floor else {}
+
+
+def has_session(agent: str, session: str, compressed: bool = False) -> bool:
+    """Whether `agent`'s conversation `session` has a file at all, asked of its own reader (False: not read)."""
+    s = of(agent)
+    if s is None:
+        return False
+    if s.has_session:
+        return bool(s.has_session(session, compressed))
+    return s.find(Path("."), set(), session) is not None
+
+
+def breaks_down(agent: str) -> bool:
+    """ccx.leadcost can split this tool's turns into their parts and find its cache breaks."""
+    s = of(agent)
+    return bool(s and s.turn_parts)
+
+
+def cannot_break_down(agent: str) -> str:
+    from .agents import NAMES, get
+    label = get(agent).display() if agent in NAMES else agent
+    return f"ccx cannot break down {label} turns yet"

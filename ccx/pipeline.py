@@ -567,7 +567,8 @@ def _prune_listings(folder: Path, rs: dict) -> None:
     if not d.is_dir():
         return
     docs = rs.get("docs") or {}
-    keep = {rs.get("tree"), docs.get("start"), *(t for r in docs.get("runs") or [] for t in r)}
+    keep = {rs.get("tree"), docs.get("start"), *(t for r in docs.get("runs") or [] for t in r),
+            *(t for sp in (rs.get("spans") or {}).values() for x in sp for t in (x.get("from"), x.get("to")))}
     for f in d.glob("*.json"):
         if f.stem not in keep:
             try:
@@ -701,6 +702,62 @@ def lost(folder: Path, cwd: Path, trees) -> list[str]:
     return [t for t in dict.fromkeys(x for x in trees if x) if _listing(folder, cwd, t) is None]
 
 
+FEW = 20                      # file names shown on a receipt or in a brief; the full list stays in pipeline.json
+NAME_CHARS = 120              # each such name, at most
+
+
+def _few(names, n: int = FEW) -> list[str]:
+    """File names as data for a receipt or a brief: at most `n`, the rest as a count, control characters escaped."""
+    names = [re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m.group()):02x}", str(x)) for x in names]
+    names = [x if len(x) <= NAME_CHARS else x[:NAME_CHARS] + "…" for x in names]
+    return names[:n] + ([f"(and {len(names) - n} more)"] if len(names) > n else [])
+
+
+def _tree_diff(cwd: Path, before: str, after: str, leave_out=()) -> str | None:
+    """The text change from tree `before` to tree `after` (both from full_tree), or None when git cannot give it.
+    `leave_out`: paths from the repository's top (as the listings name them) kept out of it. No pathspec: the two
+    trees are the whole repository whatever folder the pipeline runs in, and thousands of names would not fit on a
+    command line; the whole diff is taken and those files' sections dropped."""
+    from .workspace import _git
+    try:
+        # the prefixes are given: the person's diff.noprefix / diff.srcPrefix would change the headers matched below
+        rc, text = _git(cwd, "-c", "core.quotePath=false", "diff", "--no-color", "--no-renames", "--no-ext-diff",
+                        "--src-prefix=a/", "--dst-prefix=b/", before, after)
+    except OSError:
+        return None
+    if rc != 0:
+        return None
+    if not leave_out:
+        return text
+    drop = set()
+    for f in leave_out:
+        drop.add(f"diff --git a/{f} b/{f}")
+        q = _c_quote(f)
+        drop.add(f'diff --git "a/{q}" "b/{q}"')
+    keep, on = [], True
+    for line in text.split("\n"):
+        if line.startswith("diff --git "):
+            on = line not in drop
+        if on:
+            keep.append(line)
+    return "\n".join(keep)
+
+
+def _c_quote(name: str) -> str:
+    """A path as git quotes it in a diff header with core.quotePath=false (C style: backslash, quote, controls)."""
+    out = []
+    for ch in name:
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif ch in "\a\b\t\n\v\f\r":
+            out.append("\\" + "abtnvfr"["\a\b\t\n\v\f\r".index(ch)])
+        elif ord(ch) < 0x20 or ord(ch) == 0x7f:
+            out.append(f"\\{ord(ch):03o}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _drop_listings(folder: Path) -> None:
     import shutil
     shutil.rmtree(folder / LISTINGS, ignore_errors=True)
@@ -765,7 +822,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             # its run had ended when its ccx was cut off, before the pipeline wrote down how (#1256): judged now as
             # it would have been then, not run again
             continues = rs["judge"].pop(name)
-            return judge(name, s, _record(p, prior), prior, continues, spent, inspect, nothing_ok)
+            return judge(name, s, _record(p, prior), prior, continues, spent, inspect, nothing_ok, ran=False)
         if max_usd and spent["usd"] >= max_usd:
             out["max_usd_reached"] = True
             return end("stopped", name, f"budget cap: ${spent['usd']:.4f} of the pipeline's max_usd ${max_usd:g} "
@@ -778,6 +835,11 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             build = rs["runs"].get("build (fix)" if name == "review (again)" else "build", "?")   # the one it reviews
             brief = CONTINUE[s.kind].format(wid=wid, mark=rv.MARK, build=build,
                                             patterns=", ".join(s.paths or DOC_PATHS))
+            last = (out.get("resumes") or [{}])[-1]
+            if s.kind == "review" and last.get("from") == name and last.get("accepted_changes"):
+                # #1265: the person edited files while the review was stopped: not the builder's
+                brief += ("\n\nWhile you were stopped, these files were edited by hand, not by the builder (review "
+                          f"the builder's change, not these): {', '.join(_few(last['accepted_changes']))}")
             (folder / f"{slug}.continued.brief.md").write_text(brief, encoding="utf-8")
         else:
             (folder / f"{slug}.brief.md").write_text(brief, encoding="utf-8")
@@ -789,6 +851,11 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if max_usd:
             req.update(max_usd=max_usd, chain_usd=spent["usd"], chain_unknown=spent["unknown"])
         req["run_id"] = rid = ledger.new_run_id(p)   # named here: an error on the way can tell whether it started
+        if s.mode == "write":
+            # each run of a write stage, from the tree it started on to the one it left (#1265): what changed in a
+            # run is the stage's, what changed between two of its runs was done by hand, and a run whose end was
+            # never written down (its ccx killed) leaves changes nobody can tell apart
+            rs.setdefault("spans", {}).setdefault(name, []).append({"run": rid, "from": rs.get("tree"), "to": None})
         # written before it starts: a ccx cut off from here on can still be resumed, and knows which run it was in
         rs["running"] = {"stage": name, "since": time.time(), "continues": prior, "run_id": rid}
         save()
@@ -798,12 +865,20 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         except (ValueError, OSError) as e:
             at["running"] = False
             rs["running"] = None
+            sp = (rs.get("spans") or {}).get(name) or []
             if not (p.runs / rid / "run.json").exists():    # refused before it started (allowed_models, ...)
+                if sp and sp[-1].get("run") == rid:
+                    sp.pop()                      # it never ran: what changes before the next run is by hand
                 try:
                     (p.runs / rid).rmdir()        # the empty folder new_run_id reserved; left if anything is in it
                 except OSError:
                     pass
                 return end("failed", name, f"it could not start: {e}")
+            if sp and sp[-1].get("run") == rid and not sp[-1].get("to"):
+                # it had started and this ccx saw it end (with an error): how it left the tree is known (#1265)
+                left = full_tree(cwd)
+                keep_listing(folder, cwd, left)
+                sp[-1]["to"] = left
             rs["unsettled"][rid] = name           # it had started: what it spent is not known, not $0
             rs["runs"][name] = rid
             return end("failed", name, f"run {rid} stopped with an error: {type(e).__name__}: {e}"[:600])
@@ -811,21 +886,127 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         rs["running"] = None
         return judge(name, s, rec, rec.get("run_id") or rid, prior, spent, inspect, nothing_ok)
 
-    def judge(name: str, s: Seat, rec: dict, rid: str, prior, spent: dict, inspect, nothing_ok: bool):
+    def parts(name: str) -> dict:
+        """What the runs of write stage `name` changed (#1265), from rs["spans"]: `own` (in one of its runs), `hand`
+        (between two of its runs: done by hand), `unclear` (in a run whose end was never written down, up to the next
+        run or now: its own or by hand, nobody can tell). Written in full to the pipeline's record."""
+        # one rule: a run's changes are "unclear" only when it did start and this ccx did not see it end; a run that
+        # never started (no run.json) is no run, so what changed around it was done by hand
+        sp = [x for x in (rs.get("spans") or {}).get(name) or []
+              if x.get("to") or (p.runs / str(x.get("run")) / "run.json").exists()]
+        got = {"touched": set(), "hand": set(), "unclear": set()}
+        for i, x in enumerate(sp):
+            nxt = sp[i + 1].get("from") if i + 1 < len(sp) else rs.get("tree")
+            frm = x.get("from")
+            if not frm:
+                continue
+            if x.get("to"):
+                got["touched"].update(changes(folder, cwd, frm, x["to"]) or [])
+                if i + 1 < len(sp) and nxt:
+                    got["hand"].update(changes(folder, cwd, x["to"], nxt) or [])
+                continue
+            if not nxt:
+                continue
+            a, n, end = _listing(folder, cwd, frm), _listing(folder, cwd, nxt), _ended(str(x.get("run")))
+            if a is not None and n is not None and end:
+                # it ended, but its ccx did not record it: the end snapshot of its own run record says how it left
+                # the tracked files; files untracked then have no known content, so only those stay unclear
+                b, untracked = end
+                for k in a.keys() | b.keys() | n.keys():
+                    if k in untracked:
+                        if a.get(k) != n.get(k):
+                            got["unclear"].add(k)
+                        continue
+                    if a.get(k) != b.get(k):
+                        got["touched"].add(k)
+                    if b.get(k) != n.get(k):
+                        got["hand"].add(k)
+            else:
+                got["unclear"].update(changes(folder, cwd, frm, nxt) or [])
+        # its own: what it changed that still differs from where the stage started (put back by hand: not its work)
+        start_ = sp[0].get("from") if sp else None
+        net = changes(folder, cwd, start_, rs["tree"]) if start_ and rs.get("tree") else None
+        own = got["touched"] & set(net) if net is not None else set(got["touched"])
+        got["unclear"] -= got["touched"]
+        out_ = {"own": sorted(own), **{k: sorted(v) for k, v in got.items()}}
+        rs.setdefault("parts", {})[name] = out_
+        return out_
+
+    def _ended(run: str):
+        """How a run left the tree by its own record (undo.json's `after`, written when the run ended): (listing of
+        the tracked files, the names untracked then), or None."""
+        try:
+            after = json.loads((p.runs / run / "undo.json").read_text(encoding="utf-8")).get("after") or {}
+        except (OSError, ValueError, AttributeError):
+            return None
+        tree = after.get("tree") if isinstance(after, dict) else None
+        if not (isinstance(tree, str) and re.fullmatch(r"[0-9a-f]{40,64}", tree)):
+            return None
+        listing = _ls_tree(cwd, tree)
+        untracked = after.get("untracked")
+        if listing is None or not isinstance(untracked, list):
+            return None
+        return listing, {str(u) for u in untracked}
+
+    def as_judged(rec: dict) -> dict:
+        """The run's record as the pipeline judges it (its run.json is left as it is): a continued run that changed
+        nothing more while the stage had (#1265) counts as having made the stage's change, and its check ran on that
+        change, so it is evidence."""
+        how = (rs.get("counted") or {}).get(str(rec.get("run_id")))
+        if not how:
+            return rec
+        judged = {**rec, "kind": "ok", "no_changes": False}
+        if how == "own" and isinstance(rec.get("check"), dict):
+            judged["check"] = {k: v for k, v in rec["check"].items() if k != "unchanged_tree"}
+        return judged
+
+    def judge(name: str, s: Seat, rec: dict, rid: str, prior, spent: dict, inspect, nothing_ok: bool,
+              ran: bool = True):
         """What a stage's run that has ended means for the pipeline: its row on the receipt, and whether the next
-        stage starts. `prior`: the run it continued, if any."""
+        stage starts. `prior`: the run it continued, if any. `ran`: it ran in this ccx, which saw it end (not judged
+        after its ccx was cut off): how it left the tree is then known."""
         usd, unknown = _usd(rec), _unknown_n(_attempts(rec))
         rs["costs"][str(rid)] = [round(usd, 6), unknown]
         rs["runs"][name] = rid
         rs["tree"] = full_tree(cwd) or rs.get("tree")     # as this stage left it: what `ccx resume` compares with
         rs["head"] = head_of(cwd) or rs.get("head")
         keep_listing(folder, cwd, rs["tree"])
-        res = compact(rec, cfg)
+        sp = (rs.get("spans") or {}).get(name) or []
+        if ran and sp and sp[-1].get("run") == str(rid) and not sp[-1].get("to"):
+            sp[-1]["to"] = rs["tree"]
+        got = parts(name) if s.mode == "write" and sp else {"own": [], "touched": [], "hand": [], "unclear": []}
+        how = ""
+        if rec.get("kind") == "no_changes" and (len(sp) > 1 or (sp and not sp[-1].get("to"))):
+            # this run changed nothing more, but the stage did in an earlier run (#1265): that is its work, and the
+            # files edited by hand in between are not; with only changes nobody can tell apart, it goes on and says
+            # to look at them; with neither it fails, as before
+            how = "own" if got["own"] else "unclear" if got["unclear"] else ""
+        if how:
+            rs.setdefault("counted", {})[str(rid)] = how
+        res = compact(as_judged(rec), cfg)
         row = {"stage": name, "run_id": rid, "who": s.rung, "pinned_model": s.model,
                "actual_model": rec.get("actual_model"), "headline": receipt_headline(res), "ok": res.get("ok"),
                "status": res.get("status"), "usd": round(usd, 6), **({"missing_cost_n": unknown} if unknown else {})}
         if prior:
             row["continued_from"] = prior
+        if how:
+            row["this_run"] = "changed nothing more"
+        if how == "own":
+            row["stage_changed"] = _few(got["own"])
+        if got["hand"]:
+            row["hand_edits"] = _few(got["hand"])     # accepted with --yes on resume: not counted as this stage's
+        if got["unclear"]:
+            row["unclear"] = _few(got["unclear"])
+            if how:
+                said = [x for x in out.get("look_at") or [] if not x.startswith(f"{name}: ")]    # once per stage
+                out["look_at"] = said + [
+                    f"{name}: these files cannot be told apart as the {name} stage's or yours (its ccx was cut off "
+                    f"before it wrote down how its run left them), please look at them: {', '.join(_few(got['unclear']))}"]
+        both = sorted(set(got["own"]) & set(got["hand"]))      # still differs from the start: undo would matter
+        if both:
+            row["undo_note"] = (f"also edited by hand: {', '.join(_few(both))}. `ccx undo` leaves such a file as it "
+                                "is (it changed after the run ended) and says so in its preview: take the stage's part "
+                                "of it back by hand")
         same = same_model(s.model, rec.get("actual_model"), _aliases(cfg, s.agent))
         if same is False:
             row["model_mismatch"] = True                  # said, not a reason to stop (#917 §4)
@@ -840,7 +1021,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if why and rec.get("kind") != "user_stopped":    # a stopped run goes on later and is looked at again then
             rs["recheck"].append(name)            # `ccx resume` looks again instead of running it again
             return end("failed", name, why)
-        nothing = nothing_ok and rec.get("kind") == "no_changes" and res.get("status") == "done"
+        nothing = nothing_ok and rec.get("kind") == "no_changes" and res.get("status") == "done" and how != "own"
         stop = why_stop(res.get("assessment"), ok=res.get("ok"))
         if rec.get("kind") == "user_stopped" or rec.get("stop_requested"):
             if rec.get("kind") != "user_stopped" and (nothing or not stop):
@@ -875,13 +1056,52 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             made["review"] = v
             return v
         failed: list[str] = []
-        diff = _diff(p, build, failed=failed)
+        builds = ("build", "build (fix)")[:rnd + 1]
+        spans = rs.get("spans") or {}
+        hand, unclear, touched = set(), set(), set()
+        for b in builds:
+            got = (rs.get("parts") or {}).get(b) or {}
+            hand.update(got.get("hand") or [])
+            unclear.update(got.get("unclear") or [])
+            touched.update(got.get("touched") or [])
+        for r in out.get("resumes") or []:           # accepted while a review was stopped: in the change too
+            if r.get("from") in ("review", "review (again)")[:rnd + 1]:
+                hand.update(r.get("accepted_changes") or [])
+        hand -= unclear
+        both, only_hand = hand & touched, hand - touched
+        said = ""
+        if hand or unclear or any(len(spans.get(b) or []) > 1 for b in builds):
+            # #1265: the build went on after a stop, or files were edited by hand: the change is counted from the
+            # build's first start (a run's own snapshot starts after such an edit). A file only the person edited is
+            # left out of it (else it could push the builder's change past max_diff, and a test file the person
+            # edited would pass for one the builder edited) and named apart; one both edited stays in, and is named
+            first = ((spans.get("build") or [{}])[0]).get("from")
+            diff = _tree_diff(cwd, first, rs["tree"], sorted(only_hand)) if first and rs.get("tree") else None
+            if diff is None:
+                diff = _diff(p, build, failed=failed)
+                said = ("(git could not give the change from the build stage's first start (that snapshot may be "
+                        f"gone, or git failed). What is shown starts at run {build.get('run_id')}, and may hold files "
+                        "edited by hand: open the files)\n")
+        else:
+            diff = _diff(p, build, failed=failed)
         if failed:
             return end("failed", name, f"git could not give the change to review: {failed[0]}")
+        if only_hand:
+            said += ("(edited by hand while the pipeline was stopped, not by the builder, and left out of the diff: "
+                     f"{', '.join(_few(sorted(only_hand)))})\n")
+        if both:
+            said += ("(changed by the builder and also edited by hand while the pipeline was stopped: in the diff, "
+                     f"both together: {', '.join(_few(sorted(both)))})\n")
+        if unclear:
+            said += ("(changed while the build's ccx was cut off: by the builder or by hand, nobody can tell: "
+                     f"{', '.join(_few(sorted(unclear)))})\n")
         text = rv.brief(build["run_id"], task, reference(_cut((build.get("result") or {}).get("summary"),
                                                               SUMMARY_CHARS)),
-                        diff, max_diff, build.get("check"), covers=(build.get("check") or {}).get("covers"),
+                        diff, max_diff, as_judged(build).get("check"), covers=(build.get("check") or {}).get("covers"),
                         plan=reference(plan) if plan else "", whole=True)
+        if said:                  # beside the diff, not in its max_diff budget
+            head, sep, answer = text.rpartition("\n## Answer\n")
+            text = head + "\n## About this change\n" + said + sep + answer if sep else said + text
         if seat["review"].note:
             head, sep, answer = text.rpartition("\n## Answer\n")
             text = head + _note(seat["review"]) + "\n" + sep + answer
@@ -900,7 +1120,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             _save_record(p, build)
             for r in out["stages"]:                       # its receipt line now says what its record says
                 if r["run_id"] == build.get("run_id"):
-                    r["headline"] = receipt_headline(compact(build, cfg))
+                    r["headline"] = receipt_headline(compact(as_judged(build), cfg))
         save()
         return v
 
@@ -1004,7 +1224,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                 return unknown()
             row.pop("outside_paths", None)
             row.pop("nothing_to_change", None)
-            if not own:
+            if not own and not touched:       # an earlier docs run of it changed files: not "nothing" (#1265)
                 row["nothing_to_change"] = True
             outside = sorted(f for f in touched if f in set(net) and not is_doc(f, pats))
             if outside:
@@ -1144,6 +1364,8 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
         out["headline"] = "STOPPED" if out["state"] == "stopped" else (
             "REVIEW_ISSUES" if out["stages"] and out["stages"][-1].get("verdict") == "issues" else "FAILED")
     out["summary"] = f"{out['headline']} preset={out['preset']} check={'given' if check else 'none'} cost={out['cost']}"
+    if out.get("look_at"):            # #1265: files nobody can tell apart as a stage's or the person's
+        out["summary"] += f"; look at the files in look_at ({len(out['look_at'])} stage(s))"
     if not check:
         out["unverified"] = "no executed check: nothing ran to verify the work"
     changed = [s for s in out["stages"] if s.get("files_changed")]
@@ -1211,6 +1433,10 @@ def receipt_lines(out: dict) -> list[str]:
             tail.append(f"resumed at {r['at']}: {r['not_compared']}")
         if r.get("accepted_head"):
             tail.append(f"resumed at {r['at']}: accepted that {r['accepted_head']}")
+    for s in out["stages"]:
+        if s.get("undo_note"):
+            tail.append(f"{s['stage']} {s['run_id']}: {s['undo_note']}")
+    tail += [f"look at: {x}" for x in out.get("look_at") or []]
     if out.get("resume"):
         tail.append(f"go on: {out['resume']}")
     if out.get("undo") and out["state"] != "done":

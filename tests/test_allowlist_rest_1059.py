@@ -347,6 +347,43 @@ class TestFallbackAmongTheListed(Base):
             fb = plan._fallback_plan(req, p, cfg, failed)
         self.assertEqual((fb or {}).get("agent"), "gemini", fb)
 
+    def _fallback(self, ready):
+        """_fallback_plan for a codex quota stop, with `ready` as the other tools the readiness check lets through."""
+        from ccx import plan
+        from ccx.delegate import Request
+        from ccx.config import load_config, paths
+        p = paths()
+        req = Request(to="codex", brief="x", tier="T2")
+        failed = {"agent": "codex", "model": SOL, "effort": "medium", "tier": "T2", "rung": f"codex:{SOL}:medium"}
+        states = {"claude": {"state": "ready"}, "gemini": {"state": "ready"}}
+        states = {a: (s if a in ready else {"state": "not_logged_in"}) for a, s in states.items()}
+        with mock.patch.object(plan, "auto_quota_agents", side_effect=lambda cfg_, agents: ["claude", "gemini"]), \
+                mock.patch.object(plan, "quota_candidates",
+                                  side_effect=lambda p_, c_, agents, *a, **k: {
+                                      "eligible": [x for x in agents if x in ready], "candidates": list(agents),
+                                      "readiness": {x: states[x] for x in agents}}):
+            fb = plan._fallback_plan(req, p, load_config(p), failed)
+            why = plan.no_switch_reason(p, load_config(p), "codex")
+        return fb, why, (req.allowlist_note or {}).get("stopped")
+
+    def test_logged_out_ones_are_left_out_first_and_that_is_the_reason_when_none_is_left(self):
+        self.allow("claude:an-unpriced-model", "gemini:an-unpriced-model")      # the list would leave none either
+        fb, why, stopped = self._fallback(ready=[])
+        self.assertEqual((fb, stopped), (None, None))                           # nothing for the list to have stopped
+        self.assertEqual(why, "claude, gemini not logged in")                   # one reason: quota_no_switch's
+
+    def test_when_only_the_list_leaves_none_that_is_the_reason_and_the_login_one_is_not_written(self):
+        self.allow("claude:an-unpriced-model", "gemini:an-unpriced-model")
+        fb, why, stopped = self._fallback(ready=["claude", "gemini"])
+        self.assertIsNone(fb)
+        self.assertIsNotNone(stopped)                                           # model_allowlist says it
+        self.assertIsNone(why)                                                  # and quota_no_switch stays silent
+
+    def test_a_logged_out_one_is_skipped_and_the_listed_ready_one_is_taken(self):
+        self.allow("claude:opus", "gemini:flash")
+        fb, why, stopped = self._fallback(ready=["gemini"])
+        self.assertEqual((fb or {}).get("agent"), "gemini", fb)
+
 
 # ---- reviewers --------------------------------------------------------------------------------------------------------
 

@@ -45,7 +45,8 @@ def _readings(p, agent: str, *, write_cache: bool = True) -> list[dict]:
     cache, key = _READINGS.get(), (p.state, agent)
     if cache is not None and key in cache:
         return cache[key]
-    rows = codex_readings(p=p, write_cache=write_cache) if agent == "codex" else claude_readings(p)
+    rows = (codex_readings(p=p, write_cache=write_cache) if agent == "codex" else claude_readings(p)
+            if agent == "claude" else [])    # each reads its own way; another tool has none kept here (#1199)
     if cache is not None:
         cache[key] = rows
     return rows
@@ -266,9 +267,10 @@ def pace(readings: list[dict], now: float | None = None) -> dict:
 def pressure(p, given: dict | None = None, *, write_cache: bool = True) -> dict:
     """agent -> projected share of its tightest window by its reset (what the total cost prices quota with).
     Explicit values (--quota claude=0.8) win; else Codex from its logs and Claude from kept readings."""
+    from .agents import quota_readers
     q = dict(given or {})
     detail = {}
-    for agent in ("codex", "claude"):
+    for agent in quota_readers():           # every tool whose quota ccx reads (adapter `quota_readable`, #1199)
         readings = _readings(p, agent, write_cache=write_cache)
         if not readings:
             continue
@@ -279,7 +281,7 @@ def pressure(p, given: dict | None = None, *, write_cache: bool = True) -> dict:
                 q[agent] = max(w["projected"] for w in pc.values())
     return {"quota": q, "pace": detail,
             "freshness": {ag: min((w["freshness"] for w in detail.get(ag, {}).values()), default=None)
-                          for ag in ("claude", "codex")}}
+                          for ag in refresh_order()}}
 
 
 def backfill(p) -> int:

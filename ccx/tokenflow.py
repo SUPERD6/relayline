@@ -456,6 +456,9 @@ class Flow:
         f = self.lead_file(agent, session)
         if not f:
             return {"agent": agent, "session": session, "found": False}
+        if not sessions.breaks_down(agent):    # read, but its log format has no parser here: said so (#1199)
+            return {"agent": agent, "session": session, "found": True, "readable": False,
+                    "note": sessions.cannot_break_down(agent)}
         try:
             st = f.stat()
         except OSError:

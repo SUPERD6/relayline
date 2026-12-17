@@ -1925,6 +1925,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if stopped and not fb:
                 _stopped_by_list(record, {**stopped, "step": f"the quota fallback from {spec['rung']}"})
                 _write_record(run_dir, record)
+            if not fb and not stopped:
+                from .plan import no_switch_reason
+                why = no_switch_reason(p, cfg, to)
+                if why:             # the other tool is logged out: said, not only "stopped on its quota" (#1199)
+                    # its own key: quota_fallback means it did switch (daily stats count it so)
+                    record["quota_no_switch"] = {"from": to, "why": why,
+                                                 "message": f"{to} 限额已停；另一家没登录，所以没有改派（{why}）"}
+                    _write_record(run_dir, record)
             if fb:
                 fell_back = True
                 reset = oc.retry_after
@@ -2676,6 +2684,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["quota_fallback"] = record["quota_fallback"]
     if record.get("quota_stop"):
         out["quota_stop"] = record["quota_stop"]
+    if record.get("quota_no_switch"):
+        out["quota_no_switch"] = record["quota_no_switch"]
     if record.get("relay"):
         out["relay"] = record["relay"]
     if record.get("capacity_recovery"):

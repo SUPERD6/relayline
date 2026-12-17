@@ -31,4 +31,10 @@ def _session_id(f):
         return ""
 
 
-SESSIONS = Sessions(find=_find, read=_read, events=_events, session_id=_session_id)
+def _has_session(session, compressed=False):
+    from ..usage import has_codex_session
+    return has_codex_session(session, compressed)
+
+
+SESSIONS = Sessions(find=_find, read=_read, events=_events, session_id=_session_id, has_session=_has_session,
+                    turn_parts=True)
