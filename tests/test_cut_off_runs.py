@@ -237,15 +237,69 @@ class TestWhatTheSubAgentLeftOnWindows(t13.Base):
         self.end(proc)
         self.assertIsNone(left_running(self.record(d.name), d))
 
-    def test_this_process_and_what_it_started_are_never_counted(self):
-        """ccx run by the sub-agent itself (a tool of it): its own line of ancestors and what it started are not left."""
+    def test_this_process_and_its_ancestors_are_never_counted(self):
+        """ccx run by a tool of the sub-agent itself: that process (here the child, taken for this process) is not left."""
         from ccx import runners
-        me = os.getpid()
-        mine = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-        self.procs.append(mine)
-        got = runners.win_left(os.getppid(), proc_start(os.getppid()))
-        self.assertNotIn(me, [o[0] for o in got])
-        self.assertNotIn(mine.pid, [o[0] for o in got])
+        proc, (child,) = self.leader()
+        start = proc_start(proc.pid)
+        self.end(proc)
+        self.assertEqual([o[0] for o in runners.win_left(proc.pid, start)], [child])
+        with mock.patch("os.getpid", return_value=child):
+            self.assertEqual(runners.win_left(proc.pid, start), [])
+
+
+class TestMacOSGroupReading(t13.Base):
+    """The libproc side of #1236 on any platform: a stand-in for the library hands out the bytes macOS's headers
+    describe (struct proc_bsdinfo, 136 bytes), so what is kept and what is dropped is checked without a Mac."""
+    @staticmethod
+    def info(pid, pgid, status=1, comm=b"sleep", sec=1_800_000_000):
+        import struct
+        raw = bytearray(136)
+        struct.pack_into("=I", raw, 4, status)
+        struct.pack_into("=I", raw, 12, pid)
+        raw[48:48 + len(comm)] = comm
+        struct.pack_into("=I", raw, 100, pgid)
+        struct.pack_into("=Q", raw, 120, sec)
+        return bytes(raw)
+
+    def lib(self, members):
+        import ctypes
+        infos = {pid: self.info(pid, *rest) for pid, rest in members.items()}
+
+        class Lib:
+            def proc_listpids(self, kind, pgid, buf, size):
+                assert (kind, pgid) == (2, 500)             # PROC_PGRP_ONLY, the group asked for
+                for i, pid in enumerate(infos):
+                    buf[i] = pid
+                return len(infos) * 4
+
+            def proc_pidinfo(self, pid, flavor, arg, raw, size):
+                if pid not in infos:
+                    return 0
+                ctypes.memmove(raw, infos[pid], 136)
+                return 136
+        return Lib()
+
+    def test_the_members_still_running_are_kept_and_the_rest_dropped(self):
+        from ccx import runners
+        lib = self.lib({500: (500,), 501: (500,), 502: (500, 5), 503: (999,), 504: (500, 1, b"node")})
+        with mock.patch.object(runners, "_mac_lib", return_value=lib):
+            got = runners._mac_group(500)
+            self.assertEqual([(p, name) for p, name, _ in got], [(501, "sleep"), (504, "node")])   # not 500 itself, a
+            self.assertEqual(got[0][2], "2027-01-15T08:00:00Z")                  # zombie (502) or another group's (503)
+
+    def test_group_left_asks_the_same_on_macOS_and_names_numbers_only(self):
+        from ccx import runners
+        lib = self.lib({500: (500,), 501: (500,)})
+        with mock.patch.object(runners, "_mac_lib", return_value=lib), mock.patch.object(sys, "platform", "darwin"):
+            self.assertEqual(runners.group_left(500), [501])
+            self.assertEqual(runners.group_left(None), [])
+
+    def test_a_library_that_cannot_be_read_gives_the_old_answer(self):
+        from ccx import runners
+        with mock.patch.object(runners, "_mac_lib", side_effect=OSError("no libproc")), \
+                mock.patch.object(sys, "platform", "darwin"):
+            self.assertEqual(runners.group_left(500), [])
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="a process group's members are read through macOS's libproc")
