@@ -218,7 +218,13 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
         # A start that matches is ended with what it started; a number that only looks like it is named, not ended
         left = recover.left_running(rec, run_dir)
         killed = bool(left and left[1]) and kill_tree(left[0])
-        maybe = left[0] if left and not left[1] else None
+        if left and not left[1]:
+            maybe = recover.MAY_BE_LEFT.format(pid=left[0], run_id=run_id, skip="")
+        elif not left:
+            # a record left_running does not judge (no `host`: an older version's; older than 14 days): if its
+            # number still runs and is not proven another process, say so; nothing is ended
+            pid = recover.unjudged_left(rec)
+            maybe = recover.UNJUDGED.format(pid=pid) if pid else None
     if parent:
         # no sub-agent pid: past it (running the check or the review, #828), or not started yet. Nothing here can end
         # that step sooner, so wait only the moment a between-attempts stop needs, then answer
@@ -282,6 +288,10 @@ def stop(p: Paths, run_id: str, wait: float = 15.0) -> dict:
             out["why"] = stopped_hint(rec)
         out["resume"] = f"ccx resume {run_id}"
     if maybe:
-        note = recover.MAY_BE_LEFT.format(pid=maybe, run_id=run_id, skip="")
-        out["why"] = (out["why"] + "; " if out.get("why") else "") + note
+        # the record may be closed, but a process that may be the sub-agent was left running: not "stopped" (exit 2), as
+        # a second `ccx stop` on the closed record says too, and no `resume` (it would be refused while that runs; the
+        # note gives the --not-agent way once the person has looked)
+        out["stopped"] = False
+        out.pop("resume", None)
+        out["why"] = (out["why"] + "; " if out.get("why") else "") + maybe
     return out

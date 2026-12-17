@@ -568,7 +568,7 @@ time, `ccx stop <run_id>` ends that one process and the ones it started; when it
 older records), ccx only names the number and how to look at it, `ccx stop` ends nothing, and after checking it is not
 the sub-agent `ccx resume <run_id> --not-agent <pid>` goes on (give `--not-agent` once per number). Such a guess is not
 made for a record older than 14 days. The sweep's `interrupted` note says the same. The same two kinds hold for a record
-still `running` whose ccx is gone (#1233; before, an unreadable start let `ccx stop` end the number). On Linux, a
+still `running` whose ccx is gone (#1233; before, an unreadable start let `ccx stop` end the number); a stop that leaves such a process running answers `stopped: false` (exit 2) with no `resume`, the first time as the second, and a record ccx does not judge (no `host`; older than 14 days) whose number still runs is named the same way. On Linux, a
 sub-agent that ended itself while processes it started still run in its process group counts as still running (#1236):
 an unreaped one whose start matches is ended with its group, a reaped one is only named; Windows and macOS do not look
 for them yet. A run that ended without a session (cut off, or failed before it began one) is continued in a new session
@@ -867,8 +867,13 @@ through a provider, Codex and DeepSeek, other Claude models, and Haiku requests 
 sub-agent's requests are not itemised (they live in other files and are priced at the flat rate; a run whose Haiku
 requests are all a sub-agent's, like the three streams above, is not changed by this, #814), an attempt stopped
 (`over_budget`, a timeout, `ccx stop`) or gone mid-run has its totals read back from the transcript only, never from
-the stream's placeholders, and with no transcript (an ephemeral run included) its usage and cost are unknown, not 0
-(#818, #1214; `ccx stats` lists such runs apart as `cost_unknown_runs`), a process killed
+the stream's placeholders. With no transcript (an ephemeral run, a review, `ccx ask`) its cost is unknown, not 0: the
+attempt keeps what its stream surely shows (input and cache counts; output 0) as a known lower bound, marked
+`usage_partial`; Codex with no session file has none. Spending caps (`--max-usd`, the queue's budget) count that lower
+bound and never stop a run because a cost is unknown; the receipt's `max_usd_unpriced` says the cap holds for the known
+part only. A failure the CLI itself explained (an API 400 at once) spent nothing, as before (#818, #1214; ledger rows
+count such attempts in `ae_unknown`; `ccx stats` shows `cost_unknown_runs`, runs of the whole ledger with some cost
+unknown, and `--summary` `runs_cost_unknown`, the same count within `--days`), a process killed
 hard may not have flushed the transcript's last rows (that message is then missing from the count), the Claude Code versions checked are 2.1.308 to 2.1.316, and the
 real output of a long Haiku request was never checked against a retained transcript (none was kept).
 

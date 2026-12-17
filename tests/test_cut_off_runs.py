@@ -38,6 +38,14 @@ class TestStopWhileRecordSaysRunning(t13.Base):
         self.assertEqual((out["state"], out["kind"]), ("stopped", "user_stopped"))   # the record is closed as before
         self.assertIn(f"--not-agent {rec['pid']}", out["why"])
         self.assertIn(f"process {rec['pid']} was still running", out["why"])
+        # #1240 review: not called stopped (exit 2) and no `resume` that would be refused, the same as a second stop
+        self.assertFalse(out["stopped"])
+        self.assertNotIn("resume", out)
+        with mock.patch("ccx.runners.proc_start", return_value=None):
+            again = stop.stop(self.p, run_id, 1)
+        self.assertEqual((again["stopped"], again["killed"], "resume" in again), (False, False, False), again)
+        self.assertIn(f"--not-agent {rec['pid']}", again["why"])
+        self.assertTrue(pid_alive(rec["pid"]))
 
     def test_the_recorded_process_with_its_start_is_ended_as_before(self):
         run_id, rec = self.ccx_gone()
@@ -46,6 +54,30 @@ class TestStopWhileRecordSaysRunning(t13.Base):
         out = stop.stop(self.p, run_id, 1)
         self.assertEqual((out["killed"], out["state"]), (True, "stopped"), out)
         self.assertTrue(wait_for(lambda: not pid_alive(rec["pid"]) or unreaped(rec["pid"])))
+
+
+class TestStopOnARecordItDoesNotJudge(t13.Base):
+    """#1240 review: a `running` record with its ccx gone that left_running does not judge (no `host`: an older
+    version's; older than 14 days): its number still runs, so `ccx stop` names it and ends nothing."""
+    def live(self):
+        return t13.TestLeftRunningRules.live(self)
+
+    def stop_it(self, **kw):
+        pid = self.live()
+        rec = t13.TestLeftRunningRules.rec(self, pid, state="running", **kw)
+        d = t13.TestLeftRunningRules.closed(self, rec, None)
+        out = stop.stop(self.p, d.name, 1)
+        self.assertFalse(out["killed"], out)
+        self.assertFalse(out["stopped"])
+        self.assertIn(f"process {pid} still runs and may be its sub-agent", out["why"])
+        self.assertTrue(pid_alive(pid))
+
+    def test_a_record_without_host(self):
+        self.stop_it(host=None)
+
+    def test_a_record_older_than_14_days(self):
+        import time
+        self.stop_it(ts=time.time() - 15 * 86400)
 
 
 # ------------------------------------------------------------------ #1214
@@ -76,11 +108,23 @@ class TestWhatALostSubAgentSpent(t13.Base):
         self.assertEqual((a["kind"], a["usage"].get("output_tokens")), ("error", 1380), a)
         self.assertIsNotNone(a["ae_usd"])
 
-    def test_claude_that_disappeared_without_a_transcript_is_unknown(self):
+    def test_claude_that_disappeared_without_a_transcript_is_unknown_above_what_its_stream_shows(self):
         r = self.ccx(*CLAUDE, "--review", "off", "--no-escalate", "--no-fallback", "x", env={"FAKE_STATUS": "vanish"})
         a = self.record(json.loads(r.stdout)["run_id"])["attempts"][0]
-        self.assertEqual((a["kind"], a["ae_usd"]), ("error", None), a)       # the stream's 300 is a placeholder
+        self.assertEqual(a["kind"], "error", a)
+        # input and cache as the stream has them; its output (300) is a placeholder, so 0: a known lower bound
+        self.assertEqual(a["usage"], {"input_tokens": 10, "cache_write_tokens": 2000, "cache_write_1h_tokens": 0,
+                                      "cached_input_tokens": 5000, "output_tokens": 0})
+        self.assertGreater(a["ae_usd"], 0)
+        self.assertTrue(a["usage_partial"])
         self.assertTrue(learn.cost_unknown(a))
+
+    def test_an_error_the_cli_itself_explained_is_not_unknown(self):
+        r = self.ccx(*t13.CODEX, "--review", "off", "--no-escalate", "--no-fallback", "x",
+                     env={"FAKE_STATUS": "api_error"})
+        a = self.record(json.loads(r.stdout)["run_id"])["attempts"][0]
+        self.assertEqual((a["kind"], a["ae_usd"]), ("error", 0.0), a)        # an API 400 at once: nothing spent
+        self.assertFalse(learn.cost_unknown(a))
 
 
 # ------------------------------------------------------------------ #1236
@@ -136,6 +180,17 @@ class TestWhatTheSubAgentLeftInItsGroup(t13.Base):
         self.assertFalse(out["killed"], out)
         self.assertIn(f"--not-agent {proc.pid}", out["why"])
         self.assertTrue(pid_alive(child))
+
+    def test_a_running_record_whose_ccx_is_gone_is_judged_the_same(self):
+        proc, child = self.leader()
+        start = proc_start(proc.pid)
+        d = t13.TestLeftRunningRules.closed(
+            self, t13.TestLeftRunningRules.rec(self, proc.pid, state="running", pid_start=start), None)
+        os.kill(proc.pid, signal.SIGKILL)               # a zombie: its start can still be read
+        self.assertTrue(wait_for(lambda: unreaped(proc.pid)))
+        out = stop.stop(self.p, d.name, 1)
+        self.assertEqual((out["killed"], out["stopped"]), (True, True), out)
+        self.assertTrue(wait_for(lambda: not pid_alive(child) or unreaped(child)))
 
     def test_a_group_with_nothing_left_running_is_ended(self):
         proc, child = self.leader()

@@ -341,7 +341,9 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
             group["runs"] += 1
             group["ae"] = round(group["ae"] + r["ae"], 5)
 
-    unknown = sum(1 for r in data["runs"] if ledger.row_cost_unknown(r))     # #1214: not in sub_ae (what is known)
+    # #1214: runs with some cost unknown, by ledger.row_cost_unknown: the count `ccx stats` (ledger.stats) shows as
+    # cost_unknown_runs for the whole ledger, here within --days. Only their known part is in sub_ae
+    unknown = sum(1 for r in data["runs"] if ledger.row_cost_unknown(r))
     return {
         "generated": time.strftime("%Y-%m-%d %H:%M"), "days": data["days"], "lead_seen": data["lead_seen"],
         **({"roles": sorted(by_role.values(), key=lambda r: r["role"] or "")} if by_role else {}),

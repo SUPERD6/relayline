@@ -356,7 +356,10 @@ def cost_unknown(attempt: object) -> bool:
     only when some attempt of the run started, stands for it, and its `kind` is the run's last one (a row of a run
     that died has neither, so it is judged by its usage only). An item that is not an object is not an attempt. A
     `usage` that is present but not an object cannot be read, so it counts as unknown (`ae_usd` None); a missing or
-    None one is read as empty usage."""
+    None one is read as empty usage. An attempt marked `usage_partial` (#1240: stopped with no transcript to read, its
+    usage and `ae_usd` only what its stream surely showed) is unknown too: its `ae_usd` is a floor, which the caps count."""
+    if isinstance(attempt, dict) and attempt.get("usage_partial"):
+        return True                     # #1240: its ae_usd is only the known lower bound (what the stream surely showed)
     if not isinstance(attempt, dict) or attempt.get("ae_usd") is not None:
         return False
     use = attempt.get("usage")

@@ -85,12 +85,24 @@ class TestKilledUsage(RecoverEnv):
         self.assertIsNotNone(a["ae_usd"])
         self.assertEqual(self.rows(run_id)[0]["usage4"]["output_tokens"], 1380)
 
-    def test_claude_stopped_without_a_transcript_is_unknown_not_the_stream(self):
-        from ccx import learn
+    def test_claude_stopped_without_a_transcript_counts_a_known_floor_and_is_unknown(self):
+        # #1240 review: no transcript (an ephemeral run, a review): the stream's input and cache counts are real, its
+        # output a placeholder. The cap counts that floor (not 0) and the cost stays unknown
+        from types import SimpleNamespace
+        from ccx import delegate, learn
         run_id, a = self.stop_claude()
-        self.assertEqual((a["kind"], a["usage"], a["ae_usd"]), ("user_stopped", {}, None))
+        self.assertEqual((a["kind"], a["usage"]), ("user_stopped", {
+            "input_tokens": 10, "cache_write_tokens": 2000, "cache_write_1h_tokens": 0, "cached_input_tokens": 5000,
+            "output_tokens": 0}))
+        self.assertGreater(a["ae_usd"], 0)
         self.assertTrue(learn.cost_unknown(a))
         self.assertEqual(self.rows(run_id)[0].get("ae_unknown"), 1)
+        rec = self.record(run_id)
+        self.assertEqual(delegate._spent(rec), a["ae_usd"])
+        cap = SimpleNamespace(max_usd=a["ae_usd"], chain_usd=0.0)                  # the floor alone reaches the cap
+        self.assertTrue(delegate._capped(cap, rec, "review"))
+        shown = delegate.unpriced_cap({**rec, "max_usd_cap": 1.0})
+        self.assertEqual((shown["known_usd"], shown["unknown_attempts"]), (round(a["ae_usd"], 4), 1))
 
 
 class TestSweep(RecoverEnv):

@@ -106,6 +106,17 @@ def _claude_partial(sid: str | None, cwd: Path | None, since: float = 0.0,
     return _claude_usage(lines), lines
 
 
+def stream_floor(cli: str, stdout: str) -> dict:
+    """#1240 review: what a stopped attempt whose transcript cannot be read surely spent at least, from its stream:
+    Claude's assistant events give the input and cache counts as they are; their output_tokens are placeholders
+    (#818), so output is left at 0. {} for other CLIs (their stream has no usage before the end) or nothing there."""
+    if cli != "claude":
+        return {}
+    u = _claude_usage(stdout.splitlines())
+    u["output_tokens"] = 0
+    return u if any(u.values()) else {}
+
+
 def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: float,
              before: dict | None, home: Path | None = None) -> tuple[dict, dict | None, list[str]]:
     """`partial_usage`'s result plus, for Claude, the lines the usage was read from (read once, not twice)."""
@@ -272,6 +283,27 @@ MAY_BE_LEFT = ("process {pid} was still running when this was noticed and may be
                "pid,lstart,command` on Linux (it and what it started), `ps -p {pid} -o pid,lstart,command` "
                "elsewhere). If it is the sub-agent, end it yourself or let it finish; if it is not, continue with "
                "`ccx resume {run_id}{skip} --not-agent {pid}`")
+
+
+UNJUDGED = ("process {pid} still runs and may be its sub-agent, but this record is from an older version or older than "
+            "14 days, so ccx does not judge it and ends nothing: look at it (`tasklist /FI \"PID eq {pid}\"` on "
+            "Windows, `ps -p {pid} -o pid,lstart,command` elsewhere) and end it yourself if it is")
+
+
+def unjudged_left(rec: dict) -> int | None:
+    """#1233 review: the recorded sub-agent number of a record that left_running does not judge (no `host`: written by
+    an older version; or older than SWEEP_DAYS) while it still runs here and is not proven another process: only named
+    (UNJUDGED), never ended. None for another machine's record, process 1, this process or its parent."""
+    from .runners import proc_start, unreaped
+    pid, ts, host = rec.get("pid"), rec.get("ts"), rec.get("host")
+    if type(pid) is not int or not 0 < pid < 2 ** 31 or pid in (1, os.getpid(), os.getppid()):
+        return None
+    old = not isinstance(ts, (int, float)) or time.time() - ts > SWEEP_DAYS * 86400
+    if host not in (None, socket.gethostname()) or (host and not old):
+        return None                     # another machine's, or one left_running judges
+    if not pid_alive(pid) or unreaped(pid) or _start_matches(rec.get("pid_start"), proc_start(pid)) is False:
+        return None
+    return pid
 
 
 def left_note(left: tuple[int, bool], run_id: str) -> str:
