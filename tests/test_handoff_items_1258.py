@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -30,8 +31,14 @@ class Base(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    clock = 0
+
     def write(self, by, to, text):
-        r = project.handoff(self.root, by, to, text)
+        """Each handoff one minute after the last: two in the same second sort by their names, not by when."""
+        Base.clock += 1
+        stamp = f"2026-12-16T10:{Base.clock % 60:02d}:00"
+        with mock.patch.object(project.time, "strftime", return_value=stamp):
+            r = project.handoff(self.root, by, to, text)
         return Path(r["handoff"])
 
     def rows(self):
@@ -99,10 +106,10 @@ class TestStartText(Base):
         self.assertNotIn("next step 0 ", tail)              # an item that is in the summary is not listed
 
     def test_older_pending_handoff_items_are_checked_too(self):
-        self.write("codex", "claude", "## Decisions\n- never touch the billing table\n## Next\n- older item\n")
+        self.write("codex", "claude", "## Decisions\n- older item\n- never touch the billing table\n")
         self.write("codex", "claude", short())
         out = project.pending_handoff(self.root, "claude")
-        self.assertIn("older item", out[out.index("[older handoffs not seen yet]"):])   # first line only is shown
+        self.assertIn("older item", out[out.index("[older handoffs not seen yet]"):])   # only the first line is shown there
         self.assertIn("never touch the billing table", out[out.rindex("[ccx: "):])
 
     def test_free_form_handoff_adds_nothing(self):
@@ -155,6 +162,15 @@ class TestStatus(Base):
             else:
                 side.write_text(content, encoding="utf-8")
             self.assertEqual(self.rows()[0]["items"], 3, content)
+
+    def test_works_without_claude_in_the_project(self):
+        self.write("codex", "deepseek", long_doc())
+        self.write("deepseek", "gemini", short())
+        project.pending_handoff(self.root, "deepseek")
+        project.pending_handoff(self.root, "gemini")
+        rows = self.rows()
+        self.assertEqual([r["start_text"][0]["to"] for r in rows], ["deepseek", "gemini"])
+        self.assertEqual([r["start_text"][0]["status"] for r in rows], ["partly in the start text", "all in the start text"])
 
     def test_no_handoff_no_field(self):
         self.assertEqual(self.rows(), [])
