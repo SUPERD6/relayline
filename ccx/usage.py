@@ -48,7 +48,7 @@ def walk(root: Path, pattern: str, skipped: list | None = None, compressed: list
     removed while walking (a temporary scratchpad's sessions), or too long a path — is skipped and noted in
     `skipped` as (folder, reason) instead of ending the whole walk with FileNotFoundError.
     `compressed` collects (name, mtime, path) of `<match>.zst` files, which are not yielded (codex_events can have
-    them decoded, #904); one that sits next to its plain file is left out, that session is read."""
+    them decoded, #904), also one that sits next to its plain file: codex_rollouts picks between the two."""
     import fnmatch
     root = Path(root)
     stack = [root]
@@ -62,7 +62,7 @@ def walk(root: Path, pattern: str, skipped: list | None = None, compressed: list
                 skipped.append((d, "files gone" if isinstance(e, FileNotFoundError) else
                                 f"files unreadable ({type(e).__name__})"))
             continue
-        subdirs, names = [], {e.name for e in entries} if compressed is not None else ()
+        subdirs = []
         for e in entries:
             try:
                 is_dir = e.is_dir(follow_symlinks=False)
@@ -73,35 +73,44 @@ def walk(root: Path, pattern: str, skipped: list | None = None, compressed: list
             elif fnmatch.fnmatch(e.name, pattern):
                 yield Path(_scan_path(Path(e.path)))   # a short folder can still hold a file past the limit
             elif compressed is not None and e.name.endswith(".zst") and fnmatch.fnmatch(e.name[:-4], pattern):
-                if e.name[:-4] not in names:     # a set: archived_sessions/ is one flat folder of thousands (#961)
-                    try:
-                        compressed.append((e.name, e.stat().st_mtime,    # Windows: from the listing, no extra call
-                                           Path(_scan_path(Path(e.path)))))
-                    except OSError:
-                        pass
+                try:
+                    compressed.append((e.name, e.stat().st_mtime,    # Windows: from the listing, no extra call
+                                       Path(_scan_path(Path(e.path)))))
+                except OSError:
+                    pass
         stack.extend(reversed(subdirs))   # folders in listing order, as rglob gave them (callers keep the last)
 
 
 CODEX_DIRS = ("sessions", "archived_sessions")    # Codex moves a session it archives to the second (#961)
+SAME_TIME_S = 2.0    # times this close count as the same (Codex keeps the time when it compresses; FAT keeps 2 s)
 
 
 def codex_rollouts(home: Path, pattern: str = "rollout-*.jsonl", skipped: list | None = None,
                    compressed: list | None = None, archived: bool = True) -> list[Path]:
     """The one place that finds Codex session files (#904, #961): the plain files matching `pattern` under
     <home>/sessions and, with `archived`, <home>/archived_sessions; the compressed ones go to `compressed` as `walk`
-    puts them. One file per session name: a plain copy wins over a compressed one, sessions/ over archived_sessions/.
-    Only lists the folders: nothing is opened or decoded here."""
-    plain, seen, packed = [], set(), [] if compressed is not None else None
+    puts them. One file per session name, sessions/ before archived_sessions/; with `compressed`, of a plain and a
+    compressed copy the one changed last (the plain one at the same time, within SAME_TIME_S; when the plain one's time cannot be read,
+    the compressed one, which is then read or counted as not read). Without `compressed`, the plain copy as before.
+    Only lists the folders and looks at times: nothing is opened or decoded here."""
+    plain: dict[str, Path] = {}
+    packed: dict[str, tuple] = {}
     for d in CODEX_DIRS if archived else CODEX_DIRS[:1]:
-        for f in walk(Path(home) / d, pattern, skipped, packed):
-            if f.name not in seen:
-                seen.add(f.name)
-                plain.append(f)
-    for n, m, p in packed or ():
-        if n[:-4] not in seen:
-            seen.add(n[:-4])
-            compressed.append((n, m, p))
-    return plain
+        found: list = []
+        for f in walk(Path(home) / d, pattern, skipped, found if compressed is not None else None):
+            plain.setdefault(f.name, f)
+        for n, m, p in found:
+            packed.setdefault(n[:-4], (n, m, p))
+    for name, (n, m, p) in packed.items():
+        if name in plain:
+            try:
+                if m <= plain[name].stat().st_mtime + SAME_TIME_S:
+                    continue                    # the plain copy is as new: it is read
+            except OSError:
+                pass
+            del plain[name]
+        compressed.append((n, m, p))
+    return list(plain.values())
 
 
 def unread_note(n: int) -> str:
@@ -498,7 +507,7 @@ def codex_threads(hours: float = 48, limit: int = 15, home: Path | None = None,
     rows = []
     # `unread` counts compressed files by name: headless codex_exec runs, which the list leaves out, are in it
     since, found = time.time() - hours * 3600, None if unread is None else []
-    for f in _recent(walk(root, "rollout-*.jsonl", None, found), since):
+    for f in _recent(codex_rollouts(root.parent, compressed=found, archived=False), since):   # a person's live ones
         try:
             with f.open(encoding="utf-8", errors="replace") as fh:
                 meta = (loads_deep_safe(fh.readline()) or {}).get("payload") or {}

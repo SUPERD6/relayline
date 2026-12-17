@@ -237,16 +237,67 @@ def _codex_sessions(home: Path, compressed: list | None = None, archived: bool =
                   reverse=True)
 
 
-HEAD_TRIES, HEAD_S = 20, 30.0    # find_session(compressed=True): at most this many compressed files opened, this long
+# Compressed Codex sessions in a handoff (#904): at most HEAD_TRIES files looked at, one file at most FILE_S, and all
+# the decoding of one command (picking the session, reading it) within DECODE_S, from begin_decoding() on.
+HEAD_TRIES, FILE_S, DECODE_S = 20, 10.0, 30.0
+_until: list[float] = []         # the monotonic deadline begin_decoding() set; none: each call gets DECODE_S
+# In memory only, for this process, by (path, mtime_ns, size), so that no file is decoded twice in one command: the
+# lines of the compressed file a handoff is made from, and of other main sessions looked at (another folder of the same
+# handoff, a worktree's main checkout, may pick one) up to KEEP_BYTES in all; the first line of every one looked at.
+KEEP_BYTES = 64 * 1024 * 1024
+_lines: dict[tuple, tuple[list[str], str]] = {}
+_heads: dict[tuple, dict] = {}
+
+
+def begin_decoding(seconds: float = DECODE_S) -> None:
+    """One command's decoding budget starts now (a handoff calls it once, before it looks for the session)."""
+    _until[:] = [time.monotonic() + seconds]
+
+
+def _decode(paths: list[Path], per_file: bool):
+    """zstdlines results for these compressed files, in order, whole lines (every Codex line has a "type"), within
+    what is left of the command's budget; `per_file`: one file gets at most FILE_S of it."""
+    from . import zstdlines
+    left = max(0.0, _until[0] - time.monotonic()) if _until else DECODE_S
+    return zstdlines.iter_rollouts(paths, ('"type"',), limits=zstdlines.Limits(
+        total_s=left, file_s=min(FILE_S, left) if per_file else left))
+
+
+def _key(path: Path) -> tuple:
+    try:
+        st = os.stat(path)
+    except OSError:                  # gone since the listing: never remembered as anything
+        return str(path), None, None
+    return str(path), st.st_mtime_ns, st.st_size
+
+
+def _first(lines: list[str]) -> dict:
+    """The session_meta payload of a Codex session's lines, {} without one."""
+    try:
+        e = loads_deep_safe(lines[0]) if lines else {}
+    except ValueError:
+        return {}
+    return (e.get("payload") or {}) if e.get("type") == "session_meta" else {}
+
+
+def decoded_already(path: Path) -> bool:
+    """Whether this compressed file's lines are in memory (the notes after a handoff use only those)."""
+    try:
+        return _key(path) in _lines
+    except OSError:
+        return False
 
 
 def _codex_lines(path: Path) -> tuple[list[str], str]:
     """(the JSON lines, "" or why not all of them) of a plain or compressed (#904) Codex session file."""
     if not path.name.endswith(".zst"):
         return path.read_text(encoding="utf-8", errors="replace").splitlines(), ""
-    from . import zstdlines
-    res = list(zstdlines.iter_rollouts([path], ('"type"',)))[0]    # every Codex line has a "type"
-    return res.lines, res.why if res.status != "ok" else ""
+    key = _key(path)
+    if key not in _lines:
+        with contextlib.closing(_decode([path], per_file=False)) as rs:
+            res = next(rs)
+        _lines[key] = (res.lines, "" if res.status == "ok" else res.why)
+    return _lines[key]
 
 
 CLAUDE_SLUG_MAX = 200     # Claude Code cuts a longer folder name to 200 characters plus "-<hash>" (seen on 2.1.309)
@@ -307,8 +358,10 @@ def find_session(agent: str, root: Path, exclude: set[str], session: str | None 
     `unread` gets the compressed Codex files that could have been the answer: newer than the file returned (all of
     them when none is), and named after `session` when one is asked for. Their project cannot be told unread.
     `compressed` (#904, #961; a command a person waits for, never a hook): archived_sessions/ is looked in too, and
-    such a compressed file may be the answer: the one named after `session`, else the newest HEAD_TRIES whose first
-    line says this folder (decoded within HEAD_S; the ones not looked at stay in `unread`)."""
+    such a compressed file may be the answer: the one named after `session`, else the first of the newest HEAD_TRIES
+    whose first line says this folder. The decoder cannot stop after the first line, so each is decoded whole, at most
+    FILE_S each and all within the command's budget (begin_decoding); the one picked keeps its lines in memory for
+    read_codex. Files not looked at, or not read, stay in `unread`."""
     from .config import claude_home as ch, codex_home as xh
     from .usage import codex_parent
     from .sessionmeta import header
@@ -333,19 +386,30 @@ def find_session(agent: str, root: Path, exclude: set[str], session: str | None 
             elif compressed and cands and session:
                 return cands[0][2]                     # named after it: no need to open it
             elif compressed and cands:
-                look = [p for _, _, p in cands[:HEAD_TRIES]]
-                with contextlib.closing(zstdlines.iter_rollouts(look, ('"session_meta"',),
-                                                                limits=zstdlines.Limits(total_s=HEAD_S))) as rs:
-                    for i, res in enumerate(rs):
-                        try:
-                            meta = (loads_deep_safe(res.lines[0]).get("payload") or {}) if res.lines else {}
-                        except ValueError:
-                            meta = {}
+                look = [c[2] for c in cands[:HEAD_TRIES]]
+                keys = [_key(p) for p in look]
+                todo = [p for p, k in zip(look, keys) if k not in _heads and k not in _lines]
+                with contextlib.closing(_decode(todo, per_file=True)) as rs:
+                    for i, (p, k) in enumerate(zip(look, keys)):
+                        meta = _heads.get(k)
+                        if meta is None and k in _lines:
+                            meta = _first(_lines[k][0])
+                        elif meta is None:
+                            res = next(rs, None)       # the decoder reads the whole file: no early stop in it
+                            lines, why = (res.lines, "" if res.status == "ok" else res.why) if res else ([], "none")
+                            meta = _first(lines)
+                            size = sum(len(x) for x in lines)
+                            kept = sum(len(x) for v in _lines.values() for x in v[0])
+                            if mine(meta) or (meta and meta.get("originator") != "codex_exec"
+                                              and not codex_parent(meta) and kept + size <= KEEP_BYTES):
+                                _lines[k] = (lines, why)    # read_codex (or the next folder) uses it, not decoded again
+                            if meta:
+                                _heads[k] = meta
                         if mine(meta):
                             if unread is not None:
                                 unread.extend(c[0] for c in cands[:i] if c)
-                            return res.path
-                        if res.status == "ok" and meta:
+                            return p
+                        if meta and k in _heads:
                             cands[i] = None            # read, and someone else's: not a file left unread
             if unread is not None:
                 unread.extend(c[0] for c in cands if c)
@@ -444,7 +508,12 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
         parts.append("## ccx runs from this conversation (newest last)\n" + runs)
     if unfinished:
         parts.append("## Unfinished tasks\n" + unfinished)
-    parts.append(f"## Full transcript\n`{path}` — open it for details; it is not copied here.")
+    parts.append(f"## Full transcript\n`{path}` — open it for details; it is not copied here."
+                 + (" It is zstd-compressed: decompress a copy first (e.g. `zstd -dc FILE > copy.jsonl`)."
+                    if Path(path).name.endswith(".zst") else ""))
+    if d.get("not_read_in_full"):
+        parts.append(f"## Not read in full\nThe session file could not be read in full ({d['not_read_in_full']}): "
+                     "what is above may leave out parts of it.")
     text = redact("\n\n".join(parts))
     if len(text) > max_chars:                    # trim the long free-text parts first, keep the structure
         cut = len(text) - max_chars
