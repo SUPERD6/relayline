@@ -17,14 +17,15 @@ import json
 import re
 from pathlib import Path
 
+from .project import HANDOFF_BULLET
+
 # heading words -> kind; the first kind whose word is in the lower-cased heading wins
-KINDS = (
-    ("decision", ("decision", "constraint", "must keep", "must-keep", "agreed", "决定", "约定", "约束", "必须保留", "已定")),
+KINDS = (                      # decision / constraint headings are project.is_first_heading, the same as the summary
     ("next", ("next", "todo", "to-do", "下一步", "接下来", "待办")),
     ("progress", ("in progress", "stopped", "进行中", "停在")),
-    ("open", ("open question", "未解决", "待解决", "问题")),
+    ("open", ("open question", "未解决", "待解决", "问题", "未决定", "待决定", "undecided", "open decision",
+              "pending decision")),
 )
-_ITEM = re.compile(r"^(\s*)(?:[-*+]|\d{1,2}[.)])\s+(.*\S)\s*$")
 _DONE = re.compile(r"^\[[xX]\]\s*")
 _BOX = re.compile(r"^\[ \]\s*")
 SIMILAR = 0.6          # two items of one kind this alike, one gone and one new, count as one that was reworded
@@ -41,6 +42,9 @@ def item_id(text: str) -> str:
 
 
 def kind_of(heading: str) -> str | None:
+    from .project import is_first_heading
+    if is_first_heading(heading):
+        return "decision"
     low = heading.lower()
     for kind, words in KINDS:
         if any(w in low for w in words):
@@ -59,7 +63,7 @@ def items(text: str) -> list[dict]:
             continue
         if kind is None:
             continue
-        m = _ITEM.match(line)
+        m = HANDOFF_BULLET.match(line)           # the same list-item shapes the summary cuts by
         if not m:
             continue
         body = m.group(2)
