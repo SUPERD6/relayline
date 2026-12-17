@@ -140,13 +140,23 @@ def _git(cwd: Path, *args: str, attrs: str | None = None, failed: list[str] | No
     return ""
 
 
+def diff_base(cwd: Path, snap: dict) -> str:
+    """What the run's tracked changes are diffed against: the snapshot's base. With no commit at the start there is
+    no HEAD to give git (#1232): the tree the snapshot kept of the tracked files, else (a record without one,
+    `ccx namecheck` by hand) the empty tree, so that every tracked file counts rather than none."""
+    base = snap["base"]
+    if base != "HEAD" or (snap.get("head") != "HEAD" and _git(cwd, "rev-parse", "-q", "--verify", "HEAD")):
+        return base
+    return snap.get("start_tree") or _git(cwd, "hash-object", "-t", "tree", "--stdin").strip()
+
+
 def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None) -> tuple[list[str], str]:
     """(changed paths, diff text) since the undo snapshot: tracked edits plus files that are new since then. The
     diff goes by the .gitattributes of the snapshot. What git could not give is missing from both, and `failed` gets
     why: a caller that must tell "not read" from "nothing changed" passes a list."""
     if not snap:
         return [], ""
-    base = snap["base"]
+    base = diff_base(cwd, snap)
     # paths as git has them from the repo root (like the snapshot's untracked list), unquoted: with core.quotepath
     # on (git's default) a non-ASCII name came back as "sub/ä..." and matched no file
     # (#979, #980) names are read with -z, so none is trimmed or cut at a U+2028 / U+0085, and compared with the
@@ -167,9 +177,8 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None) -> tu
         return z_names(r.stdout) if r.returncode == 0 else []
 
     q = ("-c", "core.quotepath=off")
-    told = failed if base != "HEAD" else None        # a project without a commit has no diff to give
-    names = [n for n in listed("diff", "--name-only", base, failed=told) if not n.startswith(".ccx/")]
-    diff = _git(cwd, *q, "diff", base, "--", ".", ":(exclude).ccx", attrs=base, failed=told)
+    names = [n for n in listed("diff", "--name-only", base, failed=failed) if not n.startswith(".ccx/")]
+    diff = _git(cwd, *q, "diff", base, "--", ".", ":(exclude).ccx", attrs=base, failed=failed)
     before = _known(snap.get("untracked"))
     for n in listed("ls-files", "--others", "--exclude-standard", "--full-name", failed=failed):
         if n not in before and not n.startswith(".ccx/"):
@@ -1095,14 +1104,15 @@ def name_status(cwd: Path, snap: dict | None, actual: list[str]) -> list[tuple[s
     and an add of the new one (--no-renames), new untracked files as "A". None when git cannot say."""
     if not snap or not snap.get("base"):
         return None
-    out = _git(cwd, "-c", "core.quotepath=off", "diff", "--name-status", "--no-renames", snap["base"])
+    base = diff_base(cwd, snap)
+    out = _git(cwd, "-c", "core.quotepath=off", "diff", "--name-status", "--no-renames", base)
     rows = []
     for ln in out.splitlines():
         code, _, path = ln.partition("\t")
         if code and path and not path.startswith(".ccx/"):
             rows.append((code[0], path))
     seen = {p for _, p in rows}
-    tracked = set(_git(cwd, "-c", "core.quotepath=off", "diff", "--name-only", snap["base"]).splitlines())
+    tracked = set(_git(cwd, "-c", "core.quotepath=off", "diff", "--name-only", base).splitlines())
     if tracked - seen:                # the two git answers disagree: not shown clean
         return None
     rows += [("A", n) for n in actual if n not in seen]

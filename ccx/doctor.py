@@ -31,8 +31,12 @@ def _absent(agent: str) -> str:
 
 HUB_FORMAT = 2   # bump when the hub's on-disk layout changes; `ccx init` migrates
 
-# how to log in, per CLI (setup.py says the same); a doctor FAIL row and the summary name it
-LOGIN_CMD = {"codex": "`codex login`", "claude": "`claude`, then /login", "gemini": "`gemini`, then sign in"}
+
+def login_cmd(agent: str) -> str:
+    """How to log in to `agent` (its adapter's login_how; setup says the same): a FAIL row and the summary name it.
+    A name that is no adapter's is written as it is."""
+    from .agents import NAMES, get
+    return get(agent).login_hint() if agent in NAMES else agent
 
 
 def login_line(out: str) -> str:
@@ -57,7 +61,7 @@ def summary_lines(rows: list[tuple[str, str, str]]) -> list[str]:
     for name, state, _ in rows:
         if state == "FAIL" and name.endswith(" login"):
             agent = name.split()[0]
-            todo.append(f"log in to {agent}: run {LOGIN_CMD.get(agent, agent)}")
+            todo.append(f"log in to {agent}: run {login_cmd(agent)}")
     if any(state == "FAIL" and (name in ("hub", "memory snapshot")) for name, state, _ in rows):
         todo.append("set up the hub: run `ccx init` (or `ccx setup`)")
     if any(state == "missing" for _, state, _ in rows):
@@ -509,7 +513,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
                 cache_login(p, agent, ok_)
                 add(f"{agent} login", "ok" if ok_ else "FAIL",
                     (js.get("authMethod") or "") if ok_ else
-                    f"not logged in -> run {LOGIN_CMD.get(agent, agent)}")
+                    f"not logged in -> run {login_cmd(agent)}")
                 continue
         except ValueError:
             pass
@@ -524,7 +528,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         if state in ("ok", "FAIL"):
             from .agents import cache_login
             cache_login(p, agent, state == "ok")
-        add(f"{agent} login", state, line[:90] + (f" -> run {LOGIN_CMD.get(agent, agent)}"
+        add(f"{agent} login", state, line[:90] + (f" -> run {login_cmd(agent)}"
                                                     if state == "FAIL" else ""))
 
     add("hub", "ok" if p.hub.exists() else "FAIL", str(p.hub))

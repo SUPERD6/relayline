@@ -10,7 +10,11 @@ why "partial" (not done). Ready = todo with every dependency done (and accepted 
 dependency's work is in a worktree, or under `q run --gate`). A todo item whose dependency did not finish (failed,
 blocked, needs_write) becomes dep_blocked, and todo again once that dependency is settled. Layered splitting: a sub-agent that
 finds its piece too big returns status blocked with a summary starting SPLIT: and the pieces as JSON in next_step;
-ccx adds them as children (depth + 1, at most MAX_DEPTH), and the parent is done when all of them are."""
+ccx adds them as children (depth + 1, at most MAX_DEPTH), and the parent is done when all of them are.
+
+A run the person or the lead said is wrong (`ccx verify <run> --ok 0`) releases nothing, even though its item still
+says done (#1224): see judged(), which marks such items on what was just loaded (never written), so nothing built on
+them starts or lands until the verdict is changed or a newer run of the piece passes."""
 from __future__ import annotations
 
 import json
@@ -306,7 +310,7 @@ def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:
     the project folder, so a dependent started now would not see it) or under `q run --gate`, also accepted by
     the lead (`ccx q done <id> --ok 1`, after merging that worktree's branch). A split item (q given) releases
     them when every part does: its parts' work may sit in worktrees too."""
-    if it.get("status") != "done":
+    if it.get("status") != "done" or it.get("rejected"):
         return False
     kids = children(q, it["id"]) if q else []
     if kids:
@@ -317,7 +321,7 @@ def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:
 def _unaccepted(it: dict, gate: bool, q: dict) -> list[dict]:
     """The finished pieces behind `it` (it, or its parts) that still wait for the lead's verdict."""
     kids = children(q, it["id"])
-    if kids:
+    if kids and not it.get("rejected"):
         return [x for k in kids for x in _unaccepted(k, gate, q)]
     return [] if accepted(it, gate, q) else [it]
 
@@ -345,11 +349,178 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
     return out
 
 
+def judged(p, q: dict, also=()) -> dict:
+    """#1224: read what was said about each done item's run and mark q (from load(); in memory only, never written).
+
+    `rejected` (a done item): why nothing may build on it, with what to do. The newest run of the piece (the item's
+    run, or a later `ccx resume` of it) is one the person or the lead said is wrong, or it redoes such a run and has
+    not passed (assessment.why_stop). ccx's own soft verdicts never count.
+    `latest_run`: only when some run of the piece was said to be wrong and a newer run exists: that newer run is the
+    one whose verdict counts now.
+    An item none of whose runs was said to be wrong gets neither. Returns q.
+
+    What it reads: the ledger and each done item's run record. The runs folder is listed only for an item found
+    said to be wrong, and then only the records of runs that are about it are opened: the ledger's rows labelled
+    for it, and runs not booked yet. Items not done are left alone, except those named in `also` (`q done`, whose
+    verdict has to reach the newest run whatever the item's status)."""
+    from .assessment import assess, why_stop
+
+    items = {i: it for i, it in q["items"].items() if it.get("run") and (it.get("status") == "done" or i in also)}
+    if not items:
+        return q
+    rec = _records(p)
+    said, labels = _ledger_says(p)
+
+    def parent_run(r):
+        """The run this one redoes: not one it only shares a session with for a new piece (`continued`)."""
+        up = (r or {}).get("resumed_from")
+        return up if isinstance(up, str) and not r.get("continued") else None
+
+    def redoes(run_id, first):
+        """Is run_id a redo of `first`, directly or through other redos?"""
+        seen: set = set()
+        while run_id and run_id not in seen and len(seen) < 50:
+            seen.add(run_id)
+            run_id = parent_run(rec(run_id))
+            if run_id == first:
+                return True
+        return False
+
+    unbooked: list | None = None          # runs without a ledger row yet (still running), listed once, if at all
+
+    def latest(item_id, first):
+        nonlocal unbooked
+        if unbooked is None:
+            unbooked = [d.name for d in (p.runs.iterdir() if p.runs.exists() else [])
+                        if d.name not in labels and not (d / "final.row").exists()]
+        mine = [r for r, label in labels.items() if label == f"q:{item_id}"]
+        found = []
+        for r in {*mine, *unbooked}:
+            if r != first and _not_older(r, first) and redoes(r, first):
+                ts = rec(r).get("ts")
+                found.append((float(ts) if isinstance(ts, (int, float)) else 0.0, r))
+        if not found:
+            return first
+        ups = {parent_run(rec(r)) for _, r in found}       # same time: the run nothing else redid is the later one
+        return max(found, key=lambda x: (x[0], x[1] not in ups, x[1]))[1]
+
+    for item_id, it in items.items():
+        first = it["run"]
+        if not (assess(rec(first))["decision"] == "rejected"
+                or any(redoes(r, first) for r in _later_said_no(said, labels, item_id, first))):
+            continue
+        new = latest(item_id, first)
+        if new != first:
+            it["latest_run"] = new
+        if it["status"] != "done":
+            continue
+        said_now = assess(rec(new))
+        if said_now["decision"] == "rejected":
+            it["rejected"] = (f"you rejected this run (`ccx verify {new} --ok 0`): send it back "
+                              f"(`ccx resume {new} \"...\"`) or verify it ok first")
+        elif new != first:
+            why = why_stop(said_now, ok=_run_ok(rec(new)))
+            if why:
+                why = why.replace("the previous step's", "its").replace("the previous step", "it")
+                it["rejected"] = (f"an earlier run of it was rejected and the newer run {new} has not passed ({why}): "
+                                  f"wait for it or go on with `ccx resume {new} \"...\"`; once you checked the "
+                                  f"work, `ccx verify {new} --ok 1`")
+    return q
+
+
+def _records(p):
+    """run id -> its record (None when missing or unreadable), each read once."""
+    from . import ledger
+    cache: dict = {}
+
+    def rec(run_id):
+        if run_id not in cache:
+            try:
+                got = ledger.load_run(p, run_id)
+                cache[run_id] = got if isinstance(got, dict) else None
+            except (OSError, ValueError):
+                cache[run_id] = None
+        return cache[run_id]
+    return rec
+
+
+def _ledger_says(p) -> tuple[dict, dict]:
+    """({run id: the ok of its last verdict that is not soft}, {run id: its row's label}) from one ledger read."""
+    from . import ledger
+    said: dict = {}
+    labels: dict = {}
+    for row in ledger.rows(p):
+        run_id = row.get("run_id")
+        if not isinstance(run_id, str):
+            continue
+        if row.get("type") == "verify" and not row.get("soft"):
+            said[run_id] = row.get("ok")
+        elif not row.get("type"):
+            labels[run_id] = str(row.get("label") or "")
+    return said, labels
+
+
+def _not_older(run_id: str, than: str) -> bool:
+    """Run ids start with the second they were made in (ledger.new_run_id): a redo is never from before its run."""
+    return run_id[:15] >= than[:15]
+
+
+def _later_said_no(said: dict, labels: dict, item_id: str, first: str) -> list[str]:
+    """The rejected runs that could be a redo of the item's run: not older, and labelled for it (`ccx resume` keeps
+    the label) or without a row."""
+    return [r for r, ok in said.items() if ok is False and r != first and _not_older(r, first)
+            and labels.get(r, f"q:{item_id}") == f"q:{item_id}"]
+
+
+def _maybe_rejected(p, q: dict) -> bool:
+    """Could judged() mark anything? From the ledger alone (`ccx verify` writes there too): no run record is read."""
+    items = [(i, it["run"]) for i, it in q["items"].items() if it.get("run") and it.get("status") == "done"]
+    if not items:
+        return False
+    said, labels = _ledger_says(p)
+    return any(said.get(run) is False or _later_said_no(said, labels, i, run) for i, run in items)
+
+
+def _run_ok(record: dict) -> bool:
+    """The `ok` of the run's receipt, as delegate.compact gives it (why_stop asks for it)."""
+    from .delegate import exit_ok
+    try:
+        return (exit_ok(record) and (record.get("result") or {}).get("status") not in ("blocked", "failed")
+                and record.get("kind") != "env")
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def rejected_behind(q: dict, item_id: str) -> list[str]:
+    """#1224: the pieces marked `rejected` (judged) that item_id builds on: what it waits for, directly or through
+    others, the parts of those, and what the piece it was split from waits for."""
+    items = q["items"]
+    if not any(it.get("rejected") for it in items.values()):
+        return []
+    seen, todo = {item_id}, [item_id]
+    while todo:
+        x = todo.pop()
+        it = items.get(x) or {}
+        nxt = list(it.get("deps", []))
+        if x != item_id:
+            nxt += [k["id"] for k in children(q, x)]
+        up, chain = it.get("parent"), {x}
+        while up in items and up not in chain:
+            chain.add(up)
+            nxt += items[up].get("deps", [])
+            up = items[up].get("parent")
+        for d in nxt:
+            if d not in seen:
+                seen.add(d)
+                todo.append(d)
+    return [i for i in q["order"] if i in seen and i != item_id and items[i].get("rejected")]
+
+
 def ready(q: dict, gate: bool = False) -> list[dict]:
     items = q["items"]
     return [items[i] for i in q["order"] if items[i]["status"] == "todo"
             and all(accepted(items.get(d, {}), gate, q) for d in items[i].get("deps", []))
-            and not held_by(q, items[i], gate)]
+            and not held_by(q, items[i], gate) and not rejected_behind(q, i)]
 
 
 def waiting(q: dict, gate: bool = False) -> list[dict]:
@@ -365,12 +536,16 @@ def waiting(q: dict, gate: bool = False) -> list[dict]:
             continue
         on = [x for d in deps for x in _unaccepted(d, gate, q)]
         on += [items[j] for j in held_by(q, it, gate) if items[j]["status"] in ("done", "blocked")]
+        on += [items[j] for j in rejected_behind(q, i)]
         if not on:
             continue
         row = {"id": i, "on": list(dict.fromkeys(x["id"] for x in on))}
         part = list(dict.fromkeys(x["id"] for x in on if x["status"] == "blocked"))
         if part:
             row["partial"] = part
+        no = list(dict.fromkeys(x["id"] for x in on if x.get("rejected")))
+        if no:
+            row["rejected"] = no
         trees = {x["id"]: x["worktree"] for x in on if x.get("worktree")}
         if trees:
             row["worktrees"] = trees                 # merge each branch into the project first, then accept it
@@ -623,6 +798,8 @@ def tree(q: dict) -> list[str]:
         who = f"  [{it.get('agent')} {it.get('run')}]" if it.get("run") else ""
         if it["status"] == "dep_blocked" and it.get("blocked_by"):
             who += f"  (fix {', '.join(it['blocked_by'])} first)"
+        elif it.get("rejected"):
+            who += "  (judged wrong: see `ccx q ls`)"
         elif it["status"] == "done" and it.get("worktree") and it.get("verdict") is not True:
             who += f"  (unmerged: {it.get('branch') or it['worktree']})"
         lines.append(f"{'  ' * depth}{it['id']} {it['status']:<11} {it['title']}{deps}{who}")
@@ -640,5 +817,9 @@ def unfinished_line(root: Path) -> str:
     open_ = [it for it in q["items"].values() if it["status"] not in TERMINAL + ("split",)]
     if not open_:
         return ""
+    from .config import paths
     from .lang import say
-    return say("hint_queue", n=len(open_), r=len(ready(q)))
+    go = ready(q)
+    if go and _maybe_rejected(paths(), q):        # #1224; a session start reads no more than that when nothing was
+        go = ready(judged(paths(), q))
+    return say("hint_queue", n=len(open_), r=len(go))

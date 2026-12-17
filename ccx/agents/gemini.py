@@ -81,4 +81,8 @@ ADAPTER = Adapter(
     permissions="--approval-mode plan | auto_edit (config [permissions.gemini])",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=False, quota_readable=False,
     live_cost=False, turn_hook=False, model_args=MODEL_ARGS,
+    # its OAuth sign-in leaves oauth_creds.json in ~/.gemini (presence only); whether GEMINI_API_KEY counts as a
+    # login waits for the login-variables change (#1199 PR 5). Whether it sets a variable for the commands it runs
+    # was not checked: it cannot lead, so lead_env stays empty.
+    label="Gemini CLI", login_files=("oauth_creds.json",), login_how=("gemini", "sign in"),
 )

@@ -22,6 +22,7 @@ about speed or money. If "done" can't be checked at all, ask that one question b
 - one `pick` → use that name;
 - several candidates, or none → ask the person which (section 6). Never guess a project;
 - `ccx projects show <name>` only if you need its path or rule files to decide.
+- a candidate with `same_repo_as` is another checkout of the same repository (it may hold changes of its own): ask which one, newest first. A linked worktree is not a candidate: it is listed under its repository.
 
 ## 3. Choose the shape (default first)
 

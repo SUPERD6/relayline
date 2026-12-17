@@ -74,9 +74,14 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
 
 1. `ccx/agents/<agent>.py`: the argv for a headless run (resume and permission flags) and the parser of its output
    (status, JSON result, usage in the four buckets of `usage_dict`, session id, failure kind), in an `ADAPTER` with
-   `support="community"` and the version you checked in `tested_version`. Add the name to `NAMES` in
-   `ccx/agents/__init__.py`.
-2. `ccx/config.py`: add the agent to `DELEGATE_AGENTS`.
+   `support="community"` and the version you checked in `tested_version`. Fill in what the core reads instead of
+   tool names (#1199; each has a default, and an empty one makes ccx skip that item): `label` (the name people
+   read), `login_argv` (the login-status command) and `login_how` (how to log in, for `ccx doctor` and `ccx setup`),
+   `login_files` / `login_env` (what shows it is logged in, stat'ed or checked for presence, never read),
+   `lead_env` / `session_env` (the variables it sets for the commands it runs, if it can lead). The template says
+   what each empty value means.
+2. `ccx/config.py`: add the agent at the end of `DELEGATE_AGENTS`, the one list of agents (`ccx/agents` `NAMES`
+   is that list). At the end, the order ties are broken in and the order leads are recognised in stay as they are.
 3. `config/tiers.toml`: a model and effort per tier, and `[permissions.<agent>]` for `read` and `write`.
 4. `skills/task-routing/data/priors.toml`: rungs (model, effort, ability) and prices, with the source of the prices.
 5. `tests/fakes/fake_<agent>.py`: a stand-in that prints the same events as the real CLI, and tests like

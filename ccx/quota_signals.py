@@ -42,6 +42,36 @@ def _hook_usage(value: dict) -> bool:
     return False
 
 
+_MONTHS = {name: n for n, names in enumerate((
+    ("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"), ("may",), ("jun", "june"),
+    ("jul", "july"), ("aug", "august"), ("sep", "sept", "september"), ("oct", "october"), ("nov", "november"),
+    ("dec", "december")), 1) for name in names}
+# "try again at Dec 19th, 2026 12:30 AM" (Codex's usage-limit text; wording of the reset time made up around the
+# captured sentence, see tests/fakes/fake_codex.py quota_real). Only this full form: month, day (optional
+# st/nd/rd/th), year, hour:minute and AM/PM. A time-only form has no captured sample and is not read.
+_RESET_RE = re.compile(r"try again at\s+([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\s+"
+                       r"(\d{1,2}):(\d{2})\s*([AaPp][Mm])(?![A-Za-z])", re.I)
+
+
+def parse_reset_time(text: str, tz=None) -> int | None:
+    """Epoch seconds of the reset time in Codex's "try again at <Mon> <d>, <yyyy> <h:mm> AM/PM", read in `tz`
+    (default: this machine's time zone); None for any other wording or an impossible date. Never guesses."""
+    from datetime import datetime
+    m = _RESET_RE.search(text or "")
+    month = _MONTHS.get(m.group(1).lower()) if m else None
+    if not m or not month:
+        return None
+    hour, minute = int(m.group(4)), int(m.group(5))
+    if not 1 <= hour <= 12 or minute > 59:
+        return None
+    hour = hour % 12 + (12 if m.group(6).lower() == "pm" else 0)
+    try:
+        when = datetime(int(m.group(3)), month, int(m.group(2)), hour, minute)
+        return int(when.replace(tzinfo=tz).timestamp() if tz else when.astimezone().timestamp())
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def identify(value: dict | str) -> dict:
     """Return evidence, never infer exhausted subscription quota from HTTP status alone."""
     if isinstance(value, str):
