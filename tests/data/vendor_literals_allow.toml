@@ -1,0 +1,1010 @@
+# What tests/test_vendor_literals.py allows: lines of ccx/ (outside ccx/agents/) that spell out a tool's name.
+# Matched by file and the line's text (stripped, without its comment). See that test for the kinds.
+# Generated once from the code of #1199 step 3, then kept by hand: an entry goes when its line asks the adapter.
+
+[[allow]]
+file = "ccx/config.py"
+line = '''AGENTS = ("codex", "claude")'''
+kind = "list"
+why = "old constant still imported; a test pins it to the adapters whose quota ccx reads"
+
+[[allow]]
+file = "ccx/actual_model.py"
+line = '''if cli == "claude":'''
+kind = "own"
+why = "which model really answered, read from that tool's own output (Claude Code's modelUsage, Codex's rollout file)"
+
+[[allow]]
+file = "ccx/actual_model.py"
+line = '''if cli == "codex":'''
+kind = "own"
+why = "which model really answered, read from that tool's own output (Claude Code's modelUsage, Codex's rollout file)"
+
+[[allow]]
+file = "ccx/childenv.py"
+line = '''if cli == "codex" and any(k.upper() in drop for k in env):'''
+kind = "own"
+why = "Codex reads its own config variables (CODEX_HOME ...); only Codex's are checked against what is withheld"
+
+[[allow]]
+file = "ccx/childenv.py"
+line = '''rule = attempt.get("env_rule") or ("lead_on_provider" if agent == "claude" else "provider")'''
+kind = "own"
+why = "the record's label for a provider run on Claude Code (a lead on a provider)"
+
+[[allow]]
+file = "ccx/commands/board.py"
+line = '''if board.vendor_of(e["to"]) != "codex":'''
+kind = "own"
+why = "only the Codex desktop app takes a message pushed from outside (`--now`)"
+
+[[allow]]
+file = "ccx/commands/common.py"
+line = '''elif cli == "codex":'''
+kind = "own"
+why = "a provider (another model behind a CLI) can only sit in Claude Code or Codex, and each says so differently (ANTHROPIC_BASE_URL, model_provider)"
+
+[[allow]]
+file = "ccx/commands/common.py"
+line = '''if as_ == "codex" and text.lstrip()[:1] in ("[", "{"):'''
+kind = "own"
+why = "Codex 0.164 reads hook output that starts with [ or { as JSON"
+
+[[allow]]
+file = "ccx/commands/common.py"
+line = '''if cli == "claude" and provider_has_url(pv, want, env):'''
+kind = "own"
+why = "a provider (another model behind a CLI) can only sit in Claude Code or Codex, and each says so differently (ANTHROPIC_BASE_URL, model_provider)"
+
+[[allow]]
+file = "ccx/commands/common.py"
+line = '''if cli == "claude":'''
+kind = "own"
+why = "a provider (another model behind a CLI) can only sit in Claude Code or Codex, and each says so differently (ANTHROPIC_BASE_URL, model_provider)"
+
+[[allow]]
+file = "ccx/commands/common.py"
+line = '''if cli == "codex" and f'model_provider="{want}"' in [str(x) for x in pv.get("args") or []]:'''
+kind = "own"
+why = "a provider (another model behind a CLI) can only sit in Claude Code or Codex, and each says so differently (ANTHROPIC_BASE_URL, model_provider)"
+
+[[allow]]
+file = "ccx/commands/delegation.py"
+line = '''if kw["to"] != "claude" or caller != "claude" or not os.environ.get("CLAUDE_CODE_SESSION_ID"):'''
+kind = "own"
+why = "--fork: only Claude Code can copy the lead's conversation"
+
+[[allow]]
+file = "ccx/commands/install.py"
+line = '''ok = doctor(paths(), codex_lead=bool(getattr(a, "codex_lead", False)) or lead_identity() == "codex",'''
+kind = "own"
+why = "the 'Codex as lead' sandbox check of doctor"
+
+[[allow]]
+file = "ccx/credential_guard.py"
+line = '''if cli != "claude":'''
+kind = "own"
+why = "only Claude Code's and Codex's per-folder read denials have been checked; other tools get Unknown and a warning"
+count = 2
+
+[[allow]]
+file = "ccx/credential_guard.py"
+line = '''if cli != "codex":'''
+kind = "own"
+why = "only Claude Code's and Codex's per-folder read denials have been checked; other tools get Unknown and a warning"
+
+[[allow]]
+file = "ccx/credential_guard.py"
+line = '''if cli == "claude":'''
+kind = "own"
+why = "only Claude Code's and Codex's per-folder read denials have been checked; other tools get Unknown and a warning"
+
+[[allow]]
+file = "ccx/credential_guard.py"
+line = '''if cli == "codex":'''
+kind = "own"
+why = "only Claude Code's and Codex's per-folder read denials have been checked; other tools get Unknown and a warning"
+count = 2
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''"before": seen.get(resume_id) if cli == "codex" else None, **env_report}'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''elif agent == "codex":'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''elif cli == "claude":'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''elif cli == "codex" and extra:'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''elif cli == "codex" and oc.usage:'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''elif cli == "codex":'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''forking = to == "claude" and req.fork_lead and not session and i == 0'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if (_pv.get("agent", "claude") if _pv else req.to) == "claude":'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+count = 2
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if (prior_total and cli == "claude" and oc.usage and oc.cumulative_from and not recovered'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if agent != "codex" or not ("launch_canceled" in err.lower() or (_UAC_CODE.search(err) and _ENV_RE.search(err))):'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if agent_home and to in ("codex", "dsh"):'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if clean_home is not None and to in ("codex", "dsh"):'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if cli == "claude" and clean_claude:'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if cli == "claude" and not extra and "rate_limit_event" in so:'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if cli == "claude" and not extra and oc.usage:'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if cli == "claude" and not extra and req.mode == "read" and not reviewer and read_project_notes(cfg):'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if cli == "claude" and req.check and "--allowed-tools" in perm:'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if cli == "claude" and req.mode == "read":'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+count = 2
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if cli == "claude" and resume_id and not forking:'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if cli == "codex" and not switches["codex_memories"]:'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if cli == "codex" and switches["codex_lean_tools"] and req.mode != "read":'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if cli == "codex":'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+count = 2
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if extra and cli == "claude":'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if oc.kind == "quota" and cli == "codex" and to == "codex" and not extra                 and not req.ephemeral and req.caller != "ccx-review":'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if record.get("parallel_fork_turns") and any(a.get("agent") != "codex" for a in record["attempts"]):'''
+kind = "own"
+why = "fork_turns is a Codex setting (spawn_agent)"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if recovered and cli == "codex":'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if req.to == "codex" and not req.provider and not provider_of(cfg, req.to):'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if to == "claude" and not provider and (off := off_provider_lead(env, cfg)) is not None:'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if to == "claude" and not provider:'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if to == "claude":'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''kw = {"cache_ttl": ttl} if (cli == "claude" and not extra and reviewer and ttl in ("5m", "1h")) else {}'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''shown = shown_check if (cli == "claude" and chk["cmd"] == req.check) else chk["cmd"]'''
+kind = "own"
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+
+[[allow]]
+file = "ccx/leadmodel.py"
+line = '''if not choice or choice.get("agent") != "claude" or choice.get("band") != "easy":'''
+kind = "own"
+why = "the model parameter of Claude Code's own Agent tool"
+
+[[allow]]
+file = "ccx/leadmodel.py"
+line = '''return ["--model", model] if agent in ("claude", "codex") and model else []'''
+kind = "own"
+why = "the flag that starts a conversation on a model, checked with each lead's --help; dsh has none"
+
+[[allow]]
+file = "ccx/ledger.py"
+line = '''if a.get("agent") != "codex" or not sid or not u:'''
+kind = "own"
+why = "Codex reports usage as a running total per session"
+
+[[allow]]
+file = "ccx/prompts.py"
+line = '''return REVIEW_PERMISSION_CLAUDE if cli == "claude" else REVIEW_PERMISSION'''
+kind = "own"
+why = "the review permission wording differs for Claude Code (its tool names)"
+
+[[allow]]
+file = "ccx/quota.py"
+line = '''if ag == "claude" and not (cfg.get("quota") or {}).get("probe_claude", True):'''
+kind = "own"
+why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe)"
+
+[[allow]]
+file = "ccx/quota.py"
+line = '''if agent == "claude":'''
+kind = "own"
+why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe)"
+count = 2
+
+[[allow]]
+file = "ccx/quota.py"
+line = '''if cli == "claude":'''
+kind = "own"
+why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe)"
+
+[[allow]]
+file = "ccx/quota.py"
+line = '''rows = codex_readings(p=p, write_cache=write_cache) if agent == "codex" else claude_readings(p)'''
+kind = "own"
+why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe)"
+
+[[allow]]
+file = "ccx/quota.py"
+line = '''rs = _readings(p, "codex") if agent == "codex" else []'''
+kind = "own"
+why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe)"
+
+[[allow]]
+file = "ccx/recover.py"
+line = '''if cli == "claude" and u:'''
+kind = "own"
+why = "each tool's output and usage when a run is recovered"
+
+[[allow]]
+file = "ccx/recover.py"
+line = '''if cli == "claude":'''
+kind = "own"
+why = "each tool's output and usage when a run is recovered"
+
+[[allow]]
+file = "ccx/recover.py"
+line = '''if cli == "codex" and sid:'''
+kind = "own"
+why = "each tool's output and usage when a run is recovered"
+
+[[allow]]
+file = "ccx/report.py"
+line = '''"codex_credits": round(sum(by_stream[s]["ae"] for s in STREAMS if s[0] == "codex")'''
+kind = "own"
+why = "Codex's credits"
+
+[[allow]]
+file = "ccx/reqstats.py"
+line = '''if cli == "claude":'''
+kind = "own"
+why = "each tool's requests per run, from its own output"
+
+[[allow]]
+file = "ccx/reqstats.py"
+line = '''if cli == "codex":'''
+kind = "own"
+why = "each tool's requests per run, from its own output"
+
+[[allow]]
+file = "ccx/runners.py"
+line = '''if agent != "codex":'''
+kind = "own"
+why = "the session id is in a different event per tool (Codex's thread.started)"
+
+[[allow]]
+file = "ccx/runners.py"
+line = '''if agent == "codex" and ev.get("type") == "thread.started":'''
+kind = "own"
+why = "the session id is in a different event per tool (Codex's thread.started)"
+
+[[allow]]
+file = "ccx/setup.py"
+line = '''for a in ("claude", "codex") if a in agents and a not in _plugged() for line in plugin_manual(a)]]'''
+kind = "own"
+why = "the relayline plugin is published for Claude Code and Codex only"
+
+[[allow]]
+file = "ccx/setup.py"
+line = '''for a in ("claude", "codex"):'''
+kind = "own"
+why = "the relayline plugin is published for Claude Code and Codex only"
+
+[[allow]]
+file = "ccx/setup.py"
+line = '''todo = [a for a in ("claude", "codex") if a in agents and a not in have]'''
+kind = "own"
+why = "the relayline plugin is published for Claude Code and Codex only"
+
+[[allow]]
+file = "ccx/sync.py"
+line = '''"""The tools where the relayline plugin is enabled ("claude", "codex"). There the plugin brings the four'''
+kind = "own"
+why = "plugin and MCP wiring is written for Claude Code and Codex only (`claude mcp add`, Codex's config.toml); other tools are skipped"
+
+[[allow]]
+file = "ccx/sync.py"
+line = '''"env": {}, "targets": ["claude", "codex"]}'''
+kind = "own"
+why = "plugin and MCP wiring is written for Claude Code and Codex only (`claude mcp add`, Codex's config.toml); other tools are skipped"
+
+[[allow]]
+file = "ccx/sync.py"
+line = '''return {"servers": {k: {**v, "targets": v.get("targets", ["claude", "codex"])}'''
+kind = "own"
+why = "plugin and MCP wiring is written for Claude Code and Codex only (`claude mcp add`, Codex's config.toml); other tools are skipped"
+
+[[allow]]
+file = "ccx/sync.py"
+line = '''targets = s.get("targets", ["claude", "codex"])'''
+kind = "own"
+why = "plugin and MCP wiring is written for Claude Code and Codex only (`claude mcp add`, Codex's config.toml); other tools are skipped"
+
+[[allow]]
+file = "ccx/timeouts.py"
+line = '''elif agent == "claude" and kind == "assistant":'''
+kind = "own"
+why = "the last reply of a timed-out run, in each tool's own event shape"
+
+[[allow]]
+file = "ccx/timeouts.py"
+line = '''elif agent == "dsh" and kind in ("text", "final"):'''
+kind = "own"
+why = "the last reply of a timed-out run, in each tool's own event shape"
+
+[[allow]]
+file = "ccx/timeouts.py"
+line = '''elif agent == "gemini" and kind == "message" and ev.get("role") == "assistant":'''
+kind = "own"
+why = "the last reply of a timed-out run, in each tool's own event shape"
+
+[[allow]]
+file = "ccx/timeouts.py"
+line = '''elif agent == "gemini" and kind == "message":'''
+kind = "own"
+why = "the last reply of a timed-out run, in each tool's own event shape"
+
+[[allow]]
+file = "ccx/timeouts.py"
+line = '''if agent == "codex" and kind == "item.completed":'''
+kind = "own"
+why = "the last reply of a timed-out run, in each tool's own event shape"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''("w_env_codex_noerr" if agent == "codex" else "w_env_noerr"))'''
+kind = "own"
+why = "the wording of Codex's Windows sandbox error"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''quota.claude_readings(rd.p) if agent == "claude" else [])'''
+kind = "own"
+why = "each tool's quota readings (two readers)"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''readings = (_codex_rates(rd) if agent == "codex" else'''
+kind = "own"
+why = "each tool's quota readings (two readers)"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''why = (("w_env_codex" if agent == "codex" else "w_env") if err else'''
+kind = "own"
+why = "the wording of Codex's Windows sandbox error"
+
+[[allow]]
+file = "ccx/wake.py"
+line = '''if c == "codex" or c.endswith("-codex"):'''
+kind = "own"
+why = "how Claude Code's inbox and Codex sessions are named"
+
+[[allow]]
+file = "ccx/commands/relay.py"
+line = '''capture.add_argument("--source", choices=("claude", "codex"), default="claude")'''
+kind = "relay"
+why = "the quota relay works for Claude Code and Codex only (#1199)"
+
+[[allow]]
+file = "ccx/commands/relay.py"
+line = '''cont.add_argument("--to", required=True, choices=("codex", "claude"))'''
+kind = "relay"
+why = "the quota relay works for Claude Code and Codex only (#1199)"
+
+[[allow]]
+file = "ccx/daily_quota.py"
+line = '''to = "claude" if frm == "codex" else "codex" if frm == "claude" else "?"'''
+kind = "relay"
+why = "the quota relay's other side: Claude Code and Codex only (#1199)"
+
+[[allow]]
+file = "ccx/relay.py"
+line = '''argv = (bin_argv(target) + (["exec", "--json", "--sandbox", "workspace-write", "-"] if target == "codex"'''
+kind = "relay"
+why = "the quota relay starts Claude Code or Codex with their own flags (#1199)"
+
+[[allow]]
+file = "ccx/relay.py"
+line = '''env = off_provider_lead(before, cfg) if target == "claude" else None'''
+kind = "relay"
+why = "the quota relay starts Claude Code or Codex with their own flags (#1199)"
+
+[[allow]]
+file = "ccx/relay.py"
+line = '''if target == "claude":'''
+kind = "relay"
+why = "the quota relay starts Claude Code or Codex with their own flags (#1199)"
+
+[[allow]]
+file = "ccx/relay_hint.py"
+line = '''if me not in ("claude", "codex"):'''
+kind = "relay"
+why = "the quota relay: Claude Code and Codex only (#1199)"
+
+[[allow]]
+file = "ccx/relay_hint.py"
+line = '''if packet.get("source") == me or packet.get("source") not in ("claude", "codex"):'''
+kind = "relay"
+why = "the quota relay: Claude Code and Codex only (#1199)"
+
+[[allow]]
+file = "ccx/relay_state.py"
+line = '''("codex" if source == "claude" else "claude") +'''
+kind = "relay"
+why = "the quota relay: Claude Code and Codex only (#1199)"
+
+[[allow]]
+file = "ccx/relay_usage.py"
+line = '''if target == "codex":'''
+kind = "relay"
+why = "the quota relay: Claude Code and Codex only (#1199)"
+
+[[allow]]
+file = "ccx/demo.py"
+line = '''"roles": ["claude", "codex", "deepseek"],'''
+kind = "demo"
+why = "made-up demo conversation for `ccx ui --demo`"
+
+[[allow]]
+file = "ccx/demo.py"
+line = '''("claude", "codex", "A code means a lookup table in the form, which is what we wanted to avoid."),'''
+kind = "demo"
+why = "made-up demo conversation for `ccx ui --demo`"
+
+[[allow]]
+file = "ccx/demo.py"
+line = '''("claude", "codex", "Then the API has to answer 422 with a reason the form can show."),'''
+kind = "demo"
+why = "made-up demo conversation for `ccx ui --demo`"
+
+[[allow]]
+file = "ccx/demo.py"
+line = '''("codex", "claude", "Agreed on 422, but the reason should be a code, not English text."),'''
+kind = "demo"
+why = "made-up demo conversation for `ccx ui --demo`"
+
+[[allow]]
+file = "ccx/demo.py"
+line = '''("codex", "claude", "Both: a code plus a default message `<OrderForm>` can show. Who owns the table?")]'''
+kind = "demo"
+why = "made-up demo conversation for `ccx ui --demo`"
+
+[[allow]]
+file = "ccx/demo.py"
+line = '''("codex", "claude", "The API: the form can't know the expiry. Keep `<OrderForm>` dumb."),'''
+kind = "demo"
+why = "made-up demo conversation for `ccx ui --demo`"
+
+[[allow]]
+file = "ccx/demo.py"
+line = '''board.post(docs, "claude", "codex", "Link check is done and the install guide is clean; I'm moving on to the "'''
+kind = "demo"
+why = "made-up demo conversation for `ccx ui --demo`"
+
+[[allow]]
+file = "ccx/demo.py"
+line = '''turns = [("claude", "codex", "Should `<OrderForm>` validate the discount code itself, or leave it to the API?"),'''
+kind = "demo"
+why = "made-up demo conversation for `ccx ui --demo`"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''if rec.get("to") == "claude":'''
+kind = "demo"
+why = "the demo page's made-up records"
+
+[[allow]]
+file = "ccx/ability.py"
+line = '''ALIASES = {"anthropic": "claude", "openai": "codex", "google": "gemini", "dsh": "deepseek"}'''
+kind = "later"
+why = "ability rows are kept under these tool names (the seed file's keys); could be made from each adapter's vendor, which changes the stored keys: not done here"
+
+[[allow]]
+file = "ccx/board.py"
+line = '''VENDORS = ("claude", "codex", "deepseek")'''
+kind = "later"
+why = "the board's readers and writers by vendor; a new tool that can lead would need its vendor here (no tool other than these leads today)"
+
+[[allow]]
+file = "ccx/commands/common.py"
+line = '''default_effort = "default" if agent == "gemini" else "medium"'''
+kind = "later"
+why = "Gemini CLI takes no effort flag, so its default effort is spelled \"default\" (#1204 comment); an adapter field could say so"
+
+[[allow]]
+file = "ccx/commands/delegation.py"
+line = '''effort = "default" if to == "gemini" else "low"'''
+kind = "later"
+why = "Gemini CLI takes no effort flag (same as commands/common.py default_effort)"
+
+[[allow]]
+file = "ccx/quota.py"
+line = '''for ag in ("claude", "codex")}}'''
+kind = "later"
+why = "as above, the freshness of those readings"
+
+[[allow]]
+file = "ccx/quota.py"
+line = '''for agent in ("codex", "claude"):'''
+kind = "later"
+why = "the subscription pressure of the two tools whose quota ccx reads; could loop over quota_readable adapters (same two today)"
+
+[[allow]]
+file = "ccx/archive.py"
+line = '''elif agent == "claude" and original:'''
+kind = "step4"
+why = "archives a finished run's session with that tool's own command or folder; moves to the `sessions` adapter field (#1199 step 4)"
+
+[[allow]]
+file = "ccx/archive.py"
+line = '''elif agent == "claude":'''
+kind = "step4"
+why = "archives a finished run's session with that tool's own command or folder; moves to the `sessions` adapter field (#1199 step 4)"
+
+[[allow]]
+file = "ccx/archive.py"
+line = '''elif agent == "dsh":'''
+kind = "step4"
+why = "archives a finished run's session with that tool's own command or folder; moves to the `sessions` adapter field (#1199 step 4)"
+count = 2
+
+[[allow]]
+file = "ccx/archive.py"
+line = '''if agent == "codex":'''
+kind = "step4"
+why = "archives a finished run's session with that tool's own command or folder; moves to the `sessions` adapter field (#1199 step 4)"
+count = 2
+
+[[allow]]
+file = "ccx/commands/board.py"
+line = '''if lead and agent == "claude" and not minimal:'''
+kind = "step4"
+why = "the long-conversation hint reads Claude Code's own conversation file (turn_hook); step 4"
+
+[[allow]]
+file = "ccx/commands/board.py"
+line = '''pk.add_argument("agent", choices=["claude", "codex", "deepseek", "dsh"])'''
+kind = "step4"
+why = "`ccx peek` reads that tool's open session; its choices follow the `sessions` field in step 4 (no choice is removed)"
+
+[[allow]]
+file = "ccx/commands/delegation.py"
+line = '''if last.get("session_id") and last["to"] in ("claude", "codex"):'''
+kind = "step4"
+why = "reads what a quota-stopped session had got to from its session file; step 4"
+
+[[allow]]
+file = "ccx/commands/memory.py"
+line = '''SHOWN_AT_START = ("claude", "codex", "any")'''
+kind = "step4"
+why = "the tools whose session start loads the handoff (start_hook); this file is changed in step 4"
+
+[[allow]]
+file = "ccx/commands/memory.py"
+line = '''d = transcript.read_codex(f) if agent == "codex" else transcript.read_claude(f)'''
+kind = "step4"
+why = "handoff --from-transcript and memory suggest read Claude Code's or Codex's own conversation; step 4 (`sessions` field), no choice removed"
+
+[[allow]]
+file = "ccx/commands/memory.py"
+line = '''ho.add_argument("--from-transcript", choices=["claude", "codex"],'''
+kind = "step4"
+why = "handoff --from-transcript and memory suggest read Claude Code's or Codex's own conversation; step 4 (`sessions` field), no choice removed"
+
+[[allow]]
+file = "ccx/commands/memory.py"
+line = '''if agent == "codex":'''
+kind = "step4"
+why = "handoff --from-transcript and memory suggest read Claude Code's or Codex's own conversation; step 4 (`sessions` field), no choice removed"
+
+[[allow]]
+file = "ccx/commands/memory.py"
+line = '''if agent not in ("claude", "codex"):'''
+kind = "step4"
+why = "handoff --from-transcript and memory suggest read Claude Code's or Codex's own conversation; step 4 (`sessions` field), no choice removed"
+
+[[allow]]
+file = "ccx/commands/memory.py"
+line = '''sg.add_argument("--from-transcript", choices=["claude", "codex"])'''
+kind = "step4"
+why = "handoff --from-transcript and memory suggest read Claude Code's or Codex's own conversation; step 4 (`sessions` field), no choice removed"
+
+[[allow]]
+file = "ccx/commands/memory.py"
+line = '''sid = f.stem if agent == "claude" else ""'''
+kind = "step4"
+why = "handoff --from-transcript and memory suggest read Claude Code's or Codex's own conversation; step 4 (`sessions` field), no choice removed"
+
+[[allow]]
+file = "ccx/context.py"
+line = '''if agent != "claude" or not hook_input.get("transcript_path") or _in_subagent():'''
+kind = "step4"
+why = "the per-turn hint and the lead's context read that tool's own conversation file; step 4 (turn_hook / sessions)"
+
+[[allow]]
+file = "ccx/context.py"
+line = '''if agent == "claude":'''
+kind = "step4"
+why = "the per-turn hint and the lead's context read that tool's own conversation file; step 4 (turn_hook / sessions)"
+
+[[allow]]
+file = "ccx/context.py"
+line = '''if agent == "codex":'''
+kind = "step4"
+why = "the per-turn hint and the lead's context read that tool's own conversation file; step 4 (turn_hook / sessions)"
+
+[[allow]]
+file = "ccx/context_share.py"
+line = '''def turn_delta(p, root: Path, reader: str, others=("claude", "codex", "deepseek")) -> str:'''
+kind = "step4"
+why = "the shared working context reads each tool's own session files; step 4 (`sessions` field)"
+
+[[allow]]
+file = "ccx/context_share.py"
+line = '''if agent == "claude" and session:'''
+kind = "step4"
+why = "the shared working context reads each tool's own session files; step 4 (`sessions` field)"
+
+[[allow]]
+file = "ccx/context_share.py"
+line = '''if agent == "claude":'''
+kind = "step4"
+why = "the shared working context reads each tool's own session files; step 4 (`sessions` field)"
+
+[[allow]]
+file = "ccx/context_share.py"
+line = '''if agent == "codex":'''
+kind = "step4"
+why = "the shared working context reads each tool's own session files; step 4 (`sessions` field)"
+
+[[allow]]
+file = "ccx/context_share.py"
+line = '''if agent in ("claude", "codex"):'''
+kind = "step4"
+why = "the shared working context reads each tool's own session files; step 4 (`sessions` field)"
+count = 2
+
+[[allow]]
+file = "ccx/context_share.py"
+line = '''if caller not in ("claude", "codex", "deepseek"):'''
+kind = "step4"
+why = "the shared working context reads each tool's own session files; step 4 (`sessions` field)"
+
+[[allow]]
+file = "ccx/context_share.py"
+line = '''parse = events_codex_text if agent == "codex" else events_claude_text'''
+kind = "step4"
+why = "the shared working context reads each tool's own session files; step 4 (`sessions` field)"
+
+[[allow]]
+file = "ccx/delegate.py"
+line = '''if cli not in ("codex", "claude"):'''
+kind = "step4"
+why = "a running sub-agent's own sub-agents' spend: only these two can be read (live_cost); step 4 makes it ask the adapter"
+
+[[allow]]
+file = "ccx/leadcost.py"
+line = '''breaks, model = (_claude_breaks if agent == "claude" else _codex_breaks)(evs)'''
+kind = "step4"
+why = "reads the lead's own conversation to price its turns; step 4"
+
+[[allow]]
+file = "ccx/leadcost.py"
+line = '''if agent != "claude":'''
+kind = "step4"
+why = "reads the lead's own conversation to price its turns; step 4"
+
+[[allow]]
+file = "ccx/leadcost.py"
+line = '''if agent == "claude":'''
+kind = "step4"
+why = "reads the lead's own conversation to price its turns; step 4"
+count = 2
+
+[[allow]]
+file = "ccx/leadcost.py"
+line = '''parts, measured, model = (_claude_parts if agent == "claude" else _codex_parts)(evs)'''
+kind = "step4"
+why = "reads the lead's own conversation to price its turns; step 4"
+
+[[allow]]
+file = "ccx/memsuggest.py"
+line = '''d = (read_claude if agent == "claude" else read_codex)(path)'''
+kind = "step4"
+why = "reads Claude Code's or Codex's conversation; step 4"
+
+[[allow]]
+file = "ccx/plan.py"
+line = '''build_agent = "codex" if caller != "codex" else "claude"'''
+kind = "step4"
+why = "plan.py is changed in step 4 (#1199 plan, part 1: a list like agents.NAMES, and the default other side)"
+
+[[allow]]
+file = "ccx/plan.py"
+line = '''if spec["agent"] in ("codex", "claude", "gemini", "dsh") and learn.is_unavailable(p, spec["agent"], spec["model"]):'''
+kind = "step4"
+why = "plan.py is changed in step 4 (#1199 plan, part 1: a list like agents.NAMES, and the default other side)"
+
+[[allow]]
+file = "ccx/report.py"
+line = '''if caller in ("claude", "codex") and ok:'''
+kind = "step4"
+why = "what the lead would have spent doing it itself needs its own usage (lead_events); step 4"
+
+[[allow]]
+file = "ccx/self_first.py"
+line = '''if ctx is None and lead in ("claude", "codex", "dsh"):'''
+kind = "step4"
+why = "context.lead_now reads only these leads' sessions; step 4 (#1245 comment)"
+
+[[allow]]
+file = "ccx/setup.py"
+line = '''d = (read_claude if agent == "claude" else read_codex)(f)'''
+kind = "step4"
+why = "the first-run notes scan reads Claude Code's or Codex's sessions; step 4"
+
+[[allow]]
+file = "ccx/tokenflow.py"
+line = '''LEAD_AGENTS = {"claude": "claude", "codex": "codex", "anthropic": "claude", "openai": "codex"}'''
+kind = "step4"
+why = "where the lead's tokens went, read from its own conversation; step 4"
+
+[[allow]]
+file = "ccx/tokenflow.py"
+line = '''if a.get("agent") == "claude" and a.get("session_id") and _SID.fullmatch(str(a["session_id"]))})'''
+kind = "step4"
+why = "where the lead's tokens went, read from its own conversation; step 4"
+
+[[allow]]
+file = "ccx/tokenflow.py"
+line = '''if agent == "claude":'''
+kind = "step4"
+why = "where the lead's tokens went, read from its own conversation; step 4"
+
+[[allow]]
+file = "ccx/tokenflow.py"
+line = '''if agent not in ("claude", "codex") or not _SID.fullmatch(session or ""):'''
+kind = "step4"
+why = "where the lead's tokens went, read from its own conversation; step 4"
+
+[[allow]]
+file = "ccx/transcript.py"
+line = '''if agent == "codex":'''
+kind = "step4"
+why = "reads Claude Code's or Codex's conversation file; step 4"
+
+[[allow]]
+file = "ccx/trial.py"
+line = '''evs = (usage.claude_events(start_ts, subs, skipped=skipped, memo=memo) if agent == "claude"'''
+kind = "step4"
+why = "the lead's own usage for a trial, read from its conversation; step 4"
+
+[[allow]]
+file = "ccx/trial.py"
+line = '''if session and n == 0 and agent != "claude" and not usage.has_codex_session(session, compressed):'''
+kind = "step4"
+why = "the lead's own usage for a trial, read from its conversation; step 4"
+
+[[allow]]
+file = "ccx/trial.py"
+line = '''if why is None and session and agent == "claude" and not usage.session_files(session):'''
+kind = "step4"
+why = "the lead's own usage for a trial, read from its conversation; step 4"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''LEAD_NAMES = ("claude", "codex", "dsh")'''
+kind = "step4"
+why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''elif agent == "claude":'''
+kind = "step4"
+why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''elif agent == "codex" and (e.get("payload") or {}).get("type") == "user_message":'''
+kind = "step4"
+why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''for agent in ([caller] if caller in ("claude", "codex") else []) + ["claude", "codex"]:'''
+kind = "step4"
+why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''if agent == "claude" and e.get("type") == "user" and not e.get("isSidechain"):'''
+kind = "step4"
+why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''if agent == "codex":'''
+kind = "step4"
+why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+count = 2
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''if by not in ("claude", "codex") or "--cwd" not in argv:'''
+kind = "step4"
+why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''if cli in ("codex", "claude") and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid):'''
+kind = "step4"
+why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''if sid and cli in ("codex", "claude"):'''
+kind = "step4"
+why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''model = _last_model(f) if agent == "claude" else ""'''
+kind = "step4"
+why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''return {"agent": caller if caller in ("claude", "codex") else None, "model": "", "title": ""}'''
+kind = "step4"
+why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''st = rd.lines(f, _fold_codex, {"tokens": 0}) if cli == "codex" else \'''
+kind = "step4"
+why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+
+[[allow]]
+file = "ccx/ui.py"
+line = '''{"agent": first.get("caller") if first.get("caller") in ("claude", "codex") else None, "model": "", "title": ""}'''
+kind = "step4"
+why = "the page reads that tool's own session files (lead names, models, live runs); step 4"
+
+[[allow]]
+file = "ccx/usage.py"
+line = '''evs = claude_events(start, exclude) if agent == "claude" else codex_events(start, exclude)[0]'''
+kind = "step4"
+why = "the lead's usage from its own conversation (lead_events); step 4"
+
+[[allow]]
+file = "ccx/user_words.py"
+line = '''elif req.caller == "claude":'''
+kind = "step4"
+why = "the lead's latest message, read from Claude Code's conversation; step 4"

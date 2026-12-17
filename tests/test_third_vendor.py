@@ -121,6 +121,27 @@ def test_agents_lists_it_and_what_it_cannot_do(box):
     assert ex["unavailable"] == ["lead", "quota"]
 
 
+def test_auto_picks_it_only_when_no_tool_whose_quota_ccx_reads_is_installed(box):
+    """The rule #1199 set for Gemini CLI holds for any new tool: `--to auto` uses it by itself only when Codex and
+    Claude Code are both absent; next to Codex it is named with --to (or a role)."""
+    alone = box.json("route", "implement parser")
+    assert alone["quota_routing"]["candidates"] == ["example"], alone["quota_routing"]
+    assert "only example installed" in alone["auto_note"]
+    beside = box.json("route", "implement parser", have=("codex", "example"))
+    assert beside["quota_routing"]["candidates"] == ["codex"], beside["quota_routing"]
+    assert "--to example" in json.dumps(beside), beside.get("auto_note")
+
+
+def test_doctor_does_not_fail_for_the_official_tools_it_does_not_need(box):
+    r = box.ccx("doctor", have=("example",))
+    rows = [x for x in r.stdout.splitlines() if " CLI" in x.split("  ")[0]]
+    assert any(x.startswith("example CLI (optional)") and "example 1.4.0" in x for x in rows), r.stdout
+    for official in ("claude", "codex"):
+        row = [x for x in rows if x.startswith(f"{official} CLI")]
+        assert row and "FAIL" not in row[0] and "not needed while example can take the work" in row[0], r.stdout
+    assert "install the" not in r.stdout
+
+
 def test_a_role_that_names_it_is_used(box):
     r = box.ccx("roles", "set", "build", "example:ex-t3:default")
     assert r.returncode == 0, r.stdout + r.stderr
