@@ -1040,7 +1040,7 @@ model slug from `agy models`, then `ccx run "task" --to antigravity --model <slu
 `--model`, add `antigravity = { model = "<slug>", effort = "default" }` rows under `[tiers.T1]` .. `[tiers.T4]` in your
 own tiers.toml. Until then ccx does not pick it on its own (`ccx way`, `ccx discuss`, the `other` role, `ccx
 selftest`); with a T1 row alone it may be asked to review and `ccx selftest` runs it, nothing more. Naming it (`--to`, `--with`, a role) without a
-model says what to add. ccx looks for the program `agy` only, never an `antigravity` command (which may be the
+model says what to add. Naming an agent task-routing has no price rows for (this one, and `dsh`, whose models are rated under another name) together with a difficulty (`--b`, the rubric flags or `--minutes`) runs it on the tier that difficulty maps to in the `[cold_start]` bands (read whether or not `routing.cold_start` is on; provisional bounds, see below), with the model `[tiers]` gives it there; `route.unrated` says so. When it has none for that tier, the nearest tier that has a model is used; `security.allowed_models` still limits the model (a tier whose model it leaves out is skipped; none left: refused, exit code 3). ccx looks for the program `agy` only, never an `antigravity` command (which may be the
 IDE's launcher). A read run passes `--mode plan --sandbox` (plan is not a
 read-only guarantee, and ccx does not check whether a read run changed files). A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
 `--dangerously-skip-permissions` approves everything. `auto` needs the CLI's terminal sandbox and a personal account,
@@ -1199,7 +1199,7 @@ yet of this kind of work for any candidate vendor, so its pick would rest on pri
 `read`, `research`, `write`; a kind with no row uses `default`), difficulty b at most the bound gives that tier, above
 every bound T4. The table names tiers, never a vendor: the vendor is still task-routing's pick, and its model and
 effort for that tier come from `[tiers]`. Escalation then climbs only the same vendor's next tiers (from T4 there is
-none), not the cross-vendor rungs task-routing's own ladder may hold. The shipped bounds are provisional, not measured.
+none), not the cross-vendor rungs task-routing's own ladder may hold. The shipped bounds are provisional, not measured. The same bands are read, with the switch off, for one other purpose: the tier of a named agent task-routing has no price rows for (#1235, see Antigravity CLI).
 
 "No history" is per kind of work and candidate vendor (#437): each learned outcome now also records its kind
 (`kind_counts` {kind: {rung: n}} in the routing state, and `kind` on the outcome; only added, the skill's `counts`

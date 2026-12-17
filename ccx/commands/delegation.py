@@ -619,7 +619,7 @@ def _cmd_run(a) -> int:
         res = {"role": role, "role_receipt": role_line, **res}
     if prev:
         res["continued_from"] = prev          # same sub-session: it remembers the earlier task(s)
-    res["route"] = {k: v for k, v in route.items() if k in ROUTE_KEYS}
+    res["route"] = _shown_route(route)
     if proj:
         res["project"] = {k: proj[k] for k in ("name", "path", "approval_rules") if proj.get(k)}
     if auto:
@@ -644,6 +644,13 @@ ROUTE_KEYS = ("source", "b", "rung", "p", "chain_p", "tier", "stale", "mode", "t
               "strict_escalate", "self_first", "cold_start")
 
 
+def _shown_route(route: dict) -> dict:
+    """The route keys a run result shows. `unrated` only for a named agent that task-routing has no price rows for
+    (#1235: source "tier"); the `--to auto` line of #1227 (source "keywords") is not shown here, as before."""
+    keys = ROUTE_KEYS + (("unrated",) if route.get("source") == "tier" else ())
+    return {k: v for k, v in route.items() if k in keys}
+
+
 def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     """`ccx run --dry-run` (#379): the rungs a run would try, the first one, and why; nothing starts, nothing is
     written to the ledger. The same steps as run() (delegate.first_plan), so the first rung is the run's."""
@@ -662,7 +669,7 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
           **({"model_allowlist": req.allowlist_note} if req.allowlist_note is not None else {}),
           # #1060: only with a cap and a rung that has no price (without: no such key, the output as before)
           **({"max_usd_unpriced": unpriced} if unpriced else {}),
-          "route": {k: v for k, v in route.items() if k in ROUTE_KEYS},
+          "route": _shown_route(route),
           "hint": "nothing ran; run the same command without --dry-run to delegate it"})
     human_tail([f"Rung: {reasons_text(why)}", "Cost: $0 (dry run, nothing ran)",
                 *([f"Cap: {unpriced['note']}"] if unpriced else []),
@@ -1369,7 +1376,8 @@ def _route_summary(out: dict) -> list[str]:
     else:
         nxt = f"ccx run --tier {tier} \"<the task>\""
     return ([f"Tier: {tier} ({label})" + (f": {why}" if why else "")] + ([out["auto_note"]] if out.get("auto_note")
-                                                                         else []) + [f"Next: {nxt}"])
+                                                                         else [])
+            + ([out["unrated"]] if out.get("unrated") and out.get("source") == "tier" else []) + [f"Next: {nxt}"])
 
 
 @quota.reading_scope()
