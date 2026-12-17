@@ -482,11 +482,17 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         add("hub layout", "FAIL", str(e))
 
     from .agents import all_adapters
+    # ccx needs at least one installed tool that takes work (#1199). With none, each official one is a FAIL to install,
+    # as before; with one, a missing official tool is optional like the rest, and the row says so.
+    workers = [ad.display() for ad in all_adapters() if ad.can_work and find_bin(ad.name)]
     for ad in all_adapters():
         agent, official = ad.name, ad.support == "official"
         if not find_bin(agent):
-            if official:                       # the two official agents are expected; the rest are optional
+            if official and not workers:       # the official agents are expected when nothing else can take work
                 add(f"{agent} CLI", "FAIL", "not on PATH")
+            elif official:
+                add(f"{agent} CLI (optional)", "info", f"not on PATH; not needed while {', '.join(workers)} can "
+                    "take the work (install it to use it too)")
             continue
         rc, out = _run([*bin_argv(agent), "--version"])
         ver = out.splitlines()[0] if out else ""
