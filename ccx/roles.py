@@ -6,6 +6,7 @@ import re
 import tomllib
 from pathlib import Path
 
+from . import printed
 from .config import DEFAULT_TIERS, ROLE_DEFAULTS, Paths, _deep_merge, load_config
 from .rungs import EFFORT_NAMES, split_rung
 
@@ -223,7 +224,46 @@ def set_role(p: Paths, cwd: Path, name: str, value: str | None, *, project: bool
     if value is not None or path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(result.encode("utf-8"))
-    return {"role": name, "value": value, "source": str(path)}
+    return {"role": name, "value": value, "source": str(path),
+            **_told(p, name, value, (data.get("roles") or {}).get(name), cwd, project)}
+
+
+def _told(p: Paths, name: str, value: str | None, before, cwd: Path, project: bool) -> dict:
+    """What the person should hear after `ccx roles set` / `unset` (#1310): where it holds, how to see it and how to take
+    it back (the value it replaced, when there was one). A project's file comes with the repository, so what it holds is
+    passed on only when it is a role assignment, not any words."""
+    def said(v) -> bool:
+        try:
+            cfg = load_config(p)
+        except (OSError, ValueError):       # `unset` does not need the settings: only a provider of one's own does here
+            cfg = {}
+        try:
+            return len(v) <= 200 and bool(parse(v, cfg))
+        except (TypeError, ValueError):
+            return False
+    flag = " --project" if project else ""
+    out = {"applies_to": "this project only, so run `see` and `undo` in it (without `--project`: all projects)" if project else
+           "all projects without a role of their own by this name (with `--project`: this project only)",
+           "see": "ccx roles"}
+    if before is not None and before == value:
+        out["unchanged"] = f"it was set to this already; `ccx roles unset {name}{flag}` removes it"
+    elif before is not None:
+        if said(before):
+            out["before"] = before
+            out["undo"] = f"ccx roles set {name} {before if printed.word(before) == before else '<before>'}{flag}"
+        else:
+            out["note"] = "it replaced a value that is not a role assignment (not shown); ccx keeps no copy of it"
+    elif value is not None:
+        out["undo"] = f"ccx roles unset {name}{flag}"
+    if not project:
+        try:
+            own = _read(project_root(cwd) / ".ccx" / "roles.toml").get("roles")
+        except (OSError, ValueError):       # a broken project file: `ccx roles` says so; this one is already stored
+            own = None
+        own = own.get(name) if isinstance(own, dict) else None
+        if own != value and said(own):
+            out["wins_here"] = f"this project sets {name} to {own} itself, and that wins here"
+    return out
 
 
 def apply_defaults(args, role: dict) -> None:
