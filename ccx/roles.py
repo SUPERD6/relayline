@@ -6,6 +6,7 @@ import re
 import tomllib
 from pathlib import Path
 
+from . import printed
 from .config import DEFAULT_TIERS, ROLE_DEFAULTS, Paths, _deep_merge, load_config
 from .rungs import EFFORT_NAMES, split_rung
 
@@ -223,7 +224,32 @@ def set_role(p: Paths, cwd: Path, name: str, value: str | None, *, project: bool
     if value is not None or path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(result.encode("utf-8"))
-    return {"role": name, "value": value, "source": str(path)}
+    return {"role": name, "value": value, "source": str(path),
+            **_told(name, value, (data.get("roles") or {}).get(name), cwd, project)}
+
+
+def _told(name: str, value: str | None, before, cwd: Path, project: bool) -> dict:
+    """What the person should hear after `ccx roles set` / `unset` (#1310): where it holds, how to see it and how to take
+    it back (the value it replaced, when there was one)."""
+    flag = " --project" if project else ""
+    out = {"applies_to": "this project only (without `--project`: all projects)" if project else
+           "all projects without a role of their own by this name (with `--project`: this project only)",
+           "see": "ccx roles"}
+    if isinstance(before, str) and before != value:
+        out["before"] = before
+        out["undo"] = f"ccx roles set {name} {before}{flag}" if printed.word(before) == before else \
+            f"ccx roles set {name} <before>{flag}"
+    elif value is not None:
+        out["undo"] = f"ccx roles unset {name}{flag}"
+    if not project:
+        try:
+            own = _read(project_root(cwd) / ".ccx" / "roles.toml").get("roles")
+        except (OSError, ValueError):       # a broken project file: `ccx roles` says so; this one is already stored
+            own = None
+        own = own.get(name) if isinstance(own, dict) else None
+        if isinstance(own, str) and own != value:
+            out["wins_here"] = f"this project sets {name} to {own} itself, and that wins here"
+    return out
 
 
 def apply_defaults(args, role: dict) -> None:

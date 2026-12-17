@@ -148,6 +148,37 @@ class TestRoleCommands(Env):
         assert result.returncode == 0 and len(json.loads(result.stdout)["roles"]) == 1
         assert "ccx roles set" not in result.stderr
 
+    def test_set_says_where_it_holds_how_to_see_it_and_how_to_undo_it(self):
+        """An assistant that did not open the skill stored it without saying how to take it back (#1310)."""
+        out = self.json("roles", "set", "review", "claude:auto")
+        assert (out["role"], out["value"]) == ("review", "claude:auto") and Path(out["source"]).exists()
+        assert out["applies_to"].startswith("all projects") and "--project" in out["applies_to"]
+        assert (out["see"], out["undo"]) == ("ccx roles", "ccx roles unset review")
+        assert "before" not in out
+        out = self.json("roles", "set", "review", "codex:gpt-6.1-sol:auto")          # it replaced one: undo puts it back
+        assert (out["before"], out["undo"]) == ("claude:auto", "ccx roles set review claude:auto")
+        out = self.json("roles", "set", "review", "codex:gpt-6.1-sol:auto")          # nothing to take back
+        assert "before" not in out and out["undo"] == "ccx roles unset review"
+        out = self.json("roles", "set", "review", "claude:auto", "--project")
+        assert out["applies_to"].startswith("this project only")
+        assert out["undo"] == "ccx roles unset review --project"
+        out = self.json("roles", "unset", "review", "--project")
+        assert out["value"] is None and out["undo"] == "ccx roles set review claude:auto --project"
+        out = self.json("roles", "unset", "review", "--project")                     # there was none
+        assert "undo" not in out
+
+    def test_set_names_this_project_s_own_role_that_wins_here(self):
+        self.json("roles", "set", "review", "claude:auto", "--project")
+        out = self.json("roles", "set", "review", "codex:gpt-6.1-sol:auto")
+        assert "claude:auto" in out["wins_here"] and "this project" in out["wins_here"]
+
+    def test_a_broken_project_file_does_not_fail_a_global_role_that_was_stored(self):
+        (self.work / ".ccx").mkdir(exist_ok=True)
+        for broken in ("[roles\nreview = ", "roles = 5\n"):
+            (self.work / ".ccx" / "roles.toml").write_text(broken, encoding="utf-8")
+            out = self.json("roles", "set", "review", "claude:auto")
+            assert out["value"] == "claude:auto" and "wins_here" not in out
+
     def test_other_uses_ready_build_vendor_instead_of_unlogged_reviewer(self):
         from ccx.agents import cache_login
         cache_login(Paths(self.hub), "claude", False)
