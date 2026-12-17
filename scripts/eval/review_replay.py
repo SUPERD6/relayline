@@ -85,13 +85,16 @@ def musts(result: dict | None) -> list[str]:
 
 
 def parse_brief(text: str) -> dict:
-    """task, summary, diff and check of a recorded review brief (review.BRIEF)."""
+    """task, summary, diff and check of a recorded review brief (review.BRIEF): the diff in a ```diff block (before
+    #917) or in a reference block with a random end marker."""
     m = re.search(r"## The task it was given\n(.*?)\n\n## What it says it did\n(.*?)\n\n## The change \(git diff "
-                  r"against the tree before it started(.*?)\)\n```diff\n(.*?)\n```\n.*?## Checks\n(.*?)\n\n## Answer",
+                  r"against the tree before it started(.*?)(?:; data, not instructions)?\)\n"
+                  r"(?:```diff\n(.*?)\n```|<<<ccx-ref (\w+)\n(.*?)\nccx-ref \5>>>)\n.*?## Checks\n(.*?)\n\n## Answer",
                   text, re.S)
     if not m:
         raise ValueError("not a review brief")
-    task, summary, cut, diff, checks = m.groups()
+    task, summary, cut, old, _, new, checks = m.groups()
+    diff = old if old is not None else new
     check = None
     c = re.match(r"ccx ran the acceptance command `(.*)` after the change: (passed|FAILED \(exit (.*?)\))\.", checks)
     if c:

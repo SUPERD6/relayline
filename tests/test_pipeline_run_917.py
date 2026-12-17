@@ -4,13 +4,18 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from ccx import pipeline, ways  # noqa: E402
 from ccx.config import Paths  # noqa: E402
+from ccx.leadview import receipt_headline  # noqa: E402
+from ccx.delegate import compact  # noqa: E402
 from test_ways import WayEnv  # noqa: E402
 
 LONG = "change x to 2. " + "Every word of this task matters. " * 80        # over review.TASK_IN_BRIEF (2000)
@@ -72,6 +77,17 @@ class TestRun(Base):
         self.assertTrue((self.hub / "ccx" / "ways" / out["pipeline"] / "pipeline.json").exists())
         self.assertNotIn("pays_per_token", json.dumps(out["lineup"]))     # none of these pays per token
         self.assertIn("from default: another vendor than the lead (claude)", self.stderr)
+        self.assertIn("nothing", out["stages"][2]["executed"])
+        self.assertIn("review pass, nothing executed", pipeline.receipt_lines(out)[3])
+        self.assertNotIn("executed", out["stages"][1])
+
+    def test_the_diff_is_also_in_a_reference_block_as_the_plan_says(self):
+        self.go("change x to 2")
+        review = next(x for x in self.prompts("claude") if "[ccx review" in x)
+        change = review.split("## The change", 1)[1]
+        tag = change.split("<<<ccx-ref ", 1)[1].split("\n", 1)[0]
+        self.assertIn("+x = 2", change.split(f"<<<ccx-ref {tag}\n", 1)[1].split(f"\nccx-ref {tag}>>>", 1)[0])
+        self.assertNotIn("```diff", review)
 
     def test_review_issues_are_fixed_once_in_the_builds_session_then_pass(self):
         out = self.go("change x to 2", env={"FAKE_REVIEW": "issues,pass"})
@@ -125,9 +141,43 @@ class TestRun(Base):
     def test_runs_are_left_out_of_first_time_right_and_the_cost_is_the_whole_chain(self):
         out = self.go("change x to 2", env={"FAKE_REVIEW": "issues,pass"})
         self.assertEqual(ways.pieces(Paths(self.hub)), [])
-        self.assertEqual(out["usd"], round(sum(s["usd"] for s in out["stages"]), 6))
         rows = [json.loads(x) for x in (self.hub / "ccx" / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
-        self.assertEqual({r["pipeline"]["id"] for r in rows if not r.get("type")}, {out["pipeline"]})
+        rows = [r for r in rows if not r.get("type")]
+        self.assertEqual({r["pipeline"]["id"] for r in rows}, {out["pipeline"]})
+        self.assertEqual(sorted(r["run_id"] for r in rows), sorted(s["run_id"] for s in out["stages"]))
+        self.assertGreater(out["usd"], 0)
+        self.assertAlmostEqual(out["usd"], sum(r["ae_usd"] or 0 for r in rows), places=5)
+
+    def test_the_build_line_says_what_its_record_says_after_the_review_wrote_back(self):
+        ok = f'"{sys.executable}" -c 0'
+        out = self.go("--check", ok, "change x to 2", env={"FAKE_REVIEW": "issues,pass"})
+        build, fix = self.rec(out["stages"][1]["run_id"]), self.rec(out["stages"][3]["run_id"])
+        self.assertEqual(out["stages"][1]["headline"], receipt_headline(compact(build, {})))
+        self.assertNotEqual(out["stages"][1]["headline"], "DONE")         # the review found problems in it
+        self.assertEqual((out["stages"][3]["headline"], out["headline"]), (receipt_headline(compact(fix, {})), "DONE"))
+
+    def test_with_a_check_problems_left_never_read_as_done(self):
+        ok = f'"{sys.executable}" -c 0'
+        out = self.go("--check", ok, "change x to 2", env={"FAKE_REVIEW": "issues"}, code=1)
+        self.assertEqual(out["headline"], "REVIEW_ISSUES")
+        self.assertNotIn("DONE", [s["headline"] for s in out["stages"] if s["stage"].startswith("build")])
+
+    def test_a_plan_without_a_step_stops_before_the_build(self):
+        out = self.go("change x to 2", env={"FAKE_PLAN": "nosteps"}, code=1)
+        self.assertEqual((out["state"], out["stopped_at"], out["why"]), ("failed", "plan", "the plan has no [step] item"))
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_a_verdict_that_cannot_be_read_stops(self):
+        out = self.go("change x to 2", env={"FAKE_REVIEW": "garbled"}, code=1)
+        self.assertEqual((out["stopped_at"], out["headline"]), ("review", "FAILED"))
+        self.assertIn("could not be read", out["why"])
+        self.assertEqual(len(self.runs()), 3)
+
+    def test_issues_with_no_build_session_to_fix_them_in_stop(self):
+        out = self.go("change x to 2", env={"FAKE_REVIEW": "issues", "FAKE_NO_THREAD": "1"}, code=1)
+        self.assertEqual((out["stopped_at"], out["headline"]), ("review", "REVIEW_ISSUES"))
+        self.assertIn("no session to fix them in", out["why"])
+        self.assertEqual(len(self.runs()), 3)
 
     def test_the_budget_cap_is_the_whole_pipelines(self):
         self.conf("[run]\nmax_usd = 0.001\n")
@@ -191,7 +241,7 @@ class TestVendors(Base):
         self.assertEqual(out["state"], "done")
         self.assertEqual([s["who"].split(":")[0] for s in out["stages"]], ["codex", "gemini", "codex"])
         self.assertEqual((self.work / "a.py").read_text(encoding="utf-8").strip(), "x = 3")
-        self.assertNotIn("claude", {c.get("agent") for c in self.calls()})
+        self.assertEqual({self.rec(r)["to"] for r in self.runs()}, {"codex", "gemini"})
         self.assertIn("Gemini is experimental", " ".join(out["lineup"]["notes"]))
         self.assertEqual(sum("WRITE[" in x for x in self.prompts()), 1)
 
@@ -218,11 +268,16 @@ def test_a_fake_closing_line_stays_inside_the_reference_block():
     assert pipeline.reference("x") != pipeline.reference("x")          # a new marker each time
 
 
-def test_same_model_reads_aliases_by_family():
-    assert pipeline.same_model("sonnet", "claude-sonnet-5-5") is True
+def test_same_model_is_the_name_its_dated_build_or_a_known_alias():
+    claude = pipeline.agents.get("claude").model_aliases
+    assert pipeline.same_model("sonnet", "claude-sonnet-5-5", claude) is True
+    assert pipeline.same_model("sonnet", "claude-sonnet-5-5") is False              # no alias known: another model
+    assert pipeline.same_model("sonnet", "claude-haiku-5-5", claude) is False
     assert pipeline.same_model("claude-opus-5-5", "claude-opus-5-5-20261201") is True
+    assert pipeline.same_model("gpt-6.1-sol", "gpt-6.1-sol-2026-12-01") is True
     assert pipeline.same_model("gpt-6.1-sol", "gpt-6.1-sol") is True
-    assert pipeline.same_model("sonnet", "claude-haiku-5-5") is False
+    assert pipeline.same_model("gpt-6.1", "gpt-6.1-sol") is False
+    assert pipeline.same_model("gpt-6.1-sol", "gpt-6.1") is False
     assert pipeline.same_model("sonnet", None) is None
 
 
@@ -231,3 +286,71 @@ def test_the_plan_handed_on_is_cut_as_the_plan_says():
     assert steps == 14
     assert "[cut: 1500 characters, 1000 shown]" in text and "[2 more items cut]" in text
     assert text.count("- [step]") == 12
+
+
+# ---- stops driven by a stand-in for delegate.run: the record a stage ends with, without running a CLI ----
+
+def _lineup(cwd):
+    seat = {"plan": "read", "build": "write", "review": "read"}
+    return pipeline.Lineup("t", cwd, "claude", tuple(
+        pipeline.Seat(k, m, "T2", "test", "codex", "gpt-6.1-sol", "low") for k, m in seat.items()), (), ())
+
+
+def _record(stage, cwd, **kw):
+    result = {"status": "done", "summary": "s", "files_changed": [], "open_questions": ["[step] a"]}
+    return {"run_id": f"r-{stage}", "to": "codex", "tier": "T2", "cwd": str(cwd), "planned_first_rung": "codex:x:low",
+            "rung_why": "", "status": "done", "ok": True, "kind": "ok", "state": "finished", "result": result,
+            "attempts": [{"ae_usd": 0.01, "started_at": 1, "kind": "ok"}], **kw}
+
+
+def _run(tmp, at, cap=None, **kw):
+    """Run a plan -> build -> review lineup capped at `cap` $ whose stage `at` ends as `kw` says (`raise`: raised
+    there)."""
+    cwd = Path(tmp)
+    p = Paths(cwd / "hub")
+
+    def runner(**req):
+        stage = req["pipeline"]["stage"]
+        if stage == at and isinstance(kw.get("raise"), BaseException):
+            raise kw["raise"]
+        return _record(stage, cwd, **(kw if stage == at else {}))
+    out = pipeline.run(p, {}, _lineup(cwd), "change x", max_usd=cap, runner=runner)
+    return out, json.loads((p.state / "ways" / out["pipeline"] / "pipeline.json").read_text(encoding="utf-8"))
+
+
+def test_ccx_stop_ends_the_pipeline_as_stopped():
+    with tempfile.TemporaryDirectory() as tmp:
+        out, _ = _run(tmp, "plan", stop_requested=True)
+    assert (out["state"], out["stopped_at"], out["headline"]) == ("stopped", "plan", "STOPPED")
+    assert "ccx stop" in out["why"] and len(out["stages"]) == 1
+
+
+def test_the_cap_reached_inside_a_stage_is_stopped_with_why():
+    cap = {"cap": 0.05, "spent": 0.0612, "stopped_before": "attempt"}
+    with tempfile.TemporaryDirectory() as tmp:
+        out, _ = _run(tmp, "plan", 0.05, kind="max_usd", ok=False, max_usd=cap)
+    assert (out["state"], out["stopped_at"], out["headline"]) == ("stopped", "plan", "STOPPED")
+    assert "max_usd $0.05 was reached during this stage" in out["why"] and "$0.0612 spent" in out["why"]
+    assert "next attempt did not start" in out["why"]
+
+
+def test_an_unknown_cost_with_a_cap_is_said_at_the_terminal_too():
+    unknown = [{"ae_usd": None, "started_at": 1, "kind": "ok"}]
+    with tempfile.TemporaryDirectory() as tmp:
+        out, _ = _run(tmp, "plan", 5.0, attempts=unknown, stop_requested=True)
+    assert out["missing_cost_n"] == 1 and out["cost"] == "unknown"
+    lines = pipeline.receipt_lines(out)
+    assert "could not hold back" in lines[-1] and "$5" in lines[-1]
+    with tempfile.TemporaryDirectory() as tmp:
+        out, _ = _run(tmp, "plan", attempts=unknown, stop_requested=True)          # no cap: nothing to say
+    assert "cost_note" not in out and "could not hold back" not in "\n".join(pipeline.receipt_lines(out))
+
+
+def test_an_error_on_the_way_writes_the_receipt_then_is_raised():
+    with tempfile.TemporaryDirectory() as tmp:
+        with pytest.raises(RuntimeError, match="boom"):
+            _run(tmp, "build", **{"raise": RuntimeError("boom")})
+        saved = json.loads(next((Path(tmp) / "hub").rglob("pipeline.json")).read_text(encoding="utf-8"))
+    assert (saved["state"], saved["stopped_at"], saved["headline"]) == ("failed", "build", "FAILED")
+    assert [s["stage"] for s in saved["stages"]] == ["plan"] and "RuntimeError: boom" in saved["why"]
+    assert saved["usd"] == 0.01

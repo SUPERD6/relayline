@@ -306,4 +306,8 @@ ADAPTER = Adapter(
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True,
     live_cost=True, turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
     model_args=MODEL_ARGS,
+    # `claude --help` (2.1.316, 2026-12-16): "an alias for the latest model (e.g. 'fable', 'opus', or 'sonnet')";
+    # haiku is the alias ccx's own tiers give T1
+    model_aliases=(("fable", "claude-fable-"), ("opus", "claude-opus-"), ("sonnet", "claude-sonnet-"),
+                   ("haiku", "claude-haiku-")),
 )

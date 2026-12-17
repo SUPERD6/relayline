@@ -1,5 +1,6 @@
 """F1: independent review of a write run's diff by another vendor's cheap model (fake CLIs only)."""
 import json
+import re
 import subprocess
 import sys
 import unittest
@@ -301,7 +302,7 @@ class TestCheckGap(unittest.TestCase):
         self.assertEqual(review.code_context(None, diff, 10_000, ""), "")
         b = review.brief("r1", "task", "did it", diff, 12_000, {"cmd": "python -m pytest -q", "passed": True}, cwd=d)
         self.assertIn("### inv/store.py:5-8 (remove)", b)
-        self.assertLess(b.index("```diff"), b.index("## Code around the change"), b)
+        self.assertLess(b.index("<<<ccx-ref "), b.index("## Code around the change"), b)
         self.assertLess(b.index("## Code around the change"), b.index("## Checks"))
         self.assertNotIn("Code around the change", review.brief("r1", "task", "did it", diff, 12_000))
         self.assertNotIn("Code around the change", review.brief("r1", "task", "did it", diff, len(diff) + 50,
@@ -844,7 +845,8 @@ class TestReviewRun(Env):
         self.assertIn("+x = 3", text)
         self.assertIn("1. [must] a.py:1 — wrong", text)
         plain = review.brief("r1", "task", "did it", diff, 12000)
-        self.assertEqual(plain, review.brief("r1", "task", "did it", diff, 12000, focus=None))
+        same = lambda t: re.sub(r"ccx-ref [0-9a-f]{8}", "ccx-ref T", t)    # noqa: E731 — the diff's marker is random
+        self.assertEqual(same(plain), same(review.brief("r1", "task", "did it", diff, 12000, focus=None)))
         self.assertEqual(review.fix_rereview({}), "full")
         self.assertEqual(review.fix_rereview({"fix_rereview": "FOCUS"}), "focus")
         self.assertEqual(review.fix_rereview({"fix_rereview": "delta"}), "full")

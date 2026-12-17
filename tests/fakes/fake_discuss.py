@@ -8,11 +8,14 @@ import re
 
 
 def way(prompt: str) -> dict | None:
-    """`ccx way` steps: the planner's plan, the judge's pick (FAKE_PICK=A|B, default B)."""
+    """`ccx way` steps: the planner's plan (FAKE_PLAN=nosteps: one with no [step] item), the judge's pick
+    (FAKE_PICK=A|B, default B)."""
     m = re.search(r"\[ccx way \S+: (plan|pick)\]", prompt)
     if not m:
         return None
     base = {"status": "done", "files_changed": [], "commands_run": [], "verification": "not-run", "next_step": ""}
+    if m.group(1) == "plan" and os.environ.get("FAKE_PLAN") == "nosteps":
+        return {**base, "summary": "nothing to plan", "open_questions": ["[accept] it works"]}
     if m.group(1) == "plan":
         return {**base, "summary": "add a helper, then call it", "open_questions": [
             "[step] add helper in util.py", "[step] call it from main.py", "[accept] main.py uses the helper"]}

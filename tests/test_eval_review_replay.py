@@ -1,4 +1,5 @@
 """scripts/eval/review_replay.py: the parts that run no CLI (brief parsing, tree rebuild, diff split)."""
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -27,7 +28,8 @@ def test_parse_brief_round_trips_review_brief():
     b = R.parse_brief(text)
     assert (b["task"], b["summary"], b["diff"], b["cut"], b["check"]) == ("Make f return 2.", "changed f", "+x\n-y",
                                                                            False, check)
-    assert review.brief("r1", b["task"], b["summary"], b["diff"], 12000, b["check"]) == text
+    t = lambda s: re.sub(r"ccx-ref [0-9a-f]{8}", "ccx-ref T", s)        # the diff's end marker is random
+    assert t(review.brief("r1", b["task"], b["summary"], b["diff"], 12000, b["check"])) == t(text)
     assert R.parse_brief(review.brief("r1", "t", "s", "", 100))["check"] is None
     assert R.parse_brief(review.brief("r1", "t", "s", "+" * 50, 10))["cut"] is True
 

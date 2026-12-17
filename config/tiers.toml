@@ -32,12 +32,12 @@ enabled = false
 # check = "command" (host-shell check; only global defaults or explicit --check are adopted)
 [roles]
 
-# Experimental, effect Unknown (#917): fixed pipelines for `ccx way --preset NAME`. This version only previews them
-# (--dry-run). Shape: [plan] -> build -> [review] -> [docs], each at most once. A stage has `kind`, and optionally
+# Experimental, effect Unknown (#917): fixed pipelines for `ccx way --preset NAME`: --dry-run shows who does each
+# stage, --yes runs them in order (a docs stage does not run yet). Shape: [plan] -> build -> [review] -> [docs], each at most once. A stage has `kind`, and optionally
 # `use` ("agent:model:effort", or a list of choices tried in order), `note`, and on docs `paths`. Without `use` a
 # stage takes the [roles] entry of its name, else build = another vendor than the lead, the rest = the lead's agent.
 # A preset of the same name in <hub>/ccx/tiers.toml replaces the built-in one.
-# 实验性，效果未知（#917）：`ccx way --preset 名字` 用的固定流水线，本版只能预览（--dry-run）。段的组成和顺序固定为
+# 实验性，效果未知（#917）：`ccx way --preset 名字` 用的固定流水线：--dry-run 看每段是谁，--yes 按顺序跑（docs 段还不能跑）。段的组成和顺序固定为
 # [plan] → build → [review] → [docs]。不写 use 时用 [roles] 里同名的角色，再没有则 build 用另一家、其余用主导那家。
 # 例 / example:
 # [presets.mine]

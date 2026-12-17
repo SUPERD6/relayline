@@ -1,5 +1,6 @@
 """#933: a task longer than 2000 characters is cut in the review brief, and the brief says so (with the full length);
 a task that fits gives the brief it always gave. Only strings are built, no CLI is run."""
+import re
 import sys
 from pathlib import Path
 
@@ -35,7 +36,8 @@ def test_a_task_that_fits_is_unchanged(n, focus):
     got = review.brief("r1", "  " + "x" * n + "\n", "did it", "+x", 12000, focus=focus)
     assert "(The task is " not in got and "cut to 2000" not in got
     assert "x" * n + "\n\n## What it says it did\n" in got
-    assert got == review.brief("r1", "x" * n, "did it", "+x", 12000, focus=focus)
+    same = lambda t: re.sub(r"ccx-ref [0-9a-f]{8}", "ccx-ref T", t)     # noqa: E731 — the diff's marker is random
+    assert same(got) == same(review.brief("r1", "x" * n, "did it", "+x", 12000, focus=focus))
 
 
 def test_one_past_the_limit_is_marked():

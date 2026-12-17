@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import re
-import secrets
 import time
 import uuid
 from dataclasses import dataclass, replace
@@ -405,12 +404,10 @@ def _cut(text, n: int) -> str:
 
 
 def reference(text: str) -> str:
-    """Text an earlier stage's model wrote, fenced as data. The marker is new and random each time, so the text cannot
-    close the block early by writing the closing line itself."""
-    tag = secrets.token_hex(4)
-    while tag in text:
-        tag = secrets.token_hex(4)
-    return f"{REF_HEAD}\n<<<ccx-ref {tag}\n{text.rstrip()}\nccx-ref {tag}>>>"
+    """Text an earlier stage's model wrote, fenced as data (fence.block: a new random marker each time, so the text
+    cannot close the block early by writing the closing line itself)."""
+    from .fence import block
+    return f"{REF_HEAD}\n{block(text.rstrip())}"
 
 
 def _note(seat: Seat) -> str:
@@ -426,13 +423,24 @@ def plan_text(result: dict) -> tuple[str, int]:
     return "\n".join(lines), sum(x.lstrip().lower().startswith("[step]") for x in items)
 
 
-def same_model(pinned: str, actual: str | None) -> bool | None:
-    """Is the model the CLI reported the pinned one? An alias matches its family ("sonnet" and "claude-sonnet-5-5"),
-    a name its dated build. None: nothing was reported (#917 §4: only Claude and Codex report one)."""
+def same_model(pinned: str, actual: str | None, aliases: tuple = ()) -> bool | None:
+    """Is the model the CLI reported the pinned one? The same name, the same name with a date after it
+    ("claude-opus-5-5-20261201", "x-2026-12-01"), or an alias the adapter knows (`model_aliases`: "sonnet" runs
+    "claude-sonnet-..."). Anything else is another model ("gpt-6.1" is not "gpt-6.1-sol"). None: nothing was reported
+    (#917 §4: only Claude and Codex report one)."""
     if not actual:
         return None
     a, b = pinned.lower(), actual.lower()
-    return a == b or b.startswith(a) or a in re.split(r"[-/:_ ]", b)
+    if a == b or re.fullmatch(re.escape(a) + r"[-@_]?(?:\d{8}|\d{4}-\d{2}-\d{2})", b):
+        return True
+    prefix = dict(aliases).get(a)
+    return bool(prefix) and b.startswith(prefix.lower())
+
+
+def _aliases(cfg: dict, agent: str) -> tuple:
+    pv = provider_of(cfg, agent)
+    cli = pv.get("agent", "claude") if pv else agent
+    return agents.get(cli).model_aliases if cli in agents.NAMES else ()
 
 
 def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = None, label: str = "",
@@ -459,11 +467,13 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
     out: dict = {"pipeline": wid, "preset": lineup.preset, "experimental": True, "cwd": str(lineup.cwd),
                  "check": check or None, "stages": []}
     spent = {"usd": 0.0, "unknown": 0}
+    at = {"stage": "plan" if "plan" in seat else "build"}       # the stage going on, for an error on the way
 
     def end(state: str, name: str, why: str) -> None:
         out.update(state=state, stopped_at=name, why=why)
 
     def start(name: str, s: Seat, brief: str, **kw):
+        at["stage"] = name
         if max_usd and spent["usd"] >= max_usd:
             return end("stopped", name, f"budget cap: ${spent['usd']:.4f} of [run] max_usd ${max_usd:g} was spent "
                                         "before this stage")
@@ -484,13 +494,20 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
         row = {"stage": name, "run_id": rec.get("run_id"), "who": s.rung, "pinned_model": s.model,
                "actual_model": rec.get("actual_model"), "headline": receipt_headline(res), "ok": res.get("ok"),
                "status": res.get("status"), "usd": round(usd, 6), **({"missing_cost_n": unknown} if unknown else {})}
-        if same_model(s.model, rec.get("actual_model")) is False:
+        if same_model(s.model, rec.get("actual_model"), _aliases(cfg, s.agent)) is False:
             row["model_mismatch"] = True                  # said, not a reason to stop (#917 §4)
         if res.get("files_changed") and s.mode == "write":
             row["files_changed"] = res["files_changed"]
+        if s.kind == "review":
+            row["executed"] = "nothing: a read-only review judges from the diff and the files"
         out["stages"].append(row)
         if rec.get("kind") == "user_stopped" or rec.get("stop_requested"):
             return end("stopped", name, "stopped by `ccx stop`")
+        if rec.get("max_usd") or rec.get("kind") == "max_usd":    # the cap was reached inside this stage
+            m = rec.get("max_usd") or {}
+            return end("stopped", name, f"budget cap: [run] max_usd ${max_usd:g} was reached during this stage "
+                                        f"(${m.get('spent', spent['usd']):.4f} spent; its next {m.get('stopped_before', 'step')} "
+                                        "did not start)")
         why = why_stop(res.get("assessment"), ok=res.get("ok"))
         if not why:
             return rec
@@ -500,6 +517,7 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
 
     def reviewed(build: dict, rnd: int) -> dict | None:
         name = ("review", "review (again)")[rnd]
+        at["stage"] = name
         failed: list[str] = []
         diff = _diff(p, build, failed=failed)
         if failed:
@@ -522,42 +540,57 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
             build["review"] = {**v, "reason": "preset review stage", "by": seat["review"].agent,
                                "run_id": rec.get("run_id"), "usd": round(_usd(rec), 6)}
             _save_record(p, build)
+            for row in out["stages"]:                     # its receipt line now says what its record says
+                if row["run_id"] == build.get("run_id"):
+                    row["headline"] = receipt_headline(compact(build, cfg))
         return v
 
     plan = ""
-    if "plan" in seat:
-        rec = start("plan", seat["plan"], PLAN.format(wid=wid, task=task, note=_note(seat["plan"])))
-        if rec is None:
-            return _finish(out, spent, folder, max_usd)
-        plan, steps = plan_text(rec.get("result") or {})
-        if not steps:
-            end("failed", "plan", "the plan has no [step] item")
-            return _finish(out, spent, folder, max_usd)
-    b = seat["build"]
-    route = {"kind": kind, "way": "preset"}
-    build = start("build", b, task + _note(b) + (f"\n\n{reference(plan)}\n{BUILD}" if plan else ""), check=check,
-                  route=route)
-    if build is not None and "review" in seat:
+
+    def build_and_review() -> None:
+        b = seat["build"]
+        route = {"kind": kind, "way": "preset"}
+        build = start("build", b, task + _note(b) + (f"\n\n{reference(plan)}\n{BUILD}" if plan else ""),
+                      check=check, route=route)
+        if build is None or "review" not in seat:
+            return
         for rnd in (0, 1):
             v = reviewed(build, rnd)
             if v is None or v["verdict"] == "pass":
-                break
+                return
             if v["verdict"] != "issues":
-                end("failed", out["stages"][-1]["stage"], f"the review's verdict could not be read ({v['verdict']})")
-                break
+                return end("failed", out["stages"][-1]["stage"],
+                           f"the review's verdict could not be read ({v['verdict']})")
             if rnd:
-                end("failed", "review (again)", "the review still found problems after one fix round")
-                break
+                return end("failed", "review (again)", "the review still found problems after one fix round")
             if not build.get("session_id"):
-                end("failed", "review", "the review found problems and the build stage has no session to fix them in")
-                break
+                return end("failed", "review",
+                           "the review found problems and the build stage has no session to fix them in")
             items = (v.get("issues_full") or v["issues"])[:rv.MAX_ISSUES]
             issues = "\n".join(f"- {_cut(x, rv.ISSUE_FULL_CHARS)}" for x in items)
-            fixed = start("build (fix)", b, f"{FIX}\n\n{reference(issues)}", resume_run=build["run_id"], check=check,
-                          route=route)
-            if fixed is None:
-                break
-            build = fixed
+            build = start("build (fix)", b, f"{FIX}\n\n{reference(issues)}", resume_run=build["run_id"],
+                          check=check, route=route)
+            if build is None:
+                return
+
+    def stages() -> None:
+        nonlocal plan
+        if "plan" in seat:
+            rec = start("plan", seat["plan"], PLAN.format(wid=wid, task=task, note=_note(seat["plan"])))
+            if rec is None:
+                return
+            plan, steps = plan_text(rec.get("result") or {})
+            if not steps:
+                return end("failed", "plan", "the plan has no [step] item")
+        build_and_review()
+
+    try:
+        stages()
+    except BaseException as e:      # said in the receipt too, with the stages that ran; then raised as before
+        end("stopped" if isinstance(e, KeyboardInterrupt) else "failed", at["stage"],
+            f"ccx itself stopped here: {type(e).__name__}: {e}"[:600])
+        _finish(out, spent, folder, max_usd)
+        raise
     return _finish(out, spent, folder, max_usd)
 
 
@@ -572,7 +605,8 @@ def _finish(out: dict, spent: dict, folder: Path, max_usd: float | None) -> dict
     out["cost"] = (f"at least ${usd:.4f} ({n} attempt(s) with no known cost)" if n and usd else
                    "unknown" if n else f"${usd:.4f}")
     if max_usd and n:
-        out["cost_note"] = "some costs are unknown, so the budget cap could not hold them back"
+        out["cost_note"] = (f"{n} attempt(s) have no known cost: [run] max_usd ${max_usd:g} could not hold back that "
+                            "part")
     check = out["check"]
     last_build = next((s for s in reversed(out["stages"]) if s["stage"].startswith("build")), None)
     if out["state"] == "done":
@@ -603,5 +637,7 @@ def receipt_lines(out: dict) -> list[str]:
         ran = (f"{s['actual_model']}{' MISMATCH' if s.get('model_mismatch') else ''}" if s.get("actual_model")
                else "unknown")
         cost = f"${s['usd']:.4f}" + (" + unknown" if s.get("missing_cost_n") else "")
-        rows.append(f"{s['stage']:<16}{s['who']} (model ran: {ran})  {s['headline']}  {cost}  {s['run_id']}")
-    return [head, *rows, f"total {out['cost']} · {out['headline']}"]
+        said = f"  review {s['verdict']}, nothing executed" if s.get("executed") and s.get("verdict") else ""
+        rows.append(f"{s['stage']:<16}{s['who']} (model ran: {ran})  {s['headline']}{said}  {cost}  {s['run_id']}")
+    return [head, *rows, f"total {out['cost']} · {out['headline']}"] + ([out["cost_note"]] if out.get("cost_note")
+                                                                      else [])

@@ -41,6 +41,8 @@ class Adapter:
     command: str = ""                  # the program's name when it is not `name` (PATH lookup, messages)
     needs_tier_model: bool = False    # ccx ships no model for it: picked on its own only once the tiers table
                                       # gives it one (agents.has_model); naming it still tries it
+    model_aliases: tuple = ()         # ((alias, prefix), ...): `--model alias` runs a model whose reported name
+                                      # starts with prefix (#917: a pinned alias is not marked as another model)
 
     def capabilities(self) -> dict:
         return {k: getattr(self, k) for k in ("can_lead", "can_work", "can_resume", "builtin_subagents",
