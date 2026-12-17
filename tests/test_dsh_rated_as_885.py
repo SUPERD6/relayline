@@ -1,5 +1,6 @@
 """#885: `dsh`'s models are rated in the price table under another agent name (the adapter's `rated_as`), so a model it
-cannot use finds its rating there for the swap (`learn.substitute`) and for the refusal (`learn.unrated_refusal`).
+cannot use finds its rating there for the swap (`learn.substitute`). The refusal for an unrated model
+(`learn.unrated_refusal`) is left as it was for dsh, pending the maintainer's yes (see TestRefusal).
 What it does not do, pinned here too: no auto pick changes (routing only lists the table's own rung agents, and
 `dsh` is not one), no outcome of a `dsh` run is learned on the other agent's rung, and an agent whose adapter says
 nothing is read as before. The skill's priors and state are replaced in memory: nothing reads or writes a hub."""
@@ -85,15 +86,17 @@ class TestSwap(Env):
 
 
 class TestRefusal(Env):
-    def test_an_unrated_dsh_model_is_refused_with_the_models_it_can_use(self):
-        text = learn.unrated_refusal(self.p, "dsh", "whatever", "boom")
-        self.assertIn("dsh:whatever is not available on this account and has no rating", text)
-        self.assertIn("dsh models ccx rates: deepseek-flash", text)
-        self.assertTrue(text.endswith("CLI said: boom"))
+    def test_the_refusal_for_dsh_stays_as_it_was_until_the_maintainer_says_yes(self):
+        """`unrated_refusal` does not look under `rated_as`: it would put a sentence on dsh's default top tier
+        (`dsh:deepseek-v4-pro:max`, which the table does not rate), a default behaviour change #885 asks to confirm
+        first. The swap above does look; this is pinned so changing it is a decision, not a side effect."""
+        for model in ("deepseek-flash", "deepseek-v4-pro", "whatever"):
+            self.assertIsNone(learn.unrated_refusal(self.p, "dsh", model), model)
+        self.assertIn("did not swap", learn.unrated_refusal(self.p, "deepseek", "deepseek-v4-pro"))
 
-    def test_a_rated_dsh_model_says_nothing(self):
-        for model in ("deepseek-flash",):
-            self.assertIsNone(learn.unrated_refusal(self.p, "dsh", model))
+    def test_dsh_default_top_tier_model_is_not_swapped_either(self):
+        self.add_rung("deepseek", "deepseek-next", "high", 6.5)
+        self.assertIsNone(learn.substitute(self.p, "dsh", "deepseek-v4-pro", "max"))
 
     def test_the_other_agents_read_as_before(self):
         self.assertIn("did not swap", learn.unrated_refusal(self.p, "codex", "typo"))

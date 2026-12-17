@@ -295,7 +295,7 @@ def rated_as(agent: str) -> str:
 def _rated_rungs(pri: dict, agent: str) -> list[dict]:
     """The price table's rungs that rate this agent's models, slowest first: its own, and only when it has none, the
     ones under its `rated_as` name (#885). What the table says about the ability of the agent itself is its own
-    rungs only: the lookup for a swap and for a refusal is all this serves."""
+    rungs only: the lookup for a model swap is all this serves."""
     own = [r for r in pri["rungs"] if r["agent"] == agent]
     return sorted(own or [r for r in pri["rungs"] if r["agent"] == rated_as(agent)], key=lambda r: r["theta"])
 
@@ -329,7 +329,9 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
                     pinned: bool = False) -> str | None:
     """What to say when this account can't use a model `substitute` knows no ability for, ending with the CLI's own
     words (cut to 400 characters). None when it is rated, and when nothing can be claimed about it: the price table
-    can't be read, or rates no model for this agent at all (neither under its name nor under its `rated_as`, #885).
+    can't be read, or rates no model under this agent's own name (dsh: its models are rated as `deepseek`, see
+    `rated_as`; the swap looks there, this refusal still does not, #885: it would put a sentence on dsh's default
+    top tier, `deepseek-v4-pro`, which the table does not rate, and that waits for the maintainer's yes).
     `pinned` (#917): nothing was looked for, whatever the table says, because the run keeps its model; said so, and
     `--model` is not offered (the pinned choice is changed where it was made)."""
     if pinned:
@@ -340,7 +342,7 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
     try:
         tr = module(p, "routing")
         pri, st = tr.load_priors(), tr.load_state()
-        rated = [r["model"] for r in _rated_rungs(pri, agent)]
+        rated = [r["model"] for r in sorted((r for r in pri["rungs"] if r["agent"] == agent), key=lambda r: r["theta"])]
         if not rated or model in rated:
             return None
         known = [m for m in dict.fromkeys(rated) if not tr.unavailable(st, agent, m)]
