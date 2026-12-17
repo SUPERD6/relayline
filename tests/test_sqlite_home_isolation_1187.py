@@ -45,8 +45,10 @@ class TestEnvBase(Env):
         self._own.cleanup()
 
     def tearDown(self):
-        super().tearDown()
-        self._restore()
+        try:
+            super().tearDown()
+        finally:
+            self._restore()
 
     def test_a_fake_codex_gets_the_isolated_folder(self):
         r = self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--no-subagents", "x")
@@ -69,32 +71,53 @@ ALLOWED = {
     "tests/test_credential_guard_review.py", "tests/test_strength_shared_homes.py",
     # CODEX_HOME read for its models_cache.json only; and a dict that merely labels which file to read
     "tests/test_task_routing.py", "tests/test_minimal_context.py",
+    # monkeypatch.setenv("CODEX_HOME", <another temp folder>) inside a test: conftest has already put the temp
+    # CODEX_SQLITE_HOME in place, and the test is about which CODEX_HOME is read; a function under test that adds
+    # CODEX_SQLITE_HOME itself (test_eval_daily)
+    "tests/test_credential_isolation.py", "tests/test_doctor.py", "tests/test_eval_daily.py",
+    "tests/test_o3_integration.py",
 }
+# A file in ALLOWED is passed over whole, not line by line: a new gap in it is not caught. Only these writing forms are
+# seen (see gaps()); a CODEX_HOME set in another way is outside this check.
 
 
 def _is_key(node, name):
     return isinstance(node, ast.Constant) and node.value == name
 
 
-def _mentions(scope, name):
-    return any(isinstance(n, ast.Constant) and n.value == name for n in ast.walk(scope))
+def _is_call_setting(node, name):
+    """monkeypatch.setenv("NAME", ...) / env.setdefault("NAME", ...): the name is the first argument."""
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("setenv", "setdefault") and bool(node.args) and _is_key(node.args[0], name))
 
 
-def _sets_home(node):
-    """CODEX_HOME written into a mapping: {"CODEX_HOME": ...}, env["CODEX_HOME"] = ..., f(CODEX_HOME=...)."""
+def _sets(node, name):
+    """The name is written: a mapping key ({"N": ...}), a subscript store (m["N"] = ...), a keyword (f(N=...)),
+    setenv / setdefault("N", ...), or the first item of a tuple in a `for` header (for var, sub in (("N", ...), ...)).
+    pop / delenv / get / `in` do not count as setting it."""
     if isinstance(node, ast.Dict):
-        return any(_is_key(k, HOME) for k in node.keys if k is not None)
+        return any(_is_key(k, name) for k in node.keys if k is not None)
     if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
-        return _is_key(node.slice, HOME)
+        return _is_key(node.slice, name)
     if isinstance(node, ast.keyword):
-        return node.arg == HOME
-    return False
+        return node.arg == name
+    if isinstance(node, ast.For) and isinstance(node.iter, (ast.Tuple, ast.List)):
+        return any(isinstance(e, (ast.Tuple, ast.List)) and e.elts and _is_key(e.elts[0], name)
+                   for e in node.iter.elts)
+    return _is_call_setting(node, name)
+
+
+def _scope_sets(scope, name):
+    return any(_sets(n, name) for n in ast.walk(scope))
 
 
 def gaps(source: str) -> list[int]:
-    """Lines where CODEX_HOME is set in a mapping and CODEX_SQLITE_HOME appears nowhere in the same function (or, for
-    module-level code, the same module). Looks at what the code writes, not at its text, so wording or line breaks
-    do not matter; a gap needs the second name to be absent altogether."""
+    """Lines where CODEX_HOME is set and CODEX_SQLITE_HOME is not set anywhere in the same function (or, for
+    module-level code, the same module). It reads the syntax tree, so wording and line breaks do not matter, but it
+    knows only the writing forms listed in `_sets`: dict literals, subscript stores, keyword arguments,
+    setenv / setdefault, and a tuple of (name, folder) pairs in a `for` header. Other ways to set it (a variable
+    holding the name, a helper that builds the environment, os.putenv) are not seen, and a name that is only popped or
+    read does not count as set. Whether the two end up in the same folder is not checked."""
     tree = ast.parse(source)
     out: list[int] = []
 
@@ -103,7 +126,7 @@ def gaps(source: str) -> list[int]:
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 walk(child, child)
                 continue
-            if _sets_home(child) and not _mentions(inner, SQLITE):
+            if _sets(child, HOME) and not _scope_sets(inner, SQLITE):
                 out.append(child.lineno)
             walk(child, inner)
 
@@ -118,6 +141,13 @@ def test_the_guard_sees_a_gap_and_a_complete_pair():
     assert gaps('env = {"CODEX_HOME": "a",\n  "CODEX_SQLITE_HOME": "a"}\n') == []
     assert gaps('def f(m):\n    m["CODEX_HOME"] = "a"\n    m["CODEX_SQLITE_HOME"] = "a"\n') == []
     assert gaps('def f(m):\n    return os.environ["CODEX_HOME"]\n') == []          # reading is not setting
+    assert gaps('def f(m):\n    m.setenv("CODEX_HOME", "a")\n') == [2]
+    assert gaps('def f(m):\n    m.setenv("CODEX_HOME", "a")\n    m.setenv("CODEX_SQLITE_HOME", "a")\n') == []
+    assert gaps('def f(m):\n    m.setenv("CODEX_HOME", "a")\n    m.delenv("CODEX_SQLITE_HOME")\n') == [2]
+    assert gaps('def f(e):\n    e["CODEX_HOME"] = "a"\n    e.pop("CODEX_SQLITE_HOME")\n') == [2]
+    assert gaps('for v, s in (("CODEX_HOME", "c"), ("DSH_HOME", "d")):\n    pass\n') == [1]
+    assert gaps('def f(m):\n    for v, s in (("CODEX_HOME", "c"),):\n        pass\n'
+                '    m.setenv("CODEX_SQLITE_HOME", "a")\n') == []
 
 
 def test_every_temp_codex_home_comes_with_codex_sqlite_home():

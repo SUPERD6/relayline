@@ -434,6 +434,7 @@ def _fake_env(tmp_path):
     for var, sub in (("CODEX_HOME", "codex-home"), ("CLAUDE_CONFIG_DIR", "claude-home"), ("DSH_HOME", "dsh")):
         (tmp_path / sub).mkdir(exist_ok=True)
         env[var] = str(tmp_path / sub)
+    env["CODEX_SQLITE_HOME"] = str(tmp_path / "codex-home")       # #1187
     env.update({"CCX_CODEX_BIN": str(FAKES / "fake_codex.py"), "CCX_CLAUDE_BIN": str(FAKES / "fake_claude.py"),
                 "FAKE_LOG": str(tmp_path / "calls.jsonl"), "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1",
                 "CCX_NO_QUOTA_PROBE": "1", "CCX_CONFIG": str(tmp_path / "user-config.toml"),
