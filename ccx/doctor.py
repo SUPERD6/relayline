@@ -39,6 +39,30 @@ def login_cmd(agent: str) -> str:
     return get(agent).login_hint() if agent in NAMES else agent
 
 
+def auto_takers(p: Paths) -> tuple[list[str], dict[str, str]]:
+    """(the names people read of the installed tools `--to auto` picks by itself, {an installed tool that takes work
+    but is not picked by itself: how to use it}). The picking is commands.common.auto_installed, the one auto_pool
+    uses, so doctor never calls a machine ready that `--to auto` cannot use (#1199)."""
+    from .agents import all_adapters, get, has_model, model_hint
+    from .commands.common import auto_installed
+    try:
+        cfg = load_config(p)
+    except Exception:  # noqa: BLE001 — the tiers row already says the config is broken
+        cfg = {}
+    pool, rest = auto_installed(cfg)
+    picked = pool or rest
+    unpicked = {}
+    for ad in all_adapters():
+        if ad.name in picked or not ad.can_work or not find_bin(ad.name):
+            continue
+        if ad.pay_per_token:
+            unpicked[ad.name] = (f"{ad.display()} is billed per token, so --to auto never picks it by itself: name it "
+                                 f"(ccx run --to {ad.name} ...), or install a subscription tool")
+        elif not has_model(ad.name, cfg):
+            unpicked[ad.name] = f"{ad.display()} has no model yet{model_hint(ad.name)}"
+    return [get(a).display() for a in picked], unpicked
+
+
 def login_line(out: str) -> str:
     """The line of `<cli> login status` that says the state ("Not logged in" / "Logged in using ..."), not an
     unrelated first line: codex-cli 0.164 can print a PATH-alias warning first (2026-10-29 walkthrough, CODEX_HOME
@@ -58,6 +82,9 @@ def summary_lines(rows: list[tuple[str, str, str]]) -> list[str]:
         if state == "FAIL" and name.endswith(" CLI") and detail == "not on PATH":
             agent = name.split()[0]
             todo.append(f"install the {agent} CLI (or set CCX_{agent.upper()}_BIN), then run `ccx doctor` again")
+    for name, state, detail in rows:
+        if state == "WARN" and name.endswith(" for --to auto"):
+            todo.append(f"or use what is installed: {detail}")
     for name, state, _ in rows:
         if state == "FAIL" and name.endswith(" login"):
             agent = name.split()[0]
@@ -482,13 +509,16 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         add("hub layout", "FAIL", str(e))
 
     from .agents import all_adapters
-    # ccx needs at least one installed tool that takes work (#1199). With none, each official one is a FAIL to install,
-    # as before; with one, a missing official tool is optional like the rest, and the row says so.
-    workers = [ad.display() for ad in all_adapters() if ad.can_work and find_bin(ad.name)]
+    workers, unpicked = auto_takers(p)
+    # ccx needs one installed tool `--to auto` can pick by itself (#1199; the same question auto_pool asks). With none,
+    # each official one is a FAIL to install, as before, and a tool that is installed but not picked by itself says
+    # how to use it; with one, a missing official tool is optional like the rest, and the row says so. Codex as the
+    # lead (--codex-lead) needs Codex itself.
+    needed = "codex" if codex_lead else None
     for ad in all_adapters():
         agent, official = ad.name, ad.support == "official"
         if not find_bin(agent):
-            if official and not workers:       # the official agents are expected when nothing else can take work
+            if official and (not workers or agent == needed):   # expected when nothing else is picked by itself
                 add(f"{agent} CLI", "FAIL", "not on PATH")
             elif official:
                 add(f"{agent} CLI (optional)", "info", f"not on PATH; not needed while {', '.join(workers)} can "
@@ -536,6 +566,9 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             cache_login(p, agent, state == "ok")
         add(f"{agent} login", state, line[:90] + (f" -> run {login_cmd(agent)}"
                                                     if state == "FAIL" else ""))
+    if not workers:
+        for agent, why in unpicked.items():         # installed, but --to auto does not pick it: how to use it
+            add(f"{agent} for --to auto", "WARN", why)
 
     add("hub", "ok" if p.hub.exists() else "FAIL", str(p.hub))
     vf = p.state / "version.json"

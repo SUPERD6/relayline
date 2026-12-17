@@ -227,6 +227,44 @@ def test_doctor_needs_one_tool_that_takes_work_not_both_official_ones(tmp_path, 
     assert not [x for x in rows if "FAIL" in x or x.strip().startswith(("1. install", "2. install"))], rows
 
 
+@pytest.mark.parametrize("only,says", [
+    ("dsh", "name it (ccx run --to dsh ...)"),                       # billed per token: --to auto never picks it
+    ("antigravity", "has no model yet: add antigravity = "),         # ships no model, the tiers table gives none
+])
+def test_doctor_is_not_ready_when_auto_would_pick_a_tool_that_is_not_there(tmp_path, monkeypatch, capsys, only, says):
+    """#1253 review: doctor asked "is anything installed that can work" while `--to auto` asks "is anything installed
+    it may pick by itself". With only dsh, or only Antigravity without a model, doctor said ready (exit 0) and
+    `--to auto` went to the Codex that is not there. Now both ask commands.common.auto_installed: the official tools
+    fail as before, and the installed one says how to use it."""
+    from ccx.commands.common import auto_pool
+    from ccx.config import load_config, paths
+    from ccx.doctor import doctor
+    installed(monkeypatch, (only,))
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "fake-key")
+    assert auto_pool(load_config(paths()))[0] == ["codex", "claude"]        # what --to auto falls back to: not there
+    assert doctor(paths()) is False
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    for agent in ("claude", "codex"):
+        assert any(x.startswith(f"{agent} CLI ") and "FAIL" in x for x in lines), out
+    row = [x for x in lines if x.startswith(f"{only} for --to auto")]
+    assert row and "WARN" in row[0] and says in row[0], out
+    assert f"or use what is installed: " in out and says in out.split("To do, in this order:")[1]
+
+
+def test_doctor_as_codex_lead_still_needs_codex(tmp_path, monkeypatch, capsys):
+    """`ccx doctor --codex-lead` checks Codex as the lead: Claude Code taking the work does not make Codex optional."""
+    from ccx.config import paths
+    from ccx.doctor import doctor
+    installed(monkeypatch, ("claude",))
+    assert doctor(paths(), codex_lead=True) is False
+    lines = capsys.readouterr().out.splitlines()
+    assert any(x.startswith("codex CLI ") and "FAIL" in x and "not on PATH" in x for x in lines), lines
+    doctor(paths())                                                   # not as the lead: optional, as above
+    lines = capsys.readouterr().out.splitlines()
+    assert any(x.startswith("codex CLI (optional)") and "info" in x for x in lines), lines
+
+
 def test_doctor_with_nothing_installed_still_fails_each_official_tool(tmp_path, monkeypatch, capsys):
     from ccx.config import paths
     from ccx.doctor import doctor
