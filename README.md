@@ -38,7 +38,9 @@ ccx setup     # setup asks one question; the full steps are under "Quick start"
 **experimental** and not verified on a real quota stop, see [docs/relay.md](https://github.com/SUPERD6/relayline/blob/main/docs/relay.md)); a sandbox for Claude
 sub-agents (an allow-list, see [Safety boundary](#safety-boundary)); or that a passing check means the work is right.
 Every command and switch, labelled measured / experimental / not recommended, is on one page:
-[docs/advanced.md](https://github.com/SUPERD6/relayline/blob/main/docs/advanced.md).
+[docs/advanced.md](https://github.com/SUPERD6/relayline/blob/main/docs/advanced.md). A fixed pipeline you set up once
+(who plans, builds, reviews and writes the docs) and run with one sentence, `ccx way --preset`, is experimental
+with its effect Unknown: [docs/pipeline.md](https://github.com/SUPERD6/relayline/blob/main/docs/pipeline.md).
 
 ## Quick start
 

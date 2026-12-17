@@ -164,7 +164,8 @@ def register(sub) -> None:
                    "(built in: code = plan, build, review; full = also docs) instead of --risk / --with; each stage "
                    "keeps its agent, model and effort and a stage that does not pass stops it. Needs --yes; --dry-run "
                    "shows who does each stage. A docs stage runs after the review passed and may change only "
-                   "*.md, *.rst, *.adoc (or its `paths`)")
+                   "*.md, *.rst, *.adoc (or its `paths`). The whole pipeline's cap is [run] max_usd. "
+                   "`ccx stop w-<id>` stops it, `ccx resume w-<id>` goes on")
     adv.add_argument("--kind", choices=["code", "read", "research", "write"])
     adv.add_argument("--with", dest="with_", metavar="A,B[,C]", help="who may take part, preferred first")
     w.add_argument("--check", help="acceptance command, run by the builder and again by ccx")

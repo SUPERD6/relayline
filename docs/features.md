@@ -537,6 +537,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      step (an attempt, or one review with its reviewers). `ccx run` / `ccx resume` read it, and `ccx way --preset`
      (experimental) reads `[run] max_usd` as the cap of the whole pipeline, looked at before each stage (`batch`,
      `q run`, `way` without `--preset` and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
+   - How to use a preset, step by step: [pipeline](pipeline.md).
    - The docs stage of `ccx way --preset` (experimental, effect Unknown; e.g. the built-in `full`) starts only after
      every stage before it passed. It is handed the task, the plan, what was built and the review, and may change
      documentation files only: by default `*.md`, `*.rst`, `*.adoc` (not `.txt`); `paths` on the docs stage
