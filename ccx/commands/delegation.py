@@ -1175,8 +1175,13 @@ def cmd_batch(a) -> int:
         results = lanes.run_lanes(lane_list, step, lanes.limits(cfg), threads)
         _out({"results": results, "do_yourself": skipped, "lanes": len(lane_list), **extra})
         return 0 if not any(bad) else 2
-    with ThreadPoolExecutor(max_workers=threads) as ex:
-        recs = list(ex.map(lambda r: run(r, p), reqs))
+    if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
+        from .. import resources
+        recs, clash = resources.run_gated(p, req_tasks, reqs, lambda r: run(r, p), threads)
+        extra = {**extra, **({"resource_clash": clash} if clash else {})}
+    else:
+        with ThreadPoolExecutor(max_workers=threads) as ex:
+            recs = list(ex.map(lambda r: run(r, p), reqs))
     results = [compact(rec, cfg) for rec in recs]
     _out({"results": results, "do_yourself": skipped, **extra})
     return 0 if all(exit_ok(rec) for rec in recs) else 2

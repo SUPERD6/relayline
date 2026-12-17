@@ -58,3 +58,24 @@ happens when a piece fails, a quota runs out or you change your mind: `skills/pr
 
 Experimental: checked with fake CLIs only (all pieces succeed, one fails, two share a file, one vendor installed);
 whether a real model picks the skill from your sentence has not been measured yet.
+
+## Shared ports, databases and files (experimental, #1259)
+
+A piece that starts a server or uses a test database can say so in the plan: `"uses": ["port:3000", "db:app_test"]`
+(also `file:<path>`; a relative path is read from the project folder). Pieces that name the same thing do not run at
+the same time: in one queue as for `files`, and across project folders on this machine too. The first one in goes
+first; the later one waits and starts by itself when the earlier one has ended, failed, been stopped or lost its
+process. Nothing is ended and nobody else's piece is touched. `ccx q run` and `ccx batch` say who waited for whom
+under `resource_clash` (printed only when something was shared or could not be told), `ccx q ls` shows "waits for ...",
+and a line on stderr tells at once what a waiting piece waits for.
+
+- Same thing, written differently (case, `./`, relative or absolute path, `\` or `/`, a drive letter's case) is one
+  thing. An unknown prefix is refused with how to write it.
+- Only what a piece declares is compared: no port is probed, no database opened, no brief read for a number. A piece
+  that declares nothing is never held, and ccx cannot see it. The other side must be a piece of `ccx q run` or
+  `ccx batch` (that is where a claim is made); a hand-started server is invisible.
+- What cannot be told (a claim or run record that cannot be read, a claim from another machine) is listed under
+  `unknown`, and the piece is not held for it: ccx does not call it free and does not stall on it.
+- `ccx q run` stops waiting after 2 hours and leaves the piece todo (`gave_up`); `ccx batch` waits as long as the
+  holder runs. With `--lanes` or `--merge`, `ccx batch` does not apply this yet. Same-GPU or same-quota-pool checks are not done.
+- Effect on real work: Unknown (fake CLIs only).

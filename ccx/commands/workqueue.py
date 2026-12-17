@@ -11,7 +11,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import lanes, ledger, printed, queue as wq
+from .. import lanes, ledger, printed, queue as wq, resources
 from ..assessment import assess
 from ..config import load_config, paths
 from ..delegate import Request, compact, run, verify
@@ -55,6 +55,10 @@ def cmd_q(a) -> int:
             held = runner(root)
             if held:
                 out["runner"] = held                 # a `q run` (--bg or not) is working on it now
+            says = {i: s for i in q["order"] if q["items"][i]["status"] == "todo" and q["items"][i].get("uses")
+                    and (s := resources.words(paths(), root, q, q["items"][i], wq))}
+            if says:
+                out["resource_clash"] = says         # #1259: only when a todo piece waits for, or cannot tell about, one
             try:
                 out["last_run"] = json.loads((wq.qdir(root) / LAST).read_text(encoding="utf-8"))
             except (OSError, ValueError):
@@ -201,6 +205,10 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
                 row += f", and for {','.join(others)} to be accepted"
         elif st == "todo" and it.get("deps"):
             row += f" after {','.join(it['deps'])}"
+        if st == "todo" and it.get("uses"):                  # #1259: a port, database or file someone else has
+            said = resources.words(p, root, q, it, wq)
+            if said:
+                row += f" {said}"
         title = str(it.get("title") or "")
         lines.append(row + (f"  {title[:30]}{'...' if len(title) > 30 else ''}" if title else ""))
     tail = [f"spent ${wq.spent(q):.3f}" + (f" of ${q['budget_usd']}" if q["budget_usd"] is not None else "")]
@@ -458,6 +466,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
         live = ledger.new_run_id(p)
+        resources.attach(p, (got or {}).get("claim"), live)        # #1259: from now the claim is as live as this run
         wq.update(root, it["id"], status="doing", agent=kw["to"], live=live)
         resume = it.get("run") if it.get("resume") else None
         left = (max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))   # F11: the cap is what it has left
@@ -524,6 +533,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         except Exception as e2:  # noqa: BLE001   writing the failure back failed too: still report, never raise
             row["not_recorded"] = f"{type(e2).__name__}: {e2}"[:300]
         return row
+    finally:
+        resources.release(p, (got or {}).get("claim"))             # the port, database or file is free again
 
 
 def _dropped_empty_run(p, run_id: str) -> bool:
@@ -605,8 +616,38 @@ def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict) -> 
     return {i: True for i in new}
 
 
+def _may_start(p, root: Path, it: dict, report, held: dict) -> tuple[bool, str | None]:
+    """#1259: (may it start now, its claim key). A piece that names a port, database or file takes it in the hub
+    (ccx/resources.py) first; when a piece of another folder or process holds it, this one waits (held[id] = who).
+    What cannot be told is said as unknown and does not hold it back; a piece that names nothing is never held."""
+    mine, err = resources.item_keys(it, root)
+    if err:
+        report.unsure(it["id"], err)
+    if not mine:
+        return True, None
+    got = resources.acquire(p, root, it["id"], mine)
+    for why in got["unknown"]:
+        report.unsure(it["id"], why)
+    if got["holders"]:
+        held[it["id"]] = got["holders"]
+        report.hold(it["id"], got["holders"], other_process=True)
+        return False, None
+    return True, got["key"]
+
+
+def _note_queue_waits(report, q: dict, root: Path) -> None:
+    """Say which todo pieces wait for another piece of this queue because they name the same port or database."""
+    for i in q["order"]:
+        it = q["items"][i]
+        if it["status"] == "todo" and it.get("uses"):
+            for j in wq.held_by(q, it):
+                s = wq.shared_uses(it, q["items"][j], root)
+                if s:
+                    report.hold(i, [{"item": j, "project": str(root), "run": None, "resources": s}], other_process=False)
+
+
 def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
-           shared: list | None = None) -> dict | None:
+           shared: list | None = None, report=None) -> dict | None:
     """Warm lanes: ready items for the same agent and mode share at most n sessions, one after another. An item is
     tried once per `q run` (one routing skipped stays todo and would otherwise be picked again and again). Writers
     of one round get worktrees (_place). A run that hit quota/auth: the lanes start nothing new (their next items
@@ -615,22 +656,39 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
     st = {"git": None, "shared": shared if shared is not None else []}
     started: set[str] = set()
     hit: dict = {}
+    report = report or resources.Report("ccx q run")
     while True:
         wq.propagate(root)             # a stuck dependency: what waits for it is dep_blocked, not left todo forever
         stop = _over_budget(root)
         if stop:
             return stop
-        batch = [it for it in wq.ready(wq.judged(p, wq.load(root)), gate) if it["id"] not in started]
+        q = wq.judged(p, wq.load(root))
+        _note_queue_waits(report, q, root)
+        batch = [it for it in wq.ready(q, gate) if it["id"] not in started]
+        claims: dict[str, str | None] = {}
+        held: dict = {}
+        if any(it.get("uses") for it in batch):
+            ok = []
+            for it in batch:
+                go, claims[it["id"]] = _may_start(p, root, it, report, held)
+                if go:
+                    ok.append(it)
+            batch = ok
         if not batch:
+            if held and not a.once:        # only another folder's run holds them: look again until it has ended
+                if report.pause():
+                    continue
+                report.gave_up = sorted(held)
             return None
         started.update(it["id"] for it in batch)
         tree = _place(root, [it["id"] for it in batch if _writer(it)], {}, st)
 
         def step(it, warm):
             if hit:
+                resources.release(p, claims.get(it["id"]))
                 return {"id": it["id"], "skipped": "backpressure: a run hit a quota/auth limit or an environment "
                         "problem"}, None
-            got: dict = {}
+            got: dict = {"claim": claims.get(it["id"])}
             kw = {"worktree": True} if tree.get(it["id"]) else {}
             if getattr(a, "_user_force", False):
                 kw["user_force"] = True
@@ -649,7 +707,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
 
 
 def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
-            shared: list | None = None) -> dict | None:
+            shared: list | None = None, report=None) -> dict | None:
     """At most `width` runs at once; whenever one finishes, the slot goes to the next ready item (submit +
     wait-first-completed, not wave by wave). --once: only the items ready at the start. Ready as the queue says
     (dependencies accepted, --gate, dep_blocked propagated before each fill), and no file shared with a run in
@@ -660,29 +718,36 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
     started: set[str] = set()           # an item is tried once per `q run` (one routing skipped stays todo)
     stop: dict | None = None
     first = True
+    report = report or resources.Report("ccx q run")
     with ThreadPoolExecutor(max_workers=max(1, width)) as ex:
         live: dict = {}                 # future -> (item, got, in a worktree)
         while True:
+            held: dict = {}             # #1259: item id -> the other folders' runs it waits for this round
+            claims: dict[str, str | None] = {}
             if stop is None and (first or not a.once):
                 wq.propagate(root)
                 stop = _over_budget(root)
                 if stop is None:
                     running = [x[0] for x in live.values()]
                     new: list[dict] = []
-                    for it in wq.ready(wq.judged(p, wq.load(root)), gate):
+                    q = wq.judged(p, wq.load(root))
+                    _note_queue_waits(report, q, root)
+                    for it in wq.ready(q, gate):
                         if len(live) + len(new) >= width:
                             break
                         if it["id"] in started:
                             continue
                         # held_by sees a run as `doing` only once its thread wrote that: check the runs in flight
-                        if any(wq.overlaps(it, o) for o in running + new):
+                        if any(wq.clash(it, o, root) for o in running + new):
                             continue
-                        new.append(it)
+                        go, claims[it["id"]] = _may_start(p, root, it, report, held)
+                        if go:
+                            new.append(it)
                     tree = _place(root, [it["id"] for it in new if _writer(it)],
                                   {x[0]["id"]: x[2] for x in live.values() if _writer(x[0])}, st)
                     for it in new:
                         started.add(it["id"])
-                        got: dict = {}
+                        got: dict = {"claim": claims.get(it["id"])}
                         wt = bool(tree.get(it["id"]))
                         kw = {"worktree": True} if wt else {}
                         if getattr(a, "_user_force", False):
@@ -690,6 +755,10 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         live[ex.submit(_one, it, root, caller, p, cfg, None, got, **kw)] = (it, got, wt)
             first = False
             if not live:
+                if held and stop is None and not a.once:   # only another folder's run holds them: look again later
+                    if report.pause():
+                        continue
+                    report.gave_up = sorted(held)
                 return stop
             fin, _ = wait(list(live), return_when=FIRST_COMPLETED)
             for fu in fin:
@@ -770,7 +839,7 @@ def _busy(held: dict) -> dict:
 
 
 def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
-            shared: list | None = None) -> tuple[dict, int]:
+            shared: list | None = None, report=None) -> tuple[dict, int]:
     """The summary `q run` prints and its exit code. A stop adds its fields (exit 2) unless it is backpressure and
     nothing is left open: then every item is closed and the summary only notes the limit (exit 0). New keys
     (dep_blocked, waiting, unmerged, unfinished, shared_folder, restored, backpressure) only when there is something
@@ -823,6 +892,9 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         out["next"] = f"{out['next']}; {more}" if out.get("next") else more
     if shared:
         out["shared_folder"] = {"ids": list(dict.fromkeys(shared)), "why": SHARED_WHY}
+    clash = report.out(lambda i: q["items"].get(i, {}).get("status") != "todo") if report else {}
+    if clash:                            # #1259: only when a port, database or file was shared or could not be told
+        out["resource_clash"] = clash
     back = {r["id"]: r["restored"] for r in done if r.get("restored")}
     if back:
         # resumed = same session; fresh = started again; decide = needs you; finished = it had finished already
@@ -897,11 +969,12 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
     gate = bool(getattr(a, "gate", False))
     shared: list[str] = []            # writers that shared the folder (uncommitted changes): see _place
     n = lanes.width(getattr(a, "lanes", None), cfg)
+    report = resources.Report("ccx q run")         # #1259: who waited for whom over a port, database or file
     if n:
-        stop = _waves(a, root, caller, p, cfg, width, n, done, shared)
+        stop = _waves(a, root, caller, p, cfg, width, n, done, shared, report)
     else:
-        stop = _refill(a, root, caller, p, cfg, width, done, shared)
-    return _finish(root, done, stop, gate, shared)
+        stop = _refill(a, root, caller, p, cfg, width, done, shared, report)
+    return _finish(root, done, stop, gate, shared, report)
 
 
 def register(sub) -> None:

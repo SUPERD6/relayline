@@ -1,0 +1,582 @@
+"""#1259 (experimental): pieces that name the same port, database or file do not run at the same time, in one queue,
+in another project folder or in one `ccx batch`; the one that waits is told who it waits for, and goes on by itself.
+
+Units run in this process with a throwaway hub and fake runs; the end-to-end ones use the fake CLIs. A "run in
+another folder" is a claim file written by hand with another session id and the process number of a real helper
+process this test started (and ends itself): ccx never ends it. No test waits a fixed time: the pause between two
+looks is replaced by a function that ends the holder, so a wait that never ends fails by raising."""
+import argparse
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_ccx import Env  # noqa: E402
+
+from ccx import queue as wq, resources  # noqa: E402
+from ccx.commands import workqueue  # noqa: E402
+from ccx.config import Paths, load_config  # noqa: E402
+from ccx.runners import proc_start  # noqa: E402
+
+from test_queue_pipeline import QEnv  # noqa: E402
+
+
+class Holder(Env):
+    """A hub, a project folder, and a way to make 'a run in another folder' that holds some resources."""
+
+    def setUp(self):
+        super().setUp()
+        self.p = Paths(self.hub)
+        self.other = Path(self.tmp.name) / "other-project"
+        self.other.mkdir()
+        self.procs = []
+
+    def tearDown(self):
+        for h in self.procs:
+            if h.poll() is None:
+                h.terminate()
+            h.wait(timeout=30)
+        super().tearDown()
+
+    def helper(self) -> subprocess.Popen:
+        """A process that only sleeps: the stand-in for another folder's ccx. This test started it and ends it."""
+        h = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        self.procs.append(h)
+        return h
+
+    def claim(self, item="q1", uses=("port:3000",), pid=None, run=None, ts=None, host=None, root=None):
+        pid = pid or self.helper().pid
+        key = f"{item}-{uuid.uuid4().hex[:6]}"
+        c = {"key": key, "session": "another-process", "pid": pid, "start": proc_start(pid),
+             "host": host or socket.gethostname(), "root": str(root or self.other), "item": item,
+             "uses": resources.keys(list(uses), root or self.other), "ts": ts or time.time() - 10, "run": run}
+        f = resources._dir(self.p) / f"{key}.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(c), encoding="utf-8")
+        return f
+
+    def run_record(self, run_id, state, ccx_pid=None):
+        d = self.hub / "ccx" / "runs" / run_id
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "run.json").write_text(json.dumps({"run_id": run_id, "state": state, "ccx_pid": ccx_pid or os.getpid(),
+                                                "host": socket.gethostname()}), encoding="utf-8")
+
+
+class TestNames(Holder):
+    def test_one_thing_one_name(self):
+        base = self.work
+        (base / "data").mkdir()
+        same = [["port:3000", " PORT: 03000 ", "Port:3000"],
+                ["db:App_Test", "db:app_test", "DB: app_test "],
+                ["db:data/t.db", "db:./data/t.db", f"db:{base / 'data' / 't.db'}", "db:data//t.db"],
+                ["file:src/a.py", "file:./src/a.py", f"file:{base / 'src' / 'a.py'}", "file:src\\a.py"]]
+        for group in same:
+            with self.subTest(group=group):
+                if "\\" in group[-1] and os.name != "nt":
+                    group = group[:-1]           # a backslash is a name's character outside Windows
+                self.assertEqual(len({resources.norm(x, base) for x in group}), 1, group)
+        self.assertNotEqual(resources.norm("port:3000", base), resources.norm("port:3001", base))
+        self.assertNotEqual(resources.norm("db:a", base), resources.norm("file:a", base))
+        self.assertNotEqual(resources.norm("file:a.py", base), resources.norm("file:b.py", base))
+
+    def test_windows_spellings(self):
+        if os.name != "nt":
+            self.skipTest("drive letters and case folding are Windows spellings")
+        self.assertEqual(resources.norm(r"file:C:\Proj\Src\A.py", self.work), resources.norm("file:c:/proj/src/a.py", self.work))
+        self.assertEqual(resources.norm(r"db:C:\Proj\T.DB", self.work), resources.norm("db:c:/proj/t.db", self.work))
+
+    def test_what_is_not_recognised_is_refused_with_how_to_write_it(self):
+        for bad in ("dir:out/", "3000", "port:", "port:abc", "port:70000", "db:", "C:\\x", ""):
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as cm:
+                resources.norm(bad, self.work)
+            self.assertIn("port:3000", str(cm.exception))
+            self.assertIn("db:", str(cm.exception))
+            self.assertIn("file:", str(cm.exception))
+
+
+class TestInOneQueue(Holder):
+    def q(self, *specs):
+        root = self.work
+        for i, (uses, files) in enumerate(specs):
+            wq.add(root, f"t{i}", f"look at {i}", uses=uses, files=files, mode="read", to="codex")
+        return wq.load(root)
+
+    def test_same_port_different_files_do_not_run_together(self):
+        q = self.q((["port:3000"], ["a.py"]), (["PORT:03000"], ["b.py"]), (["port:3001"], ["c.py"]))
+        a, b, c = q["order"]
+        self.assertEqual(wq.held_by(q, q["items"][b]), [a])        # b waits for a: both name port 3000
+        self.assertEqual(wq.held_by(q, q["items"][c]), [])
+        self.assertEqual([x["id"] for x in wq.ready(q)], [a, c])   # first in the queue goes first
+        wq.update(self.work, a, status="doing")
+        q = wq.load(self.work)
+        self.assertEqual(wq.held_by(q, q["items"][b]), [a])        # still while it runs
+        wq.update(self.work, a, status="done")
+        q = wq.load(self.work)
+        self.assertEqual(wq.held_by(q, q["items"][b]), [])         # its finished work is no reason to wait
+        self.assertIn(b, [x["id"] for x in wq.ready(q)])
+
+    def test_the_same_database_written_two_ways_is_one_database(self):
+        q = self.q((["db:data/t.db"], None), ([f"db:{self.work / 'data' / 't.db'}"], None))
+        a, b = q["order"]
+        self.assertEqual(wq.held_by(q, q["items"][b]), [a])
+
+    def test_a_failed_or_blocked_piece_holds_nothing(self):
+        for st in ("failed", "blocked", "done", "dep_blocked"):
+            wq._file(self.work).unlink(missing_ok=True)
+            q = self.q((["port:3000"], None), (["port:3000"], None))
+            a, b = q["order"]
+            wq.update(self.work, a, status=st)
+            q = wq.load(self.work)
+            self.assertEqual(wq.held_by(q, q["items"][b]), [], st)
+
+    def test_pieces_without_uses_are_held_as_before(self):
+        q = self.q((None, ["x.py"]), (None, ["x.py"]), (None, None), (["port:1"], None))
+        a, b, c, d = q["order"]
+        self.assertEqual(wq.held_by(q, q["items"][b]), [a])        # the old rule: a common file
+        self.assertEqual(wq.held_by(q, q["items"][c]), [])
+        self.assertEqual(wq.held_by(q, q["items"][d]), [])         # nothing in common
+
+    def test_a_plan_keeps_uses_and_refuses_a_bad_one_before_adding_anything(self):
+        out = wq.add_plan(self.work, {"pieces": [{"id": "a", "title": "A", "uses": ["port:3000", "db:x"]},
+                                                  {"id": "b", "title": "B", "uses": "port:3000"}]})
+        items = wq.load(self.work)["items"]
+        self.assertEqual(items[out["added"][0]]["uses"], ["port:3000", "db:x"])
+        self.assertEqual(items[out["added"][1]]["uses"], ["port:3000"])
+        n = len(items)
+        with self.assertRaises(ValueError) as cm:
+            wq.add_plan(self.work, {"pieces": [{"id": "c", "title": "C"}, {"id": "d", "title": "D", "uses": ["dir:out"]}]})
+        self.assertIn("plan task d", str(cm.exception))
+        self.assertIn("port:3000", str(cm.exception))
+        self.assertEqual(len(wq.load(self.work)["items"]), n)      # nothing was added
+
+    def test_an_old_queue_file_without_the_new_fields_loads_and_is_ready(self):
+        f = wq._file(self.work)
+        f.parent.mkdir(parents=True)
+        f.write_text('{"ev": "add", "id": "q1", "title": "t", "brief": "b", "deps": [], "parent": null, "depth": 0, '
+                     '"files": ["a.py"], "ts": 1}\n{"ev": "add", "id": "q2", "title": "u", "brief": "b", "deps": [], '
+                     '"parent": null, "depth": 0, "ts": 2}\n', encoding="utf-8")
+        q = wq.load(self.work)
+        self.assertEqual([x["id"] for x in wq.ready(q)], ["q1", "q2"])
+        self.assertEqual(resources.item_keys(q["items"]["q1"], self.work), ([], None))
+
+
+class TestAcrossFolders(Holder):
+    def test_same_port_in_another_folder_holds_and_names_who(self):
+        self.claim("q1", ["port:3000"])
+        got = resources.acquire(self.p, self.work, "q7", resources.keys(["port:3000"], self.work))
+        self.assertIsNone(got["key"])
+        [h] = got["holders"]
+        self.assertEqual((h["item"], h["project"], h["resources"]), ("q1", str(self.other), ["port:3000"]))
+        self.assertEqual(got["unknown"], [])
+        self.assertEqual([f for f in resources._dir(self.p).iterdir() if f.name.startswith("q7")], [])   # none left
+        self.assertIn("q1", resources.who(h))
+        self.assertIn(str(self.other), resources.who(h))
+
+    def test_another_port_or_database_is_free_and_the_claim_is_kept_until_released(self):
+        self.claim("q1", ["port:3000", "db:app"])
+        got = resources.acquire(self.p, self.work, "q7", resources.keys(["port:3001", "db:other"], self.work))
+        self.assertEqual((got["holders"], got["unknown"]), ([], []))
+        self.assertTrue((resources._dir(self.p) / f"{got['key']}.json").exists())
+        resources.release(self.p, got["key"])
+        self.assertFalse((resources._dir(self.p) / f"{got['key']}.json").exists())
+
+    def test_the_first_in_time_goes_first(self):
+        self.claim("q1", ["port:3000"], ts=time.time() + 3600)       # a claim made after ours does not hold us
+        got = resources.acquire(self.p, self.work, "q7", resources.keys(["port:3000"], self.work))
+        self.assertIsNotNone(got["key"])
+        self.assertEqual(got["holders"], [])
+
+    def test_an_ended_failed_stopped_or_killed_holder_holds_nothing(self):
+        wanted = ["port:3000"]
+        by_file = self.claim("q1", wanted)                           # it ended: its claim is gone
+        by_file.unlink()
+        self.assertEqual(resources.holders(self.p, wanted), {"holders": [], "unknown": []})
+        for state in ("failed", "stopped", "interrupted", "finished"):
+            with self.subTest(state=state):
+                self.run_record(f"run-{state}", state)
+                self.claim(f"q-{state}", wanted, run=f"run-{state}")        # its process is alive, its run is over
+                self.assertEqual(resources.holders(self.p, wanted)["holders"], [])
+        self.run_record("run-live", "running")
+        self.claim("q-live", wanted, run="run-live")                 # a run that is going counts
+        self.assertEqual([h["item"] for h in resources.holders(self.p, wanted)["holders"]], ["q-live"])
+        dead = self.helper()
+        f = self.claim("q-killed", ["port:4000"], pid=dead.pid)
+        self.assertEqual(len(resources.holders(self.p, ["port:4000"])["holders"]), 1)
+        dead.kill()                                                  # the helper this test started, by its own handle
+        dead.wait(timeout=30)
+        self.assertEqual(resources.holders(self.p, ["port:4000"])["holders"], [])
+        self.assertTrue(f.exists())                                  # read-only: a claim is never removed fresh
+
+    def test_what_cannot_be_told_is_said_and_never_blocks(self):
+        wanted = ["port:3000"]
+        (resources._dir(self.p)).mkdir(parents=True, exist_ok=True)
+        (resources._dir(self.p) / "broken.json").write_text("{not json", encoding="utf-8")
+        self.claim("q-far", wanted, host="some-other-machine")
+        self.run_record("run-x", "running")
+        (self.hub / "ccx" / "runs" / "run-x" / "run.json").write_text("{torn", encoding="utf-8")
+        self.claim("q-torn", wanted, run="run-x")
+        got = resources.holders(self.p, wanted)
+        self.assertEqual(got["holders"], [])
+        text = " | ".join(got["unknown"])
+        self.assertIn("broken.json", text)
+        self.assertIn("another machine", text)
+        self.assertIn("run-x", text)
+        self.assertEqual(len(got["unknown"]), 3)
+        got = resources.acquire(self.p, self.work, "q9", wanted)      # and a piece goes on, with its claim
+        self.assertIsNotNone(got["key"])
+        self.assertEqual(len(got["unknown"]), 3)
+
+    def test_nothing_is_ended_and_the_holder_is_untouched(self):
+        h = self.helper()
+        self.claim("q1", ["port:3000"], pid=h.pid)
+        def only_asking(pid, sig):                         # signal 0 asks whether a process is there; anything else ends it
+            if sig != 0:
+                raise AssertionError("ccx ended a process")
+
+        with mock.patch("os.kill", side_effect=only_asking), \
+                mock.patch("subprocess.Popen.kill", side_effect=AssertionError("kill")), \
+                mock.patch("subprocess.Popen.terminate", side_effect=AssertionError("terminate")):
+            got = resources.acquire(self.p, self.work, "q7", ["port:3000"])
+        self.assertEqual(len(got["holders"]), 1)
+        self.assertIsNone(h.poll())
+
+
+class Loop(Holder):
+    """workqueue._refill / _waves with the work itself replaced: what runs, in which order, who waited."""
+
+    def setUp(self):
+        super().setUp()
+        self.order = []
+        self.pauses = 0
+        self.events = {}
+        self.gates = {}                                   # id -> the id it waits to see started before it ends
+
+    def event(self, i):
+        return self.events.setdefault(i, threading.Event())
+
+    def fake_one(self, it, root, caller, p, cfg, warm=None, got=None, worktree=False, user_force=False):
+        self.order.append(("start", it["id"]))
+        self.event(it["id"]).set()
+        if it["id"] in self.gates:
+            self.assertTrue(self.event(self.gates[it["id"]]).wait(30), "the other piece never started")
+        threading.Event().wait(0.1)                   # a window in which a second one would overlap if the code let it
+        wq.update(root, it["id"], status="done", summary="ok")
+        self.order.append(("end", it["id"]))
+        resources.release(p, (got or {}).get("claim"))
+        return {"id": it["id"], "status": "done"}
+
+    def drive(self, fn=None, lanes=False, once=False, width=2):
+        a = argparse.Namespace(once=once, gate=False)
+        done, report = [], resources.Report("test")
+        cfg = load_config(self.p)
+        with mock.patch.object(workqueue, "_one", self.fake_one), mock.patch.object(resources, "pause", fn or self.boom):
+            run = workqueue._waves if lanes else workqueue._refill
+            args = (a, self.work, "x", self.p, cfg, width) + ((1,) if lanes else ()) + (done,)
+            stop = run(*args, report=report)
+        return done, stop, report
+
+    def boom(self):
+        self.pauses += 1
+        raise AssertionError("it waited with nothing to wait for")
+
+    def add(self, *specs):
+        return [wq.add(self.work, f"t{i}", f"look at {i}", uses=u, files=f, mode="read", to="codex")["id"]
+                for i, (u, f) in enumerate(specs)]
+
+
+class TestRunLoop(Loop):
+    def test_same_port_runs_one_after_the_other_in_queue_order(self):
+        a, b, c = self.add((["port:3000"], ["a.py"]), (["PORT:03000"], ["b.py"]), (["port:3001"], ["c.py"]))
+        self.gates[a] = c                                              # a ends only once c has started
+        done, stop, report = self.drive()
+        self.assertIsNone(stop)
+        self.assertEqual(sorted(r["id"] for r in done), [a, b, c])
+        pos = {e: i for i, e in enumerate(self.order)}
+        self.assertLess(pos[("end", a)], pos[("start", b)])            # b started only after a ended
+        self.assertLess(pos[("start", c)], pos[("end", a)])            # an unrelated piece did not wait
+        out = report.out(lambda i: wq.load(self.work)["items"][i]["status"] != "todo")
+        self.assertEqual(out["waited"][b]["for"][0]["item"], a)
+        self.assertEqual(out["waited"][b]["for"][0]["resources"], ["port:3000"])
+        self.assertEqual(out["waited"][b]["then"], "started")
+        self.assertNotIn(c, out["waited"])
+
+    def test_same_port_with_warm_lanes_too(self):
+        a, b = self.add((["port:3000"], None), (["port:3000"], None))
+        done, stop, report = self.drive(lanes=True)
+        pos = {e: i for i, e in enumerate(self.order)}
+        self.assertLess(pos[("end", a)], pos[("start", b)])
+        self.assertEqual([r["id"] for r in done], [a, b])
+
+    def test_a_clash_with_another_folder_waits_and_goes_on_when_it_ends(self):
+        (b,) = self.add((["port:3000"], None))
+        holder_file = self.claim("q1", ["port:3000"])
+        def end_it():
+            self.pauses += 1
+            self.assertLessEqual(self.pauses, 3)
+            holder_file.unlink()                                       # it ended: its claim is gone
+        done, stop, report = self.drive(end_it)
+        self.assertEqual(self.pauses, 1)
+        self.assertEqual([r["id"] for r in done], [b])
+        out = report.out(lambda i: wq.load(self.work)["items"][i]["status"] != "todo")
+        [h] = out["waited"][b]["for"]
+        self.assertEqual((h["item"], h["project"]), ("q1", str(self.other)))
+        self.assertEqual(out["waited"][b]["then"], "started")
+        self.assertNotIn("gave_up", out)
+
+    def test_it_goes_on_however_the_holder_ends(self):
+        for how in ("failed", "stopped", "killed", "killed before its run began"):
+            with self.subTest(how=how):
+                wq._file(self.work).unlink(missing_ok=True)
+                self.order.clear()
+                (b,) = self.add((["port:3000"], None))
+                helper = self.helper()
+                run = f"run-{len(how)}" if how.startswith("killed") else f"run-{how}"
+                kill = how.startswith("killed")
+                self.run_record(run, "running", ccx_pid=helper.pid)     # its run is going, under its own ccx process
+                f = self.claim("q1", ["port:3000"], pid=helper.pid, run=None if how.endswith("began") else run)
+                self.pauses = 0
+
+                def end_it():
+                    self.pauses += 1
+                    self.assertLessEqual(self.pauses, 3)
+                    if kill:
+                        helper.kill()                                   # its process is gone, nothing recorded
+                        helper.wait(timeout=30)
+                    else:
+                        self.run_record(run, how, ccx_pid=helper.pid)   # its run is over, its process still there
+
+                done, stop, report = self.drive(end_it)
+                self.assertEqual([r["id"] for r in done], [b])
+                self.assertEqual(self.pauses, 1)
+                f.unlink()
+
+    def test_a_holder_that_never_ends_is_not_waited_for_forever(self):
+        (b,) = self.add((["port:3000"], None))
+        self.claim("q1", ["port:3000"])
+        calls = []
+        with mock.patch.object(resources, "WAIT_MAX", -1):
+            done, stop, report = self.drive(lambda: calls.append(1))
+        self.assertEqual((done, calls), ([], []))
+        self.assertEqual(wq.load(self.work)["items"][b]["status"], "todo")   # left for a later `q run`
+        out = report.out(lambda i: False)
+        self.assertEqual(out["gave_up"]["ids"], [b])
+        self.assertEqual(out["waited"][b]["then"], "still waiting")
+
+    def test_once_does_not_wait(self):
+        self.add((["port:3000"], None))
+        self.claim("q1", ["port:3000"])
+        done, stop, report = self.drive(once=True)                      # boom() would raise if it waited
+        self.assertEqual(done, [])
+        self.assertIn("waited", report.out())
+
+    def test_unknown_does_not_hold_and_is_said(self):
+        (b,) = self.add((["port:3000"], None))
+        resources._dir(self.p).mkdir(parents=True)
+        (resources._dir(self.p) / "torn.json").write_text("[", encoding="utf-8")
+        done, stop, report = self.drive()
+        self.assertEqual([r["id"] for r in done], [b])
+        out = report.out()
+        self.assertNotIn("waited", out)
+        self.assertIn("torn.json", out["unknown"][b]["why"][0])
+        self.assertIn("started without waiting", out["unknown"][b]["meaning"])
+
+    def test_a_piece_that_names_nothing_is_never_looked_at(self):
+        self.add((None, None), (None, ["a.py"]))
+        (resources._dir(self.p)).mkdir(parents=True)
+        (resources._dir(self.p) / "torn.json").write_text("[", encoding="utf-8")
+        with mock.patch.object(resources, "acquire", side_effect=AssertionError("looked")):
+            done, stop, report = self.drive()
+        self.assertEqual(len(done), 2)
+        self.assertEqual(report.out(), {})                              # nothing to say: nothing added
+
+    def test_an_unreadable_uses_in_an_old_file_is_said_not_fatal(self):
+        (b,) = self.add((["port:3000"], None))
+        wq.update(self.work, b, uses=["dir:out/"])
+        done, stop, report = self.drive()
+        self.assertEqual([r["id"] for r in done], [b])
+        self.assertIn("dir:out/", report.out()["unknown"][b]["why"][0])
+
+
+class TestListing(Holder):
+    def test_ls_says_who_a_waiting_piece_waits_for(self):
+        a, b = [wq.add(self.work, f"t{i}", "x", uses=["port:3000"], mode="read")["id"] for i in range(2)]
+        q = wq.load(self.work)
+        said = resources.words(self.p, self.work, q, q["items"][b], wq)
+        self.assertIn(f"waits for {a}", said)
+        self.assertIn("port:3000", said)
+        self.assertEqual(resources.words(self.p, self.work, q, q["items"][a], wq), "")     # the first one is free
+        self.claim("q9", ["port:3000"])
+        said = resources.words(self.p, self.work, q, q["items"][a], wq)
+        self.assertIn("q9", said)
+        self.assertIn(str(self.other), said)
+
+    def test_ls_says_cannot_tell(self):
+        (b,) = [wq.add(self.work, "t", "x", uses=["port:3000"], mode="read")["id"]]
+        self.claim("q9", ["port:3000"], host="elsewhere")
+        q = wq.load(self.work)
+        self.assertIn("cannot tell", resources.words(self.p, self.work, q, q["items"][b], wq))
+
+
+class TestBatch(Holder):
+    def drive(self, tasks, run_one, width=3):
+        reqs = [type("R", (), {"label": t["id"]})() for t in tasks]
+        for t in tasks:
+            t.setdefault("cwd", str(self.work))
+        with mock.patch.object(resources, "pause", self.boom):
+            return resources.run_gated(self.p, tasks, reqs, run_one, width)
+
+    def boom(self):
+        raise AssertionError("it waited with nothing to wait for")
+
+    def test_same_uses_run_in_plan_order_and_say_so(self):
+        order, c_started = [], threading.Event()
+
+        def run_one(r):
+            order.append(("start", r.label))
+            if r.label == "c":
+                c_started.set()
+            if r.label == "a":
+                self.assertTrue(c_started.wait(30), "c never started")      # a ends only once c has started
+            threading.Event().wait(0.1)
+            order.append(("end", r.label))
+            return {"run_id": r.label}
+
+        tasks = [{"id": "a", "uses": ["port:3000"]}, {"id": "b", "uses": ["port:3000"]}, {"id": "c"}]
+        recs, clash = self.drive(tasks, run_one)
+        self.assertEqual([r["run_id"] for r in recs], ["a", "b", "c"])
+        pos = {e: i for i, e in enumerate(order)}
+        self.assertLess(pos[("end", "a")], pos[("start", "b")])
+        self.assertLess(pos[("start", "c")], pos[("end", "a")])
+        self.assertEqual(clash["waited"]["b"]["for"][0]["item"], "a")
+        self.assertEqual(clash["waited"]["b"]["for"][0]["resources"], ["port:3000"])
+        self.assertNotIn("c", clash["waited"])
+        self.assertFalse(list(resources._dir(self.p).glob("*.json")))          # claims are released
+
+    def test_no_uses_means_no_change(self):
+        recs, clash = self.drive([{"id": "a"}, {"id": "b"}], lambda r: {"run_id": r.label})
+        self.assertEqual((len(recs), clash), (2, {}))
+
+    def test_a_bad_uses_stops_before_anything_runs(self):
+        ran = []
+        with self.assertRaises(ValueError):
+            self.drive([{"id": "a", "uses": ["port:3000"]}, {"id": "b", "uses": ["dir:out"]}],
+                       lambda r: ran.append(r) or {})
+        self.assertEqual(ran, [])
+
+    def test_waits_for_another_folder_and_goes_on(self):
+        f = self.claim("q1", ["port:3000"])
+        n = []
+
+        def end_it():
+            n.append(1)
+            f.unlink()
+
+        with mock.patch.object(resources, "pause", end_it):
+            recs, clash = resources.run_gated(self.p, [{"id": "a", "uses": ["port:3000"], "cwd": str(self.work)}],
+                                              [type("R", (), {"label": "a"})()], lambda r: {"run_id": "a"}, 2)
+        self.assertEqual((len(n), recs), (1, [{"run_id": "a"}]))
+        self.assertEqual(clash["waited"]["a"]["for"][0]["item"], "q1")
+
+
+class TestEndToEnd(QEnv):
+    """The real command with the fake CLIs (agent: codex, so nothing here needs Claude)."""
+
+    def claim_elsewhere(self, uses, host=None):
+        other = Path(self.tmp.name) / "other-project"
+        other.mkdir(exist_ok=True)
+        helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        self.addCleanup(lambda: (helper.poll() is None and helper.terminate(), helper.wait(timeout=30)))
+        key = uuid.uuid4().hex[:8]
+        f = self.hub / "ccx" / "resources" / f"{key}.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"key": key, "session": "another", "pid": helper.pid, "start": proc_start(helper.pid),
+                                 "host": host or socket.gethostname(), "root": str(other), "item": "q1",
+                                 "uses": resources.keys(uses, other), "ts": time.time() - 5, "run": None}), encoding="utf-8")
+        return helper, f
+
+    def test_no_declaration_the_receipt_is_what_it_was(self):
+        self.q("add", "a", "--brief", "look at a", "--minutes", "5")
+        out = self.q("run")
+        self.assertEqual(set(out), {"results", "open", "spent_usd", "tree"})
+
+    def test_declared_but_no_clash_adds_nothing_and_leaves_no_claim(self):
+        self.plan({"pieces": [{"id": "a", "title": "look at a", "minutes": 5, "uses": ["port:3000"], "to": "codex"}]})
+        out = self.q("run")
+        self.assertEqual(set(out), {"results", "open", "spent_usd", "tree"})
+        self.assertEqual(out["results"][0]["status"], "done")
+        self.assertEqual(list((self.hub / "ccx" / "resources").glob("*.json")), [])
+
+    def test_an_old_queue_file_runs(self):
+        f = self.work / ".ccx" / "queue" / "queue.jsonl"
+        f.parent.mkdir(parents=True)
+        f.write_text(json.dumps({"ev": "add", "id": "q1", "title": "old", "brief": "look at it", "deps": [],
+                                 "parent": None, "depth": 0, "to": "codex", "minutes": 5, "ts": 1}) + "\n", encoding="utf-8")
+        out = self.q("run")
+        self.assertEqual([(r["id"], r["status"]) for r in out["results"]], [("q1", "done")])
+        self.assertEqual(set(out), {"results", "open", "spent_usd", "tree"})
+
+    def test_two_pieces_same_port_in_a_queue_run_in_order_and_the_receipt_says_who_waited(self):
+        ids = self.plan({"pieces": [
+            {"id": "a", "title": "look at a", "minutes": 5, "uses": ["port:3000"], "files": ["a.py"], "to": "codex"},
+            {"id": "b", "title": "look at b", "minutes": 5, "uses": ["PORT:3000"], "files": ["b.py"], "to": "codex"}]})["ids"]
+        ls = self.ccx("q", "ls").stdout
+        self.assertIn(f"waits for {ids['a']} (port:3000)", ls)
+        self.assertIn("resource_clash", self.q("ls", "--long"))
+        out = self.q("run", "--max", "2")
+        self.assertEqual([r["id"] for r in out["results"]], [ids["a"], ids["b"]])
+        self.assertEqual(out["resource_clash"]["waited"][ids["b"]]["for"][0]["item"], ids["a"])
+        self.assertEqual(out["resource_clash"]["waited"][ids["b"]]["then"], "started")
+
+    def test_a_torn_claim_is_said_as_unknown_and_the_piece_runs(self):
+        self.plan({"pieces": [{"id": "a", "title": "look at a", "minutes": 5, "uses": ["port:3000"], "to": "codex"}]})
+        d = self.hub / "ccx" / "resources"
+        d.mkdir(parents=True)
+        (d / "torn.json").write_text("{", encoding="utf-8")
+        out = self.q("run")
+        self.assertEqual(out["results"][0]["status"], "done")
+        [why] = list(out["resource_clash"]["unknown"].values())
+        self.assertIn("torn.json", why["why"][0])
+
+    def test_another_folder_holds_the_port_then_it_ends_and_the_piece_goes_on(self):
+        ids = self.plan({"pieces": [{"id": "a", "title": "look at a", "minutes": 5, "uses": ["port:3000"],
+                                     "to": "codex"}]})["ids"]
+        helper, claim = self.claim_elsewhere(["port:3000"])
+        self.assertIn("waits for q1", self.ccx("q", "ls").stdout)
+        proc = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "q", "run"], cwd=self.work, env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        said = proc.stderr.readline()                                   # blocks until it says it waits
+        self.assertIn(f"{ids['a']} waits for q1", said)
+        self.assertIn("port:3000", said)
+        self.assertIn("starts by itself", said)
+        self.assertEqual(self.calls(), [])                              # not started while the other holds the port
+        self.assertIsNone(helper.poll())                                # and the other is untouched
+        helper.kill()                                                   # the other's process is gone (killed)
+        helper.wait(timeout=30)
+        out, err = proc.communicate(timeout=120)
+        self.assertEqual(proc.returncode, 0, err)
+        out = json.loads(out)
+        self.assertEqual([(r["id"], r["status"]) for r in out["results"]], [(ids["a"], "done")])
+        self.assertEqual(out["resource_clash"]["waited"][ids["a"]]["then"], "started")
+        self.assertTrue(claim.exists())                                 # the other's file: never removed fresh
+
+    def test_batch_same_uses_runs_in_order_and_the_receipt_says_so(self):
+        plan = {"tasks": [{"id": "a", "to": "codex", "tier": "T1", "mode": "read", "brief": "look at a",
+                           "uses": ["port:3000"]},
+                          {"id": "b", "to": "codex", "tier": "T1", "mode": "read", "brief": "look at b",
+                           "uses": ["port:3000"]}]}
+        f = self.work / "plan.json"
+        f.write_text(json.dumps(plan), encoding="utf-8")
+        out = json.loads(self.ccx("batch", str(f), "--from", "claude").stdout)
+        self.assertEqual(len(out["results"]), 2)
+        self.assertEqual(out["resource_clash"]["waited"]["b"]["for"][0]["item"], "a")
+        plain = {"tasks": [{"id": "a", "to": "codex", "tier": "T1", "mode": "read", "brief": "look at a"}]}
+        f.write_text(json.dumps(plain), encoding="utf-8")
+        self.assertNotIn("resource_clash", json.loads(self.ccx("batch", str(f), "--from", "claude").stdout))

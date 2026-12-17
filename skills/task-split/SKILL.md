@@ -13,6 +13,8 @@ arrives, rather than imposing a fixed number of steps or depth.
 ## A small plan is usually enough
 
 For each piece, record its result, dependencies, affected files and a "done when" check.
+Name what a piece shares besides files in `uses`: `port:3000`, `db:<name or path>`, `file:<path>` (a test database
+counts). Pieces naming the same one never run at once, in any folder; the later waits. Leave it out when none is known.
 Expose decisions whose answers could change the plan. Put routine implementation details
 below those decisions. Simple sequential work does not need a numeric planning run.
 
