@@ -332,11 +332,18 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
             + (f". CLI said: {cli_error[:400]}" if cli_error else ""))
 
 
+def _no_price(ae) -> bool:
+    """`ae_usd` gives no price: None, or a bad number (`inf`, `NaN`, too large for a float), which #1158 reads as "not
+    known" as well (#1240)."""
+    from .ledger import _bad_num          # a function import: ledger imports this module
+    return ae is None or _bad_num(ae)
+
+
 def used_tokens_unpriced(attempt: dict) -> bool:
     """#1060: an attempt that used tokens (some usage number above 0) but has no API-equivalent price (`ae_usd` None).
     One that never started, or reported no usage or only zeros, is not one: there was nothing to price."""
     use = attempt.get("usage") or {}
-    return attempt.get("ae_usd") is None and any(
+    return _no_price(attempt.get("ae_usd")) and any(
         isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 for v in use.values())
 
 
@@ -365,8 +372,11 @@ def cost_unknown(attempt: object) -> bool:
     only when some attempt of the run started, stands for it, and its `kind` is the run's last one (a row of a run
     that died has neither, so it is judged by its usage only). An item that is not an object is not an attempt. A
     `usage` that is present but not an object cannot be read, so it counts as unknown (`ae_usd` None); a missing or
-    None one is read as empty usage."""
-    if not isinstance(attempt, dict) or attempt.get("ae_usd") is not None:
+    None one is read as empty usage. An attempt marked `usage_partial` (#1240: stopped with no transcript to read, its
+    usage and `ae_usd` only what its stream surely showed) is unknown too: its `ae_usd` is a floor, which the caps count."""
+    if isinstance(attempt, dict) and attempt.get("usage_partial"):
+        return True                     # #1240: its ae_usd is only the known lower bound (what the stream surely showed)
+    if not isinstance(attempt, dict) or not _no_price(attempt.get("ae_usd")):
         return False
     use = attempt.get("usage")
     if use is not None and not isinstance(use, dict):

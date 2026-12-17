@@ -269,9 +269,12 @@ class TestLeftRunningRules(Base):
         guess = self.closed(self.rec(pid, run_id="20261216-000000-bbbb"), "sweep")
         with mock.patch("ccx.runners.proc_start", return_value=None):
             self.assertEqual(left_running(self.record(guess.name), guess), (pid, False))     # running: refused
+        from ccx.runners import _proc_scan_unavailable
+        why = _proc_scan_unavailable()
+        if why:                       # #1236: skipped only for a reason ccx itself gives, never for unreaped() saying no
+            pytest.skip(f"/proc cannot be read as ours here: {why}")
         kill_tree(pid)                                                    # ended, not waited for
-        if not wait_for(lambda: unreaped(pid)):
-            pytest.skip("/proc cannot be read here")
+        self.assertTrue(wait_for(lambda: unreaped(pid)), "a process ended and not waited for is not seen as a zombie")
         self.assertTrue(pid_alive(pid))                                   # what kept refusing before
         self.assertIsNone(left_running(self.record(sure.name), sure))
         with mock.patch("ccx.runners.proc_start", return_value=None):
