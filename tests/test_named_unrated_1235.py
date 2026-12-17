@@ -146,3 +146,20 @@ def test_to_auto_with_only_antigravity_still_picks_by_keywords(monkeypatch):
     _setup(monkeypatch, ("antigravity",))
     kw, route = _resolve({"to": "auto", "brief": "implement parser", "b": 9})
     assert kw["to"] == "antigravity" and route["source"] == "keywords" and "--to auto" in route["unrated"]
+
+
+def test_ccx_batch_and_the_queue_go_through_the_same_resolver(monkeypatch, capsys, tmp_path):
+    """`ccx batch` (and the queue: workqueue calls the same `resolve`) gives a task `minutes`, which makes a difficulty;
+    a task naming antigravity ran into the error as well."""
+    _setup(monkeypatch, ("codex", "antigravity"))
+    work = tmp_path / "work"
+    work.mkdir()
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"tasks": [{"id": "a", "brief": "read the parser and list its entry points",
+                                           "to": "antigravity", "minutes": 20, "mode": "read", "cwd": str(work)}]}),
+                    encoding="utf-8")
+    rc, out, err = _main(capsys, "batch", str(plan))
+    assert rc == 0, (out, err)
+    text = json.dumps(out)
+    assert "no rungs available" not in text and '"tier": "T2"' in text and AGY_MODEL in text
+    assert "price rows" in text                                  # rung_why names the tier's source
