@@ -566,11 +566,14 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      pipeline stopped at its cap goes on only with `ccx resume w-<id> --max-usd <more>`, and a cap not above what was
      spent stops at $0. The docs stage's "documentation only" adds up what each of its runs changed, across resumes:
      an edit by hand between two runs does not count, a file put back since no longer stops it. The snapshots it
-     compares are kept from git's clean-up by refs under `refs/ccx/way/<id>/` until the pipeline is over; if one is
-     gone anyway, it says so and `--yes` lets the docs stage pass without that check. A stage stopped by a usage limit
+     compares are written down (path, mode and content hash of each file) in the pipeline's own folder under the
+     hub, not in the repository, until the pipeline is over; if one is gone anyway, it says so and `--yes` lets the docs stage pass without that check. A stage stopped by a usage limit
      says when it resets, where the CLI said so, and the command to go on; ccx does not wait and does not hand the
      stage to another agent. Only one ccx runs a pipeline at a time (an OS lock, freed when its process ends however
-     it ends): a second `ccx resume` of the same id is refused. `--yes` with a run id, or a `ccx resume` option other
+     it ends): a second `ccx resume` of the same id is refused. Where the file system takes no locks, it goes on
+     without one and says so (`lock_note` on the answer and the receipt, `no_lock` on that resume); `ccx stop`
+     then says it cannot confirm whether it still runs, instead of "not running". A `ccx stop` that comes as the
+     last stage ends says it had already ended and how, and stops nothing. `--yes` with a run id, or a `ccx resume` option other
      than `--yes` and `--max-usd` with a pipeline id, is an error. Not seen: files `.gitignore`d or in `.ccx/`; never
      run with a real agent.
 6. **Learn and report.** Every run goes into a ledger. The ledger itself, and the `ccx ability` evidence (see "does not steer routing" above), do not steer routing. What does: a run that has a difficulty (`--b`, rubric flags or `--minutes`) and ends in a definite failure, or a success that was checked (by a passing ccx check, or a self-report whose every line is a passing pytest summary such as "8 passed in 0.12s") with no unresolved review, also updates `ccx/routing-state.json` (`learn.record_outcomes`), and `ccx verify` corrects it. A success nobody judged is recorded by a probable verdict about 12 hours later (`verdicts._soft_verdict`) unless you judge it first, but only when ccx's own check passed and any review passed, was skipped or could not run because no usable reviewer from another vendor exists; a sub-agent's self-report alone, a check on existing tests the sub-agent edited without a review that really ran and passed, a check on tests it wrote without a review that held it against the task, or an unfinished review leaves it for you. Later picks by task-routing read that file, so such a past run can change the next pick. Runs without a difficulty, `--dismiss`ed ones (from the dismissal on; what it taught routing when it ended stays) and runs ccx judges unrelated to the model's ability or untrustworthy (such as quota, capacity, auth, timeout, env, a broken check, no changes, no answer) do not teach routing.

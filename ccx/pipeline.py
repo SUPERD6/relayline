@@ -557,6 +557,23 @@ def _save(folder: Path, out: dict, rs: dict) -> None:
     every stage. A new file replaces the old one in one step, so a cut-off write leaves the previous one."""
     from .relay_state import atomic_json
     atomic_json(folder / "pipeline.json", {**out, "progress": rs})
+    _prune_listings(folder, rs)
+
+
+def _prune_listings(folder: Path, rs: dict) -> None:
+    """Keep only the tree listings the record still names (a few MB each in a repository of tens of thousands of
+    files): the tree `ccx resume` compares with and the docs stage's ones."""
+    d = folder / LISTINGS
+    if not d.is_dir():
+        return
+    docs = rs.get("docs") or {}
+    keep = {rs.get("tree"), docs.get("start"), *(t for r in docs.get("runs") or [] for t in r)}
+    for f in d.glob("*.json"):
+        if f.stem not in keep:
+            try:
+                f.unlink()
+            except OSError:
+                pass
 
 
 def _record(p: Paths, run_id: str) -> dict:
@@ -602,7 +619,7 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
           "done": [], "runs": {}, "costs": {}, "unsettled": {}, "recheck": [], "final": "",
           "tree": full_tree(lineup.cwd), "head": head_of(lineup.cwd), "docs": {"start": None, "runs": []},
           "running": None, "max_usd": max_usd, "max_usd_from": max_usd_from if max_usd else ""}
-    _pin(lineup.cwd, wid, rs["tree"])
+    keep_listing(folder, lineup.cwd, rs["tree"])
     from .pipeline_resume import _Lock          # stop and resume live there
     with _Lock(folder, wid) as lock:
         if lock.not_held:
@@ -621,26 +638,72 @@ def head_of(cwd: Path) -> dict | None:
     return {"sha": sha, "branch": ref if rc == 0 and ref else None}
 
 
-def _pin(cwd: Path, wid: str, tree: str | None) -> None:
-    """Keep a tree the pipeline compares with from git's clean-up (gc removes what no ref reaches) until the pipeline
-    is over: a ref refs/ccx/way/<id>/<tree> in the repository, removed by `_unpin`. Best effort."""
-    from .workspace import _git
-    if tree:
-        _git(cwd, "update-ref", f"refs/ccx/way/{wid}/{tree}", tree)
+LISTINGS = "trees"      # <pipeline folder>/trees/<tree>.json: which files a tree it compares with holds
 
 
-def _unpin(cwd: Path, wid: str) -> None:
-    from .workspace import _git
-    rc, refs = _git(cwd, "for-each-ref", "--format=%(refname)", f"refs/ccx/way/{wid}/")
-    for ref in refs.splitlines() if rc == 0 else []:
-        if ref.strip():
-            _git(cwd, "update-ref", "-d", ref.strip())
+def _ls_tree(cwd: Path, tree: str) -> dict | None:
+    """{path from the repository root: "mode hash"} of a tree git still has; None when it has not."""
+    from .workspace import _git_z
+    rc, rows = _git_z(cwd, "ls-tree", "-r", "-z", "--full-tree", tree)
+    if rc != 0:
+        return None
+    out = {}
+    for row in rows:
+        meta, _, path = row.partition("\t")
+        mode, _, rest = meta.partition(" ")
+        out[path] = f"{mode} {rest.partition(' ')[2]}"
+    return out
 
 
-def gone_trees(cwd: Path, trees) -> list[str]:
-    """The trees in `trees` git no longer has (removed by its clean-up, or another repository now)."""
-    from .workspace import _git
-    return [t for t in dict.fromkeys(x for x in trees if x) if _git(cwd, "cat-file", "-e", f"{t}^{{tree}}")[0] != 0]
+def keep_listing(folder: Path, cwd: Path, tree: str | None) -> None:
+    """Write down once, in the pipeline's own folder, which files `tree` holds (path, mode and content hash): what the
+    docs stage and `ccx resume` compare with, whatever git cleans up later. Nothing is left in the repository (#1256).
+    Best effort: without it a comparison asks git, and says so when git no longer has the tree."""
+    if not tree:
+        return
+    f = folder / LISTINGS / f"{tree}.json"
+    if f.exists():
+        return
+    listing = _ls_tree(cwd, tree)
+    if listing is None:
+        return
+    from .relay_state import atomic_json
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        atomic_json(f, listing)
+    except OSError:
+        pass
+
+
+def _listing(folder: Path, cwd: Path, tree: str) -> dict | None:
+    try:
+        d = json.loads((folder / LISTINGS / f"{tree}.json").read_text(encoding="utf-8"))
+        if isinstance(d, dict):
+            return d
+    except (OSError, ValueError):
+        pass
+    return _ls_tree(cwd, tree)
+
+
+def changes(folder: Path, cwd: Path, before: str, after: str) -> list[str] | None:
+    """Every path that differs between two trees, as `tree_changes` says it, from their listings. None: one of them
+    is neither written down nor still in git."""
+    if before == after:
+        return []
+    a, b = _listing(folder, cwd, before), _listing(folder, cwd, after)
+    if a is None or b is None:
+        return None
+    return sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))
+
+
+def lost(folder: Path, cwd: Path, trees) -> list[str]:
+    """The trees among `trees` whose listing is gone: not written down, and git no longer has them."""
+    return [t for t in dict.fromkeys(x for x in trees if x) if _listing(folder, cwd, t) is None]
+
+
+def _drop_listings(folder: Path) -> None:
+    import shutil
+    shutil.rmtree(folder / LISTINGS, ignore_errors=True)
 
 
 def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: float | None, runner) -> dict:
@@ -756,7 +819,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         rs["runs"][name] = rid
         rs["tree"] = full_tree(cwd) or rs.get("tree")     # as this stage left it: what `ccx resume` compares with
         rs["head"] = head_of(cwd) or rs.get("head")
-        _pin(cwd, wid, rs["tree"])
+        keep_listing(folder, cwd, rs["tree"])
         res = compact(rec, cfg)
         row = {"stage": name, "run_id": rid, "who": s.rung, "pinned_model": s.model,
                "actual_model": rec.get("actual_model"), "headline": receipt_headline(res), "ok": res.get("ok"),
@@ -785,8 +848,9 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             return end("stopped", name, "stopped by `ccx stop`")
         if rec.get("max_usd") or rec.get("kind") == "max_usd":    # the cap was reached inside this stage
             out["max_usd_reached"] = True
-            m = rec.get("max_usd") or {}
-            return end("stopped", name, f"budget cap: [run] max_usd ${max_usd:g} was reached during this stage "
+            m = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
+            cap = max_usd or (m["cap"] if isinstance(m.get("cap"), (int, float)) else 0)   # its own, when none now
+            return end("stopped", name, f"budget cap: [run] max_usd ${cap:g} was reached during this stage "
                                         f"(${m.get('spent', spent['usd']):.4f} spent; its next {m.get('stopped_before', 'step')} "
                                         "did not start)")
         if nothing:
@@ -900,7 +964,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                         "checked: it did not start")
             docs["start"] = docs.get("start") or tree      # before the first docs run: kept across `ccx resume`
             docs["runs"].append([tree, None])
-            _pin(cwd, wid, tree)
+            keep_listing(folder, cwd, tree)
             return ""
 
         def inspect(rec: dict, row: dict) -> str:
@@ -911,7 +975,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             undo = (f"See what it changed with `ccx undo {rec.get('run_id')}` and put it back with `ccx undo "
                     f"{rec.get('run_id')} --apply` (new files are moved aside, not deleted)")
             after = full_tree(cwd)
-            _pin(cwd, wid, after)
+            keep_listing(folder, cwd, after)
             runs = docs["runs"]
             if runs and runs[-1][1] is None:
                 runs[-1][1] = after
@@ -920,22 +984,22 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                 if docs.get("unchecked_ok"):          # agreed to on `ccx resume --yes` (a snapshot git lost)
                     row["docs_unchecked"] = True
                     return ""
-                gone = gone_trees(cwd, [docs.get("start"), *(t for r in runs for t in r)])
+                gone = lost(folder, cwd, [docs.get("start"), *(t for r in runs for t in r)])
                 if gone:
-                    return (f"git no longer has {len(gone)} snapshot(s) of the working tree the docs stage is compared "
-                            "with (removed by git's clean-up, or this is another repository now), so 'documentation "
+                    return (f"the listing of {len(gone)} snapshot(s) of the working tree the docs stage is compared "
+                            "with is gone (not in the pipeline's folder, and git no longer has it), so 'documentation "
                             f"only' cannot be checked. {undo}; if its change is only documentation, go on with `ccx "
                             f"resume {wid} --yes`, which then counts it as passed without this check")
                 return f"git could not tell which files the docs stage changed, so 'documentation only' is unchecked. {undo}"
-            own = tree_changes(cwd, runs[-1][0], runs[-1][1]) if runs and runs[-1][0] and runs[-1][1] else None
+            own = changes(folder, cwd, runs[-1][0], runs[-1][1]) if runs and runs[-1][0] and runs[-1][1] else None
             row["changed_files"] = own
             touched: set[str] = set()
             for b, a in runs:
-                ch = tree_changes(cwd, b, a) if b and a else None
+                ch = changes(folder, cwd, b, a) if b and a else None
                 if ch is None:
                     return unknown()
                 touched.update(ch)
-            net = tree_changes(cwd, docs["start"], after) if after and docs.get("start") else None
+            net = changes(folder, cwd, docs["start"], after) if after and docs.get("start") else None
             if own is None or net is None:
                 return unknown()
             row.pop("outside_paths", None)
@@ -1113,8 +1177,8 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
         if undo:
             parts.append("To put the changes back instead: " + ", then ".join(f"`{c}`" for c in undo) + ".")
         out["next"] = " ".join(parts)
-    if out["state"] == "done" or rs.get("final"):     # over: nothing will compare with its snapshots again
-        _unpin(Path(out["cwd"]), out["pipeline"])
+    if out["state"] == "done" or rs.get("final"):     # over: nothing will compare with its listings again
+        _drop_listings(folder)
     _save(folder, out, rs)
     return out
 
