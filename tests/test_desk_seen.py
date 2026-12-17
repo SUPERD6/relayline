@@ -4,7 +4,6 @@ The person's "last seen" position is kept per machine in the hub (`ccx/desk-seen
 it; `--seen` (or the page's button) moves it. A heartbeat or a re-written record is not news: only a new piece, a
 check that changed, files that changed or a verdict are."""
 import json
-import os
 import time
 
 import pytest
@@ -305,6 +304,7 @@ def test_the_open_command_carries_no_other_peoples_words(tmp_path, hub, capsys):
     assert not any(";" in o or "owned" in o for o in opens)
     assert any("--thread plain-thread" in o for o in opens)
     assert all(c["cwd"] == str(root) for c in out["changes"])
+    assert {c["thread"] for c in out["changes"]} == {"x; echo owned", "plain-thread"}     # as data, for the assistant to fill in
 
 
 def test_seen_does_not_use_up_what_was_not_listed(tmp_path, hub, capsys):

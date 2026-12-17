@@ -116,7 +116,7 @@ def compare(row: dict, seen: dict):
         at = _number(row.get("at"))
         # A piece the record lacks is new only if it is newer than the last look: one that came into the window
         # (a larger --days, a record read for the first time) is old news.
-        return (["new"], {}, {}) if at is None or at >= seen["at"] - SLACK else None
+        return (["new"], {}, {}) if at is None or at >= seen["at"] - (SLACK if row.get("source") == "message" else 0) else None
     if not isinstance(now, dict):
         return None
     what, was, is_ = [], {}, {}
@@ -203,7 +203,8 @@ def report(p, index: dict, days: float, *, seen: bool = False) -> dict:
     if status == "ok":
         hits = [(r, h) for r, h in judged if h]
         if bad:
-            notes.append(f"{len(bad)} project(s) have a damaged record of the last look and show nothing as new "
+            damaged = ", ".join(sorted(names.get(k) or "?" for k in bad))
+            notes.append(f"{len(bad)} project(s) ({damaged}) have a damaged record of the last look and show nothing as new "
                          "until `--seen` writes a new one (`--project DIR` lists one by time).")
     else:
         hits = sorted(((r, None) for r, _ in judged), key=lambda x: -(x[0].get("at") or 0))
@@ -213,7 +214,8 @@ def report(p, index: dict, days: float, *, seen: bool = False) -> dict:
                        "after the list has been shown to the person, `ccx ui --changes --seen` starts it.")
     items = [{"title": r.get("title"), "project": names.get(r["project"]), "what": h[0] if h else [],
               "before": h[1] if h else {}, "now": h[2] if h else {}, "status": r.get("status"), "at": r.get("at"),
-              "run_id": r.get("run_id"), "cwd": r.get("home"), "open": _open(r)} for r, h in hits[:SHOWN]]
+              "run_id": r.get("run_id"), "thread": r.get("thread"), "cwd": r.get("home"), "open": _open(r)}
+             for r, h in hits[:SHOWN]]
     out = {"baseline": status, "since": max((m["at"] for m in projects.values() if m), default=None)
            if status == "ok" else None, "days": days, "total": len(hits), "changes": items, "marked": False}
     if status == "ok" and len(hits) > SHOWN:

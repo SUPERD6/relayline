@@ -32,7 +32,7 @@ reads. If it says `baseline: none` or `unreadable` there is no usable record of 
 time, and do not call any of it new. Show the list to the person first; only then run `ccx ui --changes --seen`, which
 moves the position to now (so "new" is not used up before they have read it). It is kept per machine. If `total` is
 more than the items listed, say how many are left out: `--seen` leaves those as new. `open` is a command with `<cwd>`
-for the item's `cwd` field. Experimental: not yet used on a real hub.
+(and maybe `<thread>`): put the item's `cwd` (and `thread`) field there, in double quotes. Experimental: not yet used on a real hub.
 
 ## Switched tools mid-task (Codex <-> Claude Code)
 

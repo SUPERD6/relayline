@@ -653,7 +653,7 @@
     }
     const related = block(t("关联运行","Related runs"));
     for (const x of r.related) related.append(button(x.run_id+" · "+name(x.worker)+" · "+t(...statuses[x.status]),"outline",()=>{
-      filter="all"; project=r.project; $("query").value=""; selected=x.key; lastList=""; renderList();
+      clearTimeout(armed); armed = null; filter="all"; project=r.project; $("query").value=""; selected=x.key; lastList=""; renderList();
       history.replaceState(null,"","#task="+x.key);
     },"next"));
     if (r.related.length) b.append(related);
