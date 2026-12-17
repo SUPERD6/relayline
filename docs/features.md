@@ -1442,6 +1442,28 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   yourself, then `ccx q done <id> --ok 1`; git before 2.40 cannot tell once one of its files was changed later). A
   branch in the middle of a rebase is left as it is: finish or abort the rebase, then run `q accept` again
   (an old rebase that was never finished: `git rebase --quit`, as an abort puts the branch back to an old commit).
+  One accept or merge at a time in a project (#1212): a second `ccx q accept`, `ccx autonomy merge --apply`, or
+  `ccx undo <id> --apply` of a run in that project (#1234) meanwhile is refused at once with `busy` (exit 2) and
+  changes nothing; `--dry-run` and `ccx undo` without `--apply` only look. An accept cut off after its merge and before
+  its records (killed, window closed, power gone; #1229) leaves that merge in the branch, unchecked: the next accept
+  into that project stops (`unfinished`: the piece, `prev` the branch's commit before the merge, `head` the merge;
+  exit 2) and merges nothing on top of it. Its `next` gives both ways on, for you to choose: run `ccx q accept` of that
+  piece again, which checks the merge as it is and takes it back to `prev` when the check fails (without `--check` it
+  runs the check the cut-off accept was running, from its record, and `check_from` says so, also in a `--dry-run`
+  plan; with none recorded either, `check_from` says that no check runs); or take the merge out yourself with the git
+  lines given. After line 1 (`revert`) git still counts the piece's commits as merged, so accepting that piece again is
+  refused until you revert that revert; after line 2 (`reset --keep`) it lands anew. To keep the merge without a check, delete the
+  record file it names. The record is per branch: an accept into another branch goes on and says in a line
+  (`unfinished_elsewhere`) that one is left there; the commands name the branch to switch back to. When that branch has
+  commits after the merge (somebody's, or a post-merge hook's), a failing check cannot take it back by itself, and
+  `next` says so; the record then stays, and the piece is reported under `rollback_failed` (nothing was taken back)
+  with the lines to take it out. Nothing new of that piece is merged on top of it either: when its worktree
+  has new commits since, its accept is refused until the merge is settled (take it out with the lines given, then
+  accept it again: old and new changes land and are checked together; after a revert, revert that revert first). A renamed branch keeps its record.
+  A verdict given before the accept (`ccx q done --ok 1`) does not settle it: only `merged` in the queue does. A
+  record that no longer matches (the merge was taken out or reverted, the piece recorded as merged since, the branch
+  gone) is dropped, with `unfinished_cleared` saying so once. The workbench's Merge button shows the same `next`.
+  `ccx autonomy merge --apply` does not look at this record yet (#1254).
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
