@@ -397,9 +397,10 @@ class Setting(tuple):
 
 
 def _not_negative(number, rule: str, key: str, raw: str) -> str:
-    """A `before` check, given its first two arguments with partial(): number(raw) must be 0 or more. It runs ahead of
-    the converter, so a text that is no number gets Python's own message, without the "<key> needs a ..." prefix."""
-    if not number(raw) >= 0:
+    """A `before` check, given its first two arguments with partial(): number(raw) must be 0 or more, and finite. It
+    runs ahead of the converter, so a text that is no number gets Python's own message, without the "<key> needs a
+    ..." prefix."""
+    if not 0 <= number(raw) < float("inf"):
         raise ValueError(f"{key} must be {rule}")
     return raw
 

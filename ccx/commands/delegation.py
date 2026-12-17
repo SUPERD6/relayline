@@ -375,13 +375,13 @@ def cmd_run(a) -> int:
 
 
 def max_usd(a, cfg: dict) -> float | None:
-    """P0-15: --max-usd, else [run] max_usd; 0 = no limit (None). A negative one is an error."""
+    """P0-15: --max-usd, else [run] max_usd; 0 = no limit (None). A negative or an infinite one is an error."""
     v = a.max_usd if getattr(a, "max_usd", None) is not None else (cfg.get("run") or {}).get("max_usd")
     try:
         v = float(v) if v is not None else None
     except (TypeError, ValueError):
         v = None
-    if v is not None and (v != v or v < 0):
+    if v is not None and not 0 <= v < float("inf"):     # nan too; inf is no amount, and no JSON in the run record
         raise ValueError("--max-usd / [run] max_usd must be 0 (no limit) or a positive amount")
     return v if v else None
 
@@ -392,7 +392,7 @@ def _cmd_run(a) -> int:
     role = getattr(a, "role", None)
     if not role and getattr(a, "mode", None) != "read" and _refused_off(p, cfg, a, "ccx run"):
         return 0                                 # --mode read (a review, a second opinion) edits nothing: it runs
-    max_usd(a, cfg)                     # a negative cap fails here, before --bg detaches anything
+    max_usd(a, cfg)                     # a bad cap fails here, before --bg detaches anything
     proj = None
     if a.project:                                # into a project from the catalog (ccx/commands/projects.py)
         from .projects import for_run
@@ -1045,7 +1045,7 @@ def _cmd_resume(a) -> int:
     from ..recover import sweep
     if getattr(a, "wait", None) is not None and not getattr(a, "bg", False):
         raise ValueError("--wait N goes with --bg (a foreground resume already waits until it is done)")
-    max_usd(a, load_config(p))                       # a negative cap fails before --bg detaches anything
+    max_usd(a, load_config(p))                       # a bad cap fails before --bg detaches anything
     refused = _env_refused(p, a)                     # before --bg detaches anything: nothing is spent
     if refused is not None:
         return refused
