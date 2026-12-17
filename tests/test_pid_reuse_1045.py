@@ -22,6 +22,7 @@ from ccx.runners import group_flags
 
 NIX = sys.platform.startswith("linux")
 WIN = os.name == "nt"
+MAC = sys.platform == "darwin"
 SLEEP = [sys.executable, "-c", "import time; time.sleep(120)"]
 
 
@@ -32,7 +33,7 @@ def other(token: str) -> str:
 
 
 class TestProcStart(unittest.TestCase):
-    @unittest.skipUnless(WIN or NIX, "no reader for this platform (macOS: not implemented, #1045)")
+    @unittest.skipUnless(WIN or NIX or MAC, "no reader for this platform")
     def test_real_values_own_twice_equal_and_a_child_differs(self):
         mine = runners.proc_start(os.getpid())
         self.assertTrue(mine)
@@ -48,6 +49,55 @@ class TestProcStart(unittest.TestCase):
             child.kill()
             child.wait()
         self.assertFalse(runners.pid_alive(child.pid))     # (Windows still reads a start through the Popen handle)
+
+    @unittest.skipUnless(MAC, "needs macOS's libproc")
+    def test_mac_token_is_the_moment_the_process_started(self):
+        before = time.time()
+        child = subprocess.Popen(SLEEP)
+        try:
+            tok = runners.proc_start(child.pid)
+            after = time.time()
+            self.assertRegex(tok or "", r"^mac:\d+\.\d{6}$")
+            # the offsets read the start and not some other field: it lies between the moments around Popen
+            self.assertTrue(before - 1 <= float(tok[4:]) <= after + 1, (before, tok, after))
+            self.assertEqual(recover._start_matches(tok, runners.proc_start(child.pid)), True)
+            self.assertEqual(recover._start_matches(runners.proc_start(os.getpid()), tok), False)
+        finally:
+            child.kill()
+            child.wait()
+        self.assertIsNone(runners.proc_start(child.pid))
+
+    def mac(self, pid=42, size=136, says=None, sec=1797122287, usec=1234):
+        """runners.proc_start(pid) on a macOS whose libproc answers with this record."""
+        import struct
+        record = bytearray(136)
+        struct.pack_into("=I", record, 12, pid if says is None else says)
+        struct.pack_into("=QQ", record, 120, sec, usec)
+
+        def info(number, flavor, arg, buf, length):
+            self.assertEqual((number, flavor, arg, length), (pid, 3, 0, 136))
+            buf[:size] = bytes(record[:size])
+            return size
+        lib = mock.Mock(proc_pidinfo=mock.Mock(side_effect=info))
+        with mock.patch.object(runners.os, "name", "posix"), mock.patch.object(runners.sys, "platform", "darwin"), \
+                mock.patch("ctypes.CDLL", return_value=lib):
+            return runners.proc_start(pid)
+
+    def test_mac_reading_from_a_fake_libproc(self):
+        self.assertEqual(self.mac(), "mac:1797122287.001234")
+        for odd in ({"size": 0}, {"size": 64}, {"says": 43}, {"sec": 0}, {"usec": 1_000_000}):
+            self.assertIsNone(self.mac(**odd), odd)           # gone, cut short, another process, no time in it
+        with mock.patch.object(runners.os, "name", "posix"), mock.patch.object(runners.sys, "platform", "darwin"), \
+                mock.patch("ctypes.CDLL", side_effect=OSError("no libproc")):
+            self.assertIsNone(runners.proc_start(42))
+
+    def test_mac_tokens_are_compared_whole_and_only_with_each_other(self):
+        tok = "mac:1797122287.001234"
+        for now, same, sure in ((tok, True, True), ("mac:1797122287.001235", False, False), ("linux:b:1:7:9", True, None),
+                                ("nt:5", True, None), (None, True, None)):
+            with mock.patch.object(runners, "proc_start", return_value=now):
+                self.assertIs(runners.same_process(7, tok), same, now)
+            self.assertIs(recover._start_matches(tok, now), sure, now)
 
     @unittest.skipUnless(NIX, "needs a real /proc")
     def test_linux_token_has_boot_namespaces_and_ticks(self):

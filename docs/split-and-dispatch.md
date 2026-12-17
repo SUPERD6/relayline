@@ -105,7 +105,7 @@ up. So first come, first served across folders is not guaranteed to the second.
 - Not done: two worktrees of one repository writing the same file (a worktree is there to keep writers apart; the
   clash is settled when merging); same-GPU or same-quota-pool checks.
 - Limits: an old leftover for something else is cleared after 1 day without looking at its run chain, and a claim
-  cleared that way no longer protects a run that is resumed by hand afterwards; on macOS ccx cannot read when a process started, so a claim made there is `unknown` and holds nothing
+  cleared that way no longer protects a run that is resumed by hand afterwards; where ccx cannot read when a process started, a claim is `unknown` and holds nothing
   across folders (inside one queue the rule works); a sub-agent that may itself start work (`max_depth` above 1) and
   needs what its parent holds waits for it until the 2 hours end (by default a sub-agent cannot start work);
   `ccx batch --lanes` / `--merge` do not apply `uses` yet; with `--lanes`, `ccx q run` takes the claims of a

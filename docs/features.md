@@ -470,7 +470,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      pid and time namespace and start ticks (read only when /proc is this process's own pid namespace's, else nothing
      is recorded). Only when both can be read and differ is the number taken as reused: then `ccx stop`
      closes the record as before and does not end that process. Anything else counts as "still there": nothing
-     recorded, not readable, another platform. macOS has no reader yet, so it behaves as before. Records written
+     recorded, not readable, another platform. macOS: the start time the kernel keeps, to the microsecond (#1273;
+     checked in CI only). Records written
      before this have no start, so they behave as before too: such a record stays `running` until the process holding
      its number ends (for example a restart of the machine), then `ccx stop` closes it. A `running` record from
      another machine older than 14 days has no way out here either; this change does not give one. The same judgment
@@ -605,8 +606,8 @@ ends, so a crashed one keeps nobody out (a resume waits up to a second for a hol
 lock file cannot be written or the file system cannot lock, the run goes on as before and the receipt says
 `session_not_held`). `ccx resume` also exits 3 while a sub-agent its killed ccx left behind still runs in that session
 (#1213). For a run already closed (the sweep's `interrupted`): when the process is matched by its number and start
-time, `ccx stop <run_id>` ends that one process and the ones it started; when its start cannot be compared (macOS,
-older records), ccx only names the number and how to look at it, `ccx stop` ends nothing, and after checking it is not
+time, `ccx stop <run_id>` ends that one process and the ones it started; when its start cannot be compared (not
+readable, older records), ccx only names the number and how to look at it, `ccx stop` ends nothing, and after checking it is not
 the sub-agent `ccx resume <run_id> --not-agent <pid>` goes on (give `--not-agent` once per number). Such a guess is not
 made for a record older than 14 days. The sweep's `interrupted` note says the same. The same two kinds hold for a record
 still `running` whose ccx is gone (#1233; before, an unreadable start let `ccx stop` end the number); a stop that leaves such a process running answers `stopped: false` (exit 2) with no `resume`, the first time as the second, and a record ccx does not judge (no `host`; older than 14 days) whose number still runs is named the same way (records in an older format are therefore named, not ended, once their ccx is gone). The answer's `left_running` gives the number, the command the record says it ran and `ended: false`; `why` says how to look at it and end it. On Linux, a
