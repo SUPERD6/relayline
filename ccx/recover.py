@@ -327,7 +327,8 @@ def may_be_left(left, run_id: str, skip: str = "") -> str:
         return MAY_BE_LEFT.format(pid=left[0], run_id=run_id, skip=skip)
     shown = ", ".join(f"process {p}" + (f" ({name}{', started ' + at if at else ''})" if name or at else "")
                       for p, name, at in others[:SHOWN_LEFT])
-    more = f" (+{len(others) - SHOWN_LEFT} more)" if len(others) > SHOWN_LEFT else ""
+    more = (f" (+{len(others) - SHOWN_LEFT} more: `ccx stop` lists all of them in `left_running.others`)"
+            if len(others) > SHOWN_LEFT else "")
     return ORPHANS_LEFT.format(pid=left[0], run_id=run_id, skip=skip, count=len(others), listing=shown + more,
                                pids=" ".join(f"/PID {p}" for p, _, _ in others[:SHOWN_LEFT]))
 

@@ -612,8 +612,8 @@ the sub-agent `ccx resume <run_id> --not-agent <pid>` goes on (give `--not-agent
 made for a record older than 14 days. The sweep's `interrupted` note says the same. The same two kinds hold for a record
 still `running` whose ccx is gone (#1233; before, an unreadable start let `ccx stop` end the number); a stop that leaves such a process running answers `stopped: false` (exit 2) with no `resume`, the first time as the second, and a record ccx does not judge (no `host`; older than 14 days) whose number still runs is named the same way (records in an older format are therefore named, not ended, once their ccx is gone). The answer's `left_running` gives the number, the command the record says it ran and `ended: false`; `why` says how to look at it and end it. A
 sub-agent that ended itself while processes it started still run counts as still running (#1236). Linux: those in
-its process group; an unreaped leader whose start matches is ended with its group, a reaped one is only named. macOS:
-the same group, read through libproc (written without a Mac to run it on; CI on main is the first place it runs).
+its process group; an unreaped leader whose start matches is ended with its group, a reaped one is only named. macOS
+(experimental): the same group, read through libproc (written without a Mac to run it on; CI on main is the first place it runs).
 Windows has no group to ask for, so ccx follows the parent each process names (still named after that parent has
 ended), from the recorded sub-agent down through parents still running, and keeps a process only when it began after
 its parent did; with the sub-agent's recorded start missing, nothing is judged. A number can be reused, so on Windows

@@ -19,7 +19,7 @@ from test_ccx import FAKES
 from ccx import delegate, ledger, sessionguard
 from ccx.config import Paths
 from ccx.recover import left_running
-from ccx.runners import kill_tree, pid_alive, proc_start
+from ccx.runners import kill_tree, pid_alive, proc_start, same_process
 
 ROOT = Path(__file__).resolve().parents[1]
 CODEX = ["run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--no-ab"]
@@ -58,11 +58,18 @@ class Base(AdapterEnv):
     def setUp(self):
         super().setUp()
         self.p = Paths(self.hub)
-        self.pids, self.procs = [], []
+        self.pids, self.procs, self.starts = [], [], {}
+
+    def keep(self, *pids):
+        """Note processes this test started, with the start each had when noted: tearDown ends one only while it is still
+        that process (a number freed meanwhile and taken by someone else is left alone)."""
+        for pid in pids:
+            self.pids.append(pid)
+            self.starts[pid] = proc_start(pid)
 
     def tearDown(self):
         for pid in self.pids:
-            if pid_alive(pid):
+            if pid_alive(pid) and same_process(pid, self.starts.get(pid)):
                 kill_tree(pid)
         for proc in self.procs:
             if proc.poll() is None:

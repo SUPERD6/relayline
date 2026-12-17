@@ -150,7 +150,7 @@ class TestWhatTheSubAgentLeftOnWindows(t13.Base):
                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
         self.procs.append(proc)
         first = proc.stdout.readline().split()
-        self.pids.extend(int(x) for x in first)
+        self.keep(*[int(x) for x in first])
         return proc, [int(x) for x in first]
 
     def closed(self, pid, **kw):
@@ -231,6 +231,17 @@ class TestWhatTheSubAgentLeftOnWindows(t13.Base):
         d = self.closed(proc.pid, pid_start=earlier)                                     # process holds the number now
         self.assertIsNone(left_running(self.record(d.name), d))                          # the child began after it
 
+    def test_a_number_held_by_another_process_still_names_what_began_before_that_process(self):
+        """The sub-agent's number now belongs to a running process (the recorded start is another one's): what began
+        before that process did may still be the sub-agent's (win_left's rule, here given as found), so it is named."""
+        proc, _ = self.leader()
+        other = "nt:" + str(int(proc_start(proc.pid).split(":")[1]) - 10 ** 7 * 60)
+        d = self.closed(proc.pid, pid_start=other)
+        with mock.patch("ccx.runners.left_others", return_value=[(4242, "x.exe", "")]):
+            left = left_running(self.record(d.name), d)
+        self.assertEqual(left, (proc.pid, False))
+        self.assertEqual([o[0] for o in left.others], [4242])
+
     def test_without_a_recorded_start_nothing_is_judged(self):
         proc, _ = self.leader()
         d = self.closed(proc.pid)
@@ -246,6 +257,70 @@ class TestWhatTheSubAgentLeftOnWindows(t13.Base):
         self.assertEqual([o[0] for o in runners.win_left(proc.pid, start)], [child])
         with mock.patch("os.getpid", return_value=child):
             self.assertEqual(runners.win_left(proc.pid, start), [])
+
+
+class TestWinLeftRules(t13.Base):
+    """win_left's rules on a made-up process table, on any platform (the real processes are TestWhatTheSubAgentLeft
+    OnWindows). Numbers: 100 the recorded sub-agent, begun at T0."""
+    T0 = 134_000_000_000_000_000
+
+    def left(self, table, starts, alive=None, me=9000, recorded=None):
+        from ccx import runners
+        with mock.patch.object(runners, "_win_table", return_value=table), \
+                mock.patch.object(runners, "_win_start_int", side_effect=lambda p: starts.get(p)), \
+                mock.patch.object(runners, "pid_alive", side_effect=lambda p: p in (alive if alive is not None else starts)), \
+                mock.patch("os.getpid", return_value=me):
+            return [x[0] for x in runners.win_left(100, recorded or f"nt:{self.T0}")]
+
+    def test_a_number_held_by_another_process_counts_only_what_began_before_it(self):
+        table = {100: (4, "other.exe"), 200: (100, "a.exe"), 300: (100, "b.exe"), 400: (200, "c.exe"),
+                 500: (100, "d.exe"), 9000: (4, "ccx")}
+        starts = {100: self.T0 + 5000, 200: self.T0 + 1000, 300: self.T0 + 6000, 400: self.T0 + 7000,
+                  500: self.T0 + 5000, 9000: self.T0}
+        # 200 began before the holder did: the sub-agent's. 300 and 500 began after it (500: at the same moment): the
+        # holder's. 400 is under 200, which is still running, so it follows 200
+        self.assertEqual(self.left(table, starts), [200, 400])
+
+    def test_the_sub_agent_itself_still_running_leaves_nothing(self):
+        table = {100: (4, "agent.exe"), 200: (100, "a.exe"), 9000: (4, "ccx")}
+        self.assertEqual(self.left(table, {100: self.T0, 200: self.T0 + 10, 9000: self.T0}), [])
+
+    def test_an_ended_sub_agent_still_listed_because_a_handle_is_open_has_its_children_found(self):
+        table = {100: (4, "agent.exe"), 200: (100, "a.exe"), 9000: (4, "ccx")}
+        starts = {100: self.T0, 200: self.T0 + 10, 9000: self.T0}
+        self.assertEqual(self.left(table, starts, alive=(200, 9000)), [200])
+
+    def test_older_than_its_parent_ended_or_unreadable_are_not_counted(self):
+        table = {200: (100, "old.exe"), 300: (100, "ended.exe"), 400: (100, "locked.exe"),
+                 500: (100, "new.exe"), 9000: (4, "ccx")}
+        starts = {200: self.T0 - 1, 300: self.T0 + 5, 500: self.T0 + 5, 9000: self.T0}     # 400: not readable
+        self.assertEqual(self.left(table, starts, alive=(200, 400, 500, 9000)), [500])
+
+    def test_this_process_its_ancestors_and_what_it_started_are_never_counted(self):
+        table = {200: (100, "tool.exe"), 300: (200, "ccx.exe"), 400: (300, "mine.exe"), 500: (100, "other.exe")}
+        starts = {p: self.T0 + p for p in (200, 300, 400, 500)}
+        self.assertEqual(self.left(table, starts, me=300), [500])      # 200 is its parent, 400 its child
+        self.assertEqual(self.left(table, starts, me=9000), [200, 300, 400, 500])
+
+    def test_without_a_usable_recorded_start_or_a_snapshot_nothing_is_judged(self):
+        from ccx import runners
+        table = {200: (100, "a.exe")}
+        starts = {200: self.T0 + 10}
+        self.assertEqual(self.left(table, starts, recorded="linux:a:b:c:1"), [])
+        self.assertEqual(self.left(table, starts, recorded="nt:not-a-number"), [])
+        with mock.patch.object(runners, "_win_table", return_value=None):
+            self.assertEqual(runners.win_left(100, f"nt:{self.T0}"), [])
+        with mock.patch.object(runners, "_win_table", side_effect=OSError("no snapshot")):
+            self.assertEqual(runners.win_left(100, f"nt:{self.T0}"), [])
+
+    def test_more_than_ten_are_counted_and_the_rest_are_pointed_to(self):
+        from ccx.recover import Left, may_be_left
+        many = [(1000 + i, "p.exe", "2026-12-17T00:00:00Z") for i in range(12)]
+        said = may_be_left(Left(100, False, many), "RUN")
+        self.assertIn("12 process(es)", said)
+        self.assertIn("(+2 more", said)
+        self.assertIn("left_running.others", said)
+        self.assertNotIn("1011", said)
 
 
 class TestMacOSGroupReading(t13.Base):
@@ -434,7 +509,7 @@ class TestResumeAfterTheSubAgentItselfEnded(t13.Base):
         rec = wait_for(started)
         self.assertTrue(rec, "the background run never started its sub-agent")
         gc = int(gc_file.read_text())
-        self.pids += [rec["ccx_pid"], rec["pid"], gc]
+        self.keep(rec["ccx_pid"], rec["pid"], gc)
         os.kill(rec["ccx_pid"], kill)
         self.assertTrue(wait_for(lambda: not pid_alive(rec["ccx_pid"]) or unreaped(rec["ccx_pid"])))
         os.kill(rec["pid"], kill)                                 # the sub-agent's own process, not its group
@@ -442,7 +517,7 @@ class TestResumeAfterTheSubAgentItselfEnded(t13.Base):
         self.assertTrue(pid_alive(gc), "the process the sub-agent started ended with it")
         if os.name == "nt":              # a shim or the CLI itself between it and the tool: ours too, ended in tearDown
             from ccx import runners
-            self.pids += [o[0] for o in runners.win_left(rec["pid"], rec.get("pid_start"))]
+            self.keep(*[o[0] for o in runners.win_left(rec["pid"], rec.get("pid_start"))])
         r = self.ccx("resume", run_id, "go on", "--review", "off")
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)    # before #1236: resumed beside the process
         self.assertEqual(len(self.agent_calls()), 1)

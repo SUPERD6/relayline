@@ -711,9 +711,9 @@ def win_left(pid: int | None, recorded: str | None) -> list[tuple[int, str, str]
     process whose own parent has ended too is not linked to it any more: so what this finds is only named, never ended
     (recover.left_running says not sure). [] with no recorded start, on another platform and whenever it cannot be
     read: the old answer (nothing left)."""
-    if os.name != "nt" or not pid or not isinstance(recorded, str) or not recorded.startswith("nt:"):
+    if not pid or not isinstance(recorded, str) or not recorded.startswith("nt:"):
         return []
-    try:
+    try:                                       # (off Windows the snapshot raises: left_others only asks there)
         s0 = int(recorded[3:])
         table = _win_table()
         if not table:
