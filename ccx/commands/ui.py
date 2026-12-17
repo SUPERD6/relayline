@@ -39,11 +39,35 @@ def _serve(p, project, days: float, a) -> int:
     return 0
 
 
+def _changes(p, project, days: float, a) -> int:
+    """#1257: what is news since this machine's last look, as JSON; reads only, unless --seen says the list was shown."""
+    from .. import desk_seen, ui as page, workbench
+    index, _ = workbench.collect(page.Reader(p, keep_last=False), project, days)
+    try:
+        out = desk_seen.report(p, index, days, seen=a.seen)
+    except OSError as e:
+        print(f"ccx ui: could not write the position of what was last seen ({type(e).__name__}); nothing was marked",
+              file=sys.stderr)
+        return 1
+    _out(out)
+    return 0
+
+
 def cmd_ui(a) -> int:
+    changes, seen = getattr(a, "changes", False), getattr(a, "seen", False)
+    if seen and not changes:
+        print("--seen goes with --changes", file=sys.stderr)
+        return 2
+    if changes and (a.export or getattr(a, "demo", False) or getattr(a, "workbench", False)):
+        print("--changes only prints: it goes with --project and --days, not --export, --demo or --workbench",
+              file=sys.stderr)
+        return 2
     if getattr(a, "demo", False):
         return cmd_demo(a)
     p = paths()
     project = Path(a.project).resolve() if a.project else None
+    if changes:
+        return _changes(p, project, a.days, a)
     return _serve(p, project, a.days, a)
 
 
@@ -80,6 +104,10 @@ def register(sub) -> None:
     u.add_argument("--port", type=int, default=0, help="default: a random free port")
     u.add_argument("--days", type=float, default=7, help="runs from the last N days")
     u.add_argument("--export", metavar="FILE", help="write a static snapshot page instead of serving")
+    u.add_argument("--changes", action="store_true", help="print as JSON what is new since this machine's last look "
+                   "(a new piece, a changed check, files or verdict), at most 10; reads only, serves nothing")
+    u.add_argument("--seen", action="store_true", help="with --changes: after the list was shown to the person, move "
+                   "this machine's last-look position to now")
     u.add_argument("--demo", action="store_true", help="the page on made-up data (same as `ccx demo`)")
     u.add_argument("--keep", action="store_true", help="with --demo: keep the demo folder after the page closes")
     u.set_defaults(fn=cmd_ui)

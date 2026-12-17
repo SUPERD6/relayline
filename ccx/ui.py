@@ -3093,6 +3093,8 @@ class UI:
                     ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
                     return self._send(200, b'{"ok":true}')
                 if ui.workbench:                  # its own writes only; the overview's buttons are not here
+                    if urlsplit(self.path).path == "/api/workbench/seen":
+                        return self._seen()
                     step = {"/api/workbench/prepare": "prepare", "/api/workbench/confirm": "confirm"}.get(
                         urlsplit(self.path).path)
                     return self._desk(step) if step else self._send(403, b'{"error":"not_on_workbench"}')
@@ -3176,6 +3178,26 @@ class UI:
                 except Exception as e:  # noqa: BLE001 — prepare writes nothing: an odd record answers 500
                     code, out = 500, {"error": "server", "detail": f"{type(e).__name__}"[:200]}
                 return self._send(code, json.dumps(out, ensure_ascii=True, allow_nan=False, default=str).encode("utf-8"))
+
+            def _seen(self):
+                """#1257: "all seen" {generated}: moves this machine's last-seen position to what that snapshot showed."""
+                if not self._same_origin():
+                    return self._deny("origin")
+                if not self.headers.get("Content-Type", "").startswith("application/json"):
+                    return self._send(415, b'{"error":"json only"}')
+                try:
+                    body = self._body(1000)
+                    project = body.get("project")
+                    if project is not None and not isinstance(project, str):
+                        raise ValueError("project")
+                    out = {"ok": True, "marked": ui.desk.mark_seen(body.get("generated"), project)}
+                    return self._send(200, json.dumps(out).encode())
+                except (ValueError, TypeError):
+                    return self._send(400, b'{"error":"bad_request"}')
+                except LookupError:
+                    return self._send(409, b'{"error":"changed"}')
+                except OSError:
+                    return self._send(500, b'{"error":"seen_write"}')
 
             def _same_origin(self) -> bool:
                 """Writes (a note's yes / no, a button's command) only from this page. A browser always sends Origin on a POST; it must be this

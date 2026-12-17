@@ -70,6 +70,13 @@ aside .sectionline {margin-top:27px}
 .foot {border-top:1px solid var(--line); padding:15px 8px 20px}
 .listhead {padding:24px 20px 16px}
 #summary {margin:6px 0 15px}
+.seenbar {display:flex; align-items:center; justify-content:space-between; gap:12px; margin:-6px 0 14px; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:var(--rail)}
+.seenbar button {flex-shrink:0; white-space:nowrap}
+.tags {display:flex; flex-wrap:wrap; gap:6px; margin-top:6px}
+.task .tags .pill {padding:2px 7px; font-size:.86rem}
+.task .tags .warm {background:var(--sand)}
+.task .tags .blue {background:var(--selected)}
+.task .tags .bad {background:var(--rose)}
 .search {display:flex; align-items:center; gap:8px; height:41px; padding:0 10px; border-radius:8px; border:1px solid var(--edge); color:var(--muted)}
 .search:focus-within {outline:2px solid var(--accent)}
 .search input {padding:0; width:100%; border:0; outline:0; background:transparent; min-width:0; color:var(--ink)}
