@@ -10,6 +10,16 @@ from ..config import load_config, paths
 from .common import _caller, _out, hook_text, lead_session_id
 
 
+def _lead_choices() -> list[str]:
+    """`ccx turn --as`: every tool that can lead (`can_lead` in its adapter) and the names a lead goes by
+    (config.LEAD_ALIASES: deepseek = dsh), sorted. Today that is claude, codex, deepseek, dsh, as it was spelled out
+    before #1199; a new tool that can lead is added by its adapter alone."""
+    from ..agents import leads
+    from ..config import LEAD_ALIASES
+    can = leads()
+    return sorted({*can, *(alias for alias, name in LEAD_ALIASES.items() if name in can)})
+
+
 def _root(a) -> Path:
     from .. import learn, project
     cwd = Path(a.cwd) if getattr(a, "cwd", None) else Path.cwd()
@@ -339,7 +349,7 @@ def register(sub) -> None:
     tu = sub.add_parser("turn", help="for a per-turn hook: what this lead should see before its turn (board "
                         "messages for it, shared-document changes, the long-conversation hint); nothing when "
                         "nothing is new")
-    tu.add_argument("--as", dest="as_", required=True, choices=["claude", "codex", "deepseek", "dsh"])
+    tu.add_argument("--as", dest="as_", required=True, choices=_lead_choices())
     tu.add_argument("--threshold", type=int, default=150_000, help="tokens a turn reads before the H10 hint")
     tu.set_defaults(fn=cmd_turn)
     targets = [*board.VENDORS, "dsh", "all"]

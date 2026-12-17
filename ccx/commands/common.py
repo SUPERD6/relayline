@@ -156,21 +156,32 @@ def _target(to: str, caller: str, pool: list[str] | None = None) -> str:
     return (other or pool or ["codex"])[0]
 
 
+def auto_installed(cfg: dict) -> tuple[list[str], list[str]]:
+    """The installed agents `--to auto` may pick by itself, in two groups: (the installed ones of
+    agents.auto_routed(), the other installed ones that can work on a subscription and have a model). auto_pool picks
+    from the first, else the second; `ccx doctor` asks the same question (one of them non-empty = ccx can take
+    work here), so the two never disagree (#1199)."""
+    from ..agents import NAMES, auto_routed, get
+    routed = list(auto_routed())
+    have = auto_agents(cfg, installed_agents())
+    pool = [ag for ag in routed if ag in have]
+    rest = [ag for ag in have if ag not in routed and ag in NAMES
+            and get(ag).can_work and not get(ag).pay_per_token]
+    return pool, rest
+
+
 def auto_pool(cfg: dict | None = None) -> tuple[list[str], str | None]:
     """Who `--to auto` may pick by itself on this machine, and a line for the person when an installed agent is
     left out or used in place of the usual ones (#1199). The installed agents of agents.auto_routed() (they can work
     and ccx reads their quota); when none of those is installed, the installed agents that can work on a
     subscription. Never one that ships no model while the tiers table gives it none (agents.has_model): it is neither
     picked nor suggested. Nothing installed at all: auto_routed() as it was, so the error names the usual CLI."""
-    from ..agents import NAMES, auto_routed, get
+    from ..agents import auto_routed
     if cfg is None:
         from ..config import load_config, paths
         cfg = load_config(paths())
     routed = list(auto_routed())
-    have = auto_agents(cfg, installed_agents())
-    pool = [ag for ag in routed if ag in have]
-    rest = [ag for ag in have if ag not in routed and ag in NAMES
-            and get(ag).can_work and not get(ag).pay_per_token]
+    pool, rest = auto_installed(cfg)
     if pool:
         if not rest or len(pool) == len(routed):
             return pool, None

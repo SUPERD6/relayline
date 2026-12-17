@@ -8,7 +8,7 @@ import os
 
 import pytest
 
-from vendor_combo import INSTALL_BASELINE, install_snapshot, installed
+from vendor_combo import INSTALL_BASELINE, added_since, install_snapshot, installed, only_recorded
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +31,7 @@ def test_both_installed_matches_the_install_baseline(tmp_path, monkeypatch):
     want = json.loads(INSTALL_BASELINE.read_text(encoding="utf-8"))
     if os.environ.get("CCX_WRITE_VENDOR_BASELINE") != "1":
         meant(want)
+    got = only_recorded(got, added_since(want))           # a tool added later is not in the recording (#1253)
     for key in want:
         assert got.get(key) == want[key], key
     assert got == want
@@ -210,6 +211,106 @@ def test_one_list_of_agents():
     """Adding a tool is one line in config.DELEGATE_AGENTS: agents.NAMES is that list, not a copy."""
     from ccx import agents, config
     assert agents.NAMES is config.DELEGATE_AGENTS
+
+
+@pytest.mark.parametrize("combo", ["codex+gemini", "claude+gemini", "codex", "claude", "gemini", "codex+antigravity"])
+def test_doctor_needs_one_tool_that_takes_work_not_both_official_ones(tmp_path, monkeypatch, combo):
+    """#1199 step 3: `ccx doctor` failed for each official CLI that was not installed and told the person to install
+    it, also when Gemini CLI or one official tool already takes the work. Now a missing official tool is optional
+    while an installed one can take work; nothing installed fails as before (tests/test_audit_low_691.py)."""
+    have = COMBOS[combo]
+    installed(monkeypatch, have)
+    rows = install_snapshot(tmp_path, monkeypatch)["doctor_logged_in"]
+    for absent in (a for a in ("claude", "codex") if a not in have):
+        row = [x for x in rows if x.startswith(f"{absent} CLI")]
+        assert len(row) == 1 and "(optional)" in row[0] and "info" in row[0] and "FAIL" not in row[0], rows
+        assert "not needed while" in row[0], row
+    assert not [x for x in rows if "FAIL" in x or x.strip().startswith(("1. install", "2. install"))], rows
+
+
+@pytest.mark.parametrize("only,says", [
+    ("dsh", "name it (ccx run --to dsh ...)"),                       # billed per token: --to auto never picks it
+    ("antigravity", "has no model yet: add antigravity = "),         # ships no model, the tiers table gives none
+])
+def test_doctor_is_not_ready_when_auto_would_pick_a_tool_that_is_not_there(tmp_path, monkeypatch, capsys, only, says):
+    """#1253 review: doctor asked "is anything installed that can work" while `--to auto` asks "is anything installed
+    it may pick by itself". With only dsh, or only Antigravity without a model, doctor said ready (exit 0) and
+    `--to auto` went to the Codex that is not there. Now both ask commands.common.auto_installed: the official tools
+    fail as before, and the installed one says how to use it."""
+    from ccx.commands.common import auto_pool
+    from ccx.config import load_config, paths
+    from ccx.doctor import doctor
+    installed(monkeypatch, (only,))
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "fake-key")
+    assert auto_pool(load_config(paths()))[0] == ["codex", "claude"]        # what --to auto falls back to: not there
+    assert doctor(paths()) is False
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    for agent in ("claude", "codex"):
+        assert any(x.startswith(f"{agent} CLI ") and "FAIL" in x for x in lines), out
+    row = [x for x in lines if x.startswith(f"{only} for --to auto")]
+    assert row and "WARN" in row[0] and says in row[0], out
+    assert f"or use what is installed: " in out and says in out.split("To do, in this order:")[1]
+
+
+def test_doctor_as_codex_lead_still_needs_codex(tmp_path, monkeypatch, capsys):
+    """`ccx doctor --codex-lead` checks Codex as the lead: Claude Code taking the work does not make Codex optional."""
+    from ccx.config import paths
+    from ccx.doctor import doctor
+    installed(monkeypatch, ("claude",))
+    assert doctor(paths(), codex_lead=True) is False
+    lines = capsys.readouterr().out.splitlines()
+    assert any(x.startswith("codex CLI ") and "FAIL" in x and "not on PATH" in x for x in lines), lines
+    doctor(paths())                                                   # not as the lead: optional, as above
+    lines = capsys.readouterr().out.splitlines()
+    assert any(x.startswith("codex CLI (optional)") and "info" in x for x in lines), lines
+
+
+def test_doctor_with_nothing_installed_still_fails_each_official_tool(tmp_path, monkeypatch, capsys):
+    from ccx.config import paths
+    from ccx.doctor import doctor
+    installed(monkeypatch, ())
+    assert doctor(paths()) is False
+    out = capsys.readouterr().out
+    for agent in ("claude", "codex"):
+        assert any(x.startswith(f"{agent} CLI") and "FAIL" in x and "not on PATH" in x for x in out.splitlines())
+        assert f"install the {agent} CLI" in out
+
+
+def test_a_model_name_is_whose_column_has_it_and_a_shared_one_needs_one_vendor():
+    """tiermodels.agent_of reads every subscription tool's column, not three spelled out (#1199 step 3). A name in
+    the columns of two vendors is nobody's (as before for Claude Code and Codex); in two tools of one vendor (Gemini
+    CLI and Antigravity CLI run the same models) it is the one added first, so adding a tool takes no name away."""
+    from ccx import agents, tiermodels
+    from ccx.config import load_config, paths
+    assert tiermodels.named()[:4] == ("codex", "claude", "gemini", "antigravity")    # a new tool comes after these
+    assert tiermodels.named() == tuple(a.name for a in agents.all_adapters() if not a.pay_per_token)
+    assert "dsh" not in tiermodels.named()                                          # billed per token
+    cfg = load_config(paths())
+    for model, agent in (("gpt-6-luna", "codex"), ("sonnet", "claude"), ("flash", "gemini"), ("pro", "gemini")):
+        assert tiermodels.agent_of(cfg, model) == agent, model
+    row = lambda **cols: {"tiers": {"T3": {a: {"model": m} for a, m in cols.items()}}}       # noqa: E731
+    assert tiermodels.agent_of(row(claude="shared", codex="shared"), "shared") is None
+    assert tiermodels.agent_of(row(gemini="g-pro", antigravity="g-pro"), "g-pro") == "gemini"
+    assert tiermodels.agent_of(row(antigravity="g-pro"), "g-pro") == "antigravity"
+    assert tiermodels.agent_of(row(gemini="m", claude="m"), "m") is None
+    assert tiermodels.agent_of(row(dsh="deepseek-flash"), "deepseek-flash") is None       # dsh's column not read
+
+
+def test_turn_as_offers_every_tool_that_can_lead_and_its_other_name(monkeypatch):
+    """`ccx turn --as` listed claude, codex, deepseek, dsh by hand; now from can_lead and config.LEAD_ALIASES, the same
+    four today (tests/data/cli_surface.json unchanged), and a tool whose adapter says it can lead is offered too."""
+    from ccx import agents, cli
+    from ccx.commands import board as cmd_board
+
+    def choices():
+        p = cli.build_parser()
+        sub = next(a for a in p._actions if a.__class__.__name__ == "_SubParsersAction").choices["turn"]
+        return next(a for a in sub._actions if "--as" in a.option_strings).choices
+    assert choices() == ["claude", "codex", "deepseek", "dsh"]
+    _swap(monkeypatch, "gemini", can_lead=True)
+    assert cmd_board._lead_choices() == ["claude", "codex", "deepseek", "dsh", "gemini"]
+    assert agents.leads() == ("codex", "claude", "gemini", "dsh")
 
 
 def test_every_adapter_has_a_label_and_login_fields_of_the_right_kind():

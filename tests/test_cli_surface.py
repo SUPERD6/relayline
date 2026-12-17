@@ -24,6 +24,25 @@ def _shape(a: argparse.Action) -> list:
             getattr(a.type, "__name__", None)]
 
 
+def _same_or_a_new_tool(now: list, frozen: list) -> bool:
+    """The option parses as frozen; its choices may have grown by the names of tools added since (an adapter and its
+    name in config.DELEGATE_AGENTS add it to --to, --from, ... with no edit here, #1253). No frozen choice may go."""
+    if now == frozen:
+        return True
+    from ccx.agents import NAMES
+    if now[:3] != frozen[:3] or now[4:] != frozen[4:] or not (now[3] and frozen[3]):
+        return False
+    return set(frozen[3]) <= set(now[3]) and set(now[3]) - set(frozen[3]) <= set(NAMES)
+
+
+def test_choices_may_grow_only_by_a_tool_name():
+    shape = ["to", "_StoreAction", None, ["auto", "codex"], "auto", None]
+    assert _same_or_a_new_tool(["to", "_StoreAction", None, ["auto", "claude", "codex"], "auto", None], shape)
+    assert not _same_or_a_new_tool(["to", "_StoreAction", None, ["auto", "claude"], "auto", None], shape)  # lost
+    assert not _same_or_a_new_tool(["to", "_StoreAction", None, ["auto", "codex", "x"], "auto", None], shape)
+    assert not _same_or_a_new_tool(["to", "_StoreAction", None, ["auto", "codex"], "codex", None], shape)
+
+
 def _surface() -> dict[str, dict]:
     out: dict[str, dict] = {}
 
@@ -49,7 +68,7 @@ def test_every_frozen_command_option_and_positional_is_still_there():
         gone = set(v["options"]) - now[k]["options"]
         assert not gone, f"`ccx {k}` lost {sorted(gone)}"
         for o, shape in v.get("actions", {}).items():          # moving an option to a help group changes none of it
-            assert now[k]["actions"][o] == shape, (k, o)
+            assert _same_or_a_new_tool(now[k]["actions"][o], shape), (k, o)
         assert v["positionals"] == now[k]["positionals"][:len(v["positionals"])], k
 
 
