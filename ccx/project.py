@@ -347,13 +347,21 @@ HANDOFF_KEEP = ("next", "stopped", "open question", "key file", "note", "rule", 
                 "接下来", "下一步", "待办", "停在", "未解决", "问题", "关键文件", "注意", "规则")
 
 
+# What was decided and what must still be obeyed: shown first and kept out of the length cut (a long handoff used
+# to lose its "Decisions" section entirely). Matched in the heading, case-insensitively.
+HANDOFF_FIRST = ("decision", "constraint", "must keep", "must-keep", "agreed",
+                 "决定", "约定", "约束", "必须保留", "已定")
+HANDOFF_FIRST_CAP = 6000  # even these are cut (with a note) beyond this many characters
+
+
 def _handoff_summary(text: str, limit: int = 2500) -> str:
     title, keep, cur, skip_item = "", [], None, False
     for line in text.splitlines():
         if line.startswith("# ") and not title:
             title = line
         elif line.startswith("## "):
-            cur = line if any(k in line.lower() for k in HANDOFF_KEEP) else None
+            low = line.lower()
+            cur = line if any(k in low for k in (*HANDOFF_KEEP, *HANDOFF_FIRST)) else None
             if cur:
                 keep.append(["", cur])
             skip_item = False
@@ -367,5 +375,23 @@ def _handoff_summary(text: str, limit: int = 2500) -> str:
             keep[-1].append(line)
     if not keep:
         return text[:limit]
-    out = "\n".join([title, *("\n".join(sec).rstrip() for sec in keep)]).strip()
-    return out if len(out) <= limit else out[:limit] + "\n…"
+    is_first = [any(k in s[1].lower() for k in HANDOFF_FIRST) for s in keep]
+    first = [s for s, f in zip(keep, is_first) if f]
+    if not first:                                # nothing to put first: the output is exactly what it always was
+        out = "\n".join([title, *("\n".join(sec).rstrip() for sec in keep)]).strip()
+        return out if len(out) <= limit else out[:limit] + "\n…"
+    rest = [s for s, f in zip(keep, is_first) if not f]
+    head = "\n".join([title, *("\n".join(sec).rstrip() for sec in first)]).strip()
+    tail = "\n".join("\n".join(sec).rstrip() for sec in rest)
+    notes = []
+    if len(head) > HANDOFF_FIRST_CAP:
+        head = head[:HANDOFF_FIRST_CAP] + "\n…"
+        notes.append("the decision/constraint sections were cut at "
+                     f"{HANDOFF_FIRST_CAP} characters")
+    room = max(limit - len(head) - 1, 0)
+    if len(tail) > room:
+        cut = [s[1].lstrip("# ").strip() for s in rest if s[1] not in tail[:room]]
+        notes.append("other sections were cut" + (f" (not shown: {', '.join(cut)})" if cut else ""))
+        tail = tail[:room].rstrip() + "\n…" if room else ""
+    out = "\n".join(x for x in (head, tail) if x).strip()
+    return out + (f"\n\n[{'; '.join(notes)}: read the full handoff]" if notes else "")
