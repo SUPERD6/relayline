@@ -1,5 +1,6 @@
 """#1262: `ccx way --preset NAME --yes --max-usd USD` caps the whole pipeline from the start, as `ccx resume w-<id>
---max-usd` does later. Only fake CLIs run. One group has no Claude at all (the lead and every stage are Codex/Gemini)."""
+--max-usd` does later. Only fake CLIs run. The lineup with no Claude in it is run by test_way_guide_917 (with the cap)
+and by the case below that gives its own lead and stages."""
 import json
 import sys
 from pathlib import Path
@@ -53,12 +54,31 @@ class TestWayMaxUsd(Base):
             out = self.go(f"--max-usd={given}", "change x to 2", code=3)
             self.assertIn("--max-usd", out["error"], given)
             self.assertEqual(self.runs(), [], given)
-        # the same for the commands that already had it
-        r = self.ccx("run", "--dry-run", "--max-usd=inf", "x", env=self.env)
-        self.assertEqual(r.returncode, 3, r.stdout)
-        r = self.ccx("resume", "w-20261216-101500-ab12", "--yes", "--max-usd=inf", env=self.env)
-        self.assertEqual(r.returncode, 3, r.stdout)
-        self.assertIn("--max-usd", json.loads(r.stdout)["error"])
+
+    def test_a_config_cap_that_is_infinite_is_refused_too_but_only_when_it_would_be_used(self):
+        self.conf("[run]\nmax_usd = inf\n")
+        out = self.go("change x to 2", code=3)
+        self.assertIn("max_usd", out["error"])
+        self.assertEqual(self.runs(), [])
+        out = self.go("--max-usd", "1", "change x to 2")                # its own cap is what counts
+        self.assertEqual(out["state"], "done", out.get("why"))
+        out = self.way("--preset", "code", "--dry-run", "change x to 2")      # a dry run never read [run] max_usd
+        self.assertNotIn("max_usd", out)
+
+    def test_a_dry_run_ignores_a_bad_config_cap_as_it_always_did(self):
+        self.conf("[run]\nmax_usd = -1\n")
+        out = self.way("--preset", "code", "--dry-run", "change x to 2")
+        self.assertNotIn("max_usd", out)
+        self.assertTrue(out["can_start"], out)
+        self.way("--preset", "code", "change x to 2", code=3)           # without --dry-run it is refused, as before
+
+    def test_a_lineup_without_claude_takes_the_cap_too(self):
+        self.conf('[presets.cx]\nstages = [{ kind = "plan", use = "codex:gpt-6.1-sol:medium" }, '
+                  '{ kind = "build", use = "codex:gpt-6.1-sol:medium" }, '
+                  '{ kind = "review", use = "gemini:gemini-3-pro:medium" }]\n')
+        out = self.way("--preset", "cx", "--max-usd", "3", "--dry-run", "change x to 2", lead="codex")
+        self.assertEqual((out["max_usd"], out["max_usd_from"]), (3.0, SOURCE))
+        self.assertEqual({s["who"].split(":")[0] for s in out["stages"]}, {"codex", "gemini"})
 
     def test_the_preview_without_yes_shows_the_cap_and_where_it_comes_from(self):
         out = self.way("--preset", "code", "--max-usd", "2", "change x to 2", code=1)

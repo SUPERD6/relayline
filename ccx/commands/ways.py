@@ -74,7 +74,7 @@ def _preset(a, p) -> int:
         raise ValueError("give the task: ccx way --preset NAME \"...\" (or --brief-file)")
     cfg = load_config(p)
     from .delegation import _refused_off, max_usd
-    given = a.max_usd is not None
+    given = getattr(a, "max_usd", None) is not None
     if not a.dry_run:
         # routing.mode=off, as for every other way; with --force it would announce a delegation to stderr, and that
         # line is for `ccx run`, not for a preset
@@ -82,7 +82,9 @@ def _preset(a, p) -> int:
             return 0
     try:
         cap = max_usd(a, cfg)                 # --max-usd, else [run] max_usd: the whole pipeline's cap; a bad one
-    except ValueError:                        # fails before anything starts
+        if cap == float("inf"):               # fails before anything starts. Infinity is no amount (and is no JSON)
+            raise ValueError("--max-usd / [run] max_usd must be 0 (no limit) or a positive amount")
+    except ValueError:
         if given or not a.dry_run:
             raise
         cap = None                            # a dry run never looked at [run] max_usd, and still does not
@@ -130,7 +132,7 @@ def cmd_way(a) -> int:
     p = paths()
     if getattr(a, "preset", None) is not None:
         return _preset(a, p)
-    if a.max_usd is not None:
+    if getattr(a, "max_usd", None) is not None:
         raise ValueError("--max-usd goes only with --preset: it caps a whole pipeline, and a plain `ccx way` has none "
                          "(for one run the cap is `ccx run --max-usd`)")
     if a.stats:

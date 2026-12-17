@@ -333,6 +333,7 @@ def test_the_cap_reached_inside_a_stage_is_stopped_with_why():
         out, _ = _run(tmp, "plan", 0.05, kind="max_usd", ok=False, max_usd=cap)
     assert (out["state"], out["stopped_at"], out["headline"]) == ("stopped", "plan", "STOPPED")
     assert "max_usd $0.05 was reached during this stage" in out["why"] and "$0.0612 spent" in out["why"]
+    assert "[run]" not in out["why"]            # the cap may come from `ccx way --max-usd`: no source named here (#1262)
     assert "next attempt did not start" in out["why"]
 
 
