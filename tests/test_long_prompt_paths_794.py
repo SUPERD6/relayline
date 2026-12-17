@@ -156,7 +156,7 @@ class TestCloseDead(Env):
         self.assertEqual((u["input_tokens"], u["cache_write_tokens"], u["cached_input_tokens"], u["output_tokens"]),
                          (10, 20, 30, 40))
         self.assertIsNone(total)
-        self.assertEqual(from_stdout["output_tokens"], 4)
+        self.assertEqual(from_stdout, {})          # #818: no session to read, never the stream's placeholders
 
 
 if __name__ == "__main__":

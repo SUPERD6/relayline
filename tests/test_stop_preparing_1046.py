@@ -83,13 +83,15 @@ def test_stop_leaves_the_final_claim_of_a_preparing_record_to_its_own_ccx(hub):
 
 
 def test_a_record_that_has_a_pid_but_no_ccx_pid_is_still_closed(hub):
-    # an old record (before ccx_pid existed): not a preparing run, as before. No real process is touched: a number
-    # that may be anyone's by now, and no tasklist call
+    # an old record (before ccx_pid existed): not a preparing run, as before, so the record is still closed. Changed by
+    # #1233: its number is no longer ended. Nothing proves it is still the sub-agent (no ccx_pid, no host, no
+    # pid_start; it may be anyone's by now), so it is at most named, never ended. No real process is touched
     put(hub, pid=424242, child="python")
     with mock.patch.object(stop_mod, "kill_tree", return_value=True) as kt, \
             mock.patch.object(stop_mod, "_same_image", return_value=True):
-        assert stop(hub, RID, wait=1)["state"] == "stopped"
-    kt.assert_called_once_with(424242)
+        out = stop(hub, RID, wait=1)
+    assert out["state"] == "stopped" and out["killed"] is False
+    kt.assert_not_called()
 
 
 def test_a_pid_that_shows_up_while_stop_waits_is_not_called_not_started(hub):

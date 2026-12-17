@@ -314,7 +314,6 @@ class TestSubAgentLost(Drill):
         self.j("resume", run_id, "go on", "--review", "off")
         self.assertEqual(self.agent_calls()[-1]["argv"][:3], ["exec", "resume", rec["session_id"]])
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="#1214")
     def test_what_it_spent_before_disappearing_is_counted_or_called_unknown(self):
         run_id, _ = self.agent_dies()
         attempt = self.record(run_id)["attempts"][-1]

@@ -780,8 +780,10 @@ def merge_preview(p: Paths, argv: list[str]) -> None:
         raise LookupError("the Merge button names no project folder: reload") from None
     out, _ = accept(p, load_config(p), root, [argv[3]], dry_run=True)
     if out.get("refused"):
+        left = out.get("unfinished")            # #1229: a cut-off accept's merge: both ways on and where its record is
         raise LookupError("ccx q accept would refuse: " + "; ".join(f"{r.get('id')}: {r.get('why')}"
-                                                                   for r in out["refused"]))
+                                                                   for r in out["refused"])
+                          + (f". What to do: {left['next']}" if left else ""))
     if not out.get("plan"):
         raise LookupError("there is nothing to merge for this piece: reload")
 

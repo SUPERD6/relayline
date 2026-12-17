@@ -537,6 +537,17 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      step (an attempt, or one review with its reviewers). `ccx run` / `ccx resume` read it, and `ccx way --preset`
      (experimental) reads `[run] max_usd` as the cap of the whole pipeline, looked at before each stage (`batch`,
      `q run`, `way` without `--preset` and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
+   - The docs stage of `ccx way --preset` (experimental, effect Unknown; e.g. the built-in `full`) starts only after
+     every stage before it passed. It is handed the task, the plan, what was built and the review, and may change
+     documentation files only: by default `*.md`, `*.rst`, `*.adoc` (not `.txt`); `paths` on the docs stage
+     replaces that list. ccx compares the whole working tree before and after it (new, deleted and renamed files
+     count). Any other file changed stops the pipeline, names the files and says how to put them back (`ccx undo
+     <docs run id> --apply`); changing nothing is "nothing to change", not a failure. What this does not see:
+     `.gitignore`d files, `.ccx/` and `.git/`, anything outside the repository, uncommitted changes inside a
+     submodule or a nested repository, and a file changed and changed back within the stage. Files you edit yourself
+     while it runs count as its changes, and the undo it suggests puts those back too, along with the docs it wrote
+     correctly: don't edit the folder while it runs. With `--check`, ccx runs the check again after it. `--dry-run` and the receipt say which files it may
+     change and which it did.
 6. **Learn and report.** Every run goes into a ledger. The ledger itself, and the `ccx ability` evidence (see "does not steer routing" above), do not steer routing. What does: a run that has a difficulty (`--b`, rubric flags or `--minutes`) and ends in a definite failure, or a success that was checked (by a passing ccx check, or a self-report whose every line is a passing pytest summary such as "8 passed in 0.12s") with no unresolved review, also updates `ccx/routing-state.json` (`learn.record_outcomes`), and `ccx verify` corrects it. A success nobody judged is recorded by a probable verdict about 12 hours later (`verdicts._soft_verdict`) unless you judge it first, but only when ccx's own check passed and any review passed, was skipped or could not run because no usable reviewer from another vendor exists; a sub-agent's self-report alone, a check on existing tests the sub-agent edited without a review that really ran and passed, a check on tests it wrote without a review that held it against the task, or an unfinished review leaves it for you. Later picks by task-routing read that file, so such a past run can change the next pick. Runs without a difficulty, `--dismiss`ed ones (from the dismissal on; what it taught routing when it ended stays) and runs ccx judges unrelated to the model's ability or untrustworthy (such as quota, capacity, auth, timeout, env, a broken check, no changes, no answer) do not teach routing.
    `ccx report` builds a dashboard: who spent how many tokens of which kind, quota use and spend; a saving only once `ccx trial` has measured one.
 
@@ -568,8 +579,11 @@ lock file cannot be written or the file system cannot lock, the run goes on as b
 time, `ccx stop <run_id>` ends that one process and the ones it started; when its start cannot be compared (macOS,
 older records), ccx only names the number and how to look at it, `ccx stop` ends nothing, and after checking it is not
 the sub-agent `ccx resume <run_id> --not-agent <pid>` goes on (give `--not-agent` once per number). Such a guess is not
-made for a record older than 14 days. The sweep's `interrupted` note says the same. A record still `running` whose ccx
-is gone is stopped as before this change, by the older check that lets an unreadable start pass (#1233). A run that ended without a session (cut off, or failed before it began one) is continued in a new session
+made for a record older than 14 days. The sweep's `interrupted` note says the same. The same two kinds hold for a record
+still `running` whose ccx is gone (#1233; before, an unreadable start let `ccx stop` end the number); a stop that leaves such a process running answers `stopped: false` (exit 2) with no `resume`, the first time as the second, and a record ccx does not judge (no `host`; older than 14 days) whose number still runs is named the same way (records in an older format are therefore named, not ended, once their ccx is gone). The answer's `left_running` gives the number, the command the record says it ran and `ended: false`; `why` says how to look at it and end it. On Linux, a
+sub-agent that ended itself while processes it started still run in its process group counts as still running (#1236):
+an unreaped one whose start matches is ended with its group, a reaped one is only named; Windows and macOS do not look
+for them yet. A run that ended without a session (cut off, or failed before it began one) is continued in a new session
 that is sent the task as first given (its `brief.md`) with the new words, and the receipt says so (`fresh_session`);
 without that text `ccx resume` refuses and says how to send the task again, and once a run has been started anew that
 way, resuming the old one again points to the new one (#1215). When the project has another branch checked
@@ -882,10 +896,16 @@ with a request over 100k can change, and only upward. Unchanged: no transcript t
 has nothing in the window; a Windows path too long for plain `open` is now opened through `usage._scan_path`), runs
 through a provider, Codex and DeepSeek, other Claude models, and Haiku requests under 100k. Still limited: a built-in
 sub-agent's requests are not itemised (they live in other files and are priced at the flat rate; a run whose Haiku
-requests are all a sub-agent's, like the three streams above, is not changed by this, #814), an attempt stopped for
-`over_budget` has its totals read back from the stream's placeholders (#818), so the check fails and the stream's
-requests are used (expected, not an error), a process killed
-hard may not have flushed the transcript's last rows, the Claude Code versions checked are 2.1.308 to 2.1.316, and the
+requests are all a sub-agent's, like the three streams above, is not changed by this, #814), an attempt stopped
+(`over_budget`, a timeout, `ccx stop`) or gone mid-run has its totals read back from the transcript only, never from
+the stream's placeholders. With no transcript (an ephemeral run, a review, `ccx ask`) its cost is unknown, not 0: the
+attempt keeps what its stream surely shows (input and cache counts; output 0) as a known lower bound, marked
+`usage_partial`; Codex with no session file has none. Spending caps (`--max-usd`, the queue's budget) count that lower
+bound and never stop a run because a cost is unknown; the receipt's `max_usd_unpriced` says the cap holds for the known
+part only. A failure the CLI itself explained (an API 400 at once) spent nothing, as before (#818, #1214; ledger rows
+count such attempts in `ae_unknown`; `ccx stats` shows `cost_unknown_runs`, runs of the whole ledger with some cost
+unknown, and `--summary` `runs_cost_unknown`, the same count within `--days`), a process killed
+hard may not have flushed the transcript's last rows (that message is then missing from the count), the Claude Code versions checked are 2.1.308 to 2.1.316, and the
 real output of a long Haiku request was never checked against a retained transcript (none was kept).
 
 Which paths price by request (#794): a finished run's attempts (including one stopped inside a live ccx process), a run
@@ -1394,6 +1414,28 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   yourself, then `ccx q done <id> --ok 1`; git before 2.40 cannot tell once one of its files was changed later). A
   branch in the middle of a rebase is left as it is: finish or abort the rebase, then run `q accept` again
   (an old rebase that was never finished: `git rebase --quit`, as an abort puts the branch back to an old commit).
+  One accept or merge at a time in a project (#1212): a second `ccx q accept`, `ccx autonomy merge --apply`, or
+  `ccx undo <id> --apply` of a run in that project (#1234) meanwhile is refused at once with `busy` (exit 2) and
+  changes nothing; `--dry-run` and `ccx undo` without `--apply` only look. An accept cut off after its merge and before
+  its records (killed, window closed, power gone; #1229) leaves that merge in the branch, unchecked: the next accept
+  into that project stops (`unfinished`: the piece, `prev` the branch's commit before the merge, `head` the merge;
+  exit 2) and merges nothing on top of it. Its `next` gives both ways on, for you to choose: run `ccx q accept` of that
+  piece again, which checks the merge as it is and takes it back to `prev` when the check fails (without `--check` it
+  runs the check the cut-off accept was running, from its record, and `check_from` says so, also in a `--dry-run`
+  plan; with none recorded either, `check_from` says that no check runs); or take the merge out yourself with the git
+  lines given. After line 1 (`revert`) git still counts the piece's commits as merged, so accepting that piece again is
+  refused until you revert that revert; after line 2 (`reset --keep`) it lands anew. To keep the merge without a check, delete the
+  record file it names. The record is per branch: an accept into another branch goes on and says in a line
+  (`unfinished_elsewhere`) that one is left there; the commands name the branch to switch back to. When that branch has
+  commits after the merge (somebody's, or a post-merge hook's), a failing check cannot take it back by itself, and
+  `next` says so; the record then stays, and the piece is reported under `rollback_failed` (nothing was taken back)
+  with the lines to take it out. Nothing new of that piece is merged on top of it either: when its worktree
+  has new commits since, its accept is refused until the merge is settled (take it out with the lines given, then
+  accept it again: old and new changes land and are checked together; after a revert, revert that revert first). A renamed branch keeps its record.
+  A verdict given before the accept (`ccx q done --ok 1`) does not settle it: only `merged` in the queue does. A
+  record that no longer matches (the merge was taken out or reverted, the piece recorded as merged since, the branch
+  gone) is dropped, with `unfinished_cleared` saying so once. The workbench's Merge button shows the same `next`.
+  `ccx autonomy merge --apply` does not look at this record yet (#1254).
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.

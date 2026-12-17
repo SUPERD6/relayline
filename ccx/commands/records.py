@@ -322,6 +322,8 @@ def cmd_stats(a) -> int:
         s = report.stats_summary(p, a.days)
         t = s["totals"]
         spend = {"sub_agents_usd": t["sub_ae"], "runs": t["runs"], "cost_per_success_usd": t["cps"]}
+        if t.get("sub_runs_cost_unknown"):       # #1214: not in sub_agents_usd, which is what is known
+            spend["runs_cost_unknown"] = t["sub_runs_cost_unknown"]
         if "billing" in s:
             spend = {"sub_agents_quota_units": t["sub_quota_units"],
                      "cost_per_success_quota_units": t["quota_units_per_success"], **spend}
@@ -348,6 +350,8 @@ def cmd_stats(a) -> int:
             "avg_output", "avg_seconds", "cost_usd"]
     if ledger.billing_config(load_config(p))["mode"] == "subscription":
         cols[-1:] = ["quota_units", "ae_usd", "cost_usd"]
+    if any(r["cost_unknown_runs"] for r in rows):       # #1214: runs that spent an amount nobody could read back
+        cols.append("cost_unknown_runs")
     labels = {"ae_usd": "api_equivalent_usd"}
     w = {c: max(len(labels.get(c, c)), *(len(str(r[c])) for r in rows)) for c in cols}
     print("  ".join(labels.get(c, c).ljust(w[c]) for c in cols))

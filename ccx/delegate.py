@@ -269,6 +269,14 @@ def _capped(req: Request, record: dict, before: str) -> bool:
     return True
 
 
+def _cli_said_why(oc: Outcome, stderr: str) -> bool:
+    """#1240 review: did the CLI itself say why it failed (an error event in its own output, as for an API 400)? A process
+    ended from outside leaves only its exit code, or what it had written to stderr; that cannot be told from a CLI that
+    said nothing, so it stays "not said"."""
+    said = (oc.error or "").strip()
+    return bool(said) and not said.startswith("exit code ") and said != stderr.strip()[-800:].strip()
+
+
 UNPRICED_NOTE = ("--max-usd counts only attempts with a known price: {n} attempt(s) cost unknown (they used tokens, "
                  "or ran but no usage was read back, and no price could be worked out for them), so the cap holds "
                  "for the ${known:.4f} known part only / "
@@ -1724,12 +1732,24 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                            else capacity.signal(cfg, oc, so, se))
         if capacity_signal:
             oc.kind = "capacity"
-        recovered = None
-        if oc.kind in ("timeout", "over_budget", "user_stopped") and not any((oc.usage or {}).values()):
-            # killed before its final usage line: read back what it spent (Claude's stream, Codex's session file)
+        recovered, partial = None, False
+        # #1214: a sub-agent that ended mid-run from outside (killed by the system or another program) failed with no
+        # final usage line and no price of its own: read back like a stopped one
+        lost = oc.kind == "error" and bool(oc.started_at) and oc.cost_usd is None
+        if (oc.kind in ("timeout", "over_budget", "user_stopped") or lost) and not any((oc.usage or {}).values()):
+            # killed before its final usage line: read back what it spent (Claude's transcript, Codex's session file)
             sid = oc.session_id or session
-            recovered = recover.partial_usage(cli, sid, so, cwd, since=t0, before=seen.get(sid))
+            ch = child_env.get("CLAUDE_CONFIG_DIR")
+            recovered = recover.partial_usage(cli, sid, so, cwd, since=t0, before=seen.get(sid),
+                                              home=Path(ch).expanduser() if ch else None)
             oc.usage = recovered[0] or oc.usage
+            # #1214, #818: it reached its session and nothing could be read back: what it spent is unknown, not 0. Not
+            # for a failure the CLI itself explained (an API 400 at once): that one spent nothing, as before. What its
+            # stream surely shows (Claude's input and cache counts, not the placeholder output) is a known lower bound
+            # the caps count; `usage_partial` keeps the attempt's cost unknown (learn.cost_unknown) all the same
+            if sid and not any((oc.usage or {}).values()) and not (lost and _cli_said_why(oc, se)):
+                oc.usage = recover.stream_floor(cli, so)
+                partial = bool(oc.usage)
         n = len(record["attempts"])
         (run_dir / f"events.{n}.log").write_text(so, encoding="utf-8")
         timeout_detail = None
@@ -1791,6 +1811,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             "error": oc.error, "auth_problem": oc.auth_problem, "retry_after": oc.retry_after,
             "session_id": oc.session_id, "substituted_for": spec.get("substituted_for"),
             **({"recovered": True} if recovered and oc.usage else {}),
+            **({"usage_partial": True} if partial else {}),
             **({"permission_denials": oc.permission_denials} if oc.permission_denials is not None else {}),
             **({"codex_total": codex_total} if codex_total else {})})
         if capacity_signal:
