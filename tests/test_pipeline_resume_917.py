@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import pipeline  # noqa: E402
+from ccx import pipeline, pipeline_resume  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.runners import pid_alive  # noqa: E402
 from test_pipeline_run_917 import Base  # noqa: E402
@@ -363,7 +363,7 @@ def test_costs_add_up_across_a_stop_and_a_resume():
             return rec
         out = pipeline.run(p, {}, lineup, "change x", runner=runner)
         assert (out["state"], out["stopped_at"], out["usd"]) == ("stopped", "review", 0.03)
-        out = pipeline.resume(p, {}, out["pipeline"], runner=runner)
+        out = pipeline_resume.resume(p, {}, out["pipeline"], runner=runner)
     assert asked == [("plan", None), ("build", None), ("review", None), ("review", "r-review-1")]
     assert (out["state"], out["usd"], out["cost"]) == ("done", 0.04, "$0.0400")
     assert "missing_cost_n" not in out

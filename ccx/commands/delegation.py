@@ -982,7 +982,7 @@ def cmd_namecheck(a) -> int:
 
 def _pipeline_resume(a, p) -> int:
     """`ccx resume w-...` (experimental, #917 §6): go on with a `ccx way --preset` pipeline. Only --yes goes with it."""
-    from .. import pipeline
+    from .. import pipeline, pipeline_resume
     given = [flag for flag, on in (
         ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--user-task-file", a.user_task_file),
         ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
@@ -993,8 +993,8 @@ def _pipeline_resume(a, p) -> int:
         raise ValueError(f"{', '.join(given)} can't go with a pipeline id: `ccx resume {a.run_id}` takes only --yes "
                          "(experimental); the stages keep what they were started with")
     cfg = load_config(p)
-    res = pipeline.resume(p, cfg, a.run_id, yes=a.yes, max_usd=max_usd(a, cfg),
-                          say=lambda lines: print("\n".join(lines), file=sys.stderr, flush=True))
+    res = pipeline_resume.resume(p, cfg, a.run_id, yes=a.yes, max_usd=max_usd(a, cfg),
+                                 say=lambda lines: print("\n".join(lines), file=sys.stderr, flush=True))
     _out(res)
     if "stages" in res and res.get("state"):
         human_tail(pipeline.receipt_lines(res))
@@ -1003,8 +1003,8 @@ def _pipeline_resume(a, p) -> int:
 
 def cmd_resume(a) -> int:
     p = paths()
-    from .. import pipeline
-    if pipeline.is_id(p, a.run_id):
+    from .. import pipeline_resume
+    if pipeline_resume.is_id(p, a.run_id):
         return _pipeline_resume(a, p)
     if getattr(a, "yes", False):        # never ignored: it would look as if something had been agreed to
         raise ValueError("--yes goes only with a pipeline id (w-..., from `ccx way --preset`); a run is resumed "
@@ -1101,11 +1101,11 @@ def _session_gone(rec: dict) -> bool:
 
 
 def cmd_stop(a) -> int:
-    from .. import pipeline
+    from .. import pipeline_resume
     from ..stop import stop
     p = paths()
-    if pipeline.is_id(p, a.run_id):            # a `ccx way --preset` pipeline (experimental, #917 §6)
-        out = pipeline.stop(p, a.run_id, wait=a.wait)
+    if pipeline_resume.is_id(p, a.run_id):            # a `ccx way --preset` pipeline (experimental, #917 §6)
+        out = pipeline_resume.stop(p, a.run_id, wait=a.wait)
         _out(out)
         return 0 if out.get("stopped") or out.get("requested") else 2
     out = stop(p, a.run_id, wait=a.wait)
