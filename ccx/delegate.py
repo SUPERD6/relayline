@@ -703,7 +703,8 @@ def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since:
     """While a sub-agent runs, what its own sub-agents have spent; a reason to stop once over the cap: this
     piece's budget, else `[subagents] max_usd` (default $2 API-equivalent per attempt). Codex: its child session
     files; Claude: <session>/subagents/*.jsonl (F12)."""
-    if cli not in ("codex", "claude"):
+    from .agents import NAMES, get
+    if cli not in NAMES or not get(cli).live_cost:      # its sub-agents' spend is seen while it runs (#1199)
         return None
     cap = subagents.cap_usd(budget, cfg)
     where = "--budget" if budget is not None else "[subagents] max_usd"

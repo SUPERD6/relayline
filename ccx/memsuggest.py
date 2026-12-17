@@ -280,6 +280,7 @@ def decide(p: Paths, sid: int, accept: bool, text: str | None = None, topic: str
 
 
 def from_session(p: Paths, agent: str, path: Path, limit: int = 8) -> list[dict]:
-    from .transcript import read_claude, read_codex
-    d = (read_claude if agent == "claude" else read_codex)(path)
-    return add(p, gather(d, path, limit))
+    from . import sessions
+    if sessions.of(agent) is None:          # its sessions are not read (#1199 step 4): nothing to suggest from
+        return []
+    return add(p, gather(sessions.read(agent, path), path, limit))

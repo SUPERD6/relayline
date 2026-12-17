@@ -107,11 +107,16 @@ def _claude_partial(sid: str | None, cwd: Path | None, since: float = 0.0,
 
 
 def stream_floor(cli: str, stdout: str) -> dict:
-    """#1240 review: what a stopped attempt whose transcript cannot be read surely spent at least, from its stream:
-    Claude's assistant events give the input and cache counts as they are; their output_tokens are placeholders
-    (#818), so output is left at 0. {} for other CLIs (their stream has no usage before the end) or nothing there."""
-    if cli != "claude":
-        return {}
+    """#1240 review: what a stopped attempt whose transcript cannot be read surely spent at least, from its stream.
+    Asked of the tool's own reader (`sessions` adapter field, #1199 step 4); {} for a tool without one, or whose
+    stream has no usage before the end, or nothing there."""
+    from . import sessions
+    return sessions.stream_floor(cli, stdout)
+
+
+def claude_stream_floor(stdout: str) -> dict:
+    """Claude's assistant events give the input and cache counts as they are; their output_tokens are placeholders
+    (#818), so output is left at 0."""
     u = _claude_usage(stdout.splitlines())
     u["output_tokens"] = 0
     return u if any(u.values()) else {}

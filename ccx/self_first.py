@@ -14,7 +14,8 @@ def decision(p, cfg: dict, spec: dict, caller: str) -> dict | None:
 
     lead = (spec.get("lead") or caller).split(":")[0]
     ctx = spec.get("lead_ctx")
-    if ctx is None and lead in ("claude", "codex", "dsh"):
+    from .sessions import of
+    if ctx is None and of(lead) is not None:      # its conversation is read (#1199 step 4); else unknown
         try:
             ctx = context.lead_now(lead, lead_session_id(lead))
         except (OSError, ValueError):

@@ -571,9 +571,12 @@ def lead_events(since: float, exclude: set[str], cfg: dict | None = None,
     from .ledger import billing_config, quota_units
     cfg = load_config() if cfg is None else cfg
     billing_config(cfg)
-    ce = claude_events(since, exclude)
-    xe, quota = codex_events(since, exclude, unread=unread, compressed=compressed)
-    events = ce + xe
+    from . import sessions
+    events, quota = [], []
+    for agent in sessions.readable():       # every tool whose adapter reads its own conversations (#1199 step 4)
+        evs, q = sessions.events(agent, since, exclude, unread=unread, compressed=compressed)
+        events += evs
+        quota += q
     for e in events:
         e["quota_units"] = quota_units(cfg, e["agent"], e["model"], e["usage"])
     return events, quota
@@ -583,7 +586,8 @@ def window_usage(agent: str, start: float, end: float | None, exclude: set[str],
     """Sum of one agent's lead usage between two timestamps (used for A/B self-run samples); only that lead
     conversation when `session` is known."""
     end = end or time.time()
-    evs = claude_events(start, exclude) if agent == "claude" else codex_events(start, exclude)[0]
+    from . import sessions
+    evs = sessions.events(agent, start, exclude)[0]      # a tool whose sessions are not read: none (#1199 step 4)
     tot = usage_dict()
     from .ledger import billing_config, quota_units
     cfg = load_config()

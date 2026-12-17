@@ -55,6 +55,9 @@ class Adapter:
     model_aliases: tuple = ()         # ((alias, prefix), ...): `--model alias` runs a model whose reported name
                                       # starts with prefix (#917: a pinned alias is not marked as another model);
                                       # prefix "": the alias switches model by phase, so it cannot be checked
+    sessions: str | None = None       # "module:NAME" of its sessions.Sessions (#1199 step 4): how ccx finds and reads
+                                      # its own conversations and their usage (handoff, usage, stats); None = ccx says
+                                      # it cannot read them yet, and counts nothing for it
 
     def display(self) -> str:
         return self.label or self.name
