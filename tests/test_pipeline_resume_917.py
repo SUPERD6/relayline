@@ -535,6 +535,42 @@ class TestStopRequests(Unit):
         self.assertEqual((out["state"], out["stages"][-1]["check"]), ("done", "passed"))
         self.assertEqual(self.n["docs"], 1)
 
+    def nothing_to_change(self, out):
+        row = out["stages"][-1]
+        self.assertEqual((out["state"], row["stage"], row["check"]), ("done", "docs", "passed"), out.get("why"))
+        self.assertEqual((row["headline"], row["ok"]), ("NOTHING_TO_CHANGE", True))
+        self.assertEqual(self.n["docs"], 1)
+
+    def test_docs_with_nothing_to_change_stopped_as_it_ended_is_no_failure_after_resume(self):      # #1305
+        self.act["docs"] = lambda n, rec, req: rec.update(kind="no_changes", no_changes=True, stop_requested=True)
+        out = self.go(("build", "docs"), check=f'"{sys.executable}" -c 0')
+        self.assertEqual((out["state"], out["stopped_at"]), ("stopped", "docs"), out.get("why"))
+        self.assertEqual(out["stages"][-1]["headline"], "NOTHING_TO_CHANGE")
+        self.nothing_to_change(self.resume(out["pipeline"]))
+
+    def test_docs_with_nothing_to_change_looked_at_again_is_no_failure_after_resume(self):           # #1305
+        self.act["docs"] = lambda n, rec, req: rec.update(kind="no_changes", no_changes=True)
+        with mock.patch.object(pipeline, "changes", lambda *a: None):     # git cannot say what the docs run changed
+            out = self.go(("build", "docs"), check=f'"{sys.executable}" -c 0')
+        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "docs"), out.get("why"))
+        self.nothing_to_change(self.resume(out["pipeline"]))              # now it can
+
+    def test_docs_continued_with_nothing_more_to_change_is_no_failure_after_the_check(self):         # #1265, #1305
+        def docs(n, rec, req):
+            if n == 1:
+                (self.cwd / "README.md").write_text("x is 2", encoding="utf-8")
+                stopped(rec)
+            else:
+                rec.update(kind="no_changes", no_changes=True)
+        self.act["docs"] = docs
+        out = self.go(("build", "docs"), check=f'"{sys.executable}" -c 0')
+        self.assertEqual((out["state"], out["stopped_at"]), ("stopped", "docs"), out.get("why"))
+        out = self.resume(out["pipeline"])
+        row = out["stages"][-1]
+        self.assertEqual((out["state"], row["check"], row["changed_files"]), ("done", "passed", []), out.get("why"))
+        self.assertEqual(row["stage_changed"], ["README.md"])
+        self.assertNotIn(row["headline"], ("FAILED", "NOTHING_TO_CHANGE"))
+
 
 class TestFinishedButNotRecorded(Unit):
     def test_a_stage_that_ended_before_its_ccx_was_cut_off_is_not_run_again(self):

@@ -823,6 +823,15 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             rs["done"].append(name)
         save()
 
+    def nothing_changed(rec: dict) -> bool:
+        """A write run that said done and changed nothing, in a stage that changed nothing before either (#1265)."""
+        return (rec.get("kind") == "no_changes" and (rec.get("result") or {}).get("status") == "done"
+                and (rs.get("counted") or {}).get(str(rec.get("run_id"))) != "own")
+
+    def say_nothing(name: str) -> None:
+        """Where that is fine (the docs stage), the row says so; the run's own receipt says FAILED, not ok (#1305)."""
+        row_of(name).update(headline="NOTHING_TO_CHANGE", ok=True)
+
     def start(name: str, s: Seat, brief: str, *, before=None, inspect=None, nothing_ok: bool = False, **kw):
         """One stage. `before()` (after the cap is looked at, before the run): why it cannot start, or "". `inspect(rec,
         row)` (right after it ran, before anything else is judged): why the pipeline stops, or "". `nothing_ok`: a
@@ -840,6 +849,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             if why:
                 return end("failed", name, why)
             rs["recheck"].remove(name)
+            if nothing_ok and nothing_changed(rec):
+                say_nothing(name)
             passed(name)
             return rec
         spent = _spent(rs)
@@ -1046,11 +1057,13 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if why and rec.get("kind") != "user_stopped":    # a stopped run goes on later and is looked at again then
             rs["recheck"].append(name)            # `ccx resume` looks again instead of running it again
             return end("failed", name, why)
-        nothing = nothing_ok and rec.get("kind") == "no_changes" and res.get("status") == "done" and how != "own"
+        nothing = nothing_ok and nothing_changed(rec)
         stop = why_stop(res.get("assessment"), ok=res.get("ok"))
         if rec.get("kind") == "user_stopped" or rec.get("stop_requested"):
             if rec.get("kind") != "user_stopped" and (nothing or not stop):
                 rs["done"].append(name)           # it had finished: the stop keeps only the next stage from starting
+                if nothing:
+                    say_nothing(name)
             return end("stopped", name, "stopped by `ccx stop`")
         if rec.get("max_usd") or rec.get("kind") == "max_usd":    # the cap was reached inside this stage
             out["max_usd_reached"] = True
@@ -1060,7 +1073,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                                         f"(${m.get('spent', spent['usd']):.4f} spent; its next {m.get('stopped_before', 'step')} "
                                         "did not start)")
         if nothing:
-            row["headline"], row["ok"] = "NOTHING_TO_CHANGE", True   # its receipt says FAILED (not ok): no failure here
+            say_nothing(name)
             passed(name)                                  # (#917 §6)
             return rec
         if not stop:
@@ -1292,8 +1305,10 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         row["check"] = said
         if said in ("broken", "failed"):
             row["headline"], row["ok"] = receipt_headline(compact(rec, cfg)), False
-        elif row["headline"] != "NOTHING_TO_CHANGE":             # that one stays: the run's own receipt says FAILED (#1305)
-            row["headline"] = receipt_headline(compact(rec, cfg))
+        elif nothing_changed(rec):
+            say_nothing("docs")
+        else:
+            row["headline"] = receipt_headline(compact(as_judged(rec), cfg))
         undo = (f"See what the docs stage changed with `ccx undo {rec.get('run_id')}` and put it back with "
                 f"`ccx undo {rec.get('run_id')} --apply`")
         if said == "stopped":       # the docs stage stays done: `ccx resume` runs only this check again
