@@ -66,7 +66,7 @@ def test_brief_without_a_plan_is_unchanged(task_chars):
 def test_focus_brief_carries_the_plan_and_is_unchanged_without_one():
     focus = {"issues": ["[must] a.py:1 — wrong"], "delta": "+y"}
     plain = _t(review.brief("r1", "task", "did it", "+x", 100))
-    head = review.FOCUS_HEAD.format(issues="1. [must] a.py:1 — wrong", cut="", delta="+y")
+    head = review.FOCUS_HEAD.format(issues="1. [must] a.py:1 — wrong", cut="", delta="<<<ccx-ref T\n+y\nccx-ref T>>>")
     without = _t(review.brief("r1", "task", "did it", "+x", 100, focus=focus))
     assert without == plain.replace("\n## Checks\n", head + "\n## Checks\n").replace(
         "## Answer\n", "## Answer\n" + review.FOCUS_ANSWER)

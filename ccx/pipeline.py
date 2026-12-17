@@ -427,14 +427,24 @@ def same_model(pinned: str, actual: str | None, aliases: tuple = ()) -> bool | N
     """Is the model the CLI reported the pinned one? The same name, the same name with a date after it
     ("claude-opus-5-5-20261201", "x-2026-12-01"), or an alias the adapter knows (`model_aliases`: "sonnet" runs
     "claude-sonnet-..."). Anything else is another model ("gpt-6.1" is not "gpt-6.1-sol"). None: nothing was reported
-    (#917 §4: only Claude and Codex report one)."""
+    (#917 §4: only Claude and Codex report one), or an alias that picks the model by phase (prefix ""), which cannot be
+    checked. Before comparing, what only says where or how the model runs is taken off: a path before the last "/",
+    a cloud prefix like "us.anthropic.", a "[1m]" suffix, a "-v1:0" version."""
     if not actual:
         return None
-    a, b = pinned.lower(), actual.lower()
+    a, b = _bare(pinned), _bare(actual)
     if a == b or re.fullmatch(re.escape(a) + r"[-@_]?(?:\d{8}|\d{4}-\d{2}-\d{2})", b):
         return True
     prefix = dict(aliases).get(a)
+    if prefix == "":
+        return None
     return bool(prefix) and b.startswith(prefix.lower())
+
+
+def _bare(model: str) -> str:
+    m = model.lower().strip().rsplit("/", 1)[-1]
+    m = re.sub(r"^(?:[a-z]{2,6}\.)?anthropic\.", "", m)
+    return re.sub(r"(?:-v\d+(?::\d+)?)?(?:\[[^\]]*\])?$", "", m)
 
 
 def _aliases(cfg: dict, agent: str) -> tuple:
@@ -467,7 +477,7 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
     out: dict = {"pipeline": wid, "preset": lineup.preset, "experimental": True, "cwd": str(lineup.cwd),
                  "check": check or None, "stages": []}
     spent = {"usd": 0.0, "unknown": 0}
-    at = {"stage": "plan" if "plan" in seat else "build"}       # the stage going on, for an error on the way
+    at = {"stage": "plan" if "plan" in seat else "build", "running": False}   # for an error on the way
 
     def end(state: str, name: str, why: str) -> None:
         out.update(state=state, stopped_at=name, why=why)
@@ -483,10 +493,13 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
                    allow_subagents=False, label=label, pipeline={"id": wid, "stage": name}, user_task=task, **kw)
         if max_usd:
             req.update(max_usd=max_usd, chain_usd=spent["usd"], chain_unknown=spent["unknown"])
+        at["running"] = True                      # left True only by an error that cuts the run off
         try:
             rec = runner(**req)
         except (ValueError, OSError) as e:        # refused before it started (security.allowed_models, ...)
+            at["running"] = False
             return end("failed", name, f"it could not start: {e}")
+        at["running"] = False
         usd, unknown = _usd(rec), _unknown_n(_attempts(rec))
         spent["usd"] += usd
         spent["unknown"] += unknown
@@ -494,8 +507,11 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
         row = {"stage": name, "run_id": rec.get("run_id"), "who": s.rung, "pinned_model": s.model,
                "actual_model": rec.get("actual_model"), "headline": receipt_headline(res), "ok": res.get("ok"),
                "status": res.get("status"), "usd": round(usd, 6), **({"missing_cost_n": unknown} if unknown else {})}
-        if same_model(s.model, rec.get("actual_model"), _aliases(cfg, s.agent)) is False:
+        same = same_model(s.model, rec.get("actual_model"), _aliases(cfg, s.agent))
+        if same is False:
             row["model_mismatch"] = True                  # said, not a reason to stop (#917 §4)
+        elif same is None and rec.get("actual_model"):
+            row["model_check"] = "cannot be checked: the pinned alias switches model by phase"
         if res.get("files_changed") and s.mode == "write":
             row["files_changed"] = res["files_changed"]
         if s.kind == "review":
@@ -587,9 +603,14 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
     try:
         stages()
     except BaseException as e:      # said in the receipt too, with the stages that ran; then raised as before
-        end("stopped" if isinstance(e, KeyboardInterrupt) else "failed", at["stage"],
-            f"ccx itself stopped here: {type(e).__name__}: {e}"[:600])
-        _finish(out, spent, folder, max_usd)
+        try:
+            if at["running"]:           # the stage was cut off inside its run: what it spent is not known
+                spent["unknown"] += 1
+            end("stopped" if isinstance(e, KeyboardInterrupt) else "failed", at["stage"],
+                f"ccx itself stopped here: {type(e).__name__}: {e}"[:600])
+            _finish(out, spent, folder, max_usd)
+        except Exception:               # a receipt that cannot be written never hides the error itself
+            pass
         raise
     return _finish(out, spent, folder, max_usd)
 
@@ -634,7 +655,8 @@ def receipt_lines(out: dict) -> list[str]:
         "done" if out["state"] == "done" else f"stopped at {out['stopped_at']}: {out['why']}")
     rows = []
     for s in out["stages"]:
-        ran = (f"{s['actual_model']}{' MISMATCH' if s.get('model_mismatch') else ''}" if s.get("actual_model")
+        ran = (f"{s['actual_model']}{' MISMATCH' if s.get('model_mismatch') else ''}"
+               f"{' (not checkable)' if s.get('model_check') else ''}" if s.get("actual_model")
                else "unknown")
         cost = f"${s['usd']:.4f}" + (" + unknown" if s.get("missing_cost_n") else "")
         said = f"  review {s['verdict']}, nothing executed" if s.get("executed") and s.get("verdict") else ""
