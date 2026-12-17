@@ -720,8 +720,9 @@ def _tree_diff(cwd: Path, before: str, after: str, leave_out=()) -> str | None:
     command line; the whole diff is taken and those files' sections dropped."""
     from .workspace import _git
     try:
+        # the prefixes are given: the person's diff.noprefix / diff.srcPrefix would change the headers matched below
         rc, text = _git(cwd, "-c", "core.quotePath=false", "diff", "--no-color", "--no-renames", "--no-ext-diff",
-                        before, after)
+                        "--src-prefix=a/", "--dst-prefix=b/", before, after)
     except OSError:
         return None
     if rc != 0:

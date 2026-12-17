@@ -270,6 +270,22 @@ class TheTable(Unit):
         self.assertNotIn("HANDMANY", brief)
         self.assertNotIn("no longer has", brief)
 
+    def test_a_diff_prefix_setting_does_not_let_hand_edits_back_in(self):
+        for name, value in (("diff.noprefix", "true"), ("diff.srcPrefix", "x/")):
+            with self.subTest(setting=name):
+                from ccx import pipeline, workspace
+                before = workspace.full_tree(self.cwd)
+                write(self.cwd / "a.py", "x = 2\n")
+                write(self.cwd / "hand.txt", "HANDPREFIX\n")
+                after = workspace.full_tree(self.cwd)
+                self.git("config", name, value)
+                text = pipeline._tree_diff(self.cwd, before, after, ["hand.txt"])
+                self.assertIn("+x = 2", text)
+                self.assertNotIn("HANDPREFIX", text)
+                write(self.cwd / "a.py", "x = 1\n")
+                (self.cwd / "hand.txt").unlink()
+                self.git("config", "--unset-all", name)
+
     def test_undo_note_only_for_a_file_that_still_differs(self):
         def act(n, rec, req):
             if n == 1:
