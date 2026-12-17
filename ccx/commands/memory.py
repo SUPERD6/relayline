@@ -400,7 +400,7 @@ def cmd_mem(a) -> int:
         if es:
             print("\n# journal (not yet compacted)")
             for e in es:
-                print(f"- #{e['seq']} ({e['by']}, {e['topic']}): {e['text']}")
+                print(f"- #{e['seq']} ({e['by']}, {memory.defang(memory.topic_line(e['topic']))}): {e['text']}")
     elif a.mem_cmd == "suggest":
         from .. import learn as lrn, ledger, memsuggest, project
         from ..transcript import find_session
