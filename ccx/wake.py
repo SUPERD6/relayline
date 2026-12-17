@@ -230,7 +230,7 @@ def queue_ended(p, cfg: dict, out: dict | None, lead: str | None, session: str |
         except OSError:
             pass
         return rec
-    said = "; ".join([_cut("; ".join(facts), 300), _cut("; ".join(todo), 1200)] if todo else [_cut("; ".join(facts), 300)])
+    said = "; ".join(x for x in (_cut("; ".join(facts), 300), _cut("; ".join(todo), 1200)) if x)
     line = (f"{MARK}: the batch of pieces you started (`ccx q run --bg`) has ended] {said} "
             "(this is ccx's notice, not the person; details: `ccx q ls`)")
     # random part: time_ns alone repeats within a clock tick (about 16 ms on Windows before Python 3.13)

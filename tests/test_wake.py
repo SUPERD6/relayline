@@ -247,6 +247,36 @@ class TestQueueWakes(Env):
         self.assertEqual(list((self.hub / "ccx" / "wake").glob("queue-*.json")), [])
 
 
+class TestQueueEndsBadly(unittest.TestCase):
+    """The detached child tells its lead too when the batch crashes or another runner has the queue, and only once its
+    own lock is gone, so the lead can start the next batch at once."""
+
+    def run_child(self, root, **patches):
+        from ccx.commands import workqueue as w
+        told = []
+        with mock.patch.dict(os.environ, {w.BG: "1"}), mock.patch.object(w, "_out"), \
+                mock.patch.object(w, "_tell_lead",
+                                  side_effect=lambda a, r, out, crash=None: told.append((out, crash, w.runner(r)))):
+            with mock.patch.multiple(w, **patches):
+                try:
+                    w._run(SimpleNamespace(bg=False, caller=None), root)
+                except RuntimeError:
+                    pass
+            self.assertNotIn(w.BG, os.environ)
+        return told
+
+    def test_a_crash_is_told_after_the_lock_is_released(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / ".ccx" / "queue").mkdir(parents=True)
+            (out, crash, held), = self.run_child(Path(d), _locked_run=mock.Mock(side_effect=RuntimeError("boom")))
+        self.assertEqual((out, str(crash), held), (None, "boom", None))
+
+    def test_a_queue_another_runner_holds_is_told(self):
+        with tempfile.TemporaryDirectory() as d:
+            (out, crash, _), = self.run_child(Path(d), _claim=mock.Mock(return_value={"pid": 1}))
+        self.assertEqual((out["stopped"], crash), ("already running", None))
+
+
 class TestQueueLine(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -273,7 +303,7 @@ class TestQueueLine(unittest.TestCase):
         self.ended(None, crash=RuntimeError("boom"))
         self.assertIn("stopped: backpressure (quota)", self.sent[0])
         self.assertIn("wait for the reset", self.sent[0])
-        self.assertIn("without a result", self.sent[1])
+        self.assertIn("has ended] it ended without a result", self.sent[1])
         self.assertIn("boom", self.sent[1])
 
     def test_a_waiting_lead_is_told_only_what_its_wait_does_not_show(self):
