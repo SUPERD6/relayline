@@ -306,6 +306,9 @@ ADAPTER = Adapter(
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True,
     live_cost=True, turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
     model_args=MODEL_ARGS,
+    label="Claude Code", login_files=(".credentials.json",), login_how=("claude", "/login"),
+    lead_env=("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"),     # set for the commands its Bash tool runs
+    session_env=("CLAUDE_CODE_SESSION_ID",),
     # `claude --help` (2.1.316, 2026-12-16): "an alias for the latest model (e.g. 'fable', 'opus', or 'sonnet')";
     # haiku is the alias ccx's own tiers give T1; opusplan (one model to plan, another to work) cannot be checked
     model_aliases=(("fable", "claude-fable-"), ("opus", "claude-opus-"), ("sonnet", "claude-sonnet-"),

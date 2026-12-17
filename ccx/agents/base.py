@@ -41,9 +41,33 @@ class Adapter:
     command: str = ""                  # the program's name when it is not `name` (PATH lookup, messages)
     needs_tier_model: bool = False    # ccx ships no model for it: picked on its own only once the tiers table
                                       # gives it one (agents.has_model); naming it still tries it
+    # #1199: what the core used to spell out per tool name. Every one has a default, so an adapter that leaves them
+    # out still loads; an empty one means ccx skips that item for this tool (said next to each).
+    label: str = ""                   # the name people read ("" = name); its first word where a short one fits
+    login_files: tuple = ()           # files under home() whose presence means logged in (stat only, never read);
+                                      # () = the login state is Unknown unless login_env or doctor says otherwise
+    login_env: tuple = ()             # read only when login_files is (): a variable set here means logged in
+    login_how: tuple = ()             # how a person logs in: (command,) or (command, what to do inside it);
+                                      # () = hints name the program alone
+    lead_env: tuple = ()              # variables it sets for the commands it runs: ccx then takes it as the lead
+                                      # (checked from the end of agents.NAMES); () = never recognised as the lead
+    session_env: tuple = ()           # the variable(s) holding its current conversation id; () = none read
     model_aliases: tuple = ()         # ((alias, prefix), ...): `--model alias` runs a model whose reported name
                                       # starts with prefix (#917: a pinned alias is not marked as another model);
                                       # prefix "": the alias switches model by phase, so it cannot be checked
+
+    def display(self) -> str:
+        return self.label or self.name
+
+    def short_name(self) -> str:
+        return self.display().split()[0]
+
+    def login_hint(self, style: str = "doctor") -> str:
+        """How to log in, for a hint: doctor writes "`claude`, then /login", setup "claude  (then /login)"."""
+        cmd, *then = self.login_how or (self.command or self.name,)
+        if style == "setup":
+            return cmd + (f"  (then {then[0]})" if then else "")
+        return f"`{cmd}`" + (f", then {then[0]}" if then else "")
 
     def capabilities(self) -> dict:
         return {k: getattr(self, k) for k in ("can_lead", "can_work", "can_resume", "builtin_subagents",

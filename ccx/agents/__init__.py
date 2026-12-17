@@ -1,5 +1,5 @@
 """One module per agent CLI (proposal I1). Adding a tool = adding `ccx/agents/<name>.py` with an ADAPTER and its
-name below; nothing in the core changes. Providers (another model API behind one of these CLIs, e.g. DeepSeek
+name at the end of config.DELEGATE_AGENTS (the one list; NAMES is it); nothing in the core changes. Providers (another model API behind one of these CLIs, e.g. DeepSeek
 through Claude Code or Codex) are configured in [providers.<name>] and count as their own vendor (I3). `dsh` is
 DeepSeek's own agent (DeepSeek Harness), the same vendor as the deepseek providers."""
 from __future__ import annotations
@@ -9,9 +9,12 @@ import json
 import os
 import time
 
+from ..config import DELEGATE_AGENTS
 from .base import Adapter
 
-NAMES = ("codex", "claude", "gemini", "dsh", "antigravity")
+# The order breaks ties (others(), official first) and decides who is taken as the lead when several tools' variables
+# are set (from the end: the last added is checked first). A new tool goes at the end of DELEGATE_AGENTS.
+NAMES = DELEGATE_AGENTS
 
 
 def get(name: str) -> Adapter:
@@ -46,6 +49,21 @@ def auto_routed() -> tuple[str, ...]:
 def reads_lead(name: str) -> bool:
     """ccx can read this lead's own usage and context (`lead_events`): the A/B self-run, the lead's quota."""
     return name in NAMES and get(name).lead_events is not None
+
+
+def unavailable(name: str) -> list[str]:
+    """What this tool cannot do in ccx, from its adapter: "lead" (no start hook or memory wiring: it does not sit in
+    the lead's chair, ccx runs from a terminal or another lead), "quota" (ccx cannot read its subscription: --to auto
+    and quota fallback do not pick it by themselves), "work" (no headless sub-task). [] for a tool that does all."""
+    ad = get(name)
+    return [k for k, ok in (("lead", ad.can_lead), ("quota", ad.quota_readable), ("work", ad.can_work)) if not ok]
+
+
+UNAVAILABLE_SAYS = {
+    "lead": "can't lead (no session-start memory or hooks; start ccx from a terminal)",
+    "quota": "ccx can't read its quota (--to auto does not pick it by itself; name it with --to)",
+    "work": "can't take sub-tasks",
+}
 
 
 def vendor(name: str, cfg: dict | None = None) -> str:
@@ -125,15 +143,14 @@ def readiness(p, cfg: dict, names=None) -> dict[str, dict]:
     from ..config import provider_of
     from ..runners import find_bin
     from ..workspace import canonical
-    files = {"codex": ("auth.json",), "claude": (".credentials.json",),
-             "gemini": ("oauth_creds.json",)}
     interval = max(0, float((cfg.get("quota") or {}).get("auto_refresh_min", 60) or 0)) * 60
     data, out, now = _login_cache(p), {}, time.time()
     for agent in names if names is not None else NAMES:
         pv = provider_of(cfg, agent)
         cli = pv.get("agent", "claude") if pv else agent
         found = find_bin(cli)
-        home = canonical(get(cli).home()) if cli in NAMES else None
+        ad = get(cli) if cli in NAMES else None
+        home = canonical(ad.home()) if ad and ad.home else None
         key = str(home) if home is not None else ""
         cached = data.get(agent)
         cached = cached if isinstance(cached, dict) else {}
@@ -142,7 +159,7 @@ def readiness(p, cfg: dict, names=None) -> dict[str, dict]:
         except (TypeError, ValueError):
             fresh = False
         login_mtime = None
-        for filename in files.get(cli, ()):
+        for filename in (ad.login_files if ad and home is not None else ()):
             file = home / filename
             try:
                 if file.is_file():
@@ -156,9 +173,10 @@ def readiness(p, cfg: dict, names=None) -> dict[str, dict]:
             keys = [str(v)[1:] for v in (pv.get("env") or {}).values() if str(v).startswith("$")]
             logged = True if all(bool(os.environ.get(k)) for k in keys) else None
             source = "provider environment"
-        elif cli == "dsh":
-            # The adapter uses DEEPSEEK_API_KEY; it has no known login-status command or auth file.
-            logged, source = True if os.environ.get("DEEPSEEK_API_KEY") else None, "provider environment"
+        elif ad and ad.login_env and not ad.login_files:
+            # a tool that logs in by a variable and has no login file or status command (dsh: DEEPSEEK_API_KEY)
+            logged = True if any(os.environ.get(k) for k in ad.login_env) else None
+            source = "provider environment"
         elif fresh and cached.get("home") == key and cached.get("source") == "doctor":
             logged, source = cached.get("logged_in") is True, "doctor"
         else:

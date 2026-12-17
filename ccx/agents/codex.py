@@ -145,6 +145,13 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
     if not out.ok:
         out.error = (errors[-1] if errors else stderr.strip()[-800:]) or f"exit code {rc}"
         out.kind = classify(" ".join(errors) + " " + stderr)
+        if out.kind == "quota":
+            from ..quota_signals import parse_reset_time     # #1190: None for any wording it does not know
+            for msg in (*reversed(errors), stderr[-500:]):    # newest first; only errors that are themselves quota
+                if classify(msg) == "quota":
+                    out.retry_after = parse_reset_time(msg)
+                    if out.retry_after:
+                        break
     return out
 
 
@@ -196,6 +203,12 @@ def _codex_seen(prev: dict | None) -> dict:
 # -c, --config). A model set by a profile (-p) or in config.toml is not read.
 MODEL_ARGS = finder(long=("--model",), short=("-m",), config=("-c", "--config"), key="model")
 
+# What Codex sets for the commands it runs (codex-cli 0.164, checked on a real run 2026-10-25: also
+# CODEX_VERSION and CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS). Not any CODEX_*: people set CODEX_HOME,
+# CODEX_SQLITE_HOME or the installer's CODEX_INSTALL_DIR for good, and then a plain terminal looked like Codex.
+RUN_VARS = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID", "CODEX_CI", "CODEX_SANDBOX",
+            "CODEX_SANDBOX_NETWORK_DISABLED")
+
 ADAPTER = Adapter(
     name="codex", vendor="openai", support="official", tested_version="0.164.0",
     build=codex_invocation, parse=parse_codex,
@@ -207,4 +220,6 @@ ADAPTER = Adapter(
     permissions='-c sandbox_mode="read-only" | --sandbox workspace-write (config [permissions.codex])',
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True,
     live_cost=True, turn_hook=False, model_args=MODEL_ARGS,
+    label="Codex", login_files=("auth.json",), login_how=("codex login",),
+    lead_env=RUN_VARS, session_env=("CODEX_THREAD_ID", "CODEX_SESSION_ID"),
 )
