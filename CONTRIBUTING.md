@@ -104,9 +104,14 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
    the baselines again (one command, which writes both files) and say why in the PR:
    `CCX_WRITE_VENDOR_BASELINE=1 python -m pytest -q tests/test_vendor_combos.py::test_both_installed_matches_the_baseline tests/test_vendor_install.py::test_both_installed_matches_the_install_baseline`.
 7. Run it once against the real CLI and say so in the PR (version, what you ran, what came back).
-8. Optional: `takeover` in the adapter names a reader of its session files, so the next lead (another tool) is told
+8. Optional: `sessions` in the adapter names a `ccx.sessions.Sessions` (`"module:NAME"`; `ccx/agents/sessions_codex.py`
+   is an example): how ccx finds and reads the tool's own conversations and their usage. With one, the handoff
+   (`ccx handoff --from-transcript`), memory suggestions, the lead's usage and the recent-conversations list read it
+   with no change to the core (`tests/test_read_sessions_1199.py` shows a made-up format). Without one ccx says it
+   cannot read that tool's sessions yet and counts nothing for it.
+9. Optional: `takeover` in the adapter names a reader of its session files, so the next lead (another tool) is told
    when it stopped mid-task (`ccx/takeover.py`; `ccx/agents/takeover_codex.py` is an example). Without one the tool
-   is skipped. Its read command (`ccx handoff --from-transcript`) does not read a new tool yet (#1220).
+   is skipped. Its read command (`ccx handoff --from-transcript`) reads the tool once `sessions` (step 8) is filled in.
 
 ## Pull requests
 

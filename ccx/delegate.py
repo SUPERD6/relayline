@@ -703,7 +703,8 @@ def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since:
     """While a sub-agent runs, what its own sub-agents have spent; a reason to stop once over the cap: this
     piece's budget, else `[subagents] max_usd` (default $2 API-equivalent per attempt). Codex: its child session
     files; Claude: <session>/subagents/*.jsonl (F12)."""
-    if cli not in ("codex", "claude"):
+    from .agents import NAMES, get
+    if cli not in NAMES or not get(cli).live_cost:      # its sub-agents' spend is seen while it runs (#1199)
         return None
     cap = subagents.cap_usd(budget, cfg)
     where = "--budget" if budget is not None else "[subagents] max_usd"
@@ -1898,6 +1899,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if stopped and not fb:
                 record["model_allowlist"] = {**stopped, "step": f"the quota fallback from {spec['rung']}"}
                 _write_record(run_dir, record)
+            if not fb and not stopped:
+                from .plan import no_switch_reason
+                why = no_switch_reason(p, cfg, to)
+                if why:             # the other tool is logged out: said, not only "stopped on its quota" (#1199)
+                    # its own key: quota_fallback means it did switch (daily stats count it so)
+                    record["quota_no_switch"] = {"from": to, "why": why,
+                                                 "message": f"{to} 限额已停；另一家没登录，所以没有改派（{why}）"}
+                    _write_record(run_dir, record)
             if fb:
                 fell_back = True
                 reset = oc.retry_after
@@ -2649,6 +2658,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["quota_fallback"] = record["quota_fallback"]
     if record.get("quota_stop"):
         out["quota_stop"] = record["quota_stop"]
+    if record.get("quota_no_switch"):
+        out["quota_no_switch"] = record["quota_no_switch"]
     if record.get("relay"):
         out["relay"] = record["relay"]
     if record.get("capacity_recovery"):

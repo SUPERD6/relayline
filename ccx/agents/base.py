@@ -18,8 +18,7 @@ class Adapter:
     login_argv: tuple | None          # `<cli> <these>` says whether it is logged in; None = ccx can't tell
     home: Callable[[], Path] | None   # the tool's own config folder
     session_files: str                # where its conversations live (for usage, handoff, archive)
-    lead_events: str | None           # "module:function" reading its lead usage, None = not read
-    context_file: str                 # the instruction file it loads by itself (memory points it at the hub)
+    context_file: str                # the instruction file it loads by itself (memory points it at the hub)
     start_hook: str | None            # how ccx shows memory at session start; None = carry memory in the brief
     permissions: str                  # how read-only / write is given
     can_lead: bool                    # start hook + memory wiring: can sit in the lead's chair
@@ -55,6 +54,11 @@ class Adapter:
     model_aliases: tuple = ()         # ((alias, prefix), ...): `--model alias` runs a model whose reported name
                                       # starts with prefix (#917: a pinned alias is not marked as another model);
                                       # prefix "": the alias switches model by phase, so it cannot be checked
+    sessions: str | None = None       # "module:NAME" of its sessions.Sessions (#1199 step 4): how ccx finds and reads
+                                      # its own conversations and their usage (handoff, usage, stats); None = ccx says
+                                      # it cannot read them yet, and counts nothing for it
+    lead_events: str | None = None    # older form of `sessions` (a "module:function" reading its lead usage): still
+                                      # accepted so an adapter written for it loads, but ccx reads `sessions` only
 
     def display(self) -> str:
         return self.label or self.name
@@ -74,9 +78,7 @@ class Adapter:
                                               "quota_readable", "live_cost", "turn_hook", "pay_per_token")}
 
     def read_lead_events(self, since: float, exclude: set[str]) -> list[dict]:
-        if not self.lead_events:
-            return []
-        import importlib
-        mod, fn = self.lead_events.split(":")
-        got = getattr(importlib.import_module(mod), fn)(since, exclude)
-        return got[0] if isinstance(got, tuple) else got
+        """Its lead turns since `since`, through its `sessions` reader ([] when it has none)."""
+        from ..sessions import _load
+        s = _load(self.sessions)
+        return s.events(since, exclude)[0] if s else []

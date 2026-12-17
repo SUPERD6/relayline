@@ -65,7 +65,10 @@ def old_lead_usage(packet: dict) -> tuple[dict | None, str, str]:
     end = _captured_ts(packet)
     if end is None:
         return None, "", "packet capture time is Unknown"
+    from . import sessions
     from . import usage as usage_mod
+    if sessions.of(packet["source"]) is None:       # not read at all: said so, not "not found" (#1199)
+        return None, "", sessions.not_read(packet["source"])
     w = usage_mod.window_usage(packet["source"], end - OLD_LOOKBACK, end, set(), session)
     if not w["messages"]:
         return None, "", "no turns of that session found in the CLI's own session files"

@@ -300,7 +300,8 @@ ADAPTER = Adapter(
     login_argv=("auth", "status"), home=claude_home,
     session_files="<CLAUDE_CONFIG_DIR>/projects/<folder slug>/<session>.jsonl; its own sub-agents in "
                   "<session>/subagents/agent-*.jsonl",
-    lead_events="ccx.usage:claude_events", takeover="ccx.agents.takeover_claude:READER",
+    takeover="ccx.agents.takeover_claude:READER",
+    sessions="ccx.agents.sessions_claude:SESSIONS",
     context_file="CLAUDE.md", start_hook="settings.json hooks SessionStart (+ UserPromptSubmit for `ccx lead --hint`)",
     permissions="--permission-mode / --allowedTools (config [permissions.claude])",
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True,

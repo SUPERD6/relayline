@@ -80,11 +80,12 @@ ADAPTER = Adapter(
     login_argv=None,                      # e.g. ("auth", "status") if the CLI can say whether it is logged in
     home=lambda: Path.home() / f".{NAME}",
     session_files="not read by ccx yet",
-    lead_events=None,                     # "module:function" once ccx can read its lead conversations
     context_file="AGENTS.md", start_hook=None,
     permissions="read-only / write flags (config [permissions.example])",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=False, quota_readable=False,
     live_cost=False, turn_hook=False,
+    sessions=None,                        # "ccx.agents.sessions_<name>:SESSIONS" (a ccx.sessions.Sessions) once ccx
+                                          # can find and read its conversations and usage; None: said to be unread
     takeover=None,                        # "ccx.agents.takeover_<name>:READER" once ccx can read its sessions: a
                                           # takeover.Reader with find / read / parent_env (see ccx/takeover.py and
                                           # ccx/agents/takeover_codex.py); the shared flow then covers it unchanged

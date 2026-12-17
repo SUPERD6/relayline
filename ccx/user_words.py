@@ -87,18 +87,20 @@ def capture(req, cfg: dict, p, run_dir: Path, previous: dict | None) -> tuple[st
     settings = cfg.get("delegate") or {}
     if not req.user_words_file and settings.get("user_words") is not True:
         return "", empty
+    from .sessions import of
+    reader = of(req.caller)
     try:
         if req.user_words_file:
             raw = _read(Path(req.user_words_file)).removeprefix("\ufeff")
             source = "file"
-        elif req.caller == "claude":
+        elif reader is not None and reader.latest_user:   # its adapter reads the person's last words (#1199 step 4)
             from .context_share import RECENT_SEC, _sub_sessions, find
-            path = find("claude", req.cwd.resolve(), req.lead_session,
+            path = find(req.caller, req.cwd.resolve(), req.lead_session,
                         _sub_sessions(p) if not req.lead_session else None)
             if path and not req.lead_session and time.time() - path.stat().st_mtime > RECENT_SEC:
                 return "", empty
-            raw = latest_claude(path) if path else ""
-            source = "claude"
+            raw = reader.latest_user(path) if path else ""
+            source = req.caller
         else:
             return "", empty
     except (OSError, UnicodeError, ValueError):

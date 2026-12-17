@@ -12,6 +12,7 @@ from test_stop import StopEnv, wait_for
 from ccx import ledger, recover
 from ccx.config import Paths
 from ccx.runners import group_flags, kill_tree, pid_alive
+from ccx.stop import stop
 
 
 class RecoverEnv(StopEnv):
@@ -147,14 +148,45 @@ class TestSweep(RecoverEnv):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.calls()[-1]["argv"][:3], ["exec", "resume", rec["session_id"]])
 
-    def test_stop_after_ccx_died_records_the_usage_too(self):
+    def _stop_after_ccx_died(self, readable):
+        """#1240, #1272: `ccx stop` on a run whose ccx died, the sub-agent still running. readable: its start is read and
+        matches the record, so it is ended; else (macOS has no reader) it is only named. The usage is recorded and the
+        record closed either way. The ccx of start_and_kill_ccx is a process whose reader cannot be patched, so
+        the stop runs in this process with proc_start patched (the record's own start is used when this system can read
+        one: then the readable case is the real one, as a process)."""
+        from unittest import mock
         run_id, rec = self.start_and_kill_ccx()
-        out = json.loads(self.ccx("stop", run_id).stdout)
-        self.assertEqual((out["kind"], out["killed"]), ("user_stopped", True))
+        pid = rec["pid"]
+        real = bool(self.record(run_id).get("pid_start"))
+        if readable and real:
+            out = json.loads(self.ccx("stop", run_id).stdout)
+        else:
+            if readable:                      # no reader here: a start `nt:` compares as text on any system
+                ledger.write_record(self.hub / "ccx" / "runs" / run_id, {**self.record(run_id), "pid_start": "nt:fake"})
+            with mock.patch("ccx.runners.proc_start", lambda p: "nt:fake" if readable else None):
+                out = stop(Paths(self.hub), run_id, wait=5)
+        self.assertEqual((out["kind"], out["killed"]), ("user_stopped", readable), out)
+        self.assertEqual(self.record(run_id)["state"], "stopped")
+        if readable:
+            self.assertTrue(out["stopped"])
+            self.assertNotIn("left_running", out)
+        else:
+            self.assertFalse(out["stopped"])
+            self.assertNotIn("resume", out)
+            self.assertEqual(out["left_running"],
+                             {"pid": pid, "recorded_command": self.record(run_id)["child"], "ended": False})
+            self.assertIn(f"process {pid} was still running", out["why"])
+            self.assertTrue(pid_alive(pid), "ccx ended a process it could not identify")
         a = self.record(run_id)["attempts"][-1]
         self.assertEqual(a["kind"], "user_stopped")
         self.assertGreater(a["usage"]["output_tokens"], 0)
         self.assertEqual(len(self.rows(run_id)), 1)
+
+    def test_stop_after_ccx_died_records_the_usage_too(self):
+        self._stop_after_ccx_died(readable=True)
+
+    def test_stop_after_ccx_died_with_unreadable_start_records_the_usage_and_ends_nothing(self):
+        self._stop_after_ccx_died(readable=False)    # the sub-agent is ended by the cleanup of start_and_kill_ccx
 
     def test_no_heartbeat_when_pid_cant_be_checked(self):
         p = Paths(self.hub)

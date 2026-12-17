@@ -163,7 +163,6 @@ ADAPTER = Adapter(
     login_argv=None, login_how=("agy login",),
     home=antigravity_home,
     session_files="not read by ccx yet (experimental adapter, #612)",
-    lead_events=None,
     context_file="AGENTS.md", start_hook=None,
     permissions="experimental; --mode plan --sandbox | --mode auto (config [permissions.antigravity])",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=False,

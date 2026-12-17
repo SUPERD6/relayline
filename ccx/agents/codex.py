@@ -215,7 +215,8 @@ ADAPTER = Adapter(
     login_argv=("login", "status"), home=codex_home,
     session_files="<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl (session_meta has cwd and, for its own "
                   "sub-agents, the parent thread)",
-    lead_events="ccx.usage:codex_events", takeover="ccx.agents.takeover_codex:READER",
+    takeover="ccx.agents.takeover_codex:READER",
+    sessions="ccx.agents.sessions_codex:SESSIONS",
     context_file="AGENTS.md", start_hook="config.toml [hooks] SessionStart (trust once in /hooks)",
     permissions='-c sandbox_mode="read-only" | --sandbox workspace-write (config [permissions.codex])',
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True,

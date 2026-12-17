@@ -567,13 +567,28 @@ def thread_activity(thread: str, home: Path | None = None, now: float | None = N
 
 
 def lead_events(since: float, exclude: set[str], cfg: dict | None = None,
-                unread: list | None = None, compressed: bool = False) -> tuple[list[dict], list[dict]]:
+                unread: list | None = None, compressed: bool = False,
+                failed: list | None = None) -> tuple[list[dict], list[dict]]:
+    """Every reading tool's lead turns since `since`. A tool whose reader fails is left out and named in `failed`
+    as (tool, why), so one broken reader does not take the whole report down (#1199 step 4)."""
     from .ledger import billing_config, quota_units
     cfg = load_config() if cfg is None else cfg
     billing_config(cfg)
-    ce = claude_events(since, exclude)
-    xe, quota = codex_events(since, exclude, unread=unread, compressed=compressed)
-    events = ce + xe
+    from . import sessions
+    events, quota = [], []
+    for agent in sessions.readable():       # every tool whose adapter reads its own conversations (#1199 step 4)
+        try:
+            evs, q = sessions.events(agent, since, exclude, unread=unread, compressed=compressed)
+        except Exception as e:  # noqa: BLE001 — a reader is the tool's own code: its failure is said, not raised
+            why = f"{type(e).__name__}: {e}"[:200]
+            if failed is not None:
+                failed.append((agent, why))
+            else:                   # a caller that keeps no list (ccx context, scripts): said on stderr, never silent
+                import sys
+                print(f"ccx: {agent} lead usage could not be read ({why}); it is left out", file=sys.stderr)
+            continue
+        events += evs
+        quota += q
     for e in events:
         e["quota_units"] = quota_units(cfg, e["agent"], e["model"], e["usage"])
     return events, quota
@@ -583,7 +598,8 @@ def window_usage(agent: str, start: float, end: float | None, exclude: set[str],
     """Sum of one agent's lead usage between two timestamps (used for A/B self-run samples); only that lead
     conversation when `session` is known."""
     end = end or time.time()
-    evs = claude_events(start, exclude) if agent == "claude" else codex_events(start, exclude)[0]
+    from . import sessions
+    evs = sessions.events(agent, start, exclude)[0]      # a tool whose sessions are not read: none (#1199 step 4)
     tot = usage_dict()
     from .ledger import billing_config, quota_units
     cfg = load_config()

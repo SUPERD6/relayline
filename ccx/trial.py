@@ -115,12 +115,14 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
           compressed: bool = False, memo: dict | None = None) -> dict:
     """The lead's own usage in a delegated run's window. "unmeasured" says why it could not be read (the lead
     conversation's files gone or unreadable): such a run is shown but left out of the comparison."""
-    from . import learn, usage
+    from . import learn, sessions, usage
     skipped: list = []
     unread: list = []                      # compressed Codex files in the window that were not read in full (#904)
-    evs = (usage.claude_events(start_ts, subs, skipped=skipped, memo=memo) if agent == "claude"
-           else usage.codex_events(start_ts, subs, skipped=skipped, unread=unread, compressed=compressed,
-                                   memo=memo)[0])
+    if sessions.of(agent) is None:         # not read at all (#1199 step 4): said so, never a zero spend
+        return {"tokens": 0, "usd": 0.0, "turns": 0, "unread": unread,
+                "unmeasured": f"{sessions.not_read(agent)}: lead conversation {session}"}
+    evs = sessions.events(agent, start_ts, subs, skipped=skipped, unread=unread, compressed=compressed,
+                          memo=memo)[0]
     why = next((r for d, r in skipped if session and session in str(d)), None)
     if why is None and session and agent == "claude" and not usage.session_files(session):
         why = "files gone"                 # e.g. a temporary scratchpad's conversation, deleted with it
@@ -137,9 +139,9 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
         tok += turn_tokens(e["usage"]) + int(e["usage"].get("output_tokens", 0) or 0)
         usd += learn.price_usd(p, agent, e.get("model") or "", e["usage"]) or 0.0
         n += 1
-    if session and n == 0 and agent != "claude" and not usage.has_codex_session(session, compressed):
-        # No turns and no session file of this lead at all (its Codex date folder was not listed, or the file is
-        # gone): not counted as a zero spend. A lead whose own file was found and read but has no turns in the
+    if session and n == 0 and not sessions.has_session(agent, session, compressed):
+        # No turns and no session file of this lead at all, asked of its own reader (e.g. its Codex date folder was
+        # not listed, or the file is gone): not counted as a zero spend. A lead whose own file was found and read but has no turns in the
         # window (it sat idle) is a real zero, as before; a file that could not be read is caught above.
         why = "no lead turns found and no session file for it"
         if skipped:

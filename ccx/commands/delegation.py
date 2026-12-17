@@ -728,7 +728,8 @@ def cmd_ask(a) -> int:
     if not spec:
         from ..agents import model_hint
         raise ValueError(f"no T2 model configured for {to}{model_hint(to)}")
-    effort = "default" if to == "gemini" else "low"
+    from .common import default_effort
+    effort = default_effort(cfg, to, "low")          # takes no effort setting: said by its tier table (#1199)
     req = Request(to=to, brief=_brief(a), mode="read", cwd=Path(a.cwd or os.getcwd()), caller=caller,
                   escalate=False, label="ask", model=spec["model"], effort=effort, ephemeral=True)
     from ..agents import same_vendor
@@ -815,9 +816,13 @@ def cmd_task(a) -> int:
         # handed the checkpoint brief + the diff, instead of waiting
         from ..delegate import other
         to = other(last["to"], load_config(p))
-        text = (f"Continue step {nxt['n']} ({nxt['title']}) of a task another agent started and was cut off "
+        if to is None:          # no other tool installed: none is named (#1199 step 4)
+            raise ValueError(f"{last['to']} stopped on its quota and no other tool is installed to continue on: "
+                             f"wait for its quota, or continue on it with --same")
+        text =(f"Continue step {nxt['n']} ({nxt['title']}) of a task another agent started and was cut off "
                 f"by its quota. Do not redo finished steps. Look at `git diff` for work already done.\n\n{brief}")
-        if last.get("session_id") and last["to"] in ("claude", "codex"):
+        from .. import sessions
+        if last.get("session_id") and sessions.of(last["to"]) is not None:     # its sessions are read (#1199)
             # what the cut-off session itself had got to, read by code from its session file
             from .memory import transcript_handoff
             got = transcript_handoff(p, root, last["to"], last["session_id"], 3000, use_model=False)
@@ -1211,11 +1216,18 @@ def cmd_batch(a) -> int:
         results = lanes.run_lanes(lane_list, step, lanes.limits(cfg), threads)
         _out({"results": results, "do_yourself": skipped, "lanes": len(lane_list), **extra})
         return 0 if not any(bad) else 2
-    with ThreadPoolExecutor(max_workers=threads) as ex:
-        recs = list(ex.map(lambda r: run(r, p), reqs))
-    results = [compact(rec, cfg) for rec in recs]
+    if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
+        from .. import resources
+        recs, clash = resources.run_gated(p, req_tasks, reqs, lambda r: run(r, p), threads)
+        extra = {**extra, **({"resource_clash": clash} if clash else {})}
+    else:
+        with ThreadPoolExecutor(max_workers=threads) as ex:
+            recs = list(ex.map(lambda r: run(r, p), reqs))
+    unrun = [r for r in recs if "run_id" not in r and r.get("skipped")]   # #1259: waited too long for a held resource
+    results = [rec if rec in unrun else compact(rec, cfg) for rec in recs]       # the plan's order
+    recs = [r for r in recs if r not in unrun]
     _out({"results": results, "do_yourself": skipped, **extra})
-    return 0 if all(exit_ok(rec) for rec in recs) else 2
+    return 0 if all(exit_ok(rec) for rec in recs) and not unrun else 2
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int) -> int:
