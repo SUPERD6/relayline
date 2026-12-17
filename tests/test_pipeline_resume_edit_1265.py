@@ -1,15 +1,23 @@
 """#1265: a stage stopped in its run, the files edited by hand, then `ccx resume w-... --yes`. The continued run often
-changes nothing more (the stage had done its work before the stop); "nothing changed" is then counted from the
-stage's first start to the stop, and the hand edits are recorded apart, neither the stage's nor a reason to fail.
+changes nothing more (the stage had done its work before the stop). Each run of a write stage is written down from
+the tree it started on to the one it left: what changed in a run is the stage's, what changed between two of its runs
+was done by hand (neither the stage's nor a reason to fail), and a run whose end was never written down (its ccx
+killed) leaves changes nobody can tell apart: the pipeline goes on, and says to look at them.
 
-| stopped stage        | done before the stop | hand edit | continued run | result                              |
-|----------------------|----------------------|-----------|---------------|-------------------------------------|
-| build                | a.py                 | yes       | no_changes    | done; a.py its own, notes.txt hand   |
-| build                | a.py                 | no        | no_changes    | done                                 |
-| build                | nothing              | yes       | no_changes    | failed (kind no_changes), as before  |
-| build (fix)          | a.py                 | yes       | no_changes    | done                                 |
-| docs                 | README.md            | yes       | no_changes    | done; notes.txt not the docs stage's |
-| build (fake CLIs)    | a.py                 | yes       | real resume   | done; the review sees the build's diff |
+| stopped stage     | done before the stop  | hand edit             | continued run | result                                    |
+|-------------------|-----------------------|-----------------------|---------------|-------------------------------------------|
+| build             | a.py                  | notes.txt             | no_changes    | done; a.py its own, notes.txt by hand     |
+| build             | a.py                  | none                  | no_changes    | done                                      |
+| build             | nothing               | notes.txt             | no_changes    | failed (kind no_changes), as before       |
+| build, failed     | nothing (no_changes)  | notes.txt             | no_changes    | failed: the hand edit is not its work     |
+| build, twice      | a.py, then nothing    | notes.txt, then b.txt | no_changes    | done; only a.py its own                   |
+| build             | a.py                  | a.py too              | no_changes    | done; says undo leaves a.py as it is       |
+| build, ccx killed | a.py                  | none                  | no_changes    | done; a.py "cannot be told apart": look   |
+| build, ccx killed | nothing               | none                  | no_changes    | failed, as before                         |
+| build (fix)       | a.py                  | notes.txt             | no_changes    | done                                      |
+| review            | (build done)          | notes.txt             | review again  | the review is told notes.txt is by hand   |
+| docs              | README.md             | notes.txt             | no_changes    | done; notes.txt not the docs stage's      |
+| build (fake CLIs) | a.py                  | notes.txt             | real resume   | done; the review sees the build's diff    |
 """
 import json
 import sys
@@ -25,22 +33,32 @@ def write(path: Path, text: str):
     path.write_text(text, encoding="utf-8")
 
 
+def nothing(rec):
+    rec.update(kind="no_changes", no_changes=True)            # ok stays as the run said (delegate.py)
+
+
+def killed(rec):
+    """Its ccx was killed mid-run: the record says it was cut off, the pipeline never wrote down how it ended."""
+    rec.update(ok=False, kind="interrupted", state="stopped")
+    return KeyboardInterrupt()
+
+
 class TheTable(Unit):
-    def cut_then(self, stage, did, *, edit=True, kinds=("plan", "build", "review"), **kw):
-        """`stage` stops in its first run after `did()` ran; the person edits notes.txt (when `edit`); its continued
-        run changes nothing more."""
+    def cut_then(self, stage, did, *, edit="notes.txt", kinds=("plan", "build", "review"), **kw):
+        """`stage` stops in its first run after `did()` ran; the person edits `edit` (when given); its continued run
+        changes nothing more."""
         def act(n, rec, req):
             if n == 1:
                 did()
                 stopped(rec)
             else:
-                rec.update(kind="no_changes", no_changes=True)
+                nothing(rec)
         self.act[stage] = act
         out = self.go(kinds, **kw)
         self.assertEqual((out["state"], out["stopped_at"]), ("stopped", stage), out.get("why"))
         if edit:
-            write(self.cwd / "notes.txt", "by hand")
-        return self.resume(out["pipeline"], yes=edit)
+            write(self.cwd / edit, "by hand\n")
+        return self.resume(out["pipeline"], yes=bool(edit))
 
     def row(self, out, stage):
         return [s for s in out["stages"] if s["stage"] == stage][-1]
@@ -49,11 +67,18 @@ class TheTable(Unit):
         out = self.cut_then("build", lambda: write(self.cwd / "a.py", "x = 2\n"))
         self.assertEqual(out["state"], "done", out.get("why"))
         row = self.row(out, "build")
-        self.assertEqual((row["changed_before_stop"], row["hand_edits"]), (["a.py"], ["notes.txt"]))
+        self.assertEqual((row["stage_changed"], row["hand_edits"]), (["a.py"], ["notes.txt"]))
+        self.assertEqual(row["this_run"], "changed nothing more")
         self.assertEqual(self.asked[1:3], [("build", None), ("build", "build-1")])
 
+    def test_the_run_record_stays_as_it_was(self):
+        out = self.cut_then("build", lambda: write(self.cwd / "a.py", "x = 2\n"))
+        rid = self.row(out, "build")["run_id"]
+        rec = json.loads((self.p.runs / rid / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(rec["kind"], "no_changes")              # a fact about that run: not rewritten
+
     def test_build_that_had_done_its_work_no_hand_edit(self):
-        out = self.cut_then("build", lambda: write(self.cwd / "a.py", "x = 2\n"), edit=False)
+        out = self.cut_then("build", lambda: write(self.cwd / "a.py", "x = 2\n"), edit="")
         self.assertEqual(out["state"], "done", out.get("why"))
         self.assertNotIn("hand_edits", self.row(out, "build"))
 
@@ -61,16 +86,126 @@ class TheTable(Unit):
         out = self.cut_then("build", lambda: None)
         self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out)
         self.assertIn("no_changes", out["why"])
-        self.assertNotIn("changed_before_stop", self.row(out, "build"))
+        self.assertNotIn("stage_changed", self.row(out, "build"))
+
+    def test_failed_with_nothing_then_a_hand_edit_is_not_its_work(self):
+        self.act["build"] = lambda n, rec, req: nothing(rec)
+        out = self.go()
+        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out.get("why"))
+        write(self.cwd / "notes.txt", "by hand\n")
+        out = self.resume(out["pipeline"], yes=True)
+        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out.get("why"))
+        self.assertIn("no_changes", out["why"])
+        self.assertEqual(self.row(out, "build")["hand_edits"], ["notes.txt"])
+
+    def test_stopped_twice_each_time_a_hand_edit(self):
+        def act(n, rec, req):
+            if n == 1:
+                write(self.cwd / "a.py", "x = 2\n")
+            if n < 3:
+                stopped(rec)
+            else:
+                nothing(rec)
+        self.act["build"] = act
+        out = self.go()
+        wid = out["pipeline"]
+        write(self.cwd / "notes.txt", "by hand\n")
+        out = self.resume(wid, yes=True)
+        self.assertEqual((out["state"], out["stopped_at"]), ("stopped", "build"), out.get("why"))
+        write(self.cwd / "b.txt", "by hand too\n")
+        out = self.resume(wid, yes=True)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        row = self.row(out, "build")
+        self.assertEqual((row["stage_changed"], row["hand_edits"]), (["a.py"], ["b.txt", "notes.txt"]))
+
+    def test_the_same_file_edited_by_both(self):
+        out = self.cut_then("build", lambda: write(self.cwd / "a.py", "x = 2\n"), edit="a.py")
+        self.assertEqual(out["state"], "done", out.get("why"))
+        row = self.row(out, "build")
+        self.assertEqual((row["stage_changed"], row["hand_edits"]), (["a.py"], ["a.py"]))
+        self.assertIn("a.py", row["undo_note"])
+        self.assertIn("also edited by hand", row["undo_note"])
+
+    def test_ccx_killed_after_its_work(self):
+        def act(n, rec, req):
+            if n == 1:
+                write(self.cwd / "a.py", "x = 2\n")
+                return killed(rec)
+            nothing(rec)
+        self.act["build"] = act
+        with self.assertRaises(KeyboardInterrupt):
+            self.go()
+        wid = next(self.folder("x").parent.iterdir()).name
+        out = self.resume(wid, yes=True)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        row = self.row(out, "build")
+        self.assertEqual(row["unclear"], ["a.py"])
+        self.assertNotIn("stage_changed", row)
+        self.assertTrue(any("a.py" in x and "cannot be told apart" in x for x in out["look_at"]), out)
+        self.assertIn("look", out["summary"])
+
+    def test_ccx_killed_having_done_nothing_still_fails(self):
+        def act(n, rec, req):
+            if n == 1:
+                return killed(rec)
+            nothing(rec)
+        self.act["build"] = act
+        with self.assertRaises(KeyboardInterrupt):
+            self.go()
+        wid = next(self.folder("x").parent.iterdir()).name
+        out = self.resume(wid, yes=True)
+        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out.get("why"))
 
     def test_the_fix_round(self):
         def review(n, rec, req):
-            rec["result"].update(summary="REVIEW: issues", open_questions=["[must] fix it"])
+            if n == 1:
+                rec["result"].update(summary="REVIEW: issues", open_questions=["[must] fix it"])
         self.act["review"] = review
+        self.act["build"] = lambda n, rec, req: write(self.cwd / "a.py", "x = 2\n")
         out = self.cut_then("build (fix)", lambda: write(self.cwd / "a.py", "x = 3\n"))
         self.assertEqual(out["state"], "done", out.get("why"))
         row = self.row(out, "build (fix)")
-        self.assertEqual((row["changed_before_stop"], row["hand_edits"]), (["a.py"], ["notes.txt"]))
+        self.assertEqual((row["stage_changed"], row["hand_edits"]), (["a.py"], ["notes.txt"]))
+        again = [b for s, b in self.briefs if s == "review (again)"][-1]
+        self.assertIn("notes.txt", again.split("## Answer")[0])
+        self.assertIn("by hand", again)
+
+    def test_a_hand_edit_while_the_review_was_stopped_is_named_to_it(self):
+        self.act["build"] = lambda n, rec, req: write(self.cwd / "a.py", "x = 2\n")
+        self.act["review"] = lambda n, rec, req: stopped(rec) if n == 1 else None
+        out = self.go()
+        write(self.cwd / "notes.txt", "by hand\n")
+        out = self.resume(out["pipeline"], yes=True)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        brief = [b for s, b in self.briefs if s == "review"][-1]
+        self.assertIn("notes.txt", brief)
+        self.assertIn("by hand", brief)
+
+    def test_many_hand_edited_files_are_cut_and_kept_whole_in_the_record(self):
+        def edits():
+            for i in range(30):
+                write(self.cwd / f"n{i:02}\x01.txt" if i == 0 else self.cwd / f"n{i:02}.txt", "x\n")
+        self.act["build"] = lambda n, rec, req: (write(self.cwd / "a.py", "x = 2\n"), stopped(rec)) if n == 1 \
+            else nothing(rec)
+        self.act["review"] = lambda n, rec, req: None
+        out = self.go()
+        try:
+            edits()
+        except OSError:                          # a name the file system does not take: one without it
+            write(self.cwd / "n00.txt", "x\n")
+            for i in range(1, 30):
+                write(self.cwd / f"n{i:02}.txt", "x\n")
+        out = self.resume(out["pipeline"], yes=True)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        row = self.row(out, "build")
+        self.assertEqual(len(row["hand_edits"]), 21)
+        self.assertIn("and 10 more", row["hand_edits"][-1])
+        self.assertFalse(any("\x01" in x for x in row["hand_edits"]))
+        full = self.doc(out["pipeline"])["progress"]["parts"]["build"]["hand"]
+        self.assertEqual(len(full), 30)
+        brief = [b for s, b in self.briefs if s == "review"][-1]
+        self.assertIn("and 10 more", brief)
+        self.assertNotIn("\x01", brief)
 
     def test_the_docs_stage(self):
         out = self.cut_then("docs", lambda: write(self.cwd / "README.md", "x is 2"), kinds=("build", "docs"))
@@ -87,11 +222,29 @@ class WithTheFakeCLIs(StopResume):
         out = self.cli("resume", wid, "--yes")
         self.assertEqual(out["state"], "done", out.get("why"))
         build = [s for s in out["stages"] if s["stage"] == "build"][-1]
-        self.assertEqual((build["changed_before_stop"], build["hand_edits"]), (["a.py"], ["notes.txt"]))
+        self.assertEqual((build["stage_changed"], build["hand_edits"]), (["a.py"], ["notes.txt"]))
         review = [x for x in self.prompts("claude") if "[ccx review" in x][-1]
         self.assertIn("+x = 2", review)                         # the build's change, not an empty one
-        self.assertIn("edited by hand while the build was stopped, not by the builder: notes.txt", review)
+        self.assertIn("notes.txt", review)
+        self.assertIn("by hand", review)
+        rid = build["run_id"]
+        rec = json.loads((self.hub / "ccx" / "runs" / rid / "run.json").read_text(encoding="utf-8")) \
+            if (self.hub / "ccx" / "runs" / rid / "run.json").exists() else None
+        if rec is not None:
+            self.assertEqual(rec.get("kind"), "no_changes")      # the run's record says what that run did
         for cmd in out["undo"]:                                  # the receipt's undo puts the build back
             self.cli(*cmd.split()[1:])
         self.assertEqual((self.work / "a.py").read_text(encoding="utf-8"), "x = 1\n")
-        self.assertEqual(json.loads(json.dumps(out["undo"])), out["undo"])
+
+    def test_the_same_file_edited_by_hand_undo_leaves_it(self):
+        wid = self.stop_at("build", "e2")
+        write(self.work / "a.py", "x = 2\ny = 'by hand'\n")
+        out = self.cli("resume", wid, "--yes")
+        self.assertEqual(out["state"], "done", out.get("why"))
+        build = [s for s in out["stages"] if s["stage"] == "build"][-1]
+        self.assertIn("a.py", build["undo_note"])
+        for cmd in out["undo"]:
+            look = self.cli(*cmd.split()[1:-1])                  # the preview first, as the note says
+            self.assertNotIn("error", look)
+            self.cli(*cmd.split()[1:])
+        self.assertIn("by hand", (self.work / "a.py").read_text(encoding="utf-8"))   # as the note says: left

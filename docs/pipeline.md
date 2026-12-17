@@ -148,6 +148,19 @@ locks, it runs without one and says so (`lock_note`); `ccx stop` then answers th
 pipeline still runs. A `ccx stop` that comes just as the last stage ends says the pipeline had already ended, and
 how, and stops nothing.
 
+If you edited files while it was stopped and went on with `--yes`, the stage that goes on is not blamed or credited
+for them. ccx writes down each run of a stage that changes files, from how the folder was when it started to how it
+left it (`progress.spans` in the pipeline's `pipeline.json`): what changed during a run is the stage's, what changed
+between two of its runs is yours. A run that changes nothing more after the stage had already done its work passes;
+its row on the receipt says `this_run: changed nothing more` and lists `stage_changed`, and its own run record still
+says what that run did (`no_changes`). Your files are listed as `hand_edits` and the review is told they are yours.
+A stage that had done nothing still fails, whatever you edited. If ccx itself was killed, how that run left the
+folder is not known: the files changed then are `unclear` (its or yours, nobody can tell); the stage goes on, and
+the receipt says to look at them (`look_at`). A file both the stage and you changed gets an `undo_note`: `ccx undo`
+leaves such a file as it is and says so in its preview, so take the stage's part back by hand. A receipt names at
+most 20 files per list and gives the rest as a count; the full lists are in `pipeline.json`
+(`progress.parts`).
+
 ## What the docs stage cannot see
 
 It starts only after every stage before it passed, and may change only the files its `paths` allow. ccx compares
