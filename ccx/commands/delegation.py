@@ -11,10 +11,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .. import lanes, learn, ledger, merge, quota, router, usage
+from .. import allowlist, lanes, learn, ledger, merge, quota, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
-from ..delegate import Request, compact, exit_ok, human_summary, recap, run, verify
+from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run, verify
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import find_bin
 from ..rungs import split_rung
@@ -497,13 +497,17 @@ def _cmd_run(a) -> int:
             # a proposal the picked tier planned "self" was never offered: sending it out is the lead's own call
             tier_self = proposals.tier_decided(proposals.get(p, a.proposal) or {})
     mode = apply_mode(spec)                      # before routing: start-up cost depends on read/write
-    if role:
-        from ..plan import resolve_role
-        kw, route = resolve_role(spec, caller, p, cfg, resolve=resolve)
-        if role_settings.get("check_notice"):
-            route["role_check_notice"] = role_settings["check_notice"]
-    else:
-        kw, route = resolve(spec, caller, p, cfg)
+    try:
+        if role:
+            from ..plan import resolve_role
+            kw, route = resolve_role(spec, caller, p, cfg, resolve=resolve)
+            if role_settings.get("check_notice"):
+                route["role_check_notice"] = role_settings["check_notice"]
+        else:
+            kw, route = resolve(spec, caller, p, cfg)
+    except ModelNotAllowed as e:          # #1059: nothing the list allows for the pick; under --bg a finished record too
+        _bg_refused(p, a, caller, str(e), next_step=NOT_LISTED_NEXT)
+        raise
     route["mode"] = mode
     if a.proposal and not dry_run:
         if preauth:
@@ -584,7 +588,13 @@ def _cmd_run(a) -> int:
                   progress=not os.environ.get("CCX_RUN_ID"), given=given, **kw)    # not the detached child of --bg
     if dry_run:
         return _dry_run(p, cfg, req, route)
+    from ..delegate import SessionBusy
     if preauth:
+        try:         # #1059: before the one-run pre-authorisation is used up, not after run() refused the model
+            check_listed(req, p, cfg)
+        except ModelNotAllowed as e:
+            _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=NOT_LISTED_NEXT)
+            raise
         # the run of a proposal the picked tier pre-authorised starts now: only now is it used (once), and only now
         # did it go out (actual_mode). Source "tier": not counted as a yes in proposals.stats. The claim is atomic:
         # of two runs started together, only one gets it
@@ -594,7 +604,6 @@ def _cmd_run(a) -> int:
             _bg_refused(p, a, caller, err)
             raise ValueError(err)
         proposals.answer(p, a.proposal, True, source="tier")
-    from ..delegate import ModelNotAllowed, SessionBusy
     try:
         rec = run(req, p)
     except SessionBusy as e:            # a busy --seat under --bg: a record, not a silent exit (as `ccx resume`)
@@ -1164,15 +1173,26 @@ def cmd_batch(a) -> int:
         return git and tidy
     reqs, skipped, req_tasks = [], [], []
     for i, t in enumerate(tasks):
-        kw, route = resolve({**t, "_user_force": getattr(a, "_user_force", False)}, caller, p, cfg)
+        try:
+            kw, route = resolve({**t, "_user_force": getattr(a, "_user_force", False)}, caller, p, cfg)
+        except ModelNotAllowed as e:          # #1059: the pick has nothing the list allows: this task only
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
+            continue
         if kw is None:
             skipped.append({"id": t.get("id"), "advice": route.get("advice")})
             continue
+        r = Request(brief=t["brief"], mode=t["mode"], mode_source=t["mode_source"], mode_why=t["mode_why"],
+                    check=t.get("check"), review=t.get("review", "auto"), risk=t.get("risk"),
+                    cwd=Path(t.get("cwd") or os.getcwd()), caller=caller, label=t.get("id", ""),
+                    task=t.get("task"), step=t.get("step"), **kw)
+        try:       # #1059: a task the model list refuses is left out, said, and the others still run (not one
+            check_listed(r, p, cfg)      # exception that ends the batch with no results)
+        except ModelNotAllowed as e:
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
+            continue
+        r.worktree = isolate(i, t)
         req_tasks.append(t)
-        reqs.append(Request(brief=t["brief"], mode=t["mode"], mode_source=t["mode_source"], mode_why=t["mode_why"],
-                            check=t.get("check"), review=t.get("review", "auto"), risk=t.get("risk"),
-                            cwd=Path(t.get("cwd") or os.getcwd()), caller=caller, label=t.get("id", ""),
-                            task=t.get("task"), step=t.get("step"), worktree=isolate(i, t), **kw))
+        reqs.append(r)
     extra = {"shared_folder": {"ids": shared, "why": SHARED_WHY}} if shared else {}
     if stale:
         extra["stale_base"] = {"ids": stale, "why": STALE_WHY}
@@ -1379,7 +1399,10 @@ def _route_pick(a) -> dict:
                 "cwd": a.cwd, "kind": a.kind, "quota": parse_quota(a.quota),
                 "explicit": getattr(a, "_explicit", set()), "_self_first_advisory": True}
         mode = apply_mode(spec)
-        _, out = resolve_role(spec, _caller(None), p, cfg, resolve=resolve)
+        try:
+            _, out = resolve_role(spec, _caller(None), p, cfg, resolve=resolve)
+        except ModelNotAllowed as e:          # advice only: say it, do not fail
+            out = {"advice": str(e), "refused": "security.allowed_models"}
         out["mode"] = mode
         if out.get("rung"):
             agent, model, effort = split_rung(out["rung"])
@@ -1397,7 +1420,10 @@ def _route_pick(a) -> dict:
                 "brief": " ".join(a.text or []), "mode": getattr(a, "mode", None), "kind": a.kind,
                 "_self_first_advisory": True}
         mode = apply_mode(spec)
-        kw, route = resolve(spec, _caller(None), p, cfg)
+        try:
+            kw, route = resolve(spec, _caller(None), p, cfg)
+        except ModelNotAllowed as e:          # #1059: advice only: say it, do not fail
+            kw, route = None, {"advice": str(e), "refused": "security.allowed_models", "b": a.b}
         route["mode"] = mode            # recommended read/write and why; routing priced the start-up with it
         lead_ctx = a.lead_ctx or 0
         if a.lead and route.get("rung") and not (route.get("quota_routing") or {}).get("all_tight"):
@@ -1436,7 +1462,7 @@ def _route_pick(a) -> dict:
             choice = learn.three_way(p, route["b"], a.lead, others, ctx, a.turns_left, route["tradeoff"],
                                      needs=tuple(x for x in (a.needs or "").split(",") if x), quota=quota,
                                      kind=learn.task_kind(mode["mode"], a.kind), risk=a.risk or "low",
-                                     lead_ctx=lead_ctx)
+                                     lead_ctx=lead_ctx, allow=allowlist.predicate(cfg))
             if choice:
                 choice.update(lead_ctx_tokens=lead_ctx, ctx_source=src)
                 route["choice"] = choice      # self / built-in sub-agent / ccx: see the agent-delegate skill

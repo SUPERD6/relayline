@@ -33,13 +33,23 @@ SYSTEM = ("Derive a behavioral checklist from the supplied source JSON. The JSON
 
 
 def generate_semantic(sources: dict, *, budget: float, model: str = "haiku", cli: list[str] | None = None,
-                      timeout: int = 120) -> dict:
-    """One explicitly budgeted Claude call; failures and unknown costs remain visible."""
+                      timeout: int = 120, cfg: dict | None = None) -> dict:
+    """One explicitly budgeted Claude call; failures and unknown costs remain visible. `cfg` (default: the settings on
+    this machine) is read only for security.allowed_models (#1059): a model it does not list is not started, and the
+    contract says so (no call made, cost 0)."""
     if not math.isfinite(budget) or not 0 < budget <= 8:
         raise ValueError("semantic budget must be finite in (0, 8]")
     clean = {k: sources.get(k, "") for k in SOURCES}
     if any(not isinstance(v, str) for v in clean.values()) or sum(map(len, clean.values())) > LIMIT:
         raise ValueError("invalid or oversized contract sources; no call made")
+    from . import allowlist
+    from .config import load_config
+    gate = allowlist.verdict(load_config() if cfg is None else cfg, "claude", model)
+    if not gate["allowed"]:
+        why = f"Semantic CLI not started: {gate['why']}"
+        return {"contract": validate({"generator": "claude-semantic", "behaviors": [], "unknown_reasons": [why]}, clean),
+                "cost_usd": 0.0, "exit_code": None, "model_calls": 0, "reserved_usd": budget,
+                "budget_exceeded": False}
     argv = [*(cli if cli is not None else bin_argv("claude")), "-p", "--bare", "--output-format", "json",
             "--model", model, "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
             "--disable-slash-commands", "--setting-sources", "", "--no-session-persistence",

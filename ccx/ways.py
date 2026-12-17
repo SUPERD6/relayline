@@ -283,6 +283,35 @@ def choose(risk: str, kind: str, stats: dict, candidates: list[str], cfg: dict |
     return {"way": way, "roles": roles, "why": why, "needs_yes": way == "two_versions"}
 
 
+def steps_of(choice: dict) -> list[tuple[str, str, str]]:
+    """(step, agent, mode) of every sub-agent a way starts first-hand: what `run` below asks for, in its order. A fix
+    round resumes the build's own session, so it is not a step of its own here."""
+    roles = choice["roles"]
+    if choice["way"] == "solo":
+        return [("build", roles["builder"], "write")]
+    if choice["way"] == "plan_build":
+        return [("plan", roles["planner"], "read"), ("build", roles["builder"], "write")]
+    return [("build A", roles["builder"], "write"), ("build B", roles["second"], "write"),
+            ("pick", roles["judge"], "read")]
+
+
+def check_listed(p: Paths, cfg: dict, choice: dict, cwd: Path, caller: str) -> None:
+    """security.allowed_models (#1059): refuse the whole way before its first step when any step would be given a model
+    the list does not allow. Without this the planner would run (and cost) and the builder's refusal come after it.
+    No list: returns at once."""
+    from .delegate import ModelNotAllowed, Request, check_listed as first_rung_listed
+    for step, agent, mode in steps_of(choice):
+        try:
+            first_rung_listed(Request(to=agent, brief="", mode=mode, cwd=cwd, caller=caller, review="off",
+                                      allow_subagents=False, fallback=False), p, cfg)
+        except ModelNotAllowed as e:
+            said = str(e).split(" Fix:")[0]          # its own Fix line names --model, which `ccx way` does not take
+            raise ModelNotAllowed(f"the {step} step ({agent}) of this way: {said} ccx way gives a step the model of "
+                                  "its tier (tiers.T2.<agent> in tiers.toml). Nothing was started. Fix: change that "
+                                  "model, name other agents with --with, or add the model to the list.",
+                                  e.wanted) from None
+
+
 # ------------------------------------------------------------------ running a way
 
 def _usd(rec: dict) -> float:

@@ -281,6 +281,21 @@ def _modelled(p: Paths, cfg: dict, agent: str, model: str, chars: int) -> float 
     return learn.price_usd(p, agent, model, u)
 
 
+def check_listed(cfg: dict, names: list[str], tier: str | dict = "T2") -> None:
+    """security.allowed_models (#1059): a discussion starts only when every taker may be given the model it would get;
+    the proposer would otherwise talk and be paid for before the critic's refusal ends it. With no list every verdict is "allowed", so it passes."""
+    from .allowlist import ModelNotAllowed, verdict
+    for agent in dict.fromkeys(roles(names).values()):
+        model, _ = rung(cfg, agent, _tier_of(tier, agent))
+        v = verdict(cfg, agent, model)
+        if not v["allowed"]:
+            raise ModelNotAllowed(
+                f"the discussion would start {agent}:{model} ({_tier_of(tier, agent)}), which is not in "
+                f"security.allowed_models ({agent} allows: {', '.join(v['allowed_models'])}); not started, no turn was begun. "
+                f"Fix: set tiers.{_tier_of(tier, agent)}.{agent} in tiers.toml to a listed model, leave {agent} out "
+                "with --with, or add the model to the list.", model)
+
+
 def estimate(p: Paths, names: list[str], rounds: int, *, tier: str | dict = "T2", cfg: dict | None = None,
              question: str = "", context: str = "") -> dict:
     """What a discussion may cost, turn by turn: price of each agent's model at `tier` x (start-up overhead +

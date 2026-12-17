@@ -853,7 +853,7 @@ def max_escalations(req: Request, cfg: dict) -> int:
     return int(cfg["defaults"].get("max_escalations", 1)) if escalate else 0
 
 
-def _first_step(req: Request, requested: dict | None = None) -> str:
+def _first_step(req: Request, requested: dict | None = None, p: Paths | None = None) -> str:
     """Which step wanted the first rung, in the words of a refusal by security.allowed_models (#1059)."""
     given = req.given or {}
     if (requested or {}).get("raised_from"):     # plan._strict_start lifted the first rung itself: not the caller's pick
@@ -861,6 +861,13 @@ def _first_step(req: Request, requested: dict | None = None) -> str:
     if req.caller == REVIEW_CALLER and req.mode == "read":
         return "the independent review"
     if req.resume_run and not req.continued:
+        try:        # `ccx resume ID --model X` names its own model; without it the run keeps its last attempt's
+            prev = ledger.load_run(p, req.resume_run) if p is not None else {}
+            kept = ((prev.get("attempts") or [{}])[-1]).get("model")
+        except (OSError, ValueError, KeyError):
+            kept = None
+        if req.model and kept and req.model != kept:
+            return f"the resume (--model {req.model}; the run's last attempt used {kept})"
         return "the resumed run (it keeps the last attempt's model)"
     if given.get("model"):
         return "the first attempt (--model)"
@@ -907,7 +914,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         v = allowlist.verdict(cfg, requested["agent"], requested["model"])
         if not v["allowed"]:
             req.allowlist_note = note
-            raise ModelNotAllowed(f"{_first_step(req, requested)} {v['why']}", v.get("wanted"))
+            raise ModelNotAllowed(f"{_first_step(req, requested, p)} {v['why']}", v.get("wanted"))
     planned = plan
     plan, cheap_dispatch = dispatch.prepare(req, cfg, plan, max_esc)
     if allow is not None and cheap_dispatch and not allow(plan[0]["agent"], plan[0]["model"]):
@@ -923,7 +930,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
                             for x in plan if x not in kept]
         if not kept:
             v = allowlist.verdict(cfg, plan[0]["agent"], plan[0]["model"])
-            raise ModelNotAllowed(f"{_first_step(req, requested)} {v['why']}", v.get("wanted"))
+            raise ModelNotAllowed(f"{_first_step(req, requested, p)} {v['why']}", v.get("wanted"))
         plan = kept
         # a note only when the list concerns an agent this plan uses: a Claude run under a list for Codex says nothing
         if note["removed"] or any(x["agent"] in note["limited"] for x in plan):
@@ -932,6 +939,34 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     before_budget = list(plan)
     plan = _within_budget(p, cfg, plan)
     return plan, requested, cheap_dispatch, pv_env, before_budget
+
+
+FIX_ROUND_STEP = "the fix round after the review"      # the step name `ccx show` reads: no fix round will start
+
+
+def _stopped_by_list(record: dict, item: dict) -> None:
+    """Write what security.allowed_models stopped (#1059) into the run record. A second stop in one run does not wipe
+    the first: that one moves to `model_allowlist_earlier` (a list), the newest stays in `model_allowlist`."""
+    old = record.get("model_allowlist")
+    if old and old != item:
+        record.setdefault("model_allowlist_earlier", []).append(old)
+    record["model_allowlist"] = item
+
+
+def check_listed(req: Request, p: Paths, cfg: dict) -> None:
+    """security.allowed_models (#1059): raise ModelNotAllowed when the first rung of `req` is not in the list, in the
+    words run() would use; return at once when no list limits anything. The same first_plan as run() and
+    `ccx run --dry-run`, on a copy (it sets fields on its request); any other refusal is left to the real call. For
+    a caller that has to know before it claims, writes or starts something: a pre-authorised proposal, a way's steps,
+    a batch, a discussion."""
+    if allowlist.predicate(cfg) is None:
+        return
+    try:
+        first_plan(_copy_request(req), p, cfg, max_escalations(req, cfg))
+    except ModelNotAllowed:
+        raise
+    except ValueError:
+        pass
 
 
 def rung_why(req: Request, plan: list[dict], requested: dict, cheap: bool,
@@ -1174,16 +1209,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         req.fallback = False
     max_esc = max_escalations(req, cfg)
 
-    if allowlist.predicate(cfg) is not None:
-        # #1059: security.allowed_models refuses a first rung it does not allow before a run folder or a worktree is
-        # made. On a copy (first_plan sets fields on its request); any other refusal is raised again, in its usual
-        # place, by the real call below
-        try:
-            first_plan(_copy_request(req), p, cfg, max_esc)
-        except ModelNotAllowed:
-            raise
-        except ValueError:
-            pass
+    check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
 
     # ledger.new_run_id makes the folder: two runs started in the same second never share one
     run_id = req.run_id or os.environ.pop("CCX_RUN_ID", None) or ledger.new_run_id(p)
@@ -1496,8 +1522,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         gate = allowlist.verdict(cfg, spec["agent"], spec["model"])
         if not gate["allowed"]:
             step = f"attempt {len(record['attempts']) + 1} ({spec['rung']})"
-            record["model_allowlist"] = {"step": step, "agent": gate["agent"], "wanted": gate["wanted"],
-                                         "why": gate["why"], "action": "stop"}
+            _stopped_by_list(record, {"step": step, "agent": gate["agent"], "wanted": gate["wanted"],
+                                      "why": gate["why"], "action": "stop"})
             if oc is None:
                 oc = Outcome(ok=False, kind="refused", error=f"{step} {gate['why']}")
             _write_record(run_dir, record)
@@ -1514,8 +1540,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                                (f"[providers].{to}.args", prov_args)], agents.get(cli).model_args)
         if not hand["allowed"]:
             step = f"attempt {len(record['attempts']) + 1} ({spec['rung']})"
-            record["model_allowlist"] = {"step": step, "agent": hand["agent"], "wanted": hand["wanted"],
-                                         "why": hand["why"], "action": "stop"}
+            _stopped_by_list(record, {"step": step, "agent": hand["agent"], "wanted": hand["wanted"],
+                                      "why": hand["why"], "action": "stop"})
             if oc is None:
                 oc = Outcome(ok=False, kind="refused", error=f"{step} {hand['why']}")
             _write_record(run_dir, record)
@@ -1876,7 +1902,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     req, p, cfg, plan, i, record["attempts"], fell_back)
             stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the target is not in the list
             if stopped and not remaining:
-                record["model_allowlist"] = {**stopped, "step": f"the capacity switch from {spec['rung']}"}
+                _stopped_by_list(record, {**stopped, "step": f"the capacity switch from {spec['rung']}"})
             target = remaining[0]["rung"] if remaining else None
             record.setdefault("capacity_recovery", []).append({
                 "from": spec["rung"], "to": target, "reason": "model_at_capacity",
@@ -1897,7 +1923,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             fb = _fallback_plan(req, p, cfg, spec)
             stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the fallback is not in the list
             if stopped and not fb:
-                record["model_allowlist"] = {**stopped, "step": f"the quota fallback from {spec['rung']}"}
+                _stopped_by_list(record, {**stopped, "step": f"the quota fallback from {spec['rung']}"})
                 _write_record(run_dir, record)
             if not fb and not stopped:
                 from .plan import no_switch_reason
@@ -1945,11 +1971,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     unlimited = learn.substitute(p, to, spec["model"], spec["effort"])
                     v = allowlist.verdict(cfg, to, unlimited[0]) if unlimited else {"allowed": True}
                     if not v["allowed"]:
-                        record["model_allowlist"] = {
+                        _stopped_by_list(record, {
                             "step": f"the replacement for {spec['rung']} (not available on this account)",
                             "agent": to, "wanted": unlimited[0], "action": "stop",
                             "why": f"would be swapped in as {to}:{unlimited[0]}, which is not in "
-                                   f"security.allowed_models ({to} allows: {', '.join(v['allowed_models'])}); not started"}
+                                   f"security.allowed_models ({to} allows: {', '.join(v['allowed_models'])}); not started"})
             except Exception:  # noqa: BLE001
                 sub = None
             if sub:
@@ -2309,8 +2335,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               chain_unknown=req.chain_unknown + _unknown(record)), p)
         except ModelNotAllowed as e:       # #1059: the fix round's first rung is outside security.allowed_models
             # nothing started: like a capped fix round, the review's issues stay the final result (kind review_issues)
-            record["model_allowlist"] = {"step": "the fix round after the review", "agent": req.to,
-                                         "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"}
+            _stopped_by_list(record, {"step": FIX_ROUND_STEP, "agent": req.to,
+                                      "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"})
             _write_record(run_dir, record)
             return record
         fix["review_of"], fix["first_review"] = run_id, record["review"]
@@ -2664,6 +2690,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["relay"] = record["relay"]
     if record.get("capacity_recovery"):
         out["capacity_recovery"] = record["capacity_recovery"]
+    for key in ("model_allowlist", "model_allowlist_earlier"):      # #1059: which step wanted what, and why not
+        if record.get(key):
+            out[key] = record[key]
     chain = [a.get("tier") or a.get("rung") or "?" for k, a in enumerate(atts)   # a policy retry stays on its rung
              if not (k and atts[k - 1].get("kind") == "policy" and atts[k - 1]["rung"] == a["rung"])]
     if len(chain) > 1:

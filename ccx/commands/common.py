@@ -544,9 +544,21 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
             if to == "auto" and not spec.get("force"):
                 return None, route
         eligible = ranked["eligible"] if to == "auto" and ranked["eligible"] else agents
-        pk = learn.pick(p, route["b"], eligible, tradeoff,
-                        max_escalations=int(cfg["defaults"].get("max_escalations", 1)), mode=spec.get("mode"),
-                        kind=spec.get("kind"), quota=spec.get("quota"), risk=spec.get("risk"))
+        from ..allowlist import predicate
+        allow = predicate(cfg)               # #1059: ccx picks among the models the list allows, not one it then refuses
+        pick_args = (p, route["b"], eligible, tradeoff)
+        pick_kw = dict(max_escalations=int(cfg["defaults"].get("max_escalations", 1)), mode=spec.get("mode"),
+                       kind=spec.get("kind"), quota=spec.get("quota"), risk=spec.get("risk"))
+        try:
+            pk = learn.pick(*pick_args, **pick_kw, allow=allow)
+        except ValueError:
+            if allow is None:
+                raise
+            learn.pick(*pick_args, **pick_kw)       # without the list too: the error is not the list's, say it as it is
+            from ..allowlist import ModelNotAllowed     # a refusal, as it was when ccx picked first and the run said no
+            raise ModelNotAllowed("not delegated, not started: none of the models task-routing can rank for "
+                                  f"{', '.join(eligible)} is in security.allowed_models; name a listed one with "
+                                  "--model, or add one to the list")
         route["kind"] = learn.task_kind(spec.get("mode"), spec.get("kind"))
         from ..plan import cold_start
         cold = cold_start(p, cfg, spec, route, pk, eligible,      # #426: experimental, off unless switched on
@@ -605,7 +617,11 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     if tier == "T0":
         tier = "T1"
     target = _target(to, caller, pool)
+    from ..allowlist import predicate
+    allow = predicate(cfg)
     candidates = [ag for ag in pool or () if cfg["tiers"].get(tier, {}).get(ag)]     # only used with --to auto
+    if allow is not None:      # #1059: --to auto takes an agent whose tier model the list allows, if there is one
+        candidates = [ag for ag in candidates if allow(ag, cfg["tiers"][tier][ag].get("model"))]
     ranked = quota_candidates(p, cfg, candidates if to == "auto" else [target], spec.get("quota"))
     route["quota_routing"] = ranked
     if ranked.get("why"):
@@ -619,7 +635,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         route["advice"] = ranked["message"]
         return None, route
     if to == "auto" and ranked["eligible"] and (target in ranked["tight"] or
-            (target in ranked.get("unready", {}) and target not in ranked["eligible"])):
+            (target in ranked.get("unready", {}) and target not in ranked["eligible"])
+            or (allow is not None and target not in candidates)):
         target = ranked["eligible"][0]
     return {"to": target, "tier": tier, "route": route}, route
 

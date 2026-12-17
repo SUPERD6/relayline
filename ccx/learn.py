@@ -94,12 +94,24 @@ def tier_plan(p: Paths, tradeoff, brief: str = "", minutes: float | None = None,
     return tr.tier_plan(tradeoff, brief, minutes, files, lead_ctx, policy)
 
 
+def _listed(pri: dict, allow, keep: str | None = None) -> dict:
+    """The price rows routing may choose from. `allow` (security.allowed_models, #1059): a function (agent, model) ->
+    bool; only the rungs it accepts stay, so a pick and its ladder never name a model the list does not allow (not a
+    pick that is then refused). `keep`: a rung that stays whatever the list says (the lead's own, which ccx does not
+    start). None = no list: `pri` itself."""
+    if allow is None:
+        return pri
+    return {**pri, "rungs": [r for r in pri["rungs"]
+                             if allow(r["agent"], r["model"]) or f"{r['agent']}:{r['model']}:{r['effort']}" == keep]}
+
+
 def pick(p: Paths, b: float, agents: list[str], tradeoff: str, verifiable: bool = True,
          max_escalations: int = 1, mode: str | None = None, kind: str | None = None, quota: dict | None = None,
-         risk: str | None = None) -> dict:
-    """-> {rung, agent, model, effort, ladder:[rung...], p, advice, b}"""
+         risk: str | None = None, allow=None) -> dict:
+    """-> {rung, agent, model, effort, ladder:[rung...], p, advice, b}. With `allow`, raises ValueError when no
+    allowed rung is left for `agents`."""
     tr = module(p, "routing")
-    pri, st = tr.load_priors(), tr.load_state()
+    pri, st = _listed(tr.load_priors(), allow), tr.load_state()
     kw = dict(tradeoff=model_tradeoff(tradeoff), verifiable=verifiable, max_escalations=max_escalations)
     try:
         res = tr.route(b, pri, st, agents, mode=mode, kind=kind or task_kind(mode), quota=known_quota(quota, p),
@@ -152,7 +164,7 @@ def self_vs_delegate(p: Paths, b: float, lead: str, best_rung: str, ctx_tokens: 
 
 def three_way(p: Paths, b: float, lead: str, delegate_agents: list[str], ctx_tokens: int, remaining_turns: int,
               tradeoff: str = "balanced", needs: tuple = (), quota: dict | None = None,
-              kind: str = "code", risk: str = "low", lead_ctx: int = 0) -> dict | None:
+              kind: str = "code", risk: str = "low", lead_ctx: int = 0, allow=None) -> dict | None:
     """Self / the lead's built-in sub-agent / ccx (task-routing's three_way). Codex's quota is read from its own
     session logs unless given; Claude Code's logs carry no quota %, so it comes only from --quota."""
     tr = module(p, "routing")
@@ -160,13 +172,18 @@ def three_way(p: Paths, b: float, lead: str, delegate_agents: list[str], ctx_tok
         return None                                      # an older installed skill copy
     q = known_quota(quota, p)
     tradeoff = model_tradeoff(tradeoff)
-    pri, st = tr.load_priors(), tr.load_state()
+    pri, st = _listed(tr.load_priors(), allow, lead), tr.load_state()
     try:
         out = tr.three_way(b, pri, st, lead, delegate_agents, ctx_tokens, remaining_turns, tradeoff=tradeoff,
                            needs=tuple(needs), quota=q, kind=kind, risk=risk, lead_ctx=lead_ctx)
     except TypeError:                                   # skill copy without kinds
         out = tr.three_way(b, pri, st, lead, delegate_agents, ctx_tokens, remaining_turns, tradeoff=tradeoff,
                            needs=tuple(needs), quota=q)
+    if allow is not None and out.get("recommend") == "delegate":
+        agent, model, _ = split_rung(out["rung"])
+        if not allow(agent, model):      # the lead's own rung was kept for the comparison: not a rung ccx may start
+            out.update(recommend="self", why="doing it yourself: the cheapest delegation would use "
+                       f"{agent}:{model}, which is not in security.allowed_models")
     out["quota"] = q
     out["how"] = _how(out, b)
     return out

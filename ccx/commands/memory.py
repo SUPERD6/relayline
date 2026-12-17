@@ -304,14 +304,17 @@ def _handoff_by_model(p, root: Path, agent: str, f: Path) -> tuple[str, str] | N
     """Code couldn't read the session file: a routed sub-agent reads it and writes the handoff (no fixed model)."""
     from .. import transcript
     from ..config import load_config
-    from ..delegate import Request, run
+    from ..delegate import ModelNotAllowed, Request, run
     from .common import resolve
     out = root / ".ccx" / "handoff-by-model.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.unlink(missing_ok=True)
     brief = transcript.MODEL_BRIEF.format(path=f, agent=agent, size=f.stat().st_size // 1024, out=out)
-    kw, _ = resolve({"to": "auto", "brief": brief, "mode": "write", "kind": "write", "minutes": 10, "force": True,
-                     "tier": "auto", "cwd": str(root)}, _caller(None), p, load_config(p))
+    try:
+        kw, _ = resolve({"to": "auto", "brief": brief, "mode": "write", "kind": "write", "minutes": 10, "force": True,
+                         "tier": "auto", "cwd": str(root)}, _caller(None), p, load_config(p))
+    except ModelNotAllowed:                  # the model list leaves nothing to pick (#1059): no model summary, the rest works
+        return None
     if kw is None:
         return None
     rec = run(Request(brief=brief, mode="write", mode_source="explicit", cwd=root, caller=_caller(None),

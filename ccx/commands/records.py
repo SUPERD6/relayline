@@ -96,8 +96,11 @@ def _is_fix_round_of(r: dict, rid: str) -> bool:
 def _fix_may_start(rec: dict) -> bool:
     """A finished review_issues run with a session to fix in: its fix round may still be about to start. Not once
     the lead has given a verdict or dismissed it (that rewrites run.json, which says nothing about a fix round)."""
+    from ..delegate import FIX_ROUND_STEP
     return (rec.get("state") != "running" and rec.get("kind") == "review_issues" and bool(rec.get("session_id"))
-            and not rec.get("verdict") and not rec.get("dismissed"))
+            and not rec.get("verdict") and not rec.get("dismissed")
+            and not any((x or {}).get("step") == FIX_ROUND_STEP         # #1059: the model list refused it: none will start
+                        for x in [rec.get("model_allowlist"), *(rec.get("model_allowlist_earlier") or [])]))
 
 
 def _fix_round(p, rec: dict) -> dict | None:

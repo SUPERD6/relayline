@@ -36,7 +36,7 @@ class Base(AdapterEnv):
 
 class TestRefusedByTheList(Base):
     def test_a_model_outside_the_list_leaves_no_run_and_no_empty_folder(self):
-        self.j("config", "set", "security.allowed_models", f"codex:{SOL}")      # the default pick is luna: refused
+        self.j("config", "set", "security.allowed_models", "codex:an-unpriced-model")   # #1059: nothing to pick from: refused
         item = self.add()
         out = self.j("q", "run", "--max", "1", "--from", "claude")
         res = out["results"][0]
@@ -52,7 +52,7 @@ class TestRefusedByTheList(Base):
         self.assertEqual(self.calls(), [])
 
     def test_the_q_commands_cope_with_a_failed_piece_that_names_no_run(self):
-        self.j("config", "set", "security.allowed_models", f"codex:{SOL}")
+        self.j("config", "set", "security.allowed_models", "codex:an-unpriced-model")
         item = self.add()
         self.j("q", "run", "--max", "1", "--from", "claude")
         ls = self.ccx("q", "ls")

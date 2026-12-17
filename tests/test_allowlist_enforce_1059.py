@@ -83,14 +83,16 @@ class TestFirstRung(Base):
         self.assertEqual(self.refused_run(*args, "--dry-run", "x")["error"], real["error"])
         self.assertEqual(self.started(), [])
 
-    def test_a_pick_by_routing_outside_the_list_stops(self):
+    def test_a_pick_by_routing_outside_the_list_is_not_started(self):
+        # #1059: routing now picks among the listed models; with nothing it can rank in the list the run is refused
+        # as before (a model the person names is refused too, see the tests above)
         args = ("--from", "claude", "--files", "2", "--coupling", "one", "--clarity", "goal", "--mode", "read", *QUIET)
         picked = self.j("run", *args, "--dry-run", "x")["first_rung"]          # routing picks this one
         agent, model = picked.split(":")[:2]
-        self.allow(f"{agent}:a-model-routing-did-not-pick")
-        err = self.refused_run(*args, "x")["error"]
-        self.assert_says_why(err, f"{agent}:{model}", ["a-model-routing-did-not-pick"], step="task-routing")
-        self.assertEqual(self.refused_run(*args, "--dry-run", "x")["error"], err)
+        self.allow(*(f"{a}:a-model-routing-did-not-pick" for a in ("codex", "claude", "gemini", "dsh")))
+        r = self.ccx("run", *args, "x")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("security.allowed_models", r.stdout + r.stderr)
         self.assertEqual(self.started(), [])
 
     def test_resume_of_a_model_the_list_no_longer_has_stops(self):
@@ -227,7 +229,9 @@ class TestModelUnavailable(Base):
 
 class TestOtherVendorTargets(Base):
     def test_quota_fallback_target_outside_the_list_is_not_used(self):
-        self.allow(f"codex:{SOL}", "claude:opus")                  # the fallback would be claude's T2 model
+        # the fallback would be claude's T2 model; gemini is limited too, since the fallback now looks past an unlisted
+        # first choice to any agent whose model is listed (#1059)
+        self.allow(f"codex:{SOL}", "claude:opus", "gemini:an-unpriced-model")
         out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "read", *QUIET,
                      "x", env={"FAKE_STATUS_CODEX": "quota"}, code=2)
         self.assertEqual(self.models("claude"), [])
