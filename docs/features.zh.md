@@ -882,7 +882,9 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   再验收这一块，新旧改动一起合并、一起检查；用 revert 撤回的，先撤销那次 revert）。分支改名后记录照样认。
   验收之前给过的结论（`ccx q done --ok 1`）不算处理完，只有队列里记了 `merged` 才算。
   记录已经对不上时（合并已撤回或被 revert、这一块后来已记为合并、分支没了），会删掉它，并用 `unfinished_cleared` 说一次。
-  工作台的合并按钮也显示同样的 `next`。`ccx autonomy merge --apply` 暂时还不看这个记录（#1254）。
+  工作台的合并按钮也显示同样的 `next`。`ccx autonomy merge --apply`（含 L2 自动合并和运行后的 `--auto`）拿到同一把锁后，在提交、合并之前先看同样的记录（#1254）：
+  有属于当前分支的就停下（退出码 2，什么都不提交、不合并，输出和上面一样的 `unfinished`）；不带 `--apply` 的预览只说、不删记录
+  （有验收正在跑时不看）；记录对不上时和验收一样删掉并用 `unfinished_cleared` 提示一次。
   运行结果、队列跟踪与接收、lane 提交、自动合并、验收可信度分组和 UI 项目归类同时识别两种布局，改设置后也能识别已有运行。
   inside 仍为实验性：已用假智能体 CLI 和 Git 验证，尚未用真实智能体 CLI 或 Codex 项目信任继承验证。
 - 子智能体不能再派子智能体（`CCX_DEPTH`）。

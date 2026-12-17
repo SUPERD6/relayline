@@ -1464,7 +1464,10 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   A verdict given before the accept (`ccx q done --ok 1`) does not settle it: only `merged` in the queue does. A
   record that no longer matches (the merge was taken out or reverted, the piece recorded as merged since, the branch
   gone) is dropped, with `unfinished_cleared` saying so once. The workbench's Merge button shows the same `next`.
-  `ccx autonomy merge --apply` does not look at this record yet (#1254).
+  `ccx autonomy merge --apply` (so L2's auto-merge, and `--auto` after a run) looks at the same records, holding the
+  same lock, before it commits or merges anything (#1254): one for the branch the project is on stops it (exit 2,
+  nothing committed or merged, the same `unfinished`); its preview (not while an accept is running) says so and
+  deletes nothing; a record that no longer matches is dropped once with `unfinished_cleared`, as in an accept.
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.

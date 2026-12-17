@@ -982,7 +982,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     if new:
         note = unfinished.begin(p, _top(root), {"id": it["id"], "run": run_id, "branch": branch, "into": target,
                                                 "ref": ref, "prev": tip, "sha": sha, "check": step.get("check"),
-                                                "what": f"ccx q accept {it['id']}"})
+                                                "what": f"ccx q accept {it['id']}", "root": str(Path(root).resolve())})
         m = autonomy.merge_branch(root, branch, f"Merge {branch} (ccx q accept {it['id']})", ident=True, ref=sha)
         if not m["merged"]:
             moved = autonomy.project_moved(root, target, tip)
