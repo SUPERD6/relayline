@@ -1,5 +1,6 @@
 """#921: the planner's acceptance sees the whole plan however long the task is (fake runner only); a review brief
 without a plan is as it was."""
+import re
 import sys
 from pathlib import Path
 
@@ -9,6 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import review, ways  # noqa: E402
 from ccx.config import Paths  # noqa: E402
+
+
+def _t(brief):
+    return re.sub(r"ccx-ref [0-9a-f]{8}", "ccx-ref T", brief)        # the diff's end marker is random
 
 
 def _accept_briefs(tmp_path: Path, task: str, items: list[str]) -> list[str]:
@@ -49,23 +54,23 @@ def test_acceptance_sees_the_whole_plan(tmp_path, task_chars, step_chars):
 
 @pytest.mark.parametrize("task_chars", [100, 2100])
 def test_brief_without_a_plan_is_unchanged(task_chars):
-    got = review.brief("r1", "  " + "x" * task_chars + "\n", "did it", "+x", 100)
+    got = _t(review.brief("r1", "  " + "x" * task_chars + "\n", "did it", "+x", 100))
     assert got == review.BRIEF.format(
         mark=review.MARK, run_id="r1", task="x" * min(task_chars, 2000) + (        # #933: a cut task says so
-            review._task_cut_note(task_chars) if task_chars > 2000 else ""), summary="did it", diff="+x", cut="",
+            review._task_cut_note(task_chars) if task_chars > 2000 else ""), summary="did it", diff="<<<ccx-ref T\n+x\nccx-ref T>>>", cut="",
         check="No acceptance command was given; nobody ran the tests for you.", edited="", context="",
         coverage=review.COVERAGE_RUBRIC)
-    assert review.brief("r1", "  " + "x" * task_chars + "\n", "did it", "+x", 100, plan="") == got
+    assert _t(review.brief("r1", "  " + "x" * task_chars + "\n", "did it", "+x", 100, plan="")) == got
 
 
 def test_focus_brief_carries_the_plan_and_is_unchanged_without_one():
     focus = {"issues": ["[must] a.py:1 — wrong"], "delta": "+y"}
-    plain = review.brief("r1", "task", "did it", "+x", 100)
-    head = review.FOCUS_HEAD.format(issues="1. [must] a.py:1 — wrong", cut="", delta="+y")
-    without = review.brief("r1", "task", "did it", "+x", 100, focus=focus)
+    plain = _t(review.brief("r1", "task", "did it", "+x", 100))
+    head = review.FOCUS_HEAD.format(issues="1. [must] a.py:1 — wrong", cut="", delta="<<<ccx-ref T\n+y\nccx-ref T>>>")
+    without = _t(review.brief("r1", "task", "did it", "+x", 100, focus=focus))
     assert without == plain.replace("\n## Checks\n", head + "\n## Checks\n").replace(
         "## Answer\n", "## Answer\n" + review.FOCUS_ANSWER)
-    got = review.brief("r1", "task", "did it", "+x", 100, focus=focus, plan="P")
+    got = _t(review.brief("r1", "task", "did it", "+x", 100, focus=focus, plan="P"))
     assert got == without.replace("task\n\n## What it says it did\n",
                                   "task\n\n## The plan it was given\nP\n\n## What it says it did\n", 1)
     assert got != without

@@ -569,7 +569,8 @@ SETTINGS = {
                                  "quiet stretch: a long model step or a long tool command prints nothing)"),
     "run.max_usd": Setting(float, "default --max-usd of ccx run / resume: stop the delegation (its attempts, review "
                                   "and fix round together) once it has spent this many API-equivalent $ (0 = no limit, "
-                                  "the default; batch, q run, way and task resume do not read it)",
+                                  "the default; `ccx way --preset` reads it as the whole pipeline's cap; batch, q run, way "
+                                  "without --preset and task resume do not read it)",
                            before=partial(_not_negative, float, "0 (no limit) or a positive amount")),
     "run.preflight_files": (_bool, "true | false: ccx run stops before any agent starts when a file the brief "
                                    "(Read/Inspect/Open/Summarise...) or a git pathspec in --check names does not exist "

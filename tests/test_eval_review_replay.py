@@ -1,4 +1,5 @@
 """scripts/eval/review_replay.py: the parts that run no CLI (brief parsing, tree rebuild, diff split)."""
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -27,7 +28,8 @@ def test_parse_brief_round_trips_review_brief():
     b = R.parse_brief(text)
     assert (b["task"], b["summary"], b["diff"], b["cut"], b["check"]) == ("Make f return 2.", "changed f", "+x\n-y",
                                                                            False, check)
-    assert review.brief("r1", b["task"], b["summary"], b["diff"], 12000, b["check"]) == text
+    t = lambda s: re.sub(r"ccx-ref [0-9a-f]{8}", "ccx-ref T", s)        # the diff's end marker is random
+    assert t(review.brief("r1", b["task"], b["summary"], b["diff"], 12000, b["check"])) == t(text)
     assert R.parse_brief(review.brief("r1", "t", "s", "", 100))["check"] is None
     assert R.parse_brief(review.brief("r1", "t", "s", "+" * 50, 10))["cut"] is True
 
@@ -57,3 +59,31 @@ def test_known_finding_tests():
     assert t["status_done"]("[must] recap treats status == 'done' as finished; it should read get('status')")
     # a check.get('ok') finding that quotes status=done and check_state is not this bug
     assert not t["status_done"]("[must] check.get('ok') is never set (status=done, check_state=passed)")
+
+
+# a review brief as ccx wrote it before #917 (the diff in a ```diff block), kept as it is: recorded runs still have it
+OLD_BRIEF = """[ccx review of run r1] Review a change another agent made. Do not edit anything.
+
+## The task it was given
+Make f return 2.
+
+## What it says it did
+changed f
+
+## The change (git diff against the tree before it started; cut to 12000 characters, open the files for the rest)
+```diff
+-    return 1
++    return 2
+```
+
+## Checks
+ccx ran the acceptance command `pytest -q` after the change: FAILED (exit 1).
+
+## Answer
+You cannot run commands; judge from the diff and the files. Status done."""
+
+
+def test_parse_brief_still_reads_the_old_format():
+    assert R.parse_brief(OLD_BRIEF) == {"task": "Make f return 2.", "summary": "changed f",
+                                        "diff": "-    return 1\n+    return 2", "cut": True,
+                                        "check": {"cmd": "pytest -q", "passed": False, "exit": "1"}}

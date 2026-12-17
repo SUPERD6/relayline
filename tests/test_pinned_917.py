@@ -96,6 +96,14 @@ class TestNoSwitch(Base):
         other = self.pin(env={"FAKE_UNSUPPORTED": SOL}, pinned=False, **kw)
         self.assertNotEqual(other["model"], SOL)
 
+    def test_the_stop_says_it_was_pinned_and_offers_no_model_switch(self):
+        # #1205 review item 2: the words said "not rated, so no swap; pick one with --model", which is not why
+        for model in (SOL, CHEAP):                  # rated, and unrated by the routing skill
+            rec = self.pin(env={"FAKE_UNSUPPORTED": model}, model=model, effort="medium")
+            self.assertEqual(rec["kind"], "model")
+            self.assertIn("pinned", rec["model_refusal"])
+            self.assertNotIn("--model", rec["model_refusal"])
+
     def test_an_unchecked_write_is_not_lifted_by_strict_escalate(self):
         self.cheap_strict()
         rec = self.pin(mode="write", model=CHEAP, effort="low")
@@ -109,7 +117,8 @@ class TestNoSwitch(Base):
             self.pin(model=SOL, effort="medium")
             pinned_argv = self.calls()[-1]["argv"]
             self.pin(model=SOL, effort="medium", pinned=False)
-        self.assertFalse(any("default_subagent_model" in a for a in pinned_argv), pinned_argv)
+        # #1205 review item 1: given the pinned model out loud, not left to Codex's own choice
+        self.assertIn(f'agents.default_subagent_model="{SOL}"', pinned_argv)
         self.assertTrue(any("default_subagent_model" in a for a in self.calls()[-1]["argv"]))
 
     def test_the_fix_round_after_a_review_stays_pinned(self):
@@ -158,6 +167,26 @@ class TestResume(Base):
         out = self.j("resume", first["run_id"], "--model", ASTRA, "go on")
         rec = self.rec(out["run_id"])
         self.assertEqual((rec["first_rung"], rec["pinned"]), (f"codex:{ASTRA}:high", True))
+
+    def test_resume_with_another_model_before_any_attempt_keeps_the_effort(self):
+        # #1205 review item 3: cut off before its first attempt was recorded, the effort is in first_rung only
+        d = self.hub / "ccx" / "runs" / "20261216-000002-early"
+        d.mkdir(parents=True)
+        (d / "brief.md").write_text("look at a.py", encoding="utf-8")
+        (d / "run.json").write_text(json.dumps({
+            "run_id": "20261216-000002-early", "to": "codex", "caller": "claude", "tier": "rung", "mode": "read",
+            "cwd": str(self.work), "attempts": [], "state": "running", "ok": False, "session_id": "th-killed",
+            "first_rung": f"codex:{SOL}:high", "review_mode": "off", "pinned": True, "ts": 1}), encoding="utf-8")
+        out = self.j("resume", "20261216-000002-early", "--model", ASTRA, "go on")
+        rec = self.rec(out["run_id"])
+        self.assertEqual((rec["first_rung"], rec["pinned"]), (f"codex:{ASTRA}:high", True))
+
+    def test_a_new_task_in_a_pinned_runs_session_is_not_pinned(self):
+        # continuing the session for a NEW task (auto-continue, `continued`) keeps the new task's own settings
+        first = self.pin(model=SOL, effort="medium")
+        rec = self.pin(pinned=False, resume_run=first["run_id"], continued=True, brief="now look at b.py")
+        self.assertTrue(rec["ok"])
+        self.assertNotIn("pinned", rec)
 
     def checkpoint(self, *args):
         return subprocess.run([sys.executable, str(CHECKPOINT), *args], cwd=self.work, capture_output=True,

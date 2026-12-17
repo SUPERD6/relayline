@@ -52,6 +52,9 @@ class Adapter:
     lead_env: tuple = ()              # variables it sets for the commands it runs: ccx then takes it as the lead
                                       # (checked from the end of agents.NAMES); () = never recognised as the lead
     session_env: tuple = ()           # the variable(s) holding its current conversation id; () = none read
+    model_aliases: tuple = ()         # ((alias, prefix), ...): `--model alias` runs a model whose reported name
+                                      # starts with prefix (#917: a pinned alias is not marked as another model);
+                                      # prefix "": the alias switches model by phase, so it cannot be checked
 
     def display(self) -> str:
         return self.label or self.name
