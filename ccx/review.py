@@ -18,7 +18,7 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import fence, learn
+from . import allowlist, fence, learn
 from .runners import real_objects, without_launcher_vars
 from .runners import exe_path
 
@@ -576,12 +576,14 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
 REVIEW_B = 3.0           # a review reads one diff against one brief: routed like an easy read-only task
 
 
-def reviewers(cfg: dict, worker: str, installed, p=None, cheapest: bool = False) -> list[tuple[str, str, str]]:
+def reviewers(cfg: dict, worker: str, installed, p=None, cheapest: bool = False,
+              unlisted: list | None = None) -> list[tuple[str, str, str]]:
     """(agent, model, effort) candidates for reviewing `worker`'s work, best first: models of another vendor (I3),
     never a cash provider. Order: what the person pinned in [review] by; then, per installed agent of another
     vendor, the rung routing finds cheapest for an easy read (I4: from data, not a fixed table); then
     [review] also. The next one is tried when a review can't finish (haiku ran out of structured-output retries
-    twice in the 2026-10-24 trial). `cheapest`: only the pinned and T1 rungs, no routing pick and no [review] also."""
+    twice in the 2026-10-24 trial). `cheapest`: only the pinned and T1 rungs, no routing pick and no [review] also.
+    security.allowed_models (#1059) leaves out the candidates it does not allow; their names go to `unlisted`."""
     from .agents import NAMES, get, others, same_vendor
     from .rungs import split_rung
     rc = cfg.get("review") or {}
@@ -601,11 +603,16 @@ def reviewers(cfg: dict, worker: str, installed, p=None, cheapest: bool = False)
             except Exception:  # noqa: BLE001 — no routing data for it: the pinned ones still apply
                 pass
     out, pinned = [], set(filter(None, by.values()))
+    allow = allowlist.predicate(cfg)       # #1059: a reviewer the list does not allow is not a candidate (the next is)
     for rung in filter(None, rungs + ([] if cheapest else list(rc.get("also") or []))):
         agent, model, effort = split_rung(rung)
         cash = agent in NAMES and get(agent).pay_per_token and rung not in pinned   # real money: only if pinned
         if (agent in NAMES and not cash and not same_vendor(agent, worker, cfg) and installed(agent)
                 and (agent, model, effort) not in out):
+            if allow is not None and not allow(agent, model):
+                if unlisted is not None:
+                    unlisted.append(f"{agent}:{model}")
+                continue
             out.append((agent, model, effort))
     return out
 
@@ -975,12 +982,16 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             record["review"]["edited_tests"] = edited
         return
     # a weak-evidence review is the routine one (most write runs): only the other vendors' cheapest rung
-    cands = rv.reviewers(cfg, req.provider or req.to, find_bin, None if weak else p, cheapest=weak)
+    unlisted: list[str] = []
+    cands = rv.reviewers(cfg, req.provider or req.to, find_bin, None if weak else p, cheapest=weak, unlisted=unlisted)
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel)
         return
     if not cands:
-        record["review"] = {"verdict": "not-run", "reason": why, "error": "no reviewer from another vendor installed"}
+        record["review"] = {"verdict": "not-run", "reason": why, "error": (
+            "no reviewer from another vendor installed" if not unlisted else
+            f"every reviewer candidate ({', '.join(dict.fromkeys(unlisted))}) is outside security.allowed_models: "
+            "nothing was started; list a model of another vendor, or review it yourself")}
         if edited:
             record["review"]["edited_tests"] = edited
         return

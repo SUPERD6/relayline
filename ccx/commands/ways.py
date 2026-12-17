@@ -132,6 +132,7 @@ def cmd_way(a) -> int:
     caller = _caller(a.caller)
     kind = task_kind("write", a.kind)
     choice = ways.choose(a.risk, kind, ways.track(p), _candidates(cfg, caller, a.with_), cfg)
+    ways.check_listed(p, cfg, choice, Path(a.cwd).resolve() if a.cwd else Path.cwd().resolve(), caller)   # #1059
     if a.dry_run:
         _out({**choice, "kind": kind, "next": "two_versions: ask the person, then run with --yes" if choice["needs_yes"]
               else "run the same command without --dry-run"})

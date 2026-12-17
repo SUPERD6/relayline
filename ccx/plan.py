@@ -477,8 +477,12 @@ def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict) -> dict | No
 
 def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict) -> dict | None:
     """First rung on another vendor's agent after a quota stop: routing picks the cheapest in total among the
-    installed ones that can work (I4); without a difficulty, the first of them."""
+    installed ones that can work (I4); without a difficulty, the first of them. With security.allowed_models (#1059)
+    the pick is among the models the list allows, and the tier fallback takes the first agent whose tier model it
+    allows; without a list both are as they were."""
+    from . import allowlist
     from .agents import others
+    allow = allowlist.predicate(cfg)
     candidates = auto_quota_agents(cfg, others(failed["agent"], cfg) or [other(failed["agent"], cfg)])
     ranked = quota_candidates(p, cfg, candidates)
     candidates = ranked["eligible"]
@@ -491,16 +495,23 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict) -> dict | 
     if b is not None:
         try:
             pk = learn.pick(p, float(b), candidates,
-                            (req.route or {}).get("tradeoff", "save"), mode=req.mode)
+                            (req.route or {}).get("tradeoff", "save"), mode=req.mode, allow=allow)
             return _rung_spec(pk["rung"]) | {"why": ranked.get("why", "")}
         except Exception:  # noqa: BLE001
             pass
     tier = failed.get("tier") or req.tier
-    if tier in cfg["tiers"] and cfg["tiers"][tier].get(to):
-        spec = tier_spec(cfg, tier, to)
-        return {"agent": to, "model": spec["model"], "effort": spec["effort"],
-                "lean": bool(spec.get("lean", False)), "tier": tier,
-                "rung": f"{to}:{spec['model']}:{spec['effort']}", "why": ranked.get("why", "")}
+    left_out = None
+    for to in (candidates if allow is not None else [to]):
+        if tier in cfg["tiers"] and cfg["tiers"][tier].get(to):
+            spec = tier_spec(cfg, tier, to)
+            if allow is not None and not allow(to, spec["model"]):
+                left_out = left_out or {"agent": to, "model": spec["model"]}
+                continue
+            return {"agent": to, "model": spec["model"], "effort": spec["effort"],
+                    "lean": bool(spec.get("lean", False)), "tier": tier,
+                    "rung": f"{to}:{spec['model']}:{spec['effort']}", "why": ranked.get("why", "")}
+    if left_out:        # the list is what left no fallback: the run record says so (the first candidate it turned down)
+        not_listed(req, cfg, left_out, "the fallback to another agent")
     return None
 
 

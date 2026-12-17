@@ -11,7 +11,7 @@ import time
 import uuid
 
 from .config import load_config, relay_enabled
-from . import childenv, quota_signals, relay_state as state
+from . import allowlist, childenv, quota_signals, relay_state as state
 from .relay_lock import WorkspaceLock, known_writers
 from .runners import bin_argv, kill_tree, without_launcher_vars
 
@@ -145,6 +145,13 @@ def continue_packet(cwd: Path, packet_id: str, target: str, budget: float, old_s
         raise ValueError("stop the previous session (including quota auto-resume), then pass --old-stopped")
     if packet["source"] == target:
         raise ValueError("relay target must be the other vendor")
+    listed = allowlist.limits(load_config())          # #1059: a list that cannot be read stops here as well
+    if target in listed:
+        raise allowlist.ModelNotAllowed(
+            f"security.allowed_models limits {target} to {', '.join(listed[target])}, but `relay continue` starts "
+            f"{target} with the model its own command line picks (no model is passed), so ccx cannot say it is a "
+            "listed one. Nothing was started. Fix: hand the work over with `ccx run --to " + target + " --model "
+            f"{listed[target][0]}` instead, or take {target} out of the list.")
     current = state.snapshot(cwd, command_timeout=git_timeout, total_timeout=4 * git_timeout)
     if current.get("snapshot_status") or packet["git"].get("snapshot_status") or current["head"] == "Unknown":
         reason = current.get("snapshot_reason") or packet["git"].get("snapshot_reason") or "incomplete Git evidence"

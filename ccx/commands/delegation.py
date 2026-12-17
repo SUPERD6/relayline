@@ -11,10 +11,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .. import lanes, learn, ledger, merge, quota, router, usage
+from .. import allowlist, lanes, learn, ledger, merge, quota, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
-from ..delegate import Request, compact, exit_ok, human_summary, recap, run, verify
+from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run, verify
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import find_bin
 from ..rungs import split_rung
@@ -584,7 +584,13 @@ def _cmd_run(a) -> int:
                   progress=not os.environ.get("CCX_RUN_ID"), given=given, **kw)    # not the detached child of --bg
     if dry_run:
         return _dry_run(p, cfg, req, route)
+    from ..delegate import SessionBusy
     if preauth:
+        try:         # #1059: before the one-run pre-authorisation is used up, not after run() refused the model
+            check_listed(req, p, cfg)
+        except ModelNotAllowed as e:
+            _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=NOT_LISTED_NEXT)
+            raise
         # the run of a proposal the picked tier pre-authorised starts now: only now is it used (once), and only now
         # did it go out (actual_mode). Source "tier": not counted as a yes in proposals.stats. The claim is atomic:
         # of two runs started together, only one gets it
@@ -594,7 +600,6 @@ def _cmd_run(a) -> int:
             _bg_refused(p, a, caller, err)
             raise ValueError(err)
         proposals.answer(p, a.proposal, True, source="tier")
-    from ..delegate import ModelNotAllowed, SessionBusy
     try:
         rec = run(req, p)
     except SessionBusy as e:            # a busy --seat under --bg: a record, not a silent exit (as `ccx resume`)
@@ -1164,11 +1169,18 @@ def cmd_batch(a) -> int:
         if kw is None:
             skipped.append({"id": t.get("id"), "advice": route.get("advice")})
             continue
+        r = Request(brief=t["brief"], mode=t["mode"], mode_source=t["mode_source"], mode_why=t["mode_why"],
+                    check=t.get("check"), review=t.get("review", "auto"), risk=t.get("risk"),
+                    cwd=Path(t.get("cwd") or os.getcwd()), caller=caller, label=t.get("id", ""),
+                    task=t.get("task"), step=t.get("step"), **kw)
+        try:       # #1059: a task the model list refuses is left out, said, and the others still run (not one
+            check_listed(r, p, cfg)      # exception that ends the batch with no results)
+        except ModelNotAllowed as e:
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
+            continue
+        r.worktree = isolate(i, t)
         req_tasks.append(t)
-        reqs.append(Request(brief=t["brief"], mode=t["mode"], mode_source=t["mode_source"], mode_why=t["mode_why"],
-                            check=t.get("check"), review=t.get("review", "auto"), risk=t.get("risk"),
-                            cwd=Path(t.get("cwd") or os.getcwd()), caller=caller, label=t.get("id", ""),
-                            task=t.get("task"), step=t.get("step"), worktree=isolate(i, t), **kw))
+        reqs.append(r)
     extra = {"shared_folder": {"ids": shared, "why": SHARED_WHY}} if shared else {}
     if stale:
         extra["stale_base"] = {"ids": stale, "why": STALE_WHY}
@@ -1425,7 +1437,7 @@ def _route_pick(a) -> dict:
             choice = learn.three_way(p, route["b"], a.lead, others, ctx, a.turns_left, route["tradeoff"],
                                      needs=tuple(x for x in (a.needs or "").split(",") if x), quota=quota,
                                      kind=learn.task_kind(mode["mode"], a.kind), risk=a.risk or "low",
-                                     lead_ctx=lead_ctx)
+                                     lead_ctx=lead_ctx, allow=allowlist.predicate(cfg))
             if choice:
                 choice.update(lead_ctx_tokens=lead_ctx, ctx_source=src)
                 route["choice"] = choice      # self / built-in sub-agent / ccx: see the agent-delegate skill

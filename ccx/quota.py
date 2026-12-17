@@ -435,6 +435,12 @@ def _probe_agent(p, agent: str) -> dict:
     row = {"ts": time.time(), "agent": agent, "source": "probe", "readings": 0,
            "cost_usd": None, "ae_usd": None, "target_usd": 0.005}
     model = tiermodels.model(cfg, "T1", agent)
+    from . import allowlist
+    v = allowlist.verdict(cfg, agent, model)
+    if not v["allowed"]:       # #1059: a probe is a real request on the T1 model; no list entry for it, no probe
+        row["skipped"] = (f"the quota probe would use {agent}:{model}, which is not in security.allowed_models "
+                          f"({agent} allows: {', '.join(v['allowed_models'])}); not started, the reading stays as it was")
+        return row
     try:
         argv = bin_argv(agent)
         if agent == "claude":
@@ -536,6 +542,9 @@ def refresh(p, agents: list[str] | None = None, *, max_age_min: float | None = N
         if row.get("error"):
             import sys
             print(f"ccx: warning: {agent} quota refresh failed: {row['error']}", file=sys.stderr, flush=True)
+        elif row.get("skipped"):         # #1059: not a failure: the person's model list leaves the probe out
+            import sys
+            print(f"ccx: {row['skipped']}", file=sys.stderr, flush=True)
         state[agent] = row
         out[agent] = row
         p.state.mkdir(parents=True, exist_ok=True)
