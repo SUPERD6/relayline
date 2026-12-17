@@ -21,11 +21,15 @@ FAIL = f'"{sys.executable}" -c "raise SystemExit(1)"'
 
 
 class KilledEnv(LockEnv):
-    def killed(self):
-        """q1 (a.txt) killed in its joint check after its merge, q2 (b.txt) waiting -> (q1, q2, commit before q1)."""
+    def killed(self, approved=False):
+        """q1 (a.txt) killed in its joint check after its merge, q2 (b.txt) waiting -> (q1, q2, commit before q1).
+        approved: q1 got `ccx q done q1 --ok 1` before its accept (the documented order, see accepted_unmerged)."""
         self.repo()
         q1 = self.piece("one", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
         q2 = self.piece("two", {"b.txt": "b\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
+        if approved:
+            self.q("done", q1, "--ok", "1")
+            self.assertIs(wq.load(self.work)["items"][q1]["verdict"], True)
         prev = git(self.work, "rev-parse", "HEAD")
         a, gate = self.holding(q1, 0)
         a.kill()                                          # the process this test started, by its handle
@@ -111,6 +115,55 @@ class TestKilledInTheCheck(KilledEnv):
         Path(out["unfinished"]["record"]).unlink()
         out = self.accept(q2, "--check", PASS)
         self.assertEqual([x["id"] for x in out["accepted"]], [q2], out)
+
+
+class TestReviewOfPR1252(KilledEnv):
+    """What the first review of #1252 found: three ways an unchecked merge still got through."""
+
+    def test_a_piece_approved_before_its_accept_still_stops_the_next_one(self):
+        q1, q2, prev = self.killed(approved=True)
+        head = git(self.work, "rev-parse", "HEAD")
+        out = self.next_accept(q2, "--check", PASS, code=2)
+        self.assertEqual(out["unfinished"]["id"], q1, out)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)
+
+    def test_new_work_in_its_worktree_is_taken_back_with_the_old_merge(self):
+        q1, q2, prev = self.killed()
+        wt = Path(wq.load(self.work)["items"][q1]["worktree"])
+        (wt / "a2.txt").write_text("a2\n", encoding="utf-8")
+        git(wt, "add", "-A")
+        git(wt, "commit", "-qm", "more")
+        out = self.next_accept(q1, "--check", FAIL, code=2)
+        self.assertEqual([x["id"] for x in out.get("rolled_back", [])], [q1], out)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), prev)      # both merges out, not only the new one
+        self.assertFalse((self.work / "a.txt").exists())
+        self.assertFalse((self.work / "a2.txt").exists())
+        out = self.accept(q2, "--check", PASS)
+        self.assertEqual([x["id"] for x in out["accepted"]], [q2], out)
+
+    def test_commits_after_the_merge_keep_the_record_when_the_check_fails(self):
+        q1, q2, prev = self.killed()
+        (self.work / "c.txt").write_text("c\n", encoding="utf-8")
+        git(self.work, "add", "c.txt")
+        git(self.work, "commit", "-qm", "mine")
+        out = self.next_accept(q1, "--check", FAIL, code=2)
+        self.assertNotIn(q1, [x["id"] for x in out.get("accepted", [])], out)
+        self.assertTrue((self.work / "a.txt").exists())                  # nobody's commit is dropped
+        out = self.accept(q2, "--check", PASS, code=2)                   # so the merge is still unsettled
+        self.assertEqual(out["unfinished"]["id"], q1, out)
+        self.assertIn("commits after", out["unfinished"]["next"])        # and it says a failure cannot take it back
+
+    def test_a_record_of_another_branch_does_not_stop_this_one(self):
+        q1, q2, prev = self.killed()
+        git(self.work, "switch", "-q", "-c", "other", prev)
+        out = self.next_accept(q2, "--check", PASS, code=0)
+        self.assertEqual([x["id"] for x in out["accepted"]], [q2], out)
+        self.assertIn("work", out["unfinished_elsewhere"])
+        self.assertNotIn("unfinished", out)
+        git(self.work, "switch", "-q", "work")
+        out = self.accept(q2, "--check", PASS, code=2)                   # back on that branch: it stops there
+        self.assertEqual(out["unfinished"]["id"], q1, out)
+        self.assertIn("switch --no-guess work", out["unfinished"]["next"])
 
 
 class TestNothingLeft(LockEnv):
