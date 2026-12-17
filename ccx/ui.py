@@ -3198,6 +3198,8 @@ class UI:
                     return self._send(409, b'{"error":"changed"}')
                 except OSError:
                     return self._send(500, b'{"error":"seen_write"}')
+                except Exception:  # noqa: BLE001 — an odd record answers 500, the server keeps going
+                    return self._send(500, b'{"error":"server"}')
 
             def _same_origin(self) -> bool:
                 """Writes (a note's yes / no, a button's command) only from this page. A browser always sends Origin on a POST; it must be this

@@ -19,9 +19,12 @@ import math
 import socket
 from pathlib import Path
 
+from . import printed
+
 FILE = "desk-seen.json"
 FIELDS = ("decision", "check", "files")        # what a row is compared by; the order they are listed in
 SHOWN = 10                                    # items `ccx ui --changes` prints
+SLACK = 1.0                                   # board times are whole seconds: one posted in the second of the look is news
 UNKNOWN = ("?", "unknown")                    # a value that could not be read: never "unchanged"
 
 
@@ -113,7 +116,7 @@ def compare(row: dict, seen: dict):
         at = _number(row.get("at"))
         # A piece the record lacks is new only if it is newer than the last look: one that came into the window
         # (a larger --days, a record read for the first time) is old news.
-        return (["new"], {}, {}) if at is None or at >= seen["at"] else None
+        return (["new"], {}, {}) if at is None or at >= seen["at"] - SLACK else None
     if not isinstance(now, dict):
         return None
     what, was, is_ = [], {}, {}
@@ -132,20 +135,24 @@ def compare(row: dict, seen: dict):
     return (what, was, is_) if what else None
 
 
-def judge(tasks: list[dict], state: str, projects: dict) -> tuple[list[tuple], str]:
-    """Each row with what moved since the record ((what, before, now), or None when it is not news), and the
-    page-wide state: "ok" when some project has a record here, else "unreadable" or "none"."""
+def judge(tasks: list[dict], state: str, projects: dict) -> tuple[list[tuple], str, list[str]]:
+    """Each row with what moved since the record ((what, before, now), or None when it is not news), the page-wide
+    state ("ok" when some project has a record here, else "unreadable" or "none"), and the projects whose own
+    record is damaged (their rows can never show as news until the position is written again)."""
     views, out = {}, []
     for row in tasks:
         v = views.get(row["project"]) or views.setdefault(row["project"], view(state, projects, row["project"]))
         out.append((row, compare(row, v)))
     states = {v["state"] for v in views.values()} or {state}
-    return out, "ok" if "ok" in states else "unreadable" if "unreadable" in states else "none"
+    bad = sorted(k for k, v in views.items() if v["state"] == "unreadable")
+    return out, "ok" if "ok" in states else "unreadable" if "unreadable" in states else "none", bad
 
 
-def mark(p, groups: dict[str, dict], at: float) -> int:
-    """Move this machine's position to `at` for each project in `groups` (project key -> {row key: marks}); the
-    other projects and machines keep theirs. A damaged file is replaced. Raises OSError when it cannot be written."""
+def mark(p, groups: dict[str, dict], at: float, at_by: dict | None = None) -> int:
+    """Move this machine's position to `at` (or `at_by[project]`) for each project in `groups` (project key -> {row key:
+    marks}); the other projects and machines keep theirs. A file that is not there or is damaged is replaced; one that
+    cannot be read for another reason (another process has it open) is left alone: OSError, nothing written. Raises
+    OSError too when it cannot be written."""
     from .relay_state import atomic_json
     f = store(p)
     try:
@@ -153,12 +160,12 @@ def mark(p, groups: dict[str, dict], at: float) -> int:
         hosts = data["hosts"]
         if not isinstance(hosts, dict):
             raise ValueError("hosts")
-    except (OSError, ValueError, RecursionError, UnicodeDecodeError, KeyError, TypeError):
+    except (FileNotFoundError, ValueError, RecursionError, KeyError, TypeError):    # ValueError: bad UTF-8 too
         hosts = {}
     mine = hosts.get(host())
     mine = mine if isinstance(mine, dict) else {}
     for key, rows in groups.items():
-        mine[key] = {"at": at, "marks": rows}
+        mine[key] = {"at": (at_by or {}).get(key, at), "marks": rows}
     hosts[host()] = mine
     atomic_json(f, {"version": 1, "hosts": hosts})
     return sum(len(r) for r in groups.values())
@@ -173,36 +180,60 @@ def groups_of(projects: list[dict], tasks: list[dict]) -> dict[str, dict]:
 
 
 def _open(row: dict) -> str:
+    """The command that shows one item. Only what ccx made itself (a run id) or what `printed` says is safe goes into
+    it: a thread name is written by agents and may come from a synced board, a folder may have spaces, so the folder is
+    always a placeholder for the item's `cwd` field."""
     if row.get("run_id"):
         return f"ccx show {row['run_id']}"
     if row.get("thread"):
-        return f"ccx board --all --peek --thread {row['thread']} --cwd {row.get('home')}"
-    return f"ccx q ls --cwd {row.get('home')}"
+        named = printed.option("--thread", str(row["thread"])) or "--thread <thread>"
+        return f"ccx board --all --peek {named} --cwd <cwd>"
+    return "ccx q ls --cwd <cwd>"
 
 
 def report(p, index: dict, days: float, *, seen: bool = False) -> dict:
     """The output of `ccx ui --changes`: the rows that are news (at most SHOWN, then the total), or, when this machine
-    has no usable record, the latest rows by time with nothing marked. Writes only when `seen` is true, and then
-    after it worked out what to show, so a failed write never hides the list."""
+    has no usable record, the latest rows by time with nothing marked. Writes only when `seen` is true, and then after
+    it worked out what to show: a failed write still returns the list (`marked` false, `mark_error`). Rows beyond SHOWN
+    were not shown, so `--seen` leaves them as they were: still news."""
     state, projects = read(p)
-    judged, status = judge(index["tasks"], state, projects)
+    judged, status, bad = judge(index["tasks"], state, projects)
     names = {pr["key"]: pr["name"] for pr in index["projects"]}
+    notes = []
     if status == "ok":
-        hits, note = [(r, h) for r, h in judged if h], None
+        hits = [(r, h) for r, h in judged if h]
+        if bad:
+            notes.append(f"{len(bad)} project(s) have a damaged record of the last look and show nothing as new "
+                         "until `--seen` writes a new one (`--project DIR` lists one by time).")
     else:
         hits = sorted(((r, None) for r, _ in judged), key=lambda x: -(x[0].get("at") or 0))
-        note = (("this machine has no record yet of what was last seen: " if status == "none" else
-                 "the record of what was last seen on this machine could not be read: ")
-                + f"showing the last {days:g} days by time, nothing is marked as new. The position is kept per machine; "
-                  "after the list has been shown to the person, `ccx ui --changes --seen` starts it.")
+        notes.append(("this machine has no record yet of what was last seen: " if status == "none" else
+                      "the record of what was last seen on this machine could not be read: ")
+                     + f"showing the last {days:g} days by time, nothing is marked as new. The position is kept per machine; "
+                       "after the list has been shown to the person, `ccx ui --changes --seen` starts it.")
     items = [{"title": r.get("title"), "project": names.get(r["project"]), "what": h[0] if h else [],
               "before": h[1] if h else {}, "now": h[2] if h else {}, "status": r.get("status"), "at": r.get("at"),
               "run_id": r.get("run_id"), "cwd": r.get("home"), "open": _open(r)} for r, h in hits[:SHOWN]]
     out = {"baseline": status, "since": max((m["at"] for m in projects.values() if m), default=None)
            if status == "ok" else None, "days": days, "total": len(hits), "changes": items, "marked": False}
-    if note:
-        out["note"] = note
+    if status == "ok" and len(hits) > SHOWN:
+        notes.append(f"{len(hits) - SHOWN} more are not listed: tell the person, and `--seen` leaves them as news.")
+    if notes:
+        out["note"] = " ".join(notes)
     if seen:
-        mark(p, groups_of(index["projects"], index["tasks"]), index["generated"])
-        out["marked"] = True
+        groups, at_by = groups_of(index["projects"], index["tasks"]), {}
+        if status == "ok":
+            for r, _ in hits[SHOWN:]:           # not shown: keep what the record had, and the position it is judged by
+                v = view(state, projects, r["project"])
+                old = v["marks"].get(r["key"])
+                if old is None:
+                    groups[r["project"]].pop(r["key"], None)
+                else:
+                    groups[r["project"]][r["key"]] = old
+                at_by[r["project"]] = v["at"]
+        try:
+            mark(p, groups, index["generated"], at_by)
+            out["marked"] = True
+        except OSError as e:
+            out["mark_error"] = type(e).__name__
     return out

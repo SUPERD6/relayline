@@ -169,16 +169,17 @@ def test_files_changed_and_an_unreadable_field(tmp_path, hub, capsys):
 
 
 def test_at_most_ten_items_and_the_total(tmp_path, hub, capsys):
+    _run(hub, tmp_path / "a", "start")
     changes(capsys, "--seen")
     for i in range(13):
         _run(hub, tmp_path / "a", f"r{i}", ts=time.time() + 5 + i)
     out = changes(capsys)
-    assert len(out["changes"]) == 10 and out["total"] == 13
+    assert out["baseline"] == "ok" and len(out["changes"]) == 10 and out["total"] == 13
 
 
 def test_project_scope_and_flag_combinations(tmp_path, hub, capsys):
     _run(hub, tmp_path / "a", "one", check={"passed": True})
-    _run(hub, tmp_path / "b", "two", check={"passed": True})
+    _run(hub, tmp_path / "b", "two", ts=time.time() - 100, check={"passed": True})
     changes(capsys, "--seen", "--project", str(tmp_path / "a"))   # only a is marked
     out = changes(capsys)
     # b has no record of its own: it counts as looked at when a was, so what it already had is not news
@@ -191,7 +192,7 @@ def test_project_scope_and_flag_combinations(tmp_path, hub, capsys):
     assert not (tmp_path / "x.html").exists()
 
 
-def test_rows_carry_marks_and_text_from_others_stays_data(tmp_path, hub):
+def test_rows_carry_marks_and_nothing_is_marked_before_a_look(tmp_path, hub):
     _run(hub, tmp_path / "a", "one", label='<img src=x onerror="1"> title', check={"passed": True})
     row = Desk(hub, None, 7).snapshot()["tasks"][0]
     assert set(row["marks"]) == {"decision", "check", "files"}
@@ -231,7 +232,8 @@ def test_the_page_marks_what_it_showed_and_only_that(tmp_path, hub):
         t.join(5)
 
 
-def test_a_failed_write_says_so_and_keeps_the_tags(tmp_path, hub):
+def test_a_failed_write_says_so_and_keeps_the_tags(tmp_path, hub, monkeypatch):
+    from ccx import relay_state
     _run(hub, tmp_path / "a", "one", check={"passed": True})
     srv = ui.UI(hub, workbench=True)
     t = _serve(srv)
@@ -240,13 +242,17 @@ def test_a_failed_write_says_so_and_keeps_the_tags(tmp_path, hub):
         assert _seen_post(srv, {"generated": index["generated"]})[0] == 200
         rewrite(hub, "one", check={"passed": False})
         index = get(srv, "/api/workbench")[1]
-        seen_file(hub).unlink()
-        os.mkdir(seen_file(hub))                                  # a folder where the file goes: the write fails
-        status, body = _seen_post(srv, {"generated": index["generated"]})
-        assert status == 500 and body["error"] == "seen_write"
-        os.rmdir(seen_file(hub))
-        index = get(srv, "/api/workbench")[1]
-        assert index["seen"]["state"] == "none"                   # nothing was lost or half written
+        assert index["tasks"][0]["changed"] == ["check"]
+        content = seen_file(hub).read_bytes()
+
+        def refuse(*a, **k):
+            raise PermissionError("held by another process")
+        real = relay_state.atomic_json
+        monkeypatch.setattr(relay_state, "atomic_json", refuse)
+        assert _seen_post(srv, {"generated": index["generated"]}) == (500, {"error": "seen_write"})
+        monkeypatch.setattr(relay_state, "atomic_json", real)
+        assert seen_file(hub).read_bytes() == content             # the old position, whole
+        assert get(srv, "/api/workbench")[1]["tasks"][0]["changed"] == ["check"]     # and the tag is still there
     finally:
         srv.stop()
         t.join(5)
@@ -284,3 +290,67 @@ def test_the_button_in_one_project_marks_only_that_project(tmp_path, hub):
     finally:
         srv.stop()
         t.join(5)
+
+
+def test_the_open_command_carries_no_other_peoples_words(tmp_path, hub, capsys):
+    root = tmp_path / "a folder with spaces"
+    _run(hub, root, "one")
+    changes(capsys, "--seen")
+    from ccx import board
+    board.post(root, "codex:1", "all", "@person which?", "x; echo owned")
+    board.post(root, "codex:1", "all", "@person again?", "plain-thread")
+    out = changes(capsys)
+    opens = [c["open"] for c in out["changes"]]
+    assert len(opens) == 2 and all("<cwd>" in o and str(root) not in o for o in opens)
+    assert not any(";" in o or "owned" in o for o in opens)
+    assert any("--thread plain-thread" in o for o in opens)
+    assert all(c["cwd"] == str(root) for c in out["changes"])
+
+
+def test_seen_does_not_use_up_what_was_not_listed(tmp_path, hub, capsys):
+    _run(hub, tmp_path / "a", "start")
+    assert changes(capsys, "--seen")["marked"] is True
+    for i in range(13):
+        _run(hub, tmp_path / "a", f"r{i}", ts=time.time() + 5 + i)
+    first = changes(capsys, "--seen")
+    assert len(first["changes"]) == 10 and first["total"] == 13 and "3 more are not listed" in first["note"]
+    shown = {c["run_id"] for c in first["changes"]}
+    after = changes(capsys)
+    assert after["total"] == 3 and not shown & {c["run_id"] for c in after["changes"]}
+    assert all(c["what"] == ["new"] for c in after["changes"])
+    assert changes(capsys, "--seen")["marked"] is True and changes(capsys)["total"] == 0
+
+
+def test_one_damaged_project_record_is_said_not_silently_skipped(tmp_path, hub, capsys):
+    _run(hub, tmp_path / "a", "one", check={"passed": True})
+    _run(hub, tmp_path / "b", "two", check={"passed": True})
+    changes(capsys, "--seen")
+    data = json.loads(seen_file(hub).read_text("utf-8"))
+    mine = data["hosts"]["machine-one"]
+    index = Desk(hub, None, 7).snapshot()
+    key_b = next(r["project"] for r in index["tasks"] if r["run_id"] == "two")
+    mine[key_b] = {"at": "x"}
+    seen_file(hub).write_text(json.dumps(data), "utf-8")
+    rewrite(hub, "two", check={"passed": False})
+    out = changes(capsys)
+    assert out["baseline"] == "ok" and "damaged record" in out["note"]
+    assert Desk(hub, None, 7).snapshot()["seen"] == {"state": "ok", "unreadable": [key_b]}
+
+
+def test_a_file_that_cannot_be_read_for_now_is_never_replaced(tmp_path, hub, capsys, monkeypatch):
+    import pathlib
+    _run(hub, tmp_path / "a", "one", check={"passed": True})
+    changes(capsys, "--seen")
+    content = seen_file(hub).read_bytes()
+    real = pathlib.Path.read_text
+
+    def busy(self, *a, **k):
+        if self.name == "desk-seen.json":
+            raise PermissionError("another process has it open")
+        return real(self, *a, **k)
+    monkeypatch.setattr(pathlib.Path, "read_text", busy)
+    assert cli.main(["ui", "--changes", "--seen"]) == 1
+    out = json.loads(capsys.readouterr().out)                    # the list is still printed
+    assert out["marked"] is False and out["mark_error"] == "PermissionError" and out["changes"]
+    monkeypatch.setattr(pathlib.Path, "read_text", real)
+    assert seen_file(hub).read_bytes() == content                # other machines' and projects' marks survive

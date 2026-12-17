@@ -222,7 +222,7 @@
   const projectOf = p => data.projects.find(proj => proj.key === p);
   const filterNames = () => ({
     all:[t("所有任务","All tasks"),"grid"], attention:[t("待我处理","Needs me"),"inbox"],
-    ...(filter === "away" || data?.tasks.some(r => r.changed) ? {away:[t("离开后","Since last look"),"clock"]} : {}),
+    ...(filter === "away" || data?.tasks.some(r => r.changed && (!project || r.project === project)) ? {away:[t("离开后","Since last look"),"clock"]} : {}),
     running:[t("执行中","Running"),"work"], message:[t("消息","Messages"),"message"],
     review:[t("待验收","Awaiting review"),"review"], accepted:[t("已验收","Accepted"),"check"]
   });
@@ -234,6 +234,7 @@
     return f === "all" || r.status === f;
   }
   function choose(p, f) {
+    clearTimeout(armed); armed = null;                 // a half-made "all seen" is for the view it was started in
     project = p; filter = f; $("query").value = ""; selected = ""; lastList = "";
     body.classList.remove("showMenu","showItem"); renderList(); $("tasks").scrollTop = 0;
     $("heading").focus();
@@ -293,7 +294,7 @@
   // #1257: what moved since this machine's last look, as small tags on a row (text only, never markup)
   const tagNames = {
     new:["新","New","blue"], decision:["决定变了","Decision changed","warm"], check:["检查变了","Check changed","warm"],
-    files:["文件变了","Files changed","warm"], unknown:["读不出","Unreadable","bad"]
+    files:["文件变了","Files changed","warm"], unknown:["无法判断","Can't tell","bad"]
   };
   function tags(list) {
     const box = span(null,"tags");
@@ -301,8 +302,10 @@
     return box;
   }
   function seenBar(rows) {
-    const bar = $("seenbar"), news = rows.filter(r => r.changed).length, state = data.seen?.state;
-    const text = state === "ok" ? (news ? t(news+" 项在你上次查看后有变化","Changed since you last looked: "+news) : "") :
+    const bar = $("seenbar"), news = rows.filter(r => r.changed).length, bad = data.seen?.unreadable || [];
+    const state = project && bad.includes(project) ? "unreadable" : data.seen?.state;
+    const text = state === "ok" ? [news ? t(news+" 项在你上次查看后有变化","Changed since you last looked: "+news) : "",
+        !project && bad.length ? t(bad.length+" 个项目的上次位置读不出，没有标「新」。",bad.length+" project(s) have an unreadable last-look position and show nothing as new.") : ""].filter(Boolean).join(" ") :
       state === "unreadable" ? t("上次看到的位置读不出来，按没记过处理，所以没有标「新」。","The saved last-look position could not be read, so it counts as never seen and nothing is marked new.") :
       t("这台机器还没记过你上次看到哪，所以没有标「新」。","This machine has not recorded what you last saw, so nothing is marked new.");
     bar.hidden = !rows.length || !text;
@@ -327,7 +330,7 @@
       await request(api+"/seen",{generated:data.generated, project:project || null});
       toast(t("已记下这个位置。","Position saved."));
     } catch(e) {
-      toast(e.message === "changed" ? t(...seenChanged) : errorText(e));
+      toast(e.message === "changed" ? t(...seenChanged) : writeError(e, "seen"));
     } finally { marking = false; refresh(true); }
   }
   function renderList() {

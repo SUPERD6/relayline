@@ -474,9 +474,9 @@ class Desk:
     def snapshot(self):
         with self.lock:
             index, self.entries = collect(self.reader, self.project, self.days)
-            judged, state = desk_seen.judge(index["tasks"], *desk_seen.read(self.p))
+            judged, state, bad = desk_seen.judge(index["tasks"], *desk_seen.read(self.p))
             index["tasks"] = [{**row, "changed": hit[0]} if hit else row for row, hit in judged]
-            index["seen"] = {"state": state}
+            index["seen"] = {"state": state, "unreadable": bad}
             self.shown[index["generated"]] = desk_seen.groups_of(index["projects"], index["tasks"])
             for old in sorted(self.shown)[:-self.SNAPSHOTS]:
                 del self.shown[old]
