@@ -684,8 +684,8 @@ why = "handoff --from-transcript and memory suggest read Claude Code's or Codex'
 file = "ccx/commands/memory.py"
 code = '''agent == 'codex''''
 kind = "step4"
-why = "handoff --from-transcript and memory suggest read Claude Code's or Codex's own conversation; step 4 (`sessions` field), no choice removed"
-count = 2
+why = "handoff --from-transcript and memory suggest read Claude Code's or Codex's own conversation (a compressed Codex session's id is the end of its name, #1247); step 4 (`sessions` field), no choice removed"
+count = 3
 
 [[allow]]
 file = "ccx/commands/memory.py"
