@@ -94,8 +94,10 @@ asked later, so no two wait for each other, and the place goes when the waiting 
   said so (`gave_up`; with `--once` a held piece is not started and not waited for, the receipt says to run `ccx q run`
   again). `ccx batch` keeps the plan's order in its results, lists the tasks it did not run and exits 2; `ccx q run`
   exits as it always did (the two differ, as before). Left-over records are removed when read: a claim whose piece is
-  certainly over at once; `.tmp` files after 1 day; unreadable ones and ones from another machine (whose process
-  cannot be asked) after 7 days; one whose process is still there never.
+  certainly over at once when it names what is asked for, after 1 day when it names something else; `.tmp` files after
+  1 day; unreadable ones, ones from another machine (whose process cannot be asked) and ones whose process is gone
+  but whose run records cannot be read after 7 days; one whose process is still there never. Only the claims that
+  name what is asked for are looked into (their run records read), so an old leftover for another port costs nothing.
 - Only `port:`, `db:` and `file:` are known; `dir:` is not (write a folder as `file:<its path>`: only the very same
   path counts, a folder and a file inside it are two things). The error says how to write it.
 - Not done: two worktrees of one repository writing the same file (a worktree is there to keep writers apart; the

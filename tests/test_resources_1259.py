@@ -194,6 +194,44 @@ class TestAcrossFolders(Holder):
         resources.release(self.p, got["key"])
         self.assertFalse((resources._dir(self.p) / f"{got['key']}.json").exists())
 
+    def test_a_crashed_claim_for_something_else_costs_no_reading_of_run_records(self):
+        """#1267 round 4: only the claims that name what is asked for are looked into; a leftover for another port
+        must not make every later look slower."""
+        helper = self.helper()
+        self.run_record("20260101-000000-aaaa", "finished", ccx_pid=helper.pid)
+        f = self.claim("q1", ["port:5432"], pid=helper.pid, run="20260101-000000-aaaa")
+        helper.kill()
+        helper.wait(timeout=30)
+        with mock.patch.object(resources, "_chain", side_effect=AssertionError("read run records for nothing")):
+            got = resources.acquire(self.p, self.work, "q7", ["port:3000"])
+        self.assertIsNotNone(got["key"])
+        self.assertTrue(f.exists())                                   # young: left alone
+
+    def test_an_old_leftover_whose_process_is_certainly_gone_is_cleared_whatever_it_names(self):
+        helper = self.helper()
+        old = self.claim("q1", ["port:5432"], pid=helper.pid)
+        young = self.claim("q2", ["port:5433"], pid=helper.pid)
+        helper.kill()
+        helper.wait(timeout=30)
+        day = time.time() - 2 * 86400
+        os.utime(old, (day, day))
+        resources.holders(self.p, ["port:3000"])
+        self.assertEqual((old.exists(), young.exists()), (False, True))
+
+    def test_a_gone_process_whose_run_records_cannot_be_read_is_cleared_after_a_week(self):
+        helper = self.helper()
+        self.run_record("run-x", "running", ccx_pid=helper.pid)
+        (self.hub / "ccx" / "runs" / "run-x" / "run.json").write_text("{torn", encoding="utf-8")
+        f = self.claim("q1", ["port:3000"], pid=helper.pid, run="run-x")
+        helper.kill()
+        helper.wait(timeout=30)
+        self.assertEqual(len(resources.holders(self.p, ["port:3000"])["unknown"]), 1)
+        self.assertTrue(f.exists())                                   # a day old is not enough to be sure
+        week = time.time() - 8 * 86400
+        os.utime(f, (week, week))
+        resources.holders(self.p, ["port:3000"])
+        self.assertFalse(f.exists())
+
     def test_a_going_claim_holds_whatever_its_time(self):
         self.claim("q1", ["port:3000"], ts=time.time() + 3600)       # the lock orders the asking: it is going, so it holds
         got = resources.acquire(self.p, self.work, "q7", resources.keys(["port:3000"], self.work))
@@ -640,6 +678,33 @@ class TestRunLoop(Loop):
         self.assertEqual([r["id"] for r in done], [a])
         self.assertEqual(seen, [[]])                                   # b does not sit in the line while a runs
 
+    def test_a_full_house_does_not_keep_the_place_of_a_piece_that_could_not_start_anyway(self):
+        """#1267 round 4: b is held by another folder, a fills the only slot; b is no longer asked about, so its place
+        in the line goes too (it used to stay and hold back later pieces of other folders)."""
+        b, a = self.add((["port:3000"], None), (None, None))
+        self.claim("q1", ["port:3000"])
+        seen = []
+        real = self.fake_one
+
+        def look(it, *args, **kw):
+            if it["id"] == a:
+                threading.Event().wait(0.6)                           # a few rounds of asking go by
+                seen.append([json.loads(c.read_text(encoding="utf-8"))["item"]
+                             for c in resources._dir(self.p).glob("*.json")
+                             if json.loads(c.read_text(encoding="utf-8"))["session"] == resources.SESSION])
+            return real(it, *args, **kw)
+
+        self.fake_one = look
+        with mock.patch.object(resources, "POLL", 0.05), mock.patch.object(resources, "WAIT_MAX", 1.0):
+            done, stop, report = self.drive(lambda: threading.Event().wait(0.05), width=1, once=False)
+        self.assertEqual(seen, [[]])                                  # was [b]: it kept its place the whole time
+
+    def test_giving_up_twice_keeps_both_lots(self):
+        report = resources.Report("t")
+        report.give_up(["q2"])
+        report.give_up(["q3", "q2"])
+        self.assertEqual(report.gave_up, ["q2", "q3"])
+
     def test_the_two_hours_are_waiting_added_up_not_the_clock_since_the_first_wait(self):
         report = resources.Report("t")
         clock = iter([0.0, 5.0, 100.0, 100.0 + 3.0, 100.0 + 3.0 + 10000.0])
@@ -794,6 +859,37 @@ class TestBatch(Holder):
         self.assertIn("gave up", clash["waited"]["a"]["then"])
         self.assertEqual([c for c in resources._dir(self.p).glob("*.json")
                           if json.loads(c.read_text(encoding="utf-8"))["session"] == resources.SESSION], [])
+
+    def test_giving_up_leaves_the_tasks_that_only_waited_for_a_free_place(self):
+        """#1267 round 4: only the task another folder holds is given up; c, which only waited for a free place,
+        still runs."""
+        self.claim("q1", ["port:3000"])
+        tasks = [{"id": "a", "uses": ["port:3000"], "cwd": str(self.work)}, {"id": "b", "cwd": str(self.work)},
+                 {"id": "c", "cwd": str(self.work)}]
+        reqs = [type("R", (), {"label": t["id"]})() for t in tasks]
+        with mock.patch.object(resources, "WAIT_MAX", -1), mock.patch.object(resources, "POLL", 0.05), \
+                mock.patch.object(resources, "pause", self.boom):
+            recs, clash = resources.run_gated(self.p, tasks, reqs, lambda r: {"run_id": r.label}, 1)
+        self.assertEqual([r.get("run_id") for r in recs], [None, "b", "c"])
+        self.assertEqual(clash["gave_up"]["ids"], ["a"])
+
+    def test_a_full_house_withdraws_the_place_of_a_held_task(self):
+        tasks = [{"id": "a", "uses": ["port:3000"], "cwd": str(self.work)}, {"id": "b", "cwd": str(self.work)}]
+        reqs = [type("R", (), {"label": t["id"]})() for t in tasks]
+        self.claim("q1", ["port:3000"])
+        seen = []
+
+        def run_one(r):
+            if r.label == "b":
+                threading.Event().wait(0.6)
+                seen.append([json.loads(c.read_text(encoding="utf-8"))["item"]
+                             for c in resources._dir(self.p).glob("*.json")
+                             if json.loads(c.read_text(encoding="utf-8"))["session"] == resources.SESSION])
+            return {"run_id": r.label}
+
+        with mock.patch.object(resources, "POLL", 0.05), mock.patch.object(resources, "WAIT_MAX", 0.2):
+            resources.run_gated(self.p, tasks, reqs, run_one, 1)
+        self.assertEqual(seen, [[]])
 
     def test_batch_receipt_keeps_the_plan_order_when_the_first_task_did_not_run(self):
         from ccx import cli

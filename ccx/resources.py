@@ -175,9 +175,10 @@ def _gone_process(c: dict) -> bool:
     return _start_matches(c.get("start"), proc_start(pid)) is False
 
 
-def _chains(p) -> dict:
-    """{run id: _chain(...)} for the claims whose process is gone: reading the run records is the slow part, so it is
-    done before the lock is taken, not under it (a claim whose process is gone does not come back)."""
+def _chains(p, wanted: list[str]) -> dict:
+    """{run id: _chain(...)} for the claims that name something in `wanted` and whose process is gone: reading the run
+    records is the slow part, so it is done before the lock is taken, not under it (a claim whose process is gone
+    does not come back). Claims for other things are not looked into."""
     out: dict = {}
     d = _dir(p)
     try:
@@ -191,7 +192,8 @@ def _chains(p) -> dict:
             c = json.loads((d / n).read_text(encoding="utf-8"))
             run = c.get("run")
             if isinstance(c, dict) and c.get("session") != SESSION and isinstance(run, str) and run \
-                    and Path(run).name == run and run not in out and _gone_process(c):
+                    and Path(run).name == run and run not in out and any(k in wanted for k in c.get("uses") or []) \
+                    and _gone_process(c):
                 out[run] = _chain(p, run)
         except (OSError, ValueError, AttributeError):
             continue
@@ -273,7 +275,11 @@ def holders(p, wanted: list[str], waiting_before: tuple | None = None, chains: d
             _tidy(f, UNSURE_DAYS)
             continue
         waiting = c.get("state") == "waiting"
-        if c.get("session") == SESSION or not theirs:
+        if c.get("session") == SESSION:
+            continue
+        if not theirs:
+            if _gone_process(c):
+                _tidy(f, GONE_DAYS)                 # an old leftover for something else: cleared, never read into
             continue
         if waiting and not (waiting_before and (ts, n[:-5]) < waiting_before):
             continue
@@ -283,8 +289,8 @@ def holders(p, wanted: list[str], waiting_before: tuple | None = None, chains: d
                                    "resources": theirs, "pid": c.get("pid"), "waiting": waiting})
         elif state == "unknown":
             out["unknown"].append(f"{c.get('item') or n} ({', '.join(theirs)}): {why}")
-            if c.get("host") != socket.gethostname():
-                _tidy(f, UNSURE_DAYS)
+            if c.get("host") != socket.gethostname() or _gone_process(c):
+                _tidy(f, UNSURE_DAYS)               # cannot be told, and its process is gone or far away: a week
         else:
             try:
                 f.unlink()                          # its piece is certainly over: nothing is left to wait for
@@ -305,7 +311,7 @@ def acquire(p, root, item_id: str, wanted: list[str]) -> dict:
     it), so a later piece cannot get in front of it; when it can go, the record becomes its claim."""
     key = _key(root, item_id)
     f = _dir(p) / f"{key}.json"
-    chains = _chains(p)
+    chains = _chains(p, wanted)
     with _locked(p) as why:
         first = time.time()
         try:
@@ -350,6 +356,16 @@ def release(p, key: str | None) -> None:
     try:
         (_dir(p) / f"{key}.json").unlink()
     except OSError:
+        pass
+
+
+def withdraw(p, root, item_id: str) -> None:
+    """Give up this piece's place in the line (it is not being asked about now, so it must not hold others back)."""
+    f = _dir(p) / f"{_key(root, item_id)}.json"
+    try:
+        if json.loads(f.read_text(encoding="utf-8")).get("state") == "waiting":
+            f.unlink()
+    except (OSError, ValueError, AttributeError):
         pass
 
 
@@ -420,6 +436,9 @@ class Report:
         self.waited_s += time.monotonic() - t0
         return True
 
+    def give_up(self, ids) -> None:
+        self.gave_up = sorted(set(self.gave_up) | set(ids))
+
     def tick(self, seconds: float) -> bool:
         """Count `seconds` of waiting that was spent on something else (a local piece ran meanwhile); False when
         the waiting added up is over WAIT_MAX."""
@@ -487,6 +506,7 @@ def run_gated(p, tasks: list[dict], reqs: list, run_one, width: int) -> tuple[li
     ids = [str(t.get("id") or f"#{i}") for i, t in enumerate(tasks)]
     report = Report("ccx batch", "`ccx batch` for them")
     recs, pending, live = [None] * len(reqs), list(range(len(reqs))), {}
+    held_by_others: set = set()                       # indexes another process's claim held when last asked
 
     def job(i: int, key):
         try:
@@ -494,10 +514,25 @@ def run_gated(p, tasks: list[dict], reqs: list, run_one, width: int) -> tuple[li
         finally:
             release(p, key)
 
+    def give_up() -> None:
+        """The waiting is over: only the tasks another process's claim holds are given up; the others (they only
+        waited for a free place, or behind a given-up task) are looked at again."""
+        nonlocal pending
+        mine = [i for i in pending if i in held_by_others]
+        if not mine and not live:
+            mine = list(pending)                    # nothing else can free them: no endless loop
+        report.give_up(ids[i] for i in mine)
+        for i in mine:
+            recs[i] = {"label": ids[i], "ok": False,
+                       "skipped": f"waited {WAIT_MAX // 3600} h for a run that is still going: not run"}
+            withdraw(p, tasks[i].get("cwd") or os.getcwd(), ids[i])
+        pending = [i for i in pending if i not in mine]
+        held_by_others.difference_update(mine)
+
     try:
         with ThreadPoolExecutor(max_workers=max(1, width)) as ex:
             while pending or live:
-                claimed, held_back, foreign = [], [], False
+                claimed, held_back, asked, foreign = [], [], set(), False
                 for i in list(pending):
                     if len(live) + len(claimed) >= width:
                         break
@@ -510,18 +545,24 @@ def run_gated(p, tasks: list[dict], reqs: list, run_one, width: int) -> tuple[li
                                                  for j in ahead], other_process=False)
                             held_back.append(i)
                             continue
+                        asked.add(i)
                         got = acquire(p, tasks[i].get("cwd") or os.getcwd(), ids[i], wanted[i])
                         for why in got["unknown"]:
                             report.unsure(ids[i], why)
                         if got["holders"]:
                             report.hold(ids[i], got["holders"], other_process=True)
                             foreign = True
+                            held_by_others.add(i)
                             held_back.append(i)
                             continue
+                        held_by_others.discard(i)
                         claimed.append((i, got["key"]))
                     else:
                         claimed.append((i, None))
                     pending.remove(i)
+                for i in pending:                           # not asked about this time: no place in the line meanwhile
+                    if wanted[i] and i not in asked:
+                        withdraw(p, tasks[i].get("cwd") or os.getcwd(), ids[i])
                 going = [*live.values(), *[c[0] for c in claimed]]
                 for i in going:
                     if wanted[i]:
@@ -530,11 +571,7 @@ def run_gated(p, tasks: list[dict], reqs: list, run_one, width: int) -> tuple[li
                     live[ex.submit(job, i, key)] = i
                 if not live:
                     if pending and not report.pause():      # only another process's claim holds them
-                        report.gave_up = [ids[i] for i in pending]
-                        for i in pending:
-                            recs[i] = {"label": ids[i], "ok": False,
-                                       "skipped": f"waited {WAIT_MAX // 3600} h for a run that is still going: not run"}
-                        pending = []
+                        give_up()
                     continue
                 # a task held by another folder is asked about again every POLL seconds, not only when one of ours ends
                 t0 = time.monotonic()
@@ -542,11 +579,7 @@ def run_gated(p, tasks: list[dict], reqs: list, run_one, width: int) -> tuple[li
                 for f in done:
                     recs[live.pop(f)] = f.result()
                 if foreign and not report.tick(time.monotonic() - t0):
-                    report.gave_up = [ids[i] for i in pending]
-                    for i in pending:
-                        recs[i] = {"label": ids[i], "ok": False,
-                                   "skipped": f"waited {WAIT_MAX // 3600} h for a run that is still going: not run"}
-                    pending = []
+                    give_up()
     finally:
         drop_waiting(p)
     return recs, report.out(lambda item: item not in report.gave_up)

@@ -686,7 +686,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
             if held and not a.once:        # only another folder's run holds them: look again until it has ended
                 if report.pause():
                     continue
-                report.gave_up = sorted(held)
+                report.give_up(held)
             return None
         started.update(it["id"] for it in batch)
         if held:
@@ -742,7 +742,9 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     new: list[dict] = []
                     q = wq.judged(p, wq.load(root))
                     _note_queue_waits(report, q, root)
-                    for it in wq.ready(q, gate):
+                    asked: set[str] = set()
+                    ready = wq.ready(q, gate)
+                    for it in ready:
                         if len(live) + len(new) >= width:
                             break
                         if it["id"] in started:
@@ -750,9 +752,13 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         # held_by sees a run as `doing` only once its thread wrote that: check the runs in flight
                         if any(wq.clash(it, o, root) for o in running + new):
                             continue
+                        asked.add(it["id"])
                         go, claims[it["id"]] = _may_start(p, root, it, report, held, not a.once)
                         if go:
                             new.append(it)
+                    for it in ready:                # not asked about this time: no place in the line meanwhile
+                        if it.get("uses") and it["id"] not in asked and it["id"] not in started:
+                            resources.withdraw(p, root, it["id"])
                     _peers(report, running + new)
                     tree = _place(root, [it["id"] for it in new if _writer(it)],
                                   {x[0]["id"]: x[2] for x in live.values() if _writer(x[0])}, st)
@@ -769,14 +775,14 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                 if held and stop is None and not a.once:   # only another folder's run holds them: look again later
                     if report.pause():
                         continue
-                    report.gave_up = sorted(held)
+                    report.give_up(held)
                 return stop
             # a piece held by another folder is asked about again every POLL seconds, not only when one of ours ends
             t0 = time.monotonic()
             fin, _ = wait(list(live), timeout=resources.POLL if held and stop is None and not a.once else None,
                           return_when=FIRST_COMPLETED)
             if held and not fin and not a.once and not report.tick(time.monotonic() - t0):
-                report.gave_up = sorted(held)         # the line is given up: no one is asked for these again
+                report.give_up(held)                  # the line is given up: no one is asked for these again
                 started.update(held)
                 resources.drop_waiting(p)
             for fu in fin:
