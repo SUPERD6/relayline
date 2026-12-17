@@ -169,6 +169,19 @@ HANDOFF_TEMPLATE = """## Done
 """
 
 
+def _own_second(hist: Path, pair: str) -> str:
+    """The time a new handoff is named after. Names are the order (_order), and within one second they only order
+    handoffs of the same pair (-2, -3 ...): when another pair already has one in this second, wait for the next (about a
+    second; given up after that, so a clock that stands still cannot hold a handoff back) (#1264)."""
+    for _ in range(30):
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+        stamp = ts.replace(":", "")
+        if all(f.name.startswith(stamp + pair) for f in hist.glob(f"{stamp}-*.md")):
+            break
+        time.sleep(0.05)
+    return ts
+
+
 def handoff(root: Path, by: str, to: str, text: str) -> dict:
     """Write a baton for the next lead. Each handoff gets its own file in .ccx/handoffs/, so parallel sessions can't
     overwrite each other's; handoff.md is only the latest, and only while it is ccx's own unedited copy: a
@@ -177,12 +190,12 @@ def handoff(root: Path, by: str, to: str, text: str) -> dict:
     pp = ProjectPaths(root)
     if not pp.memory_index.exists():
         init(root)
-    ts = time.strftime("%Y-%m-%dT%H:%M:%S")
-    body = text.strip() or HANDOFF_TEMPLATE
-    doc = f"<!-- ccx:handoff from={by} to={to} ts={ts} -->\n# Handoff {by} -> {to} ({ts})\n\n{body}\n"
     hist = root / ".ccx" / "handoffs"
     hist.mkdir(parents=True, exist_ok=True)
     _adopt_legacy_latest(root, hist)
+    ts = _own_second(hist, f"-{by}-to-{to}")
+    body = text.strip() or HANDOFF_TEMPLATE
+    doc = f"<!-- ccx:handoff from={by} to={to} ts={ts} -->\n# Handoff {by} -> {to} ({ts})\n\n{body}\n"
     stem = f"{ts.replace(':', '')}-{by}-to-{to}"
     own = hist / f"{stem}.md"
     n = 1
