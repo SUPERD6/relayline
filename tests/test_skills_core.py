@@ -53,6 +53,57 @@ DECISION_RULES = {
 }
 
 
+def front_matter_problems(text: str) -> list[str]:
+    """What makes a SKILL.md's front matter unreadable for a YAML parser, as far as the one-line `key: value` form these
+    files use goes (no YAML parser in the standard library). Claude Code and Codex read it as YAML: when that fails,
+    the description is lost and the model is never offered the skill."""
+    head = re.match(r"---\r?\n(.*?)\r?\n---(?:\r?\n|$)", text, re.S)
+    if not head:
+        return ["no front matter"]
+    out, keys = [], set()
+    for line in head.group(1).splitlines():
+        m = re.match(r"([A-Za-z][\w-]*): (\S.*)$", line)
+        if not m:
+            out.append(f"not a one-line `key: value`: {line[:60]!r}")
+            continue
+        key, value = m.groups()
+        keys.add(key)
+        if value[0] in "\"'":                       # quoted: the same quote closes it at the end of the line
+            if not re.fullmatch(r'"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\'', value.rstrip()):
+                out.append(f"{key}: the quotes do not close")
+            continue
+        if value[0] in "&*!|>%@`{}[],#?-:":
+            out.append(f"{key}: starts with {value[0]!r}")
+        colon = re.search(r".{0,20}:(?:\s|$)", value)
+        if colon:
+            out.append(f"{key}: an unquoted value holds a colon followed by a space: {colon.group()!r}")
+        if re.search(r"\s#", value):
+            out.append(f"{key}: ` #` starts a comment in an unquoted value")
+    return out + [f"no {k}" for k in ("name", "description") if k not in keys]
+
+
+class TestFrontMatter(unittest.TestCase):
+    def test_every_skill_has_front_matter_a_yaml_parser_reads(self):
+        # project-manager and task-checkpoint each had `...: ...` inside the unquoted description: Claude Code 2.1.316
+        # then listed neither to the model, so "分工做" reached no skill
+        files = sorted(SKILLS.glob("*/SKILL.md"))
+        self.assertGreaterEqual(len(files), 5)
+        bad = {f.parent.name: front_matter_problems(f.read_text(encoding="utf-8")) for f in files}
+        self.assertEqual({k: v for k, v in bad.items() if v}, {})
+
+    def test_the_check_tells_good_from_bad(self):
+        def got(value):
+            return front_matter_problems(f"---\nname: x\ndescription: {value}\n---\nbody\n")
+        for good in ('Use for "分工做", a:b, 10:30, https://x.y and C#.', '"quoted: with a colon # and a \\" quote"',
+                     "'it''s: fine'", "run `ccx ui --changes`."):
+            self.assertEqual(got(good), [], good)
+        for wrong in ("gets it done: from one sentence", '"我不在时怎么样了": `ccx ui`', "ends with:", "a #comment", "`ccx` first",
+                      '"open', "[a, b"):
+            self.assertTrue(got(wrong), wrong)
+        self.assertTrue(front_matter_problems("no front matter\n"))
+        self.assertTrue(front_matter_problems("---\nname: x\n---\n"))
+
+
 def _docs() -> list[Path]:
     out = []
     for n in NAMES:
