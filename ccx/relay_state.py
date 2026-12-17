@@ -429,6 +429,7 @@ def capture(cwd: Path, source: str, session: str, evidence: dict, context: dict,
         packet["by_hook"] = True             # only a hook's packets are merged into (see _find_mergeable)
     path = folder / (packet["id"] + ".json")
     until = time.monotonic() + HOOK_REPLACE_SECONDS if merge_window else None     # shared by every write below
+    limit = {"until": until} if until is not None else {}      # a manual capture writes exactly as before
     # The Git snapshot above is slow and stays outside the lock; the lock only covers look-up and writes, so two
     # hooks firing together find each other's packet instead of each writing one.
     with folder_lock(folder) as held:
@@ -437,14 +438,14 @@ def capture(cwd: Path, source: str, session: str, evidence: dict, context: dict,
             merged = _merged(found[1], packet) if found else None
             if merged is not None:
                 try:
-                    atomic_json(found[0], merged, until)
+                    atomic_json(found[0], merged, **limit)
                 except OSError:               # e.g. Windows keeps the file busy: a packet of its own, none is lost
                     merged = None
             if merged is not None:
                 if after:
                     after(found[0], merged, until)
                 return found[0], merged
-        atomic_json(path, packet, until)
+        atomic_json(path, packet, **limit)
         if after:
             after(path, packet, until)
     return path, packet
