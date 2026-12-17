@@ -555,9 +555,24 @@ def lead_rereads(pri: dict, price: dict, b: float, lead_ctx: int, way: str) -> f
     return turns * lead_ctx * price["cached"] / 1e6
 
 
+# the same names as ccx/rungs.py EFFORT_NAMES (this script runs on its own, so it keeps its own copy;
+# tests/test_model_colon_1223.py checks the two lists are equal)
+EFFORT_NAMES = frozenset({"auto", "none", "low", "medium", "high", "xhigh", "max", "ultra", "default"})
+
+
+def _lead_parts(lead: str) -> tuple[str, str, str]:
+    """agent:model:effort. A model name may hold ':' (#1223): the last part is the effort only when it is a known
+    effort name (the rule of ccx/rungs.split_spec); anything else stays in the model and the effort is missing."""
+    agent, _, rest = lead.partition(":")
+    model, sep, effort = rest.rpartition(":")
+    if not sep or effort not in EFFORT_NAMES:
+        raise ValueError(f"lead must be agent:model:effort with a known effort, got {lead!r}")
+    return agent, model, effort
+
+
 def self_vs_delegate(b: float, pri: dict, state: dict, lead: str, best: dict,
                      ctx_tokens: int, remaining_turns: int, lead_ctx: int = 0) -> dict:
-    agent, model, effort = lead.split(":")
+    agent, model, effort = _lead_parts(lead)
     r = next((x for x in pri["rungs"] if rung_key(x) == lead), None)
     if r is None:
         return {"note": f"lead rung {lead} not in priors; cannot compare"}
@@ -588,7 +603,7 @@ def builtin_rungs(pri: dict, lead: str) -> list[dict]:
     """The lead's own sub-agents as rungs. Claude Code's Agent tool chooses Haiku/Sonnet/Opus; a Codex child runs on
     the lead's own model and effort (seen with codex-cli 0.164). Ability = the nearest ordinary rung; ccx verify
     calibrates them like any other rung (keys `<agent>-builtin:model:effort`)."""
-    agent, model, effort = lead.split(":")
+    agent, model, effort = _lead_parts(lead)
     pairs = BUILTIN_MODELS.get(agent) or [(model, effort)]
     out = []
     for m, e in pairs:
