@@ -39,7 +39,7 @@ CONTEXT_TEMPLATE = """# 项目上下文 / Project context
 - 
 """
 IGNORES = [".ccx/inbox/", ".ccx/tasks/", ".ccx/cursors.json", ".ccx/*.lock", ".ccx/runs/", ".ccx/handoff.seen.json",
-           ".ccx/undo/"]
+           ".ccx/undo/", ".ccx/handoff.shown.json", ".ccx/handoffs/*.items.json"]
 
 
 @dataclass(frozen=True)
@@ -332,21 +332,29 @@ def pending_handoff(root: Path, me: str, advance: bool = True) -> str:
 
 
 def _not_in_text(root: Path, me: str, todo: list, shown: str, advance: bool) -> str:
-    """Check every item of every handoff just shown against the text just built; say which are not in it (cut for
-    length, or an older one shown as one line). Nothing is added when all are in it. Never breaks session start."""
+    """Two extra paragraphs, both empty (not a character added) when there is nothing to say: decisions the
+    previous handoff had and this one does not mention, and items of the handoffs just shown that are not in the
+    text just built (cut for length, or an older one shown as one line). Never breaks session start."""
     try:
         from . import handoff_items as hi
-        rows, entries = [], []
+        rows, entries, dropped = [], [], []
         for f, _, _ in todo:
-            its = hi.load(f.parent, f.name, f.read_text(encoding="utf-8", errors="replace"))
+            full = f.read_text(encoding="utf-8", errors="replace")
+            its = hi.load(f.parent, f.name, full)["items"]
+            if f.parent.name == "handoffs":
+                prev = hi.previous(f.parent, f.name)
+                if prev is not None:
+                    gone = hi.dropped(prev.read_text(encoding="utf-8", errors="replace"), full)
+                    if gone:
+                        dropped.append((prev.relative_to(root).as_posix(), gone))
             if not its:
                 continue
             miss = hi.missing(its, shown)
-            rows.append((f.name, len(its), miss))
+            rows.append((f.name, len(its), miss, hi._sha(full)))
             entries.append((f.relative_to(root).as_posix(), len(its), miss))
         if advance and rows:
             hi.record(root, me, rows)
-        return hi.note(entries)
+        return "\n\n".join(x for x in (hi.dropped_note(dropped), hi.note(entries)) if x)
     except Exception:  # noqa: BLE001 — the check is extra; the handoff itself is already built
         return ""
 

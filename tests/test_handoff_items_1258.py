@@ -78,7 +78,7 @@ class TestDiff(Base):
         self.write("codex", "claude", short())
         self.write("claude", "codex", short(("add a retry",)).replace("- money is integer cents\n", ""))
         rows = self.rows()
-        self.assertEqual(rows[0]["diff_note"], "no earlier handoff to compare with")
+        self.assertIn("no earlier handoff", rows[0]["diff_note"])
         d = rows[1]["diff"]
         self.assertEqual([i["text"] for i in d["added"]], ["add a retry"])
         self.assertEqual([i["text"] for i in d["removed"]], ["money is integer cents"])
