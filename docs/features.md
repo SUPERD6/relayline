@@ -545,6 +545,22 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      and says how to put them back (`ccx undo <docs run id> --apply`); changing nothing is "nothing to change", not a
      failure. With `--check`, ccx runs the check again after it. `--dry-run` and the receipt say which files it may
      change and which it did.
+   - Stop and go on with a `ccx way --preset` pipeline (experimental, effect Unknown): `ccx stop w-<id>` stops the
+     stage running now (the same way `ccx stop <run id>` stops a run) and starts no further stage; its answer says at
+     which stage it stopped, or that nothing runs. `ccx resume w-<id>` goes on from there: the stages that passed are
+     not run again and not paid for again; a stage cut off in its run continues that run's session, model and effort;
+     the plan, the review's verdict, the cost so far and the pinned models carry over. The pipeline's record
+     (`<hub>/ccx/ways/<id>/pipeline.json`) is written at the start and the end of every stage, so this works after
+     Ctrl+C, a closed window or a killed process too. Before it goes on it compares the working tree with how the
+     pipeline left it and, for a stage not started yet, who would do it now with what you agreed to; if either
+     differs it lists the files or the stages and stops at $0. `--yes` accepts that list (with `--check` given, the
+     check runs once on the tree as it is first; if it fails, nothing goes on) and the receipt records "changes made
+     outside the pipeline were accepted". The docs stage's "documentation only" adds up what each of its runs changed,
+     across resumes: an edit by hand between two runs does not count, a file put back since no longer stops it. A
+     stage stopped by a usage limit says when it resets, where the CLI said so, and the command to go on; ccx does not
+     wait and does not hand the stage to another agent. Only one ccx runs a pipeline at a time: a second
+     `ccx resume` of the same id is refused. `--yes` with a run id, or any other `ccx resume` option with a pipeline
+     id, is an error. Not seen: files `.gitignore`d or in `.ccx/`; never run with a real agent.
 6. **Learn and report.** Every run goes into a ledger. The ledger itself, and the `ccx ability` evidence (see "does not steer routing" above), do not steer routing. What does: a run that has a difficulty (`--b`, rubric flags or `--minutes`) and ends in a definite failure, or a success that was checked (by a passing ccx check, or a self-report whose every line is a passing pytest summary such as "8 passed in 0.12s") with no unresolved review, also updates `ccx/routing-state.json` (`learn.record_outcomes`), and `ccx verify` corrects it. A success nobody judged is recorded by a probable verdict about 12 hours later (`verdicts._soft_verdict`) unless you judge it first, but only when ccx's own check passed and any review passed, was skipped or could not run because no usable reviewer from another vendor exists; a sub-agent's self-report alone, a check on existing tests the sub-agent edited without a review that really ran and passed, a check on tests it wrote without a review that held it against the task, or an unfinished review leaves it for you. Later picks by task-routing read that file, so such a past run can change the next pick. Runs without a difficulty, `--dismiss`ed ones (from the dismissal on; what it taught routing when it ended stays) and runs ccx judges unrelated to the model's ability or untrustworthy (such as quota, capacity, auth, timeout, env, a broken check, no changes, no answer) do not teach routing.
    `ccx report` builds a dashboard: who spent how many tokens of which kind, quota use and spend; a saving only once `ccx trial` has measured one.
 
