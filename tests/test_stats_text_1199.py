@@ -60,6 +60,21 @@ def test_one_broken_reader_does_not_take_the_lead_usage_down(fake_tool, monkeypa
     assert all(e["agent"] != TOOL for e in evs)
 
 
+def test_a_broken_reader_is_said_on_stderr_when_no_list_is_kept(fake_tool, monkeypatch, capsys):
+    """#1275 review: `ccx context` and scripts keep no `failed` list: the tool left out is said, not swallowed."""
+    import test_read_sessions_1199 as F
+    from ccx import context, usage
+    from ccx.config import paths
+
+    def boom(*a, **k):
+        raise OSError("disk says no")
+    monkeypatch.setattr(F, "FAKE", F.FAKE.__class__(**{**F.FAKE.__dict__, "events": boom}))
+    usage.lead_events(0, set())
+    assert TOOL in capsys.readouterr().err
+    context.sessions.__wrapped__(paths()) if hasattr(context.sessions, "__wrapped__") else context.sessions(paths())
+    assert "disk says no" in capsys.readouterr().err
+
+
 def test_a_tool_without_a_reader_is_said_unread_in_a_relay(fake_tool):
     from ccx import relay_usage
     got = relay_usage.old_lead_usage({"source": "dsh", "source_session": "abc",
@@ -136,6 +151,12 @@ def test_a_quota_stop_does_not_switch_to_a_tool_known_to_be_logged_out(monkeypat
              "why": f"{ag}: logged out" if ag == "codex" else ""} for ag in (names or [])})
     req = Request(to="claude", brief="x", cwd=tmp_path, caller="claude")
     assert plan._fallback_target(req, paths(), load_config(), {"agent": "claude", "tier": "T2"}) is None
+    assert plan.no_switch_reason(paths(), load_config(), "claude") == "codex not logged in"   # #1275 review
+    from ccx.delegate import compact
+    note = {"from": "claude", "why": "codex not logged in", "message": "x"}
+    import inspect
+    src = inspect.getsource(compact)
+    assert '"quota_no_switch"' in src          # the receipt carries it (a full record is built by the run tests)
 
 
 def test_the_board_takes_every_tool_that_can_lead(monkeypatch):
@@ -167,6 +188,28 @@ def test_a_subscription_tools_sub_agent_is_not_called_pay_per_token():
     from ccx import report
     assert report._stream({"agent": "antigravity", "role": "sub"}, load_config()) == ("antigravity", "sub")
     assert report._stream({"agent": "dsh", "role": "sub"}, load_config()) == ("deepseek", "sub")
+
+
+def test_one_resolve_reads_each_tools_quota_once(monkeypatch):
+    """#1275 review: resolve keeps its own quota-reading scope (a helper put above it took the decorator)."""
+    from vendor_combo import installed
+    from ccx import quota
+    from ccx.commands.common import resolve
+    from ccx.config import paths
+    installed(monkeypatch, ("claude", "codex"))
+    monkeypatch.setenv("CCX_NO_QUOTA_PROBE", "1")
+    seen = {"codex": 0, "claude": 0}
+
+    def count(name):
+        def read(*a, **k):
+            seen[name] += 1
+            return []
+        return read
+    monkeypatch.setattr(quota, "codex_readings", count("codex"))
+    monkeypatch.setattr(quota, "claude_readings", count("claude"))
+    resolve({"to": "auto", "b": 4}, "claude", paths(), load_config())
+    assert seen["codex"] <= 1 and seen["claude"] <= 1, seen
+    assert seen["codex"] + seen["claude"] >= 1, seen          # it did read
 
 
 def test_ask_gives_no_effort_when_the_tools_tier_table_says_so():

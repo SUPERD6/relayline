@@ -57,7 +57,9 @@ def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None 
                       "all_unready": bool(states) and not ready_agents,
                       "why": why} if states else {}
     # Ready and Unknown share the original priority: missing files may mean a keychain/env login.
-    # Only explicit negative signals are demoted; keep the existing fallback if every signal is negative.
+    # Only explicit negative signals are demoted; routing keeps the existing order if every signal is negative.
+    # A quota stop's switch to another tool does not: it skips the ones known to be logged out and says so when
+    # that leaves none (_switch_candidates, no_switch_reason; #1199 step 4).
     eligible_agents = ready_agents or agents
     agents = eligible_agents + [ag for ag in agents if ag not in eligible_agents]
     opts = cfg.get("quota") or {}
@@ -476,15 +478,25 @@ def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict) -> dict | No
     return fb
 
 
+def _switch_candidates(p: Paths, cfg: dict, agent: str) -> tuple[dict, list[str], list[str]]:
+    """(ranked, who a quota stop of `agent` may switch to, who was left out as known to be logged out). One known
+    to be logged out is not tried (#1199 step 4); Unknown still is, as quota_candidates keeps it."""
+    from .agents import others
+    ranked = quota_candidates(p, cfg, auto_quota_agents(cfg, others(agent, cfg)))
+    out = sorted(ag for ag, st in (ranked.get("readiness") or {}).items() if st.get("state") == "not_logged_in")
+    return ranked, [ag for ag in ranked["eligible"] if ag not in out], out
+
+
+def no_switch_reason(p: Paths, cfg: dict, agent: str) -> str | None:
+    """Why a quota stop of `agent` did not switch, when it is that every other tool is known to be logged out."""
+    _, candidates, out = _switch_candidates(p, cfg, agent)
+    return None if candidates or not out else f"{', '.join(out)} not logged in"
+
+
 def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict) -> dict | None:
     """First rung on another vendor's agent after a quota stop: routing picks the cheapest in total among the
     installed ones that can work (I4); without a difficulty, the first of them."""
-    from .agents import others
-    candidates = auto_quota_agents(cfg, others(failed["agent"], cfg))
-    ranked = quota_candidates(p, cfg, candidates)
-    # one known to be logged out is not tried (#1199 step 4); Unknown still is, as quota_candidates keeps it
-    out = {ag for ag, st in (ranked.get("readiness") or {}).items() if st.get("state") == "not_logged_in"}
-    candidates = [ag for ag in ranked["eligible"] if ag not in out]
+    ranked, candidates, _ = _switch_candidates(p, cfg, failed["agent"])
     if not candidates:
         return None
     if ranked.get("why") and req.route is not None:

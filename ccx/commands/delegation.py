@@ -728,7 +728,8 @@ def cmd_ask(a) -> int:
     if not spec:
         from ..agents import model_hint
         raise ValueError(f"no T2 model configured for {to}{model_hint(to)}")
-    effort = "default" if spec.get("effort") == "default" else "low"     # takes no effort setting (tier table)
+    from .common import default_effort
+    effort = default_effort(cfg, to, "low")          # takes no effort setting: said by its tier table (#1199)
     req = Request(to=to, brief=_brief(a), mode="read", cwd=Path(a.cwd or os.getcwd()), caller=caller,
                   escalate=False, label="ask", model=spec["model"], effort=effort, ephemeral=True)
     from ..agents import same_vendor

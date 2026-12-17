@@ -436,16 +436,17 @@ def _maybe_probe_claude(p, cfg: dict, agents: list[str], given: dict) -> None:
     quota.maybe_refresh(p, cfg, agents, given)
 
 
-@quota.reading_scope()
 def default_effort(cfg: dict, agent: str, fallback: str) -> str:
     """The effort to give `agent` when none was asked for. A tool that takes no effort setting says so in the tier
-    table with effort "default" (Gemini CLI today); it gets "default" (nothing passed), any other gets `fallback`
-    (#1199 step 4: read from the table, not from the tool's name)."""
+    table with effort "default" in every tier (Gemini CLI today); it gets "default" (nothing passed), any other
+    gets `fallback` (#1199 step 4: read from the table, not from the tool's name). The one place that decides it."""
     from .install import tier_spec_safe
-    spec = tier_spec_safe(cfg, "T1", agent)
-    return "default" if spec and spec.get("effort") == "default" else fallback
+    specs = [tier_spec_safe(cfg, t, agent) for t in ("T1", "T2", "T3", "T4")]
+    specs = [s for s in specs if s]
+    return "default" if specs and all(s.get("effort") == "default" for s in specs) else fallback
 
 
+@quota.reading_scope()
 def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     """One task spec (CLI flags or a batch entry) -> (Request kwargs, routing info).
     kwargs is None when the answer is "don't delegate" (do it yourself / split first).

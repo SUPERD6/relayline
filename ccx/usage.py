@@ -580,8 +580,12 @@ def lead_events(since: float, exclude: set[str], cfg: dict | None = None,
         try:
             evs, q = sessions.events(agent, since, exclude, unread=unread, compressed=compressed)
         except Exception as e:  # noqa: BLE001 — a reader is the tool's own code: its failure is said, not raised
+            why = f"{type(e).__name__}: {e}"[:200]
             if failed is not None:
-                failed.append((agent, f"{type(e).__name__}: {e}"[:200]))
+                failed.append((agent, why))
+            else:                   # a caller that keeps no list (ccx context, scripts): said on stderr, never silent
+                import sys
+                print(f"ccx: {agent} lead usage could not be read ({why}); it is left out", file=sys.stderr)
             continue
         events += evs
         quota += q
