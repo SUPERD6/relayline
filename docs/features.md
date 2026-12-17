@@ -541,9 +541,12 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      every stage before it passed. It is handed the task, the plan, what was built and the review, and may change
      documentation files only: by default `*.md`, `*.rst`, `*.adoc` (not `.txt`); `paths` on the docs stage
      replaces that list. ccx compares the whole working tree before and after it (new, deleted and renamed files
-     count; `.gitignore`d files and `.ccx/` are not seen). Any other file changed stops the pipeline, names the files
-     and says how to put them back (`ccx undo <docs run id> --apply`); changing nothing is "nothing to change", not a
-     failure. With `--check`, ccx runs the check again after it. `--dry-run` and the receipt say which files it may
+     count). Any other file changed stops the pipeline, names the files and says how to put them back (`ccx undo
+     <docs run id> --apply`); changing nothing is "nothing to change", not a failure. What this does not see:
+     `.gitignore`d files, `.ccx/` and `.git/`, anything outside the repository, uncommitted changes inside a
+     submodule or a nested repository, and a file changed and changed back within the stage. Files you edit yourself
+     while it runs count as its changes, and the undo it suggests puts those back too, along with the docs it wrote
+     correctly: don't edit the folder while it runs. With `--check`, ccx runs the check again after it. `--dry-run` and the receipt say which files it may
      change and which it did.
 6. **Learn and report.** Every run goes into a ledger. The ledger itself, and the `ccx ability` evidence (see "does not steer routing" above), do not steer routing. What does: a run that has a difficulty (`--b`, rubric flags or `--minutes`) and ends in a definite failure, or a success that was checked (by a passing ccx check, or a self-report whose every line is a passing pytest summary such as "8 passed in 0.12s") with no unresolved review, also updates `ccx/routing-state.json` (`learn.record_outcomes`), and `ccx verify` corrects it. A success nobody judged is recorded by a probable verdict about 12 hours later (`verdicts._soft_verdict`) unless you judge it first, but only when ccx's own check passed and any review passed, was skipped or could not run because no usable reviewer from another vendor exists; a sub-agent's self-report alone, a check on existing tests the sub-agent edited without a review that really ran and passed, a check on tests it wrote without a review that held it against the task, or an unfinished review leaves it for you. Later picks by task-routing read that file, so such a past run can change the next pick. Runs without a difficulty, `--dismiss`ed ones (from the dismissal on; what it taught routing when it ended stays) and runs ccx judges unrelated to the model's ability or untrustworthy (such as quota, capacity, auth, timeout, env, a broken check, no changes, no answer) do not teach routing.
    `ccx report` builds a dashboard: who spent how many tokens of which kind, quota use and spend; a saving only once `ccx trial` has measured one.
