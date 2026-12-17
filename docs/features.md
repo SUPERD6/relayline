@@ -537,6 +537,17 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      step (an attempt, or one review with its reviewers). `ccx run` / `ccx resume` read it, and `ccx way --preset`
      (experimental) reads `[run] max_usd` as the cap of the whole pipeline, looked at before each stage (`batch`,
      `q run`, `way` without `--preset` and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
+   - The docs stage of `ccx way --preset` (experimental, effect Unknown; e.g. the built-in `full`) starts only after
+     every stage before it passed. It is handed the task, the plan, what was built and the review, and may change
+     documentation files only: by default `*.md`, `*.rst`, `*.adoc` (not `.txt`); `paths` on the docs stage
+     replaces that list. ccx compares the whole working tree before and after it (new, deleted and renamed files
+     count). Any other file changed stops the pipeline, names the files and says how to put them back (`ccx undo
+     <docs run id> --apply`); changing nothing is "nothing to change", not a failure. What this does not see:
+     `.gitignore`d files, `.ccx/` and `.git/`, anything outside the repository, uncommitted changes inside a
+     submodule or a nested repository, and a file changed and changed back within the stage. Files you edit yourself
+     while it runs count as its changes, and the undo it suggests puts those back too, along with the docs it wrote
+     correctly: don't edit the folder while it runs. With `--check`, ccx runs the check again after it. `--dry-run` and the receipt say which files it may
+     change and which it did.
 6. **Learn and report.** Every run goes into a ledger. The ledger itself, and the `ccx ability` evidence (see "does not steer routing" above), do not steer routing. What does: a run that has a difficulty (`--b`, rubric flags or `--minutes`) and ends in a definite failure, or a success that was checked (by a passing ccx check, or a self-report whose every line is a passing pytest summary such as "8 passed in 0.12s") with no unresolved review, also updates `ccx/routing-state.json` (`learn.record_outcomes`), and `ccx verify` corrects it. A success nobody judged is recorded by a probable verdict about 12 hours later (`verdicts._soft_verdict`) unless you judge it first, but only when ccx's own check passed and any review passed, was skipped or could not run because no usable reviewer from another vendor exists; a sub-agent's self-report alone, a check on existing tests the sub-agent edited without a review that really ran and passed, a check on tests it wrote without a review that held it against the task, or an unfinished review leaves it for you. Later picks by task-routing read that file, so such a past run can change the next pick. Runs without a difficulty, `--dismiss`ed ones (from the dismissal on; what it taught routing when it ended stays) and runs ccx judges unrelated to the model's ability or untrustworthy (such as quota, capacity, auth, timeout, env, a broken check, no changes, no answer) do not teach routing.
    `ccx report` builds a dashboard: who spent how many tokens of which kind, quota use and spend; a saving only once `ccx trial` has measured one.
 
@@ -1403,6 +1414,28 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   yourself, then `ccx q done <id> --ok 1`; git before 2.40 cannot tell once one of its files was changed later). A
   branch in the middle of a rebase is left as it is: finish or abort the rebase, then run `q accept` again
   (an old rebase that was never finished: `git rebase --quit`, as an abort puts the branch back to an old commit).
+  One accept or merge at a time in a project (#1212): a second `ccx q accept`, `ccx autonomy merge --apply`, or
+  `ccx undo <id> --apply` of a run in that project (#1234) meanwhile is refused at once with `busy` (exit 2) and
+  changes nothing; `--dry-run` and `ccx undo` without `--apply` only look. An accept cut off after its merge and before
+  its records (killed, window closed, power gone; #1229) leaves that merge in the branch, unchecked: the next accept
+  into that project stops (`unfinished`: the piece, `prev` the branch's commit before the merge, `head` the merge;
+  exit 2) and merges nothing on top of it. Its `next` gives both ways on, for you to choose: run `ccx q accept` of that
+  piece again, which checks the merge as it is and takes it back to `prev` when the check fails (without `--check` it
+  runs the check the cut-off accept was running, from its record, and `check_from` says so, also in a `--dry-run`
+  plan; with none recorded either, `check_from` says that no check runs); or take the merge out yourself with the git
+  lines given. After line 1 (`revert`) git still counts the piece's commits as merged, so accepting that piece again is
+  refused until you revert that revert; after line 2 (`reset --keep`) it lands anew. To keep the merge without a check, delete the
+  record file it names. The record is per branch: an accept into another branch goes on and says in a line
+  (`unfinished_elsewhere`) that one is left there; the commands name the branch to switch back to. When that branch has
+  commits after the merge (somebody's, or a post-merge hook's), a failing check cannot take it back by itself, and
+  `next` says so; the record then stays, and the piece is reported under `rollback_failed` (nothing was taken back)
+  with the lines to take it out. Nothing new of that piece is merged on top of it either: when its worktree
+  has new commits since, its accept is refused until the merge is settled (take it out with the lines given, then
+  accept it again: old and new changes land and are checked together; after a revert, revert that revert first). A renamed branch keeps its record.
+  A verdict given before the accept (`ccx q done --ok 1`) does not settle it: only `merged` in the queue does. A
+  record that no longer matches (the merge was taken out or reverted, the piece recorded as merged since, the branch
+  gone) is dropped, with `unfinished_cleared` saying so once. The workbench's Merge button shows the same `next`.
+  `ccx autonomy merge --apply` does not look at this record yet (#1254).
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
