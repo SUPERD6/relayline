@@ -48,7 +48,7 @@ def only_recorded(got, new: set[str]):
         return {k: only_recorded(v, new) for k, v in got.items() if k not in new}
     if isinstance(got, list):
         return [only_recorded(v, new) for v in got
-                if not (v in new or (isinstance(v, dict) and v.get("agent") in new))]
+                if not ((isinstance(v, str) and v in new) or (isinstance(v, dict) and v.get("agent") in new))]
     if isinstance(got, str) and "\n" in got:
         return "\n".join(x for x in got.split("\n") if not (x.split()[:1] and x.split()[0] in new
                                                             and "not installed" in x))
