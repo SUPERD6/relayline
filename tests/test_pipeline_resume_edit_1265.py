@@ -233,6 +233,60 @@ class TheTable(Unit):
         self.assertEqual(out["state"], "done", out.get("why"))
         self.assertEqual(len(out["look_at"]), 1, out["look_at"])
 
+    # ---- third review (dc698404)
+
+    def test_the_review_diff_in_a_subfolder_keeps_the_builders_files_outside_it(self):
+        from ccx import pipeline
+        sub = self.cwd / "sub"
+        sub.mkdir()
+        write(sub / "s.py", "s = 1\n")
+        self.git("add", "sub/s.py")
+        self.git("commit", "-qm", "sub")
+        self.act["build"] = lambda n, rec, req: (write(self.cwd / "outside.py", "OUTSIDE = 1\n"), stopped(rec)) \
+            if n == 1 else nothing(rec)
+        lineup = pipeline.Lineup("t", sub, "claude", tuple(
+            pipeline.Seat(k, m, "T2", "test", "codex", "gpt-6.1-sol", "low")
+            for k, m in (("build", "write"), ("review", "read"))), (), ())
+        wid = pipeline.run(self.p, {}, lineup, "change x", runner=self.runner)["pipeline"]
+        write(self.cwd / "hand.txt", "HANDROOT\n")
+        out = self.resume(wid, yes=True)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        brief = [b for s, b in self.briefs if s == "review"][-1]
+        self.assertIn("OUTSIDE = 1", brief)
+        self.assertNotIn("HANDROOT", brief)
+
+    def test_thousands_of_hand_edited_files(self):
+        self.act["build"] = lambda n, rec, req: (write(self.cwd / "a.py", "x = 2\n"), stopped(rec)) if n == 1 \
+            else nothing(rec)
+        wid = self.go()["pipeline"]
+        d = self.cwd / "many_hand_edited_files_with_a_rather_long_folder_name"
+        d.mkdir()
+        for i in range(1500):
+            write(d / f"hand_edited_file_number_{i:05}.txt", "HANDMANY\n")
+        out = self.resume(wid, yes=True)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        brief = [b for s, b in self.briefs if s == "review"][-1]
+        self.assertIn("+x = 2", brief)
+        self.assertNotIn("HANDMANY", brief)
+        self.assertNotIn("no longer has", brief)
+
+    def test_undo_note_only_for_a_file_that_still_differs(self):
+        def act(n, rec, req):
+            if n == 1:
+                write(self.cwd / "a.py", "x = 2\n")
+                write(self.cwd / "b.py", "y = 2\n")
+                stopped(rec)
+            else:
+                nothing(rec)
+        self.act["build"] = act
+        wid = self.go()["pipeline"]
+        write(self.cwd / "a.py", "x = 1\n")                     # put back by hand
+        out = self.resume(wid, yes=True)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        row = self.row(out, "build")
+        self.assertEqual(row["stage_changed"], ["b.py"])
+        self.assertNotIn("undo_note", row)
+
     def test_a_long_file_name_is_cut(self):
         from ccx import pipeline
         got = pipeline._few(["d/" + "x" * 300])

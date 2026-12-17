@@ -715,14 +715,46 @@ def _few(names, n: int = FEW) -> list[str]:
 
 def _tree_diff(cwd: Path, before: str, after: str, leave_out=()) -> str | None:
     """The text change from tree `before` to tree `after` (both from full_tree), or None when git cannot give it.
-    `leave_out`: paths kept out of it, named literally (a name may hold `*` or `[`)."""
+    `leave_out`: paths from the repository's top (as the listings name them) kept out of it. No pathspec: the two
+    trees are the whole repository whatever folder the pipeline runs in, and thousands of names would not fit on a
+    command line; the whole diff is taken and those files' sections dropped."""
     from .workspace import _git
-    spec = ["--", ".", *(f":(exclude,literal){f}" for f in leave_out)] if leave_out else []
     try:
-        rc, text = _git(cwd, "diff", "--no-color", "--no-renames", "--no-ext-diff", before, after, *spec)
+        rc, text = _git(cwd, "-c", "core.quotePath=false", "diff", "--no-color", "--no-renames", "--no-ext-diff",
+                        before, after)
     except OSError:
         return None
-    return text if rc == 0 else None
+    if rc != 0:
+        return None
+    if not leave_out:
+        return text
+    drop = set()
+    for f in leave_out:
+        drop.add(f"diff --git a/{f} b/{f}")
+        q = _c_quote(f)
+        drop.add(f'diff --git "a/{q}" "b/{q}"')
+    keep, on = [], True
+    for line in text.split("\n"):
+        if line.startswith("diff --git "):
+            on = line not in drop
+        if on:
+            keep.append(line)
+    return "\n".join(keep)
+
+
+def _c_quote(name: str) -> str:
+    """A path as git quotes it in a diff header with core.quotePath=false (C style: backslash, quote, controls)."""
+    out = []
+    for ch in name:
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif ch in "\a\b\t\n\v\f\r":
+            out.append("\\" + "abtnvfr"["\a\b\t\n\v\f\r".index(ch)])
+        elif ord(ch) < 0x20 or ord(ch) == 0x7f:
+            out.append(f"\\{ord(ch):03o}")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def _drop_listings(folder: Path) -> None:
@@ -969,7 +1001,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                 out["look_at"] = said + [
                     f"{name}: these files cannot be told apart as the {name} stage's or yours (its ccx was cut off "
                     f"before it wrote down how its run left them), please look at them: {', '.join(_few(got['unclear']))}"]
-        both = sorted(set(got["touched"]) & set(got["hand"]))
+        both = sorted(set(got["own"]) & set(got["hand"]))      # still differs from the start: undo would matter
         if both:
             row["undo_note"] = (f"also edited by hand: {', '.join(_few(both))}. `ccx undo` leaves such a file as it "
                                 "is (it changed after the run ended) and says so in its preview: take the stage's part "
@@ -1046,8 +1078,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             diff = _tree_diff(cwd, first, rs["tree"], sorted(only_hand)) if first and rs.get("tree") else None
             if diff is None:
                 diff = _diff(p, build, failed=failed)
-                said = ("(the change could not be counted from the build stage's first start: git no longer has how "
-                        f"the tree was then. What is shown starts at run {build.get('run_id')}, and may hold files "
+                said = ("(git could not give the change from the build stage's first start (that snapshot may be "
+                        f"gone, or git failed). What is shown starts at run {build.get('run_id')}, and may hold files "
                         "edited by hand: open the files)\n")
         else:
             diff = _diff(p, build, failed=failed)
