@@ -52,6 +52,16 @@ def section7(file: str) -> str:
     return re.split(r"\r?\n## 7\.", text("project-manager", file), maxsplit=1)[1]
 
 
+class TestScriptPath(unittest.TestCase):
+    def test_the_split_script_is_where_the_skill_says(self):
+        """A real lead ran `find /` and used a stale copy (#1302)."""
+        for file, word in (("SKILL.md", "don't search the disk"), ("README.zh.md", "不要在硬盘上搜")):
+            body = text("project-manager", file)
+            self.assertIn("../task-split", body, file)
+            self.assertIn(word, body, file)
+        self.assertTrue((SKILLS / "project-manager" / ".." / "task-split" / "scripts" / "split_plan.py").is_file())
+
+
 class TestDescriptions(unittest.TestCase):
     def test_project_manager_is_the_entry_for_split_and_do(self):
         d = desc("project-manager")
