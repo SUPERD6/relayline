@@ -162,7 +162,9 @@ class TestHolderGone(LockEnv):
             out = json.loads(r.stdout)
             return "busy" not in out
         self.assertTrue(wait_for(landed), out)
-        self.assertEqual([x["id"] for x in out["accepted"]], [q2], out)
+        # #1229: not held up by the lock any more, but stopped by the merge the killed one left unchecked
+        self.assertEqual(out["accepted"], [], out)
+        self.assertEqual(out["unfinished"]["id"], q1, out)
         gate.write_text("go")
 
     def test_a_process_id_in_the_note_is_not_taken_for_a_holder(self):
