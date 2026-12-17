@@ -87,15 +87,23 @@ asked later, so no two wait for each other, and the place goes when the waiting 
   not call it free and does not stall on it. For an unreadable start time the message names the claim file: delete it
   if that ccx has ended. A piece that names what it uses, started beside pieces that name nothing, gets one `unknown`
   line on its own receipt ("N other pieces going at the same time did not say what they use"); two undeclared pieces
-  get nothing. A sub-agent started from a piece that holds the port is told at once that it would wait for itself, and
-  goes on.
+  get nothing.
+- A held piece is asked about again every few seconds, also while other pieces of the same run are going (with
+  `ccx q run --lanes` a round runs to its end first; held pieces give up their place when the round starts).
 - `ccx q run` and `ccx batch` stop waiting after 2 hours of waiting added up. What did not start stays as it was and is
   said so (`gave_up`; with `--once` a held piece is not started and not waited for, the receipt says to run `ccx q run`
-  again). Left-over records are removed when read: certainly-over ones and `.tmp` files after 1 day; unreadable ones
-  and ones from another machine (whose process cannot be asked) after 7 days; one whose process is still there never.
+  again). `ccx batch` keeps the plan's order in its results, lists the tasks it did not run and exits 2; `ccx q run`
+  exits as it always did (the two differ, as before). Left-over records are removed when read: a claim whose piece is
+  certainly over at once; `.tmp` files after 1 day; unreadable ones and ones from another machine (whose process
+  cannot be asked) after 7 days; one whose process is still there never.
+- Only `port:`, `db:` and `file:` are known; `dir:` is not (write a folder as `file:<its path>`: only the very same
+  path counts, a folder and a file inside it are two things). The error says how to write it.
 - Not done: two worktrees of one repository writing the same file (a worktree is there to keep writers apart; the
   clash is settled when merging); same-GPU or same-quota-pool checks.
-- Limits: `ccx batch --lanes` / `--merge` do not apply `uses` yet; with `--lanes`, `ccx q run` takes the claims of a
+- Limits: on macOS ccx cannot read when a process started, so a claim made there is `unknown` and holds nothing
+  across folders (inside one queue the rule works); a sub-agent that may itself start work (`max_depth` above 1) and
+  needs what its parent holds waits for it until the 2 hours end (by default a sub-agent cannot start work);
+  `ccx batch --lanes` / `--merge` do not apply `uses` yet; with `--lanes`, `ccx q run` takes the claims of a
   whole round at once although a lane runs its pieces one after another, so a later piece holds its port early; on macOS
   (case-insensitive file system, no case folding here) `file:A.py` and `file:a.py` count as two things.
 - Effect on real work: Unknown (fake CLIs only).

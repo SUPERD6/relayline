@@ -6,6 +6,8 @@ another folder" is a claim file written by hand with another session id and the 
 process this test started (and ends itself): ccx never ends it. No test waits a fixed time: the pause between two
 looks is replaced by a function that ends the holder, so a wait that never ends fails by raising."""
 import argparse
+import contextlib
+import io
 import json
 import os
 import socket
@@ -189,10 +191,8 @@ class TestAcrossFolders(Holder):
         got = resources.acquire(self.p, self.work, "q7", resources.keys(["port:3001", "db:other"], self.work))
         self.assertEqual((got["holders"], got["unknown"]), ([], []))
         self.assertTrue((resources._dir(self.p) / f"{got['key']}.json").exists())
-        self.assertIn(got["key"], os.environ[resources.HOLDS])
         resources.release(self.p, got["key"])
         self.assertFalse((resources._dir(self.p) / f"{got['key']}.json").exists())
-        self.assertNotIn(got["key"], os.environ.get(resources.HOLDS, ""))
 
     def test_a_going_claim_holds_whatever_its_time(self):
         self.claim("q1", ["port:3000"], ts=time.time() + 3600)       # the lock orders the asking: it is going, so it holds
@@ -215,7 +215,6 @@ class TestAcrossFolders(Holder):
         self.claim("q1", wanted, pid=helper.pid, run="20260101-000000-aaaa")
         helper.kill()
         helper.wait(timeout=30)                                      # the ccx that made the claim is gone
-        self.assertEqual(resources.holders(self.p, wanted)["holders"], [])           # nothing else is going
         d = self.hub / "ccx" / "runs" / "20260101-000001-bbbb"
         d.mkdir(parents=True)
         (d / "run.json").write_text(json.dumps({"run_id": d.name, "state": "running", "ccx_pid": os.getpid(),
@@ -227,7 +226,7 @@ class TestAcrossFolders(Holder):
         wanted = ["port:3000"]
         by_file = self.claim("q1", wanted)                           # it ended: its claim is gone
         by_file.unlink()
-        self.assertEqual(resources.holders(self.p, wanted), {"holders": [], "self": [], "unknown": []})
+        self.assertEqual(resources.holders(self.p, wanted), {"holders": [], "unknown": []})
         for state in ("failed", "stopped", "interrupted"):
             with self.subTest(state=state):
                 helper = self.helper()
@@ -242,7 +241,7 @@ class TestAcrossFolders(Holder):
         dead.kill()                                                  # the helper this test started, by its own handle
         dead.wait(timeout=30)
         self.assertEqual(resources.holders(self.p, ["port:4000"])["holders"], [])
-        self.assertTrue(f.exists())                                  # read-only: a fresh claim is never removed
+        self.assertFalse(f.exists())                                 # certainly over: removed when found
 
     def test_what_cannot_be_told_is_said_and_never_blocks(self):
         wanted = ["port:3000"]
@@ -410,14 +409,82 @@ class TestLine(Holder):
         resources.holders(self.p, ["port:1"])
         self.assertTrue(young.exists())
 
-    def test_a_claim_of_the_outer_piece_is_its_own_not_a_wait(self):
-        """#1267 P5: a sub-agent started from a piece that holds the port is told it is waiting for itself."""
-        self.claim("q1", ["port:3000"], key="outer-key")
-        with mock.patch.dict(os.environ, {resources.HOLDS: "outer-key"}):
+    def test_taking_a_claim_writes_nothing_into_the_process_environment(self):
+        """#1267 round 3: the environment is copied into every sub-agent this process starts, a sibling's included;
+        a claim key put there made a sibling's helper take other pieces' claims for its own."""
+        before = dict(os.environ)
+        got = resources.acquire(self.p, self.work, "q7", ["port:3000"])
+        self.assertIsNotNone(got["key"])
+        self.assertEqual(dict(os.environ), before)
+        resources.release(self.p, got["key"])
+        self.assertEqual(dict(os.environ), before)
+
+    def test_a_claim_is_waited_for_even_by_a_process_that_knows_nothing_of_who_made_it(self):
+        self.claim("q1", ["port:3000"], key="whoever")
+        got = resources.acquire(self.p, self.work, "q7", ["port:3000"])
+        self.assertIsNone(got["key"])
+        self.assertEqual([h["item"] for h in got["holders"]], ["q1"])
+        self.assertEqual(got["unknown"], [])
+
+    def test_the_claims_are_read_and_judged_in_one_step_but_the_run_records_are_read_before_it(self):
+        """#1267 round 3: the lock is held for reading claims only; the run records (many, slow) are read before it."""
+        helper = self.helper()
+        self.run_record("20260101-000000-aaaa", "finished", ccx_pid=helper.pid)
+        self.claim("q1", ["port:3000"], pid=helper.pid, run="20260101-000000-aaaa")
+        helper.kill()
+        helper.wait(timeout=30)
+        seen = []
+        real = resources._chain
+
+        def spy(p, run):
+            try:
+                f = resources.oslock.take(resources._dir(self.p) / ".lock", 0.0, RuntimeError)
+            except RuntimeError:
+                seen.append("under the lock")
+            else:
+                resources.oslock.let_go(f)
+                seen.append("free")
+            return real(p, run)
+
+        with mock.patch.object(resources, "_chain", spy):
             got = resources.acquire(self.p, self.work, "q7", ["port:3000"])
         self.assertIsNotNone(got["key"])
-        self.assertEqual(got["holders"], [])
-        self.assertEqual([h["item"] for h in got["self"]], ["q1"])
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {"free"})
+
+    def test_a_claim_certainly_over_is_removed_when_it_is_found(self):
+        helper = self.helper()
+        f = self.claim("q1", ["port:3000"], pid=helper.pid)
+        helper.kill()
+        helper.wait(timeout=30)
+        self.assertEqual(resources.holders(self.p, ["port:3000"])["holders"], [])
+        self.assertFalse(f.exists())                                  # not left for a day
+
+    def test_a_thousand_run_records_do_not_stretch_the_time_the_lock_is_kept(self):
+        helper = self.helper()
+        self.run_record("20260101-000000-aaaa", "finished", ccx_pid=helper.pid)
+        for i in range(1000):
+            self.run_record(f"20260102-{i:06d}-bbbb", "finished")
+        self.claim("q1", ["port:3000"], pid=helper.pid, run="20260101-000000-aaaa")
+        helper.kill()
+        helper.wait(timeout=30)
+        spans = []
+        real = resources._locked
+
+        @contextlib.contextmanager
+        def timed(p):
+            with real(p) as why:
+                t0 = time.monotonic()
+                try:
+                    yield why
+                finally:
+                    spans.append(time.monotonic() - t0)
+
+        with mock.patch.object(resources, "_locked", timed):
+            got = resources.acquire(self.p, self.work, "q7", ["port:3000"])
+        self.assertIsNotNone(got["key"])
+        print(f"\nlock kept {spans[0] * 1000:.1f} ms with 1001 run records", file=sys.stderr)
+        self.assertLess(spans[0], 0.5)
 
 
 class Loop(Holder):
@@ -528,7 +595,7 @@ class TestRunLoop(Loop):
                 done, stop, report = self.drive(end_it)
                 self.assertEqual([r["id"] for r in done], [b])
                 self.assertEqual(self.pauses, 1)                        # it did wait (a finished run is not the end)
-                f.unlink()
+                f.unlink(missing_ok=True)
 
     def test_a_holder_that_never_ends_is_not_waited_for_forever(self):
         (b,) = self.add((["port:3000"], None))
@@ -545,6 +612,33 @@ class TestRunLoop(Loop):
         self.assertIn("not started", then)
         self.assertNotIn("still waiting", then)
         self.assertNotIn("by itself", json.dumps(out))
+
+    def test_a_held_piece_asks_again_while_other_pieces_are_still_running(self):
+        """#1267 round 3: the holder in another folder left while a local piece was still running; the held piece
+        used to be asked about again only when that local piece ended."""
+        a, b = self.add((None, None), (["port:3000"], None))
+        f = self.claim("q1", ["port:3000"])
+        self.gates[a] = b                                              # a ends only once b has started
+        threading.Timer(0.3, f.unlink).start()
+        with mock.patch.object(resources, "POLL", 0.05):
+            done, stop, report = self.drive()
+        self.assertEqual(sorted(r["id"] for r in done), [a, b])
+
+    def test_a_held_piece_gives_up_its_place_once_the_round_starts_with_lanes(self):
+        a, b = self.add((None, None), (["port:3000"], None))
+        self.claim("q1", ["port:3000"])
+        seen = []
+        real = self.fake_one
+
+        def look(it, *args, **kw):
+            seen.append([c for c in resources._dir(self.p).glob("*.json")
+                         if json.loads(c.read_text(encoding="utf-8"))["session"] == resources.SESSION])
+            return real(it, *args, **kw)
+
+        self.fake_one = look
+        done, stop, report = self.drive(lambda: None, lanes=True, once=True)
+        self.assertEqual([r["id"] for r in done], [a])
+        self.assertEqual(seen, [[]])                                   # b does not sit in the line while a runs
 
     def test_the_two_hours_are_waiting_added_up_not_the_clock_since_the_first_wait(self):
         report = resources.Report("t")
@@ -701,13 +795,23 @@ class TestBatch(Holder):
         self.assertEqual([c for c in resources._dir(self.p).glob("*.json")
                           if json.loads(c.read_text(encoding="utf-8"))["session"] == resources.SESSION], [])
 
-    def test_a_task_started_from_the_outer_piece_is_not_made_to_wait_for_it(self):
-        self.claim("q1", ["port:3000"], key="outer")
-        with mock.patch.dict(os.environ, {resources.HOLDS: "outer"}):
-            recs, clash = self.drive([{"id": "a", "uses": ["port:3000"]}], lambda r: {"run_id": r.label})
-        self.assertEqual(recs, [{"run_id": "a"}])
-        self.assertIn("outer piece", clash["unknown"]["a"]["why"][0])
-        self.assertNotIn("waited", clash)
+    def test_batch_receipt_keeps_the_plan_order_when_the_first_task_did_not_run(self):
+        from ccx import cli
+        self.claim("q1", ["port:3000"])
+        plan = {"tasks": [{"id": "a", "to": "codex", "tier": "T1", "mode": "read", "brief": "look at a",
+                           "uses": ["port:3000"]},
+                          {"id": "b", "to": "codex", "tier": "T1", "mode": "read", "brief": "look at b"}]}
+        f = self.work / "plan.json"
+        f.write_text(json.dumps(plan), encoding="utf-8")
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(resources, "WAIT_MAX", -1), \
+                mock.patch.object(resources, "pause", self.boom), contextlib.redirect_stdout(buf):
+            code = cli.main(["batch", str(f), "--from", "claude"])
+        out = json.loads(buf.getvalue())
+        self.assertEqual(code, 2)
+        self.assertEqual([r.get("label") or r.get("id") for r in out["results"]][0], "a")
+        self.assertIn("skipped", out["results"][0])
+        self.assertEqual(len(out["results"]), 2)
 
     def test_a_declared_task_beside_an_undeclared_one_says_so(self):
         recs, clash = self.drive([{"id": "a", "uses": ["port:3000"]}, {"id": "b"}], lambda r: {"run_id": r.label})
@@ -782,7 +886,10 @@ class TestEndToEnd(QEnv):
         proc = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "q", "run"], cwd=self.work, env=self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
-        said = proc.stderr.readline()                                   # blocks until it says it waits
+        timer = threading.Timer(60, proc.kill)                          # no hang when it never says anything
+        timer.start()
+        self.addCleanup(timer.cancel)
+        said = proc.stderr.readline()                                   # until it says it waits
         self.assertIn(f"{ids['a']} waits for q1", said)
         self.assertIn("port:3000", said)
         self.assertIn("starts by itself", said)
@@ -795,7 +902,7 @@ class TestEndToEnd(QEnv):
         out = json.loads(out)
         self.assertEqual([(r["id"], r["status"]) for r in out["results"]], [(ids["a"], "done")])
         self.assertEqual(out["resource_clash"]["waited"][ids["a"]]["then"], "started")
-        self.assertTrue(claim.exists())                                 # the other's file: never removed fresh
+        self.assertFalse(claim.exists())                                # its process is gone: the file went with it
 
     def test_batch_same_uses_runs_in_order_and_the_receipt_says_so(self):
         plan = {"tasks": [{"id": "a", "to": "codex", "tier": "T1", "mode": "read", "brief": "look at a",

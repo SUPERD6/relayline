@@ -1183,8 +1183,8 @@ def cmd_batch(a) -> int:
         with ThreadPoolExecutor(max_workers=threads) as ex:
             recs = list(ex.map(lambda r: run(r, p), reqs))
     unrun = [r for r in recs if "run_id" not in r and r.get("skipped")]   # #1259: waited too long for a held resource
+    results = [rec if rec in unrun else compact(rec, cfg) for rec in recs]       # the plan's order
     recs = [r for r in recs if r not in unrun]
-    results = [compact(rec, cfg) for rec in recs] + unrun
     _out({"results": results, "do_yourself": skipped, **extra})
     return 0 if all(exit_ok(rec) for rec in recs) and not unrun else 2
 

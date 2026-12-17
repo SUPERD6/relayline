@@ -25,7 +25,6 @@ import os
 import re
 import socket
 import sys
-import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -42,7 +41,6 @@ LOCK_WAIT = 5.0                     # seconds to get the claims lock before sayi
 GONE_DAYS = 1                       # a claim whose process is certainly gone, or a left `.tmp`, is removed after this
 UNSURE_DAYS = 7                     # a claim that cannot be read, or is from another machine (its process cannot be
                                     # asked), is removed after this; one whose process cannot be told is never removed
-HOLDS = "CCX_HOLDS"                 # claim keys this process holds: a sub-agent it starts inherits them (self-wait)
 
 KINDS = ("port", "db", "file")
 HOW = ("write a resource as port:3000, db:<name or file path> or file:<path> (a port is a number from 1 to 65535; "
@@ -139,21 +137,6 @@ def _locked(p):
         oslock.let_go(f)
 
 
-_G = threading.Lock()
-
-
-def _hold_env(key: str, on: bool) -> None:
-    """Note in this process's environment which claims it holds: a sub-agent it starts inherits it and so can tell
-    that a claim it meets is its own outer piece's."""
-    with _G:
-        have = {k for k in os.environ.get(HOLDS, "").split(",") if k}
-        (have.add if on else have.discard)(key)
-        if have:
-            os.environ[HOLDS] = ",".join(sorted(have))
-        else:
-            os.environ.pop(HOLDS, None)
-
-
 def _chain(p, run: str) -> bool | None:
     """Is the run (or a later run on it: a review's fix round, a retry, a resume) still going? None: a record that
     might belong to the chain cannot be read."""
@@ -181,7 +164,41 @@ def _chain(p, run: str) -> bool | None:
     return None if unreadable else False
 
 
-def _state(p, c: dict, f: Path) -> tuple[str, str]:
+def _gone_process(c: dict) -> bool:
+    """Is the process that made this claim certainly not the one running now (on this machine)?"""
+    pid = c.get("pid")
+    if c.get("host") != socket.gethostname() or type(pid) is not int or pid <= 0:
+        return False
+    if not pid_alive(pid):
+        return True
+    from .recover import _start_matches
+    return _start_matches(c.get("start"), proc_start(pid)) is False
+
+
+def _chains(p) -> dict:
+    """{run id: _chain(...)} for the claims whose process is gone: reading the run records is the slow part, so it is
+    done before the lock is taken, not under it (a claim whose process is gone does not come back)."""
+    out: dict = {}
+    d = _dir(p)
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return out
+    for n in names:
+        if not n.endswith(".json"):
+            continue
+        try:
+            c = json.loads((d / n).read_text(encoding="utf-8"))
+            run = c.get("run")
+            if isinstance(c, dict) and c.get("session") != SESSION and isinstance(run, str) and run \
+                    and Path(run).name == run and run not in out and _gone_process(c):
+                out[run] = _chain(p, run)
+        except (OSError, ValueError, AttributeError):
+            continue
+    return out
+
+
+def _state(p, c: dict, f: Path, chains: dict | None = None) -> tuple[str, str]:
     """("live" | "gone" | "unknown", why) for a claim: the process that made it first, the run records only when that
     process is gone."""
     host = c.get("host")
@@ -203,7 +220,7 @@ def _state(p, c: dict, f: Path) -> tuple[str, str]:
         why = f"process {pid} is gone"
     run = c.get("run")
     if isinstance(run, str) and run and Path(run).name == run:
-        going = _chain(p, run)
+        going = chains[run] if chains is not None and run in chains else _chain(p, run)
         if going:
             return "live", ""
         if going is None:
@@ -226,13 +243,12 @@ def _tidy(f: Path, days: float) -> None:
             pass
 
 
-def holders(p, wanted: list[str], waiting_before: tuple | None = None) -> dict:
-    """Who holds any of `wanted` now: {"holders": [{item, project, run, resources, pid, waiting}], "self": [...],
-    "unknown": [why]}. A going claim always holds. A waiting record holds only when `waiting_before` = (time, key) is
-    given and it asked earlier. `self`: claims of an outer piece of this very process tree (they never hold). Reads
-    files only; ends nothing; removes only what is certainly over and old (GONE_DAYS) or cannot be told and old
-    (UNSURE_DAYS)."""
-    out: dict = {"holders": [], "self": [], "unknown": []}
+def holders(p, wanted: list[str], waiting_before: tuple | None = None, chains: dict | None = None) -> dict:
+    """Who holds any of `wanted` now: {"holders": [{item, project, run, resources, pid, waiting}], "unknown": [why]}.
+    A going claim always holds. A waiting record holds only when `waiting_before` = (time, key) is given and it asked
+    earlier. Ends nothing; removes a claim file only when its piece is certainly over (at once), a left `.tmp`
+    (GONE_DAYS), or one that cannot be read / is from another machine and is old (UNSURE_DAYS)."""
+    out: dict = {"holders": [], "unknown": []}
     d = _dir(p)
     try:
         names = sorted(n for n in os.listdir(d) if n != ".lock")
@@ -241,7 +257,6 @@ def holders(p, wanted: list[str], waiting_before: tuple | None = None) -> dict:
     except OSError as e:
         out["unknown"].append(f"the claims folder cannot be read ({type(e).__name__})")
         return out
-    mine = {k for k in os.environ.get(HOLDS, "").split(",") if k}
     for n in names:
         f = d / n
         if n.endswith(".tmp"):
@@ -262,17 +277,19 @@ def holders(p, wanted: list[str], waiting_before: tuple | None = None) -> dict:
             continue
         if waiting and not (waiting_before and (ts, n[:-5]) < waiting_before):
             continue
-        state, why = _state(p, c, f)
+        state, why = _state(p, c, f, chains)
         if state == "live":
-            row = {"item": c.get("item"), "project": c.get("root"), "run": c.get("run"), "resources": theirs,
-                   "pid": c.get("pid"), "waiting": waiting}
-            out["self" if c.get("key") in mine else "holders"].append(row)
+            out["holders"].append({"item": c.get("item"), "project": c.get("root"), "run": c.get("run"),
+                                   "resources": theirs, "pid": c.get("pid"), "waiting": waiting})
         elif state == "unknown":
             out["unknown"].append(f"{c.get('item') or n} ({', '.join(theirs)}): {why}")
             if c.get("host") != socket.gethostname():
                 _tidy(f, UNSURE_DAYS)
         else:
-            _tidy(f, GONE_DAYS)
+            try:
+                f.unlink()                          # its piece is certainly over: nothing is left to wait for
+            except OSError:
+                pass
     return out
 
 
@@ -281,12 +298,14 @@ def _key(root, item_id: str) -> str:
 
 
 def acquire(p, root, item_id: str, wanted: list[str]) -> dict:
-    """Take `wanted` for a piece about to start: {"key": claim key or None, "holders": [...], "self": [...],
-    "unknown": [...]}. Reading the others, deciding and writing one's own record are one step under the claims lock.
+    """Take `wanted` for a piece about to start: {"key": claim key or None, "holders": [...], "unknown": [...]}.
+    Reading the others, deciding and writing one's own record are one step under the claims lock (the slow part,
+    the run records of claims whose process is gone, is read before it).
     A piece that has to wait leaves a waiting record that keeps the time it first asked (asking again does not move
     it), so a later piece cannot get in front of it; when it can go, the record becomes its claim."""
     key = _key(root, item_id)
     f = _dir(p) / f"{key}.json"
+    chains = _chains(p)
     with _locked(p) as why:
         first = time.time()
         try:
@@ -295,7 +314,7 @@ def acquire(p, root, item_id: str, wanted: list[str]) -> dict:
                 first = float(old["ts"])
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
-        got = holders(p, wanted, waiting_before=(first, key))
+        got = holders(p, wanted, waiting_before=(first, key), chains=chains)
         c = {"key": key, "session": SESSION, "pid": os.getpid(), "start": proc_start(os.getpid()),
              "host": socket.gethostname(), "root": str(root), "item": item_id, "uses": wanted, "ts": first,
              "run": None, "state": "waiting" if got["holders"] else "active"}
@@ -309,7 +328,6 @@ def acquire(p, root, item_id: str, wanted: list[str]) -> dict:
                               "at once, and ccx cannot promise otherwise")
     if got["holders"]:
         return {**got, "key": None}
-    _hold_env(key, True)
     return {**got, "key": key}
 
 
@@ -329,7 +347,6 @@ def attach(p, key: str | None, run_id: str) -> None:
 def release(p, key: str | None) -> None:
     if not key:
         return
-    _hold_env(key, False)
     try:
         (_dir(p) / f"{key}.json").unlink()
     except OSError:
@@ -388,15 +405,6 @@ class Report:
         if why not in self.unknown.setdefault(item, []):
             self.unknown[item].append(why)
 
-    def inside(self, item: str, found: list[dict]) -> None:
-        """A claim of an outer piece of this very run tree: waiting for it would never end, so it is said and the
-        piece goes on."""
-        for h in found:
-            self.unsure(item, f"{who(h)} holds {', '.join(h['resources'])} and is the outer piece this one was started "
-                        "from: it was started without waiting (waiting for itself would never end)")
-        print(f"{self.label}: {item} needs {', '.join(r for h in found for r in h['resources'])}, which the piece that "
-              "started it holds: not waiting for itself", file=sys.stderr, flush=True)
-
     def peers(self, item: str, n: int) -> None:
         """This piece names what it uses and `n` pieces going at the same time do not."""
         if n:
@@ -411,6 +419,12 @@ class Report:
         pause()
         self.waited_s += time.monotonic() - t0
         return True
+
+    def tick(self, seconds: float) -> bool:
+        """Count `seconds` of waiting that was spent on something else (a local piece ran meanwhile); False when
+        the waiting added up is over WAIT_MAX."""
+        self.waited_s += seconds
+        return self.waited_s <= WAIT_MAX
 
     def out(self, started=lambda item: True) -> dict:
         """The `resource_clash` field: {} when there is nothing to say."""
@@ -483,7 +497,7 @@ def run_gated(p, tasks: list[dict], reqs: list, run_one, width: int) -> tuple[li
     try:
         with ThreadPoolExecutor(max_workers=max(1, width)) as ex:
             while pending or live:
-                claimed, held_back = [], []
+                claimed, held_back, foreign = [], [], False
                 for i in list(pending):
                     if len(live) + len(claimed) >= width:
                         break
@@ -499,10 +513,9 @@ def run_gated(p, tasks: list[dict], reqs: list, run_one, width: int) -> tuple[li
                         got = acquire(p, tasks[i].get("cwd") or os.getcwd(), ids[i], wanted[i])
                         for why in got["unknown"]:
                             report.unsure(ids[i], why)
-                        if got["self"]:
-                            report.inside(ids[i], got["self"])
                         if got["holders"]:
                             report.hold(ids[i], got["holders"], other_process=True)
+                            foreign = True
                             held_back.append(i)
                             continue
                         claimed.append((i, got["key"]))
@@ -523,9 +536,17 @@ def run_gated(p, tasks: list[dict], reqs: list, run_one, width: int) -> tuple[li
                                        "skipped": f"waited {WAIT_MAX // 3600} h for a run that is still going: not run"}
                         pending = []
                     continue
-                done, _ = wait(list(live), return_when=FIRST_COMPLETED)
+                # a task held by another folder is asked about again every POLL seconds, not only when one of ours ends
+                t0 = time.monotonic()
+                done, _ = wait(list(live), timeout=POLL if foreign else None, return_when=FIRST_COMPLETED)
                 for f in done:
                     recs[live.pop(f)] = f.result()
+                if foreign and not report.tick(time.monotonic() - t0):
+                    report.gave_up = [ids[i] for i in pending]
+                    for i in pending:
+                        recs[i] = {"label": ids[i], "ok": False,
+                                   "skipped": f"waited {WAIT_MAX // 3600} h for a run that is still going: not run"}
+                    pending = []
     finally:
         drop_waiting(p)
     return recs, report.out(lambda item: item not in report.gave_up)

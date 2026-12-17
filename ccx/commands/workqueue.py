@@ -635,8 +635,6 @@ def _may_start(p, root: Path, it: dict, report, held: dict, wait: bool = True) -
     got = resources.acquire(p, root, it["id"], mine)
     for why in got["unknown"]:
         report.unsure(it["id"], why)
-    if got["self"]:
-        report.inside(it["id"], got["self"])
     if got["holders"]:
         held[it["id"]] = got["holders"]
         report.hold(it["id"], got["holders"], other_process=True, will_wait=wait)
@@ -691,6 +689,8 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
                 report.gave_up = sorted(held)
             return None
         started.update(it["id"] for it in batch)
+        if held:
+            resources.drop_waiting(p)      # a round runs to its end before anyone is asked again: no place held meanwhile
         tree = _place(root, [it["id"] for it in batch if _writer(it)], {}, st)
 
         def step(it, warm):
@@ -771,7 +771,14 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         continue
                     report.gave_up = sorted(held)
                 return stop
-            fin, _ = wait(list(live), return_when=FIRST_COMPLETED)
+            # a piece held by another folder is asked about again every POLL seconds, not only when one of ours ends
+            t0 = time.monotonic()
+            fin, _ = wait(list(live), timeout=resources.POLL if held and stop is None and not a.once else None,
+                          return_when=FIRST_COMPLETED)
+            if held and not fin and not a.once and not report.tick(time.monotonic() - t0):
+                report.gave_up = sorted(held)         # the line is given up: no one is asked for these again
+                started.update(held)
+                resources.drop_waiting(p)
             for fu in fin:
                 _, got, _ = live.pop(fu)
                 done.append(fu.result())
