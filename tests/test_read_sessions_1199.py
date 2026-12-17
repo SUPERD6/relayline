@@ -63,7 +63,13 @@ def _events(since, exclude, home=None, skipped=None, unread=None, compressed=Fal
     return out, []
 
 
-FAKE = Sessions(find=_find, read=_read, events=_events, session_id=lambda f: f.stem)
+def _stream_floor(stdout):
+    """Its stream says `spent IN` lines as it goes: a stopped run spent at least the last one."""
+    seen = [int(x.split()[1]) for x in stdout.splitlines() if x.startswith("spent ")]
+    return {"input_tokens": seen[-1], "output_tokens": 0} if seen else {}
+
+
+FAKE = Sessions(find=_find, read=_read, events=_events, session_id=lambda f: f.stem, stream_floor=_stream_floor)
 
 
 @pytest.fixture
@@ -133,6 +139,18 @@ def test_memory_suggestions_read_it_too(fake_tool, monkeypatch):
     monkeypatch.setattr(memsuggest, "gather", lambda d, path, limit=8: seen.append(d) or [])
     memsuggest.from_session(paths(), TOOL, Path(os.environ["FAKE_SESSIONS"]) / "s-1.log")
     assert seen and seen[0]["users"] == ["please add a retry to the upload"]      # read by FAKE, not another format
+
+
+def test_a_stopped_runs_floor_is_read_from_its_own_stream(fake_tool):
+    """A stopped run whose conversation cannot be read: the floor comes from the tool's own reader (#1240's
+    stream_floor), Claude Code's as before, nothing for a tool without one."""
+    from ccx import recover
+    assert recover.stream_floor(TOOL, "starting\nspent 900\nspent 1200\n") == {"input_tokens": 1200, "output_tokens": 0}
+    assert recover.stream_floor("dsh", "spent 900\n") == {}
+    line = json.dumps({"type": "assistant", "message": {"id": "m1", "usage": {"input_tokens": 7,
+                       "cache_read_input_tokens": 50, "output_tokens": 1}}})
+    got = recover.stream_floor("claude", line)
+    assert got.get("input_tokens") == 7 and got.get("output_tokens") == 0
 
 
 def test_a_tool_whose_sessions_are_not_read_is_said_so_not_zero(tmp_path):

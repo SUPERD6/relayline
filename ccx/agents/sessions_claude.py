@@ -36,5 +36,10 @@ def _latest_user(path):
     return latest_claude(path)
 
 
+def _stream_floor(stdout):
+    from ..recover import claude_stream_floor
+    return claude_stream_floor(stdout)
+
+
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_file=_session_file, last_turn=_last_turn,
-                    latest_user=_latest_user, session_id=lambda f: f.stem)
+                    latest_user=_latest_user, session_id=lambda f: f.stem, stream_floor=_stream_floor)

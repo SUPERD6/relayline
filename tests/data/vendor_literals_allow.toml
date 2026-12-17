@@ -824,9 +824,3 @@ file = "ccx/usage.py"
 code = '''('codex', f) not in memo'''
 kind = "own"
 why = "inside codex_events, Codex's own rollout reader (its memo key)"
-
-[[allow]]
-file = "ccx/recover.py"
-code = '''cli != 'claude''''
-kind = "step4"
-why = "a stopped attempt's usage floor read from its stream: only Claude Code's stream has usage before the end (stream_floor, #1240; listed ahead of its merge); step 4"
