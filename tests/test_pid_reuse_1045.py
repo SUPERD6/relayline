@@ -4,6 +4,7 @@ process that was recorded as `ccx_start`); `ccx stop` ends `pid` only if it is s
 "readable and different" counts as reused: everything unreadable is "still there". Fake records and plain Python
 processes started here (and ended here, by pid); no real CLI."""
 import contextlib
+import ctypes  # noqa: F401 — loaded before a test says this is another system
 import json
 import os
 import socket
@@ -29,6 +30,9 @@ SLEEP = [sys.executable, "-c", "import time; time.sleep(120)"]
 def other(token: str) -> str:
     """A token of the same kind that is not `token` (the last number moved)."""
     head, _, last = token.rpartition(":")
+    if head == "mac":
+        sec, _, usec = last.partition(".")
+        return f"mac:{int(sec) + 1}.{usec}"
     return f"{head}:{int(last) + 1}"
 
 
@@ -66,6 +70,28 @@ class TestProcStart(unittest.TestCase):
             child.kill()
             child.wait()
         self.assertIsNone(runners.proc_start(child.pid))
+
+    @unittest.skipUnless(MAC or NIX, "a Windows process cannot turn into another program")
+    def test_a_process_that_turns_into_another_program_keeps_its_start(self):
+        """A sub-agent often starts as `env` or a shell that then becomes node: its start is read at once, and has to
+        be the same later, or ccx would take its own sub-agent for someone else's process."""
+        after = "import sys; print('b', flush=True); sys.stdin.readline()"
+        code = ("import os, sys; print('a', flush=True); os.read(0, 1); "
+                f"os.execv(sys.executable, [sys.executable, '-c', {after!r}])")
+        child = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), b"a")
+            tok = runners.proc_start(child.pid)
+            if not tok and NIX:
+                self.skipTest("/proc is not this process's own here")
+            self.assertTrue(tok)
+            child.stdin.write(b"x")
+            child.stdin.flush()
+            self.assertEqual(child.stdout.readline().strip(), b"b")       # the other program runs now
+            self.assertEqual(runners.proc_start(child.pid), tok)
+        finally:
+            child.kill()
+            child.communicate()
 
     def mac(self, pid=42, size=136, says=None, sec=1797122287, usec=1234):
         """runners.proc_start(pid) on a macOS whose libproc answers with this record."""
@@ -195,8 +221,8 @@ class TestProcStart(unittest.TestCase):
             self.assertTrue(runners.ccx_alive(rec))                                     # no host: as an old record
             self.assertFalse(runners.ccx_alive({**rec, "host": socket.gethostname()}))
 
-    def test_macos_has_no_reader_and_so_never_says_reused(self):
-        with mock.patch.object(runners.os, "name", "posix"), mock.patch.object(runners.sys, "platform", "darwin"):
+    def test_a_system_without_a_reader_never_says_reused(self):
+        with mock.patch.object(runners.os, "name", "posix"), mock.patch.object(runners.sys, "platform", "freebsd14"):
             self.assertIsNone(runners.proc_start(os.getpid()))
             self.assertTrue(runners.same_process(os.getpid(), "linux:b:1:7:5"))
 
@@ -210,7 +236,7 @@ class ReuseEnv(StopEnv):
     def need_reader(self, pid):
         tok = runners.proc_start(pid)
         if not tok:
-            self.skipTest("no start-time reader on this platform (macOS: not implemented, #1045)")
+            self.skipTest("a process start cannot be read here")
         return tok
 
     def dead_pid(self):
@@ -403,9 +429,9 @@ class TestRecordedAtStart(ReuseEnv):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         rec = self.record(json.loads(r.stdout)["run_id"])
         if runners.proc_start(os.getpid()) is None:
-            self.assertNotIn("ccx_start", rec)                              # macOS: nothing recorded, nothing broken
+            self.assertNotIn("ccx_start", rec)                              # no reader: nothing recorded, nothing broken
         else:
-            self.assertTrue(rec.get("ccx_start", "").split(":")[0] in ("nt", "linux"), rec.get("ccx_start"))
+            self.assertTrue(rec.get("ccx_start", "").split(":")[0] in ("nt", "linux", "mac"), rec.get("ccx_start"))
 
 
 if __name__ == "__main__":
