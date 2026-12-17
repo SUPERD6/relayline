@@ -153,9 +153,9 @@ for them. ccx writes down each run of a stage that changes files, from how the f
 left it (`progress.spans` in the pipeline's `pipeline.json`): what changed during a run is the stage's, what changed
 between two of its runs is yours. A run that changes nothing more after the stage had already done its work passes;
 its row on the receipt says `this_run: changed nothing more` and lists `stage_changed`, and its own run record still
-says what that run did (`no_changes`). Your files are listed as `hand_edits` and the review is told they are yours.
-A stage that had done nothing still fails, whatever you edited. If ccx itself was killed, how that run left the
-folder is not known: the files changed then are `unclear` (its or yours, nobody can tell); the stage goes on, and
+says what that run did (`no_changes`). Your files are listed as `hand_edits`; the review is told they are yours, and a file only you changed is left out of the diff it gets (one both changed stays in, named).
+A stage that had done nothing still fails, whatever you edited. Only a run that did start and whose end ccx did not see (ccx itself was killed) can leave files `unclear` (its
+or yours, nobody can tell), and only where that run's own record does not say how it left the folder; the stage goes on, and
 the receipt says to look at them (`look_at`). A file both the stage and you changed gets an `undo_note`: `ccx undo`
 leaves such a file as it is and says so in its preview, so take the stage's part back by hand. A receipt names at
 most 20 files per list and gives the rest as a count; the full lists are in `pipeline.json`

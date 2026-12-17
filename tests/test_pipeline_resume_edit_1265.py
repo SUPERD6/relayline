@@ -116,7 +116,128 @@ class TheTable(Unit):
         out = self.resume(wid, yes=True)
         self.assertEqual(out["state"], "done", out.get("why"))
         row = self.row(out, "build")
+        # the edit made after the first stop is not the stage's (the old record's stop tree held it)
+        self.assertNotIn("notes.txt", row.get("stage_changed") or row.get("changed_before_stop") or [])
         self.assertEqual((row["stage_changed"], row["hand_edits"]), (["a.py"], ["b.txt", "notes.txt"]))
+
+    # ---- second review (fff83ac3): "nobody can tell" only for a run that started and whose end ccx did not see
+
+    def test_a_run_that_never_started_leaves_no_unclear(self):
+        def act(n, rec, req):
+            if n == 1:
+                stopped(rec)
+            elif n == 2:
+                raise ValueError("refused: allowed_models")      # before its run.json: it never started
+            else:
+                nothing(rec)
+        self.act["build"] = act
+        wid = self.go()["pipeline"]
+        out = self.resume(wid, yes=True)
+        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out.get("why"))
+        self.assertIn("could not start", out["why"])
+        write(self.cwd / "notes.txt", "by hand\n")
+        out = self.resume(wid, yes=True)
+        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out.get("why"))
+        row = self.row(out, "build")
+        self.assertNotIn("unclear", row)
+        self.assertEqual(row["hand_edits"], ["notes.txt"])
+
+    def test_an_error_after_it_started_still_records_how_it_left_the_tree(self):
+        def act(n, rec, req):
+            if n == 1:
+                write(self.cwd / "a.py", "x = 2\n")
+                return OSError("the pipe broke")                 # after its run.json: it had started
+            nothing(rec)
+        self.act["build"] = act
+        out = self.go()
+        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out.get("why"))
+        write(self.cwd / "notes.txt", "by hand\n")
+        out = self.resume(out["pipeline"], yes=True)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        row = self.row(out, "build")
+        self.assertNotIn("unclear", row)
+        self.assertEqual((row["stage_changed"], row["hand_edits"]), (["a.py"], ["notes.txt"]))
+
+    def test_a_run_that_ended_unrecorded_uses_its_end_snapshot(self):
+        from ccx import workspace
+
+        def act(n, rec, req):
+            if n == 1:
+                write(self.cwd / "a.py", "x = 2\n")
+                d = self.p.runs / req["run_id"]
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "undo.json").write_text(json.dumps({"after": workspace.tree_state(self.cwd)}), encoding="utf-8")
+                return KeyboardInterrupt()                       # it ended; its ccx did not get to write that down
+        self.act["build"] = act
+        with self.assertRaises(KeyboardInterrupt):
+            self.go()
+        wid = next(self.folder("x").parent.iterdir()).name
+        write(self.cwd / "notes.txt", "by hand\n")
+        out = self.resume(wid, yes=True)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        row = self.row(out, "build")
+        self.assertNotIn("unclear", row)
+        self.assertEqual(row["hand_edits"], ["notes.txt"])
+        self.assertNotIn("look_at", out)
+
+    def test_changed_then_put_back_by_hand_is_not_its_work(self):
+        self.act["build"] = lambda n, rec, req: (write(self.cwd / "a.py", "x = 2\n"), stopped(rec)) if n == 1 \
+            else nothing(rec)
+        wid = self.go()["pipeline"]
+        write(self.cwd / "a.py", "x = 1\n")                     # put back as it was
+        out = self.resume(wid, yes=True)
+        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out.get("why"))
+
+    def test_the_review_diff_leaves_out_files_only_edited_by_hand(self):
+        self.act["build"] = lambda n, rec, req: (write(self.cwd / "a.py", "x = 2\n"), stopped(rec)) if n == 1 \
+            else nothing(rec)
+        wid = self.go()["pipeline"]
+        write(self.cwd / "notes[1].txt", "HANDTEXT\n")           # a name with a wildcard in it
+        write(self.cwd / "test_hand.py", "HANDTEST = 1\n")
+        write(self.cwd / "a.py", "x = 2\nHANDA = 1\n")
+        out = self.resume(wid, yes=True)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        brief = [b for s, b in self.briefs if s == "review"][-1]
+        self.assertNotIn("HANDTEXT", brief)
+        self.assertNotIn("HANDTEST", brief)
+        self.assertIn("+x = 2", brief)
+        self.assertIn("HANDA", brief)                            # edited by both: in the diff, and said
+        about = brief.split("## About this change")[1].split("## Answer")[0]
+        self.assertIn("notes[1].txt", about)
+        self.assertIn("test_hand.py", about)
+        self.assertIn("a.py", about)
+        self.assertNotIn("test_hand.py", brief.split("## About this change")[0])
+
+    def test_the_docs_stage_that_had_done_its_work_is_not_nothing_to_change(self):
+        out = self.cut_then("docs", lambda: write(self.cwd / "README.md", "x is 2"), kinds=("build", "docs"))
+        self.assertEqual(out["state"], "done", out.get("why"))
+        row = self.row(out, "docs")
+        self.assertNotEqual(row["headline"], "NOTHING_TO_CHANGE")
+        self.assertNotIn("nothing_to_change", row)
+
+    def test_look_at_is_said_once_per_stage(self):
+        def act(n, rec, req):
+            if n == 1:
+                write(self.cwd / "a.py", "x = 2\n")
+                return killed(rec)
+            nothing(rec)
+            if n == 2:
+                rec["result"]["status"] = rec["status"] = "blocked"
+        self.act["build"] = act
+        with self.assertRaises(KeyboardInterrupt):
+            self.go()
+        wid = next(self.folder("x").parent.iterdir()).name
+        out = self.resume(wid, yes=True)
+        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out.get("why"))
+        out = self.resume(wid, yes=True)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        self.assertEqual(len(out["look_at"]), 1, out["look_at"])
+
+    def test_a_long_file_name_is_cut(self):
+        from ccx import pipeline
+        got = pipeline._few(["d/" + "x" * 300])
+        self.assertLessEqual(len(got[0]), 121)
+        self.assertTrue(got[0].endswith("…"))
 
     def test_the_same_file_edited_by_both(self):
         out = self.cut_then("build", lambda: write(self.cwd / "a.py", "x = 2\n"), edit="a.py")
