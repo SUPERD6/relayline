@@ -115,6 +115,29 @@ def test_quota_of_a_tool_ccx_keeps_no_readings_for_is_empty_not_claudes(monkeypa
     assert quota._readings(paths(), "gemini", write_cache=False) == []
 
 
+@pytest.mark.parametrize("only", ["claude", "codex", "gemini", "dsh"])
+def test_a_quota_stop_never_switches_to_a_tool_that_is_not_installed(monkeypatch, only):
+    """With one tool installed there is no other one to continue on: none is named (it used to be Codex, or Claude
+    Code for a Codex stop, installed or not)."""
+    from vendor_combo import installed
+    from ccx.plan import other
+    installed(monkeypatch, (only,))
+    assert other(only, load_config()) is None
+
+
+def test_a_quota_stop_does_not_switch_to_a_tool_known_to_be_logged_out(monkeypatch, tmp_path):
+    from vendor_combo import installed
+    from ccx import agents, plan
+    from ccx.config import paths
+    from ccx.delegate import Request
+    installed(monkeypatch, ("claude", "codex"))
+    monkeypatch.setattr(agents, "readiness", lambda p, cfg, names=None: {
+        ag: {"installed": True, "logged_in": False if ag == "codex" else True, "ready": ag != "codex",
+             "why": f"{ag}: logged out" if ag == "codex" else ""} for ag in (names or [])})
+    req = Request(to="claude", brief="x", cwd=tmp_path, caller="claude")
+    assert plan._fallback_target(req, paths(), load_config(), {"agent": "claude", "tier": "T2"}) is None
+
+
 def test_ask_gives_no_effort_when_the_tools_tier_table_says_so():
     from ccx.commands.common import default_effort
     assert default_effort(_no_effort(load_config(), "codex"), "codex", "low") == "default"

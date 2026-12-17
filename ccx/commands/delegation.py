@@ -815,7 +815,10 @@ def cmd_task(a) -> int:
         # handed the checkpoint brief + the diff, instead of waiting
         from ..delegate import other
         to = other(last["to"], load_config(p))
-        text = (f"Continue step {nxt['n']} ({nxt['title']}) of a task another agent started and was cut off "
+        if to is None:          # no other tool installed: none is named (#1199 step 4)
+            raise ValueError(f"{last['to']} stopped on its quota and no other tool is installed to continue on: "
+                             f"wait for its quota, or continue on it with --same")
+        text =(f"Continue step {nxt['n']} ({nxt['title']}) of a task another agent started and was cut off "
                 f"by its quota. Do not redo finished steps. Look at `git diff` for work already done.\n\n{brief}")
         from .. import sessions
         if last.get("session_id") and sessions.of(last["to"]) is not None:     # its sessions are read (#1199)

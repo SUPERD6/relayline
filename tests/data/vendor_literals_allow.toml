@@ -693,12 +693,6 @@ count = 4
 
 [[allow]]
 file = "ccx/plan.py"
-code = '''caller != 'codex''''
-kind = "step4"
-why = "plan.py is changed in step 4 (#1199 plan, part 1: a list like agents.NAMES, and the default other side)"
-
-[[allow]]
-file = "ccx/plan.py"
 code = '''spec['agent'] in ('codex', 'claude', 'gemini', 'dsh')'''
 kind = "step4"
 why = "plan.py is changed in step 4 (#1199 plan, part 1: a list like agents.NAMES, and the default other side)"
