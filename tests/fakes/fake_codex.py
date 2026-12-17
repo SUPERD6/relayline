@@ -184,6 +184,9 @@ if mode == "auth":
 
 # ccx runs the review alongside the check, so a reviewer that rewrites the file breaks the check's import.
 _writes = "" if "[ccx review" in prompt else (os.environ.get("FAKE_WRITE_RESUMED") if resuming else None) or os.environ.get("FAKE_WRITE_CODEX") or os.environ.get("FAKE_WRITE", "")
+# opt-in: a read-only run (a plan stage) writes nothing, as the real sandbox would not let it
+if os.environ.get("FAKE_READONLY_NOWRITE") and any('sandbox_mode="read-only"' in a for a in argv):
+    _writes = ""
 for spec in filter(None, _writes.split(";")):   # "path=content;path2=content"
     path, _, content = spec.partition("=")
     with open(path, "w", encoding="utf-8") as fh:

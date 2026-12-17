@@ -22,9 +22,14 @@ DOCS = Path(__file__).resolve().parent.parent / "docs"
 PY_OK = f'"{sys.executable}" -c 0'
 
 
-def blocks(page: str, lang: str) -> list[str]:
+def fences(page: str) -> list[tuple[str, str]]:
+    """Every fenced block of the page: (its language word, its text)."""
     text = (DOCS / page).read_text(encoding="utf-8")
-    return re.findall(rf"```{lang}\n(.*?)```", text, re.S)
+    return re.findall(r"^```([^\n`]*)\n(.*?)^```", text, re.S | re.M)
+
+
+def blocks(page: str, lang: str) -> list[str]:
+    return [body for word, body in fences(page) if word.strip() == lang]
 
 
 def commands(page: str) -> list[str]:
@@ -49,8 +54,6 @@ class TheGuideRuns(StopResume):
         line = line.replace('"<your test command>"', shlex.quote(PY_OK))
         args = shlex.split(line)
         self.assertEqual(args[0], "ccx", line)
-        if args[1] == "way":                # who leads: the test's session is no Claude or Codex one
-            args[2:2] = ["--from", "codex" if "gpt-gemini" in args else "claude"]
         r = self.ccx(*args[1:], env=self.env)
         self.assertEqual(r.returncode, code, f"{line}\n{r.stdout}\n{r.stderr}")
         self.assertNotIn("Traceback", r.stderr)
@@ -58,6 +61,13 @@ class TheGuideRuns(StopResume):
             return json.loads(r.stdout)
         except ValueError:
             return {"text": r.stdout}
+
+    def test_no_command_hides_in_another_kind_of_block(self):
+        for page in ("pipeline.md", "pipeline.zh.md"):
+            for word, body in fences(page):
+                self.assertIn(word.strip(), ("sh", "toml"), f"{page}: a ```{word} block is not run by this test")
+            self.assertNotRegex((DOCS / page).read_text(encoding="utf-8"), r"(?m)^(?: {4}|\t)ccx ",
+                                f"{page}: an indented command is not run by this test")
 
     def test_both_pages_show_the_same_commands_and_presets(self):
         self.assertEqual(commands("pipeline.md"), commands("pipeline.zh.md"))
@@ -70,7 +80,7 @@ class TheGuideRuns(StopResume):
         seen = set()
 
         def doc(start: str) -> str:
-            line = next(c for c in cmds if c.startswith(start))
+            line = start if start in cmds else next(c for c in cmds if c.startswith(start))
             seen.add(line)
             return line
 
@@ -84,14 +94,19 @@ class TheGuideRuns(StopResume):
         self.assertEqual([s["who"].split(":")[0] for s in out["stages"]], ["codex", "codex", "gemini", "gemini"])
         self.assertIn("Gemini is experimental: never run on a real machine", out["notes"])     # as the page says
 
-        # then run it
-        out = self.run_doc(doc("ccx way --preset mine --yes"))
-        self.assertEqual(out["state"], "done", out.get("why"))
-        self.assertEqual([s["stage"] for s in out["stages"]][:2], ["plan", "build"])
-
-        # the cap: the page's command, then one low enough to stop it, and going on with a higher one
+        # a cap, as the page says, then run both lineups for real (with the fake CLIs)
         self.run_doc(doc("ccx config set run.max_usd"))
         self.assertIn("max_usd", (self.hub / "ccx" / "settings.toml").read_text(encoding="utf-8"))
+        out = self.run_doc(doc("ccx way --preset mine --yes"))
+        self.assertEqual(out["state"], "done", out.get("why"))
+        self.assertEqual([s["stage"] for s in out["stages"]], ["plan", "build", "review", "docs"])
+        subprocess.run(["git", "checkout", "-q", "--", "a.py"], cwd=self.work, check=True)
+        self.env["FAKE_READONLY_NOWRITE"] = "1"         # here Codex plans too: its read-only plan writes nothing
+        out = self.run_doc(doc("ccx way --preset gpt-gemini --yes"))
+        self.assertEqual(out["state"], "done", out.get("why"))
+        self.assertEqual([s["who"].split(":")[0] for s in out["stages"]], ["codex", "codex", "gemini", "gemini"])
+
+        # one cap low enough to stop it, and going on with a higher one
         self.run_doc("ccx config set run.max_usd 0.001")
         out = self.run_doc("ccx way --preset mine --yes \"change x to 3\"", code=1)
         wid = out["pipeline"]
@@ -108,8 +123,8 @@ class TheGuideRuns(StopResume):
                                                   'note = "HANGONCE[g1]" }'), encoding="utf-8")
         before = {p.name for p in (self.hub / "ccx" / "ways").iterdir()}
         self.env["FAKE_WRITE_CODEX"] = f"{self.work / 'a.py'}=x = 4\n"
-        proc = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "way", "--from", "claude", "--preset",
-                                 "mine", "--yes", "change x to 4"], cwd=self.work, env=self.env,
+        proc = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "way", "--preset", "mine", "--yes",
+                                 "change x to 4"], cwd=self.work, env=self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
         self.procs.append(proc)
         self.hanging("g1")

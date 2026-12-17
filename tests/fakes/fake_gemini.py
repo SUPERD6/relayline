@@ -37,6 +37,8 @@ res = {"status": status, "summary": f"fake gemini {status}", "files_changed": []
        "verification": "not-run", "open_questions": [], "next_step": ""}
 from fake_discuss import answer as _discuss  # noqa: E402
 res = _discuss(stdin, "gemini", log) or res
+if "[ccx review" in stdin and status == "done":     # a reviewer: it passes (as fake_claude's default)
+    res.update(summary="REVIEW: pass", open_questions=[])
 text = "```json\n" + json.dumps(res) + "\n```"
 for i in range(0, len(text), 40):
     ev(type="message", role="assistant", content=text[i:i + 40], delta=True)
