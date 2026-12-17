@@ -110,6 +110,7 @@ class TestStartText(Base):
         self.write("codex", "claude", short())
         out = project.pending_handoff(self.root, "claude")
         self.assertIn("older item", out[out.index("[older handoffs not seen yet]"):])   # only the first line is shown there
+        self.assertIn("older item", out[out.rindex("[ccx: "):])        # and that is not the item itself: listed too
         self.assertIn("never touch the billing table", out[out.rindex("[ccx: "):])
 
     def test_free_form_handoff_adds_nothing(self):
@@ -174,6 +175,151 @@ class TestStatus(Base):
 
     def test_no_handoff_no_field(self):
         self.assertEqual(self.rows(), [])
+
+
+class TestReview(Base):
+    """The review of #1263: what the previous handoff had and this one dropped, whole-line checks, and the rest."""
+
+    def start(self, me):
+        return project.pending_handoff(self.root, me)
+
+    def decisions(self, *ds, extra=""):
+        return "## Decisions (and why)\n" + "".join(f"- {d}\n" for d in ds) + extra
+
+    # -- 0. the decision the previous handoff had and this one does not mention
+    def test_dropped_decision_is_named_at_session_start(self):
+        self.write("codex", "claude", self.decisions("money is integer cents", "never touch the billing table"))
+        self.write("claude", "codex", self.decisions("money is integer cents") + "## Next\n- ship\n")
+        out = self.start("codex")
+        self.assertIn("never touch the billing table", out[out.rindex("[ccx: "):])
+        self.assertIn("may have been dropped on purpose", out)
+        self.assertIn("confirm before you act", out)
+        self.assertNotIn("money is integer cents", out[out.rindex("[ccx: "):])
+
+    def test_nothing_dropped_adds_nothing(self):
+        self.write("codex", "claude", self.decisions("a", "b"))
+        self.write("claude", "codex", self.decisions("b", "a", "c"))
+        out = self.start("codex")
+        self.assertNotIn("[ccx: ", out)
+
+    def test_done_or_reworded_or_in_prose_is_not_dropped(self):
+        first = self.decisions("never touch the billing table", "use integer cents for money")
+        for name, second in (
+                ("ticked", self.decisions("use integer cents for money", extra="") + "- [x] never touch the billing table\n"),
+                ("done section", self.decisions("use integer cents for money") + "## Done\n- never touch the billing table\n"),
+                ("reworded", self.decisions("use integer cents for money", "never touch the billing tables")),
+                ("moved", self.decisions("use integer cents for money") + "## Next\n- never touch the billing table\n"),
+                ("prose", "## Decisions\n- use integer cents for money\n\nAlso: never touch the billing table, as agreed.\n")):
+            with self.subTest(name):
+                self.setUp()
+                self.write("codex", "claude", first)
+                self.write("claude", "codex", second)
+                self.assertNotIn("dropped on purpose", self.start("codex"))
+
+    def test_at_most_five_are_named_with_a_count(self):
+        self.write("codex", "claude", self.decisions(*[f"rule number {i} must stay" for i in range(8)]))
+        self.write("claude", "codex", self.decisions("something else entirely") + "## Next\n- go\n")
+        tail = self.start("codex")
+        tail = tail[tail.rindex("[ccx: "):]
+        self.assertEqual(tail.count("\n- ("), 5)                        # five items; the count line has no id
+        self.assertIn("and 3 more", tail)
+
+    def test_other_sections_are_not_named_at_start(self):
+        self.write("codex", "claude", "## Next\n- old next step\n## Decisions\n- d\n")
+        self.write("claude", "codex", "## Decisions\n- d\n")
+        self.assertNotIn("old next step", self.start("codex"))
+
+    def test_no_decision_list_in_this_handoff_says_nothing(self):
+        self.write("codex", "claude", self.decisions("a", "b"))
+        self.write("claude", "codex", "I did a lot of things, nothing was written as a list.")
+        self.assertNotIn("dropped on purpose", self.start("codex"))
+
+    # -- 4. which handoff is "the previous one"
+    def test_previous_is_the_one_the_writer_received_first(self):
+        hist = self.root / ".ccx" / "handoffs"
+        a = self.write("codex", "claude", short())            # codex -> claude
+        b = self.write("claude", "codex", short())            # claude -> codex
+        c = self.write("codex", "claude", short())            # codex -> claude again
+        self.assertEqual(hi.previous(hist, c.name).name, b.name)     # what codex was handed, not its own earlier one
+        self.assertEqual(hi.previous(hist, b.name).name, a.name)
+        self.assertIsNone(hi.previous(hist, a.name))
+
+    def test_previous_falls_back_to_the_same_writer_and_reader(self):
+        hist = self.root / ".ccx" / "handoffs"
+        a = self.write("codex", "claude", short())
+        b = self.write("codex", "claude", short())
+        self.assertEqual(hi.previous(hist, b.name).name, a.name)
+
+    def test_unrelated_handoffs_are_not_compared(self):
+        hist = self.root / ".ccx" / "handoffs"
+        self.write("gemini", "deepseek", self.decisions("an old rule"))
+        b = self.write("codex", "claude", self.decisions("another"))
+        self.assertIsNone(hi.previous(hist, b.name))
+        self.assertNotIn("dropped on purpose", self.start("claude"))
+        self.assertIn("no earlier handoff", self.rows()[1]["diff_note"])
+
+    # -- 1. whole lines, not substrings
+    def test_a_short_item_inside_a_longer_one_is_not_counted_as_shown(self):
+        its = hi.items("## Next\n- ship\n- ship it to production on friday\n")
+        gone = hi.missing(its, "- ship it to production on friday\n")
+        self.assertEqual([i["text"] for i in gone], ["ship"])
+
+    def test_numbering_and_boxes_do_not_matter_for_the_line_check(self):
+        its = hi.items("## Next\n- [ ] ship\n- second thing\n")
+        self.assertEqual(hi.missing(its, "1. ship\n2) second thing\n"), [])
+
+    # -- 2. edited after it was shown
+    def test_a_handoff_edited_after_it_was_shown_is_unknown(self):
+        p = self.write("codex", "claude", short())
+        self.start("claude")
+        p.write_text(p.read_text(encoding="utf-8") + "\n- an extra line\n", encoding="utf-8")
+        self.assertTrue(self.rows()[0]["start_text"][0]["status"].startswith("unknown: edited"))
+
+    # -- 3. ignore list
+    def test_the_new_files_are_in_the_git_ignore_list(self):
+        self.assertIn(".ccx/handoff.shown.json", project.IGNORES)
+        self.assertIn(".ccx/handoffs/*.items.json", project.IGNORES)
+
+    # -- 6. atomic, and 9. bounded record
+    def test_the_record_is_written_atomically_and_keeps_only_recent_files(self):
+        with mock.patch("ccx.relay_state.atomic_json", wraps=__import__("ccx.relay_state", fromlist=["x"]).atomic_json) as w:
+            hi.record(self.root, "claude", [(f"2026-12-16T10{i:02d}00-codex-to-claude.md", 1, [], "s") for i in range(30)])
+        self.assertTrue(w.called)
+        kept = hi.shown_record(self.root)["claude"]
+        self.assertEqual(len(kept), hi.KEEP_RECORDS)
+        self.assertIn("2026-12-16T102900-codex-to-claude.md", kept)
+        self.assertNotIn("2026-12-16T100000-codex-to-claude.md", kept)
+
+    # -- 7. done is not "deleted"
+    def test_ticked_or_done_items_are_not_reported_as_removed(self):
+        self.write("codex", "claude", "## Next\n- wire the cache\n- write the docs\n")
+        self.write("claude", "codex", "## Done\n- wire the cache\n## Next\n- [x] write the docs\n- publish\n")
+        d = self.rows()[1]["diff"]
+        self.assertEqual(d["removed"], [])
+        self.assertEqual(sorted(i["text"] for i in d["done"]), ["wire the cache", "write the docs"])
+        self.assertEqual([i["text"] for i in d["added"]], ["publish"])
+
+    # -- 8. sub-items of a ticked item
+    def test_sub_items_of_a_ticked_item_are_skipped(self):
+        its = hi.items("## Next\n- [x] big step\n  - small part a\n  - small part b\n- real next\n")
+        self.assertEqual([i["text"] for i in its], ["real next"])
+
+    # -- 9. why, and the old seen format
+    def test_old_format_seen_only_covers_what_it_covers(self):
+        a = self.write("codex", "claude", short())
+        b = self.write("codex", "claude", short(("later",)))
+        ts = project._HEAD.match(a.read_text(encoding="utf-8")).group(3)
+        (self.root / ".ccx" / "handoff.seen.json").write_text(
+            json.dumps({"claude": ts}), encoding="utf-8")        # the old format: the last timestamp shown
+        rows = self.rows()
+        self.assertTrue(rows[0]["start_text"][0]["status"].startswith("unknown"))
+        self.assertEqual(rows[1]["start_text"][0]["status"], "not in any start text yet")
+
+    def test_slim_start_is_named_as_the_reason(self):
+        self.write("codex", "claude", short())
+        with mock.patch("ccx.lead_slim.minimal_context_on", return_value=True):
+            why = self.rows()[0]["start_text"][0]["why"]
+        self.assertIn("slim", why)
 
 
 class TestBothDirections(Env):
