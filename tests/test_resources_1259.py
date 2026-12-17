@@ -876,20 +876,41 @@ class TestBatch(Holder):
     def test_a_full_house_withdraws_the_place_of_a_held_task(self):
         tasks = [{"id": "a", "uses": ["port:3000"], "cwd": str(self.work)}, {"id": "b", "cwd": str(self.work)}]
         reqs = [type("R", (), {"label": t["id"]})() for t in tasks]
-        self.claim("q1", ["port:3000"])
+        foreign = self.claim("q1", ["port:3000"])
         seen = []
 
         def run_one(r):
             if r.label == "b":
-                threading.Event().wait(0.6)
+                threading.Event().wait(0.6)                           # a is asked about again meanwhile
                 seen.append([json.loads(c.read_text(encoding="utf-8"))["item"]
                              for c in resources._dir(self.p).glob("*.json")
                              if json.loads(c.read_text(encoding="utf-8"))["session"] == resources.SESSION])
+                foreign.unlink()                                      # the other folder is done: a can go
             return {"run_id": r.label}
 
-        with mock.patch.object(resources, "POLL", 0.05), mock.patch.object(resources, "WAIT_MAX", 0.2):
-            resources.run_gated(self.p, tasks, reqs, run_one, 1)
-        self.assertEqual(seen, [[]])
+        with mock.patch.object(resources, "POLL", 0.05), mock.patch.object(resources, "WAIT_MAX", 60):
+            recs, _ = resources.run_gated(self.p, tasks, reqs, run_one, 1)
+        self.assertEqual(seen, [[]])                                  # a (not asked, no slot) held no place
+        self.assertEqual([r["run_id"] for r in recs], ["a", "b"])
+
+    def test_looking_at_the_queue_removes_nothing_only_a_start_cleans_up(self):
+        """#1267 round 4: `ccx q ls` reads; the claims of finished pieces are cleared by `acquire` only."""
+        helper = self.helper()
+        gone = self.claim("q1", ["port:3000"], pid=helper.pid)
+        helper.kill()
+        helper.wait(timeout=30)
+        old = self.claim("q2", ["port:9"], pid=self.helper().pid)
+        for f in (gone, old):
+            os.utime(f, (time.time() - 3 * 86400,) * 2)
+        wq.add(self.work, "t", "look", uses=["port:3000"], mode="read", to="codex")
+        q = wq.load(self.work)
+        it = q["items"][q["order"][0]]
+        resources.words(self.p, self.work, q, it, wq)
+        self.assertTrue(gone.exists() and old.exists())
+        resources.holders(self.p, ["port:3000"], clean=False)
+        self.assertTrue(gone.exists() and old.exists())
+        resources.holders(self.p, ["port:3000"])
+        self.assertFalse(gone.exists())
 
     def test_batch_receipt_keeps_the_plan_order_when_the_first_task_did_not_run(self):
         from ccx import cli

@@ -75,7 +75,9 @@ queue item: it counts while that process is the one that made it; only when the 
 asked (is that run, or a later run on it, still going?). Reading everyone's claims, deciding and writing one's own is
 one step under an OS file lock (`ccx/oslock.py`); when the lock cannot be had that is said (`unknown`) and no promise
 is made. A piece that has to wait keeps its place in the line (the time it first asked); it holds back only pieces that
-asked later, so no two wait for each other, and the place goes when the waiting process does.
+asked later, so no two wait for each other, and the place goes when the waiting process does. It also goes when
+this run's own parallel places are full and the piece could not start anyway; it is queued afresh when a place frees
+up. So first come, first served across folders is not guaranteed to the second.
 
 - Same thing, written differently (case, `./`, relative or absolute path, `\` or `/`, a drive letter's case) is one
   thing. An unknown prefix is refused with how to write it.
@@ -102,7 +104,8 @@ asked later, so no two wait for each other, and the place goes when the waiting 
   path counts, a folder and a file inside it are two things). The error says how to write it.
 - Not done: two worktrees of one repository writing the same file (a worktree is there to keep writers apart; the
   clash is settled when merging); same-GPU or same-quota-pool checks.
-- Limits: on macOS ccx cannot read when a process started, so a claim made there is `unknown` and holds nothing
+- Limits: an old leftover for something else is cleared after 1 day without looking at its run chain, and a claim
+  cleared that way no longer protects a run that is resumed by hand afterwards; on macOS ccx cannot read when a process started, so a claim made there is `unknown` and holds nothing
   across folders (inside one queue the rule works); a sub-agent that may itself start work (`max_depth` above 1) and
   needs what its parent holds waits for it until the 2 hours end (by default a sub-agent cannot start work);
   `ccx batch --lanes` / `--merge` do not apply `uses` yet; with `--lanes`, `ccx q run` takes the claims of a

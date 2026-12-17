@@ -245,11 +245,14 @@ def _tidy(f: Path, days: float) -> None:
             pass
 
 
-def holders(p, wanted: list[str], waiting_before: tuple | None = None, chains: dict | None = None) -> dict:
+def holders(p, wanted: list[str], waiting_before: tuple | None = None, chains: dict | None = None,
+            clean: bool = True) -> dict:
     """Who holds any of `wanted` now: {"holders": [{item, project, run, resources, pid, waiting}], "unknown": [why]}.
     A going claim always holds. A waiting record holds only when `waiting_before` = (time, key) is given and it asked
     earlier. Ends nothing; removes a claim file only when its piece is certainly over (at once), a left `.tmp`
-    (GONE_DAYS), or one that cannot be read / is from another machine and is old (UNSURE_DAYS)."""
+    (GONE_DAYS), or one that cannot be read / is from another machine and is old (UNSURE_DAYS); `clean=False` (a look,
+    as `ccx q ls` does) removes nothing: only a start (`acquire`) cleans up."""
+    tidy = _tidy if clean else (lambda f, days: None)
     out: dict = {"holders": [], "unknown": []}
     d = _dir(p)
     try:
@@ -262,7 +265,7 @@ def holders(p, wanted: list[str], waiting_before: tuple | None = None, chains: d
     for n in names:
         f = d / n
         if n.endswith(".tmp"):
-            _tidy(f, GONE_DAYS)                     # left by a ccx that died between writing and renaming
+            tidy(f, GONE_DAYS)                     # left by a ccx that died between writing and renaming
             continue
         try:
             c = json.loads(f.read_text(encoding="utf-8"))
@@ -272,14 +275,14 @@ def holders(p, wanted: list[str], waiting_before: tuple | None = None, chains: d
             theirs = [k for k in c.get("uses") or [] if k in wanted]
         except (OSError, ValueError, TypeError):
             out["unknown"].append(f"claim {f} cannot be read, so what it holds is not known")
-            _tidy(f, UNSURE_DAYS)
+            tidy(f, UNSURE_DAYS)
             continue
         waiting = c.get("state") == "waiting"
         if c.get("session") == SESSION:
             continue
         if not theirs:
             if _gone_process(c):
-                _tidy(f, GONE_DAYS)                 # an old leftover for something else: cleared, never read into
+                tidy(f, GONE_DAYS)                 # an old leftover for something else: cleared, never read into
             continue
         if waiting and not (waiting_before and (ts, n[:-5]) < waiting_before):
             continue
@@ -290,10 +293,11 @@ def holders(p, wanted: list[str], waiting_before: tuple | None = None, chains: d
         elif state == "unknown":
             out["unknown"].append(f"{c.get('item') or n} ({', '.join(theirs)}): {why}")
             if c.get("host") != socket.gethostname() or _gone_process(c):
-                _tidy(f, UNSURE_DAYS)               # cannot be told, and its process is gone or far away: a week
+                tidy(f, UNSURE_DAYS)               # cannot be told, and its process is gone or far away: a week
         else:
             try:
-                f.unlink()                          # its piece is certainly over: nothing is left to wait for
+                if clean:
+                    f.unlink()                      # its piece is certainly over: nothing is left to wait for
             except OSError:
                 pass
     return out
@@ -484,7 +488,7 @@ def words(p, root, q: dict, it: dict, wq) -> str:
         other = q["items"][j]
         if other["status"] in ("doing", "todo") and (s := shared(it, other, root)):
             parts.append(f"{j} ({', '.join(s)})")
-    found = holders(p, mine)
+    found = holders(p, mine, clean=False)
     here = os.path.normcase(os.path.realpath(str(root)))
     parts += [f"{who(h)} ({', '.join(h['resources'])})" for h in found["holders"]
               if os.path.normcase(os.path.realpath(str(h.get("project") or ""))) != here]
@@ -563,7 +567,7 @@ def run_gated(p, tasks: list[dict], reqs: list, run_one, width: int) -> tuple[li
                 for i in pending:                           # not asked about this time: no place in the line meanwhile
                     if wanted[i] and i not in asked:
                         withdraw(p, tasks[i].get("cwd") or os.getcwd(), ids[i])
-                going = [*live.values(), *[c[0] for c in claimed]]
+                going =[*live.values(), *[c[0] for c in claimed]]
                 for i in going:
                     if wanted[i]:
                         report.peers(ids[i], sum(1 for j in going if not wanted[j]))
