@@ -150,6 +150,25 @@ def test_the_board_takes_every_tool_that_can_lead(monkeypatch):
     assert board._vendors() == ("claude", "codex", "deepseek", "gemini")
 
 
+def test_the_usage_page_shows_a_third_tools_lead_turns(fake_tool):
+    """Its lead turns, read through its adapter, get their own stream on the usage page instead of being dropped;
+    the page keeps the usual streams first."""
+    from ccx import report
+    from ccx.config import paths
+    s = report.summarize(paths(), report.collect(paths(), days=1, include_lead=True))
+    mine = [x for x in s["streams"] if x["agent"] == TOOL and x["role"] == "lead"]
+    assert mine and mine[0]["events"] == 1 and "lead" in mine[0]["label"]
+    assert [(x["agent"], x["role"]) for x in s["streams"]][:len(report.STREAMS)] == report.STREAMS
+    assert any(f"{TOOL}:lead" in d for d in s["days_series"])
+    assert mine[0]["label"] in report.render_html(report.output_summary(s))
+
+
+def test_a_subscription_tools_sub_agent_is_not_called_pay_per_token():
+    from ccx import report
+    assert report._stream({"agent": "antigravity", "role": "sub"}, load_config()) == ("antigravity", "sub")
+    assert report._stream({"agent": "dsh", "role": "sub"}, load_config()) == ("deepseek", "sub")
+
+
 def test_ask_gives_no_effort_when_the_tools_tier_table_says_so():
     from ccx.commands.common import default_effort
     assert default_effort(_no_effort(load_config(), "codex"), "codex", "low") == "default"

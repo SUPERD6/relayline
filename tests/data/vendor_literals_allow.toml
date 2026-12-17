@@ -688,20 +688,14 @@ why = "plan.py is changed in step 4 (#1199 plan, part 1: a list like agents.NAME
 [[allow]]
 file = "ccx/report.py"
 code = '''[('claude', 'lead'), ('claude', 'sub'), ('codex', 'lead'), ('codex', 'sub'), ('gemini', 'sub'), ('claude', 'builtin'), ('codex', 'builtin'), ('deepseek', 'sub'), ('other', 'sub')]'''
-kind = "step4"
-why = "the report's streams (a tool and lead / sub-agent / built-in): the leads' own usage is read in step 4"
-
-[[allow]]
-file = "ccx/report.py"
-code = '''caller in ('claude', 'codex')'''
-kind = "step4"
-why = "what the lead would have spent itself needs its own usage; step 4"
+kind = "own"
+why = "the fixed streams of the usage page, in their colour slots, as people have seen them; another tool's lead, sub-agent or built-in stream is added after them from its adapter (report._label, #1199 step 4)"
 
 [[allow]]
 file = "ccx/report.py"
 code = '''dict keys ('claude', 'lead'), ('claude', 'sub'), ('codex', 'lead'), ('codex', 'sub'), ('gemini', 'sub'), ('claude', 'builtin'), ('codex', 'builtin'), ('deepseek', 'sub')'''
-kind = "step4"
-why = "the report's streams (a tool and lead / sub-agent / built-in): the leads' own usage is read in step 4"
+kind = "own"
+why = "the labels of those fixed streams, worded as before; another tool's label comes from its adapter (report._label)"
 
 [[allow]]
 file = "ccx/skillstats.py"

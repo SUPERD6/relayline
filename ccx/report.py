@@ -202,36 +202,61 @@ def _stream(e: dict, cfg: dict) -> tuple[str, str]:
     s = (e["agent"], e["role"])
     if s in STREAM_LABEL or e["role"] != "sub":
         return s
-    from .agents import vendor
-    return ("deepseek", "sub") if vendor(e["agent"], cfg) == "deepseek" else ("other", "sub")
+    from .agents import NAMES, get, vendor
+    if vendor(e["agent"], cfg) == "deepseek":
+        return ("deepseek", "sub")
+    if e["agent"] in NAMES and not get(e["agent"]).pay_per_token:
+        return s                # a subscription tool of its own (#1199 step 4): its own stream, not pay per token
+    return ("other", "sub")
+
+
+def _label(s: tuple[str, str]) -> str:
+    """The stream's name on the page: the fixed ones as before, another tool's from its adapter (#1199 step 4)."""
+    if s in STREAM_LABEL:
+        return STREAM_LABEL[s]
+    from .agents import NAMES, get
+    who = get(s[0]).short_name() if s[0] in NAMES else s[0]
+    return f"{who} · " + {"lead": "lead", "builtin": "built-in sub-agent"}.get(s[1], "sub-agent")
 
 
 @once
 def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
-    by_stream = {s: {"ae": 0.0, "quota_units": 0.0, "n": 0, **{k: 0 for k, _ in BUCKETS}} for s in STREAMS}
+    def blank() -> dict:
+        return {"ae": 0.0, "quota_units": 0.0, "n": 0, **{k: 0 for k, _ in BUCKETS}}
+    by_stream = {s: blank() for s in STREAMS}
     by_day: dict[str, dict] = defaultdict(lambda: {s: 0.0 for s in STREAMS})
     quota_by_day: dict[str, dict] = defaultdict(lambda: {s: 0.0 for s in STREAMS})
     cfg = load_config(p)
     billing = ledger.billing_config(cfg)
+    from .agents import NAMES
+
+    def slot(s: tuple[str, str]) -> bool:
+        """The fixed streams, then one per other tool that has events (#1199 step 4), after them."""
+        if s not in by_stream and s[0] in NAMES:
+            by_stream[s] = blank()
+        return s in by_stream
     for e in data["events"]:
         s = _stream(e, cfg)
-        if s not in by_stream:
+        if not slot(s):
             continue
         b = by_stream[s]
         b["ae"] += e["ae"]
         b["n"] += 1
         for k, _ in BUCKETS:
             b[k] += e["usage"].get(k, 0)
-        by_day[_day(e["ts"])][s] += e["ae"]
+        day = by_day[_day(e["ts"])]
+        day[s] = day.get(s, 0.0) + e["ae"]
     for e in data.get("quota_events", data["events"]):
         s = _stream(e, cfg)
-        if s not in by_stream:
+        if not slot(s):
             continue
         units = e.get("quota_units")
         if units is None:
             units = ledger.quota_units(cfg, e["agent"], e.get("model") or "", e.get("usage") or {})
         by_stream[s]["quota_units"] += units
-        quota_by_day[_day(e["ts"])][s] += units
+        day = quota_by_day[_day(e["ts"])]
+        day[s] = day.get(s, 0.0) + units
+    streams = list(by_stream)
 
     sub_runs = {}
     for e in (x for x in data["events"] if x["role"] == "sub"):
@@ -254,7 +279,8 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         caller = r.get("caller")
         b = _difficulty(r.get("b"))
         saving = None
-        if caller in ("claude", "codex") and ok:      # a failed run saved nothing
+        # a lead with its model in [lead] (claude, codex as shipped; #1199: no names here); a failed run saved nothing
+        if isinstance(data["lead_models"].get(caller), str) and ok:
             lead_model = data["lead_models"].get(caller, "")
             # the lead doing it itself pays for the task (what was read fresh and written), not for a second agent's
             # start-up and re-reading: pricing all of the sub-agent's tokens at the lead's price put the estimate at
@@ -276,13 +302,13 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                          "quota_units": e.get("quota_units", ledger.row_quota(r)),
                          "saving": None if saving is None else round(saving, 5), "b": b})
 
-    tot_in = sum(by_stream[s][k] for s in STREAMS for k in ("input_tokens", "cache_write_tokens",
+    tot_in = sum(by_stream[s][k] for s in streams for k in ("input_tokens", "cache_write_tokens",
                                                              "cached_input_tokens"))
-    cached = sum(by_stream[s]["cached_input_tokens"] for s in STREAMS)
-    sub_ae = sum(by_stream[s]["ae"] for s in STREAMS if s[1] == "sub")
-    lead_ae = sum(by_stream[s]["ae"] for s in STREAMS if s[1] == "lead")
-    sub_units = sum(by_stream[s]["quota_units"] for s in STREAMS if s[1] == "sub")
-    lead_units = sum(by_stream[s]["quota_units"] for s in STREAMS if s[1] == "lead")
+    cached = sum(by_stream[s]["cached_input_tokens"] for s in streams)
+    sub_ae = sum(by_stream[s]["ae"] for s in streams if s[1] == "sub")
+    lead_ae = sum(by_stream[s]["ae"] for s in streams if s[1] == "lead")
+    sub_units = sum(by_stream[s]["quota_units"] for s in streams if s[1] == "sub")
+    lead_units = sum(by_stream[s]["quota_units"] for s in streams if s[1] == "lead")
     nsub = len(run_rows)
     # the lead's own turns (H10): every turn re-reads the whole conversation, so this is where most spend goes
     from .context import turn_tokens
@@ -355,7 +381,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                    "quota_units": round(sub_units + lead_units, 6),
                    "sub_quota_units": round(sub_units, 6), "lead_quota_units": round(lead_units, 6),
                    "quota_units_per_success": round(sub_units / done, 6) if done else None,
-                   "codex_credits": round(sum(by_stream[s]["ae"] for s in STREAMS if s[0] == "codex")
+                   "codex_credits": round(sum(by_stream[s]["ae"] for s in streams if s[0] == "codex")
                                           * CREDITS_PER_USD, 1),
                    "runs": nsub, "done_rate": round(done / nsub, 3) if nsub else None,
                    **({"sub_runs_cost_unknown": unknown} if unknown else {}),
@@ -380,12 +406,12 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                    "lead_turns": len(lead_turns), "lead_turn_tokens_median": mid[0] if mid else None,
                    "lead_turn_ae_median": round(mid[1], 4) if mid else None,
                    "lead_one_rung_down_saving": round(down_saving, 2) if lead_turns else None},
-        "streams": [{"agent": s[0], "role": s[1], "label": STREAM_LABEL[s], "ae": round(v["ae"], 5),
+        "streams": [{"agent": s[0], "role": s[1], "label": _label(s), "ae": round(v["ae"], 5),
                      "quota_units": round(v["quota_units"], 6),
                      "events": v["n"], **{k: v[k] for k, _ in BUCKETS}} for s, v in by_stream.items()],
-        "days_series": [{"day": d, **{f"{a}:{r}": round(v[(a, r)], 5) for a, r in STREAMS}}
+        "days_series": [{"day": d, **{f"{a}:{r}": round(v.get((a, r), 0.0), 5) for a, r in streams}}
                         for d, v in sorted(by_day.items())],
-        "quota_days_series": [{"day": d, **{f"{a}:{r}": round(v[(a, r)], 6) for a, r in STREAMS}}
+        "quota_days_series": [{"day": d, **{f"{a}:{r}": round(v.get((a, r), 0.0), 6) for a, r in streams}}
                               for d, v in sorted(quota_by_day.items())],
         "runs": sorted(run_rows, key=lambda r: r["run_id"], reverse=True),
         **({"relay": relay_summary(data)} if data.get("relay_usage") else {}),
@@ -499,19 +525,30 @@ def _esc(s) -> str:
     return html.escape(str(s))
 
 
-def _shown(days: list[dict]) -> list[int]:
-    return [i for i, (a, r) in enumerate(STREAMS)
+def _keys(s: dict | None) -> list[tuple[str, str]]:
+    """The page's streams: the fixed ones, then any other tool's the summary carries (#1199 step 4)."""
+    got = [(x["agent"], x["role"]) for x in (s or {}).get("streams") or []]
+    return got if got[:len(STREAMS)] == STREAMS else list(STREAMS)
+
+
+def _color(i: int) -> str:
+    return f"var(--s{i + 1})" if i < len(STREAMS) else "var(--muted)"     # a stream past the fixed slots
+
+
+def _shown(days: list[dict], keys: list | None = None) -> list[int]:
+    return [i for i, (a, r) in enumerate(keys or STREAMS)
             if i < BASE_STREAMS or any(d.get(f"{a}:{r}", 0) for d in days)]
 
 
-def _daily_chart(days: list[dict], subscription: bool = False) -> str:
+def _daily_chart(days: list[dict], subscription: bool = False, streams: list | None = None) -> str:
     if not days:
         return '<p class="note">No usage in this window yet.</p>'
     W, H, L, B, T = 960, 240, 56, 28, 10
-    idx = _shown(days)
-    keys = [f"{STREAMS[i][0]}:{STREAMS[i][1]}" for i in idx]
-    colors = [f"var(--s{i + 1})" for i in idx]
-    peak = max(sum(d[k] for k in keys) for d in days) or 1
+    streams = streams or STREAMS
+    idx = _shown(days, streams)
+    keys = [f"{streams[i][0]}:{streams[i][1]}" for i in idx]
+    colors = [_color(i) for i in idx]
+    peak = max(sum(d.get(k, 0.0) for k in keys) for d in days) or 1
     step = (W - L - 8) / len(days)
     bw = max(3, min(28, step * 0.62))
     fmt = _num if subscription else _usd
@@ -526,13 +563,13 @@ def _daily_chart(days: list[dict], subscription: bool = False) -> str:
     for i, d in enumerate(days):
         x = L + step * i + (step - bw) / 2
         y0 = H - B
-        segs = [(k, c, d[k]) for k, c in zip(keys, colors) if d[k] > 0]
+        segs = [(k, c, d.get(k, 0.0)) for k, c in zip(keys, colors) if d.get(k, 0.0) > 0]
         for j, (k, c, v) in enumerate(segs):
             h = (H - T - B) * v / peak
             gap = 2 if j < len(segs) - 1 else 0
             top = j == len(segs) - 1
             a, r = k.split(":")
-            label = STREAM_LABEL[(a, r)]
+            label = _label((a, r))
             path_h = max(h - gap, 0.5)
             if top and path_h > 4:
                 rr = min(4, bw / 2)
@@ -621,13 +658,14 @@ def render_html(s: dict) -> str:
         ]
     tiles_html = "".join(f'<div class="tile"><div class="k">{_esc(k)}</div><div class="v">{_esc(v)}</div>'
                          f'<div class="n">{_esc(n)}</div></div>' for k, v, n in tiles)
-    shown = _shown(days)
-    legend1 = "".join(f'<span><i style="background:var(--s{i + 1})"></i>{_esc(STREAM_LABEL[STREAMS[i]])}</span>'
+    keys = _keys(s)
+    shown = _shown(days, keys)
+    legend1 = "".join(f'<span><i style="background:{_color(i)}"></i>{_esc(_label(keys[i]))}</span>'
                       for i in shown)
     legend2 = "".join(f'<span><i style="background:var(--t{i + 1})"></i>{_esc(n)}</span>'
                       for i, (_, n) in enumerate(BUCKETS))
     day_rows = "".join(f"<tr><td>{d['day']}</td>" + "".join(
-        f'<td class="r">{(_num if subscription else _usd)(d[f"{STREAMS[i][0]}:{STREAMS[i][1]}"])}</td>'
+        f'<td class="r">{(_num if subscription else _usd)(d.get(f"{keys[i][0]}:{keys[i][1]}", 0.0))}</td>'
         for i in shown) + "</tr>" for d in days)
     quota_head = '<th class="r">quota units</th>' if subscription else ""
     stream_rows = "".join(
@@ -730,9 +768,9 @@ def render_html(s: dict) -> str:
 <h1>Token and quota usage</h1><p class="sub">Claude Code ⇄ Codex ⇄ DeepSeek via ccx · generated {s['generated']} ·
 last {s['days']} days · {basis}</p>
 <div class="tiles">{tiles_html}</div>
-<div class="card"><h2>{day_title}</h2><div class="legend">{legend1}</div><div class="chart">{_daily_chart(days, subscription)}</div>
+<div class="card"><h2>{day_title}</h2><div class="legend">{legend1}</div><div class="chart">{_daily_chart(days, subscription, keys)}</div>
 <details><summary>Table view</summary><div class="scroll"><table class="tbl"><tr><th>day</th>
-{''.join(f'<th class="r">{_esc(STREAM_LABEL[STREAMS[i]])}</th>' for i in shown)}</tr>{day_rows}</table></div></details>{lead_note}</div>
+{''.join(f'<th class="r">{_esc(_label(keys[i]))}</th>' for i in shown)}</tr>{day_rows}</table></div></details>{lead_note}</div>
 <div class="card"><h2>Tokens by type</h2><div class="legend">{legend2}</div><div class="chart">{_bucket_chart(s['streams'])}</div>
 <details open><summary>Table view</summary><div class="scroll"><table class="tbl"><tr><th>stream</th>
 {''.join(f'<th class="r">{_esc(n)}</th>' for _, n in BUCKETS)}{quota_head}<th class="r">AE$</th></tr>{stream_rows}</table></div></details>
