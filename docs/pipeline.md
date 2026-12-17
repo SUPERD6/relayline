@@ -18,7 +18,8 @@ and how to go on or put it back. Every step happens in the folder you run it in,
 
 ## Set up your own lineup
 
-Add a preset to your personal config (`~/.ccx/config.toml`, or the file `CCX_CONFIG` names). The stages come in the
+Add a preset to `<hub>/ccx/tiers.toml` (the hub is `~/.ccx-hub` unless `CCX_HUB` or `ccx init --hub` says
+otherwise; a preset of the same name there replaces a built-in one). The stages come in the
 order plan, build, review, docs; build is required, the others are optional. Each stage has:
 
 - `kind`: `plan`, `build`, `review` or `docs`;
@@ -95,7 +96,10 @@ ccx resume w-<id> --yes
 With `--check`, the check runs first on the folder as it is now; if it fails, nothing goes on. A stage stopped by a
 usage limit says when the limit resets; ccx does not wait and does not hand the stage to anyone else. A pipeline that
 ended on a result (the review still found problems after the fix round, a plan with no step) is not resumed: it
-would end the same way. Only one ccx runs a pipeline at a time.
+would end the same way. Only one ccx runs a pipeline at a time (an OS lock). Where the file system takes no
+locks, it runs without one and says so (`lock_note`); `ccx stop` then answers that it cannot confirm whether the
+pipeline still runs. A `ccx stop` that comes just as the last stage ends says the pipeline had already ended, and
+how, and stops nothing.
 
 ## A spending cap
 
@@ -103,7 +107,8 @@ would end the same way. Only one ccx runs a pipeline at a time.
 ccx config set run.max_usd 2
 ```
 
-`[run] max_usd` (0 = no cap) is the whole pipeline's cap in API-equivalent dollars, looked at before each stage; a
+The cap a pipeline starts with comes only from `[run] max_usd`: `ccx way` has no `--max-usd` option (issue
+[#1262](https://github.com/SUPERD6/relayline/issues/1262)). `[run] max_usd` (0 = no cap) is the whole pipeline's cap in API-equivalent dollars, looked at before each stage; a
 stage that has started runs to its end, so the total can go over by one stage. The cap is kept with the pipeline: a
 resume uses it and counts what was already spent. Stopped at the cap, it goes on only with a higher one:
 
@@ -118,7 +123,13 @@ An attempt with no known price is said as unknown, never as $0, and the cap cann
 It starts only after every stage before it passed, and may change only the files its `paths` allow. ccx compares
 the whole working tree before and after it; any other file changed stops the pipeline and names the files. Not seen:
 files `.gitignore`d, `.ccx/` and `.git/`, anything outside the repository, uncommitted changes inside a submodule,
-and a file changed and changed back within the stage. A file you edit yourself while it runs counts as its change:
+and a file changed and changed back within the stage.
+
+To compare, ccx takes a snapshot of the working tree (path, mode and content hash of every file) when each stage
+starts and ends, kept in the pipeline's own folder under the hub (nothing is left in your repository) until the
+pipeline is over. In a project with tens of thousands of files that takes tens of seconds per snapshot: measured
+on 2026-12-16, Windows 11, a local NTFS disk, a fresh repository of 30,000 small untracked files, one snapshot
+took 37 s, and its written listing was 2.2 MB (0.11 s to write, 0.02 s to compare two). A file you edit yourself while it runs counts as its change:
 don't edit the folder while it runs.
 
 ## Put it back
