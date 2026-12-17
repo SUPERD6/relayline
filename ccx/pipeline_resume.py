@@ -70,6 +70,13 @@ def _shape(rs: dict) -> str:
         ("docs", isinstance(rs["docs"].get("runs"), list) and tree(rs["docs"].get("start")) and all(
             isinstance(r, list) and len(r) == 2 and tree(r[0]) and tree(r[1]) for r in rs["docs"]["runs"])),
         ("tree", tree(rs.get("tree"))),
+        ("began", isinstance(rs.get("began", {}), dict) and all(
+            isinstance(k, str) and tree(v) for k, v in rs.get("began", {}).items())),
+        ("cut_tree", isinstance(rs.get("cut_tree", {}), dict) and all(
+            isinstance(k, str) and tree(v) for k, v in rs.get("cut_tree", {}).items())),
+        ("hand", isinstance(rs.get("hand", {}), dict) and all(
+            isinstance(k, str) and isinstance(v, list) and all(isinstance(x, str) for x in v)
+            for k, v in rs.get("hand", {}).items())),
         ("head", rs.get("head") is None or (           # becomes a git argument too (`ccx resume` compares it)
             isinstance(rs["head"], dict) and isinstance(rs["head"].get("sha"), str)
             and TREE.fullmatch(rs["head"]["sha"]) is not None
@@ -628,6 +635,9 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
                                                                      for a in asks])
         if changed:
             entry["accepted_changes"] = changed
+            if at in rs["runs"] and at not in rs["done"]:   # edited by hand while that stage was stopped: not its
+                hand = rs.setdefault("hand", {}).setdefault(at, [])     # own work (#1265)
+                hand.extend(f for f in changed if f not in hand)
             out["outside_changes_accepted"] = True        # "changes made outside the pipeline were accepted on resume"
         elif changed is None:
             entry["not_compared"] = ("git could not compare the working tree with how the pipeline left it; you "

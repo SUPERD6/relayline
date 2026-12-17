@@ -102,9 +102,8 @@ class TheGuideRuns(StopResume):
         self.run_doc("ccx config set run.max_usd 0")
 
         # stop while a stage runs, go on, and go on with --yes after a change by hand
-        # (stopped in the review: a build cut off, edited by hand and resumed with --yes fails, issue #1265)
-        self.user.write_text(self.presets.replace('{ kind = "review", use = "claude:sonnet:medium" }',
-                                                  '{ kind = "review", use = "claude:sonnet:medium", '
+        self.user.write_text(self.presets.replace('{ kind = "build",  use = "codex:gpt-6.1-sol:medium" }',
+                                                  '{ kind = "build",  use = "codex:gpt-6.1-sol:medium", '
                                                   'note = "HANGONCE[g1]" }'), encoding="utf-8")
         before = {p.name for p in (self.hub / "ccx" / "ways").iterdir()}
         self.env["FAKE_WRITE_CODEX"] = f"{self.work / 'a.py'}=x = 4\n"
@@ -115,7 +114,7 @@ class TheGuideRuns(StopResume):
         self.hanging("g1")
         wid = next(p.name for p in (self.hub / "ccx" / "ways").iterdir() if p.name not in before)
         res = self.run_doc(doc("ccx stop w-<id>"), **{"w-<id>": wid})
-        self.assertEqual((res["stopped"], res["stage"]), (True, "review"), res)
+        self.assertEqual((res["stopped"], res["stage"]), (True, "build"), res)
         self.assertEqual(self.ended(proc)["state"], "stopped")
         (self.work / "notes.txt").write_text("by hand", encoding="utf-8")
         ask = self.run_doc(doc("ccx resume w-<id>"), code=1, **{"w-<id>": wid})    # it asks: exit 1, nothing ran

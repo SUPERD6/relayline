@@ -567,7 +567,8 @@ def _prune_listings(folder: Path, rs: dict) -> None:
     if not d.is_dir():
         return
     docs = rs.get("docs") or {}
-    keep = {rs.get("tree"), docs.get("start"), *(t for r in docs.get("runs") or [] for t in r)}
+    keep = {rs.get("tree"), docs.get("start"), *(t for r in docs.get("runs") or [] for t in r),
+            *(rs.get("began") or {}).values(), *(rs.get("cut_tree") or {}).values()}
     for f in d.glob("*.json"):
         if f.stem not in keep:
             try:
@@ -788,6 +789,10 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             req["resume_run"] = prior                       # the same run's session, model and effort go on
         if max_usd:
             req.update(max_usd=max_usd, chain_usd=spent["usd"], chain_unknown=spent["unknown"])
+        if not prior and rs.get("tree"):
+            # the tree this stage first started on: a continued run that changes nothing more still counts what the
+            # stage changed before it was stopped (#1265)
+            rs.setdefault("began", {})[name] = rs["tree"]
         req["run_id"] = rid = ledger.new_run_id(p)   # named here: an error on the way can tell whether it started
         # written before it starts: a ccx cut off from here on can still be resumed, and knows which run it was in
         rs["running"] = {"stage": name, "since": time.time(), "continues": prior, "run_id": rid}
@@ -811,6 +816,35 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         rs["running"] = None
         return judge(name, s, rec, rec.get("run_id") or rid, prior, spent, inspect, nothing_ok)
 
+    def _first_link(rec: dict) -> str:
+        """The run whose undo snapshot a stage's change counts from: this one, or, when it continued a stopped run
+        after the tree changed in between (its snapshot then starts after that), the run it continued, followed back
+        (#1265: otherwise the review of a build that finished nothing more after a hand edit saw an empty change)."""
+        rid = rec.get("run_id")
+        for _ in range(5):
+            try:
+                snap = json.loads((p.runs / str(rid) / "undo.json").read_text(encoding="utf-8"))
+                prev = _record(p, rid).get("resumed_from")
+            except (OSError, ValueError):
+                break
+            if not (isinstance(snap, dict) and snap.get("chain_broken") and isinstance(prev, str)):
+                break
+            rid = prev
+        return rid
+
+    def _own_before_stop(name: str, s: Seat, rec: dict, prior) -> list[str] | None:
+        """A write stage whose continued run reports no_changes: the files the stage itself changed between its first
+        start and the moment it was stopped (later hand edits left out), or None. Where it was cut off without a
+        stop being recorded (its ccx killed), every change since its start counts as possibly its own (as for the
+        docs check)."""
+        if s.mode != "write" or rec.get("kind") != "no_changes":
+            return None
+        start_tree = (rs.get("began") or {}).get(name)
+        stop_tree = (rs.get("cut_tree") or {}).get(name) or full_tree(cwd)
+        if not start_tree or not stop_tree:
+            return None
+        return changes(folder, cwd, start_tree, stop_tree) or None
+
     def judge(name: str, s: Seat, rec: dict, rid: str, prior, spent: dict, inspect, nothing_ok: bool):
         """What a stage's run that has ended means for the pipeline: its row on the receipt, and whether the next
         stage starts. `prior`: the run it continued, if any."""
@@ -820,12 +854,23 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         rs["tree"] = full_tree(cwd) or rs.get("tree")     # as this stage left it: what `ccx resume` compares with
         rs["head"] = head_of(cwd) or rs.get("head")
         keep_listing(folder, cwd, rs["tree"])
+        if rec.get("kind") == "user_stopped" and rs["tree"]:
+            rs.setdefault("cut_tree", {})[name] = rs["tree"]    # what it had done when stopped, before any hand edit
+        own = _own_before_stop(name, s, rec, prior) if prior else None
+        if own:
+            # its continued run changed nothing more, but the stage did before it was stopped: that is its work, and
+            # the files edited by hand in between are not (#1265)
+            rec = {**rec, "kind": "ok", "no_changes": False}
         res = compact(rec, cfg)
         row = {"stage": name, "run_id": rid, "who": s.rung, "pinned_model": s.model,
                "actual_model": rec.get("actual_model"), "headline": receipt_headline(res), "ok": res.get("ok"),
                "status": res.get("status"), "usd": round(usd, 6), **({"missing_cost_n": unknown} if unknown else {})}
         if prior:
             row["continued_from"] = prior
+        if own:
+            row["changed_before_stop"] = own
+        if prior and (rs.get("hand") or {}).get(name):
+            row["hand_edits"] = rs["hand"][name]       # accepted with --yes on resume: not counted as this stage's
         same = same_model(s.model, rec.get("actual_model"), _aliases(cfg, s.agent))
         if same is False:
             row["model_mismatch"] = True                  # said, not a reason to stop (#917 §4)
@@ -875,9 +920,13 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             made["review"] = v
             return v
         failed: list[str] = []
-        diff = _diff(p, build, failed=failed)
+        base, hand = _first_link(build), (rs.get("hand") or {}).get("build (fix)" if rnd else "build")
+        diff = _diff(p, {**build, "run_id": base}, failed=failed)
         if failed:
             return end("failed", name, f"git could not give the change to review: {failed[0]}")
+        if hand:            # #1265: counted from the stage's first start, so the person's edits in between show too
+            diff = (f"(edited by hand while the build was stopped, not by the builder: {', '.join(hand)})\n"
+                    + diff)
         text = rv.brief(build["run_id"], task, reference(_cut((build.get("result") or {}).get("summary"),
                                                               SUMMARY_CHARS)),
                         diff, max_diff, build.get("check"), covers=(build.get("check") or {}).get("covers"),
