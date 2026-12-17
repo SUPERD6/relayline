@@ -1021,11 +1021,12 @@ def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
     return r.returncode, z_names(r.stdout)
 
 
-def _added_since(repo: Path, base: str) -> tuple[int, list[str], set[str]]:
+def _added_since(repo: Path, base: str, head: str | None = None) -> tuple[int, list[str], set[str]]:
     """(git's exit code, every path that differs from `base` now, the ones `base` does not have at all). Without
     renames (#897): with them git names only the new side of a `git mv` (or of a file it pairs up as moved), and
     the old name, which is in `base`, would be neither put back nor told about. A path `base` does not have but the
-    index has now (#896: `git add` of a new file, the new name of a `git mv`) cannot be checked out from `base`."""
+    index has now (#896: `git add` of a new file, the new name of a `git mv`) cannot be checked out from `base`.
+    `head`: the snapshot's HEAD, to tell what the index held at the start (see _staged_and_gone)."""
     rc, items = _git_z(repo, "diff", "--no-renames", "--name-status", base)
     names: list[str] = []
     letters: dict[str, set[str]] = {}
@@ -1033,7 +1034,40 @@ def _added_since(repo: Path, base: str) -> tuple[int, list[str], set[str]]:
         if name not in letters:
             names.append(name)
         letters.setdefault(name, set()).add(letter)
-    return rc, names, {n for n, ls in letters.items() if ls == {"A"}}
+    added = {n for n, ls in letters.items() if ls == {"A"}}
+    if rc == 0:
+        for n in _staged_and_gone(repo, base, head, set(letters)):
+            names.append(n)
+            added.add(n)
+    return rc, names, added
+
+
+def _staged_and_gone(repo: Path, base: str, head: str | None, listed: set[str]) -> list[str]:
+    """#1210: the paths the run put into the git index and then deleted from the disk (`git status`: `AD`). `git diff
+    <base>` compares `base` with the files, and such a path is in neither, so it is in no listing; the index is the
+    only place that has it. Found as: added in the index since `base`, and also since the index the run started with
+    (a snapshot taken with something staged is a stash commit whose second parent is that index; a clean start is
+    HEAD itself, whose second parent, if it is a merge, is no index). An entry that was already there is not the
+    run's. Empty when git cannot say: the entry stays, as before (undo does less, never more)."""
+    rc, items = _git_z(repo, "diff", "--cached", "--no-renames", "--name-status", base)
+    if rc != 0:
+        return []
+    new = [n for letter, n in zip(items[::2], items[1::2]) if letter == "A" and n not in listed]
+    if not new:
+        return []
+    start = base
+    if head and base != head:
+        rc, line = _git(repo, "rev-list", "--parents", "-n", "1", base)
+        parts = line.split()
+        if rc == 0 and len(parts) == 3 and parts[1] == head:
+            start = parts[2]                       # the commit `git stash create` made of the index
+    if start != base:
+        rc, items = _git_z(repo, "diff", "--cached", "--no-renames", "--name-status", start)
+        if rc != 0:
+            return []
+        since_start = {n for letter, n in zip(items[::2], items[1::2]) if letter == "A"}
+        new = [n for n in new if n in since_start]
+    return new
 
 
 def _same_blob(repo: Path, tree: str, rel: str) -> bool:
@@ -2056,7 +2090,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         raise _bad_record(run_id, run_id, "untracked", snap.get("untracked"), base)
     # real names, NUL-separated: with git's default core.quotepath a non-ASCII name comes back C-quoted, and the
     # checkout / move below would then fail or miss the file (#651)
-    rc_d, changed, added = _added_since(repo, base)
+    rc_d, changed, added = _added_since(repo, base, snap.get("head"))
     rc_u, untracked = _git_z(repo, "ls-files", "--others", "--exclude-standard")
     git_failed = rc_d != 0 or rc_u != 0
     # #890: runs that went on from this one and broke the chain only because untracked files were added are undone
@@ -2112,8 +2146,12 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     restore = [x for x in restore if x not in added]
     staged_pairs = {n: r for n, r in staged_pairs.items() if n in unstage and r in restore}
     pairs.update(staged_pairs)
-    kept_as_is = _maybe_there_before(repo, [x for x in unstage if x not in staged_pairs], before_untracked)
-    new_files = sorted({*new_files, *(x for x in unstage if x not in staged_pairs and x not in kept_as_is)})
+    # #1210: and one the run also deleted from the disk: no file to move, only the index entry goes
+    gone = [x for x in unstage if x not in staged_pairs and not os.path.lexists(repo / x)]
+    kept_as_is = _maybe_there_before(repo, [x for x in unstage if x not in staged_pairs and x not in gone],
+                                     before_untracked)
+    new_files = sorted({*new_files, *(x for x in unstage if x not in staged_pairs and x not in kept_as_is
+                                      and x not in gone)})
     aliases = {n: r for n, r in pairs.items() if n != r}
     back = sorted(set(pairs.values()) & set(restore))          # out of the index now: the checkout re-adds them
     # what --apply still takes although nobody can say it is the run's own
@@ -2177,6 +2215,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                 f"out of the index: {_names(unstage)}"]
         if moved_new:
             said.append(f"new from the run, also moved aside with the other new files: {_names(moved_new)}")
+        if gone:                                  # #1210
+            said.append("already gone from the disk (added to the index by the run, then deleted), so only their "
+                        f"entry in the index goes and nothing is moved: {_names(gone)}")
         if kept_as_is:
             said.append("may have been there before the run (untracked then, ignored by git so that it cannot be "
                         "told or git could not say which are ignored, or in ccx's own .ccx/ folder): left on disk as they are (undo has no copy of them from "
