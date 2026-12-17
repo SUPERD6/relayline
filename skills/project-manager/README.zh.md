@@ -6,7 +6,8 @@
 
 **和 agent-delegate 的分工**：agent-delegate 管“一块活怎么写简报、怎么派、怎么验收”；本技能管“派什么、派到哪个项目、用什么形状派”。目标已经定死的单次委派直接用 agent-delegate。
 
-别为了做计划去读项目的 README、STATUS 或文档：`--project` 会把项目的规则文件放在简报开头。
+别为了做计划去读项目的 README、STATUS 或文档：`--project` 会把项目的规则文件放在简报开头。只有一个例外：用户让分工去做、
+却没说做什么（第 7 节第 2 步）。
 
 ## 1. 听懂这句话
 
@@ -94,7 +95,9 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
 **从一句话到汇报**（只用现有命令）：
 1. `ccx config get routing.mode`：`off` → 一块都不派，按表的顺序自己做，说一句委派已关（打开是
    `ccx config set routing.mode auto`，由用户决定）。
-2. 一行复述：要什么结果、怎么算做完。点了别的项目：`ccx where`（第 2 节）。它的档位：`ccx autonomy --project <名字>`；
+2. 一行复述：要什么结果、怎么算做完。这句话和对话里都没说做什么（比如新对话里只说「这个项目分工去做」）：先别问，去看项目自己写的
+   「还剩什么」：README、它指向的计划或状态文件、`ccx q ls` 里没做完的块。有一份清楚的，就按它做，它写的检查就是「做完」，在表上面
+   用一行说明依据是哪份文件。哪里都没写，或几份说法不一致，才问这一个问题。点了别的项目：`ccx where`（第 2 节）。它的档位：`ccx autonomy --project <名字>`；
    审批规则：`ccx projects show <名字>`（当前目录就看已在上下文里的 AGENTS.md / CLAUDE.md）。
 3. 在哪跑：`git status`（有没提交的改动时，并行的写块会共用这个目录，不再各进 worktree；不在 git 里就没有 worktree，
    也不能 `ccx q accept`：告诉用户），当前分支（在 main/master 上 `q accept` 合不进去：先开一个工作分支

@@ -103,6 +103,16 @@ class TestSection7(unittest.TestCase):
                       "stopped: backpressure", "#941", "#917", "ccx autonomy --project", "--into-protected"):
                 self.assertIn(w, s, f"{file}: {w}")
 
+    def test_no_task_named_means_look_before_asking(self):
+        """#1298, a real run: "这个项目分工去做" in a fresh conversation stopped to ask what to do, beside a written plan."""
+        en = " ".join(text("project-manager").split())
+        self.assertIn("The one exception: a request to split and do the work that does not say which work", en)
+        step = " ".join(section7("SKILL.md").split())
+        self.assertLess(step.index("don't ask yet"), step.index("ask that one question"))
+        self.assertIn("Look where the project says what is left", step)
+        zh = section7("README.zh.md")
+        self.assertLess(zh.index("先别问，去看项目自己写的"), zh.index("才问这一个问题"))
+
     def test_who_does_what_is_never_fixed(self):
         """Maintainer, 2026-12-16: the order is this sentence, saved preferences (ccx roles), routing, what is
         installed (by the adapters' capability fields); preferences are recorded only when said, shown, removable."""

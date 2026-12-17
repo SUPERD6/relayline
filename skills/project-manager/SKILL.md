@@ -9,7 +9,8 @@ One sentence in, one or two sentences out. In between: find the project, choose 
 right, dispatch, check, tidy up. The person does not want to be interrupted: routine, reversible steps you just do;
 what your autonomy level holds back and the few things in section 6 you ask about. How to write a brief, run and
 check one piece is the agent-delegate skill; this skill decides *what* to send *where* and in what shape.
-Don't open the project's README, STATUS or docs to plan: `--project` puts its rule files at the top of the brief.
+Don't open the project's README, STATUS or docs to plan: `--project` puts its rule files at the top of the brief. The
+one exception: a request to split and do the work that does not say which work (section 7, step 2).
 
 ## 1. Understand the sentence
 
@@ -142,7 +143,11 @@ asking again; only what step 7 lists stops you.
 **From the sentence to the report** (existing commands only):
 1. `ccx config get routing.mode`: `off` → dispatch nothing; do the pieces yourself in the table's order and say once
    that delegation is off (`ccx config set routing.mode auto` turns it on; the person's call).
-2. One line: the result and what "done" is. Another project named: `ccx where` (section 2). Its level:
+2. One line: the result and what "done" is. Neither the sentence nor this conversation says which work ("这个项目分工去做"
+   in a fresh one): don't ask yet. Look where the project says what is left: its README, the plan or status file it
+   points to, pieces still in `ccx q ls`. One clear list: that is the job and its own checks are "done"; name the file
+   in a line above the table. Nothing written down, or lists that disagree: ask that one question.
+   Another project named: `ccx where` (section 2). Its level:
    `ccx autonomy --project <name>`; its approval rules: `ccx projects show <name>` (this folder: its AGENTS.md /
    CLAUDE.md, which you have).
 3. Where it will run: `git status` (uncommitted changes: parallel writers would share the folder instead of each
