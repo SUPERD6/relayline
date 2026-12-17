@@ -162,4 +162,5 @@ ADAPTER = Adapter(
     # commands it runs DSH_SESSION_ID (0.2.1-rc.3, checked on a real run)
     label="DeepSeek (dsh)", login_env=("DEEPSEEK_API_KEY",), lead_env=("DSH_SESSION_ID",),
     session_env=("DSH_SESSION_ID",),
+    rated_as="deepseek",      # #885: the price table rates DeepSeek's models on the Claude Code provider's rungs
 )

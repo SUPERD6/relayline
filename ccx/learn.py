@@ -299,14 +299,34 @@ def is_unavailable(p: Paths, agent: str, model: str) -> bool:
         return False
 
 
+def rated_as(agent: str) -> str:
+    """The agent name `agent`'s models are rated under in the price table: the adapter's `rated_as` (#885: dsh's are
+    the DeepSeek provider's), else its own name."""
+    from . import agents
+    try:
+        return (agents.get(agent).rated_as if agent in agents.NAMES else "") or agent
+    except Exception:  # noqa: BLE001 — a lookup for a message or a swap; never the reason a run stops
+        return agent
+
+
+def _rated_rungs(pri: dict, agent: str) -> list[dict]:
+    """The price table's rungs that rate this agent's models, slowest first: its own, and only when it has none, the
+    ones under its `rated_as` name (#885). What the table says about the ability of the agent itself is its own
+    rungs only: the lookup for a model swap is all this serves."""
+    own = [r for r in pri["rungs"] if r["agent"] == agent]
+    return sorted(own or [r for r in pri["rungs"] if r["agent"] == rated_as(agent)], key=lambda r: r["theta"])
+
+
 def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tuple[str, str] | None:
     """Cheapest rung of the same agent, at least as able as agent:model:effort, on a model this account can use.
     None for a model the price table has no rung for: its ability is unknown, so no rung is "at least as able" (#841).
+    An agent the table rates under another name (`rated_as`, dsh: #885) is looked up there; which models this account
+    can use is still its own (`unavailable` is keyed by `agent`).
     `allow` (security.allowed_models, #1059): a function model -> bool; a model it refuses is not a candidate, and the
     order of the others is as it was. None = every model may be."""
     tr = module(p, "routing")
     pri, st = tr.load_priors(), tr.load_state()
-    rows = sorted((r for r in pri["rungs"] if r["agent"] == agent), key=lambda r: r["theta"])
+    rows = _rated_rungs(pri, agent)
     base = next((r["theta"] for r in rows if r["model"] == model and r["effort"] == effort),
                 next((r["theta"] for r in rows if r["model"] == model), None))
     if base is None:
@@ -326,7 +346,9 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
                     pinned: bool = False) -> str | None:
     """What to say when this account can't use a model `substitute` knows no ability for, ending with the CLI's own
     words (cut to 400 characters). None when it is rated, and when nothing can be claimed about it: the price table
-    can't be read, or rates no model under this agent name at all (dsh: its models are rated as `deepseek`).
+    can't be read, or rates no model under this agent's own name (dsh: its models are rated as `deepseek`, see
+    `rated_as`; the swap looks there, this refusal still does not, #885: it would put a sentence on dsh's default
+    top tier, `deepseek-v4-pro`, which the table does not rate, and that waits for the maintainer's yes).
     `pinned` (#917): nothing was looked for, whatever the table says, because the run keeps its model; said so, and
     `--model` is not offered (the pinned choice is changed where it was made)."""
     if pinned:
