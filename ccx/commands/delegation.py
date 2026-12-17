@@ -984,7 +984,37 @@ def cmd_namecheck(a) -> int:
     return 1 if res["hits"] else 0
 
 
+def _pipeline_resume(a, p) -> int:
+    """`ccx resume w-...` (experimental, #917 §6): go on with a `ccx way --preset` pipeline. Only --yes and --max-usd
+    go with it; without --max-usd it keeps the cap it was started with (#1256)."""
+    from .. import pipeline, pipeline_resume
+    given = [flag for flag, on in (
+        ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--user-task-file", a.user_task_file),
+        ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
+        ("--tier", a.tier != "auto"), ("--from", a.caller), ("--no-escalate", a.no_escalate), ("--model", a.model),
+        ("--effort", a.effort), ("--budget", a.budget is not None),
+        ("--review", a.review), ("--check", a.check), ("--namecheck", a.namecheck)) if on]
+    if given:
+        raise ValueError(f"{', '.join(given)} can't go with a pipeline id: `ccx resume {a.run_id}` takes only --yes and "
+                         "--max-usd (experimental); the stages keep what they were started with")
+    cfg = load_config(p)
+    cap = pipeline_resume.KEEP if a.max_usd is None else max_usd(a, cfg)        # 0: no cap
+    res = pipeline_resume.resume(p, cfg, a.run_id, yes=a.yes, max_usd=cap,
+                                 say=lambda lines: print("\n".join(lines), file=sys.stderr, flush=True))
+    _out(res)
+    if "stages" in res and res.get("state"):
+        human_tail(pipeline.receipt_lines(res))
+    return 0 if res.get("state") == "done" else 1
+
+
 def cmd_resume(a) -> int:
+    p = paths()
+    from .. import pipeline_resume
+    if pipeline_resume.is_id(p, a.run_id):
+        return _pipeline_resume(a, p)
+    if getattr(a, "yes", False):        # never ignored: it would look as if something had been agreed to
+        raise ValueError("--yes goes only with a pipeline id (w-..., from `ccx way --preset`); a run is resumed "
+                         "without it")
     rid = os.environ.get("CCX_RUN_ID")          # the detached child of --bg resume, as cmd_run's
     if rid:
         from ..wake import after_bg
@@ -1077,8 +1107,14 @@ def _session_gone(rec: dict) -> bool:
 
 
 def cmd_stop(a) -> int:
+    from .. import pipeline_resume
     from ..stop import stop
-    out = stop(paths(), a.run_id, wait=a.wait)
+    p = paths()
+    if pipeline_resume.is_id(p, a.run_id):            # a `ccx way --preset` pipeline (experimental, #917 §6)
+        out = pipeline_resume.stop(p, a.run_id, wait=a.wait)
+        _out(out)
+        return 0 if out.get("stopped") or out.get("requested") else 2
+    out = stop(p, a.run_id, wait=a.wait)
     _out(out)
     return 0 if out.get("stopped") or out.get("requested") else 2
 
@@ -1835,7 +1871,9 @@ def register(sub) -> None:
     pl.add_argument("args", nargs=argparse.REMAINDER)
     pl.set_defaults(fn=cmd_plan)
     rs = sub.add_parser("resume", help="follow up in the same sub-session (it keeps its context)")
-    rs.add_argument("run_id")
+    rs.add_argument("run_id", help="a run id, or a pipeline id (w-..., from `ccx way --preset`; experimental): go on "
+                    "from the stage it stopped at, the stages that passed not run again. With a pipeline id only "
+                    "--yes and --max-usd are taken")
     rs.add_argument("brief", nargs="*")
     rs.add_argument("--brief-file")
     rs.add_argument("--user-task-file", help="UTF-8 original task for test review; otherwise keep the saved task")
@@ -1857,7 +1895,8 @@ def register(sub) -> None:
     radv.add_argument("--budget", type=float, metavar="USD", help="a new spending cap for its own sub-agents (after "
                       "an over_budget stop)")
     radv.add_argument("--max-usd", type=float, metavar="USD", help="cap on this follow-up as a whole, as for ccx run "
-                      "(default [run] max_usd, 0 = no limit)")
+                      "(default [run] max_usd, 0 = no limit). With a pipeline id: the cap of the whole pipeline, what "
+                      "it spent so far included (default: the cap it was started with)")
     rs.add_argument("--review", choices=["auto", "on", "off"], default=None, help="independent review of what this "
                     "follow-up changed, as for ccx run (default: the resumed run's own setting, auto for older runs)")
     rs.add_argument("--check", metavar="CMD", help="replace the run's acceptance command from here on (e.g. one "
@@ -1865,6 +1904,11 @@ def register(sub) -> None:
     radv.add_argument("--namecheck", choices=["warn", "fail", "off"], help="static check for names no scope "
                       "defines in the functions the run changed: warn = shown to you and the reviewer (default, "
                       "[defaults] namecheck); fail = a hit fails the work like a failed --check; off")
+    rs.add_argument("--yes", action="store_true", help="experimental, only with a pipeline id (w-..., from `ccx way "
+                    "--preset`): go on although the working tree, HEAD or the branch changed since it stopped (or "
+                    "cannot be compared), a stage still to come would now be done by another agent or model, its last "
+                    "stage stopped on a machine problem (kind env), or a snapshot the docs check needs is gone; "
+                    "without --yes it lists them and runs nothing")
     rs.set_defaults(fn=cmd_resume)
     nc = sub.add_parser("namecheck", help="static check for names no scope defines (NameError waiting to happen) "
                         "in changed Python functions; exit 1 on a hit")
@@ -1875,7 +1919,8 @@ def register(sub) -> None:
     nc.add_argument("--json", action="store_true")
     nc.set_defaults(fn=cmd_namecheck)
     sp = sub.add_parser("stop", help="stop a running delegation (its whole process tree); `ccx resume` continues it")
-    sp.add_argument("run_id")
+    sp.add_argument("run_id", help="a run id, or a pipeline id (w-..., from `ccx way --preset`; experimental): stops "
+                    "the stage running now and starts no further stage; `ccx resume w-...` goes on")
     sp.add_argument("--wait", type=float, default=15.0, help="seconds to wait for the run to record the stop (15)")
     sp.set_defaults(fn=cmd_stop)
     b = sub.add_parser("batch", help="run independent tasks in parallel from plan.json",
