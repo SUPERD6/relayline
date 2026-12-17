@@ -1182,9 +1182,11 @@ def cmd_batch(a) -> int:
     else:
         with ThreadPoolExecutor(max_workers=threads) as ex:
             recs = list(ex.map(lambda r: run(r, p), reqs))
-    results = [compact(rec, cfg) for rec in recs]
+    unrun = [r for r in recs if "run_id" not in r and r.get("skipped")]   # #1259: waited too long for a held resource
+    recs = [r for r in recs if r not in unrun]
+    results = [compact(rec, cfg) for rec in recs] + unrun
     _out({"results": results, "do_yourself": skipped, **extra})
-    return 0 if all(exit_ok(rec) for rec in recs) else 2
+    return 0 if all(exit_ok(rec) for rec in recs) and not unrun else 2
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int) -> int:

@@ -69,13 +69,33 @@ process. Nothing is ended and nobody else's piece is touched. `ccx q run` and `c
 under `resource_clash` (printed only when something was shared or could not be told), `ccx q ls` shows "waits for ...",
 and a line on stderr tells at once what a waiting piece waits for.
 
+How it holds: a piece that names something takes a claim file in the hub before it starts and removes it when the
+piece is over, its review fix rounds and retries included. The claim belongs to the ccx process that made it and its
+queue item: it counts while that process is the one that made it; only when the process is gone are the run records
+asked (is that run, or a later run on it, still going?). Reading everyone's claims, deciding and writing one's own is
+one step under an OS file lock (`ccx/oslock.py`); when the lock cannot be had that is said (`unknown`) and no promise
+is made. A piece that has to wait keeps its place in the line (the time it first asked); it holds back only pieces that
+asked later, so no two wait for each other, and the place goes when the waiting process does.
+
 - Same thing, written differently (case, `./`, relative or absolute path, `\` or `/`, a drive letter's case) is one
   thing. An unknown prefix is refused with how to write it.
 - Only what a piece declares is compared: no port is probed, no database opened, no brief read for a number. A piece
   that declares nothing is never held, and ccx cannot see it. The other side must be a piece of `ccx q run` or
   `ccx batch` (that is where a claim is made); a hand-started server is invisible.
-- What cannot be told (a claim or run record that cannot be read, a claim from another machine) is listed under
-  `unknown`, and the piece is not held for it: ccx does not call it free and does not stall on it.
-- `ccx q run` stops waiting after 2 hours and leaves the piece todo (`gave_up`); `ccx batch` waits as long as the
-  holder runs. With `--lanes` or `--merge`, `ccx batch` does not apply this yet. Same-GPU or same-quota-pool checks are not done.
+- What cannot be told (a claim or run record that cannot be read, a claim from another machine, a process whose start
+  time cannot be read, a lock that cannot be had) is listed under `unknown`, and the piece is not held for it: ccx does
+  not call it free and does not stall on it. For an unreadable start time the message names the claim file: delete it
+  if that ccx has ended. A piece that names what it uses, started beside pieces that name nothing, gets one `unknown`
+  line on its own receipt ("N other pieces going at the same time did not say what they use"); two undeclared pieces
+  get nothing. A sub-agent started from a piece that holds the port is told at once that it would wait for itself, and
+  goes on.
+- `ccx q run` and `ccx batch` stop waiting after 2 hours of waiting added up. What did not start stays as it was and is
+  said so (`gave_up`; with `--once` a held piece is not started and not waited for, the receipt says to run `ccx q run`
+  again). Left-over records are removed when read: certainly-over ones and `.tmp` files after 1 day; unreadable ones
+  and ones from another machine (whose process cannot be asked) after 7 days; one whose process is still there never.
+- Not done: two worktrees of one repository writing the same file (a worktree is there to keep writers apart; the
+  clash is settled when merging); same-GPU or same-quota-pool checks.
+- Limits: `ccx batch --lanes` / `--merge` do not apply `uses` yet; with `--lanes`, `ccx q run` takes the claims of a
+  whole round at once although a lane runs its pieces one after another, so a later piece holds its port early; on macOS
+  (case-insensitive file system, no case folding here) `file:A.py` and `file:a.py` count as two things.
 - Effect on real work: Unknown (fake CLIs only).

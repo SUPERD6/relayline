@@ -616,7 +616,14 @@ def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict) -> 
     return {i: True for i in new}
 
 
-def _may_start(p, root: Path, it: dict, report, held: dict) -> tuple[bool, str | None]:
+def _peers(report, going: list[dict]) -> None:
+    """A piece that names what it uses, started beside pieces that name nothing: said as unknown on its own receipt."""
+    for it in going:
+        if it.get("uses"):
+            report.peers(it["id"], sum(1 for o in going if o is not it and not o.get("uses")))
+
+
+def _may_start(p, root: Path, it: dict, report, held: dict, wait: bool = True) -> tuple[bool, str | None]:
     """#1259: (may it start now, its claim key). A piece that names a port, database or file takes it in the hub
     (ccx/resources.py) first; when a piece of another folder or process holds it, this one waits (held[id] = who).
     What cannot be told is said as unknown and does not hold it back; a piece that names nothing is never held."""
@@ -628,9 +635,11 @@ def _may_start(p, root: Path, it: dict, report, held: dict) -> tuple[bool, str |
     got = resources.acquire(p, root, it["id"], mine)
     for why in got["unknown"]:
         report.unsure(it["id"], why)
+    if got["self"]:
+        report.inside(it["id"], got["self"])
     if got["holders"]:
         held[it["id"]] = got["holders"]
-        report.hold(it["id"], got["holders"], other_process=True)
+        report.hold(it["id"], got["holders"], other_process=True, will_wait=wait)
         return False, None
     return True, got["key"]
 
@@ -670,10 +679,11 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         if any(it.get("uses") for it in batch):
             ok = []
             for it in batch:
-                go, claims[it["id"]] = _may_start(p, root, it, report, held)
+                go, claims[it["id"]] = _may_start(p, root, it, report, held, not a.once)
                 if go:
                     ok.append(it)
             batch = ok
+            _peers(report, batch)
         if not batch:
             if held and not a.once:        # only another folder's run holds them: look again until it has ended
                 if report.pause():
@@ -740,9 +750,10 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         # held_by sees a run as `doing` only once its thread wrote that: check the runs in flight
                         if any(wq.clash(it, o, root) for o in running + new):
                             continue
-                        go, claims[it["id"]] = _may_start(p, root, it, report, held)
+                        go, claims[it["id"]] = _may_start(p, root, it, report, held, not a.once)
                         if go:
                             new.append(it)
+                    _peers(report, running + new)
                     tree = _place(root, [it["id"] for it in new if _writer(it)],
                                   {x[0]["id"]: x[2] for x in live.values() if _writer(x[0])}, st)
                     for it in new:
@@ -970,10 +981,13 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
     shared: list[str] = []            # writers that shared the folder (uncommitted changes): see _place
     n = lanes.width(getattr(a, "lanes", None), cfg)
     report = resources.Report("ccx q run")         # #1259: who waited for whom over a port, database or file
-    if n:
-        stop = _waves(a, root, caller, p, cfg, width, n, done, shared, report)
-    else:
-        stop = _refill(a, root, caller, p, cfg, width, done, shared, report)
+    try:
+        if n:
+            stop = _waves(a, root, caller, p, cfg, width, n, done, shared, report)
+        else:
+            stop = _refill(a, root, caller, p, cfg, width, done, shared, report)
+    finally:
+        resources.drop_waiting(p)                  # the places held in the line end with this run
     return _finish(root, done, stop, gate, shared, report)
 
 
