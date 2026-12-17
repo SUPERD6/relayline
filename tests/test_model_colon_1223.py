@@ -151,6 +151,15 @@ class TestOneRuleEverywhere(unittest.TestCase):
         self.assertEqual(review_contract.reviewer(cands, {"tests_model": "codex:gpt-6.1-sol:high"}),
                          ("codex", "gpt-6.1-sol", "high"))
 
+    def test_the_review_pin_with_an_effort_name_inside_the_model(self):
+        cands = [("codex", "m", "low")]
+        with self.assertRaisesRegex(ValueError, "write the effort again"):
+            review_contract.reviewer(cands, {"tests_model": "claude:sonnet:low:extra"})
+        self.assertEqual(review_contract.reviewer(cands, {"tests_model": "codex:x:high:medium"}),
+                         ("codex", "x:high", "medium"))
+        self.assertEqual(review_contract.reviewer(cands, {"tests_model": "codex:x:free:medium"}),
+                         ("codex", "x:free", "medium"))
+
     def test_the_lead_of_the_routing_skill(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "task-routing" / "scripts"))
         import task_routing as tr

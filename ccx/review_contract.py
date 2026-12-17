@@ -71,6 +71,11 @@ def reviewer(candidates: list, rc: dict) -> tuple[str, str, str]:
         agent, model, pinned_effort = split_spec(pin)
         if agent not in NAMES or not model or any(not x for x in model.split(":")) or pinned_effort == "":
             raise ValueError("test reviewer must be vendor:model[:effort]")
+        from .rungs import EFFORT_NAMES
+        if pinned_effort is None and EFFORT_NAMES.intersection(model.split(":")[1:]):
+            # `claude:sonnet:low:extra`: an effort name inside the model with a last part that is none: a mistyped pin
+            raise ValueError("test reviewer must be vendor:model[:effort]; when the model name itself holds an "
+                             "effort name, write the effort again at the end (codex:x:high:medium)")
         effort = pinned_effort or next((c[2] for c in candidates if c[0] == agent), effort)
     else:
         model = pin or model
