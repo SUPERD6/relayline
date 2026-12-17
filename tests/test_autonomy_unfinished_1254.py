@@ -174,3 +174,25 @@ class TestWithoutARecord(AutoEnv):
         for out in (dry, done):
             for k in NEW_KEYS:
                 self.assertNotIn(k, out)
+
+
+class TestReviewOfPR1287(AutoEnv):
+    """What the first review of the PR found."""
+
+    def test_a_preview_beside_a_running_accept_does_not_call_it_cut_off(self):
+        self.repo()
+        q1 = self.piece("one", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
+        q2 = self.piece("two", {"b.txt": "b\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
+        run_id = self.auto_run(q2)
+        self.holding(q1, 0)                                # q1 is merged and in its check; its record is there
+        self.assertEqual(len(self.records()), 1)
+        out = autonomy.merge(Paths(self.hub), run_id, L2)  # the preview holds no lock and must not say "cut off"
+        for k in NEW_KEYS:
+            self.assertNotIn(k, out)
+        self.assertEqual(len(self.records()), 1)
+
+    def test_the_record_names_its_queue_by_an_absolute_path(self):
+        self.killed()
+        rec = json.loads(self.records()[0].read_text(encoding="utf-8"))
+        self.assertTrue(Path(rec["root"]).is_absolute(), rec)
+        self.assertEqual(Path(rec["root"]).resolve(), self.work.resolve())

@@ -521,7 +521,10 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     repo = _repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
     if not apply and repo is not None:        # the look only, nothing deleted, no lock (as before)
         out = _merge(p, run_id, info, cfg, rules, apply)
-        cut, extra = _cut_off(p, repo, False)
+        try:              # an advice only: not while an accept is running (its record is not a cut-off one), never a crash
+            cut, extra = (None, {}) if landing_busy(p, repo) else _cut_off(p, repo, False)
+        except Exception:  # noqa: BLE001 — the real merge looks again, holding the lock
+            cut, extra = None, {}
         if cut:
             out = {**out, "can_merge": False, "why_not": [*out.get("why_not", []), cut["why"]],
                    "unfinished": _shown_cut(cut)}
