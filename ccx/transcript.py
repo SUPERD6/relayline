@@ -244,7 +244,7 @@ _until: list[float] = []         # the monotonic deadline begin_decoding() set; 
 # In memory only, for this process, by (path, mtime_ns, size), so that no file is decoded twice in one command: the
 # lines of the compressed file a handoff is made from, and of other main sessions looked at (another folder of the same
 # handoff, a worktree's main checkout, may pick one) up to KEEP_BYTES in all; the first line of every one looked at.
-KEEP_BYTES = 64 * 1024 * 1024
+KEEP_BYTES = 64 * 1024 * 1024    # a rough bound: counted in characters of the lines kept, not in bytes of memory used
 _lines: dict[tuple, tuple[list[str], str]] = {}
 _heads: dict[tuple, dict] = {}
 
@@ -252,6 +252,13 @@ _heads: dict[tuple, dict] = {}
 def begin_decoding(seconds: float = DECODE_S) -> None:
     """One command's decoding budget starts now (a handoff calls it once, before it looks for the session)."""
     _until[:] = [time.monotonic() + seconds]
+
+
+def end_decoding() -> None:
+    """The handoff is done: its deadline and everything kept in memory go (a later caller starts afresh)."""
+    _until.clear()
+    _lines.clear()
+    _heads.clear()
 
 
 def _decode(paths: list[Path], per_file: bool):
@@ -293,11 +300,14 @@ def _codex_lines(path: Path) -> tuple[list[str], str]:
     if not path.name.endswith(".zst"):
         return path.read_text(encoding="utf-8", errors="replace").splitlines(), ""
     key = _key(path)
-    if key not in _lines:
-        with contextlib.closing(_decode([path], per_file=False)) as rs:
-            res = next(rs)
-        _lines[key] = (res.lines, "" if res.status == "ok" else res.why)
-    return _lines[key]
+    if key in _lines:
+        return _lines[key]
+    with contextlib.closing(_decode([path], per_file=False)) as rs:
+        res = next(rs)
+    got = (res.lines, "" if res.status == "ok" else res.why)
+    if res.status != "fail":                 # a failure is not kept: a later try may have more time
+        _lines[key] = got
+    return got
 
 
 CLAUDE_SLUG_MAX = 200     # Claude Code cuts a longer folder name to 200 characters plus "-<hash>" (seen on 2.1.309)
@@ -508,12 +518,14 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
         parts.append("## ccx runs from this conversation (newest last)\n" + runs)
     if unfinished:
         parts.append("## Unfinished tasks\n" + unfinished)
-    parts.append(f"## Full transcript\n`{path}` — open it for details; it is not copied here."
-                 + (" It is zstd-compressed: decompress a copy first (e.g. `zstd -dc FILE > copy.jsonl`)."
-                    if Path(path).name.endswith(".zst") else ""))
+    parts.append(f"## Full transcript\n`{path}` — open it for details; it is not copied here.")
+    # near the top, where the one-page cut below never reaches (#904)
     if d.get("not_read_in_full"):
-        parts.append(f"## Not read in full\nThe session file could not be read in full ({d['not_read_in_full']}): "
-                     "what is above may leave out parts of it.")
+        parts.insert(1, f"## Not read in full\nThe session file could not be read in full ({d['not_read_in_full']}): "
+                        "what is below may leave out parts of it.")
+    if Path(path).name.endswith(".zst"):
+        parts.insert(1, "_The session file is zstd-compressed: decompress a copy elsewhere first "
+                        "(e.g. `zstd -dc FILE > copy.jsonl`) to read it._")
     text = redact("\n\n".join(parts))
     if len(text) > max_chars:                    # trim the long free-text parts first, keep the structure
         cut = len(text) - max_chars

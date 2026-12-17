@@ -261,7 +261,7 @@ def test_a_handoff_from_a_compressed_file_never_goes_to_a_model(dec, tmp_path, m
     put("archived", 1, packed=True, rows=lines_for(tmp_path, UUID.format(1), None))     # nothing but its first line
     (src, text_), unread = handoff(tmp_path, use_model=True)
     assert called == [] and src.name.endswith(".zst") and unread == []
-    assert "zstd-compressed: decompress a copy first" in text_
+    assert "zstd-compressed: decompress a copy elsewhere first" in text_
 
 
 def test_not_read_in_full_is_counted_and_said(dec, tmp_path):
@@ -269,10 +269,27 @@ def test_not_read_in_full_is_counted_and_said(dec, tmp_path):
     dec.outcome = {f.name: ("partial", "truncated")}
     (src, text_), unread = handoff(tmp_path)
     assert src == f and unread == [f.name] and "## Not read in full" in text_ and "truncated" in text_
-    transcript._lines.clear()
+    assert not transcript._lines and not transcript._heads and not transcript._until    # nothing kept after it
     dec.outcome = {f.name: ("fail", "out_limit")}
-    got, unread = handoff(tmp_path, session=UUID.format(1))   # named: picked unopened, then nothing could be read
-    assert got is None and unread == [f.name]               # no handoff that looks whole but is empty
+    with pytest.raises(ValueError) as e:                    # named: picked unopened, then nothing could be read
+        handoff(tmp_path, session=UUID.format(1))
+    msg = str(e.value)                                      # no handoff that looks whole but is empty; says which file
+    assert f.name in msg and "too large" in msg and "zstd -dc" in msg and "no codex session file found" not in msg
+    assert not transcript._lines                            # a failure is not kept for a later try
+
+
+def test_the_warnings_survive_the_one_page_cut(tmp_path):
+    d = {"agent": "codex", "users": ["x" * 20000] * 6, "final": "y" * 5000, "plan": [], "files": [], "failed": [],
+         "texts": [], "not_read_in_full": "truncated"}
+    text_ = transcript.build(d, tmp_path, tmp_path / "rollout-x.jsonl.zst", max_chars=1500)
+    assert len(text_) <= 1500 and "## Not read in full" in text_ and "zstd-compressed" in text_
+
+
+def test_a_caller_with_no_deadline_set_still_decodes(dec, tmp_path):
+    f = put("archived", 1, packed=True, rows=lines_for(tmp_path, UUID.format(1), "made-up goal"))
+    handoff(tmp_path)                                       # a handoff sets its deadline and then drops it
+    assert not transcript._until                            # a stale one would leave a later caller no time
+    assert transcript.read_codex(f)["users"] == ["made-up goal"]
 
 
 def test_handoff_by_session_id_reads_an_archived_compressed_file(dec, tmp_path):
@@ -302,7 +319,9 @@ def test_print_keeps_the_before_this_session_line_for_a_compressed_file(tmp_path
     monkeypatch.setattr(takeover, "took_over_from", lambda p, agent, sid: seen.append(sid) or {
         "from": "claude", "session": "11111111-2222-4333-8444-555555555555"})
     monkeypatch.setattr(takeover, "known", lambda x: True)
-    f = put("archived", 7, packed=True, rows=lines_for(tmp_path, UUID.format(7), "x"))
+    # real zstd bytes, not plain lines: the id can only come from the name, as with a real compressed file
+    f = put("archived", 7, packed=True, raw=raw_zstd(text(lines_for(tmp_path, UUID.format(7), "x")).encode()))
+    assert not f.read_bytes().startswith(b"{")
     out = memory._printed("body", "codex", f)
     assert seen == [UUID.format(7)] and "## Before this session" in out
 

@@ -773,11 +773,13 @@ These outputs say how many compressed files they did not read in full (`codex_co
   only the ones named after it). With a decoder they can now pick a compressed session (#904): the one named after
   `--session`, else the newest of up to 20 compressed files newer than the newest plain one, whose first line says this
   folder. The decoder cannot stop after the first line, so each is decoded whole: at most 10 s a file, and all the
-  decoding of one handoff (picking and reading) within 30 s; each file is decoded once per command, kept in memory only.
-  Files not looked at, or that cannot be read, are counted. The handoff is written from what could be read and says so
-  in a "Not read in full" section; when nothing could be read there is no handoff, only the count. Its "Full transcript"
-  line says the file is zstd-compressed. The notes suggested after a handoff skip a compressed file that was not decoded
-  already. The session-start hook and the other callers of the session search do not decode.
+  decoding of one handoff (picking and reading) within 30 s; each file is decoded once per handoff, kept in memory only
+  and dropped when the handoff is done (a failed read is never kept). Files not looked at, or that cannot be read, are
+  counted. The handoff is written from what could be read and says so in a "Not read in full" section near its top,
+  next to a line saying the file is zstd-compressed (the one-page cut does not reach them). When the file was found
+  but nothing of it could be read, the error names the file, why (time ran out, damaged, too large) and what to do
+  (decompress a copy elsewhere); the exit code is the same as before. The notes suggested after a handoff are skipped
+  for a compressed file. The session-start hook and the other callers of the session search do not decode.
 
 **Archived Codex sessions (#961).** Codex moves an archived conversation to `<CODEX_HOME>/archived_sessions/`. The
 commands above (and the quota reading, `ccx setup`'s scan, request counts by session id) now look there as well as in

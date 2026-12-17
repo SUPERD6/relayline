@@ -109,6 +109,17 @@ def _missed(unread: list) -> str:
             "read in full") if unread else ""
 
 
+_WHY_WORDS = {"total_timeout": "the time for decoding ran out", "file_timeout": "the time for decoding ran out",
+              "out_limit": "it is too large", "long_needle": "it is too large", "no_decoder": "no zstd decoder here"}
+
+
+def _unreadable(agent: str, f: Path, why: str) -> str:
+    """#904: the session file was found but nothing of it could be read: which one, why, what to do."""
+    return (f"found the {agent} session file {f.name}, but could not read it: "
+            f"{_WHY_WORDS.get(why, 'the file is damaged or unreadable')} ({why}). Decompress a copy elsewhere "
+            "(e.g. `zstd -dc FILE > copy.jsonl`) and read that, or give --session ID of another session")
+
+
 def _missed_line(unread: list) -> str:
     """The same for the handoff text itself, which the next lead reads."""
     return (f"\n\n_{_missed(unread)[2:]}: this may not be the latest conversation._") if unread else ""
@@ -194,21 +205,24 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
     f = None
     if unread is not None:
         transcript.begin_decoding()                     # one budget for all of this handoff's decoding (#904)
-    for here in dict.fromkeys(x.resolve() for x in (where, root) if x):
-        if unread is not None:
-            unread.clear()                              # the second folder's search sees the same files again
-        # a person waits for these (handoff, fresh): compressed and archived Codex sessions count too (#904, #961)
-        f = transcript.find_session(agent, here, mine, session, unread=unread, compressed=unread is not None)
-        if f:
-            break
-    if f is None:
-        return None
-    d = transcript.read_codex(f) if agent == "codex" else transcript.read_claude(f)
+    try:
+        for here in dict.fromkeys(x.resolve() for x in (where, root) if x):
+            if unread is not None:
+                unread.clear()                          # the second folder's search sees the same files again
+            # a person waits for these (handoff, fresh): compressed and archived Codex sessions count too (#904, #961)
+            f = transcript.find_session(agent, here, mine, session, unread=unread, compressed=unread is not None)
+            if f:
+                break
+        if f is None:
+            return None
+        d = transcript.read_codex(f) if agent == "codex" else transcript.read_claude(f)
+    finally:
+        transcript.end_decoding()                       # nothing decoded is kept past this handoff
     if d.get("not_read_in_full"):
         if unread is not None:
             unread.append(f.name)                       # the handoff below is from what could be read, and says so
-        if transcript.empty(d):
-            return None                                 # nothing read: no handoff that looks whole but is empty
+        if transcript.empty(d):                         # nothing read: no handoff that looks whole but is empty
+            raise ValueError(_unreadable(agent, f, d["not_read_in_full"]))
     use_model = use_model and not f.name.endswith(".zst")    # a sub-agent would be pointed at a file it cannot read
     buf = io.StringIO()
     try:
