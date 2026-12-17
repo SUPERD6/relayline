@@ -222,6 +222,10 @@ def report(p, index: dict, days: float, *, seen: bool = False) -> dict:
         notes.append(f"{len(hits) - SHOWN} more are not listed: tell the person, and `--seen` leaves them as news.")
     if notes:
         out["note"] = " ".join(notes)
+    if status == "ok" and hits and not seen:        # #1307: without it an assistant showed the list and never marked it
+        out["next"] = (f"`changes` is what is new since the person last looked on this machine, not the last {days:g} days. "
+                       "After showing it to them, run the same command with `--seen` added; until then the same items "
+                       "are listed again.")
     if seen:
         groups, at_by = groups_of(index["projects"], index["tasks"]), {}
         if status == "ok":
