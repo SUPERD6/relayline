@@ -80,8 +80,10 @@ def settle_first(top: Path, cut: dict, i: str) -> str:
     return (f"its worktree has new commits since the merge its cut-off accept left in {cut['into']} "
             f"({cut['head'][:12]}, not checked): nothing new is merged on top of that one. Settle that merge first, "
             f"take it out (先处理上次中断留下的合并：先撤回它): " + autonomy.way_back(top, branch, cut["head"], cut["prev"])
-            + f"\n# then `ccx q accept {i}` again: the old and the new changes land together and are checked together "
-              "(撤回后再验收这一块，新旧改动一起合并、一起检查)")
+            + f"\n# after line 2 (reset --keep), `ccx q accept {i}` again lands the old and the new changes together and "
+              "checks them together. After line 1 (revert) git still counts the old commits as merged, so the accept "
+              "refuses this piece until you revert that revert (`git revert` of the revert's commit); then accept it "
+              "again (用第二行撤回后再验收，新旧改动一起合并、一起检查；用第一行 revert 撤回的，要先撤销那次 revert 才能再验收)")
 
 
 def look(p, root: Path, top: Path, items: dict, ref: str, clear: bool) -> tuple[dict | None, str | None, str | None]:
@@ -175,11 +177,13 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str) -> tuple[di
            "(上一次验收在合并之后、检查和记账完成之前中断了：这次合并留在分支上，没检查、没记账；在你处理之前不往上叠)")
     nxt = (f"choose one (二选一，由你决定): 1) check it now, {switch}: {again}; when the check passes it is recorded as "
            f"accepted; {after}. 2) take it back yourself (撤回): " + autonomy.way_back(top, branch, head, prev)
-           + f"\n# then accept the others again. If the merge is to stay as it is without a check, delete the record "
+           + f"\n# then accept the others again (after line 1, the revert, accepting {i} itself is refused until "
+             "that revert is reverted; 用第一行 revert 撤回后，要先撤销那次 revert 才能再验收这一块). If the merge is to stay as it is without a check, delete the record "
              f"{f} instead; the next accept into {name} then goes on on top of it (要原样保留、不检查，就删掉这个记录"
              "文件，下一次验收会接着往上合)")
     other = (f"{name} has a merge of {i} ({head[:12]}) from an accept that was cut off, not checked and not recorded: "
              f"an accept into {name} stops until it is settled, and says how (那个分支上有一次没检查完的合并；"
              f"往 {name} 验收时会停下并说明怎么处理). Record: {f}")
     return {"id": i, "run": rec.get("run"), "into": name, "ref": ref, "prev": prev, "head": head, "sha": sha,
+            "check": check,
             "record": str(f), "why": why, "next": nxt, "elsewhere": other}, ""

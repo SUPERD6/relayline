@@ -596,7 +596,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         held = sorted(_upstream(q, i) & lost)
         if branch and not held:
             plan.append({"id": i, "run": items[i].get("run"), "branch": branch,
-                         "check": check or items[i].get("check"), **_assessment(p, items[i])})
+                         **_check_of(cut if cut and cut["id"] == i else None, check, items[i].get("check")),
+                         **_assessment(p, items[i])})
             continue
         lost.add(i)                 # its worktree left its branch since why_not looked: never merge a None branch
         order.remove(i)
@@ -636,6 +637,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         kept = unfinished.settle(p, root, top, again, wq.load(root)["items"]) if again else unfinished.drop(
             p, top, ref)
         halt = row.pop("halt", None)
+        if step.get("check_from"):
+            row["check_from"] = step["check_from"]
         if kept and "Settle that merge first" not in str(row.get("why")):     # unfinished.settle_first says it all
             row["why"] = (f"{row['why']}; " if row.get("why") else "") + (
                 f"the merge its cut-off accept left is still in {target}, not checked: the next accept says how to "
@@ -645,13 +648,14 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                             "before accepting the rest")
         if row.get("merged"):
             tip = row["head"]
-            out["accepted"].append({k: row[k] for k in ("id", "run", "head", "check") if row.get(k) is not None})
+            out["accepted"].append({k: row[k] for k in ("id", "run", "head", "check", "check_from")
+                                    if row.get(k) is not None})
         else:
             not_landed.add(i)
             key = row.pop("key")
             out.setdefault(key, []).append({k: v for k, v in row.items()
                                             if k in ("id", "run", "conflicts", "why", "check", "head", "prev",
-                                                     "into", "project_moved", "warning")})
+                                                     "into", "project_moved", "warning", "check_from")})
             if key == "rollback_failed":
                 halt = f"stopped: the merge of {i} could not be taken back: first do what its `warning` says"
         dirty = [x for x in autonomy._git(root, "diff", "HEAD", "--name-only")[1].splitlines() if x.strip()]
@@ -674,6 +678,19 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     bad = (out["refused"] or out.get("conflict") or out.get("rolled_back") or out.get("rollback_failed")
            or out.get("failed") or out.get("skipped") or out.get("dirty_after") or out.get("unfinished"))
     return _tidy(out), (2 if bad else 0)
+
+
+def _check_of(cut: dict | None, given: str | None, own: str | None) -> dict:
+    """The joint check of one step: --check, else the piece's own. #1229: accepting a cut-off piece again without
+    --check runs the check that accept was running (from its record), and says so; with none there either, it says
+    that no check runs on that merge."""
+    if cut is None or given:
+        return {"check": given or own}
+    if cut.get("check"):
+        return {"check": cut["check"], "check_from": "the check its cut-off accept was running, from that accept's "
+                                                     "record (上次中断时正在跑的检查，取自记录)"}
+    return {"check": own, **({} if own else {"check_from": "none: its cut-off accept had no check and none is given "
+                                                            "here, so no check runs on that merge (没有跑检查)"})}
 
 
 def _tidy(out: dict) -> dict:
@@ -1040,11 +1057,20 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         # #959: the pids a check left running go only into the ledger; the row is printed for the lead agent,
         # whose tail keeps only how many
         logged = {**brief, **({"tree_job": chk["tree_job"]} if chk.get("tree_job") else {})} if chk else None
-        ledger.append_event(p, {**event, "result": "rolled_back" if not back else "rollback_failed",
-                                "head": head, "check": logged, "rollback_error": back})
+        # #1229: the cut-off merge, with commits on top of it now: nothing could be taken back, and it stays
+        stays = None if new or again or not cut else "commits after the cut-off merge"
+        ledger.append_event(p, {**event, "result": "rolled_back" if not (back or stays) else "rollback_failed",
+                                "head": head, "check": logged, "rollback_error": back or stays})
         if brief:
             row["check"] = brief
         still = autonomy._git(root, "merge-base", "--is-ancestor", head, ref)[0] == 0
+        if stays:
+            take = "# " + autonomy.way_back(_top(root), ref.removeprefix("refs/heads/"), cut["head"], cut["prev"])
+            return {**row, "key": "rollback_failed", "head": cut["head"], "prev": cut["prev"],
+                    "warning": f"{row['warning']}; {take[2:]}" if row.get("warning") else take,
+                    "why": f"{why}; the merge its cut-off accept left ({cut['head'][:12]}) has commits after it in "
+                           f"{target}, so nothing was taken back: it is still there, not accepted (上次中断留下的合并"
+                           "之后又有了提交，没法自动撤回，它还在分支上)"}
         if not back:
             return {**row, "key": "rolled_back", "why": f"{why}: this merge was rolled back" if new or again else
                     f"{why}; {target} had this commit before, so nothing was taken back"}

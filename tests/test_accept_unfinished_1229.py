@@ -21,10 +21,11 @@ FAIL = f'"{sys.executable}" -c "raise SystemExit(1)"'
 
 
 class KilledEnv(LockEnv):
-    def killed(self, approved=False, hook=False):
+    def killed(self, approved=False, hook=False, check_code=0):
         """q1 (a.txt) killed in its joint check after its merge, q2 (b.txt) waiting -> (q1, q2, commit before q1).
         approved: q1 got `ccx q done q1 --ok 1` before its accept (the documented order, see accepted_unmerged).
-        hook: a post-merge hook commits version.txt on top of the merge, once."""
+        hook: a post-merge hook commits version.txt on top of the merge, once. check_code: what the check it was running
+        exits with once let go (it is in the record; `ccx q accept q1` without --check runs it again)."""
         self.repo()
         q1 = self.piece("one", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
         q2 = self.piece("two", {"b.txt": "b\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
@@ -41,10 +42,11 @@ class KilledEnv(LockEnv):
                          "echo v > version.txt; git add version.txt; git commit -qm version\nexit 0\n",
                          encoding="utf-8", newline="\n")
             h.chmod(0o755)
-        a, gate = self.holding(q1, 0)
+        a, gate = self.holding(q1, check_code)
         a.kill()                                          # the process this test started, by its handle
         a.communicate(timeout=60)
         gate.write_text("go")                             # its check, left running on its own, ends by itself
+        self.gate = gate
         self.assertTrue((self.work / "a.txt").exists())   # the merge stayed on the branch
         self.assertNotEqual(git(self.work, "rev-parse", "HEAD"), prev)
         return q1, q2, prev
@@ -201,6 +203,9 @@ class TestReviewOfPR1252(KilledEnv):
         self.assertEqual(out["unfinished"]["id"], q1, out)
         self.assertIn("cannot take it back", out["unfinished"]["next"])
         self.assertNotIn("when it fails the merge is taken back", out["unfinished"]["next"])
+        merge = git(self.work, "rev-parse", "HEAD^")                     # the hook's commit is on top of the merge
+        self.assertEqual(git(self.work, "rev-list", "--parents", "-n1", merge).split()[1], prev)
+        self.assertEqual(out["unfinished"]["head"], merge)
 
     def test_a_renamed_branch_keeps_its_record(self):
         q1, q2, prev = self.killed()
@@ -222,6 +227,75 @@ class TestReviewOfPR1252(KilledEnv):
         out = self.accept(q2, "--check", PASS, code=2)                   # so the merge is still unsettled
         self.assertEqual(out["unfinished"]["id"], q1, out)
         self.assertIn("commits after", out["unfinished"]["next"])        # and it says a failure cannot take it back
+
+    def test_nothing_taken_back_is_not_called_rolled_back(self):
+        q1, q2, prev = self.killed()
+        (self.work / "c.txt").write_text("c\n", encoding="utf-8")
+        git(self.work, "add", "c.txt")
+        git(self.work, "commit", "-qm", "mine")
+        out = self.next_accept(q1, "--check", FAIL, code=2)
+        self.assertNotIn(q1, [x["id"] for x in out.get("rolled_back", [])], out)
+        row = [x for x in out.get("rollback_failed", []) if x["id"] == q1]
+        self.assertEqual(len(row), 1, out)
+        self.assertIn("revert --no-edit -m 1", row[0]["warning"])
+        self.assertEqual([r["result"] for r in self.ledger_rows("q_accept")][-1], "rollback_failed")
+
+    def test_killed_before_the_merge_commit_was_noted(self):
+        q1, q2, prev = self.killed()
+        head = git(self.work, "rev-parse", "HEAD")
+        [rec] = Paths(self.hub).state.glob("land-*.open.json")
+        data = json.loads(rec.read_text(encoding="utf-8"))
+        self.assertEqual(data["head"], head)
+        rec.write_text(json.dumps({**data, "head": None}), encoding="utf-8")     # as if killed right before merged()
+        out = self.next_accept(q2, "--check", PASS, code=2)
+        self.assertEqual(out["unfinished"]["head"], head, out)
+        self.assertEqual(out["unfinished"]["prev"], prev)
+
+    def test_accepted_again_without_check_runs_the_check_it_was_running(self):
+        q1, q2, prev = self.killed()
+        held = Path(f"{self.gate}.held")
+        held.unlink()
+        dry = self.accept(q1, "--dry-run")
+        self.assertIn("gated-a.py", dry["plan"][0]["check"])            # from the record, said as such
+        self.assertIn("cut-off", dry["plan"][0]["check_from"])
+        out = self.next_accept(q1, code=0)
+        self.assertTrue(held.exists())                                    # it ran
+        self.assertEqual([x["id"] for x in out["accepted"]], [q1], out)
+        self.assertIn("cut-off", out["accepted"][0]["check_from"])
+        self.assertEqual(wq.load(self.work)["items"][q1]["merged"], git(self.work, "rev-parse", "HEAD"))
+
+    def test_accepted_again_without_check_a_failing_one_takes_it_back(self):
+        q1, q2, prev = self.killed(check_code=1)
+        held = Path(f"{self.gate}.held")
+        held.unlink()
+        out = self.next_accept(q1, code=2)
+        self.assertTrue(held.exists())
+        self.assertEqual([x["id"] for x in out.get("rolled_back", [])], [q1], out)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), prev)
+        self.assertFalse(wq.load(self.work)["items"][q1].get("merged"))
+
+    def test_taken_out_by_revert_then_the_revert_undone_old_and_new_land_together(self):
+        q1, q2, prev = self.killed()
+        head = git(self.work, "rev-parse", "HEAD")
+        self.more_in_its_worktree(q1)
+        out = self.next_accept(q1, "--check", PASS, code=2)
+        why = [x for x in out["refused"] if x["id"] == q1][0]["why"]
+        self.assertIn("revert that revert", why)                          # line 1 needs one more step, and says so
+        git(self.work, "revert", "--no-edit", "-m", "1", head)            # line 1 of what it gave
+        out = self.accept(q1, "--check", PASS, code=2)                     # refused: the old changes are not in
+        self.assertNotIn(q1, [x["id"] for x in out["accepted"]], out)
+        self.assertIn("revert", " ".join(x["why"] for x in out["refused"] if x["id"] == q1))
+        git(self.work, "revert", "--no-edit", "HEAD")                      # undo that revert
+        check = self.work.parent / "both.py"
+        log = self.work.parent / "both.log"
+        check.write_text("import os, sys\n"
+                         f"open({str(log)!r}, 'a').write('ran\\n')\n"
+                         "sys.exit(0 if os.path.exists('a.txt') and os.path.exists('a2.txt') else 1)\n",
+                         encoding="utf-8")
+        out = self.accept(q1, "--check", f'"{sys.executable}" "{check}"')
+        self.assertEqual([x["id"] for x in out["accepted"]], [q1], out)
+        self.assertTrue(log.exists())                                       # checked, with both in
+        self.assertTrue((self.work / "a.txt").exists() and (self.work / "a2.txt").exists())
 
     def test_a_record_of_another_branch_does_not_stop_this_one(self):
         q1, q2, prev = self.killed()
