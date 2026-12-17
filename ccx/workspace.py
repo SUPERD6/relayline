@@ -1115,8 +1115,9 @@ def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str])
     .gitignore the run edited cannot be told; one that is gone now means the run deleted it, and nothing can be told),
     and `.git/info/exclude` as it is now. They are put into a throwaway repository (no template, none of the
     environment's GIT_DIR and the like), and git's own `check-ignore` judges the names there (it needs no file to be
-    there). Every path when that cannot be done: in doubt a file stays. Not read: git's global excludes file and a
-    `core.excludesFile` in the repository's config, which a run does not change as a rule."""
+    there). Every path when that cannot be done: in doubt a file stays. The user's own git configuration (global
+    excludes file) is read as it is now, and so is a `core.excludesFile` set in the repository's config: a run does
+    not change them as a rule, and a rule only they add leaves more files in place."""
     import tempfile
     everything = set(paths)
     rc, tracked = _git_z(repo, "ls-tree", "-r", "--name-only", "--full-tree", base)
@@ -2061,6 +2062,9 @@ def _late_staged_gone(p: Paths, runs: list[str], ends: list[dict] | None, gone: 
 def _save_index_entry(repo: Path, rel: str, dst: Path) -> None:
     """Write what the git index holds for `rel` to `dst` (which does not exist), through a temporary name: for an
     entry whose file is gone from the disk, that blob is the only copy of its content. OSError when it cannot."""
+    rc, row = _git_z(repo, "ls-files", "-s", "--", f":(literal){rel}")
+    if rc == 0 and row and row[0].startswith("160000 "):
+        return                                   # a nested repository: the entry is a commit id, no content to save
     r = subprocess.run([exe_path("git"), "cat-file", "blob", f":0:{rel}"], cwd=repo, capture_output=True,
                        stdin=subprocess.DEVNULL, env=real_objects())
     if r.returncode != 0:
@@ -2284,6 +2288,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     before_untracked = at_start | set(between)
     # .ccx/ is ccx's own folder (copies, moved-aside files, notes): never "new files" (#871), as in diffstat / unchanged
     new_files = sorted(n for n in set(untracked) - before_untracked if not n.startswith(".ccx/"))
+    all_new = list(new_files)                     # before --piece narrows it: #1222 asks whether any .gitignore is new
     restore = [x for x in changed if x]
     if declared is not None:
         from .merge import restrict
@@ -2318,7 +2323,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     # looks new now. Judged by the rules of the start (also for what the run put into the index, below); one such
     # file is left where it is, and said
     # (a tracked one edited or deleted, a new one the run made, an untracked one of the start that is gone now)
-    rules_changed = (any(_is_ignore_file(x) for x in [*changed, *new_files])
+    rules_changed = (any(_is_ignore_file(x) for x in [*changed, *all_new])
                      or any(_is_ignore_file(n) and not n.endswith("/") and not os.path.lexists(repo / n)
                             for n in before_untracked))
 
@@ -2495,7 +2500,8 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         for rel in gone:                         # #1210: the index holds the only copy: keep it before the entry goes
             try:
                 _save_index_entry(repo, rel, trash / rel)
-                backed_up.append(rel)
+                if (trash / rel).exists():
+                    backed_up.append(rel)
             except OSError:
                 not_restored.append(rel)
         # #895: the copies can take seconds: look again right before the checkout. All of `restore`, not only what

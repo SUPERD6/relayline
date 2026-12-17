@@ -3,7 +3,9 @@ in no `git diff <base>` listing (neither side has the file), so `ccx undo` never
 and --apply left its entry in the index, which the next `git commit` would take along. Real git in a temp folder; no
 model, no real CLI."""
 import json
+import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -246,3 +248,22 @@ def test_a_base_that_is_not_the_stash_of_a_dirty_start_adds_nothing(env):
     stage_and_delete(repo, "gone.txt")
     end(repo, p, run_dir, ["gone.txt"])
     assert "gone.txt" not in undo(p, RID).get("unstage", [])
+
+
+def test_a_nested_repository_the_run_added_and_deleted_has_no_content_to_save(env):
+    """Its index entry is a commit id: nothing is written aside, and the entry still goes."""
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    inner = repo / "inner"
+    inner.mkdir()
+    for args in (["init", "-q"],
+                 ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]):
+        subprocess.run(["git", *args], cwd=inner, check=True, capture_output=True)
+    git(repo, "add", "inner")
+    shutil.rmtree(inner, onerror=lambda f, path, e: (os.chmod(path, 0o700), f(path)))     # read-only files of .git
+    assert "inner" in index(repo)
+    end(repo, p, run_dir, ["inner"])
+    assert undo(p, RID)["unstage"] == ["inner"]
+    out = undo(p, RID, apply=True)
+    assert out["applied"] and "not_restored" not in out and "backed_up" not in out
+    assert "inner" not in index(repo)
