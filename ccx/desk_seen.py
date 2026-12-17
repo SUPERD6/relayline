@@ -211,7 +211,7 @@ def report(p, index: dict, days: float, *, seen: bool = False) -> dict:
         notes.append(("this machine has no record yet of what was last seen: " if status == "none" else
                       "the record of what was last seen on this machine could not be read: ")
                      + f"showing the last {days:g} days by time, nothing is marked as new. The position is kept per machine; "
-                       "after the list has been shown to the person, `ccx ui --changes --seen` starts it.")
+                       "after the list has been shown to the person, the same command with `--seen` added starts it.")
     items = [{"title": r.get("title"), "project": names.get(r["project"]), "what": h[0] if h else [],
               "before": h[1] if h else {}, "now": h[2] if h else {}, "status": r.get("status"), "at": r.get("at"),
               "run_id": r.get("run_id"), "thread": r.get("thread"), "cwd": r.get("home"), "open": _open(r)}
@@ -222,6 +222,10 @@ def report(p, index: dict, days: float, *, seen: bool = False) -> dict:
         notes.append(f"{len(hits) - SHOWN} more are not listed: tell the person, and `--seen` leaves them as news.")
     if notes:
         out["note"] = " ".join(notes)
+    if status == "ok" and hits and not seen:        # #1307: without it an assistant showed the list and never marked it
+        out["next"] = ("`changes` is what is new since the person last looked on this machine, so do not call it the last "
+                       f"{days:g} days (it only looks at most {days:g} days back, `--days`). After showing it to them, run "
+                       "the same command with `--seen` added; until then the same items are listed again.")
     if seen:
         groups, at_by = groups_of(index["projects"], index["tasks"]), {}
         if status == "ok":

@@ -64,6 +64,20 @@ def test_a_check_that_turns_from_passed_to_failed_is_the_only_one_listed(tmp_pat
     assert item["open"] == "ccx show one" and item["title"] and item["project"]
 
 
+def test_news_says_what_it_is_and_to_mark_it_seen_after_showing_it(tmp_path, hub, capsys):
+    """A real assistant showed the list, called it "the last 7 days" and never ran --seen (#1307)."""
+    _run(hub, tmp_path / "a", "one", check={"passed": True})
+    out = changes(capsys)                                # never looked: the note says how to start, for the same list
+    assert "next" not in out and "same command with `--seen` added" in out["note"]
+    assert "next" not in changes(capsys, "--seen")
+    assert "next" not in changes(capsys)                 # nothing new: nothing to mark
+    rewrite(hub, "one", check={"passed": False})
+    out = changes(capsys)
+    assert "since the person last looked" in out["next"] and "at most 7 days back" in out["next"]
+    assert "same command with `--seen` added" in out["next"]           # so --project and --days stay as they were
+    assert "next" not in changes(capsys, "--seen") and changes(capsys)["changes"] == []
+
+
 def test_a_heartbeat_or_a_rewritten_record_is_not_news(tmp_path, hub, capsys):
     _run(hub, tmp_path / "a", "live", state="running", result=None)
     changes(capsys, "--seen")
