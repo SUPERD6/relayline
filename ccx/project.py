@@ -338,10 +338,11 @@ def _not_in_text(root: Path, me: str, todo: list, shown: str, advance: bool) -> 
     try:
         from . import handoff_items as hi
         rows, entries, dropped = [], [], []
+        newest = {f.name for f, _, _ in todo[-hi.START_LOOKBACK:]}    # the session start has a 2 s budget
         for f, _, _ in todo:
             full = f.read_text(encoding="utf-8", errors="replace")
             its = hi.load(f.parent, f.name, full)["items"]
-            if f.parent.name == "handoffs":
+            if f.parent.name == "handoffs" and f.name in newest:
                 prev = hi.previous(f.parent, f.name)
                 if prev is not None:
                     gone = hi.dropped(prev.read_text(encoding="utf-8", errors="replace"), full)

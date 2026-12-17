@@ -244,6 +244,24 @@ class TestReview(Base):
         self.assertEqual(hi.previous(hist, b.name).name, a.name)
         self.assertIsNone(hi.previous(hist, a.name))
 
+    def test_previous_is_the_nearest_of_both_kinds(self):
+        hist = self.root / ".ccx" / "handoffs"
+        self.write("a", "b", short())                                  # 1
+        h2 = self.write("b", "a", short())                             # 2
+        h3 = self.write("a", "b", self.decisions("kept", extra="## Next\n- go\n"))   # 3
+        h4 = self.write("a", "b", short())                             # 4: compare with 3, not with the older 2
+        self.assertEqual(hi.previous(hist, h4.name).name, h3.name)
+        self.assertEqual(hi.previous(hist, h3.name).name, h2.name)
+
+    def test_a_decision_dropped_in_the_third_is_not_named_again_in_the_fourth(self):
+        self.write("a", "b", self.decisions("old rule", "kept rule"))
+        self.write("b", "a", self.decisions("old rule", "kept rule"))
+        self.write("a", "b", self.decisions("kept rule", "new rule"))        # dropped "old rule" on purpose
+        self.start("b")                                                       # b has seen 1 and 3
+        self.write("a", "b", self.decisions("kept rule", "new rule", "newer rule"))
+        out = self.start("b")
+        self.assertNotIn("[ccx: ", out)                                       # 4 drops nothing that 3 had
+
     def test_previous_falls_back_to_the_same_writer_and_reader(self):
         hist = self.root / ".ccx" / "handoffs"
         a = self.write("codex", "claude", short())
@@ -257,6 +275,47 @@ class TestReview(Base):
         self.assertIsNone(hi.previous(hist, b.name))
         self.assertNotIn("dropped on purpose", self.start("claude"))
         self.assertIn("no earlier handoff", self.rows()[1]["diff_note"])
+
+    # -- cost at session start (counted, not timed, so a slow machine cannot make it flaky)
+    def reworded(self, gen, n=60):
+        words = "alpha beta gamma delta epsilon zeta eta theta iota kappa".split()
+        return "## Decisions\n" + "".join(
+            f"- rule {k} " + " ".join(words[(k + j) % 10] if j != gen % 7 else f"w{gen}" for j in range(70)) + "\n"
+            for k in range(n))
+
+    def test_rewording_many_long_decisions_does_few_full_comparisons(self):
+        a = hi.parse(self.reworded(1))["items"]
+        b = hi.parse(self.reworded(2))["items"]
+        calls = []
+        real = hi.difflib.SequenceMatcher.ratio
+
+        def counting(sm):
+            calls.append(1)
+            return real(sm)
+        with mock.patch.object(hi.difflib.SequenceMatcher, "ratio", counting):
+            d = hi.diff(a, b)
+        self.assertLessEqual(len(calls), 60 * 4)            # not 60 x 60
+        self.assertEqual(d["removed"] + d["added"], d["removed"] + d["added"])
+        self.assertEqual(len(d["changed"]) + len(d["added"]), 60)
+
+    def test_dropped_looks_only_at_decisions(self):
+        prev = self.reworded(1) + "## Next\n" + "".join(f"- step {i} " + "z" * 300 + "\n" for i in range(60))
+        cur = self.reworded(2) + "## Next\n" + "".join(f"- other {i} " + "y" * 300 + "\n" for i in range(60))
+        calls = []
+        real = hi.difflib.SequenceMatcher.ratio
+        with mock.patch.object(hi.difflib.SequenceMatcher, "ratio",
+                               lambda sm: (calls.append((sm.a[:1], sm.b[:1])), real(sm))[1]):
+            self.assertEqual(hi.dropped(prev, cur), [])
+        self.assertTrue(calls)
+        self.assertTrue(all(a == ["rule"] for a, _ in calls))        # no comparison of the "step" / "other" items
+
+    def test_session_start_looks_for_the_previous_handoff_of_the_newest_three_only(self):
+        self.write("b", "a", short())
+        for _ in range(6):
+            self.write("a", "b", short())
+        with mock.patch.object(hi, "previous", wraps=hi.previous) as w:
+            self.start("b")
+        self.assertEqual(w.call_count, 3)
 
     # -- 1. whole lines, not substrings
     def test_a_short_item_inside_a_longer_one_is_not_counted_as_shown(self):

@@ -15,6 +15,7 @@ import difflib
 import hashlib
 import json
 import re
+import time
 from pathlib import Path
 
 from . import project
@@ -36,6 +37,10 @@ SHOW_MISSING = 12      # at most this many missing items are listed at session s
 SHOW_DROPPED = 5       # at most this many "in the previous handoff, not in this one" decisions are named at start
 KEEP_RECORDS = 20      # per assistant, the delivery record keeps this many of the newest handoffs
 SCAN_BACK = 50         # "the previous handoff" is looked for among this many older ones
+SIM_CHARS = 300        # reworded-or-not is judged on the first this many characters
+PAIR_TRIES = 3         # full comparisons per new item: only its most alike candidates by the cheap bound
+PAIR_SECONDS = 0.2     # pairing gives up after this long (the session start has a 2 s budget)
+START_LOOKBACK = 3     # at session start, "the previous handoff" is looked for for the newest this many only
 
 
 def norm(text: str) -> str:
@@ -104,16 +109,59 @@ def diff(prev: list[dict], cur: list[dict]) -> dict:
     prev_ids, cur_ids = {i["id"] for i in prev}, {i["id"] for i in cur}
     gone = [i for i in prev if i["id"] not in cur_ids]
     new = [i for i in cur if i["id"] not in prev_ids]
-    changed = []
+    changed, deadline = [], time.monotonic() + PAIR_SECONDS
+    where = {"p": {i["id"]: k for k, i in enumerate(prev)}, "c": {i["id"]: k for k, i in enumerate(cur)}}
+    toks: dict[str, set] = {}
     for n in list(new):
-        best = max((g for g in gone if g["kind"] == n["kind"]), default=None,
-                   key=lambda g: difflib.SequenceMatcher(None, norm(g["text"]), norm(n["text"])).ratio())
-        if best and difflib.SequenceMatcher(None, norm(best["text"]), norm(n["text"])).ratio() >= SIMILAR:
+        if time.monotonic() > deadline:             # out of time: the rest read as one gone plus one new
+            break
+        best = _most_alike(n, [g for g in gone if g["kind"] == n["kind"]], where, toks)
+        if best:
             changed.append({"id": n["id"], "before": best["text"], "after": n["text"], "kind": n["kind"]})
             gone.remove(best)
             new.remove(n)
     return {"added": new, "removed": gone, "changed": changed}
 
+
+def _seq(i: dict) -> list:
+    """What two items are compared as: their words (so a long item costs tens of steps, not hundreds), or, for
+    text without spaces (Chinese), its first characters. Only the first SIM_CHARS characters count."""
+    t = norm(i["text"])[:SIM_CHARS]
+    w = t.split()
+    return w if len(w) >= 4 else list(t[:120])
+
+
+def _words(i: dict, cache: dict) -> set:
+    if i["id"] not in cache:
+        cache[i["id"]] = set(_seq(i))
+    return cache[i["id"]]
+
+
+def _most_alike(n: dict, cands: list[dict], where: dict, toks: dict) -> dict | None:
+    """The candidate that `n` is a rewording of (similarity >= SIMILAR), or None. The candidates are ranked by a
+    cheap shared-words score (ties: the one at the nearest place in its list, as a reworded item stays put), and
+    the full comparison runs on the best few only, on the first SIM_CHARS characters."""
+    if not cands:
+        return None
+    mine, here = _words(n, toks), where["c"].get(n["id"], 0)
+    scored = []
+    for g in cands:
+        theirs = _words(g, toks)
+        union = len(mine | theirs) or 1
+        score = len(mine & theirs) / union
+        if score >= SIMILAR / 2:
+            scored.append((-round(score, 2), abs(where["p"].get(g["id"], 0) - here), g))
+    sm = difflib.SequenceMatcher(None, autojunk=False)
+    sm.set_seq2(_seq(n))
+    best, top = None, 0.0
+    for _, _, g in sorted(scored, key=lambda x: x[:2])[:PAIR_TRIES]:
+        sm.set_seq1(_seq(g))
+        if sm.real_quick_ratio() < SIMILAR or sm.quick_ratio() < SIMILAR:
+            continue
+        r = sm.ratio()
+        if r >= SIMILAR and r > top:
+            best, top = g, r
+    return best
 
 def compare(prev: dict, cur: dict, cur_text: str) -> dict:
     """`diff`, where an item the earlier handoff had and this one has finished (ticked or in a Done section) is
@@ -141,41 +189,53 @@ def missing(its: list[dict], shown: str) -> list[dict]:
     return [i for i in its if norm(i["text"]) not in lines]
 
 
+def _header(f: Path):
+    """The `<!-- ccx:handoff ... -->` line of a handoff file, read from its first bytes only."""
+    try:
+        with f.open("r", encoding="utf-8", errors="replace") as fh:
+            return project._HEAD.match(fh.read(300))
+    except OSError:
+        return None
+
+
 def previous(hist: Path, name: str) -> Path | None:
-    """The handoff to compare `name` with: among the older ones, first the nearest that the writer was handed (to
-    the writer, or to anyone, from somebody else), else the nearest from the same writer to the same reader. None
-    when neither exists: an unrelated handoff is not a comparison."""
+    """The handoff to compare `name` with: the nearest older one that is either handed to the writer (to the writer,
+    or to anyone, from somebody else) or from the same writer to the same reader. None when there is none: an
+    unrelated handoff is not a comparison. Only the first line of each file is read."""
     files = sorted(hist.glob("*.md"), key=project._order)
     names = [f.name for f in files]
     if name not in names:
         return None
     idx = names.index(name)
-    cur = project._HEAD.match(files[idx].read_text(encoding="utf-8", errors="replace"))
+    cur = _header(files[idx])
     if not cur:
         return None
     writer, reader = cur.group(1), cur.group(2)
-    older = []
     for f in reversed(files[max(0, idx - SCAN_BACK):idx]):
-        m = project._HEAD.match(f.read_text(encoding="utf-8", errors="replace"))
-        if m:
-            older.append((f, m))
-    for f, m in older:
-        if m.group(2) in (writer, "any") and m.group(1) != writer:
-            return f
-    for f, m in older:
-        if m.group(1) == writer and m.group(2) == reader:
+        m = _header(f)
+        if not m:
+            continue
+        if (m.group(2) in (writer, "any") and m.group(1) != writer) or (m.group(1) == writer and m.group(2) == reader):
             return f
     return None
 
 
 def dropped(prev_text: str, cur_text: str) -> list[dict]:
     """Decisions / constraints the earlier handoff had that this one neither carries, rewords, finishes nor
-    mentions. Nothing when this handoff has no list items at all (a free-form one cannot be judged)."""
+    mentions. Only decisions are compared. Nothing when this handoff has no list items at all (a free-form one
+    cannot be judged)."""
     cur = parse(cur_text)
     if not cur["items"]:
         return []
-    return [g for g in compare(parse(prev_text), cur, cur_text)["removed"] if g["kind"] == "decision"]
-
+    prev = parse(prev_text)
+    before = {i["id"] for i in prev["items"]}
+    cur_ids, hay = {i["id"] for i in cur["items"]} | set(cur["done"]), norm(cur_text)
+    left = [g for g in prev["items"]
+            if g["kind"] == "decision" and g["id"] not in cur_ids and norm(g["text"]) not in hay]
+    if not left:
+        return []
+    new = [i for i in cur["items"] if i["kind"] == "decision" and i["id"] not in before]
+    return diff(left, new)["removed"]
 
 # ------------------------------------------------------------------ files next to the handoffs
 def _sha(text: str) -> str:
