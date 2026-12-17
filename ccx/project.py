@@ -351,7 +351,7 @@ HANDOFF_KEEP = ("next", "stopped", "open question", "key file", "note", "rule", 
 # to lose its "Decisions" section entirely). Matched in the heading, case-insensitively.
 HANDOFF_FIRST = ("decision", "constraint", "must keep", "must-keep", "agreed",
                  "决定", "约定", "约束", "必须保留", "已定")
-HANDOFF_FIRST_CAP = 6000  # even these are cut (with a note) beyond this many characters
+HANDOFF_FIRST_CAP = 3000  # their own budget (about 750 tokens), apart from `limit`; cut per item, with a note
 
 
 def _handoff_summary(text: str, limit: int = 2500) -> str:
@@ -381,17 +381,42 @@ def _handoff_summary(text: str, limit: int = 2500) -> str:
         out = "\n".join([title, *("\n".join(sec).rstrip() for sec in keep)]).strip()
         return out if len(out) <= limit else out[:limit] + "\n…"
     rest = [s for s, f in zip(keep, is_first) if not f]
-    head = "\n".join([title, *("\n".join(sec).rstrip() for sec in first)]).strip()
-    tail = "\n".join("\n".join(sec).rstrip() for sec in rest)
-    notes = []
-    if len(head) > HANDOFF_FIRST_CAP:
-        head = head[:HANDOFF_FIRST_CAP] + "\n…"
-        notes.append("the decision/constraint sections were cut at "
-                     f"{HANDOFF_FIRST_CAP} characters")
-    room = max(limit - len(head) - 1, 0)
-    if len(tail) > room:
-        cut = [s[1].lstrip("# ").strip() for s in rest if s[1] not in tail[:room]]
-        notes.append("other sections were cut" + (f" (not shown: {', '.join(cut)})" if cut else ""))
-        tail = tail[:room].rstrip() + "\n…" if room else ""
-    out = "\n".join(x for x in (head, tail) if x).strip()
+    # two separate budgets: the other sections get `limit` exactly as before, the decisions their own
+    first_out, hidden = _first_part(first)
+    parts, notes = ([title] if title else []) + [first_out], []
+    if hidden:
+        notes.append(f"{hidden} more decision/constraint item(s) not shown")
+    if rest:
+        rest_out = "\n".join([title, *("\n".join(sec).rstrip() for sec in rest)]).strip()
+        if len(rest_out) > limit:
+            rest_out = rest_out[:limit] + "\n…"
+            gone = [s[1].lstrip("# ").strip() for s in rest if s[1] not in rest_out]
+            notes.append("other sections were cut" + (f" (not shown: {', '.join(gone)})" if gone else ""))
+        parts.append(rest_out[len(title):].lstrip("\n") if title and rest_out.startswith(title) else rest_out)
+    out = "\n".join(p for p in parts if p).strip()
     return out + (f"\n\n[{'; '.join(notes)}: read the full handoff]" if notes else "")
+
+
+def _first_part(first: list) -> tuple[str, int]:
+    """The decision / constraint sections, cut per item (never in the middle of one) once they pass
+    HANDOFF_FIRST_CAP characters; returns the text and how many items were left out. The first item always shows."""
+    out, used, hidden = [], 0, 0
+    for sec in first:
+        its: list[str] = []
+        for line in sec[2:]:
+            if not its or (line.lstrip().startswith(("- ", "* ", "+ ")) and not line.startswith((" ", "\t"))):
+                its.append(line)
+            else:
+                its[-1] += "\n" + line                    # a line under an item belongs to it
+        shown = []
+        for it in (x.rstrip() for x in its):
+            if used and used + len(it) + 1 > HANDOFF_FIRST_CAP:
+                hidden += 1
+            elif hidden:
+                hidden += 1                               # once one item is left out, all later ones are
+            else:
+                shown.append(it)
+                used += len(it) + 1
+        if shown or not its:
+            out.append("\n".join([sec[1], *shown]))
+    return "\n".join(out).strip(), hidden
