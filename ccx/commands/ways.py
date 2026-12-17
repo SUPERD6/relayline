@@ -99,7 +99,8 @@ def _preset(a, p) -> int:
                      for s in out["stages"]] +
                     [f"  note: {n}" for n in out["notes"]]), file=sys.stderr, flush=True)
     res = pipeline.run(p, cfg, lineup, brief, check=a.check, label=a.label or "", kind=task_kind("write", a.kind),
-                       max_usd=cap, max_diff=max_diff)
+                       max_usd=cap, max_diff=max_diff,
+                       max_usd_from="--max-usd" if getattr(a, "max_usd", None) is not None else "[run] max_usd")
     res["lineup"] = {k: out[k] for k in ("stages", "notes", "lead")}
     if note:
         res["note"] = note

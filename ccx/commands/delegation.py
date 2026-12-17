@@ -980,7 +980,37 @@ def cmd_namecheck(a) -> int:
     return 1 if res["hits"] else 0
 
 
+def _pipeline_resume(a, p) -> int:
+    """`ccx resume w-...` (experimental, #917 §6): go on with a `ccx way --preset` pipeline. Only --yes and --max-usd
+    go with it; without --max-usd it keeps the cap it was started with (#1256)."""
+    from .. import pipeline, pipeline_resume
+    given = [flag for flag, on in (
+        ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--user-task-file", a.user_task_file),
+        ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
+        ("--tier", a.tier != "auto"), ("--from", a.caller), ("--no-escalate", a.no_escalate), ("--model", a.model),
+        ("--effort", a.effort), ("--budget", a.budget is not None),
+        ("--review", a.review), ("--check", a.check), ("--namecheck", a.namecheck)) if on]
+    if given:
+        raise ValueError(f"{', '.join(given)} can't go with a pipeline id: `ccx resume {a.run_id}` takes only --yes and "
+                         "--max-usd (experimental); the stages keep what they were started with")
+    cfg = load_config(p)
+    cap = pipeline_resume.KEEP if a.max_usd is None else max_usd(a, cfg)        # 0: no cap
+    res = pipeline_resume.resume(p, cfg, a.run_id, yes=a.yes, max_usd=cap,
+                                 say=lambda lines: print("\n".join(lines), file=sys.stderr, flush=True))
+    _out(res)
+    if "stages" in res and res.get("state"):
+        human_tail(pipeline.receipt_lines(res))
+    return 0 if res.get("state") == "done" else 1
+
+
 def cmd_resume(a) -> int:
+    p = paths()
+    from .. import pipeline_resume
+    if pipeline_resume.is_id(p, a.run_id):
+        return _pipeline_resume(a, p)
+    if getattr(a, "yes", False):        # never ignored: it would look as if something had been agreed to
+        raise ValueError("--yes goes only with a pipeline id (w-..., from `ccx way --preset`); a run is resumed "
+                         "without it")
     rid = os.environ.get("CCX_RUN_ID")          # the detached child of --bg resume, as cmd_run's
     if rid:
         from ..wake import after_bg
@@ -1073,8 +1103,14 @@ def _session_gone(rec: dict) -> bool:
 
 
 def cmd_stop(a) -> int:
+    from .. import pipeline_resume
     from ..stop import stop
-    out = stop(paths(), a.run_id, wait=a.wait)
+    p = paths()
+    if pipeline_resume.is_id(p, a.run_id):            # a `ccx way --preset` pipeline (experimental, #917 §6)
+        out = pipeline_resume.stop(p, a.run_id, wait=a.wait)
+        _out(out)
+        return 0 if out.get("stopped") or out.get("requested") else 2
+    out = stop(p, a.run_id, wait=a.wait)
     _out(out)
     return 0 if out.get("stopped") or out.get("requested") else 2
 
@@ -1861,6 +1897,9 @@ def register(sub) -> None:
     radv.add_argument("--namecheck", choices=["warn", "fail", "off"], help="static check for names no scope "
                       "defines in the functions the run changed: warn = shown to you and the reviewer (default, "
                       "[defaults] namecheck); fail = a hit fails the work like a failed --check; off")
+    rs.add_argument("--yes", action="store_true", help="experimental, only with a pipeline id (w-..., from `ccx way "
+                    "--preset`): go on although the working tree changed since it stopped, or a stage still to come "
+                    "would now be done by another agent or model (it lists them without --yes and runs nothing)")
     rs.set_defaults(fn=cmd_resume)
     nc = sub.add_parser("namecheck", help="static check for names no scope defines (NameError waiting to happen) "
                         "in changed Python functions; exit 1 on a hit")
