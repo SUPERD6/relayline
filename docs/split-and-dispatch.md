@@ -58,3 +58,57 @@ happens when a piece fails, a quota runs out or you change your mind: `skills/pr
 
 Experimental: checked with fake CLIs only (all pieces succeed, one fails, two share a file, one vendor installed);
 whether a real model picks the skill from your sentence has not been measured yet.
+
+## Shared ports, databases and files (experimental, #1259)
+
+A piece that starts a server or uses a test database can say so in the plan: `"uses": ["port:3000", "db:app_test"]`
+(also `file:<path>`; a relative path is read from the project folder). Pieces that name the same thing do not run at
+the same time: in one queue as for `files`, and across project folders on this machine too. The first one in goes
+first; the later one waits and starts by itself when the earlier one has ended, failed, been stopped or lost its
+process. Nothing is ended and nobody else's piece is touched. `ccx q run` and `ccx batch` say who waited for whom
+under `resource_clash` (printed only when something was shared or could not be told), `ccx q ls` shows "waits for ...",
+and a line on stderr tells at once what a waiting piece waits for.
+
+How it holds: a piece that names something takes a claim file in the hub before it starts and removes it when the
+piece is over, its review fix rounds and retries included. The claim belongs to the ccx process that made it and its
+queue item: it counts while that process is the one that made it; only when the process is gone are the run records
+asked (is that run, or a later run on it, still going?). Reading everyone's claims, deciding and writing one's own is
+one step under an OS file lock (`ccx/oslock.py`); when the lock cannot be had that is said (`unknown`) and no promise
+is made. A piece that has to wait keeps its place in the line (the time it first asked); it holds back only pieces that
+asked later, so no two wait for each other, and the place goes when the waiting process does. It also goes when
+this run's own parallel places are full and the piece could not start anyway; it is queued afresh when a place frees
+up. So first come, first served across folders is not guaranteed to the second.
+
+- Same thing, written differently (case, `./`, relative or absolute path, `\` or `/`, a drive letter's case) is one
+  thing. An unknown prefix is refused with how to write it.
+- Only what a piece declares is compared: no port is probed, no database opened, no brief read for a number. A piece
+  that declares nothing is never held, and ccx cannot see it. The other side must be a piece of `ccx q run` or
+  `ccx batch` (that is where a claim is made); a hand-started server is invisible.
+- What cannot be told (a claim or run record that cannot be read, a claim from another machine, a process whose start
+  time cannot be read, a lock that cannot be had) is listed under `unknown`, and the piece is not held for it: ccx does
+  not call it free and does not stall on it. For an unreadable start time the message names the claim file: delete it
+  if that ccx has ended. A piece that names what it uses, started beside pieces that name nothing, gets one `unknown`
+  line on its own receipt ("N other pieces going at the same time did not say what they use"); two undeclared pieces
+  get nothing.
+- A held piece is asked about again every few seconds, also while other pieces of the same run are going (with
+  `ccx q run --lanes` a round runs to its end first; held pieces give up their place when the round starts).
+- `ccx q run` and `ccx batch` stop waiting after 2 hours of waiting added up. What did not start stays as it was and is
+  said so (`gave_up`; with `--once` a held piece is not started and not waited for, the receipt says to run `ccx q run`
+  again). `ccx batch` keeps the plan's order in its results, lists the tasks it did not run and exits 2; `ccx q run`
+  exits as it always did (the two differ, as before). Left-over records are removed when read: a claim whose piece is
+  certainly over at once when it names what is asked for, after 1 day when it names something else; `.tmp` files after
+  1 day; unreadable ones, ones from another machine (whose process cannot be asked) and ones whose process is gone
+  but whose run records cannot be read after 7 days; one whose process is still there never. Only the claims that
+  name what is asked for are looked into (their run records read), so an old leftover for another port costs nothing.
+- Only `port:`, `db:` and `file:` are known; `dir:` is not (write a folder as `file:<its path>`: only the very same
+  path counts, a folder and a file inside it are two things). The error says how to write it.
+- Not done: two worktrees of one repository writing the same file (a worktree is there to keep writers apart; the
+  clash is settled when merging); same-GPU or same-quota-pool checks.
+- Limits: an old leftover for something else is cleared after 1 day without looking at its run chain, and a claim
+  cleared that way no longer protects a run that is resumed by hand afterwards; on macOS ccx cannot read when a process started, so a claim made there is `unknown` and holds nothing
+  across folders (inside one queue the rule works); a sub-agent that may itself start work (`max_depth` above 1) and
+  needs what its parent holds waits for it until the 2 hours end (by default a sub-agent cannot start work);
+  `ccx batch --lanes` / `--merge` do not apply `uses` yet; with `--lanes`, `ccx q run` takes the claims of a
+  whole round at once although a lane runs its pieces one after another, so a later piece holds its port early; on macOS
+  (case-insensitive file system, no case folding here) `file:A.py` and `file:a.py` count as two things.
+- Effect on real work: Unknown (fake CLIs only).

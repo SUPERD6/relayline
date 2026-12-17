@@ -1212,11 +1212,18 @@ def cmd_batch(a) -> int:
         results = lanes.run_lanes(lane_list, step, lanes.limits(cfg), threads)
         _out({"results": results, "do_yourself": skipped, "lanes": len(lane_list), **extra})
         return 0 if not any(bad) else 2
-    with ThreadPoolExecutor(max_workers=threads) as ex:
-        recs = list(ex.map(lambda r: run(r, p), reqs))
-    results = [compact(rec, cfg) for rec in recs]
+    if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
+        from .. import resources
+        recs, clash = resources.run_gated(p, req_tasks, reqs, lambda r: run(r, p), threads)
+        extra = {**extra, **({"resource_clash": clash} if clash else {})}
+    else:
+        with ThreadPoolExecutor(max_workers=threads) as ex:
+            recs = list(ex.map(lambda r: run(r, p), reqs))
+    unrun = [r for r in recs if "run_id" not in r and r.get("skipped")]   # #1259: waited too long for a held resource
+    results = [rec if rec in unrun else compact(rec, cfg) for rec in recs]       # the plan's order
+    recs = [r for r in recs if r not in unrun]
     _out({"results": results, "do_yourself": skipped, **extra})
-    return 0 if all(exit_ok(rec) for rec in recs) else 2
+    return 0 if all(exit_ok(rec) for rec in recs) and not unrun else 2
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int) -> int:

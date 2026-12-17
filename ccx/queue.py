@@ -264,7 +264,7 @@ def load(root: Path) -> dict:
             items[ev["id"]]["updated"] = ev["ts"]
         elif ev.get("ev") == "meta":
             meta.update({k: v for k, v in ev.items() if k not in ("ev", "ts")})
-    return {"items": items, "order": order, "budget_usd": meta.get("budget_usd"), "meta": meta}
+    return {"items": items, "order": order, "budget_usd": meta.get("budget_usd"), "meta": meta, "root": str(root)}
 
 
 def norm_id(x, items: dict | None = None) -> str:
@@ -331,8 +331,10 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
     that lacks the other's change: it waits while the other runs, while the other is finished but not accepted
     (its work still in a worktree), while the other is `blocked` with why "partial" (only part of it is done; the
     rest is the lead's to settle, #1079), or while the other is earlier in the queue and still todo. A failed or
-    otherwise blocked other does not hold it. Items without `files` are never held (as before)."""
-    if not it.get("files"):
+    otherwise blocked other does not hold it. Items without `files` are never held (as before).
+    #1259: items that name a common resource (`uses`: a port, a database) never run side by side either, but only
+    while the other one runs (or is earlier in the queue and still todo): its finished work is no reason to wait."""
+    if not (it.get("files") or it.get("uses")):
         return []
     out, before = [], True
     for j in q["order"]:
@@ -340,11 +342,12 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
             before = False
             continue
         o = q["items"][j]
-        if not overlaps(it, o):
-            continue
         st = o["status"]
-        if (st == "doing" or (st == "done" and not accepted(o, gate, q)) or (before and st == "todo")
-                or (st == "blocked" and o.get("why") == "partial")):
+        if overlaps(it, o):
+            if (st == "doing" or (st == "done" and not accepted(o, gate, q)) or (before and st == "todo")
+                    or (st == "blocked" and o.get("why") == "partial")):
+                out.append(j)
+        elif (st == "doing" or (before and st == "todo")) and shared_uses(it, o, q.get("root")):
             out.append(j)
     return out
 
@@ -730,6 +733,12 @@ def add_plan(root: Path, plan) -> dict:
         if k in keys:
             raise ValueError(f"plan id {k!r} is used twice")
         keys.append(k)
+        if t.get("uses"):                       # #1259: a port, database or file the piece uses; checked before adding
+            from . import resources
+            try:
+                resources.keys(t["uses"], root)
+            except ValueError as e:
+                raise ValueError(f"plan task {k}: {e}") from None
     deps: dict[str, list[str]] = {}
     unknown = []
     for k, t in zip(keys, tasks):
@@ -765,9 +774,10 @@ def add_plan(root: Path, plan) -> dict:
         own = str(t.get("brief") or t["title"])
         brief = own if t.get("brief") else _piece_brief(t, plan_title, titles, deps[k])
         files = [str(f) for f in t.get("files") or []] or None
+        uses = ([str(t["uses"])] if isinstance(t.get("uses"), str) else [str(u) for u in t.get("uses") or []]) or None
         it = add(root, str(t.get("title") or own[:60]), brief,
                  deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
-                 mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files,
+                 mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
                  mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
                  budget_usd=t.get("budget_usd", t.get("budget")))
         ids[k] = it["id"]
@@ -781,6 +791,20 @@ def overlaps(a: dict, b: dict) -> bool:
     """Two items that name a common file (`files`, from task-split) must not run side by side."""
     fa = {f.replace("\\", "/").removeprefix("./") for f in a.get("files") or []}
     return bool(fa & {f.replace("\\", "/").removeprefix("./") for f in b.get("files") or []})
+
+
+def shared_uses(a: dict, b: dict, root=None) -> list[str]:
+    """#1259: the resources (port, database, file: ccx/resources.py) two items both name; relative paths are read from
+    the project folder `root` (the queue's, as load() records it; the current folder when not given)."""
+    if not (a.get("uses") and b.get("uses")):
+        return []
+    from . import resources
+    return resources.shared(a, b, root or os.getcwd())
+
+
+def clash(a: dict, b: dict, root=None) -> bool:
+    """A common file or a common resource: the two must not run side by side."""
+    return overlaps(a, b) or bool(shared_uses(a, b, root))
 
 
 SPLIT_HINT = ("If this piece is clearly too big to finish well in one go, don't do half of it: stop with status "
