@@ -709,8 +709,11 @@ def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since:
                 usd += learn.price_usd(p, "codex", spec["model"], usage_dict(
                     fresh=max(0, tot["input"] - tot["cached"]), cached=tot["cached"], out=tot["output"])) or 0.0
         else:
-            for c in subagents.claude_children(sid, cwd or Path.cwd()):
-                usd += learn.price_usd(p, "claude", c["model"] or spec["model"], c["usage"]) or 0.0
+            # each entry is one request: its own prompt length picks Haiku's long tier (#814); only rows from
+            # this attempt on (#819: a resumed session's files still hold the earlier attempts' sub-agents)
+            for c in subagents.claude_children(sid, cwd or Path.cwd(), since=since):
+                usd += learn.price_usd(p, "claude", c["model"] or spec["model"], c["usage"],
+                                       requests=[c["usage"]]) or 0.0
         if usd > cap:
             # 4 places below a cent: a $0.0001 cap read "spent $0.00 (cap $0.00)" in a real run (PR #30)
             def money(x: float) -> str:

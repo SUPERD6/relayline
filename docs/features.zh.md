@@ -472,8 +472,10 @@ long_prompt_mult`）。运行内部子智能体的请求没有逐条记录，仍
 
 哪些路径按请求分档计价（#794）：正常结束的运行的各次尝试（包括在 ccx 进程还活着时被停掉的）、ccx 进程已经没了、
 由 `stats`/sweep 或 `ccx stop` 收尾的运行（从会话 transcript 读回用量），以及 `ccx report`/`stats` 里的 lead 和内置子
-agent 事件（每个事件就是一次请求）。仍按统一价的，一类是拿不到逐请求用量：`[subagents] max_usd` 花费监视（它汇总
-内置帮手的用量，长提示的 Haiku 帮手会比真实价晚被截停，#814），以及两处记真实花费的调用：`ccx/verdicts.py` 的
+agent 事件（每个事件就是一次请求）。`[subagents] max_usd` 花费监视也按每个内置帮手请求自己的提示长度计价（#814：提示超过 10 万 token 的 Haiku
+帮手请求按长档算，截停时机不再偏晚），并且只算时间戳不早于本次尝试开始的帮手请求（#819：续用会话时，前几次尝试的帮手不再被算进来；
+没有可用时间戳的行照旧保留，同 #813；同一条消息写了几行只算一次，取最后一行的输出）。没设 `max_usd` 时监视按默认 2 美元上限运行，所以同样适用。仍按统一价的，一类是拿不到逐请求用量：
+两处记真实花费的调用：`ccx/verdicts.py` 的
 `verify_builtin`（从 transcript 读内置子 agent 的花费，喂给路由学习）和 `ccx/commands/delegation.py` 写的 A/B
 selfrun 行（`ae_usd` 写进账本）。另一类本来就是假设性估算：`ccx trial`、`ccx context`、`ccx tokenflow`、`ccx lead`、
 `ccx discuss`（`discuss.py`）、方案里的花费估算（`plan.py`）、`report.py` 里的节省和阶梯数字，以及
