@@ -95,6 +95,55 @@ class TestSummaryKeepsDecisions(unittest.TestCase):
         out = project._handoff_summary(_doc(n=400))
         self.assertLessEqual(len(out), project.HANDOFF_FIRST_CAP + 2500 + 400)
 
+    def _whole_and_counted(self, text, pattern, total):
+        out = project._handoff_summary(text)
+        m = re.search(r"(\d+) more decision/constraint item\(s\) not shown", out)
+        self.assertTrue(m, out[-300:])
+        shown = len(re.findall(pattern, out, re.M))
+        self.assertEqual(shown + int(m.group(1)), total)
+        self.assertLess(len(out), project.HANDOFF_FIRST_CAP + 2500 + 400)
+
+    def test_numbered_items_are_cut_per_item(self):
+        for fmt in ("{i}. ", "{i}) ", "{i}、"):
+            with self.subTest(fmt=fmt):
+                body = "\n".join(fmt.format(i=i + 1) + f"numbered decision {i} " + "z" * 40 for i in range(300))
+                self._whole_and_counted(f"## 决定\n{body}\n## Next\n- go\n", r"^\d+[.)、] numbered decision|^\d+[.)、]numbered",
+                                        300)
+
+    def test_paragraphs_without_a_list_are_cut_per_paragraph(self):
+        body = "\n\n".join(f"paragraph decision {i} " + "w" * 180 for i in range(60))
+        self._whole_and_counted(f"## Decisions\n{body}\n## Next\n- go\n", r"^paragraph decision", 60)
+
+    def test_one_huge_item_shows_its_first_part_and_says_so(self):
+        out = project._handoff_summary("## Decisions\n- " + "h" * 30000 + "\n## Next\n- go\n")
+        self.assertLess(len(out), project.HANDOFF_FIRST_CAP + 600)
+        self.assertIn("shown only in part", out)
+        self.assertIn("- go", out)
+
+    def test_a_later_constraints_section_keeps_its_first_items(self):
+        text = _doc(n=400) + "## Constraints\n- never touch the billing table\n- keep the CLI flags\n"
+        out = project._handoff_summary(text)
+        self.assertIn("never touch the billing table", out)
+        self.assertIn("decision number 0:", out)
+
+    def test_cut_names_a_section_by_position_not_by_prefix(self):
+        text = ("## Next\n- a\n## Key files\n" + "\n".join(f"- f{i}.py " + "q" * 80 for i in range(40))
+                + "\n## Next steps\n- late\n## Decisions\n- d\n")
+        out = project._handoff_summary(text)
+        self.assertIn("not shown: Next steps", out)
+
+    def test_heading_words_are_whole_words(self):
+        out = project._handoff_summary(_doc("## Disagreed points"))
+        self.assertEqual(out, project._handoff_summary(_doc("## Background")))          # neither is "agreed"
+        for heading in ("## 未决定", "## 待决定的事", "## Open decisions", "## Undecided"):
+            with self.subTest(heading=heading):       # not decided yet: an open question, in the other sections
+                text = _doc(heading)
+                self.assertEqual(project._handoff_summary(text), _old_summary(text))
+                self.assertIn(heading, project._handoff_summary(text))
+        for heading in ("## Agreed", "## Decision log", "## Constraint list", "## 已定的事"):
+            with self.subTest(heading=heading):
+                self.assertIn("decision number 11:", project._handoff_summary(_doc(heading)))
+
     def test_without_those_sections_the_output_is_unchanged(self):
         text = _doc(decision_heading="## Background").replace("decision number", "background item")
         got = project._handoff_summary(text)
