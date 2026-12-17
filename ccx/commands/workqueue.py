@@ -855,6 +855,20 @@ def _release(root: Path) -> None:
         pass
 
 
+BG = "CCX_QUEUE_BG"                     # set for the detached child of `q run --bg`, which tells the lead when it ends
+
+
+def _tell_lead(a, out: dict | None, crash: BaseException | None = None) -> None:
+    """The end of a `--bg` batch, as one line to the lead that started it (ccx/wake.py). Never fails the batch."""
+    from .. import wake
+    from .common import lead_session_id
+    try:
+        p, lead = paths(), _caller(a.caller)
+        wake.queue_ended(p, load_config(p), out, lead, lead_session_id(lead), os.getcwd(), crash=crash)
+    except Exception:  # noqa: BLE001 — the notice never changes the batch's own outcome
+        pass
+
+
 def _background(a, root: Path) -> int:
     """`ccx q run --bg`: the same command detached (hidden console on Windows), its output in the queue folder.
     detach() drops --bg from the child's arguments, so the child runs in the foreground of its hidden console."""
@@ -864,9 +878,10 @@ def _background(a, root: Path) -> int:
         _out(_busy(held))
         return 2
     log = wq.qdir(root) / f"run-bg-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.log"
-    detach(sys.argv[1:], log, {})
+    detach(sys.argv[1:], log, {BG: "1"})
     _out({"state": "started", "log": str(log),
-          "next": "ccx q ls: an item being run shows its run id as `live`; `ccx show <live ids> --any --wait` hands "
+          "next": "when the batch ends, ccx sends you one line saying what is done and what waits for you; until then "
+                  "ccx q ls: an item being run shows its run id as `live`; `ccx show <live ids> --any --wait` hands "
                   "back each one as it finishes; `runner` is set while the batch runs, `last_run` says how it ended"})
     return 0
 
@@ -949,12 +964,17 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
 def _run(a, root: Path) -> int:
     if getattr(a, "bg", False):
         return _background(a, root)
+    bg = os.environ.pop(BG, None)           # taken away: what this batch starts is not the detached child itself
     held = _claim(root)
     if held:
         _out(_busy(held))
         return 2
     try:
         out, code = _locked_run(a, root)
+    except BaseException as e:
+        if bg:
+            _tell_lead(a, None, e)
+        raise
     finally:
         _release(root)
     try:
@@ -964,6 +984,8 @@ def _run(a, root: Path) -> int:
     except OSError:
         pass
     _out(out)
+    if bg:                                  # after the release and last-run.json: the lead may start the next batch at once
+        _tell_lead(a, out)
     return code
 
 

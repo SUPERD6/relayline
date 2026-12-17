@@ -24,6 +24,9 @@ the notice is skipped then: a waiter leaves a `waiting.<pid>` file in the run's 
 The notice is about the run the lead started (the id `--bg` printed), however it ended: its final result after any
 review fix round, a refusal or "not delegated" record, or a crash that left no record.
 
+A batch of queue pieces started with `ccx q run --bg` sends one such line too, when the batch ends (queue_ended):
+not one per piece, since each line is a lead request that re-reads its conversation.
+
 Off with `ccx config set wake.enabled false` ([wake] in tiers.toml). Nothing here changes what a run does.
 """
 from __future__ import annotations
@@ -162,20 +165,22 @@ def _pending(p, run_id: str, lead: str | None, session: str | None, cwd: str | N
 
 
 def notify(p, cfg: dict, run_id: str, recap: str, lead: str | None, session: str | None = None,
-           cwd: str | None = None, env: dict | None = None, send=_send_socket) -> dict:
+           cwd: str | None = None, env: dict | None = None, send=_send_socket, line: str | None = None,
+           runs: tuple = ()) -> dict:
     """Tell the lead that started background run `run_id` its one-line result. `lead` is the caller under any name
     (claude, deepseek on Claude Code, dsh, codex), `session` its conversation, `cwd` the folder it started the run
     in. The inbox is used whenever the run inherited one (only Claude Code exports it), whatever the caller is
-    called. Returns what it did, also kept in the run's folder as wake.json; never raises."""
+    called. Returns what it did, also kept in the run's folder as wake.json; never raises. A batch (queue_ended) gives
+    its own `line`, and the `runs` a waiting lead may be reading."""
     env = os.environ if env is None else env
     out: dict = {"ts": time.time()}
     try:
         if not enabled(cfg):
             out["via"] = "off"
-        elif _waited_on(p, run_id):
+        elif any(_waited_on(p, r) for r in runs or (run_id,)):
             out["via"] = "waiter"                # the lead is reading stdout right now
         else:
-            line = text(run_id, recap)
+            line = line or text(run_id, recap)
             via = []
             if env.get(SOCK):
                 try:
@@ -194,6 +199,36 @@ def notify(p, cfg: dict, run_id: str, recap: str, lead: str | None, session: str
     except OSError:
         pass
     return out
+
+
+def queue_ended(p, cfg: dict, out: dict | None, lead: str | None, session: str | None = None, cwd: str | None = None,
+                crash: BaseException | None = None, **kw) -> dict:
+    """Tell the lead that its `ccx q run --bg` ended: what finished, what is still open and what `q run` says to do
+    next (`out`, its summary; None after a crash)."""
+    from .board import MARK
+    if out is None:
+        said = f"ended without a result: {crash!r}"[:300]
+    else:
+        ids: dict[str, list] = {}
+        for r in out.get("results") or []:
+            ids.setdefault(str(r.get("status")), []).append(str(r.get("id")))
+        parts = [f"{k}: {','.join(dict.fromkeys(v))}" for k, v in ids.items()]
+        if out.get("open"):
+            parts.append("still open: " + ",".join(map(str, out["open"])))
+        if out.get("stopped"):
+            parts.append(f"stopped: {out['stopped']}" + (f" ({out['kind']})" if out.get("kind") else ""))
+        if out.get("ask"):
+            parts.append(str(out["ask"]))
+        if out.get("next"):
+            parts.append("next: " + str(out["next"]))
+        said = "; ".join(parts) or "nothing was ready to run"
+    said = " ".join(said.split())
+    if len(said) > MAX_LINE:
+        said = said[: MAX_LINE - 3] + "..."
+    line = (f"{MARK}: the batch of pieces you started (`ccx q run --bg`) has ended] {said} "
+            "(this is ccx's notice, not the person; details: `ccx q ls`)")
+    runs = tuple(str(r["run"]) for r in (out or {}).get("results") or [] if r.get("run"))
+    return notify(p, cfg, f"queue-{time.time_ns()}-{os.getpid()}", "", lead, session, cwd, line=line, runs=runs, **kw)
 
 
 def final_line(p, run_id: str, error: BaseException | None = None) -> str:

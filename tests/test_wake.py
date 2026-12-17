@@ -193,6 +193,95 @@ class TestBgRunWakes(Env):
         self.assertNotIn(rid, self.turn())
 
 
+class TestQueueWakes(Env):
+    """`ccx q run --bg` tells its lead once, when the batch ends: without it, pieces that wait for the lead's accept
+    stay where they are (a real "分工去做" run stopped there after 53 s)."""
+    LEAD = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "lead-1"}
+
+    def notices(self, tries=300):
+        d = self.hub / "ccx" / "wake"
+        for _ in range(tries):
+            got = sorted(d.glob("queue-*.json")) if d.is_dir() else []
+            if got:
+                return [json.loads(f.read_text(encoding="utf-8")) for f in got]
+            time.sleep(0.1)
+        self.fail("no notice from the queue: " + "".join(
+            f.read_text(encoding="utf-8", errors="replace") for f in self.work.glob(".ccx/queue/run-bg-*.log"))[-2000:])
+
+    def turn(self, session="lead-1"):
+        hook = json.dumps({"session_id": session, "cwd": str(self.work), "prompt": "go on"})
+        return self.ccx("turn", "--as", "claude", stdin=hook).stdout
+
+    def test_the_lead_hears_once_when_the_batch_ends(self):
+        self.ccx("q", "add", "first", "--brief", "explain a.py", "--mode", "read", "--minutes", "30", env=self.LEAD)
+        r = self.ccx("q", "run", "--bg", env=self.LEAD)
+        self.assertIn("one line", json.loads(r.stdout)["next"])
+        n = self.notices()
+        self.assertEqual([x["lead_session"] for x in n], ["lead-1"])
+        self.assertNotIn("batch of pieces", self.turn("someone-else"))
+        t = self.turn()
+        self.assertIn("batch of pieces you started (`ccx q run --bg`) has ended", t)
+        self.assertIn("q1", t)
+        self.assertIn("not the person", t)
+        self.assertNotIn("batch of pieces", self.turn())                  # shown once
+
+    def test_a_run_in_the_foreground_sends_nothing(self):
+        self.ccx("q", "add", "first", "--brief", "explain a.py", "--mode", "read", "--minutes", "30", env=self.LEAD)
+        self.ccx("q", "run", env=self.LEAD)
+        self.assertEqual(list((self.hub / "ccx" / "wake").glob("queue-*.json")), [])
+
+    def test_off_sends_nothing(self):
+        self.ccx("config", "set", "wake.enabled", "false")
+        self.ccx("q", "add", "first", "--brief", "explain a.py", "--mode", "read", "--minutes", "30", env=self.LEAD)
+        self.ccx("q", "run", "--bg", env=self.LEAD)
+        for _ in range(300):
+            if (self.work / ".ccx" / "queue" / "last-run.json").exists():
+                break
+            time.sleep(0.1)
+        time.sleep(0.5)
+        self.assertEqual(list((self.hub / "ccx" / "wake").glob("queue-*.json")), [])
+
+
+class TestQueueLine(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = _p(Path(self.tmp.name))
+        self.sent = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def ended(self, out, **kw):
+        return wake.queue_ended(self.p, {}, out, "claude", "s1", "/w", env={wake.SOCK: "x"},
+                                send=lambda a, t, m: self.sent.append(m), **kw)
+
+    def test_it_says_what_is_done_what_waits_and_what_to_do(self):
+        self.ended({"results": [{"id": "q1", "status": "done"}, {"id": "q2", "status": "failed"}], "open": ["q4"],
+                    "next": "land them with `ccx q accept <id>`; then `ccx q run` again"})
+        line, = self.sent
+        for w in ("done: q1", "failed: q2", "still open: q4", "next: land them with `ccx q accept <id>`", "`ccx q ls`"):
+            self.assertIn(w, line)
+        self.assertNotIn("\n", line)
+
+    def test_a_stop_and_a_crash_are_said(self):
+        self.ended({"results": [], "open": ["q1"], "stopped": "backpressure", "kind": "quota", "ask": "wait for the reset"})
+        self.ended(None, crash=RuntimeError("boom"))
+        self.assertIn("stopped: backpressure (quota)", self.sent[0])
+        self.assertIn("wait for the reset", self.sent[0])
+        self.assertIn("without a result", self.sent[1])
+        self.assertIn("boom", self.sent[1])
+
+    def test_a_lead_waiting_on_one_of_its_runs_is_not_told_again(self):
+        with wake.waiting(self.p, RID):
+            got = self.ended({"results": [{"id": "q1", "status": "done", "run": RID}], "open": []})
+        self.assertEqual((got["via"], self.sent), ("waiter", []))
+
+    def test_two_batches_leave_two_notices(self):
+        for _ in range(2):
+            wake.queue_ended(self.p, {}, {"results": [], "open": []}, "claude", "s1", "/w", env={})
+        self.assertEqual(len(wake.take(self.p, "claude", "s1", Path("/w"))), 2)
+
+
 class TestFixRoundChain(unittest.TestCase):
     """The notice names the run the lead started and is skipped while the lead waits on that id, even when a review
     fix round (another run id) is the final result."""
