@@ -60,6 +60,9 @@ class TestDocsStage(Base):
         self.assertTrue(any("nothing to change" in x for x in pipeline.receipt_lines(out)))
 
     def test_a_code_file_changed_by_the_docs_stage_stops_it_and_says_how_to_undo(self):
+        (self.work / "c.py").write_text("c = 1\n", encoding="utf-8")
+        self.commit("c.py")
+        (self.work / "c.py").write_text("c = 'mine, not committed'\n", encoding="utf-8")   # yours, before the run
         self.conf(preset('note = "WRITE[README.md=x is 2] WRITE[a.py=x = 9]"'))
         out = self.go("change x to 2", preset="d", code=1)
         row = self.docs(out)
@@ -71,6 +74,8 @@ class TestDocsStage(Base):
         r = self.ccx("undo", row["run_id"], "--apply", env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((self.work / "a.py").read_text(encoding="utf-8"), "x = 2\n")    # as the build left it
+        self.assertEqual((self.work / "c.py").read_text(encoding="utf-8"), "c = 'mine, not committed'\n")
+        self.assertFalse((self.work / "README.md").exists())                 # its doc goes too (moved aside)
 
     def test_a_code_file_the_build_stage_created_is_guarded_too(self):
         self.env["FAKE_WRITE_CODEX"] = f"{self.work / 'a.py'}=x = 2\n;{self.work / 'b.py'}=y = 1\n"
@@ -130,6 +135,21 @@ class TestDocsStage(Base):
         prompt = next(x for x in self.prompts("claude") if ": docs]" in x)
         self.assertNotIn("STOP.md')", prompt)                   # the docs stage is not asked to run the check
 
+    def test_a_check_that_cannot_test_anything_after_the_docs_stage_is_said_apart_from_a_failed_one(self):
+        # exit 5 of a command that names pytest = "no tests ran" (check_broken); passes until the docs stage writes
+        check = (f'"{sys.executable}" -c "import os,sys; sys.exit(5 if os.path.exists(\'BROKEN.md\') else 0)'
+                 '  # pytest"')
+        self.conf(preset('note = "WRITE[BROKEN.md=x]"'))
+        out = self.go("--check", check, "change x to 2", preset="d", code=1)
+        row = self.docs(out)
+        self.assertEqual((out["stopped_at"], row["check"]), ("docs", "broken"))
+        self.assertIn("could not test anything", out["why"])
+        self.assertNotIn("the check failed", out["why"])
+        rec = self.rec(row["run_id"])
+        self.assertEqual(rec["kind"], "check_broken")
+        self.assertTrue((self.hub / "ccx" / "runs" / row["run_id"] / "check-after-docs.log").exists()
+                        or any("check-after-docs" in f.name for f in (self.hub / "ccx" / "runs" / row["run_id"]).iterdir()))
+
     def test_with_a_check_that_passes_the_pipeline_is_done(self):
         self.conf(preset('note = "WRITE[README.md=x]"'))
         out = self.go("--check", f'"{sys.executable}" -c 0', "change x to 2", preset="d")
@@ -184,9 +204,15 @@ def _run(tmp, at=None, cap=None, error=None, started=False):
         stage = req["pipeline"]["stage"]
         asked.append(stage)
         if stage == at and started:
-            (p.runs / f"r-{stage}").mkdir(parents=True)
-            (p.runs / f"r-{stage}" / "run.json").write_text(json.dumps({"pipeline": req["pipeline"]}),
-                                                           encoding="utf-8")
+            asked.append(req["run_id"])
+            (p.runs / req["run_id"]).mkdir(parents=True, exist_ok=True)
+            (p.runs / req["run_id"] / "run.json").write_text(json.dumps({"pipeline": req["pipeline"]}),
+                                                             encoding="utf-8")
+        if stage == at and error and not started:
+            asked.append(req["run_id"])
+            other = p.runs / "20990101-000000-beef"           # another ccx's run, started meanwhile
+            other.mkdir(parents=True, exist_ok=True)
+            (other / "run.json").write_text(json.dumps({"pipeline": req["pipeline"]}), encoding="utf-8")
         if stage == at and error:
             raise error
         result = {"status": "done", "summary": "REVIEW: pass" if stage == "review" else "s", "files_changed": [],
@@ -216,14 +242,32 @@ def test_an_error_in_the_docs_stage_counts_its_cost_as_unknown():
 
 def test_an_os_error_after_the_run_started_counts_its_cost_as_unknown():
     with tempfile.TemporaryDirectory() as tmp:
-        out, _ = _run(tmp, at="docs", error=OSError("disk full"), started=True)
+        out, asked = _run(tmp, at="docs", error=OSError("disk full"), started=True)
     assert (out["state"], out["stopped_at"], out["missing_cost_n"]) == ("failed", "docs", 1)
-    assert "run r-docs stopped with an error: OSError: disk full" in out["why"]
+    assert f"run {asked[-1]} stopped with an error: OSError: disk full" in out["why"]
     assert out["cost"].startswith("at least $0.0300")
 
 
-def test_a_refusal_before_the_run_started_costs_nothing():
+def test_a_refusal_before_the_run_started_costs_nothing_whatever_other_runs_appear():
     with tempfile.TemporaryDirectory() as tmp:
-        out, _ = _run(tmp, at="docs", error=ValueError("not in security.allowed_models"))
+        out, asked = _run(tmp, at="docs", error=ValueError("not in security.allowed_models"))
+        reserved = Path(tmp) / "hub" / "ccx" / "runs" / asked[-1]
+        assert not reserved.exists()                       # the empty folder it reserved is gone
     assert (out["state"], out["stopped_at"]) == ("failed", "docs")
     assert "it could not start" in out["why"] and "missing_cost_n" not in out and out["usd"] == 0.03
+
+
+@pytest.mark.parametrize("bad,says", [
+    ("C:/repo/docs/**", "drive"), ("D:\\\\x.md", "drive"), ("../README.md", "`..`"), ("docs/", "ends with `/`"),
+    ("docs\\\\", "ends with `/`"),
+])
+def test_paths_that_can_never_match_are_refused_when_read(bad, says):
+    cfg = {"presets": {"d": {"stages": [{"kind": "build"}, {"kind": "docs", "paths": ["*.md", bad.replace("\\\\", "\\")]}]}}}
+    with pytest.raises(ValueError) as e:
+        pipeline.load(cfg, "d")
+    assert says in str(e.value) and "docs/**" in str(e.value) and "stage 2 (docs), field paths" in str(e.value)
+
+
+def test_a_bare_name_without_a_slash_is_allowed():
+    cfg = {"presets": {"d": {"stages": [{"kind": "build"}, {"kind": "docs", "paths": ["docs", "/README.md"]}]}}}
+    assert pipeline.load(cfg, "d")[1].paths == ("docs", "/README.md")
