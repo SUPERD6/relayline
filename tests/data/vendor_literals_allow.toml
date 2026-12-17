@@ -562,18 +562,6 @@ kind = "later"
 why = "the board's readers and writers by vendor; a new tool that can lead would need its vendor here (no tool other than these leads today)"
 
 [[allow]]
-file = "ccx/commands/common.py"
-code = '''agent == 'gemini''''
-kind = "later"
-why = "Gemini CLI takes no effort flag, so its default effort is spelled \"default\" (#1204 comment); an adapter field could say so"
-
-[[allow]]
-file = "ccx/commands/delegation.py"
-code = '''to == 'gemini''''
-kind = "later"
-why = "Gemini CLI takes no effort flag (same as commands/common.py default_effort)"
-
-[[allow]]
 file = "ccx/pipeline.py"
 code = ''''gemini' in ' '.join((s.agent, s.problem, *s.skipped))'''
 kind = "later"

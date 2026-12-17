@@ -437,6 +437,15 @@ def _maybe_probe_claude(p, cfg: dict, agents: list[str], given: dict) -> None:
 
 
 @quota.reading_scope()
+def default_effort(cfg: dict, agent: str, fallback: str) -> str:
+    """The effort to give `agent` when none was asked for. A tool that takes no effort setting says so in the tier
+    table with effort "default" (Gemini CLI today); it gets "default" (nothing passed), any other gets `fallback`
+    (#1199 step 4: read from the table, not from the tool's name)."""
+    from .install import tier_spec_safe
+    spec = tier_spec_safe(cfg, "T1", agent)
+    return "default" if spec and spec.get("effort") == "default" else fallback
+
+
 def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     """One task spec (CLI flags or a batch entry) -> (Request kwargs, routing info).
     kwargs is None when the answer is "don't delegate" (do it yourself / split first).
@@ -507,8 +516,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     if spec.get("model"):
         agent = to if to != "auto" else (_agent_of_model(spec["model"], cfg) or _target("auto", caller, pool))
         route["source"] = "explicit"
-        default_effort = "default" if agent == "gemini" else "medium"
-        return {"to": agent, "model": spec["model"], "effort": spec.get("effort") or default_effort,
+        return {"to": agent, "model": spec["model"], "effort": spec.get("effort") or default_effort(cfg, agent, "medium"),
                 "tier": "auto", "route": route}, route
     agents = None
     if "b" in route and spec.get("tier", "auto") == "auto":
