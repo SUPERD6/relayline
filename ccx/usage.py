@@ -567,14 +567,26 @@ def thread_activity(thread: str, home: Path | None = None, now: float | None = N
 
 
 def lead_events(since: float, exclude: set[str], cfg: dict | None = None,
-                unread: list | None = None, compressed: bool = False) -> tuple[list[dict], list[dict]]:
+                unread: list | None = None, compressed: bool = False,
+                failed: list | None = None) -> tuple[list[dict], list[dict]]:
+    """Every reading tool's lead turns since `since`. A tool whose reader fails is left out and named in `failed`
+    as (tool, why), so one broken reader does not take the whole report down (#1199 step 4)."""
     from .ledger import billing_config, quota_units
     cfg = load_config() if cfg is None else cfg
     billing_config(cfg)
     from . import sessions
     events, quota = [], []
     for agent in sessions.readable():       # every tool whose adapter reads its own conversations (#1199 step 4)
-        evs, q = sessions.events(agent, since, exclude, unread=unread, compressed=compressed)
+        try:
+            evs, q = sessions.events(agent, since, exclude, unread=unread, compressed=compressed)
+        except Exception as e:  # noqa: BLE001 — a reader is the tool's own code: its failure is said, not raised
+            why = f"{type(e).__name__}: {e}"[:200]
+            if failed is not None:
+                failed.append((agent, why))
+            else:                   # a caller that keeps no list (ccx context, scripts): said on stderr, never silent
+                import sys
+                print(f"ccx: {agent} lead usage could not be read ({why}); it is left out", file=sys.stderr)
+            continue
         events += evs
         quota += q
     for e in events:

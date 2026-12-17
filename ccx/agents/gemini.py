@@ -76,7 +76,6 @@ ADAPTER = Adapter(
     build=gemini_invocation, parse=parse_gemini,
     login_argv=None, home=gemini_home,
     session_files="not read by ccx yet",
-    lead_events=None,
     context_file="GEMINI.md", start_hook=None,
     permissions="--approval-mode plan | auto_edit (config [permissions.gemini])",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=False, quota_readable=False,

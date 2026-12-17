@@ -93,8 +93,9 @@ has no `--max-usd` option (issue [#1262](https://github.com/SUPERD6/relayline/is
 ccx config set run.max_usd 2
 ```
 
-It is the whole pipeline's cap in API-equivalent dollars, looked at before each stage; a stage that has started runs
-to its end, so the total can go over by one stage. An attempt with no known price is said as unknown, never as $0,
+It is the whole pipeline's cap in API-equivalent dollars, looked at before each stage and between the steps inside
+one (an attempt, a review, the fix round): the step running when the cap is reached runs to its end and the next
+one does not start, so the total can go over by one step. An attempt with no known price is said as unknown, never as $0,
 and the cap cannot hold that part back. The cap is kept with the pipeline: a resume uses it and counts what was
 already spent. Stopped at the cap, it goes on only with a higher one:
 
@@ -146,6 +147,23 @@ would end the same way. Only one ccx runs a pipeline at a time (an OS lock). Whe
 locks, it runs without one and says so (`lock_note`); `ccx stop` then answers that it cannot confirm whether the
 pipeline still runs. A `ccx stop` that comes just as the last stage ends says the pipeline had already ended, and
 how, and stops nothing.
+
+If you edited files while it was stopped and went on with `--yes`, the stage that goes on is not blamed or credited
+for them. ccx writes down each run of a stage that changes files, from how the folder was when it started to how it
+left it (`progress.spans` in the pipeline's `pipeline.json`): what changed during a run is the stage's, what changed
+between two of its runs is yours. A run that never started (refused before it began) is not counted as a run. When
+the last run changes nothing more, the stage passes if files it changed in its runs still differ from how they were
+at its first start (`this_run: changed nothing more`, with those files as `stage_changed`); its own run record still
+says what that run did (`no_changes`). A change it made that you put back does not count. Your files are listed as
+`hand_edits`; the review is told they are yours, a file only you changed is left out of the diff it gets, and one
+both changed stays in and is named. Files are `unclear` (its or yours, nobody can tell) only for a run that did start
+and whose end ccx did not see (ccx itself was killed): where that run's own record says how it left the files git
+tracks, that is used, and only the files untracked then stay unclear. With only unclear files the stage goes on and
+the receipt says to look at them (`look_at`); with neither its own nor unclear files it fails, whatever you edited.
+A file the stage changed, you also edited, and that still differs from the start gets an `undo_note`: `ccx undo`
+leaves such a file as it is and says so in its preview, so take the stage's part back by hand. A receipt names at
+most 20 files per list (each name at most 120 characters) and gives the rest as a count; the full lists are in
+`pipeline.json` (`progress.parts`).
 
 ## What the docs stage cannot see
 

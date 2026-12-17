@@ -47,8 +47,9 @@ def auto_routed() -> tuple[str, ...]:
 
 
 def reads_lead(name: str) -> bool:
-    """ccx can read this lead's own usage and context (`lead_events`): the A/B self-run, the lead's quota."""
-    return name in NAMES and get(name).lead_events is not None
+    """ccx can read this lead's own usage and context (its adapter's `sessions` reader, #1199 step 4): the A/B
+    self-run, the lead's quota."""
+    return name in NAMES and get(name).sessions is not None
 
 
 def unavailable(name: str) -> list[str]:

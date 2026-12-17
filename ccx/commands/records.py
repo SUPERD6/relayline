@@ -372,9 +372,16 @@ def cmd_lead(a) -> int:
         from ..transcript import find_session
         agent = a.as_ or ("codex" if lead_session_id("codex") and not lead_session_id("claude") else "claude")
         exclude = {s for r in ledger.rows(p) if not r.get("type") for s in r.get("sessions", [])}
+        from .. import sessions
+        if sessions.of(agent) is None:      # not read at all: said so, not "not found" (#1199)
+            _out({"error": f"{sessions.not_read(agent)} (give --as with another tool)"})
+            return 3
         f = find_session(agent, Path.cwd(), exclude, a.session)
         if not f:
             _out({"error": f"no {agent} lead session found for {Path.cwd()} (give --session ID or --as)"})
+            return 3
+        if not sessions.breaks_down(agent):
+            _out({"error": sessions.cannot_break_down(agent)})
             return 3
         _out(leadcost.breakdown(p, agent, f) if a.breakdown else leadcost.cache_breaks(p, agent, f) if a.cache
              else leadcost.suggest(p, agent, f))
