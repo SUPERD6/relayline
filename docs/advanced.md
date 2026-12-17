@@ -277,7 +277,7 @@ Source of the three measured switches: [report](research/2026-10-31-b3-lean-swit
 | Option | What it does | Label |
 |---|---|---|
 | `ccx doctor --backfill-kinds` | put old learned outcomes under their kind of work (adds only; runs once) | Shipped |
-| `ccx verify --sweep` | record "probably right" for finished runs with a passing ccx check and no unresolved review. No usable reviewer from another vendor counts as no review. Free-text self-reports alone leave the verdict open. A check on existing tests the sub-agent edited needs a review that really ran and passed; one on tests it wrote needs a review that held it against the task. Also runs quietly at session start | Shipped |
+| `ccx verify --sweep` | record "probably right" for finished runs with a passing ccx check and no unresolved review. No usable reviewer from another vendor counts as no review. Free-text self-reports alone leave the verdict open. A check on existing tests the sub-agent edited needs a review that really ran and passed; one on tests it wrote needs a review that held it against the task. Also runs quietly at session start (at most once every 10 minutes) | Shipped |
 
 ## Check that nothing was removed
 

@@ -1886,7 +1886,7 @@ def register(sub) -> None:
     vadv = v.add_argument_group("advanced (hooks, spot checks, built-in sub-agents)")
     vadv.add_argument("--sweep", action="store_true", help="record 'probably right' for finished runs nobody judged "
                       "whose check or self-check passed and review (if any) passed (undone ones wait for you); also "
-                      "runs quietly at session start. Your own verdict always overrides these")
+                      "runs quietly at session start (at most once every 10 minutes). Your own verdict always overrides these")
     vadv.add_argument("--after-h", type=float, default=12.0, help="with --sweep: only runs at least this old (hours)")
     vadv.add_argument("--sample", type=int, metavar="N", help="spot-check N random probable verdicts of this week: "
                       "shows what changed and asks ok / wrong (J7: tells how far probable verdicts can be trusted)")

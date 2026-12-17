@@ -15,7 +15,7 @@ from unittest import mock
 
 from test_ccx import Env, ROOT
 from ccx import (archive_worker, board, cli, context, delegate, hookbudget, hooktimeout, learn, memory, memsuggest,
-                 project, projects, queue, relay_hint, ui, wake)
+                 project, projects, queue, relay_hint, startup_maintenance, ui, wake)
 from ccx import commands
 from ccx.ability import _lock
 from ccx.commands import memory as cmd_memory
@@ -96,6 +96,7 @@ class Hooks(Env):
 
     def forget(self):
         hooktimeout.error_log(self.p).unlink(missing_ok=True)
+        startup_maintenance.stamp_file(self.p).unlink(missing_ok=True)      # #1288: the upkeep is due again at the next start
 
     def make_project(self):
         subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
