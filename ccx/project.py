@@ -39,7 +39,7 @@ CONTEXT_TEMPLATE = """# 项目上下文 / Project context
 - 
 """
 IGNORES = [".ccx/inbox/", ".ccx/tasks/", ".ccx/cursors.json", ".ccx/*.lock", ".ccx/runs/", ".ccx/handoff.seen.json",
-           ".ccx/undo/"]
+           ".ccx/undo/", ".ccx/handoff.shown.json", ".ccx/handoffs/*.items.json"]
 
 
 @dataclass(frozen=True)
@@ -190,6 +190,8 @@ def handoff(root: Path, by: str, to: str, text: str) -> dict:
         n += 1
         own = hist / f"{stem}-{n}.md"
     own.write_text(doc, encoding="utf-8")
+    from . import handoff_items
+    handoff_items.save(hist, own.name, doc)       # the numbered requirements, for the comparison with the next one
     f = root / ".ccx" / "handoff.md"
     latest_skipped = None
     if f.exists():
@@ -318,12 +320,44 @@ def pending_handoff(root: Path, me: str, advance: bool = True) -> str:
     body = text if len(text) <= HANDOFF_WHOLE else \
         _handoff_summary(text) + f"\n\n(summary; the full handoff is in {rel})"
     if len(todo) == 1:
-        return head + body
-    others = [f"- {m2.group(3)} from {m2.group(1)}: {_first_line(t)} ({f2.relative_to(root).as_posix()})"
-              for f2, m2, t in todo[:-1]]
-    return (f"[ccx: {len(todo)} handoffs to you not seen yet (parallel sessions); the newest first, then the others "
-            f"— read the one that belongs to your task]\n" + head + body
-            + "\n\n[older handoffs not seen yet]\n" + "\n".join(others))
+        shown = head + body
+    else:
+        others = [f"- {m2.group(3)} from {m2.group(1)}: {_first_line(t)} ({f2.relative_to(root).as_posix()})"
+                  for f2, m2, t in todo[:-1]]
+        shown = (f"[ccx: {len(todo)} handoffs to you not seen yet (parallel sessions); the newest first, then the "
+                 f"others — read the one that belongs to your task]\n" + head + body
+                 + "\n\n[older handoffs not seen yet]\n" + "\n".join(others))
+    extra = _not_in_text(root, me, todo, shown, advance)
+    return shown + ("\n\n" + extra if extra else "")
+
+
+def _not_in_text(root: Path, me: str, todo: list, shown: str, advance: bool) -> str:
+    """Two extra paragraphs, both empty (not a character added) when there is nothing to say: decisions the
+    previous handoff had and this one does not mention, and items of the handoffs just shown that are not in the
+    text just built (cut for length, or an older one shown as one line). Never breaks session start."""
+    try:
+        from . import handoff_items as hi
+        rows, entries, dropped = [], [], []
+        newest = {f.name for f, _, _ in todo[-hi.START_LOOKBACK:]}    # the session start has a 2 s budget
+        for f, _, _ in todo:
+            full = f.read_text(encoding="utf-8", errors="replace")
+            its = hi.load(f.parent, f.name, full)["items"]
+            if f.parent.name == "handoffs" and f.name in newest:
+                prev = hi.previous(f.parent, f.name)
+                if prev is not None:
+                    gone = hi.dropped(prev.read_text(encoding="utf-8", errors="replace"), full)
+                    if gone:
+                        dropped.append((prev.relative_to(root).as_posix(), gone))
+            if not its:
+                continue
+            miss = hi.missing(its, shown)
+            rows.append((f.name, len(its), miss, hi._sha(full)))
+            entries.append((f.relative_to(root).as_posix(), len(its), miss))
+        if advance and rows:
+            hi.record(root, me, rows)
+        return "\n\n".join(x for x in (hi.dropped_note(dropped), hi.note(entries)) if x)
+    except Exception:  # noqa: BLE001 — the check is extra; the handoff itself is already built
+        return ""
 
 
 def _order(f: Path) -> tuple[str, int]:

@@ -532,9 +532,14 @@ def cmd_project(a) -> int:
         raise ValueError("no project here: run `ccx project init` first")
     if a.project_cmd == "status":
         pp = project.ProjectPaths(root)
-        _out({"project": str(root), "journal_entries": len(memory.entries(pp)),
-              "cursors": memory.load_cursors(pp), "inbox": sorted(x.name for x in pp.inbox.glob("*"))
-              if pp.inbox.exists() else []})
+        from .. import handoff_items
+        out = {"project": str(root), "journal_entries": len(memory.entries(pp)),
+               "cursors": memory.load_cursors(pp), "inbox": sorted(x.name for x in pp.inbox.glob("*"))
+               if pp.inbox.exists() else []}
+        hs = handoff_items.report(root)
+        if hs:                      # #1258: only when there is a handoff; existing fields are unchanged
+            out["handoffs"] = hs
+        _out(out)
     elif a.project_cmd == "compact":
         _out(memory.compact(project.ProjectPaths(root)))
     return 0
