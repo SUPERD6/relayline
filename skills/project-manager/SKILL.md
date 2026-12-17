@@ -207,8 +207,9 @@ asking again; only step 2's one question and what step 7 lists stop you.
 8. Dispatch: `ccx q add --plan .ccx/split-plan.json`; `ccx q budget <usd>` if the person gave a cap; `ccx q run --bg --max <N>`.
    A project with approval rules does not use the queue (it skips them): after the person's yes, one
    `ccx run --project <name> --bg --worktree` per piece (section 3).
-9. Collect: `ccx q ls` (`live` are run ids) and `ccx show <live ids> --any --wait`; check each as agent-delegate
-   section 4.
+9. Collect: when the batch ends, ccx sends you one line. In Claude Code it starts a new turn: go on from it, don't poll.
+   Elsewhere it only shows on your next turn, so wait in this one: `ccx q ls` (`live` are run ids), then
+   `ccx show <live ids> --any --wait` until none is live. Check each as agent-delegate section 4.
 10. Land: worktree pieces with `ccx q accept <ids>` (each runs its own check by default; `--check` only for a real
     joint check, which then stands for every piece); `--into-protected` only on the person's yes. A piece with no
     check (or whose check did not run): read its diff, `ccx verify <run_id> --ok 1 --note "..."` (a verdict on that

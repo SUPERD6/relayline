@@ -138,6 +138,10 @@ sub-agent never inherits the lead's inbox variables (it could otherwise post int
 done is in the run's folder (`wake.json`: `claude-inbox`, `hook`, `waiter`, `off`). Off: `ccx config set wake.enabled
 false`. `wake.trust_socket false` also leaves a hook copy of a delivered line (for a session that holds messages).
 
+`ccx q run --bg` sends one line for the whole batch the same way, when it ends: what is done, failed and still open, and
+what to do next. A lead waiting on one of the runs gets it too, unless the batch leaves nothing to do. What was done is
+in `.ccx/queue/last-wake.json`.
+
 ## GitHub fallback (optional)
 
 `ccx config set board.github owner/repo` (the person's own repository; it must be **private** — ccx checks with

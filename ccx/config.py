@@ -576,7 +576,7 @@ SETTINGS = {
     "run.preflight_files": (_bool, "true | false: ccx run stops before any agent starts when a file the brief "
                                    "(Read/Inspect/Open/Summarise...) or a git pathspec in --check names does not exist "
                                    "(default false; --no-preflight-files skips it for one run)"),
-    "wake.enabled": (_bool, "true | false: a --bg run that finishes sends the lead one line (Claude Code's inbox, "
+    "wake.enabled": (_bool, "true | false: a --bg run or `q run --bg` that finishes sends the lead one line (Claude Code's inbox, "
                             "else the next turn's hook) instead of the lead polling (default true)"),
     "wake.trust_socket": (_bool, "true | false: a line delivered to Claude Code's inbox is not also left for the "
                                  "next turn's hook (default true; false: a held or expired line still arrives)"),

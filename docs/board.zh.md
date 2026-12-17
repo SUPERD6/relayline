@@ -114,6 +114,9 @@ Claude Code 和 Codex 每轮开始前都会跑 `UserPromptSubmit` hook（Claude 
 （`claude-inbox`、`hook`、`waiter`、`off`）。关掉：`ccx config set wake.enabled false`。`wake.trust_socket false`：已送达的
 也给钩子留一份（给会暂存消息的会话用）。
 
+`ccx q run --bg` 也走同一条路，整批结束时只发一行：做完的、失败的、还剩的，以及下一步做什么。主导正在等其中一个 run 时也会收到，
+除非这一批没留下要做的事。做了什么记在 `.ccx/queue/last-wake.json`。
+
 ## GitHub 后备（可选）
 
 `ccx config set board.github owner/repo`（用户自己的仓库，必须是**私人**的——ccx 用 `gh repo view` 检查，公开仓库拒绝，

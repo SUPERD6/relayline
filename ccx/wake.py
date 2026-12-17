@@ -24,6 +24,9 @@ the notice is skipped then: a waiter leaves a `waiting.<pid>` file in the run's 
 The notice is about the run the lead started (the id `--bg` printed), however it ended: its final result after any
 review fix round, a refusal or "not delegated" record, or a crash that left no record.
 
+A batch of queue pieces started with `ccx q run --bg` sends one such line too, when the batch ends (queue_ended):
+not one per piece, since each line is a lead request that re-reads its conversation.
+
 Off with `ccx config set wake.enabled false` ([wake] in tiers.toml). Nothing here changes what a run does.
 """
 from __future__ import annotations
@@ -162,20 +165,22 @@ def _pending(p, run_id: str, lead: str | None, session: str | None, cwd: str | N
 
 
 def notify(p, cfg: dict, run_id: str, recap: str, lead: str | None, session: str | None = None,
-           cwd: str | None = None, env: dict | None = None, send=_send_socket) -> dict:
+           cwd: str | None = None, env: dict | None = None, send=_send_socket, line: str | None = None,
+           record: Path | None = None) -> dict:
     """Tell the lead that started background run `run_id` its one-line result. `lead` is the caller under any name
     (claude, deepseek on Claude Code, dsh, codex), `session` its conversation, `cwd` the folder it started the run
     in. The inbox is used whenever the run inherited one (only Claude Code exports it), whatever the caller is
-    called. Returns what it did, also kept in the run's folder as wake.json; never raises."""
+    called. Returns what it did, also kept in the run's folder as wake.json; never raises. A batch (queue_ended) gives
+    its own `line` and the file for that `record`."""
     env = os.environ if env is None else env
     out: dict = {"ts": time.time()}
     try:
         if not enabled(cfg):
             out["via"] = "off"
-        elif _waited_on(p, run_id):
+        elif line is None and _waited_on(p, run_id):
             out["via"] = "waiter"                # the lead is reading stdout right now
         else:
-            line = text(run_id, recap)
+            line = line or text(run_id, recap)
             via = []
             if env.get(SOCK):
                 try:
@@ -190,10 +195,52 @@ def notify(p, cfg: dict, run_id: str, recap: str, lead: str | None, session: str
     except Exception as e:  # noqa: BLE001 — a notice must never fail the run
         out["error"] = repr(e)[:300]
     try:
-        (p.runs / run_id / "wake.json").write_text(json.dumps(out), encoding="utf-8")
+        (record or p.runs / run_id / "wake.json").write_text(json.dumps(out), encoding="utf-8")
     except OSError:
         pass
     return out
+
+
+def queue_ended(p, cfg: dict, out: dict | None, lead: str | None, session: str | None = None, cwd: str | None = None,
+                crash: BaseException | None = None, record: Path | None = None, **kw) -> dict:
+    """Tell the lead that its `ccx q run --bg` ended: what finished, what is still open and what `q run` says to do
+    next (`out`, its summary; None after a crash). Only ids, states and ccx's own words, nothing a sub-agent wrote.
+    What to do has room of its own, so a long list never pushes it out. A lead waiting on one of the runs is told too, unless the batch leaves
+    nothing to do: its wait shows that run, not the pieces that now wait for it."""
+    from .board import MARK
+    out = {"ask": f"it ended without a result: {crash!r}"[:300]} if out is None else out
+    ids: dict[str, list] = {}
+    for r in out.get("results") or []:
+        kind = r.get("status") or ("split" if r.get("split_into") else "skipped" if r.get("skipped") else "other")
+        ids.setdefault(str(kind), []).append(str(r.get("id")))
+    facts = [f"{k}: {','.join(dict.fromkeys(v))}" for k, v in ids.items()]
+    if out.get("open"):
+        facts.append("still open: " + ",".join(map(str, out["open"])))
+    if not ids and not crash and not out.get("stopped"):
+        facts.insert(0, "nothing was ready to run, so starting it again as it is changes nothing")
+    todo = [f"stopped: {out['stopped']}" + (f" ({out['kind']})" if out.get("kind") else "")] if out.get("stopped") else []
+    todo += [str(out[k]) for k in ("ask", "settle") if out.get(k)]
+    if out.get("next"):
+        todo.append("next: " + str(out["next"]))
+    rec = {"ts": time.time(), "via": "waiter"}
+    if not (todo or out.get("open")) and any(_waited_on(p, str(r["run"])) for r in out.get("results") or [] if r.get("run")):
+        try:
+            if record:
+                record.write_text(json.dumps(rec), encoding="utf-8")
+        except OSError:
+            pass
+        return rec
+    said = "; ".join(x for x in (_cut("; ".join(facts), 300), _cut("; ".join(todo), 1200)) if x)
+    line = (f"{MARK}: the batch of pieces you started (`ccx q run --bg`) has ended] {said} "
+            "(this is ccx's notice, not the person; details: `ccx q ls`)")
+    # random part: time_ns alone repeats within a clock tick (about 16 ms on Windows before Python 3.13)
+    return notify(p, cfg, f"queue-{time.time_ns()}-{os.urandom(4).hex()}", "", lead, session, cwd, line=line, record=record,
+                  **kw)
+
+
+def _cut(s: str, n: int) -> str:
+    s = " ".join(s.split())
+    return s if len(s) <= n else s[: n - 3] + "..."
 
 
 def final_line(p, run_id: str, error: BaseException | None = None) -> str:
