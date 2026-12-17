@@ -858,13 +858,14 @@ def _release(root: Path) -> None:
 BG = "CCX_QUEUE_BG"                     # set for the detached child of `q run --bg`, which tells the lead when it ends
 
 
-def _tell_lead(a, out: dict | None, crash: BaseException | None = None) -> None:
+def _tell_lead(a, root: Path, out: dict | None, crash: BaseException | None = None) -> None:
     """The end of a `--bg` batch, as one line to the lead that started it (ccx/wake.py). Never fails the batch."""
     from .. import wake
     from .common import lead_session_id
     try:
         p, lead = paths(), _caller(a.caller)
-        wake.queue_ended(p, load_config(p), out, lead, lead_session_id(lead), os.getcwd(), crash=crash)
+        wake.queue_ended(p, load_config(p), out, lead, lead_session_id(lead), os.getcwd(), crash=crash,
+                         record=wq.qdir(root) / "last-wake.json")
     except Exception:  # noqa: BLE001 — the notice never changes the batch's own outcome
         pass
 
@@ -968,15 +969,19 @@ def _run(a, root: Path) -> int:
     held = _claim(root)
     if held:
         _out(_busy(held))
+        if bg:
+            _tell_lead(a, root, _busy(held))
         return 2
+    crash: BaseException | None = None
     try:
         out, code = _locked_run(a, root)
     except BaseException as e:
-        if bg:
-            _tell_lead(a, None, e)
+        crash = e
         raise
     finally:
         _release(root)
+        if bg and crash is not None:        # after the release: the lead may start the next batch at once
+            _tell_lead(a, root, None, crash)
     try:
         (wq.qdir(root) / LAST).write_text(json.dumps(
             {"ended": time.time(), "code": code, "stopped": out.get("stopped"), "kind": out.get("kind"),
@@ -984,8 +989,8 @@ def _run(a, root: Path) -> int:
     except OSError:
         pass
     _out(out)
-    if bg:                                  # after the release and last-run.json: the lead may start the next batch at once
-        _tell_lead(a, out)
+    if bg:
+        _tell_lead(a, root, out)
     return code
 
 

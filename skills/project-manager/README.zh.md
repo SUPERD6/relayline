@@ -135,7 +135,8 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
    L0；以及第 6 节那几类。否则直接开工。
 8. 派出去：`ccx q add --plan .ccx/split-plan.json`；用户给了上限就 `ccx q budget <usd>`；`ccx q run --bg --max <N>`。有审批规则的项目不走
    队列（队列不读规则）：用户同意后每块一个 `ccx run --project <名字> --bg --worktree`（第 3 节）。
-9. 收回来：这一批跑完时 ccx 会给你发一行（Claude Code 里会开始新的一轮，别的工具在你下一轮看到），照它接着做，不用反复查。想早点看：`ccx q ls`（`live` 是运行号）和 `ccx show <live ids> --any --wait`；每块按 agent-delegate 第 4 节看。
+9. 收回来：这一批跑完时 ccx 会给你发一行。在 Claude Code 里它会开始新的一轮：照它接着做，不用反复查。别的工具要到你下一轮才看到，
+   所以在这一轮里等：`ccx q ls`（`live` 是运行号），再 `ccx show <live ids> --any --wait`，直到没有 `live`。每块按 agent-delegate 第 4 节看。
 10. 合进来：worktree 里的块用 `ccx q accept <ids>`（默认每块跑自己的检查；只有真有联合检查时才给 `--check`，它会替每块作证）；
     `--into-protected` 只在用户同意后用。没有检查（或检查没跑）的块：读过 diff 后 `ccx verify <run_id> --ok 1 --note "..."`
     （只给那次运行记结论），再 `q accept`。在当前目录跑的块：`ccx q done <id> --ok 1|0`。worktree 里的块合进来之前不要

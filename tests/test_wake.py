@@ -208,6 +208,14 @@ class TestQueueWakes(Env):
         self.fail("no notice from the queue: " + "".join(
             f.read_text(encoding="utf-8", errors="replace") for f in self.work.glob(".ccx/queue/run-bg-*.log"))[-2000:])
 
+    def said(self, tries=300):
+        f = self.work / ".ccx" / "queue" / "last-wake.json"      # written last, whatever became of the line
+        for _ in range(tries):
+            if f.exists() and f.read_text(encoding="utf-8").endswith("}"):
+                return json.loads(f.read_text(encoding="utf-8"))
+            time.sleep(0.1)
+        self.fail("no last-wake.json")
+
     def turn(self, session="lead-1"):
         hook = json.dumps({"session_id": session, "cwd": str(self.work), "prompt": "go on"})
         return self.ccx("turn", "--as", "claude", stdin=hook).stdout
@@ -218,6 +226,7 @@ class TestQueueWakes(Env):
         self.assertIn("one line", json.loads(r.stdout)["next"])
         n = self.notices()
         self.assertEqual([x["lead_session"] for x in n], ["lead-1"])
+        self.assertEqual(self.said()["via"], "hook")
         self.assertNotIn("batch of pieces", self.turn("someone-else"))
         t = self.turn()
         self.assertIn("batch of pieces you started (`ccx q run --bg`) has ended", t)
@@ -234,11 +243,7 @@ class TestQueueWakes(Env):
         self.ccx("config", "set", "wake.enabled", "false")
         self.ccx("q", "add", "first", "--brief", "explain a.py", "--mode", "read", "--minutes", "30", env=self.LEAD)
         self.ccx("q", "run", "--bg", env=self.LEAD)
-        for _ in range(300):
-            if (self.work / ".ccx" / "queue" / "last-run.json").exists():
-                break
-            time.sleep(0.1)
-        time.sleep(0.5)
+        self.assertEqual(self.said()["via"], "off")
         self.assertEqual(list((self.hub / "ccx" / "wake").glob("queue-*.json")), [])
 
 
@@ -271,10 +276,39 @@ class TestQueueLine(unittest.TestCase):
         self.assertIn("without a result", self.sent[1])
         self.assertIn("boom", self.sent[1])
 
-    def test_a_lead_waiting_on_one_of_its_runs_is_not_told_again(self):
+    def test_a_waiting_lead_is_told_only_what_its_wait_does_not_show(self):
+        done = {"results": [{"id": "q1", "status": "done", "run": RID}], "open": []}
         with wake.waiting(self.p, RID):
-            got = self.ended({"results": [{"id": "q1", "status": "done", "run": RID}], "open": []})
-        self.assertEqual((got["via"], self.sent), ("waiter", []))
+            self.assertEqual((self.ended(done)["via"], self.sent), ("waiter", []))
+            for more in ({"open": ["q4"]}, {"next": "land it"}, {"stopped": "backpressure"}):     # #1300: its wait on q1
+                self.sent.clear()                                                              # says nothing of these
+                self.ended({**done, **more})
+                self.assertEqual(len(self.sent), 1, more)
+                self.assertIn("done: q1", self.sent[0])
+
+    def test_split_and_skipped_pieces_are_named_as_such(self):
+        self.ended({"results": [{"id": "q1", "split_into": ["q5"]}, {"id": "q2", "skipped": "quota"}], "open": ["q2"]})
+        self.assertIn("split: q1", self.sent[0])
+        self.assertIn("skipped: q2", self.sent[0])
+        self.assertNotIn("None", self.sent[0])
+
+    def test_a_long_list_never_pushes_out_what_to_do(self):
+        ids = [f"q{i}" for i in range(400)]
+        self.ended({"results": [{"id": i, "status": "done"} for i in ids], "open": ids, "settle": "settle these first",
+                    "next": "land them; then `ccx q run` again"})
+        self.assertIn("settle these first", self.sent[0])
+        self.assertIn("then `ccx q run` again", self.sent[0])
+        self.assertLess(len(self.sent[0]), 2000)
+
+    def test_nothing_ready_says_not_to_start_it_again_as_it_is(self):
+        self.ended({"results": [], "open": ["q4"]})
+        self.assertIn("nothing was ready to run", self.sent[0])
+        self.assertIn("starting it again as it is changes nothing", self.sent[0])
+
+    def test_what_became_of_the_line_is_kept(self):
+        f = Path(self.tmp.name) / "last-wake.json"
+        self.ended({"results": [], "open": []}, record=f)
+        self.assertEqual(json.loads(f.read_text(encoding="utf-8"))["via"], "claude-inbox")
 
     def test_two_batches_leave_two_notices(self):
         for _ in range(2):

@@ -166,18 +166,18 @@ def _pending(p, run_id: str, lead: str | None, session: str | None, cwd: str | N
 
 def notify(p, cfg: dict, run_id: str, recap: str, lead: str | None, session: str | None = None,
            cwd: str | None = None, env: dict | None = None, send=_send_socket, line: str | None = None,
-           runs: tuple = ()) -> dict:
+           record: Path | None = None) -> dict:
     """Tell the lead that started background run `run_id` its one-line result. `lead` is the caller under any name
     (claude, deepseek on Claude Code, dsh, codex), `session` its conversation, `cwd` the folder it started the run
     in. The inbox is used whenever the run inherited one (only Claude Code exports it), whatever the caller is
     called. Returns what it did, also kept in the run's folder as wake.json; never raises. A batch (queue_ended) gives
-    its own `line`, and the `runs` a waiting lead may be reading."""
+    its own `line` and the file for that `record`."""
     env = os.environ if env is None else env
     out: dict = {"ts": time.time()}
     try:
         if not enabled(cfg):
             out["via"] = "off"
-        elif any(_waited_on(p, r) for r in runs or (run_id,)):
+        elif line is None and _waited_on(p, run_id):
             out["via"] = "waiter"                # the lead is reading stdout right now
         else:
             line = line or text(run_id, recap)
@@ -195,40 +195,52 @@ def notify(p, cfg: dict, run_id: str, recap: str, lead: str | None, session: str
     except Exception as e:  # noqa: BLE001 — a notice must never fail the run
         out["error"] = repr(e)[:300]
     try:
-        (p.runs / run_id / "wake.json").write_text(json.dumps(out), encoding="utf-8")
+        (record or p.runs / run_id / "wake.json").write_text(json.dumps(out), encoding="utf-8")
     except OSError:
         pass
     return out
 
 
 def queue_ended(p, cfg: dict, out: dict | None, lead: str | None, session: str | None = None, cwd: str | None = None,
-                crash: BaseException | None = None, **kw) -> dict:
+                crash: BaseException | None = None, record: Path | None = None, **kw) -> dict:
     """Tell the lead that its `ccx q run --bg` ended: what finished, what is still open and what `q run` says to do
-    next (`out`, its summary; None after a crash)."""
+    next (`out`, its summary; None after a crash). Only ids, states and ccx's own words, nothing a sub-agent wrote.
+    What to do has room of its own, so a long list never pushes it out. A lead waiting on one of the runs is told too, unless the batch leaves
+    nothing to do: its wait shows that run, not the pieces that now wait for it."""
     from .board import MARK
-    if out is None:
-        said = f"ended without a result: {crash!r}"[:300]
-    else:
-        ids: dict[str, list] = {}
-        for r in out.get("results") or []:
-            ids.setdefault(str(r.get("status")), []).append(str(r.get("id")))
-        parts = [f"{k}: {','.join(dict.fromkeys(v))}" for k, v in ids.items()]
-        if out.get("open"):
-            parts.append("still open: " + ",".join(map(str, out["open"])))
-        if out.get("stopped"):
-            parts.append(f"stopped: {out['stopped']}" + (f" ({out['kind']})" if out.get("kind") else ""))
-        if out.get("ask"):
-            parts.append(str(out["ask"]))
-        if out.get("next"):
-            parts.append("next: " + str(out["next"]))
-        said = "; ".join(parts) or "nothing was ready to run"
-    said = " ".join(said.split())
-    if len(said) > MAX_LINE:
-        said = said[: MAX_LINE - 3] + "..."
+    out = {"ask": f"it ended without a result: {crash!r}"[:300]} if out is None else out
+    ids: dict[str, list] = {}
+    for r in out.get("results") or []:
+        kind = r.get("status") or ("split" if r.get("split_into") else "skipped" if r.get("skipped") else "other")
+        ids.setdefault(str(kind), []).append(str(r.get("id")))
+    facts = [f"{k}: {','.join(dict.fromkeys(v))}" for k, v in ids.items()]
+    if out.get("open"):
+        facts.append("still open: " + ",".join(map(str, out["open"])))
+    if not ids and not crash and not out.get("stopped"):
+        facts.insert(0, "nothing was ready to run, so starting it again as it is changes nothing")
+    todo = [f"stopped: {out['stopped']}" + (f" ({out['kind']})" if out.get("kind") else "")] if out.get("stopped") else []
+    todo += [str(out[k]) for k in ("ask", "settle") if out.get(k)]
+    if out.get("next"):
+        todo.append("next: " + str(out["next"]))
+    rec = {"ts": time.time(), "via": "waiter"}
+    if not (todo or out.get("open")) and any(_waited_on(p, str(r["run"])) for r in out.get("results") or [] if r.get("run")):
+        try:
+            if record:
+                record.write_text(json.dumps(rec), encoding="utf-8")
+        except OSError:
+            pass
+        return rec
+    said = "; ".join([_cut("; ".join(facts), 300), _cut("; ".join(todo), 1200)] if todo else [_cut("; ".join(facts), 300)])
     line = (f"{MARK}: the batch of pieces you started (`ccx q run --bg`) has ended] {said} "
             "(this is ccx's notice, not the person; details: `ccx q ls`)")
-    runs = tuple(str(r["run"]) for r in (out or {}).get("results") or [] if r.get("run"))
-    return notify(p, cfg, f"queue-{time.time_ns()}-{os.getpid()}", "", lead, session, cwd, line=line, runs=runs, **kw)
+    # random part: time_ns alone repeats within a clock tick (about 16 ms on Windows before Python 3.13)
+    return notify(p, cfg, f"queue-{time.time_ns()}-{os.urandom(4).hex()}", "", lead, session, cwd, line=line, record=record,
+                  **kw)
+
+
+def _cut(s: str, n: int) -> str:
+    s = " ".join(s.split())
+    return s if len(s) <= n else s[: n - 3] + "..."
 
 
 def final_line(p, run_id: str, error: BaseException | None = None) -> str:
