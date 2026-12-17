@@ -16,11 +16,25 @@ change documentation only. Each stage is pinned to one `agent:model:effort`: no 
 fallback. A stage that does not pass stops the pipeline, and the receipt says where, why, what changed, what it cost
 and how to go on or put it back. Every step happens in the folder you run it in, which must be a git repository.
 
+Before you start: every agent a lineup names must be installed and logged in on this machine (`claude`, `codex`,
+`gemini`, ...). `ccx way --dry-run` says which ones it found no login for.
+
 ## Set up your own lineup
 
-Add a preset to `<hub>/ccx/tiers.toml` (the hub is `~/.ccx-hub` unless `CCX_HUB` or `ccx init --hub` says
-otherwise; a preset of the same name there replaces a built-in one). The stages come in the
-order plan, build, review, docs; build is required, the others are optional. Each stage has:
+A few words used below:
+
+- **hub**: the folder where ccx keeps its records and your settings, `~/.ccx-hub` unless `CCX_HUB` or
+  `ccx init --hub` says otherwise.
+- **lead**: the assistant you are talking to, which starts the pipeline (Claude Code, Codex, ...).
+- **tier table**: the `[tiers]` table in ccx's settings, which says which model and effort each agent uses for each
+  size of task.
+- **`[roles]`**: an optional table in the same settings that names who does a kind of work, e.g. `build =
+  "codex:gpt-6.1-sol:medium"` (`ccx roles set build ...` writes it).
+- **effort**: how hard the model thinks: `low`, `medium`, `high`, `xhigh`, `max` (what each CLI accepts differs),
+  or `auto` / `default` to leave it to the tier table or the CLI.
+
+Add a preset to `<hub>/ccx/tiers.toml` (a preset of the same name there replaces a built-in one). The stages come in
+the order plan, build, review, docs; build is required, the others are optional. Each stage has:
 
 - `kind`: `plan`, `build`, `review` or `docs`;
 - `use`: `agent:model:effort`, or a list of them (the first that can start now is taken). Left out: the `[roles]`
@@ -28,7 +42,9 @@ order plan, build, review, docs; build is required, the others are optional. Eac
 - `note`: a line added to that stage's brief;
 - `paths` (docs only): the files it may change, from the repository root (default `*.md`, `*.rst`, `*.adoc`).
 
-The built-in presets `code` (plan, build, review) and `full` (also docs) choose everyone this way.
+The built-in presets `code` (plan, build, review) and `full` (also docs) choose everyone this way, from the lead. In
+a plain terminal ccx cannot tell who leads: add `--from claude` (or `--from codex`, ...) to use them there. A lineup
+that sets `use` on every stage, as below, needs no `--from`.
 
 Example 1, Claude and Codex both installed:
 
@@ -55,9 +71,9 @@ stages = [
 ]
 ```
 
-Use the model names your CLIs accept; `gemini:pro` leaves the effort to the tier table.
+Use the model names your CLIs accept; `gemini:pro` (no effort) means effort `auto`.
 
-## Look first, then run
+## Look first
 
 ```sh
 ccx way --preset mine --dry-run "change x to 2"
@@ -66,10 +82,33 @@ ccx way --preset gpt-gemini --dry-run "change x to 2"
 
 The dry run costs nothing: it lists who does each stage, where that choice came from, what past runs of the same
 models cost here (or "unknown"), and why it could not start (an agent not installed or not logged in, a model not
-allowed by `security.allowed_models`, not a git repository). Then run it; `--yes` is your agreement to the cost:
+allowed by `security.allowed_models`, not a git repository).
+
+## Set a spending cap
+
+**By default there is no cap.** The cap a pipeline starts with comes only from `[run] max_usd` (0 = no cap): `ccx way`
+has no `--max-usd` option (issue [#1262](https://github.com/SUPERD6/relayline/issues/1262)). Set one before you run:
+
+```sh
+ccx config set run.max_usd 2
+```
+
+It is the whole pipeline's cap in API-equivalent dollars, looked at before each stage; a stage that has started runs
+to its end, so the total can go over by one stage. An attempt with no known price is said as unknown, never as $0,
+and the cap cannot hold that part back. The cap is kept with the pipeline: a resume uses it and counts what was
+already spent. Stopped at the cap, it goes on only with a higher one:
+
+```sh
+ccx resume w-<id> --max-usd 5
+```
+
+## Run it
+
+`--yes` is your agreement to the cost (with the cap above, or with none if `[run] max_usd` is 0):
 
 ```sh
 ccx way --preset mine --yes --check "<your test command>" "change x to 2"
+ccx way --preset gpt-gemini --yes --check "<your test command>" "change x to 2"
 ```
 
 `--check` is run by the build stage and again by ccx after it, and once more after the docs stage. The answer has
@@ -85,9 +124,16 @@ ccx resume w-<id>
 
 `ccx stop w-<id>` stops the stage running now and starts no further stage. `ccx resume w-<id>` goes on from there:
 the stages that passed are not run again and not paid for again; a stage cut off in its run continues that run's
-conversation. This works after Ctrl+C, a closed window or a killed process too. Before going on it compares the
-folder with how the pipeline left it; if a file, HEAD or the branch changed (a commit you made counts, and is said as
-one), or a stage still to come would now be done by someone else, it lists that and runs nothing ($0). After looking:
+conversation. This works after Ctrl+C, a closed window or a killed process too. Before going on it looks at what
+changed meanwhile, and lists these and runs nothing ($0):
+
+- a file, HEAD or the branch is not as the pipeline left it, or it cannot be compared (a commit you made counts, and
+  is said as one);
+- a stage still to come would now be done by another agent or model;
+- the last stage stopped on a problem with the machine (kind `env`): go on only once that is fixed;
+- a snapshot the docs check compares with is gone, so "documentation only" cannot be checked.
+
+After looking:
 
 ```sh
 ccx resume w-<id> --yes
@@ -101,36 +147,20 @@ locks, it runs without one and says so (`lock_note`); `ccx stop` then answers th
 pipeline still runs. A `ccx stop` that comes just as the last stage ends says the pipeline had already ended, and
 how, and stops nothing.
 
-## A spending cap
-
-```sh
-ccx config set run.max_usd 2
-```
-
-The cap a pipeline starts with comes only from `[run] max_usd`: `ccx way` has no `--max-usd` option (issue
-[#1262](https://github.com/SUPERD6/relayline/issues/1262)). `[run] max_usd` (0 = no cap) is the whole pipeline's cap in API-equivalent dollars, looked at before each stage; a
-stage that has started runs to its end, so the total can go over by one stage. The cap is kept with the pipeline: a
-resume uses it and counts what was already spent. Stopped at the cap, it goes on only with a higher one:
-
-```sh
-ccx resume w-<id> --max-usd 5
-```
-
-An attempt with no known price is said as unknown, never as $0, and the cap cannot hold that part back.
-
 ## What the docs stage cannot see
 
 It starts only after every stage before it passed, and may change only the files its `paths` allow. ccx compares
 the whole working tree before and after it; any other file changed stops the pipeline and names the files. Not seen:
 files `.gitignore`d, `.ccx/` and `.git/`, anything outside the repository, uncommitted changes inside a submodule,
-and a file changed and changed back within the stage.
+and a file changed and changed back within the stage. A file you edit yourself while it runs counts as its change:
+don't edit the folder while it runs.
 
 To compare, ccx takes a snapshot of the working tree (path, mode and content hash of every file) when each stage
 starts and ends, kept in the pipeline's own folder under the hub (nothing is left in your repository) until the
-pipeline is over. In a project with tens of thousands of files that takes tens of seconds per snapshot: measured
-on 2026-12-16, Windows 11, a local NTFS disk, a fresh repository of 30,000 small untracked files, one snapshot
-took 37 s, and its written listing was 2.2 MB (0.11 s to write, 0.02 s to compare two). A file you edit yourself while it runs counts as its change:
-don't edit the folder while it runs.
+pipeline is over. In a project with tens of thousands of files that takes tens of seconds per snapshot. Measured
+once, on 2026-12-16: Windows 11, a local NTFS disk, a new repository of 30,000 small files none of them committed
+yet (each file's content has to be hashed); one snapshot took 37 s, the listing it writes was 2.2 MB, writing it
+took 0.11 s and comparing two 0.02 s.
 
 ## Put it back
 
