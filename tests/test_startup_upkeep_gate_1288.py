@@ -3,6 +3,7 @@ is not redone at every start. Asserted by what is called and read, never by wall
 import io
 import json
 import os
+import subprocess
 import sys
 import time
 from contextlib import redirect_stdout
@@ -12,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import ability, archive_worker, delegate, learn, projects, startup_maintenance  # noqa: E402
+from ccx import ability, startup_maintenance, ui  # noqa: E402
 from ccx.commands.memory import cmd_mem  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -21,20 +22,15 @@ from test_ccx import Env  # noqa: E402
 class Calls:
     """The five upkeep steps, replaced by recorders (in the order maintain() makes them)."""
 
-    def __init__(self, test, **side_effects):
+    def __init__(self, test):
         self.names: list[str] = []
         self.patches = []
         for target, name in (("ccx.delegate.soft_verdicts", "soft_verdicts"), ("ccx.ability.after_verdict", "after_verdict"),
                              ("ccx.archive_worker.schedule", "schedule"), ("ccx.projects.refresh_later", "refresh_later"),
                              ("ccx.learn.refresh_benchmarks_later", "refresh_benchmarks_later")):
-            m = mock.patch(target, side_effect=lambda *a, name=name: self._call(name, side_effects))
+            m = mock.patch(target, side_effect=lambda *a, name=name: self.names.append(name))
             m.start()
             test.addCleanup(m.stop)
-
-    def _call(self, name, side_effects):
-        self.names.append(name)
-        if name in side_effects:
-            side_effects[name]()
 
     def take(self) -> list[str]:
         out, self.names = self.names, []
@@ -167,3 +163,52 @@ class TestWholeStart(Env):
             self.start()
         self.assertGreater(first, 0)
         self.assertEqual(load.call_count, 0)
+
+
+class TestWhatTheDelayCosts(Env):
+    """The one visible difference (#1288): a run that has just passed the 12-hour line is counted as waiting for you
+    until the next upkeep, which is at most UPKEEP_EVERY_S later; it used to be the next start."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["CCX_NO_START_ARCHIVE"] = "1"
+        self.p = Paths(self.hub)
+        self.env["FAKE_TOUCH"] = "1"
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
+        (self.work / "a.py").write_text("x = 1\n", encoding="utf-8")
+        subprocess.run([*g, "add", "a.py"], cwd=self.work, check=True)
+        subprocess.run([*g, "commit", "-qm", "init"], cwd=self.work, check=True)
+        r = self.ccx("run", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off", "--check", "exit 0",
+                     "change x")
+        self.assertIn(r.returncode, (0, 2), r.stderr + r.stdout)
+        self.rid = json.loads(r.stdout)["run_id"]
+
+    def age_the_run(self, hours: float) -> None:
+        then = time.time() - hours * 3600
+        run = self.p.runs / self.rid / "run.json"
+        rec = json.loads(run.read_text(encoding="utf-8"))
+        rec["ts"] = then
+        run.write_text(json.dumps(rec), encoding="utf-8")
+        rows = [json.loads(x) for x in self.p.ledger.read_text(encoding="utf-8").splitlines() if x.strip()]
+        for r in rows:
+            if r.get("run_id") == self.rid and not r.get("type"):
+                r["ts"] = then
+        self.p.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+    def judged(self) -> bool:
+        rec = json.loads((self.p.runs / self.rid / "run.json").read_text(encoding="utf-8"))
+        return bool((rec.get("verdict") or {}).get("ok"))
+
+    def test_the_run_is_judged_at_the_first_upkeep_after_the_line_and_the_count_follows(self):
+        startup_maintenance.maintain(self.p)                  # a start while the run is young: nothing to judge
+        self.assertFalse(self.judged())
+        self.age_the_run(13)                                  # now it has passed the line ...
+        startup_maintenance.maintain(self.p)                  # ... but the next start is inside the window
+        self.assertFalse(self.judged())
+        self.assertEqual(ui.waiting(self.p), 1)               # the start line still counts it, as the review found
+        old = time.time() - startup_maintenance.UPKEEP_EVERY_S - 5
+        os.utime(startup_maintenance.stamp_file(self.p), (old, old))
+        startup_maintenance.maintain(self.p)                  # the first start after the window judges it
+        self.assertTrue(self.judged())
+        self.assertEqual(ui.waiting(self.p), 0)

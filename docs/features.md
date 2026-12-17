@@ -676,7 +676,9 @@ hard deadline, which emits the last complete checkpoint (nothing if none exists)
 7 days. Session-start archival runs in a detached, windowless worker; overlapping workers use an OS lock and skip
 busy work. Its failure does not affect hook output. The two steps at the end of a start that read the whole history
 (probable verdicts for old unjudged runs, and the `ccx ability` table) run at most once every 10 minutes per hub
-(#1288): their time grows with the ledger, and nothing the start prints depends on them. `CCX_NO_AUTO_ARCHIVE=1` disables only after-run archival;
+(#1288): their time grows with the ledger. The one visible effect: a run that has just passed the 12-hour line is
+counted as waiting for you (the start's "N runs wait" line, the page) for up to 10 minutes longer than before; `ccx verify
+--sweep` judges at once. `CCX_NO_AUTO_ARCHIVE=1` disables only after-run archival;
 `CCX_NO_START_ARCHIVE=1` disables the session-start archive worker. Settings, command options and JSON fields
 are unchanged.
 These paths have offline engineering checks; live-client behavior is not verified. Reproduce the synthetic timing

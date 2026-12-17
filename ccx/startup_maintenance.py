@@ -8,9 +8,12 @@ import time
 from . import hooktimeout
 
 # #1288: the two steps below read the whole history of runs (each unjudged run's record; two `stat`s per run), so
-# their time grows without limit with the ledger, and they ran at every session start. Their results are tables the
-# start's own output does not contain and every reader refreshes on its own (`ccx ability`, the page, a verdict), so
-# doing them again within this many seconds only costs time (and, at a few thousand runs, the whole hook budget).
+# their time grows without limit with the ledger, and they ran at every session start. The ability table is
+# refreshed by each reader on its own (`ccx ability`, routing, roles), so only the probable verdicts are late. The one
+# thing a start prints that depends on them is the "N runs wait for you" count (`ui.waiting`): a run that has just
+# passed the 12-hour line is counted as waiting for up to this many seconds longer than before. Doing the steps again
+# within that time costs time (and, at a few thousand runs, the whole hook budget); `ccx verify --sweep` does the
+# verdicts at once, and deleting the stamp file makes the next start do both.
 UPKEEP_EVERY_S = 600
 
 

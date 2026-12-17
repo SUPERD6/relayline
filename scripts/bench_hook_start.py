@@ -190,7 +190,7 @@ def gen(root: Path, n: int, case: str) -> tuple[Path, Path, Path]:
 def child(repo: Path, hub: Path, home: Path, proj: Path) -> dict:
     env = {**os.environ, "CCX_HUB": str(hub), "HOME": str(home), "USERPROFILE": str(home), "CCX_NO_START_ARCHIVE": "1",
            "CCX_NO_BENCH_REFRESH": "1", "PYTHONDONTWRITEBYTECODE": "1"}
-    for k in ("CCX_ROLE", "CCX_HOOK_TIMEOUT_S", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR"):
+    for k in ("CCX_ROLE", "CCX_HOOK_TIMEOUT_S", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR", "DSH_HOME"):
         env.pop(k, None)
     t = time.perf_counter()
     r = subprocess.run([sys.executable, "-c", CHILD, str(repo), json.dumps(STEPS)], cwd=proj, env=env,
@@ -207,7 +207,7 @@ def plain(repo: Path, hub: Path, home: Path, proj: Path) -> float:
     """The command as the hook runs it (`python ccx.py mem delta --as claude`), nothing instrumented: wall ms."""
     env = {**os.environ, "CCX_HUB": str(hub), "HOME": str(home), "USERPROFILE": str(home), "CCX_NO_START_ARCHIVE": "1",
            "CCX_NO_BENCH_REFRESH": "1", "PYTHONDONTWRITEBYTECODE": "1"}
-    for k in ("CCX_ROLE", "CCX_HOOK_TIMEOUT_S", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR") + (
+    for k in ("CCX_ROLE", "CCX_HOOK_TIMEOUT_S", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR", "DSH_HOME") + (
             ("PYTHONDONTWRITEBYTECODE",) if BYTECODE else ()):
         env.pop(k, None)
     t = time.perf_counter()
