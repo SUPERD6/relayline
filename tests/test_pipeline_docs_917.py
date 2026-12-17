@@ -171,7 +171,8 @@ def _git_dir(tmp: str) -> Path:
     return cwd
 
 
-def _run(tmp, at=None, cap=None, error=None):
+def _run(tmp, at=None, cap=None, error=None, started=False):
+    """`started`: the run's record is written before `error` is raised (it had begun when it failed)."""
     cwd = _git_dir(tmp)
     p = Paths(Path(tmp) / "hub")
     seats = {"plan": "read", "build": "write", "review": "read", "docs": "write"}
@@ -182,6 +183,10 @@ def _run(tmp, at=None, cap=None, error=None):
     def runner(**req):
         stage = req["pipeline"]["stage"]
         asked.append(stage)
+        if stage == at and started:
+            (p.runs / f"r-{stage}").mkdir(parents=True)
+            (p.runs / f"r-{stage}" / "run.json").write_text(json.dumps({"pipeline": req["pipeline"]}),
+                                                           encoding="utf-8")
         if stage == at and error:
             raise error
         result = {"status": "done", "summary": "REVIEW: pass" if stage == "review" else "s", "files_changed": [],
@@ -207,3 +212,18 @@ def test_an_error_in_the_docs_stage_counts_its_cost_as_unknown():
         saved = json.loads(next((Path(tmp) / "hub").rglob("pipeline.json")).read_text(encoding="utf-8"))
     assert (saved["state"], saved["stopped_at"]) == ("failed", "docs")
     assert saved["missing_cost_n"] == 1 and saved["cost"].startswith("at least $0.0300")
+
+
+def test_an_os_error_after_the_run_started_counts_its_cost_as_unknown():
+    with tempfile.TemporaryDirectory() as tmp:
+        out, _ = _run(tmp, at="docs", error=OSError("disk full"), started=True)
+    assert (out["state"], out["stopped_at"], out["missing_cost_n"]) == ("failed", "docs", 1)
+    assert "run r-docs stopped with an error: OSError: disk full" in out["why"]
+    assert out["cost"].startswith("at least $0.0300")
+
+
+def test_a_refusal_before_the_run_started_costs_nothing():
+    with tempfile.TemporaryDirectory() as tmp:
+        out, _ = _run(tmp, at="docs", error=ValueError("not in security.allowed_models"))
+    assert (out["state"], out["stopped_at"]) == ("failed", "docs")
+    assert "it could not start" in out["why"] and "missing_cost_n" not in out and out["usd"] == 0.03

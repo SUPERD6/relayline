@@ -546,11 +546,16 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
         if max_usd:
             req.update(max_usd=max_usd, chain_usd=spent["usd"], chain_unknown=spent["unknown"])
         at["running"] = True                      # left True only by an error that cuts the run off
+        had = _run_dirs(p)
         try:
             rec = runner(**req)
-        except (ValueError, OSError) as e:        # refused before it started (security.allowed_models, ...)
+        except (ValueError, OSError) as e:
             at["running"] = False
-            return end("failed", name, f"it could not start: {e}")
+            started = _started(p, had, wid, name)
+            if not started:                       # refused before it started (security.allowed_models, ...)
+                return end("failed", name, f"it could not start: {e}")
+            spent["unknown"] += 1                 # it had started: what it spent is not known, not $0
+            return end("failed", name, f"run {started} stopped with an error: {type(e).__name__}: {e}"[:600])
         at["running"] = False
         usd, unknown = _usd(rec), _unknown_n(_attempts(rec))
         spent["usd"] += usd
@@ -739,6 +744,26 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
             pass
         raise
     return _finish(out, spent, folder, max_usd)
+
+
+def _run_dirs(p: Paths) -> set[str]:
+    try:
+        return {d.name for d in p.runs.iterdir()} if p.runs.is_dir() else set()
+    except OSError:
+        return set()
+
+
+def _started(p: Paths, had: set[str], wid: str, stage: str) -> str:
+    """The run of this stage that appeared since `had` was taken ("" = none: it did not start). A new run whose
+    record cannot be read counts as this one: when unsure, the cost is said to be unknown rather than left out."""
+    for name in sorted(_run_dirs(p) - had):
+        try:
+            rec = json.loads((p.runs / name / "run.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return name
+        if not isinstance(rec, dict) or rec.get("pipeline") == {"id": wid, "stage": stage}:
+            return name
+    return ""
 
 
 def _finish(out: dict, spent: dict, folder: Path, max_usd: float | None) -> dict:
