@@ -8,6 +8,9 @@ from ..config import load_config, paths
 from .common import _caller, _out, human_tail, read_user_text
 
 
+CAP_FROM = "--max-usd on ccx way"          # kept in the pipeline's record, for `ccx resume` to say where its cap came from
+
+
 def _candidates(cfg: dict, caller: str, wanted: str | None) -> list[str]:
     from .. import agents
     if wanted:
@@ -70,24 +73,38 @@ def _preset(a, p) -> int:
     if not brief:
         raise ValueError("give the task: ccx way --preset NAME \"...\" (or --brief-file)")
     cfg = load_config(p)
+    from .delegation import _refused_off, max_usd
+    given = a.max_usd is not None
     if not a.dry_run:
-        from .delegation import _refused_off, max_usd  # routing.mode=off, as for every other way
-        # with --force it would announce a delegation to stderr; that line is for `ccx run`, not for a preset
+        # routing.mode=off, as for every other way; with --force it would announce a delegation to stderr, and that
+        # line is for `ccx run`, not for a preset
         if not a.force and _refused_off(p, cfg, a, "ccx way"):
             return 0
-        cap = max_usd(a, cfg)                 # [run] max_usd: the whole pipeline's cap; a bad one fails before anything
+    try:
+        cap = max_usd(a, cfg)                 # --max-usd, else [run] max_usd: the whole pipeline's cap; a bad one
+    except ValueError:                        # fails before anything starts
+        if given or not a.dry_run:
+            raise
+        cap = None                            # a dry run never looked at [run] max_usd, and still does not
+    cap_from = (CAP_FROM if given else "[run] max_usd") if cap else ""
+    cap_words = f"cap ${cap:g} for the whole pipeline, from {cap_from}" if cap else ""
     lineup = pipeline.resolve(p, cfg, a.preset, cwd=Path(a.cwd).resolve() if a.cwd else Path.cwd().resolve(),
                               caller=_caller(a.caller))
     out = pipeline.describe(p, lineup, cfg)
     if not a.check:
         out["notes"].append(pipeline.NO_CHECK)
+    if cap:                                    # what the person's yes would cover, and where it comes from
+        out["max_usd"], out["max_usd_from"] = cap, cap_from
     if a.dry_run:
         out["next"] = ("run it: the same command with --yes, after the person agreed to the cost" if lineup.ok
                        else "fix the problems above; nothing can start as it is")
+        if cap and lineup.ok:
+            out["next"] += f" ({cap_words})"
         _out(out)
         return 0 if lineup.ok else 1
     why = ("fix the problems above" if not lineup.ok else
-           "it needs the person's yes to the cost: ask, then run the same command with --yes" if not a.yes else "")
+           "it needs the person's yes to the cost: ask, then run the same command with --yes"
+           + (f" ({cap_words})" if cap else "") if not a.yes else "")
     if why:
         _out({**out, "ran": False, **({"needs_yes": True} if lineup.ok else {}), "next": f"nothing ran, $0: {why}"})
         return 1
@@ -97,10 +114,10 @@ def _preset(a, p) -> int:
                      + ("  [pays per token]" if s.get("pays_per_token") else "")
                      + (f"  may change only: {', '.join(s['paths'])}" if s["stage"] == "docs" else "")
                      for s in out["stages"]] +
+                    ([f"  {cap_words}"] if cap else []) +
                     [f"  note: {n}" for n in out["notes"]]), file=sys.stderr, flush=True)
     res = pipeline.run(p, cfg, lineup, brief, check=a.check, label=a.label or "", kind=task_kind("write", a.kind),
-                       max_usd=cap, max_diff=max_diff,
-                       max_usd_from="--max-usd" if getattr(a, "max_usd", None) is not None else "[run] max_usd")
+                       max_usd=cap, max_diff=max_diff, max_usd_from=cap_from)
     res["lineup"] = {k: out[k] for k in ("stages", "notes", "lead")}
     if note:
         res["note"] = note
@@ -113,6 +130,9 @@ def cmd_way(a) -> int:
     p = paths()
     if getattr(a, "preset", None) is not None:
         return _preset(a, p)
+    if a.max_usd is not None:
+        raise ValueError("--max-usd goes only with --preset: it caps a whole pipeline, and a plain `ccx way` has none "
+                         "(for one run the cap is `ccx run --max-usd`)")
     if a.stats:
         _out({"by_kind": ways.track(p, a.days, include_evals=a.include_evals), "min_judged": ways.MIN_JUDGED,
               "evals": "included" if a.include_evals else "left out (--include-evals to count them)",
@@ -164,8 +184,11 @@ def register(sub) -> None:
                    "(built in: code = plan, build, review; full = also docs) instead of --risk / --with; each stage "
                    "keeps its agent, model and effort and a stage that does not pass stops it. Needs --yes; --dry-run "
                    "shows who does each stage. A docs stage runs after the review passed and may change only "
-                   "*.md, *.rst, *.adoc (or its `paths`). The whole pipeline's cap is [run] max_usd. "
+                   "*.md, *.rst, *.adoc (or its `paths`). Its cap is --max-usd, else [run] max_usd. "
                    "`ccx stop w-<id>` stops it, `ccx resume w-<id>` goes on")
+    w.add_argument("--max-usd", type=float, metavar="USD", help="with --preset (experimental): the cap of the whole "
+                   "pipeline in API-equivalent dollars, what every stage and its reviews cost together; kept with it, "
+                   "so `ccx resume w-<id>` goes on under it (default [run] max_usd, 0 = no limit)")
     adv.add_argument("--kind", choices=["code", "read", "research", "write"])
     adv.add_argument("--with", dest="with_", metavar="A,B[,C]", help="who may take part, preferred first")
     w.add_argument("--check", help="acceptance command, run by the builder and again by ccx")

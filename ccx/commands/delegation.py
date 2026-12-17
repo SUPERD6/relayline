@@ -381,7 +381,7 @@ def max_usd(a, cfg: dict) -> float | None:
         v = float(v) if v is not None else None
     except (TypeError, ValueError):
         v = None
-    if v is not None and (v != v or v < 0):
+    if v is not None and not (0 <= v < float("inf")):         # negative, NaN and infinity: none of them is an amount
         raise ValueError("--max-usd / [run] max_usd must be 0 (no limit) or a positive amount")
     return v if v else None
 

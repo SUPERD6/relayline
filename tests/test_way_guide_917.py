@@ -97,9 +97,16 @@ class TheGuideRuns(StopResume):
         # a cap, as the page says, then run both lineups for real (with the fake CLIs)
         self.run_doc(doc("ccx config set run.max_usd"))
         self.assertIn("max_usd", (self.hub / "ccx" / "settings.toml").read_text(encoding="utf-8"))
-        out = self.run_doc(doc("ccx way --preset mine --yes"))
+        out = self.run_doc(doc('ccx way --preset mine --yes --check "<your test command>" "change x to 2"'))
         self.assertEqual(out["state"], "done", out.get("why"))
         self.assertEqual([s["stage"] for s in out["stages"]], ["plan", "build", "review", "docs"])
+        subprocess.run(["git", "checkout", "-q", "--", "a.py"], cwd=self.work, check=True)
+        # the cap of this one pipeline, as the page's example gives it: kept with where it came from (#1262)
+        out = self.run_doc(doc('ccx way --preset mine --yes --max-usd 2 "change x to 2"'))
+        self.assertEqual(out["state"], "done", out.get("why"))
+        record = json.loads((self.hub / "ccx" / "ways" / out["pipeline"] / "pipeline.json").read_text(encoding="utf-8"))
+        self.assertEqual((record["progress"]["max_usd"], record["progress"]["max_usd_from"]),
+                         (2.0, "--max-usd on ccx way"))
         subprocess.run(["git", "checkout", "-q", "--", "a.py"], cwd=self.work, check=True)
         self.env["FAKE_READONLY_NOWRITE"] = "1"         # here Codex plans too: its read-only plan writes nothing
         out = self.run_doc(doc("ccx way --preset gpt-gemini --yes"))
@@ -160,7 +167,8 @@ class HelpSaysWhatItDoes(StopResume):
         for words in ("pipeline id (w-...", "stages that passed not run again", "only --yes and --max-usd",
                       "HEAD or the branch", "kind env", "the cap it was started with"):
             self.assertIn(words, resume)
-        for words in ("experimental, effect Unknown", "[run] max_usd", "ccx stop w-<id>", "ccx resume w-<id>"):
+        for words in ("experimental, effect Unknown", "[run] max_usd", "--max-usd USD", "ccx stop w-<id>",
+                      "ccx resume w-<id>"):
             self.assertIn(words, way)
 
 

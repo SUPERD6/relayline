@@ -237,7 +237,8 @@ fixed chain of stages, each by one vendor (plan → build → review → docs), 
 experimental, effect Unknown). Use it only when the person has a lineup of their own (a `[presets.<name>]` other than
 the built-in `code` and `full`) and says to use it ("照我的阵容做", "use my lineup"): `ccx way --preset <name> --dry-run
 "<task>"` shows who does each stage (an unknown name lists the configured ones). Tell the person in a sentence or two
-who does each stage, what such runs cost before and the cap; with no cap (`[run] max_usd` is 0) or an unknown cost,
+who does each stage, what such runs cost before and the cap (`--max-usd USD` on that command caps this pipeline;
+without it `[run] max_usd` does); with no cap (no `--max-usd`, `[run] max_usd` is 0) or an unknown cost,
 ask once before running, unless they already settled the cost or said to just run it. Then the same command with
 `--yes` instead of `--dry-run`, after the person agreed to the cost. Stopped or cut off: `ccx resume w-<id>`, as its receipt says;
 add `--yes` only after the person saw what it lists. No lineup of their own: don't mention it.
