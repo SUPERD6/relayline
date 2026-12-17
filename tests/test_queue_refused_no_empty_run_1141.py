@@ -33,28 +33,50 @@ class Base(AdapterEnv):
     def last_update(self, item_id):
         return [r for r in self.queue_rows() if r.get("ev") == "update" and r.get("id") == item_id][-1]
 
+    def _run_in_process(self, boom, prepare=None, rmdir=None):
+        """`q run` in this process with run() replaced by boom; prepare(item) may change the piece first; rmdir:
+        what os.rmdir does meanwhile (None: the real one)."""
+        item = self.add()
+        if prepare:
+            prepare(item)
+        buf = io.StringIO()
+        with mock.patch.dict("os.environ", self.env), mock.patch("ccx.commands.workqueue.run", side_effect=boom), \
+                contextlib.redirect_stdout(buf):
+            from ccx.cli import main
+            if rmdir:
+                with mock.patch("ccx.commands.workqueue.os.rmdir", side_effect=rmdir):
+                    main(["q", "run", "--max", "1", "--from", "claude", "--cwd", str(self.work)])
+            else:
+                main(["q", "run", "--max", "1", "--from", "claude", "--cwd", str(self.work)])
+        return item, json.loads(buf.getvalue())
+
 
 class TestRefusedByTheList(Base):
-    def test_a_model_outside_the_list_leaves_no_run_and_no_empty_folder(self):
-        self.j("config", "set", "security.allowed_models", f"codex:{SOL}")      # the default pick is luna: refused
+    def test_a_list_that_leaves_nothing_to_pick_delegates_nothing_and_leaves_no_run_or_empty_folder(self):
+        # #1059: ccx now picks among the listed models; with none it can rank the piece is not delegated (it stays
+        # `todo` with the reason, as for any other "not delegated"), and nothing starts
+        self.j("config", "set", "security.allowed_models", "codex:an-unpriced-model")
         item = self.add()
         out = self.j("q", "run", "--max", "1", "--from", "claude")
         res = out["results"][0]
-        self.assertEqual(res["status"], "failed")
-        self.assertIn("security.allowed_models", res["error"])
+        self.assertEqual(res["status"], "todo")
+        self.assertIn("security.allowed_models", res["skipped"])
         self.assertNotIn("run", res)
         last = self.last_update(item["id"])
-        self.assertEqual(last["status"], "failed")
+        self.assertEqual(last["status"], "todo")
         self.assertIn("security.allowed_models", last["summary"])
-        self.assertNotIn("run", last)
-        self.assertIsNone(last["live"])
         self.assertEqual(self.run_dirs(), [])                                    # no empty folder left behind
         self.assertEqual(self.calls(), [])
 
-    def test_the_q_commands_cope_with_a_failed_piece_that_names_no_run(self):
-        self.j("config", "set", "security.allowed_models", f"codex:{SOL}")
+    def test_a_model_the_list_leaves_out_is_not_picked_the_listed_one_is(self):
+        self.j("config", "set", "security.allowed_models", f"codex:{SOL}")      # the default pick is luna: not picked
         item = self.add()
-        self.j("q", "run", "--max", "1", "--from", "claude")
+        out = self.j("q", "run", "--max", "1", "--from", "claude")
+        self.assertEqual(out["results"][0]["status"], "done", out)
+        self.assertEqual([c for c in self.calls() if LUNA in json.dumps(c)], [])
+
+    def test_the_q_commands_cope_with_a_failed_piece_that_names_no_run(self):
+        item, _ = self._run_in_process(RuntimeError("refused before any record"))
         ls = self.ccx("q", "ls")
         self.assertEqual(ls.returncode, 0, ls.stdout + ls.stderr)
         self.assertIn("failed", ls.stdout)
@@ -77,23 +99,6 @@ class TestRefusedByTheList(Base):
 
 class TestOtherEarlyFailures(Base):
     """run() raising before it wrote a record, for any reason, is the same shape."""
-
-    def _run_in_process(self, boom, prepare=None, rmdir=None):
-        """`q run` in this process with run() replaced by boom; prepare(item) may change the piece first; rmdir:
-        what os.rmdir does meanwhile (None: the real one)."""
-        item = self.add()
-        if prepare:
-            prepare(item)
-        buf = io.StringIO()
-        with mock.patch.dict("os.environ", self.env), mock.patch("ccx.commands.workqueue.run", side_effect=boom), \
-                contextlib.redirect_stdout(buf):
-            from ccx.cli import main
-            if rmdir:
-                with mock.patch("ccx.commands.workqueue.os.rmdir", side_effect=rmdir):
-                    main(["q", "run", "--max", "1", "--from", "claude", "--cwd", str(self.work)])
-            else:
-                main(["q", "run", "--max", "1", "--from", "claude", "--cwd", str(self.work)])
-        return item, json.loads(buf.getvalue())
 
     def test_a_rerun_keeps_naming_the_earlier_run_that_has_a_record(self):
         from ccx import queue as wq
