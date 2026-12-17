@@ -7,9 +7,14 @@ from __future__ import annotations
 
 FALLBACK = {"claude": {"T1": "haiku", "T2": "sonnet", "T3": "opus", "T4": "opus"},
             "codex": {"T1": "gpt-6-luna", "T2": "gpt-6.1-sol", "T3": "gpt-6.1-sol", "T4": "gpt-6-astra"}}
-# The columns of [tiers] that `agent_of` reads. Not dsh: `--model deepseek-flash` without --to is not taken as
-# dsh's today.
-NAMED = ("claude", "codex", "gemini")
+
+
+def named() -> tuple[str, ...]:
+    """The columns of [tiers] that `agent_of` reads: every subscription tool's (an adapter not billed per token), in
+    the order of the list of agents, so a new tool's column counts without an edit here (#1199). Not dsh's: `--model
+    deepseek-flash` without --to is not taken as dsh's."""
+    from .agents import all_adapters
+    return tuple(a.name for a in all_adapters() if not a.pay_per_token)
 
 
 def load(p) -> dict:
@@ -44,8 +49,14 @@ def ladder(cfg: dict) -> dict[str, list[str]]:
 
 
 def agent_of(cfg: dict, name: str) -> str | None:
-    """The one agent whose column has exactly this model; None when none or several do."""
+    """The agent whose column has exactly this model; None when none does, or when columns of different vendors do
+    (a name two makers share says nothing about whose it is). Only within one vendor, whose tools can run the same
+    models (Gemini CLI and Antigravity CLI), is the one earlier in the list of agents taken, the one that had the name
+    before the other was added: adding a tool of that vendor never takes a name away from one that had it. A tool of
+    another vendor with the same name in its column makes the name nobody's. A name only in one tool's column is
+    that tool's (a name only in the antigravity column is now antigravity's)."""
+    from .agents import vendor
     want = name.strip().lower()
-    found = [a for a in NAMED if any(_text(_row(cfg, t, a), "model").lower() == want
-                                     for t in ("T1", "T2", "T3", "T4"))]
-    return found[0] if want and len(found) == 1 else None
+    found = [a for a in named() if any(_text(_row(cfg, t, a), "model").lower() == want
+                                       for t in ("T1", "T2", "T3", "T4"))]
+    return found[0] if want and found and len({vendor(a) for a in found}) == 1 else None

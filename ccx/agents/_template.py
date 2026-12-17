@@ -6,7 +6,10 @@
      and [permissions.<name>];
   4. optional: rungs in skills/task-routing/data/priors.toml (without them, picking a model by difficulty cannot
      price it; --to, --tier and [roles] still work);
-  5. copy tests/fakes/fake_template.py to tests/fakes/fake_<name>.py.
+  5. copy tests/fakes/fake_template.py to tests/fakes/fake_<name>.py;
+  6. with no other change to ccx, run tests/test_vendor_literals.py, tests/test_vendor_combos.py,
+     tests/test_vendor_install.py and tests/test_third_vendor.py (which walks this template through the whole path:
+     work and usage, review, `ccx agents`, roles); CONTRIBUTING.md, "Adding an adapter", says the rest.
 
 Before writing a line, read the CLI's own `--help` and docs and note here what you checked and its version, e.g.
   checked against `mytool --help` of mytool 1.4.0 (2026-10-25), not yet a real run:

@@ -4,6 +4,7 @@ Only fake CLIs run, as real processes: a stage's `note` carries HANGONCE[key] (t
 stage's first call waits until `ccx stop` ends it, or until the test ends the ccx process it started itself (its pid
 is the Popen's). The stages that passed must not run again: the runs of each stage are counted from the run records."""
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -621,7 +622,8 @@ class TestRecordChecked(Unit):
         for bad in (lambda d: d["progress"]["runs"].update(build="../../x"),
                     lambda d: d["progress"].update(running="build"),
                     lambda d: d["progress"]["docs"].update(runs=[["a"]]),
-                    lambda d: d["progress"]["unsettled"].update({"..": "build"})):
+                    lambda d: d["progress"]["unsettled"].update({"..": "build"}),
+                    lambda d: d["progress"].update(head={"sha": "--upload-pack=x", "branch": None})):
             self.edit(wid, bad)
             for call in (lambda: self.resume(wid), lambda: pipeline_resume.stop(self.p, wid, wait=0)):
                 with self.assertRaises(ValueError) as e:
@@ -696,10 +698,11 @@ class TestContinuedReview(Unit):
 
 
 class TestDocsSnapshots(Unit):
-    def refs(self, wid):
-        return self.git("for-each-ref", "--format=%(refname)", f"refs/ccx/way/{wid}/")
+    def listings(self, wid):
+        d = self.folder(wid) / pipeline.LISTINGS
+        return sorted(f.name for f in d.iterdir()) if d.is_dir() else []
 
-    def test_kept_by_git_until_the_pipeline_is_done(self):
+    def test_kept_in_its_own_folder_not_in_the_repository_until_the_pipeline_is_done(self):
         def docs(n, rec, req):
             if n == 1:
                 (self.cwd / "README.md").write_text("x is 2", encoding="utf-8")
@@ -708,12 +711,28 @@ class TestDocsSnapshots(Unit):
         out = self.go(("build", "docs"))
         wid = out["pipeline"]
         self.assertEqual(out["stopped_at"], "docs")
-        self.assertTrue(self.refs(wid))
+        self.assertTrue(self.listings(wid))
+        self.assertEqual(self.git("for-each-ref", "refs/ccx/"), "")           # nothing left in the repository
+        self.git("gc", "-q", "--prune=now")                                    # what git cleans up does not matter
         out = self.resume(wid)
         self.assertEqual(out["state"], "done", out.get("why"))
-        self.assertEqual(self.refs(wid), "")
+        self.assertFalse(out["stages"][-1].get("docs_unchecked"))
+        self.assertEqual(self.listings(wid), [])
 
-    def test_one_git_lost_is_said_and_can_be_agreed_to(self):
+    def test_a_code_file_is_still_caught_after_git_cleaned_up(self):
+        def docs(n, rec, req):
+            if n == 1:
+                (self.cwd / "README.md").write_text("x is 2", encoding="utf-8")
+                (self.cwd / "b.py").write_text("y = 1\n", encoding="utf-8")
+                stopped(rec)
+        self.act["docs"] = docs
+        out = self.go(("build", "docs"))
+        wid = out["pipeline"]
+        self.git("gc", "-q", "--prune=now")
+        out = self.resume(wid, yes=True)
+        self.assertEqual((out["state"], out["stages"][-1]["outside_paths"]), ("failed", ["b.py"]), out.get("why"))
+
+    def test_one_lost_is_said_and_can_be_agreed_to(self):
         def docs(n, rec, req):
             (self.cwd / "README.md").write_text("x is 2", encoding="utf-8")
             (self.cwd / "b.py").write_text("y = 1\n", encoding="utf-8")
@@ -724,8 +743,165 @@ class TestDocsSnapshots(Unit):
         self.edit(wid, lambda d: d["progress"]["docs"].update(start=NOWHERE))
         ask = self.resume(wid)
         item = next(a for a in ask["to_agree"] if a["what"] == "docs check")
-        self.assertIn("no longer has", item["why"])
+        self.assertIn("is gone", item["why"])
         out = self.resume(wid, yes=True)
         self.assertEqual(out["state"], "done", out.get("why"))
         self.assertTrue(out["stages"][-1]["docs_unchecked"])
         self.assertEqual(self.n["docs"], 1)
+
+
+class TestStopAsItEnds(Unit):
+    def hold(self, wid, seconds):
+        """Hold the pipeline's lock for `seconds` in a thread, as its ccx would while it runs."""
+        folder = self.folder(wid)
+        ready = threading.Event()
+
+        def run():
+            with pipeline_resume._Lock(folder, wid):
+                ready.set()
+                time.sleep(seconds)
+        t = threading.Thread(target=run)
+        t.start()
+        ready.wait(10)
+        return t
+
+    def test_a_stop_as_the_last_stage_ends_says_it_had_already_ended(self):
+        said = {}
+
+        def review(n, rec, req):           # `ccx stop w-...` while the last stage ends
+            wid = req["pipeline"]["id"]
+            t = threading.Thread(target=lambda: said.update(pipeline_resume.stop(self.p, wid, wait=20)))
+            t.start()
+            time.sleep(0.5)
+            said["thread"] = t
+        self.act["review"] = review
+        out = self.go()
+        said.pop("thread").join(30)
+        self.assertEqual(out["state"], "done", out.get("why"))
+        self.assertFalse(said["stopped"], said)
+        self.assertEqual(said["state"], "done")
+        self.assertIn("already ended by itself", said["why"])
+        self.assertNotIn("resume", said)
+        self.assertFalse(self.stop_file(out["pipeline"]).exists())
+
+    def test_a_check_that_just_ended_keeps_no_stop_request_in_the_docs_run(self):
+        self.act["docs"] = lambda n, rec, req: (self.cwd / "README.md").write_text("x", encoding="utf-8") and None
+        out = self.go(("build", "docs"), check=PY_OK)
+        wid = out["pipeline"]
+        self.assertEqual(out["state"], "done", out.get("why"))
+        docs_run = self.ids["docs-1"]
+        self.edit(wid, lambda d: d["progress"].update(checking=docs_run))   # as read just before its check ended
+        t = self.hold(wid, 1.0)
+        said = pipeline_resume.stop(self.p, wid, wait=10)
+        t.join(10)
+        self.assertFalse((self.p.runs / docs_run / "stop.request").exists())
+        self.assertFalse(said["stopped"], said)
+        self.assertIn("already ended by itself", said["why"])
+
+
+class TestEndedButNotRecorded(Unit):
+    def cut(self, stage, fn, **kw):
+        def act(n, rec, req):
+            if n == 1:
+                fn(rec)
+                return KeyboardInterrupt()
+        self.act[stage] = act
+        with self.assertRaises(KeyboardInterrupt):
+            self.go(**kw)
+        return next(self.folder("x").parent.iterdir()).name
+
+    def test_partial_and_failed_are_judged_not_run_again(self):
+        for kind in ("partial", "failed"):
+            with self.subTest(kind=kind):
+                self.n.clear()
+                self.ids.clear()
+                for d in list(self.folder("x").parent.iterdir()) if self.folder("x").parent.is_dir() else []:
+                    shutil.rmtree(d)
+                wid = self.cut("build", lambda rec: rec.update(ok=False, kind=kind, status=kind,
+                                                               result={"status": kind, "summary": "half",
+                                                                       "files_changed": [], "open_questions": []}))
+                out = self.resume(wid)
+                self.assertEqual(self.n["build"], 1, out)
+                self.assertNotEqual(out.get("state"), "done", out)
+                self.assertEqual(out.get("stopped_at"), "build", out)
+                self.assertEqual(self.n["review"], 0)
+
+    def test_a_run_its_cap_stopped_goes_on_at_the_first_resume_that_allows_it(self):
+        def capped(rec):
+            rec.update(ok=False, kind="max_usd", state="stopped", status="stopped",
+                       max_usd={"cap": 0.015, "spent": 0.02, "stopped_before": "attempt"})
+            rec["attempts"][0]["ae_usd"] = 0.02
+        for given in (0, 1.0):          # no cap (TypeError before), and a higher one (took two resumes before)
+            with self.subTest(given=given):
+                self.n.clear()
+                self.ids.clear()
+                self.asked.clear()
+                for d in list(self.folder("x").parent.iterdir()) if self.folder("x").parent.is_dir() else []:
+                    shutil.rmtree(d)
+                wid = self.cut("build", capped, max_usd=0.015)
+                out = self.resume(wid, max_usd=given)
+                self.assertEqual(out["state"], "done", out.get("why"))
+                self.assertIn(("build", "build-1"), self.asked)          # went on in that run's session
+
+
+class TestNoLock(Unit):
+    def test_said_on_the_receipt_and_stop_cannot_tell(self):
+        said = {}
+
+        def build(n, rec, req):         # `ccx stop w-...` while it runs without a lock
+            said.update(pipeline_resume.stop(self.p, req["pipeline"]["id"], wait=0.5))
+
+        def no(*a, **k):
+            raise pipeline_resume.oslock.Unlockable("no locks here")
+        self.act["build"] = build
+        with mock.patch.object(pipeline_resume.oslock, "take", no):
+            out = self.go()
+            self.assertIn("no lock", out["lock_note"])
+            self.assertEqual(said["state"], "unknown", said)
+            self.assertIn("cannot be confirmed", said["why"])
+            self.assertEqual((out["state"], out["stopped_at"]), ("stopped", "review"), out.get("why"))
+            out = self.resume(out["pipeline"])
+            self.assertEqual(out["state"], "done", out.get("why"))
+            self.assertIn("no lock", out["lock_note"])
+            self.assertTrue(out["resumes"][-1]["no_lock"])
+
+
+class TestStopMadeWhileWaiting(Unit):
+    def test_a_stop_newer_than_the_resume_is_obeyed_not_cleared(self):
+        wid = self.stopped_at_review()
+        self.stop_file(wid).write_text(json.dumps({"ts": time.time() + 60}), encoding="utf-8")
+        out = self.resume(wid)
+        self.assertEqual((out["state"], out["stopped_at"]), ("stopped", "review"), out.get("why"))
+        self.assertEqual(self.n["review"], 1)
+        self.stop_file(wid).write_text(json.dumps({"ts": time.time() - 60}), encoding="utf-8")
+        out = self.resume(wid)                                   # an old one is cleared
+        self.assertEqual(out["state"], "done", out.get("why"))
+
+
+class TestOtherRepositories(Unit):
+    def test_a_linked_worktree_compares_its_own_files(self):
+        other = self.root / "linked"
+        self.git("worktree", "add", "-q", "-b", "side", str(other))
+        self.cwd = other
+        wid = self.stopped_at_review()
+        (other / "a.py").write_text("x = 3\n", encoding="utf-8")
+        ask = self.resume(wid)
+        item = next(a for a in ask["to_agree"] if a["what"] == "working tree")
+        self.assertIn("a.py", item.get("files") or item.get("changes") or [])
+        self.assertEqual(self.resume(wid, yes=True)["state"], "done")
+
+    def test_a_repository_with_no_commit_yet(self):
+        bare = self.root / "fresh"
+        bare.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=bare, check=True)
+        (bare / "a.py").write_text("x = 1\n", encoding="utf-8")
+        self.cwd = bare
+        wid = self.stopped_at_review()
+        self.assertIsNone(self.doc(wid)["progress"]["head"])
+        self.assertEqual(self.resume(wid)["state"], "done")                 # nothing changed: no question
+        self.n.clear()                                                      # a second pipeline, counted afresh
+        wid = self.stopped_at_review()
+        (bare / "a.py").write_text("x = 3\n", encoding="utf-8")
+        ask = self.resume(wid)
+        self.assertTrue(ask["needs_yes"], ask)
+        self.assertTrue(any(a["what"] == "working tree" for a in ask["to_agree"]))

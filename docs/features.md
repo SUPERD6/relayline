@@ -566,11 +566,14 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      pipeline stopped at its cap goes on only with `ccx resume w-<id> --max-usd <more>`, and a cap not above what was
      spent stops at $0. The docs stage's "documentation only" adds up what each of its runs changed, across resumes:
      an edit by hand between two runs does not count, a file put back since no longer stops it. The snapshots it
-     compares are kept from git's clean-up by refs under `refs/ccx/way/<id>/` until the pipeline is over; if one is
-     gone anyway, it says so and `--yes` lets the docs stage pass without that check. A stage stopped by a usage limit
+     compares are written down (path, mode and content hash of each file) in the pipeline's own folder under the
+     hub, not in the repository, until the pipeline is over; if one is gone anyway, it says so and `--yes` lets the docs stage pass without that check. A stage stopped by a usage limit
      says when it resets, where the CLI said so, and the command to go on; ccx does not wait and does not hand the
      stage to another agent. Only one ccx runs a pipeline at a time (an OS lock, freed when its process ends however
-     it ends): a second `ccx resume` of the same id is refused. `--yes` with a run id, or a `ccx resume` option other
+     it ends): a second `ccx resume` of the same id is refused. Where the file system takes no locks, it goes on
+     without one and says so (`lock_note` on the answer and the receipt, `no_lock` on that resume); `ccx stop`
+     then says it cannot confirm whether it still runs, instead of "not running". A `ccx stop` that comes as the
+     last stage ends says it had already ended and how, and stops nothing. `--yes` with a run id, or a `ccx resume` option other
      than `--yes` and `--max-usd` with a pipeline id, is an error. Not seen: files `.gitignore`d or in `.ccx/`; never
      run with a real agent.
 6. **Learn and report.** Every run goes into a ledger. The ledger itself, and the `ccx ability` evidence (see "does not steer routing" above), do not steer routing. What does: a run that has a difficulty (`--b`, rubric flags or `--minutes`) and ends in a definite failure, or a success that was checked (by a passing ccx check, or a self-report whose every line is a passing pytest summary such as "8 passed in 0.12s") with no unresolved review, also updates `ccx/routing-state.json` (`learn.record_outcomes`), and `ccx verify` corrects it. A success nobody judged is recorded by a probable verdict about 12 hours later (`verdicts._soft_verdict`) unless you judge it first, but only when ccx's own check passed and any review passed, was skipped or could not run because no usable reviewer from another vendor exists; a sub-agent's self-report alone, a check on existing tests the sub-agent edited without a review that really ran and passed, a check on tests it wrote without a review that held it against the task, or an unfinished review leaves it for you. Later picks by task-routing read that file, so such a past run can change the next pick. Runs without a difficulty, `--dismiss`ed ones (from the dismissal on; what it taught routing when it ended stays) and runs ccx judges unrelated to the model's ability or untrustworthy (such as quota, capacity, auth, timeout, env, a broken check, no changes, no answer) do not teach routing.
@@ -604,8 +607,11 @@ lock file cannot be written or the file system cannot lock, the run goes on as b
 time, `ccx stop <run_id>` ends that one process and the ones it started; when its start cannot be compared (macOS,
 older records), ccx only names the number and how to look at it, `ccx stop` ends nothing, and after checking it is not
 the sub-agent `ccx resume <run_id> --not-agent <pid>` goes on (give `--not-agent` once per number). Such a guess is not
-made for a record older than 14 days. The sweep's `interrupted` note says the same. A record still `running` whose ccx
-is gone is stopped as before this change, by the older check that lets an unreadable start pass (#1233). A run that ended without a session (cut off, or failed before it began one) is continued in a new session
+made for a record older than 14 days. The sweep's `interrupted` note says the same. The same two kinds hold for a record
+still `running` whose ccx is gone (#1233; before, an unreadable start let `ccx stop` end the number); a stop that leaves such a process running answers `stopped: false` (exit 2) with no `resume`, the first time as the second, and a record ccx does not judge (no `host`; older than 14 days) whose number still runs is named the same way (records in an older format are therefore named, not ended, once their ccx is gone). The answer's `left_running` gives the number, the command the record says it ran and `ended: false`; `why` says how to look at it and end it. On Linux, a
+sub-agent that ended itself while processes it started still run in its process group counts as still running (#1236):
+an unreaped one whose start matches is ended with its group, a reaped one is only named; Windows and macOS do not look
+for them yet. A run that ended without a session (cut off, or failed before it began one) is continued in a new session
 that is sent the task as first given (its `brief.md`) with the new words, and the receipt says so (`fresh_session`);
 without that text `ccx resume` refuses and says how to send the task again, and once a run has been started anew that
 way, resuming the old one again points to the new one (#1215). When the project has another branch checked
@@ -918,10 +924,16 @@ with a request over 100k can change, and only upward. Unchanged: no transcript t
 has nothing in the window; a Windows path too long for plain `open` is now opened through `usage._scan_path`), runs
 through a provider, Codex and DeepSeek, other Claude models, and Haiku requests under 100k. Still limited: a built-in
 sub-agent's requests are not itemised (they live in other files and are priced at the flat rate; a run whose Haiku
-requests are all a sub-agent's, like the three streams above, is not changed by this, #814), an attempt stopped for
-`over_budget` has its totals read back from the stream's placeholders (#818), so the check fails and the stream's
-requests are used (expected, not an error), a process killed
-hard may not have flushed the transcript's last rows, the Claude Code versions checked are 2.1.308 to 2.1.316, and the
+requests are all a sub-agent's, like the three streams above, is not changed by this, #814), an attempt stopped
+(`over_budget`, a timeout, `ccx stop`) or gone mid-run has its totals read back from the transcript only, never from
+the stream's placeholders. With no transcript (an ephemeral run, a review, `ccx ask`) its cost is unknown, not 0: the
+attempt keeps what its stream surely shows (input and cache counts; output 0) as a known lower bound, marked
+`usage_partial`; Codex with no session file has none. Spending caps (`--max-usd`, the queue's budget) count that lower
+bound and never stop a run because a cost is unknown; the receipt's `max_usd_unpriced` says the cap holds for the known
+part only. A failure the CLI itself explained (an API 400 at once) spent nothing, as before (#818, #1214; ledger rows
+count such attempts in `ae_unknown`; `ccx stats` shows `cost_unknown_runs`, runs of the whole ledger with some cost
+unknown, and `--summary` `runs_cost_unknown`, the same count within `--days`), a process killed
+hard may not have flushed the transcript's last rows (that message is then missing from the count), the Claude Code versions checked are 2.1.308 to 2.1.316, and the
 real output of a long Haiku request was never checked against a retained transcript (none was kept).
 
 Which paths price by request (#794): a finished run's attempts (including one stopped inside a live ccx process), a run

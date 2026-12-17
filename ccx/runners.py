@@ -561,6 +561,29 @@ def unreaped(pid: int | None) -> bool:
         return False
 
 
+def group_left(pgid: int | None) -> list[int]:
+    """#1236, Linux: the processes other than `pgid` itself still running (not zombies) in process group `pgid`, what a
+    sub-agent started (start_new_session made its pid its group's id) and left running when it ended. [] on other
+    platforms and whenever /proc cannot be read as ours (the leftover scan's check): the old answer."""
+    if not pgid or not _linux() or _proc_scan_unavailable():
+        return []
+    found = []
+    for pid in _proc_pids():
+        if pid == pgid:
+            continue
+        try:
+            fd = _proc_open(pid)
+            try:
+                stat = _proc_read(fd, "stat")
+            finally:
+                os.close(fd)
+            if stat.rpartition(b")")[2].split()[0] not in (b"Z", b"X") and _stat_fields(stat)[1] == int(pgid):
+                found.append(pid)
+        except (OSError, ValueError, IndexError):
+            continue                       # gone meanwhile, or not readable: not counted
+    return found
+
+
 def _carries(environ: bytes, token: str) -> bool:
     """Does this environ (NUL-separated, as /proc gives it) hold `token` as one whole item of CCX_CHECK_TREE?"""
     key = CHECK_TREE_VAR.encode() + b"="
