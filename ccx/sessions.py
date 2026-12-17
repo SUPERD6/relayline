@@ -34,6 +34,8 @@ class Sessions:
         False = it says it cannot break that tool's turns down yet.
     recent(since, home=None) -> [(mtime, path)]: the person's own main conversations of any project that changed since
         `since` (not ccx sub-runs, not its own sub-agents), for what setup reads on a new hub; None = not listed.
+    live_file(session, home=None) -> Path | None: the file of a conversation still being written, by its id, for the
+        page's live view of a run; None = `session_file` is used.
     skill_loads(home, since) -> [(skill name, time)]: each time a shared skill was loaded in its conversations
         (`ccx skills stats`); None = ccx cannot count them for this tool."""
     find: Callable
@@ -48,6 +50,7 @@ class Sessions:
     turn_parts: bool = False
     recent: Callable | None = None
     skill_loads: Callable | None = None
+    live_file: Callable | None = None
 
 
 def _load(ref: str | None):

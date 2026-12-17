@@ -436,14 +436,14 @@ why = "the last reply of a timed-out run, in each tool's own event shape"
 file = "ccx/ui.py"
 code = '''agent == 'claude''''
 kind = "own"
-why = "each tool's quota readings (two readers)"
+why = "each tool's quota readings (two readers) and the title and model read out of its own session file (_first_user_text, _claude_leads, _lead_of_session)"
 count = 3
 
 [[allow]]
 file = "ccx/ui.py"
 code = '''agent == 'codex''''
 kind = "own"
-why = "the wording of Codex's Windows sandbox error"
+why = "the wording of Codex's Windows sandbox error, its quota readings, and the title and model read out of its own rollout file"
 count = 5
 
 [[allow]]
@@ -553,7 +553,7 @@ why = "the demo page's made-up records"
 file = "ccx/ability.py"
 code = '''dict keys 'dsh''''
 kind = "own"
-why = "old spellings of the seed file's tool keys (anthropic, openai, google, dsh); a tool added later keeps its adapter's vendor, as a test pins"
+why = "old spellings of the seed file's tool keys (anthropic, openai, google, dsh); a tool added later keeps its adapter's vendor (one that shares a vendor already in the table, such as google, joins that row), as a test pins"
 
 [[allow]]
 file = "ccx/pipeline.py"

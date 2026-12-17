@@ -5,8 +5,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pathlib import Path
-
 from ..sessions import Sessions
 
 
@@ -40,7 +38,7 @@ def _has_session(session, compressed=False):
     return has_codex_session(session, compressed)
 
 
-def _session_file(session, home=None):
+def _live_file(session, home=None):
     """A rollout by the id in its name, the newest when several (a resumed one)."""
     from ..config import codex_home
     from ..usage import walk
@@ -75,4 +73,4 @@ def _skill_loads(home, since):
 
 
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_id=_session_id, has_session=_has_session,
-                    turn_parts=True, session_file=_session_file, recent=_recent, skill_loads=_skill_loads)
+                    turn_parts=True, live_file=_live_file, recent=_recent, skill_loads=_skill_loads)

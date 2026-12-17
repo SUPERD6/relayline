@@ -358,7 +358,8 @@ def cold_start(w: Wizard, p) -> None:
     days of sessions; each one goes to shared memory only on a yes, through `ccx mem accept`'s own path."""
     from . import sessions
     from .agents import get
-    readable = sorted(sessions.readable())       # the tools whose own sessions ccx reads (#1199)
+    readable = sorted(sessions.readable())       # the tools whose own sessions ccx reads (#1199) ...
+    readable = [a for a in readable if find_bin(a)] or readable      # ... and that are installed here
     if w.yes or w.quick or not w.interactive:
         w.say("  skipped (asks one by one, so only on a terminal); later: `ccx mem suggest --from-transcript "
               f"{'|'.join(readable)}`, then `ccx mem suggestions`")

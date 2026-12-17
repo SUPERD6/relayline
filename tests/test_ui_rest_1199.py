@@ -59,6 +59,7 @@ def test_the_switch_lead_panel_follows_the_tools_that_can_lead(tmp_path, monkeyp
 
 def test_the_switch_lead_buttons_of_the_usual_leads_keep_their_strings(tmp_path, monkeypatch):
     from ccx import project, ui
+    assert ui._static("strings.json") == (Path(ui.__file__).parent / "ui_static" / "strings.json").read_bytes()
     installed(monkeypatch, ("claude", "codex", "dsh"))
     root = tmp_path / "p"
     root.mkdir()
@@ -90,9 +91,10 @@ def test_the_lead_of_a_session_is_named_for_a_third_tool(tmp_path, monkeypatch):
     f.write_text("x", encoding="utf-8")
     _give(monkeypatch, _fake(session_file=lambda s, home=None: f if s == "s-9" else None), can_lead=True)
     rd = ui.Reader(paths())
-    assert ui._lead_of_session(rd, "s-9", TOOL)["agent"] == TOOL               # found in its own file
+    assert ui._lead_of_session(rd, "s-9", "user")["agent"] == TOOL             # found in its own file, caller unknown
     assert ui._lead_of_session(rd, "s-0", TOOL)["agent"] == TOOL               # file gone: still the caller's name
     assert ui._lead_of_session(ui.Reader(paths()), "s-0", "user")["agent"] is None
+    assert ui._lead_of_session(ui.Reader(paths()), "s-0", "dsh")["agent"] is None   # dsh: no reader, as before
 
 
 def test_the_handoff_button_reads_a_third_leads_conversation(tmp_path, monkeypatch):
@@ -126,6 +128,21 @@ def test_a_model_the_account_lacks_is_swapped_for_every_tool(monkeypatch):
 
 
 # ---------------------------------------------------------------- setup's cold start
+def test_setup_cold_start_names_only_the_installed_tools_that_are_read(monkeypatch):
+    """Codex and Gemini installed: the hint no longer sends the person to Claude Code's sessions."""
+    from ccx import setup
+    installed(monkeypatch, ("codex", TOOL))
+    _give(monkeypatch, _fake())
+    said = []
+    w = type("W", (), {"yes": True, "quick": False, "interactive": False, "say": lambda self, m: said.append(m)})()
+    setup.cold_start(w, None)
+    assert "--from-transcript codex|gemini`" in said[0] and "claude" not in said[0]
+    installed(monkeypatch, ("claude", "codex"))
+    said.clear()
+    setup.cold_start(w, None)
+    assert "--from-transcript claude|codex`" in said[0]
+
+
 def test_setup_cold_start_reads_every_tools_recent_sessions(tmp_path, monkeypatch):
     """No Claude Code or Codex sessions: a third tool's recent conversation (its reader's own list) is offered."""
     from ccx import setup
@@ -218,3 +235,4 @@ def test_skill_stats_with_claude_and_codex_only_read_as_they_always_did(tmp_path
     assert "not_read" not in s and list(s["unused"][0]) == ["skill", "claude", "codex", "last", "listing_tokens_est"]
     lines = skillstats.render(s).splitlines()
     assert lines[0] == "Shared skills loaded in the last 7 days (Claude Code / Codex session files):"
+    assert lines[2] == "  skill     claude  codex  last"

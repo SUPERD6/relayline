@@ -382,11 +382,12 @@ def _fold_claude(state: dict, line: str) -> dict:
 
 def _session_file(rd: Reader, agent: str, sid: str) -> Path | None:
     """The session file of `sid` under the agent's own folder (its adapter's home), found by the reader its adapter
-    names (`sessions.session_file`); None for a tool whose reader does not find a file by its id (#1199)."""
+    names (`live_file`, else `session_file`); None for a tool whose reader does not find a file by its id (#1199)."""
     def search():
         s = sessions.of(agent)
         home = agents.get(agent).home() if agent in agents.NAMES and agents.get(agent).home else None
-        return s.session_file(sid, home) if s is not None and s.session_file and home is not None else None
+        find = s and (s.live_file or s.session_file)
+        return find(sid, home) if find and home is not None else None
     return rd.find(f"{agent}:{sid}", search)
 
 
@@ -1210,7 +1211,8 @@ HANDOFFS_MAX = 50
 
 
 def _can_lead(name) -> bool:
-    return name in agents.leads()
+    """A tool whose own sessions ccx reads (the lead's name is shown as it was for Claude Code and Codex)."""
+    return name in sessions.readable()
 
 
 def _lead_names() -> tuple[str, ...]:
@@ -1810,7 +1812,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     providers = set((cfg.get("providers") or {}).keys())
     week = [r for r in shown.values() if float(r.get("ts") or 0) >= now - 7 * 86400]   # a review is in its run's
     hard = [v for v in verdicts.values() if not v.get("soft")]
-    agents = sorted({pc["worker"] for pr in projects for t in pr["tasks"] for pc in _walk(t["pieces"])
+    workers = sorted({pc["worker"] for pr in projects for t in pr["tasks"] for pc in _walk(t["pieces"])
                      if pc.get("worker")} | {x["agent"] for x in current})
     from . import discuss, ways
     try:
@@ -1860,7 +1862,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         "billing": {"mode": billing["mode"]},
         "start": start_hint(),                   # what an empty overview tells a new user to do first
         "projects": projects, "running": running, "quota": quota_view(rd, quota_wait), "leads": current,
-        "agents": agents,
+        "agents": workers,
         "maps": maps, "measured_ref": measured_ref(rd),
         "discussions": talks, "conversations": convs[:CONV_PROJECTS_MAX], "track": track, "track_min": ways.MIN_JUDGED, "suggestions": sugs,
         "suggestions_total": n_sugs, "others": others, "others_total": len(quiet),
