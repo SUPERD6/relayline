@@ -1,4 +1,5 @@
 """#1260: a long handoff's session-start summary keeps its decision / constraint sections and says what it cut."""
+import re
 import sys
 import tempfile
 import unittest
@@ -72,10 +73,27 @@ class TestSummaryKeepsDecisions(unittest.TestCase):
         self.assertIn("the late decision", out)
         self.assertLess(out.index("the late decision"), out.index("## Key files") if "## Key files" in out else 10**9)
 
-    def test_huge_decision_section_is_cut_with_a_note(self):
+    def test_huge_decision_section_is_cut_per_item_with_a_count(self):
         out = project._handoff_summary(_doc(n=400))
         self.assertIn("decision number 0:", out)
-        self.assertIn("decision/constraint sections were cut", out)
+        m = re.search(r"(\d+) more decision/constraint item\(s\) not shown", out)
+        self.assertTrue(m)
+        shown = len(re.findall(r"^- decision number \d+:.*\(\d+\)$", out, re.M))     # every shown item is whole
+        self.assertEqual(shown + int(m.group(1)), 400)
+
+    def test_huge_decision_section_leaves_the_other_sections_as_they_were(self):
+        text = _doc(n=400)
+        out = project._handoff_summary(text)
+        no_dec = text.replace("## Decisions (and why)", "## Background")
+        old = _old_summary(no_dec)                   # the other sections alone, the way they always read
+        body = old[old.index("## In progress"):]
+        self.assertIn(body.split("\n…")[0], out)
+        self.assertIn("## Next", out)
+        self.assertIn("## In progress", out)
+
+    def test_decision_part_stays_within_its_own_budget(self):
+        out = project._handoff_summary(_doc(n=400))
+        self.assertLessEqual(len(out), project.HANDOFF_FIRST_CAP + 2500 + 400)
 
     def test_without_those_sections_the_output_is_unchanged(self):
         text = _doc(decision_heading="## Background").replace("decision number", "background item")
