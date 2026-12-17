@@ -59,6 +59,27 @@ class TestDocsStage(Base):
         self.assertEqual(row["headline"], "NOTHING_TO_CHANGE")
         self.assertTrue(any("nothing to change" in x for x in pipeline.receipt_lines(out)))
 
+    def test_no_change_is_not_a_failure_after_the_check_either(self):
+        """The check run after the docs stage wrote the run's own FAILED over the row (#1305, seen on a real run)."""
+        out = self.go("--check", f'"{sys.executable}" -c 0', "change x to 2", preset="full")
+        row = self.docs(out)
+        self.assertEqual((out["state"], row["nothing_to_change"], row["check"]), ("done", True, "passed"))
+        self.assertEqual((row["headline"], row["ok"]), ("NOTHING_TO_CHANGE", True))
+        self.assertEqual(self.rec(row["run_id"])["kind"], "no_changes")        # the run's own record stays as it was
+
+    def test_no_change_with_a_failing_check_is_a_failure(self):
+        marker = self.work.parent / "docs-ran"
+        check = f'"{sys.executable}" -c "import pathlib,sys; p=pathlib.Path(r\'{marker}\'); n=int(p.read_text()) if p.exists() else 0; ' \
+                'p.write_text(str(n+1)); sys.exit(n and 1)"'
+        out = self.go("--check", check, "change x to 2", preset="full", code=1)
+        if out.get("stopped_at") == "docs":                # the build's check passed, the one after docs did not
+            row = self.docs(out)
+            self.assertEqual((out["state"], row["check"]), ("failed", "failed"))
+            self.assertNotEqual(row["headline"], "NOTHING_TO_CHANGE")
+            self.assertFalse(row["ok"])
+        else:
+            self.fail(f"stopped at {out.get('stopped_at')}: the check ran more often than expected")
+
     def test_a_code_file_changed_by_the_docs_stage_stops_it_and_says_how_to_undo(self):
         (self.work / "c.py").write_text("c = 1\n", encoding="utf-8")
         self.commit("c.py")
