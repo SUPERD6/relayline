@@ -1012,7 +1012,7 @@ def _lead_of_session(rd: Reader, sid: str, caller: str | None) -> dict:
                                 continue
                             break
                 return {"agent": agent, "model": model, "title": _first_user_text(f, agent)}
-        return {"agent": caller if caller in agents.leads() else None, "model": "", "title": ""}
+        return {"agent": caller if _can_lead(caller) else None, "model": "", "title": ""}
     return rd.every(f"lead:{sid}", 30, look)
 
 
@@ -1207,6 +1207,10 @@ def month_view(rd: Reader, wait: bool = True) -> dict | None:
 
 # ------------------------------------------------------------------ U7: who leads a project, and switching
 HANDOFFS_MAX = 50
+
+
+def _can_lead(name) -> bool:
+    return name in agents.leads()
 
 
 def _lead_names() -> tuple[str, ...]:
@@ -1735,7 +1739,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         first = shown[heads[0]]
         root = root_of(first)
         lead = _lead_of_session(rd, first["lead_session"], first.get("caller")) if first.get("lead_session") else \
-            {"agent": first.get("caller") if first.get("caller") in agents.leads() else None, "model": "", "title": ""}
+            {"agent": first.get("caller") if _can_lead(first.get("caller")) else None, "model": "", "title": ""}
         pieces, hist, last = [], [], 0.0
         for head in heads:
             runs = sorted([rid for rid, h in chains.items() if h == head], key=lambda x: shown[x].get("ts") or 0)
