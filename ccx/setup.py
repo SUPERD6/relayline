@@ -21,7 +21,6 @@ STEPS = 7
 COLD_DAYS = 7          # L6: how far back the first run looks for preferences and pitfalls
 COLD_FILES = 20        # newest session files read, at most
 COLD_ASK = 10          # suggestions asked about one by one; the rest wait in `ccx mem suggestions`
-LOGIN = {"codex": "codex login", "claude": "claude  (then /login)", "gemini": "gemini  (then sign in)"}
 # The first delegation README, docs/install and setup all suggest: long enough to be delegated (a three-word summary
 # scored T0 and was refused as do-it-yourself in the 2026-10-29 new-user walkthrough), a summary, so the cheapest
 # rung; read-only.
@@ -31,6 +30,52 @@ FIRST_TASK = ("Summarise README.md in three lines for a new user: what this proj
 
 def first_command(to: str = "codex") -> str:
     return f'ccx run --to {to} --mode read "{FIRST_TASK}"'
+
+
+def login_hint(agent: str) -> str:
+    """How to log in to `agent`, from its adapter (login_how), as setup has always written it."""
+    from .agents import get
+    return get(agent).login_hint("setup")
+
+
+def first_target(agents: list[str]) -> str:
+    """Whom the suggested first delegation goes to: who `--to auto` picks among the installed tools (Codex, else
+    Claude Code, as before), else the first installed tool that ccx has a model for, else codex (#1199)."""
+    from .agents import has_model
+    from .commands.common import auto_pool
+    from .config import load_config
+    try:
+        cfg = load_config(paths())
+    except (OSError, ValueError):
+        cfg = {}
+    pool = auto_pool(cfg)[0]
+    if pool and pool[0] in agents:
+        return pool[0]
+    return next((a for a in agents if has_model(a, cfg)), agents[0] if agents else "codex")
+
+
+def first_lines(agents: list[str], indent: str) -> list[str]:
+    """The suggested first delegation, and, for a tool that ships no model while the tiers table gives it none
+    (Antigravity), the line saying how to give one: the command alone would stop at "no model"."""
+    from .agents import has_model, model_hint
+    from .config import load_config
+    to = first_target(agents)
+    out = [indent + first_command(to)]
+    try:
+        cfg = load_config(paths())
+    except (OSError, ValueError):
+        cfg = {}
+    if not has_model(to, cfg) and model_hint(to):
+        out.append(f"{indent}first give {to} a model{model_hint(to)}")
+    return out
+
+
+def checked_agents() -> list:
+    """The adapters setup's first step lists: every tool that takes sub-tasks and is installed, and the ones ccx
+    works with as shipped (a subscription and a model of its own) when they are not, so the person sees them."""
+    from .agents import all_adapters
+    return [ad for ad in all_adapters()
+            if ad.can_work and (find_bin(ad.name) or not (ad.pay_per_token or ad.needs_tier_model))]
 
 
 class Wizard:
@@ -77,7 +122,8 @@ class Wizard:
 
 def _login_ok(agent: str) -> bool | None:
     import subprocess
-    cmd = {"codex": ["login", "status"], "claude": ["auth", "status"]}.get(agent)
+    from .agents import get
+    cmd = get(agent).login_argv            # its login-status command; None: ccx can't tell
     if not cmd:
         return None
     try:
@@ -373,20 +419,30 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     w.say("  Keep one ledger across tools (API-equivalent costs; subscriptions use quota).")
 
     w.step(1, "Check the tools")
-    agents = [a for a in ("codex", "claude", "gemini") if find_bin(a)]
+    from .agents import UNAVAILABLE_SAYS, get, leads, unavailable
+    listed = checked_agents()
+    agents = [ad.name for ad in listed if find_bin(ad.name)]
     logged_out: list[str] = []
-    for a in ("codex", "claude", "gemini"):
+    for ad in listed:
+        a = ad.name
         if a not in agents:
-            w.say(f"  {a:7s} not installed" + ("" if a == "gemini" else "  ← needed for that direction"))
+            w.say(f"  {a:7s} not installed")
             continue
         ok = _login_ok(a)
         if ok is False:
             logged_out.append(a)
-        w.say(f"  {a:7s} installed, " + {True: "logged in", False: f"NOT logged in → run: {LOGIN[a]}",
+        w.say(f"  {a:7s} installed, " + {True: "logged in", False: f"NOT logged in → run: {login_hint(a)}",
                                          None: "login unknown"}[ok])
-    if not {"codex", "claude"} & set(agents):
-        w.say("  Neither Codex nor Claude Code is installed. Install one or both, then run `ccx setup` again.")
+    if not agents:
+        names = " nor ".join(get(a).display() for a in leads() if get(a).support == "official")
+        w.say(f"  Neither {names} is installed. Install one or both, then run `ccx setup` again.")
         return 2
+    if not any(get(a).can_lead for a in agents):
+        # #1199: one tool that cannot lead (Gemini CLI alone) still delegates from a terminal; say what it lacks
+        w.say("  None of these can lead (" + ", ".join(get(a).display() for a in leads()) + " can): run ccx from a "
+              "terminal and give the work with --to. What does not work with only these:")
+        for a in agents:
+            w.say(f"    {get(a).display()}: " + "; ".join(UNAVAILABLE_SAYS[k] for k in unavailable(a)))
 
     if not w.yes and not advanced and w.interactive:
         # the one question of the default path; everything below then takes the recommended answer
@@ -423,7 +479,8 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
         info = init_hub(str(where), force=True)    # asked above (not --yes), the line before says what it replaces
     w.say(f"  done: hub {info['hub']}")
 
-    w.step(4, "Wire both tools (session-start hook, skills, MCP)")
+    both = all(a in agents for a in leads() if get(a).support == "official")     # Claude Code and Codex
+    w.step(4, f"Wire {'both tools' if both else 'the installed tools'} (session-start hook, skills, MCP)")
     if advanced and not w.yes:          # --yes never downloads; the one-question path never asks
         install_plugins(w, agents)
     p = paths()
@@ -479,7 +536,7 @@ def _plugged() -> set[str]:
 
 
 def _login_todo(logged_out: list[str]) -> list[str]:
-    return [f"log in to {a}: {LOGIN[a]}" for a in logged_out]
+    return [f"log in to {a}: {login_hint(a)}" for a in logged_out]
 
 
 def _finish(w: Wizard, agents: list[str], logged_out: list[str]) -> None:
@@ -490,7 +547,8 @@ def _finish(w: Wizard, agents: list[str], logged_out: list[str]) -> None:
         for i, t in enumerate(todo, 1):
             w.say(f"  {i}. {t}")
     w.say("\nYour first delegation (from a project folder containing README.md, inside Claude Code or Codex, or a terminal):")
-    w.say("  " + first_command("codex" if "codex" in agents else "claude"))
+    for line in first_lines(agents, "  "):
+        w.say(line)
     w.say("Inspect it with ccx show <run_id>, then record your verdict: ccx verify <run_id> --ok 1 (correct) or --ok 0 (wrong)")
 
 
@@ -525,7 +583,8 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str])
     for i, t in enumerate(steps, 1):
         w.say(f"    {i}. {t}")
     w.say("  Then your first delegation:")
-    w.say("    " + first_command("codex" if "codex" in agents else "claude"))
+    for line in first_lines(agents, "    "):
+        w.say(line)
     w.say(f'  Or accept every step at once: ccx setup --yes --hub "{where}"')
     w.say("  Nothing was changed.")
     return 0

@@ -306,4 +306,7 @@ ADAPTER = Adapter(
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True,
     live_cost=True, turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
     model_args=MODEL_ARGS,
+    label="Claude Code", login_files=(".credentials.json",), login_how=("claude", "/login"),
+    lead_env=("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"),     # set for the commands its Bash tool runs
+    session_env=("CLAUDE_CODE_SESSION_ID",),
 )
