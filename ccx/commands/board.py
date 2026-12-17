@@ -281,7 +281,7 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
         parts.extend(late)
         shown = True
         hints(parts, agent)
-        if lead and agent == "claude" and not minimal:               # advice, not a completion notification
+        if lead and context.turn_hint_for(agent) and not minimal:    # advice, not a completion notification
             try:
                 parts.append(context.hint(paths(), agent, data, threshold))
             except Exception as e:  # noqa: BLE001 — advice only: failing, it costs nothing else of the turn (#889)

@@ -1,0 +1,84 @@
+"""How ccx reads one tool's own conversations (#1199 step 4): an adapter names a `Sessions` in its `sessions` field
+("module:NAME"), and the core asks it here instead of spelling out tool names. A tool without one is not read: the
+helpers below say so (`not_read`) and give nothing, never an error and never a zero that looks measured."""
+from __future__ import annotations
+
+import importlib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+
+@dataclass(frozen=True)
+class Sessions:
+    """find(root, exclude, session=None, home=None, since_mtime=None, unread=None, compressed=False) -> Path | None:
+        its newest main conversation in that folder (not a ccx sub-run, not one of its own sub-agents), or the one
+        named `session`.
+    read(path) -> dict: that conversation for a handoff, in transcript.read_*'s shape (agent, users, final, plan,
+        files, failed, texts, ...).
+    events(since, exclude, home=None, skipped=None, unread=None, compressed=False, memo=None) -> (usage events,
+        quota samples): each turn since `since` as {"ts", "agent", "role", "session", "model", "usage"}; the samples
+        are [] for a tool whose quota is not in its files.
+    stream_floor(stdout) -> dict: what a stopped run surely spent, read from its output stream when its conversation
+        cannot be read; None = its stream says nothing before the end.
+    session_file(session, home=None) -> Path | None: a conversation's file by its id, wherever it is; None = found
+        through `events` instead.
+    last_turn(path, state_file=None) -> (usage, model, turns) | None: its last request, read from the end of the
+        file (state_file keeps the offset between calls); None = not read this way (no per-turn hint).
+    latest_user(path) -> str: the person's last message in that conversation, for a brief that carries their own
+        words (delegate.user_words); None = not read.
+    session_id(path) -> str: the id of the conversation in that file ("" when it cannot be told)."""
+    find: Callable
+    read: Callable
+    events: Callable
+    stream_floor: Callable | None = None
+    session_file: Callable | None = None
+    last_turn: Callable | None = None
+    latest_user: Callable | None = None
+    session_id: Callable | None = None
+
+
+def _load(ref: str | None):
+    if not ref:
+        return None
+    mod, name = ref.split(":")
+    return getattr(importlib.import_module(mod), name)
+
+
+def of(agent: str) -> Sessions | None:
+    """The reader of `agent`'s conversations, None when ccx cannot read them (or it is no adapter's name)."""
+    from .agents import NAMES, get
+    return _load(get(agent).sessions) if agent in NAMES else None
+
+
+def readable() -> tuple[str, ...]:
+    """The tools whose conversations ccx reads, in the order of the list of agents."""
+    from .agents import all_adapters
+    return tuple(a.name for a in all_adapters() if a.sessions)
+
+
+def not_read(agent: str) -> str:
+    """The line that says so, for a tool whose conversations are not read."""
+    from .agents import NAMES, get
+    label = get(agent).display() if agent in NAMES else agent
+    return f"ccx cannot read {label} sessions yet"
+
+
+def find(agent: str, root: Path, exclude: set[str], session: str | None = None, **kw) -> Path | None:
+    s = of(agent)
+    return s.find(root, exclude, session, **kw) if s else None
+
+
+def read(agent: str, path: Path) -> dict:
+    s = of(agent)
+    return s.read(path) if s else {}
+
+
+def events(agent: str, since: float, exclude: set[str], **kw) -> tuple[list[dict], list[dict]]:
+    s = of(agent)
+    return s.events(since, exclude, **kw) if s else ([], [])
+
+
+def stream_floor(agent: str, stdout: str) -> dict:
+    s = of(agent)
+    return s.stream_floor(stdout) if s and s.stream_floor else {}

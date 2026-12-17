@@ -625,22 +625,22 @@ why = "the tools the page offers for the lead's chair (LEAD_NAMES, LEAD_LABEL); 
 [[allow]]
 file = "ccx/archive.py"
 code = '''agent == 'claude''''
-kind = "step4"
-why = "archives a finished run's session with that tool's own command or folder; moves to the `sessions` adapter field (#1199 step 4)"
+kind = "own"
+why = "each tool archives its own sessions its own way (Claude Code: the file moved under ccx-archive; Codex: `codex archive`; dsh: the desktop app's archived list)"
 count = 2
 
 [[allow]]
 file = "ccx/archive.py"
 code = '''agent == 'codex''''
-kind = "step4"
-why = "archives a finished run's session with that tool's own command or folder; moves to the `sessions` adapter field (#1199 step 4)"
+kind = "own"
+why = "as above: `codex archive` / `codex unarchive`"
 count = 2
 
 [[allow]]
 file = "ccx/archive.py"
 code = '''agent == 'dsh''''
-kind = "step4"
-why = "archives a finished run's session with that tool's own command or folder; moves to the `sessions` adapter field (#1199 step 4)"
+kind = "own"
+why = "as above: the dsh desktop app's archivedSessionIds"
 count = 2
 
 [[allow]]
@@ -648,68 +648,6 @@ file = "ccx/commands/board.py"
 code = '''['claude', 'codex', 'deepseek', 'dsh']'''
 kind = "step4"
 why = "`ccx peek` reads that tool's open session; its choices follow the `sessions` field in step 4 (no choice is removed)"
-
-[[allow]]
-file = "ccx/commands/board.py"
-code = '''agent == 'claude''''
-kind = "step4"
-why = "the long-conversation hint reads Claude Code's own conversation file (turn_hook); step 4"
-
-[[allow]]
-file = "ccx/commands/delegation.py"
-code = '''last['to'] in ('claude', 'codex')'''
-kind = "step4"
-why = "reads what a quota-stopped session had got to from its session file; step 4"
-
-[[allow]]
-file = "ccx/commands/memory.py"
-code = '''('claude', 'codex', 'any')'''
-kind = "step4"
-why = "the tools whose session start loads the handoff (start_hook); this file is changed in step 4"
-
-[[allow]]
-file = "ccx/commands/memory.py"
-code = '''['claude', 'codex']'''
-kind = "step4"
-why = "handoff --from-transcript and memory suggest read Claude Code's or Codex's own conversation; step 4 (`sessions` field), no choice removed"
-count = 2
-
-[[allow]]
-file = "ccx/commands/memory.py"
-code = '''agent == 'claude''''
-kind = "step4"
-why = "handoff --from-transcript and memory suggest read Claude Code's or Codex's own conversation; step 4 (`sessions` field), no choice removed"
-
-[[allow]]
-file = "ccx/commands/memory.py"
-code = '''agent == 'codex''''
-kind = "step4"
-why = "handoff --from-transcript and memory suggest read Claude Code's or Codex's own conversation (a compressed Codex session's id is the end of its name, #1247); step 4 (`sessions` field), no choice removed"
-count = 3
-
-[[allow]]
-file = "ccx/commands/memory.py"
-code = '''agent not in ('claude', 'codex')'''
-kind = "step4"
-why = "handoff --from-transcript and memory suggest read Claude Code's or Codex's own conversation; step 4 (`sessions` field), no choice removed"
-
-[[allow]]
-file = "ccx/context.py"
-code = '''agent != 'claude''''
-kind = "step4"
-why = "the per-turn hint and the lead's context read that tool's own conversation file; step 4 (turn_hook / sessions)"
-
-[[allow]]
-file = "ccx/context.py"
-code = '''agent == 'claude''''
-kind = "step4"
-why = "the per-turn hint and the lead's context read that tool's own conversation file; step 4 (turn_hook / sessions)"
-
-[[allow]]
-file = "ccx/context.py"
-code = '''agent == 'codex''''
-kind = "step4"
-why = "the per-turn hint and the lead's context read that tool's own conversation file; step 4 (turn_hook / sessions)"
 
 [[allow]]
 file = "ccx/context_share.py"
@@ -765,29 +703,17 @@ why = "the shared working context reads each tool's own session files; step 4 (`
 count = 4
 
 [[allow]]
-file = "ccx/delegate.py"
-code = '''cli not in ('codex', 'claude')'''
-kind = "step4"
-why = "a running sub-agent's own sub-agents' spend: only these two can be read (live_cost); step 4 makes it ask the adapter"
-
-[[allow]]
 file = "ccx/leadcost.py"
 code = '''agent != 'claude''''
-kind = "step4"
-why = "reads the lead's own conversation to price its turns; step 4"
+kind = "own"
+why = "the model suggestion is read from Claude Code logs only (Codex logs do not say what each turn did)"
 
 [[allow]]
 file = "ccx/leadcost.py"
 code = '''agent == 'claude''''
-kind = "step4"
-why = "reads the lead's own conversation to price its turns; step 4"
+kind = "own"
+why = "the parts of a turn and the cache breaks are parsed from each tool's own log format, and only Claude Code's says what each turn did; a third tool needs its own parser here"
 count = 4
-
-[[allow]]
-file = "ccx/memsuggest.py"
-code = '''agent == 'claude''''
-kind = "step4"
-why = "reads Claude Code's or Codex's conversation; step 4"
 
 [[allow]]
 file = "ccx/plan.py"
@@ -820,18 +746,6 @@ kind = "step4"
 why = "the report's streams (a tool and lead / sub-agent / built-in): the leads' own usage is read in step 4"
 
 [[allow]]
-file = "ccx/self_first.py"
-code = '''lead in ('claude', 'codex', 'dsh')'''
-kind = "step4"
-why = "context.lead_now reads only these leads' sessions; step 4 (#1245 comment)"
-
-[[allow]]
-file = "ccx/setup.py"
-code = '''agent == 'claude''''
-kind = "step4"
-why = "the first-run notes scan reads Claude Code's or Codex's sessions; step 4"
-
-[[allow]]
 file = "ccx/skillstats.py"
 code = '''(('claude', claude_loads(claude_home, since)), ('codex', codex_loads(codex_home, since)))'''
 kind = "step4"
@@ -846,45 +760,20 @@ why = "skill loads read from Claude Code's or Codex's conversations; step 4"
 [[allow]]
 file = "ccx/tokenflow.py"
 code = '''a.get('agent') == 'claude''''
-kind = "step4"
-why = "where the lead's tokens went, read from its own conversation; step 4"
-
-[[allow]]
-file = "ccx/tokenflow.py"
-code = '''agent == 'claude''''
-kind = "step4"
-why = "where the lead's tokens went, read from its own conversation; step 4"
-
-[[allow]]
-file = "ccx/tokenflow.py"
-code = '''agent not in ('claude', 'codex')'''
-kind = "step4"
-why = "where the lead's tokens went, read from its own conversation; step 4"
-
-[[allow]]
-file = "ccx/tokenflow.py"
-code = '''dict keys 'claude', 'codex''''
-kind = "step4"
-why = "where the lead's tokens went, read from its own conversation; step 4"
-
-[[allow]]
-file = "ccx/transcript.py"
-code = '''agent == 'codex''''
-kind = "step4"
-why = "reads Claude Code's or Codex's conversation file; step 4"
+kind = "own"
+why = "Claude Code's built-in helpers of a run are read from its session files; Codex's come in the run's record"
 
 [[allow]]
 file = "ccx/trial.py"
 code = '''agent != 'claude''''
-kind = "step4"
-why = "the lead's own usage for a trial, read from its conversation; step 4"
+kind = "own"
+why = "a Codex lead with no turns is told from a missing session by its own rollout layout (usage.has_codex_session)"
 
 [[allow]]
 file = "ccx/trial.py"
 code = '''agent == 'claude''''
-kind = "step4"
-why = "the lead's own usage for a trial, read from its conversation; step 4"
-count = 2
+kind = "own"
+why = "a Claude Code conversation whose files are gone is told by its own file layout (usage.session_files); reading the turns asks the adapter"
 
 [[allow]]
 file = "ccx/ui.py"
@@ -933,29 +822,5 @@ why = "the page reads that tool's own session files (lead names, models, live ru
 [[allow]]
 file = "ccx/usage.py"
 code = '''('codex', f) not in memo'''
-kind = "step4"
-why = "the lead's usage from its own conversation (lead_events); step 4"
-
-[[allow]]
-file = "ccx/usage.py"
-code = '''agent == 'claude''''
-kind = "step4"
-why = "the lead's usage from its own conversation (lead_events); step 4"
-
-[[allow]]
-file = "ccx/user_words.py"
-code = '''req.caller == 'claude''''
-kind = "step4"
-why = "the lead's latest message, read from Claude Code's conversation; step 4"
-
-[[allow]]
-file = "ccx/verdicts.py"
-code = '''rung.startswith('claude')'''
-kind = "step4"
-why = "a built-in sub-agent's result read from that lead's conversation; step 4"
-
-[[allow]]
-file = "ccx/recover.py"
-code = '''cli != 'claude''''
-kind = "step4"
-why = "a stopped attempt's usage floor read from its stream: only Claude Code's stream has usage before the end (stream_floor, #1240; listed ahead of its merge); step 4"
+kind = "own"
+why = "inside codex_events, Codex's own rollout reader (its memo key)"

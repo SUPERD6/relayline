@@ -116,12 +116,13 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
 def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None = None, note: str = "") -> dict:
     """Verdict on work the lead gave its OWN built-in sub-agent (ccx did not run it, so there is no run record).
     With the sub-agent's id its real cost is read from its transcript; routing learns from both."""
-    from .usage import claude_events, codex_events
+    from . import sessions
     cost = None
     if agent_id:
         since = time.time() - 7 * 86400
         ids = {agent_id, f"agent-{agent_id}"}
-        events = claude_events(since, set()) if rung.startswith("claude") else codex_events(since, set())[0]
+        lead = rung.split(":", 1)[0].removesuffix("-builtin")           # "claude-builtin:haiku:low" -> claude
+        events = sessions.events(lead, since, set())[0]                     # the lead's own reader (#1199 step 4)
         mine = [e for e in events if e.get("role") == "builtin" and e.get("session") in ids]
         if mine:
             agent = rung.split("-")[0]
