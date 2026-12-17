@@ -209,6 +209,43 @@ class TestWhatChangedMeanwhile(StopResume):
         self.assertEqual(next(s["who"] for s in out["stages"] if s["stage"] == "build"), "codex:gpt-6.1-sol:high")
 
 
+CHECK = """import os, time
+mark, slow = os.environ.get("CHECK_MARK"), os.environ.get("CHECK_SLOW")
+if os.path.exists("README.md") and slow and os.path.exists(slow):   # only the check after the docs stage waits
+    open(mark, "w").close()
+    end = time.time() + 60
+    while os.path.exists(slow) and time.time() < end:
+        time.sleep(0.2)
+"""
+
+
+class TestStopDuringTheCheckAfterDocs(StopResume):
+    def test_only_the_check_runs_again(self):
+        (self.work / "chk.py").write_text(CHECK, encoding="utf-8")
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*g, "add", "chk.py"], cwd=self.work, check=True)
+        subprocess.run([*g, "commit", "-qm", "check"], cwd=self.work, check=True)
+        mark, slow = self.log.parent / "checking", self.log.parent / "slow"      # outside the working tree
+        slow.write_text("x", encoding="utf-8")
+        self.env.update(CHECK_MARK=str(mark), CHECK_SLOW=str(slow))
+        self.conf(preset(docs="WRITE[README.md=x is 2]"))
+        proc = self.start("--check", f'"{sys.executable}" chk.py')
+        self.wait_for(mark.exists)
+        wid = self.wid()
+        docs_run = json.loads((self.hub / "ccx" / "ways" / wid / "pipeline.json").read_text(
+            encoding="utf-8"))["progress"]["runs"]["docs"]
+        self.assertEqual(self.rec(docs_run)["state"], "finished")    # `ccx stop <run id>` would find nothing to stop
+        res = self.cli("stop", wid)
+        self.assertEqual((res["stopped"], res["stage"], res["state"]), (True, "docs", "stopped"), res)
+        out = self.ended(proc)
+        self.assertEqual((out["state"], out["stopped_at"], out["stages"][-1]["check"]), ("stopped", "docs", "stopped"))
+        slow.unlink()
+        out = self.cli("resume", wid)
+        self.assertEqual((out["state"], out["headline"]), ("done", "DONE"))
+        self.assertEqual(self.per_stage(wid), {"plan": 1, "build": 1, "review": 1, "docs": 1})   # docs not run again
+        self.assertEqual(out["stages"][-1]["check"], "passed")
+
+
 class TestDocsAcrossRuns(StopResume):
     def test_a_code_file_from_before_the_cut_is_still_caught_and_put_back_it_passes(self):
         note = "WRITE[README.md=x is 2] WRITE[a.py=x = 9] HANGONCE[d]"

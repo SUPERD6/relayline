@@ -541,9 +541,12 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      every stage before it passed. It is handed the task, the plan, what was built and the review, and may change
      documentation files only: by default `*.md`, `*.rst`, `*.adoc` (not `.txt`); `paths` on the docs stage
      replaces that list. ccx compares the whole working tree before and after it (new, deleted and renamed files
-     count; `.gitignore`d files and `.ccx/` are not seen). Any other file changed stops the pipeline, names the files
-     and says how to put them back (`ccx undo <docs run id> --apply`); changing nothing is "nothing to change", not a
-     failure. With `--check`, ccx runs the check again after it. `--dry-run` and the receipt say which files it may
+     count). Any other file changed stops the pipeline, names the files and says how to put them back (`ccx undo
+     <docs run id> --apply`); changing nothing is "nothing to change", not a failure. What this does not see:
+     `.gitignore`d files, `.ccx/` and `.git/`, anything outside the repository, uncommitted changes inside a
+     submodule or a nested repository, and a file changed and changed back within the stage. Files you edit yourself
+     while it runs count as its changes, and the undo it suggests puts those back too, along with the docs it wrote
+     correctly: don't edit the folder while it runs. With `--check`, ccx runs the check again after it. `--dry-run` and the receipt say which files it may
      change and which it did.
    - Stop and go on with a `ccx way --preset` pipeline (experimental, effect Unknown): `ccx stop w-<id>` stops the
      stage running now (the same way `ccx stop <run id>` stops a run) and starts no further stage; its answer says at
@@ -795,7 +798,26 @@ These outputs say how many compressed files they did not read in full (`codex_co
 - `ccx send --to codex --list`: files changed in the last 48 hours, headless `codex_exec` runs included.
 - `ccx handoff --from-transcript codex` and `ccx fresh` (also a line in the handoff, or in the "no session file
   found" error): only files newer than the session that was picked (all of them when none is picked; with `--session`,
-  only the ones named after it). They do not decode.
+  only the ones named after it). With a decoder they can now pick a compressed session (#904): the one named after
+  `--session`, else the newest of up to 20 compressed files newer than the newest plain one, whose first line says this
+  folder. The decoder cannot stop after the first line, so each is decoded whole: at most 10 s a file, and all the
+  decoding of one handoff (picking and reading) within 30 s; each file is decoded once per handoff, kept in memory only
+  and dropped when the handoff is done (a failed read is never kept). Files not looked at, or that cannot be read, are
+  counted. The handoff is written from what could be read and says so in a "Not read in full" section near its top,
+  next to a line saying the file is zstd-compressed (the one-page cut does not reach them). When the file was found
+  but nothing of it could be read, the error names the file, why (time ran out, damaged, too large) and what to do
+  (decompress a copy elsewhere); the exit code is the same as before. The notes suggested after a handoff are skipped
+  for a compressed file. The session-start hook and the other callers of the session search do not decode.
+
+**Archived Codex sessions (#961).** Codex moves an archived conversation to `<CODEX_HOME>/archived_sessions/`. The
+commands above (and the quota reading, `ccx setup`'s scan, request counts by session id) now look there as well as in
+`sessions/`, through one finder (`usage.codex_rollouts`): one file per session name, `sessions/` before
+`archived_sessions/`; of a plain and a compressed copy, the one changed last (the plain one when their times are within
+2 s; when the plain one's time cannot be read, the compressed one, read or counted as not read). Sessions of ccx's own runs are still left out by the ledger. Numbers that
+can grow because of this: `ccx report`, `ccx stats --summary`, the `ccx lead` list and `ccx trial report` (lead and
+built-in sub-agent tokens, AE$, quota readings over a window that holds archived sessions). `ccx stats --summary` and the
+`ccx lead` list add `codex_unread_note`, a sentence saying that the Codex numbers are low by the files not read.
+The session-start hook and `ccx send --to codex --list` still look in `sessions/` only.
 
 Everything else that reads Codex session files does not decode and still skips compressed ones silently, for example
 hooks (`ccx turn`, `ccx mem delta`, `ccx lead --hint`), `ccx route --lead`, `ccx ab done` (the lead's usage), relay
@@ -895,9 +917,13 @@ real output of a long Haiku request was never checked against a retained transcr
 
 Which paths price by request (#794): a finished run's attempts (including one stopped inside a live ccx process), a run
 closed after its ccx process died (closed by `stats`/sweep or `ccx stop`; usage read back from the session transcript),
-and the lead and built-in sub-agent events in `ccx report`/`stats` (each event is one request). Still at the flat rate,
-because no per-request usage is at hand: the `[subagents] max_usd` spend watch (it sums the built-in helpers' usage, so
-a long-prompt Haiku helper is cut off later than the real price would; #814), and two calls that record real spend,
+and the lead and built-in sub-agent events in `ccx report`/`stats` (each event is one request). The `[subagents] max_usd` spend
+watch prices each built-in helper request by its own prompt length too (#814: a Haiku helper request over 100k tokens is
+counted at the long tier, so it is cut off at the right time) and counts only the helper requests stamped at or after
+the attempt's start (#819: a resumed session's earlier attempts no longer count; a row with no usable timestamp is
+kept, as in #813; a message logged on several lines counts once, with its last line's output). The watch runs with
+the default $2 cap when `max_usd` is unset, so this applies there too. Still at the flat
+rate, because no per-request usage is at hand: two calls that record real spend,
 `verify_builtin` in `ccx/verdicts.py` (reads a built-in sub-agent's cost from its transcript and feeds routing
 learning) and the A/B self-run rows written by `ccx/commands/delegation.py` (their `ae_usd` goes into the ledger).
 Still at the flat rate because the number is a what-if: the estimates of `ccx trial`, `ccx context`, `ccx tokenflow`,

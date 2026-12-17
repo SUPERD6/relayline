@@ -31,7 +31,7 @@ def environment(base: Path) -> dict[str, str]:
            if k.upper() in {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "SYSTEMDRIVE", "LANG", "LC_ALL"}}
     for name, folder in {
         "HOME": "home", "USERPROFILE": "home", "CCX_HUB": "hub",
-        "CODEX_HOME": "homes/codex", "CLAUDE_CONFIG_DIR": "homes/claude", "DSH_HOME": "homes/dsh",
+        "CODEX_HOME": "homes/codex", "CODEX_SQLITE_HOME": "homes/codex", "CLAUDE_CONFIG_DIR": "homes/claude", "DSH_HOME": "homes/dsh",
         "APPDATA": "home/appdata", "LOCALAPPDATA": "home/localappdata", "XDG_CONFIG_HOME": "home/config",
         "XDG_DATA_HOME": "home/data", "XDG_CACHE_HOME": "home/cache", "TMP": "tmp", "TEMP": "tmp",
         "TMPDIR": "tmp",

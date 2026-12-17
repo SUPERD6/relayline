@@ -7,6 +7,8 @@ models listed for it; an agent that does not appear is not limited. A model is c
 trailing spaces are dropped; case matters; aliases are not expanded). Effort is not part of the list."""
 from __future__ import annotations
 
+from .rungs import EFFORT_NAMES
+
 
 class ModelNotAllowed(ValueError):
     """A run wanted a model that security.allowed_models does not list (raised by callers, not by this module).
@@ -21,13 +23,15 @@ def parse_entry(entry) -> tuple[str, str]:
     """One "agent:model" text as (agent, model); ValueError says what is wrong with it."""
     if not isinstance(entry, str):
         raise ValueError(f"security.allowed_models: {entry!r} is not a text of the form agent:model")
-    parts = [x.strip() for x in entry.split(":")]
-    if len(parts) == 3:
+    # #1223: a model name may hold ':' (`x:free`), so everything after the first colon is the model, except a last part
+    # that is an effort name: that is still refused, as before (this list does not limit effort)
+    agent, _, model = (x.strip() for x in entry.partition(":"))
+    if ":" not in entry:
+        raise ValueError(f"security.allowed_models: {entry!r} must be agent:model")
+    segments = [x.strip() for x in model.split(":")]
+    if len(segments) >= 2 and (segments[-1] in EFFORT_NAMES or not all(segments)):
         raise ValueError(f"security.allowed_models: {entry!r} has three parts; write agent:model "
                          "(this list does not limit effort)")
-    if len(parts) != 2:
-        raise ValueError(f"security.allowed_models: {entry!r} must be agent:model")
-    agent, model = parts
     if not agent:
         raise ValueError(f"security.allowed_models: {entry!r} has no agent before the colon")
     if not model:

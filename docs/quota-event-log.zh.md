@@ -10,7 +10,7 @@
 
 | 结果 | 你看到什么 | 含义 |
 |---|---|---|
-| A. 钩子触发 | 事件前后 `.ccx/relay/` 多出新的 `*.notification.json` 和接力包 | 钩子在真实限额下可用，可以接着做接力 |
+| A. 钩子触发 | 事件前后 `.ccx/relay/` 多出新的 `*.notification.json` 和接力包；或（同一会话、距上次触发 30 分钟内）已有接力包的修改时间和 `last_seen_at` 变了、`repeats` 增加 | 钩子在真实限额下可用，可以接着做接力 |
 | B. 被原生 auto-continue 接管 | 没有新包；会话显示在等重置，之后自己继续，或一直可见地在等 | **不是 bug。** Claude Code 的 `autoContinueAtUsageLimit`（2.1.234 起默认开）接管了额度用完的情况，回合没有以错误结束 |
 | C. 钩子没触发，也没在原生等待 | 没有新包，会话只是停住并显示限额提示 | 可能是 bug：按第 7 步开 bug issue |
 
@@ -25,7 +25,7 @@
 1. 如果在录屏就保持录屏（没录就算了，对应字段写 Unknown）。先别关会话窗口。记下第一次看到限额提示的时钟时间。
 2. 在项目目录打开终端，运行 `claude --version`，再运行 `codex --version`，把两行抄进记录。
 3. 运行 `git status`，把输出抄进记录（先去掉个人路径和用户名）。
-4. 运行 `dir .ccx\relay`（macOS/Linux 用 `ls .ccx/relay`），把文件名和时间抄进记录；目录不存在或没有新文件就写“无新文件”。
+4. 运行 `dir .ccx\relay`（macOS/Linux 用 `ls .ccx/relay`），把文件名和时间抄进记录。不要只看有没有新文件名，也要看修改时间：同一会话 30 分钟内钩子再次触发，会原地更新已有的包和通知。事件前后的包再抄下 `captured_at`、`first_captured_at`、`last_seen_at` 和 `repeats`（后三个可能没有）。目录不存在或没有新增、没有修改就写“无新文件”。
 5. 如果有 `*.notification.json`，打开最新的一个，只抄 `state` 和提示文字那几行，不抄整个文件。
 6. 按上面说的查原生 auto-continue 设置，写下查到的结果。
 7. 判定结果 A、B 或 C。A：先停掉旧会话、它的子任务和原生 auto-resume 等待（只有你能确认；`--old-stopped` 就是你声明已停）。`PACKET_ID` 取 `.ccx/relay/` 里最新接力包的文件名去掉后缀（以 [relay.zh.md](relay.zh.md) 里的命名为准核对）。通知里 `state` 是 `quota_stopped` 时运行 `ccx relay continue PACKET_ID --to codex --budget-seconds 300 --old-stopped`（这条只准备，真要启动 Codex 再加 `--launch`）；`state` 是 `rate_limit_unconfirmed` 时不要强行继续，按 [relay.zh.md](relay.zh.md) 先检查。之后跑任务需要的检查，写下回执；C：开一个 GitHub bug issue，链接这份记录，并写明当时

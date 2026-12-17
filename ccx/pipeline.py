@@ -22,6 +22,7 @@ from statistics import median
 
 from . import agents, allowlist, ledger, roles
 from .config import Paths, provider_env, provider_of
+from .rungs import split_rung
 
 KINDS = ("plan", "build", "review", "docs")          # the only shape: each at most once, in this order, build always
 MODES = {"plan": "read", "build": "write", "review": "read", "docs": "write"}      # by the kind, not configurable
@@ -111,6 +112,20 @@ def load(cfg: dict, name: str) -> tuple[Stage, ...]:
     return stages
 
 
+def _never_matches(pattern: str) -> str:
+    """Why a docs `paths` pattern can never match a file the docs stage changes ("" = it can): the files compared are
+    paths inside the repository, so a drive, `..` or a folder written with a trailing slash finds nothing. A bare
+    `docs` may be a file of that name: allowed."""
+    x = pattern.strip().replace("\\", "/")
+    if re.match(r"^[A-Za-z]:", x):
+        return "is an absolute path with a drive, which no path inside the repository matches"
+    if ".." in x.split("/"):
+        return "goes up with `..`, out of the repository, where nothing is compared"
+    if x.endswith("/"):
+        return "ends with `/`: a folder matches no file; for the files in it write \"<folder>/**\""
+    return ""
+
+
 def _stage(cfg: dict, row, at: str) -> Stage:
     if not isinstance(row, dict):
         raise ValueError(f"{at}: must be a table such as {{ kind = \"build\" }}")
@@ -140,6 +155,11 @@ def _stage(cfg: dict, row, at: str) -> Stage:
         value = row["paths"]
         if not isinstance(value, list) or not value or not all(isinstance(x, str) and x.strip() for x in value):
             raise ValueError(f"{at}, field paths: a non-empty list of file patterns")
+        for x in value:
+            why = _never_matches(x)
+            if why:
+                raise ValueError(f"{at}, field paths: {x!r} {why}; write paths from the repository root with "
+                                 "forward slashes, e.g. \"docs/**\" for everything under docs, or \"*.md\"")
         paths = tuple(value)
     return Stage(kind, use, note, paths)
 
@@ -342,7 +362,11 @@ def past_costs(p: Paths, seats: tuple[Seat, ...]) -> dict[str, str]:
             continue
         if not isinstance(rungs[-1], str) or not isinstance(usd, (int, float)) or ledger._bad_num(usd):
             continue
-        found.setdefault((rungs[-1].rsplit(":", 1)[0], str(row.get("mode"))), []).append(float(usd))
+        try:
+            agent, model, _ = split_rung(rungs[-1])          # a model may hold a colon (#1223)
+        except ValueError:
+            continue
+        found.setdefault((f"{agent}:{model}", str(row.get("mode"))), []).append(float(usd))
     out = {}
     for s in seats:
         if not s.agent:
@@ -766,25 +790,29 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             req["resume_run"] = prior                       # the same run's session, model and effort go on
         if max_usd:
             req.update(max_usd=max_usd, chain_usd=spent["usd"], chain_unknown=spent["unknown"])
-        rs["running"] = {"stage": name, "since": time.time(), "continues": prior}
-        save()                                              # a ccx cut off from here on can still be resumed
+        req["run_id"] = rid = ledger.new_run_id(p)   # named here: an error on the way can tell whether it started
+        # written before it starts: a ccx cut off from here on can still be resumed, and knows which run it was in
+        rs["running"] = {"stage": name, "since": time.time(), "continues": prior, "run_id": rid}
+        save()
         at["running"] = True                      # left True only by an error that cuts the run off
-        had = _run_dirs(p)
         try:
             rec = runner(**req)
         except (ValueError, OSError) as e:
             at["running"] = False
             rs["running"] = None
-            started = _started(p, had, wid, name)
-            if not started:                       # refused before it started (security.allowed_models, ...)
+            if not (p.runs / rid / "run.json").exists():    # refused before it started (allowed_models, ...)
+                try:
+                    (p.runs / rid).rmdir()        # the empty folder new_run_id reserved; left if anything is in it
+                except OSError:
+                    pass
                 return end("failed", name, f"it could not start: {e}")
-            rs["unsettled"][started] = name       # it had started: what it spent is not known, not $0
-            rs["runs"][name] = started
-            return end("failed", name, f"run {started} stopped with an error: {type(e).__name__}: {e}"[:600])
+            rs["unsettled"][rid] = name           # it had started: what it spent is not known, not $0
+            rs["runs"][name] = rid
+            return end("failed", name, f"run {rid} stopped with an error: {type(e).__name__}: {e}"[:600])
         at["running"] = False
         rs["running"] = None
         usd, unknown = _usd(rec), _unknown_n(_attempts(rec))
-        rid = rec.get("run_id")
+        rid = rec.get("run_id") or rid
         rs["costs"][str(rid)] = [round(usd, 6), unknown]
         rs["runs"][name] = rid
         rs["tree"] = full_tree(cwd) or rs.get("tree")     # as this stage left it: what `ccx resume` compares with
@@ -973,21 +1001,38 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         # `ccx stop w-...` ends it (no verdict then: `ccx resume` runs it again)
         from .workspace import run_check
         at["stage"] = "docs"
-        chk = run_check(check, cwd, stop_file=folder / STOP_FILE)
-        if chk.get("stopped"):
-            return end("stopped", "docs", "stopped by `ccx stop` while the check after the docs stage ran (no verdict)")
+        run_dir = p.runs / str(rec.get("run_id"))
+        try:                # a stop left from an earlier, stopped check would end this one at once
+            (run_dir / "stop.request").unlink()
+        except OSError:
+            pass
+        rs["checking"] = rec.get("run_id")      # `ccx stop w-...` puts stop.request into this run's folder
+        save()
+        # its output kept in this run's folder; `ccx stop <docs run>` ends it (stop.request, as in delegate.run)
+        chk = run_check(check, cwd, log_dir=run_dir if run_dir.is_dir() else None,
+                        log_name="check-after-docs", stop_file=run_dir / "stop.request")
+        rs["checking"] = None
         rec["check"] = {**chk, "by": "the pipeline, after the docs stage"}
-        if chk.get("passed") is False and rec.get("kind") in (None, "ok", "no_changes"):
-            rec["kind"] = "check_failed"
+        said = ("stopped" if chk.get("stopped") else "broken" if chk.get("broken") else
+                "passed" if chk.get("passed") else "failed")
+        if said in ("broken", "failed") and rec.get("kind") in (None, "ok", "no_changes"):
+            rec["kind"] = "check_broken" if said == "broken" else "check_failed"
         _save_record(p, rec)
         row = row_of("docs")
-        row["check"] = "passed" if chk.get("passed") else "failed"
+        row["check"] = said
         row["headline"] = receipt_headline(compact(rec, cfg))
-        if not chk.get("passed"):
-            return end("failed", "docs", f"the check failed after the docs stage (exit {chk.get('exit')}). See what it "
-                                         f"changed with `ccx undo {rec.get('run_id')}` and put it back with `ccx undo "
-                                         f"{rec.get('run_id')} --apply`")
-        passed("docs check")
+        undo = (f"See what the docs stage changed with `ccx undo {rec.get('run_id')}` and put it back with "
+                f"`ccx undo {rec.get('run_id')} --apply`")
+        if said == "stopped":       # the docs stage stays done: `ccx resume` runs only this check again
+            end("stopped", "docs", "stopped by `ccx stop` during the check after the docs stage (no result)")
+        elif said == "broken":
+            end("failed", "docs", f"the check after the docs stage could not test anything (check_broken, exit "
+                                  f"{chk.get('exit')}): this says nothing about the docs; fix the check command. "
+                                  f"{undo}")
+        elif said == "failed":
+            end("failed", "docs", f"the check failed after the docs stage (exit {chk.get('exit')}). {undo}")
+        else:
+            passed("docs check")
 
     def stages() -> None:
         nonlocal plan
@@ -1017,26 +1062,6 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             pass
         raise
     return _finish(p, out, rs, folder, max_usd)
-
-
-def _run_dirs(p: Paths) -> set[str]:
-    try:
-        return {d.name for d in p.runs.iterdir()} if p.runs.is_dir() else set()
-    except OSError:
-        return set()
-
-
-def _started(p: Paths, had: set[str], wid: str, stage: str) -> str:
-    """The run of this stage that appeared since `had` was taken ("" = none: it did not start). A new run whose
-    record cannot be read counts as this one: when unsure, the cost is said to be unknown rather than left out."""
-    for name in sorted(_run_dirs(p) - had):
-        try:
-            rec = json.loads((p.runs / name / "run.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return name
-        if not isinstance(rec, dict) or rec.get("pipeline") == {"id": wid, "stage": stage}:
-            return name
-    return ""
 
 
 def _find_run(p: Paths, wid: str, stage: str, rs: dict, *, open_only: bool, scan: int = 400) -> str:
@@ -1211,19 +1236,30 @@ def stop(p: Paths, wid: str, wait: float = 15.0) -> dict:
         if state != "done" and not rs.get("final"):
             r["resume"] = f"ccx resume {wid}"
         return r
-    (folder / STOP_FILE).write_text(json.dumps({"ts": time.time(), "pid": os.getpid(), "host": socket.gethostname()}),
-                                    encoding="utf-8")
-    rid, until = "", time.time() + min(wait, 5.0)
-    while True:                       # the stage's run may be a moment from writing its record
+    request = json.dumps({"ts": time.time(), "pid": os.getpid(), "host": socket.gethostname()})
+    (folder / STOP_FILE).write_text(request, encoding="utf-8")
+    checking = rs.get("checking")
+    if isinstance(checking, str) and (p.runs / checking).is_dir() and checking == Path(checking).name:
+        # the check after the docs stage: that run has finished (`ccx stop <run id>` would say "not running"), so
+        # the signal the check watches is put down here
+        (p.runs / checking / "stop.request").write_text(request, encoding="utf-8")
+        stage = "docs"
+    running = rs.get("running") or {}
+    rid = running.get("run_id") if isinstance(running.get("run_id"), str) else ""
+    rid, until = rid, time.time() + min(wait, 5.0)
+    while not rid:                    # a record from before run ids were set in advance: look for it
         try:
             _, rs = read(p, wid)
         except ValueError:
             break
-        stage = (rs.get("running") or {}).get("stage") or stage
-        rid = _find_run(p, wid, stage, rs, open_only=True) if rs.get("running") else ""
-        if rid or not rs.get("running") or time.time() > until or _holder(folder) is None:
+        running = rs.get("running") or {}
+        stage = running.get("stage") or stage
+        rid = (running.get("run_id") if isinstance(running.get("run_id"), str) else
+               _find_run(p, wid, stage, rs, open_only=True) if running else "")
+        if rid or not running or time.time() > until or _holder(folder) is None:
             break
         time.sleep(0.2)
+    stage = running.get("stage") or stage
     res = stop_run(p, rid, wait) if rid else None
     until = time.time() + wait
     while _holder(folder) is not None and time.time() < until:     # its own ccx writes the final state
@@ -1261,7 +1297,9 @@ def _settle(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> None:
     from .workspace import full_tree
     cut = rs.get("running")
     if cut:
-        rid = _find_run(p, out["pipeline"], cut["stage"], rs, open_only=False)
+        rid = cut.get("run_id") if isinstance(cut.get("run_id"), str) else ""
+        if not (rid and (p.runs / rid / "run.json").exists()):     # set in advance, but it never wrote a record
+            rid = "" if rid else _find_run(p, out["pipeline"], cut["stage"], rs, open_only=False)
         if rid:
             rs["unsettled"].setdefault(rid, cut["stage"])
             rs["runs"][cut["stage"]] = rid
