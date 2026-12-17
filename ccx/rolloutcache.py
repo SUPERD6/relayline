@@ -1,7 +1,8 @@
 """#904 step 2: what each compressed Codex session file (rollout-*.jsonl.zst) says about usage, kept in
 <hub>/ccx/codex-zst-usage/ so that a file is decoded once. Experimental (docs/DESIGN.md).
 
-One small JSON per file, keyed by its path under sessions/, its modification time and size. It holds numbers, session
+One small JSON per file, keyed by its path under sessions/ (archived_sessions/<path> for an archived one, #961), its
+modification time and size. It holds numbers, session
 ids, model names and times only: no session text and no absolute path. Anything wrong with it (damaged, an older
 layout, a hub that cannot be written) means "not cached", never an error.
 """
@@ -173,8 +174,11 @@ def read(root: Path, files: list[Path], cache: Path) -> Iterator[tuple[Path, dic
             continue
         try:
             rel = f.relative_to(root).as_posix()
-        except ValueError:                   # e.g. only one of the two has the Windows \\?\ prefix: not cached
-            rel = None
+        except ValueError:
+            try:                             # archived_sessions/… beside sessions/ (#961): a name no sessions/ file has
+                rel = f.relative_to(root.parent).as_posix()
+            except ValueError:               # e.g. only one of the two has the Windows \\?\ prefix: not cached
+                rel = None
         mkey = (str(root), rel or str(f), st.st_mtime_ns, st.st_size)
         if mkey in _memo:
             yield f, _memo[mkey]

@@ -37,6 +37,7 @@ from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
 from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
                      subagent_switches)
 from .runners import BUILDERS, Outcome, execute, proc_start, usage_dict, wall_now, without_launcher_vars
+from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
 from .ledger import write_record as _write_record  # noqa: F401
@@ -472,7 +473,7 @@ def _brief_notes(p: Paths, cfg: dict, to: str, brief: str, cwd: Path) -> str:
         return ""
     memory.mark_used(p, [e["seq"] for e in notes], by=to, project=cwd.name, via="brief")   # via brief: a sub-agent
     return "Shared notes that may bear on this task (facts recorded earlier; check before relying on them):\n" + \
-        "".join(f"- #{e['seq']} ({e.get('topic')}): {e['text']}\n" for e in notes)
+        "".join(f"- #{e['seq']} ({memory.defang(memory.topic_line(e.get('topic')))}): {e['text']}\n" for e in notes)
 
 
 CLEAN_HOME_KEEP_S = 24 * 3600          # other runs' clean homes older than this are removed when a new one is made
@@ -710,8 +711,11 @@ def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since:
                 usd += learn.price_usd(p, "codex", spec["model"], usage_dict(
                     fresh=max(0, tot["input"] - tot["cached"]), cached=tot["cached"], out=tot["output"])) or 0.0
         else:
-            for c in subagents.claude_children(sid, cwd or Path.cwd()):
-                usd += learn.price_usd(p, "claude", c["model"] or spec["model"], c["usage"]) or 0.0
+            # each entry is one request: its own prompt length picks Haiku's long tier (#814); only rows from
+            # this attempt on (#819: a resumed session's files still hold the earlier attempts' sub-agents)
+            for c in subagents.claude_children(sid, cwd or Path.cwd(), since=since):
+                usd += learn.price_usd(p, "claude", c["model"] or spec["model"], c["usage"],
+                                       requests=[c["usage"]]) or 0.0
         if usd > cap:
             # 4 places below a cent: a $0.0001 cap read "spent $0.00 (cap $0.00)" in a real run (PR #30)
             def money(x: float) -> str:
@@ -1150,9 +1154,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if not req.model and last.get("model"):
             req.model, req.effort = last["model"], last.get("effort")
         elif not req.model and prev.get("first_rung"):     # cut off before its first attempt was recorded
-            _, req.model, req.effort = prev["first_rung"].split(":", 2)
-            if req.pinned:      # a model name may hold ':' (openrouter's ':free'); the effort is the last part
-                req.model, req.effort = prev["first_rung"].split(":", 1)[1].rsplit(":", 1)
+            # a model name may hold ':' (openrouter's ':free'); the effort is the last part
+            _, req.model, req.effort = split_rung(prev["first_rung"])
         if req.tier == "auto":
             req.tier = prev.get("tier", "T2")
 

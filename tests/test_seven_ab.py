@@ -140,7 +140,7 @@ class TestRun(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp())
         fakes = Path(__file__).resolve().parent / "fakes"
         env = {"CCX_CODEX_BIN": str(fakes / "fake_codex.py"), "CCX_CLAUDE_BIN": str(fakes / "fake_claude.py"),
-               "CODEX_HOME": str(tmp / "codex"), "CLAUDE_CONFIG_DIR": str(tmp / "claude"),
+               "CODEX_HOME": str(tmp / "codex"), "CODEX_SQLITE_HOME": str(tmp / "codex"), "CLAUDE_CONFIG_DIR": str(tmp / "claude"),
                "CCX_CONFIG": str(tmp / "user-config.toml"), "FAKE_LOG": str(tmp / "calls.jsonl"),
                "CCX_HUB": str(tmp / "persons-hub"), "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1",
                "CCX_NO_QUOTA_PROBE": "1"}

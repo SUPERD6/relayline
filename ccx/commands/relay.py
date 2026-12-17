@@ -51,24 +51,37 @@ def command(a) -> int:
             context["check"] = relay.make_check(a.check, "capture-flag")
         if not a.hook and session != "Unknown":
             state.atomic_json(context_file, context)
+        # A hook's packet and notification are written together under the folder lock; the ignore warning is looked
+        # up first (a Git call that must not run inside it). Hooks only put the warning in the notice (nobody reads
+        # their stderr, so no "once" marker is used up).
+        pre_warning = None if (no_git_root or not a.hook) else state.ignore_warning(cwd, mark=False)
+        shown = {}
+
+        def publish(path, packet, until=None):
+            notice = state.notice(packet)
+            if no_git_root:  # continue/hint look for packets at the Git root, so say where this one is
+                notice["packet_path"] = str(path)
+                notice.pop("continue_command", None)  # cannot work from here: load_packet looks under the Git root
+                zh = packet["quota_signal"].get("kind") == "rate_limit_unconfirmed"  # same language as the base message
+                if no_git_timeout:
+                    notice["message"] += (f" Git 根目录查询超时，包在 {path}；用 --git-timeout-seconds 重试手动 capture。" if zh else
+                                          f" Git root lookup timed out; packet at {path}; retry a manual capture with --git-timeout-seconds.")
+                else:
+                    notice["message"] += (f" 此目录不是 Git 仓库，包在 {path}；continue 需在 Git 仓库里执行。" if zh else
+                                          f" This directory is not a Git repository; packet at {path}; continue must run inside a Git repository.")
+            warning = pre_warning if a.hook else (None if no_git_root else state.ignore_warning(cwd, mark=True))
+            if warning:
+                notice["warning"] = warning
+            state.atomic_json(path.with_suffix(".notification.json"), notice, until)
+            shown.update(path=path, notice=notice, warning=warning)
+
         path, packet = state.capture(cwd, a.source, session, evidence, context,
-                                     command_timeout=git_timeout, total_timeout=6 if a.hook else 4 * git_timeout)
-        notice = state.notice(packet)
-        if no_git_root:  # continue/hint look for packets at the Git root, so say where this one is
-            notice["packet_path"] = str(path)
-            notice.pop("continue_command", None)  # cannot work from here: load_packet looks under the Git root
-            zh = packet["quota_signal"].get("kind") == "rate_limit_unconfirmed"  # same language as the base message
-            if no_git_timeout:
-                notice["message"] += (f" Git 根目录查询超时，包在 {path}；用 --git-timeout-seconds 重试手动 capture。" if zh else
-                                      f" Git root lookup timed out; packet at {path}; retry a manual capture with --git-timeout-seconds.")
-            else:
-                notice["message"] += (f" 此目录不是 Git 仓库，包在 {path}；continue 需在 Git 仓库里执行。" if zh else
-                                      f" This directory is not a Git repository; packet at {path}; continue must run inside a Git repository.")
-        # Hooks only put the warning in the notice (nobody reads their stderr, so no "once" marker is used up).
-        warning = None if no_git_root else state.ignore_warning(cwd, mark=not a.hook)
-        if warning:
-            notice["warning"] = warning
-        state.atomic_json(path.with_suffix(".notification.json"), notice)
+                                     command_timeout=git_timeout, total_timeout=6 if a.hook else 4 * git_timeout,
+                                     merge_window=state.MERGE_WINDOW_SECONDS if a.hook else None,
+                                     after=publish if a.hook else None)
+        if not a.hook:
+            publish(path, packet)
+        path, notice, warning = shown["path"], shown["notice"], shown["warning"]
         if warning and not a.hook:  # after the durable notice, so a closed stderr cannot lose it
             try:
                 print("ccx relay: " + warning, file=sys.stderr)
