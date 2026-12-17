@@ -190,6 +190,8 @@ def handoff(root: Path, by: str, to: str, text: str) -> dict:
         n += 1
         own = hist / f"{stem}-{n}.md"
     own.write_text(doc, encoding="utf-8")
+    from . import handoff_items
+    handoff_items.save(hist, own.name, doc)       # the numbered requirements, for the comparison with the next one
     f = root / ".ccx" / "handoff.md"
     latest_skipped = None
     if f.exists():
@@ -318,12 +320,35 @@ def pending_handoff(root: Path, me: str, advance: bool = True) -> str:
     body = text if len(text) <= HANDOFF_WHOLE else \
         _handoff_summary(text) + f"\n\n(summary; the full handoff is in {rel})"
     if len(todo) == 1:
-        return head + body
-    others = [f"- {m2.group(3)} from {m2.group(1)}: {_first_line(t)} ({f2.relative_to(root).as_posix()})"
-              for f2, m2, t in todo[:-1]]
-    return (f"[ccx: {len(todo)} handoffs to you not seen yet (parallel sessions); the newest first, then the others "
-            f"— read the one that belongs to your task]\n" + head + body
-            + "\n\n[older handoffs not seen yet]\n" + "\n".join(others))
+        shown = head + body
+    else:
+        others = [f"- {m2.group(3)} from {m2.group(1)}: {_first_line(t)} ({f2.relative_to(root).as_posix()})"
+                  for f2, m2, t in todo[:-1]]
+        shown = (f"[ccx: {len(todo)} handoffs to you not seen yet (parallel sessions); the newest first, then the "
+                 f"others — read the one that belongs to your task]\n" + head + body
+                 + "\n\n[older handoffs not seen yet]\n" + "\n".join(others))
+    extra = _not_in_text(root, me, todo, shown, advance)
+    return shown + ("\n\n" + extra if extra else "")
+
+
+def _not_in_text(root: Path, me: str, todo: list, shown: str, advance: bool) -> str:
+    """Check every item of every handoff just shown against the text just built; say which are not in it (cut for
+    length, or an older one shown as one line). Nothing is added when all are in it. Never breaks session start."""
+    try:
+        from . import handoff_items as hi
+        rows, entries = [], []
+        for f, _, _ in todo:
+            its = hi.load(f.parent, f.name, f.read_text(encoding="utf-8", errors="replace"))
+            if not its:
+                continue
+            miss = hi.missing(its, shown)
+            rows.append((f.name, len(its), miss))
+            entries.append((f.relative_to(root).as_posix(), len(its), miss))
+        if advance and rows:
+            hi.record(root, me, rows)
+        return hi.note(entries)
+    except Exception:  # noqa: BLE001 — the check is extra; the handoff itself is already built
+        return ""
 
 
 def _order(f: Path) -> tuple[str, int]:
