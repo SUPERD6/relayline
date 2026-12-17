@@ -8,7 +8,7 @@ import os
 
 import pytest
 
-from vendor_combo import INSTALL_BASELINE, install_snapshot, installed
+from vendor_combo import INSTALL_BASELINE, added_since, install_snapshot, installed, only_recorded
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +31,7 @@ def test_both_installed_matches_the_install_baseline(tmp_path, monkeypatch):
     want = json.loads(INSTALL_BASELINE.read_text(encoding="utf-8"))
     if os.environ.get("CCX_WRITE_VENDOR_BASELINE") != "1":
         meant(want)
+    got = only_recorded(got, added_since(want))           # a tool added later is not in the recording (#1253)
     for key in want:
         assert got.get(key) == want[key], key
     assert got == want
@@ -280,9 +281,11 @@ def test_a_model_name_is_whose_column_has_it_and_a_shared_one_needs_one_vendor()
     """tiermodels.agent_of reads every subscription tool's column, not three spelled out (#1199 step 3). A name in
     the columns of two vendors is nobody's (as before for Claude Code and Codex); in two tools of one vendor (Gemini
     CLI and Antigravity CLI run the same models) it is the one added first, so adding a tool takes no name away."""
-    from ccx import tiermodels
+    from ccx import agents, tiermodels
     from ccx.config import load_config, paths
-    assert tiermodels.named() == ("codex", "claude", "gemini", "antigravity")       # not dsh: billed per token
+    assert tiermodels.named()[:4] == ("codex", "claude", "gemini", "antigravity")    # a new tool comes after these
+    assert tiermodels.named() == tuple(a.name for a in agents.all_adapters() if not a.pay_per_token)
+    assert "dsh" not in tiermodels.named()                                          # billed per token
     cfg = load_config(paths())
     for model, agent in (("gpt-6-luna", "codex"), ("sonnet", "claude"), ("flash", "gemini"), ("pro", "gemini")):
         assert tiermodels.agent_of(cfg, model) == agent, model

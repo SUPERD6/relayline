@@ -30,6 +30,31 @@ NOW = time.mktime(time.strptime(FROZEN_PRIORS["as_of"], "%Y-%m-%d")) + 10 * 8640
 LEAD_VARS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CCX_LEAD", "DSH_SESSION_ID")
 
 
+def added_since(want: dict) -> set[str]:
+    """Adapters registered after a baseline was recorded: in agents.NAMES but in none of its lists of tools. Adding a
+    tool (an adapter file and its name in config.DELEGATE_AGENTS) must not need a baseline recorded again (#1253)."""
+    from ccx import agents
+    seen = set(want.get("names") or ()) | {row.get("agent") for row in (want.get("agents") or {}).get("agents", [])}
+    return set(agents.NAMES) - seen
+
+
+def only_recorded(got, new: set[str]):
+    """`got` without what is about the tools in `new` (not installed in these snapshots): their place in the lists of
+    every adapter, their rows (`agents`, `quota_view`, `readiness`) and the setup line that says one is not installed.
+    Everything about the recorded tools is compared as it is."""
+    if not new:
+        return got
+    if isinstance(got, dict):
+        return {k: only_recorded(v, new) for k, v in got.items() if k not in new}
+    if isinstance(got, list):
+        return [only_recorded(v, new) for v in got
+                if not (v in new or (isinstance(v, dict) and v.get("agent") in new))]
+    if isinstance(got, str) and "\n" in got:
+        return "\n".join(x for x in got.split("\n") if not (x.split()[:1] and x.split()[0] in new
+                                                            and "not installed" in x))
+    return got
+
+
 def installed(monkeypatch, names) -> None:
     """Only `names` are installed: find_bin answers from this list in every module that imported it by name."""
     names = tuple(names)
@@ -42,7 +67,8 @@ def installed(monkeypatch, names) -> None:
             monkeypatch.setattr(mod, "find_bin", find_bin, raising=False)
         if getattr(mod, "path_bin", None) is not None:      # "on PATH" (sync.on_path) too: a real CLI is not seen
             monkeypatch.setattr(mod, "path_bin", find_bin, raising=False)
-    for agent in ("codex", "claude", "gemini", "dsh", "antigravity"):
+    from ccx.agents import NAMES
+    for agent in NAMES:
         monkeypatch.delenv(f"CCX_{agent.upper()}_BIN", raising=False)
     # no lead tool around (run as CI does), no A/B sample, no probe of a real quota
     for var in LEAD_VARS:
