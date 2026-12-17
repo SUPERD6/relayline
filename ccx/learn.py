@@ -22,6 +22,7 @@ from . import readscope
 from .config import Paths, data_dir
 from .runners import cli_version
 from .runners import exe_path
+from .rungs import split_rung
 
 REPO_SKILLS = data_dir("skills")
 SCRIPTS = {
@@ -109,7 +110,7 @@ def pick(p: Paths, b: float, agents: list[str], tradeoff: str, verifiable: bool 
         except TypeError:
             res = tr.route(b, pri, st, agents, **kw)
     x = res["pick"]
-    agent, model, effort = x["rung"].split(":", 2)
+    agent, model, effort = split_rung(x["rung"])
     return {"rung": x["rung"], "agent": agent, "model": model, "effort": effort,
             "ladder": x.get("escalates_to", []), "p": round(x["p"], 3),
             "chain_p": round(x.get("chain_success", x["p"]), 3), "advice": res.get("advice"),
@@ -177,12 +178,12 @@ def _how(choice: dict, b: float) -> str:
     if choice.get("recommend") == "self":
         return "do it yourself"
     if choice.get("recommend") == "builtin":
-        agent, model, _ = rung.split(":", 2)
+        agent, model, _ = split_rung(rung)
         tool = (f"your Agent tool with model {model}" if agent.startswith("claude")
                 else "your multi_agent tool (one sub-agent; it runs on your own model)")
         return (f"use {tool} and give it the brief; check its result, then: "
                 f"ccx verify --builtin {rung} --b {b:g} --ok 1|0 --agent-id <its id>")
-    agent, model, effort = rung.split(":", 2)
+    agent, model, effort = split_rung(rung)
     return f'ccx run --to {agent} --model {model} --effort {effort} "<brief>"  (then ccx verify <run_id> --ok 1|0)'
 
 

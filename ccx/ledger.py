@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .memory import loads_line, log_lines, open_append, read_log_text, write_log_text
+from .rungs import model_of
 
 
 def billing_config(cfg: dict) -> dict:
@@ -123,8 +124,7 @@ def record_quota(record: dict, cfg: dict) -> dict[str, float]:
     out: dict[str, float] = {}
     for a in attempts_of(record):
         agent = a.get("agent") or record.get("to") or ""
-        rung = (a.get("rung") or "").split(":")
-        model = a.get("model") or (rung[1] if len(rung) > 1 else "")
+        model = a.get("model") or model_of(a.get("rung") or "")
         value = a.get("quota_units")
         if value is None or _bad_num(value):       # a stored figure that is not a real number: worked out again (#1158)
             value = quota_units(cfg, agent, model, a.get("usage") or {})

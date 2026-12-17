@@ -18,6 +18,7 @@ from statistics import median
 from . import ledger
 from .agents import vendor as agent_vendor
 from .config import Paths, load_config, toml_string
+from .rungs import split_rung
 from .ui import NOT_WRONG  # Share stop reasons (including max_usd), rather than keeping a drifting copy.
 
 
@@ -179,10 +180,10 @@ def _observation(p: Paths, row: dict, event: dict, cfg: dict) -> dict | None:
     last = attempts[-1] if isinstance(attempts, list) and attempts else {}
     rungs = row.get("rungs") or []
     rung = last.get("rung") or (rungs[-1] if rungs else None) or data.get("first_rung") or ""
-    parts = rung.split(":", 2)
-    agent = last.get("agent") or (parts[0] if len(parts) == 3 else data.get("to")) or "unknown"
-    model = last.get("model") or (parts[1] if len(parts) == 3 else data.get("model")) or "unknown"
-    effort = last.get("effort") or (parts[2] if len(parts) == 3 else data.get("effort")) or "unknown"
+    parts = split_rung(rung) if rung.count(":") >= 2 else ()
+    agent = last.get("agent") or (parts[0] if parts else data.get("to")) or "unknown"
+    model = last.get("model") or (parts[1] if parts else data.get("model")) or "unknown"
+    effort = last.get("effort") or (parts[2] if parts else data.get("effort")) or "unknown"
     brief = data.get("brief") or ""
     if not brief and d:
         try:
@@ -459,7 +460,7 @@ def route_summary(p: Paths, out: dict, brief: str, *, to: str = "auto", task_typ
             except (OSError, ValueError, KeyError):
                 pass
         for rung in [out.get("rung"), *(out.get("ladder") or [])]:
-            if rung and len(parts := rung.split(":", 2)) == 3:
+            if rung and rung.count(":") >= 2 and (parts := split_rung(rung)):
                 candidates.append({"vendor": agent_vendor(parts[0], cfg), "model": parts[1]})
         return {"task": task, **table(p, task=task, candidates=candidates, persist=False)}
     except Exception as e:  # noqa: BLE001 — an advisory field must never stop the original route

@@ -34,6 +34,7 @@ if log:
     with locked_append(log) as f:
         f.write(json.dumps({"agent": "codex", "argv": argv, "prompt": prompt,
                             "depth": os.environ.get("CCX_DEPTH"),
+                            "codex_homes": [os.environ.get("CODEX_HOME"), os.environ.get("CODEX_SQLITE_HOME")],  # #1187
                             "deepseek_key": os.environ.get("DEEPSEEK_API_KEY"),
                             "credential_vars": [k for k in os.environ if k.endswith(("_API_KEY", "_AUTH_TOKEN", "_BASE_URL"))],
                             # names only, of the test's own fake values (#907)

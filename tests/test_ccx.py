@@ -31,6 +31,7 @@ class Env(unittest.TestCase):
         for d in (self.hub, self.home_codex, self.home_claude, self.work):
             d.mkdir()
         self.env = {**os.environ, "CCX_HUB": str(self.hub), "CODEX_HOME": str(self.home_codex),
+                    "CODEX_SQLITE_HOME": str(self.home_codex),    # #1187: Codex's databases, not the machine's own
                     "CLAUDE_CONFIG_DIR": str(self.home_claude), "DSH_HOME": str(t / "dsh"),
                     "CCX_CODEX_BIN": str(FAKES / "fake_codex.py"),
                     "CCX_CLAUDE_BIN": str(FAKES / "fake_claude.py"),
@@ -43,10 +44,10 @@ class Env(unittest.TestCase):
                   "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
                   "DEEPSEEK_API_KEY", "MOONSHOT_API_KEY", "ZAI_API_KEY", "DASHSCOPE_API_KEY", "OPENROUTER_API_KEY"):
             self.env.pop(k, None)          # no real keys or lead identity from the machine running the tests
-        for k in [k for k in self.env if k.startswith("CODEX_") and k != "CODEX_HOME"]:
+        for k in [k for k in self.env if k.startswith("CODEX_") and k not in ("CODEX_HOME", "CODEX_SQLITE_HOME")]:
             self.env.pop(k)              # run as CI does: no lead tool around, unless a test sets one
         self._old = dict(os.environ)
-        os.environ.update({k: v for k, v in self.env.items() if k.startswith(("CCX_", "CODEX_HOME", "CLAUDE_CONFIG", "DSH_HOME"))})
+        os.environ.update({k: v for k, v in self.env.items() if k.startswith(("CCX_", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG", "DSH_HOME"))})
 
     def tearDown(self):
         os.environ.clear()

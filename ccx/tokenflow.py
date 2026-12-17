@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 
 from .config import Paths
+from .rungs import model_of
 
 DATA = Path(__file__).resolve().parent / "data" / "measured.json"
 TASKS_MAX = 40                 # newest task groups shown; the rest is counted and said
@@ -99,7 +100,7 @@ def _zero() -> dict:
 def _model(row: dict) -> str:
     rungs = row.get("rungs") or []
     if rungs and isinstance(rungs[-1], str) and rungs[-1].count(":") >= 1:
-        return rungs[-1].split(":")[1]
+        return model_of(rungs[-1])
     return ""
 
 

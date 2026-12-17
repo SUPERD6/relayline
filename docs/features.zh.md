@@ -394,7 +394,21 @@ Electron），四条命令会把它们算进数字里：
   Codex 主导的运行（Claude 主导的运行不读 Codex 文件）。只在数量大于 0 时才有这个字段，`--markdown` 才多一行。
 - `ccx send --to codex --list`：数最近 48 小时改过的文件，包括无头的 `codex_exec` 运行。
 - `ccx handoff --from-transcript codex` 和 `ccx fresh`（交接正文或“找不到会话文件”的报错里另有一句）：只数比选中那个
-  会话新的文件（一个都没选中时数全部；给了 `--session` 时只数名字里带这个 ID 的）。它们不解码。
+  会话新的文件（一个都没选中时数全部；给了 `--session` 时只数名字里带这个 ID 的）。有解码器时，它们现在可以选中压缩的
+  会话（#904）：给了 `--session` 就选名字里带它的那个；否则在比最新明文会话还新的压缩文件里，最多看最新的 20 个，选第一行
+  写着本文件夹的那个。解码器没法读完第一行就停，所以每个都整份解：每个文件最多 10 秒，一次交接的全部解压（挑会话和读它）
+  共用 30 秒；一次交接里一个文件只解一次，结果只放在内存里，交接结束就清掉（读失败的结果从不留）。没看到的、读不了的都
+  计数。交接按读得到的部分写，在靠前的位置用「Not read in full」一节说明，旁边一行写明文件是 zstd 压缩的（按一页截断时
+  不会被截掉）。找到了文件却一点都没读到时，报错写明是哪个文件、为什么（时间到了、文件坏了、太大）、下一步怎么办（先在
+  别处解压一份）；退出码和以前一样。压缩文件交接后不给笔记建议。会话开始的钩子和其他找会话的地方不解码。
+
+**归档的 Codex 会话（#961）。** Codex 归档一个对话时把它移到 `<CODEX_HOME>/archived_sessions/`。上面这些命令（以及读配额、
+`ccx setup` 的扫描、按会话 ID 数请求）现在除了 `sessions/` 也看这里，都经过同一个找文件的函数（`usage.codex_rollouts`）：
+同一个会话名只取一个文件，`sessions/` 优先于 `archived_sessions/`；明文和压缩各一份时取后改的那份（两者时间相差
+2 秒以内算一样，取明文；明文的时间读不到时取压缩的，读得了就读，读不了就计入没读到）。ccx 自己运行的会话照旧按账本排除。
+因此可能变大的数字：`ccx report`、`ccx stats --summary`、`ccx lead` 列表和 `ccx trial report`（窗口里有归档会话时，主导和
+内置子智能体的 token、AE$、配额读数）。`ccx stats --summary` 和 `ccx lead` 列表多一个 `codex_unread_note`，用一句话说明
+有几个文件没读到、所以 Codex 的数字偏少。会话开始的钩子和 `ccx send --to codex --list` 仍只看 `sessions/`。
 
 其余读 Codex 会话文件的地方都不解码，照旧跳过压缩文件且不提示，例如钩子（`ccx turn`、`ccx mem delta`、
 `ccx lead --hint`）、`ccx route --lead`、`ccx ab done`（主导用量）、relay 记账、`ccx verify` 对内置子智能体工作的
@@ -476,8 +490,10 @@ long_prompt_mult`）。运行内部子智能体的请求没有逐条记录，仍
 
 哪些路径按请求分档计价（#794）：正常结束的运行的各次尝试（包括在 ccx 进程还活着时被停掉的）、ccx 进程已经没了、
 由 `stats`/sweep 或 `ccx stop` 收尾的运行（从会话 transcript 读回用量），以及 `ccx report`/`stats` 里的 lead 和内置子
-agent 事件（每个事件就是一次请求）。仍按统一价的，一类是拿不到逐请求用量：`[subagents] max_usd` 花费监视（它汇总
-内置帮手的用量，长提示的 Haiku 帮手会比真实价晚被截停，#814），以及两处记真实花费的调用：`ccx/verdicts.py` 的
+agent 事件（每个事件就是一次请求）。`[subagents] max_usd` 花费监视也按每个内置帮手请求自己的提示长度计价（#814：提示超过 10 万 token 的 Haiku
+帮手请求按长档算，截停时机不再偏晚），并且只算时间戳不早于本次尝试开始的帮手请求（#819：续用会话时，前几次尝试的帮手不再被算进来；
+没有可用时间戳的行照旧保留，同 #813；同一条消息写了几行只算一次，取最后一行的输出）。没设 `max_usd` 时监视按默认 2 美元上限运行，所以同样适用。仍按统一价的，一类是拿不到逐请求用量：
+两处记真实花费的调用：`ccx/verdicts.py` 的
 `verify_builtin`（从 transcript 读内置子 agent 的花费，喂给路由学习）和 `ccx/commands/delegation.py` 写的 A/B
 selfrun 行（`ae_usd` 写进账本）。另一类本来就是假设性估算：`ccx trial`、`ccx context`、`ccx tokenflow`、`ccx lead`、
 `ccx discuss`（`discuss.py`）、方案里的花费估算（`plan.py`）、`report.py` 里的节省和阶梯数字，以及

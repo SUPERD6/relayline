@@ -32,7 +32,8 @@ def main() -> int:
     t = Path(a.dir or tempfile.mkdtemp(prefix="ccx-ui-demo-"))
     for sub in ("hub", "codex", "claude"):
         (t / sub).mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "CCX_HUB": str(t / "hub"), "CODEX_HOME": str(t / "codex"), "CLAUDE_CONFIG_DIR": str(t / "claude"),
+    env = {**os.environ, "CCX_HUB": str(t / "hub"), "CODEX_HOME": str(t / "codex"), "CODEX_SQLITE_HOME": str(t / "codex"),
+           "CLAUDE_CONFIG_DIR": str(t / "claude"),
            "CCX_CONFIG": str(t / "cfg.toml"), "CCX_CODEX_BIN": str(FAKES / "fake_codex.py"),
            "CCX_CLAUDE_BIN": str(FAKES / "fake_claude.py"), "CCX_GEMINI_BIN": str(FAKES / "fake_gemini.py"),
            "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1", "CCX_NO_QUOTA_PROBE": "1", "PYTHONUTF8": "1",

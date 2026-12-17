@@ -136,14 +136,20 @@ def test_hook_keeps_short_deadline_even_when_long_timeout_requested(tmp_path, ca
               "continue_command": "ccx relay continue"}
     event = {"cwd": str(tmp_path), "hook_event_name": "StopFailure", "error": "rate_limit",
              "error_details": "usage limit reached"}
+
+    def fake_capture(*a, after=None, **kw):       # like the real one: the notification is written through `after`
+        after(tmp_path / "packet.json", packet, None)
+        return tmp_path / "packet.json", packet
     with patch.dict("os.environ", {"CCX_DEPTH": "0", "CCX_ROLE": "lead"}), \
             patch("ccx.commands.relay.load_config", return_value={"relay": {"enabled": True}}), \
             patch("ccx.commands.relay.sys.stdin", io.StringIO(json.dumps(event))), \
             patch("ccx.commands.relay.state.root", return_value=tmp_path) as root, \
             patch("ccx.commands.relay.state.context_path", return_value=tmp_path / "missing.json"), \
-            patch("ccx.commands.relay.state.capture", return_value=(tmp_path / "packet.json", packet)) as capture, \
+            patch("ccx.commands.relay.state.capture", side_effect=fake_capture) as capture, \
             patch("ccx.commands.relay.state.atomic_json"):
         assert relay_command.command(args) == 0
     assert root.call_args.kwargs == {"timeout": 2}
-    assert capture.call_args.kwargs == {"command_timeout": 2, "total_timeout": 6}
+    kw = capture.call_args.kwargs
+    assert (kw["command_timeout"], kw["total_timeout"]) == (2, 6)
+    assert kw["merge_window"] and callable(kw["after"])      # a hook merges and hands its notification to capture
     assert json.loads(capsys.readouterr().out)["relay"]["state"] == "quota_stopped"
