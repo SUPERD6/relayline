@@ -134,14 +134,37 @@ def codex_loads(home: Path, since: float) -> list[tuple[str, float]]:
     return out
 
 
-def stats(roots: list[Path], claude_home: Path, codex_home: Path, days: float = 7, now: float | None = None) -> dict:
+def counted() -> list[str]:
+    """The tools whose loads ccx counts: the adapters whose `sessions` reader says how (#1199), by name (the columns
+    were always Claude Code's, then Codex's)."""
+    from . import sessions
+    return sorted(n for n in sessions.readable() if sessions.of(n).skill_loads)
+
+
+def not_counted() -> list[str]:
+    """The installed tools it cannot count for (no reader, or one without a count): said, never shown as zeros."""
+    from .agents import NAMES
+    from .runners import find_bin
+    have = counted()
+    return [n for n in NAMES if n not in have and find_bin(n)]
+
+
+def stats(roots: list[Path], claude_home: Path | None = None, codex_home: Path | None = None, days: float = 7,
+          now: float | None = None) -> dict:
+    """`claude_home` / `codex_home`: those two tools' own folders as callers have always given them; every other
+    tool is read in the folder its adapter names."""
+    from . import sessions
+    from .agents import get
     now = time.time() if now is None else now
     since = now - days * 86400
     lib = library(roots)
-    rows = {n: {"skill": n, "claude": 0, "codex": 0, "last": None,
+    tools = counted()
+    given = {"claude": claude_home, "codex": codex_home}          # the older two positional arguments
+    rows = {n: {"skill": n, **{t: 0 for t in tools}, "last": None,
                 "listing_tokens_est": est_tokens(f"- {n}: {v['description']}")} for n, v in lib.items()}
-    for tool, loads in (("claude", claude_loads(claude_home, since)), ("codex", codex_loads(codex_home, since))):
-        for name, t in loads:
+    for tool in tools:
+        home = given.get(tool) or (get(tool).home() if get(tool).home else None)
+        for name, t in (sessions.of(tool).skill_loads(home, since) if home else []):
             r = rows.get(name)
             if r is None:
                 continue              # not a shared skill (a plugin's or the tool's own)
@@ -149,13 +172,14 @@ def stats(roots: list[Path], claude_home: Path, codex_home: Path, days: float = 
             r["last"] = max(r["last"] or 0, t)
     for r in rows.values():
         r["last"] = datetime.fromtimestamp(r["last"]).strftime("%Y-%m-%d %H:%M") if r["last"] else None
-    used = sorted((r for r in rows.values() if r["claude"] or r["codex"]),
-                  key=lambda r: -(r["claude"] + r["codex"]))
-    unused = sorted((r for r in rows.values() if not (r["claude"] or r["codex"])),
-                    key=lambda r: -r["listing_tokens_est"])
+    loaded = lambda r: sum(r[t] for t in tools)                  # noqa: E731
+    used = sorted((r for r in rows.values() if loaded(r)), key=lambda r: -loaded(r))
+    unused = sorted((r for r in rows.values() if not loaded(r)), key=lambda r: -r["listing_tokens_est"])
     per_turn = sum(r["listing_tokens_est"] for r in rows.values())
     idle = sum(r["listing_tokens_est"] for r in unused)
+    skipped = not_counted()
     return {"days": days, "skills": len(rows), "used": used, "unused": unused,
+            **({"not_read": skipped} if skipped else {}),
             "listing_tokens_est": per_turn, "unused_listing_tokens_est": idle,
             "note": "token counts are estimates from characters (~4 ASCII chars or 1 other char per token); "
                     "each tool lists every installed skill's name and description to the model every turn",
@@ -166,14 +190,20 @@ def stats(roots: list[Path], claude_home: Path, codex_home: Path, days: float = 
 
 
 def render(s: dict) -> str:
-    lines = [f"Shared skills loaded in the last {s['days']:g} days (Claude Code / Codex session files):", ""]
+    from .agents import get
+    tools = counted()
+    names = " / ".join(get(t).display() for t in tools)
+    lines = [f"Shared skills loaded in the last {s['days']:g} days ({names} session files):", ""]
     w = max([len(r["skill"]) for r in s["used"] + s["unused"]] + [5])
-    lines.append(f"  {'skill'.ljust(w)}  claude  codex  last")
+    lines.append(f"  {'skill'.ljust(w)}  {'  '.join(tools)}  last")
     for r in s["used"]:
-        lines.append(f"  {r['skill'].ljust(w)}  {r['claude']:>6}  {r['codex']:>5}  {r['last']}")
+        lines.append(f"  {r['skill'].ljust(w)}  {'  '.join(f'{r[t]:>{len(t)}}' for t in tools)}  {r['last']}")
     if s["unused"]:
         lines += ["", f"Never loaded ({len(s['unused'])}), with the estimated tokens its description takes each turn:"]
         lines += [f"  {r['skill'].ljust(w)}  ~{r['listing_tokens_est']}" for r in s["unused"]]
     lines += ["", f"All {s['skills']} shared skills' listings: ~{s['listing_tokens_est']} tokens a turn "
                   f"(never loaded: ~{s['unused_listing_tokens_est']}). Estimate from characters.", s["suggestion"]]
+    if s.get("not_read"):
+        lines.append("Not counted, ccx cannot read their sessions for this yet: "
+                     + ", ".join(get(t).display() for t in s["not_read"]) + ".")
     return "\n".join(lines)

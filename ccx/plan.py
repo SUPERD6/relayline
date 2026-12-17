@@ -523,7 +523,8 @@ def _usable(p: Paths, spec: dict, allow=None) -> dict:
     """Swap a model this account is known not to have (learned from an earlier 'not supported' error).
     `allow` (security.allowed_models, #1059): a function (agent, model) -> bool; the swap is chosen among the models it
     allows. None = no limit, which leaves the call as it was."""
-    if spec["agent"] in ("codex", "claude", "gemini", "dsh") and learn.is_unavailable(p, spec["agent"], spec["model"]):
+    from .agents import NAMES
+    if spec["agent"] in NAMES and learn.is_unavailable(p, spec["agent"], spec["model"]):
         agent = spec["agent"]
         sub = (learn.substitute(p, agent, spec["model"], spec["effort"]) if allow is None else
                learn.substitute(p, agent, spec["model"], spec["effort"], allow=lambda m: allow(agent, m)))

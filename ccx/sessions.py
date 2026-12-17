@@ -31,7 +31,11 @@ class Sessions:
     has_session(session, compressed=False) -> bool: whether that conversation's file is there at all (a lead with no
         turns in a window sat idle, a real zero, only when it is); None = asked of `find` by its id.
     turn_parts: ccx.leadcost has a parser for its log format (`ccx lead --breakdown / --cache`, /api/leadcost);
-        False = it says it cannot break that tool's turns down yet."""
+        False = it says it cannot break that tool's turns down yet.
+    recent(since, home=None) -> [(mtime, path)]: the person's own main conversations of any project that changed since
+        `since` (not ccx sub-runs, not its own sub-agents), for what setup reads on a new hub; None = not listed.
+    skill_loads(home, since) -> [(skill name, time)]: each time a shared skill was loaded in its conversations
+        (`ccx skills stats`); None = ccx cannot count them for this tool."""
     find: Callable
     read: Callable
     events: Callable
@@ -42,6 +46,8 @@ class Sessions:
     session_id: Callable | None = None
     has_session: Callable | None = None
     turn_parts: bool = False
+    recent: Callable | None = None
+    skill_loads: Callable | None = None
 
 
 def _load(ref: str | None):
@@ -61,6 +67,12 @@ def readable() -> tuple[str, ...]:
     """The tools whose conversations ccx reads, in the order of the list of agents."""
     from .agents import all_adapters
     return tuple(a.name for a in all_adapters() if a.sessions)
+
+
+def recent(agent: str, since: float, home: Path | None = None) -> list[tuple[float, Path]]:
+    """`agent`'s own recent conversations (any project), [] for a tool whose reader lists none."""
+    s = of(agent)
+    return list(s.recent(since, home)) if s and s.recent else []
 
 
 def not_read(agent: str) -> str:

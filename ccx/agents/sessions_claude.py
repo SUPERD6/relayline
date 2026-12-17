@@ -46,6 +46,25 @@ def _has_session(session, compressed=False):
     return bool(session_files(session))
 
 
+def _recent(since, home=None):
+    """Every main conversation under projects/ changed since `since` (a sub-agent's file is deeper down)."""
+    from ..config import claude_home
+    root = (home or claude_home()) / "projects"
+    out = []
+    for f in (root.glob("*/*.jsonl") if root.exists() else []):
+        try:
+            if (mt := f.stat().st_mtime) >= since:
+                out.append((mt, f))
+        except OSError:
+            continue
+    return out
+
+
+def _skill_loads(home, since):
+    from ..skillstats import claude_loads
+    return claude_loads(home, since)
+
+
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_file=_session_file, last_turn=_last_turn,
                     latest_user=_latest_user, session_id=lambda f: f.stem, stream_floor=_stream_floor,
-                    has_session=_has_session, turn_parts=True)
+                    has_session=_has_session, turn_parts=True, recent=_recent, skill_loads=_skill_loads)

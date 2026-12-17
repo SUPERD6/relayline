@@ -340,31 +340,15 @@ def install_plugins(w: "Wizard", agents: list[str]) -> None:
 
 
 def recent_sessions(days: float = COLD_DAYS, limit: int = COLD_FILES, now: float | None = None) -> list[tuple[str, Path]]:
-    """The person's own recent Claude Code and Codex sessions (not ccx sub-runs, not sub-agents), newest first."""
+    """The person's own recent sessions of every tool whose adapter lists them (not ccx sub-runs, not sub-agents),
+    newest first (#1199: each tool's own reader, in the order of the list of agents)."""
     import time
-    from .config import claude_home, codex_home
-    from .usage import codex_parent
+    from . import sessions
+    from .agents import NAMES
     since = (time.time() if now is None else now) - days * 86400
     found: list[tuple[float, str, Path]] = []
-    root = claude_home() / "projects"
-    for f in (root.glob("*/*.jsonl") if root.exists() else []):
-        try:
-            if (mt := f.stat().st_mtime) >= since:
-                found.append((mt, "claude", f))
-        except OSError:
-            continue
-    from .usage import codex_rollouts
-    for f in codex_rollouts(codex_home()):
-        try:
-            if (mt := f.stat().st_mtime) < since:
-                continue
-            with open(f, encoding="utf-8", errors="replace") as fh:
-                meta = (json.loads(fh.readline() or "{}").get("payload") or {})
-        except (OSError, ValueError):
-            continue
-        if meta.get("originator") == "codex_exec" or codex_parent(meta):
-            continue
-        found.append((mt, "codex", f))
+    for agent in sorted(NAMES):
+        found += [(mt, agent, f) for mt, f in sessions.recent(agent, since)]
     found.sort(key=lambda x: -x[0])
     return [(agent, f) for _, agent, f in found[:limit]]
 
@@ -372,15 +356,18 @@ def recent_sessions(days: float = COLD_DAYS, limit: int = COLD_FILES, now: float
 def cold_start(w: Wizard, p) -> None:
     """L6: on a new hub, offer the preferences and pitfalls ccx's rules (memsuggest, no model) find in the last few
     days of sessions; each one goes to shared memory only on a yes, through `ccx mem accept`'s own path."""
+    from . import sessions
+    from .agents import get
+    readable = sorted(sessions.readable())       # the tools whose own sessions ccx reads (#1199)
     if w.yes or w.quick or not w.interactive:
         w.say("  skipped (asks one by one, so only on a terminal); later: `ccx mem suggest --from-transcript "
-              "claude|codex`, then `ccx mem suggestions`")
+              f"{'|'.join(readable)}`, then `ccx mem suggestions`")
         return
-    if not w.ask(f"Look through your Claude Code / Codex sessions of the last {COLD_DAYS} days for preferences and "
-                 "pitfalls worth keeping? (read only; rules, no model)", default=True):
+    if not w.ask(f"Look through your {' / '.join(get(a).display() for a in readable)} sessions of the last "
+                 f"{COLD_DAYS} days for preferences and pitfalls worth keeping? (read only; rules, no model)",
+                 default=True):
         return
     from . import memsuggest
-    from . import sessions
     added: list[dict] = []
     for agent, f in recent_sessions():
         try:

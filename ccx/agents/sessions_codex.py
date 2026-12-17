@@ -3,6 +3,10 @@ usage.py, with the compressed and archived rollouts of #904/#961); this names th
 field."""
 from __future__ import annotations
 
+from pathlib import Path
+
+from pathlib import Path
+
 from ..sessions import Sessions
 
 
@@ -36,5 +40,39 @@ def _has_session(session, compressed=False):
     return has_codex_session(session, compressed)
 
 
+def _session_file(session, home=None):
+    """A rollout by the id in its name, the newest when several (a resumed one)."""
+    from ..config import codex_home
+    from ..usage import walk
+    hits = sorted(walk((home or codex_home()) / "sessions", f"rollout-*{session}.jsonl"),   # a \\?\ prefix aside
+                  key=lambda f: Path(str(f).removeprefix("\\\\?\\")))
+    return hits[-1] if hits else None
+
+
+def _recent(since, home=None):
+    """The person's own rollouts changed since `since`: not `codex exec` runs (ccx's), not a spawned sub-agent's."""
+    import json
+    from ..config import codex_home
+    from ..usage import codex_parent, codex_rollouts
+    out = []
+    for f in codex_rollouts(home or codex_home()):
+        try:
+            if (mt := f.stat().st_mtime) < since:
+                continue
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                meta = (json.loads(fh.readline() or "{}").get("payload") or {})
+        except (OSError, ValueError):
+            continue
+        if meta.get("originator") == "codex_exec" or codex_parent(meta):
+            continue
+        out.append((mt, f))
+    return out
+
+
+def _skill_loads(home, since):
+    from ..skillstats import codex_loads
+    return codex_loads(home, since)
+
+
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_id=_session_id, has_session=_has_session,
-                    turn_parts=True)
+                    turn_parts=True, session_file=_session_file, recent=_recent, skill_loads=_skill_loads)
