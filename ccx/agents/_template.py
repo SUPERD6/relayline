@@ -100,4 +100,6 @@ ADAPTER = Adapter(
                                           # () = hints name the program alone
     lead_env=(),                          # variables it sets for the commands it runs; () = never taken as the lead
     session_env=(),                       # the variable holding its conversation id; () = none read
+    rated_as="",                          # the agent name its models are rated under in the price table, when that is
+                                          # not NAME (e.g. a harness that runs a provider's models); "" = under NAME
 )

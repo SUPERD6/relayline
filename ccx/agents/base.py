@@ -51,6 +51,10 @@ class Adapter:
     lead_env: tuple = ()              # variables it sets for the commands it runs: ccx then takes it as the lead
                                       # (checked from the end of agents.NAMES); () = never recognised as the lead
     session_env: tuple = ()           # the variable(s) holding its current conversation id; () = none read
+    rated_as: str = ""                # the agent name its models are rated under in the price table (the routing priors'
+                                      # rungs) when that is not `name` (#885: dsh's are under the DeepSeek provider's);
+                                      # "" = under `name`. Only the lookup for a model swap and for the refusal reads
+                                      # it: what learns, picks and prices an agent stays under its own name
     model_aliases: tuple = ()         # ((alias, prefix), ...): `--model alias` runs a model whose reported name
                                       # starts with prefix (#917: a pinned alias is not marked as another model);
                                       # prefix "": the alias switches model by phase, so it cannot be checked
