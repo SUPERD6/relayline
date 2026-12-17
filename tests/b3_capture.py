@@ -54,6 +54,7 @@ def capture(to: str, mode: str, parallel: bool = False, subagent: dict | None = 
                          ("DSH_HOME", "dsh-home"), ("HOME", "home"), ("USERPROFILE", "home")):
             (tmp / sub).mkdir(exist_ok=True)
             os.environ[var] = str(tmp / sub)
+        os.environ["CODEX_SQLITE_HOME"] = str(tmp / "codex-home")     # #1187; not in ENV_KEYS: the golden stays as it is
         for var in [k for k in os.environ if k.startswith("CCX_") and not k.endswith("_BIN")]:
             os.environ.pop(var)
         os.environ.update({"CCX_HUB": str(tmp / "hub"), "CCX_CONFIG": str(tmp / "user-config.toml"),

@@ -305,3 +305,288 @@ def test_session_start_rescans_in_the_background_once(tmp_path):
     assert len(projects.load(p)["projects"]) == 8
     assert (p.state / "projects.scanning").exists()
     assert not projects.refresh_due(p, load_config(p))
+
+
+# ---- one repository seen several times (#835) ----
+
+def fake_worktree(repo: Path, wt: Path, name: str) -> None:
+    """What `git worktree add` leaves behind, written by hand: no git process, same on every system."""
+    gd = repo / ".git" / "worktrees" / name
+    gd.mkdir(parents=True)
+    (gd / "commondir").write_text("../..\n", encoding="utf-8")
+    (gd / "gitdir").write_text(str(wt / ".git") + "\n", encoding="utf-8")
+    wt.mkdir(parents=True)
+    (wt / ".git").write_text(f"gitdir: {gd}\n", encoding="utf-8")
+    (wt / "README.md").write_text(f"# {name}\n\nA branch checkout.\n", encoding="utf-8")
+
+
+def repo_with_worktree(tmp_path: Path, repo_name="engine", wt_name="fix-branch"):
+    root = tmp_path / "ws"
+    git_repo(root / repo_name, remote=None)
+    (root / repo_name / "README.md").write_text("# Engine\n\nThe engine.\n", encoding="utf-8")
+    (root / repo_name / "AGENTS.md").write_text("# Engine rules\n", encoding="utf-8")
+    fake_worktree(root / repo_name, root / wt_name, wt_name)
+    return root
+
+
+def test_linked_worktree_is_folded_into_its_repository(tmp_path):
+    root = repo_with_worktree(tmp_path)
+    cat = projects.scan([str(root)])
+    assert [e["name"] for e in cat["projects"]] == ["engine"]             # not a second project
+    e = cat["projects"][0]
+    assert [w["path"] for w in e["worktrees"]] == [str(root / "fix-branch")]
+    r = projects.where(cat, "engine fix-branch")
+    assert [c["name"] for c in r["candidates"]] == ["engine"] and r["pick"] == "engine"
+    assert "same_repo_as" not in r["candidates"][0]
+
+
+def test_an_old_catalog_with_the_worktree_listed_alone_is_folded_when_asked(tmp_path):
+    root = repo_with_worktree(tmp_path)
+    old = projects._scan_raw([str(root)])                                  # as a scan before this change saved it
+    assert {e["name"] for e in old["projects"]} == {"engine", "fix-branch"}
+    r = projects.where(old, "fix-branch engine")
+    assert [c["name"] for c in r["candidates"]] == ["engine"]
+    assert {e["name"] for e in old["projects"]} == {"engine", "fix-branch"}    # the catalog itself is not rewritten
+
+
+def test_naming_the_worktree_still_works(tmp_path):
+    root = repo_with_worktree(tmp_path)
+    cat = projects.scan([str(root)])
+    wt = str(root / "fix-branch")
+    for name in (wt, "fix-branch"):
+        e = projects.find(cat, name)
+        assert e["path"] == wt and e["name"] == "engine"                    # works in that folder, under the repo's name
+        assert e["rules"] == [x.replace(str(root / "engine"), wt) for x in cat["projects"][0]["rules"]]
+    assert projects.find(cat, str(root / "engine"))["path"] == str(root / "engine")
+    assert projects.resolve(cat, wt)["path"] == wt
+
+
+def test_a_worktree_made_by_git_itself_is_folded(tmp_path):
+    root = tmp_path / "ws"
+    git_repo(root / "engine", remote=None)
+    r = subprocess.run(["git", "-C", str(root / "engine"), "worktree", "add", "-q", "-b", "side", str(root / "side-wt")],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        pytest.skip("this git cannot make a worktree: " + r.stderr)
+    (root / "side-wt" / "README.md").write_text("# Side\n\nx\n", encoding="utf-8")
+    cat = projects.scan([str(root)])
+    assert [e["name"] for e in cat["projects"]] == ["engine"]
+    assert projects.find(cat, str(root / "side-wt"))["path"] == str(root / "side-wt")
+
+
+def test_worktree_whose_repository_is_not_in_the_roots_stays_a_project(tmp_path):
+    root = tmp_path / "ws"
+    git_repo(tmp_path / "elsewhere" / "engine", remote=None)
+    fake_worktree(tmp_path / "elsewhere" / "engine", root / "fix-branch", "fix-branch")
+    cat = projects.scan([str(root)])
+    assert [e["name"] for e in cat["projects"]] == ["fix-branch"]
+    assert projects.where(cat, "fix-branch")["pick"] == "fix-branch"
+
+
+def test_a_submodule_or_a_broken_git_file_is_its_own_project(tmp_path):
+    root = tmp_path / "ws"
+    git_repo(root / "outer", remote=None)
+    mod = root / "outer" / ".git" / "modules" / "inner"
+    mod.mkdir(parents=True)
+    sub = root / "inner-lib"
+    sub.mkdir()
+    (sub / ".git").write_text(f"gitdir: {mod}\n", encoding="utf-8")        # a submodule: no commondir
+    (sub / "README.md").write_text("# Inner lib\n\nA library.\n", encoding="utf-8")
+    broken = root / "broken-one"
+    broken.mkdir()
+    (broken / ".git").write_text("this is not a gitdir line\n", encoding="utf-8")
+    (broken / "README.md").write_text("# Broken one\n\nx\n", encoding="utf-8")
+    cat = projects.scan([str(root)])
+    assert {e["name"] for e in cat["projects"]} == {"outer", "inner-lib", "broken-one"}
+    assert all("worktrees" not in e for e in cat["projects"])
+    assert projects.where(cat, "inner-lib")["pick"] == "inner-lib"
+
+
+def test_folders_that_are_not_git_are_untouched(tmp_path):
+    cat = projects.scan([str(tree(tmp_path))])
+    again = projects.fold(cat)
+    assert again["projects"] == cat["projects"]
+    assert not any(e.get("worktrees") for e in cat["projects"])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="case-insensitive paths are a Windows thing")
+def test_windows_path_case_does_not_split_a_repository(tmp_path):
+    root = repo_with_worktree(tmp_path)
+    old = projects._scan_raw([str(root)])
+    for e in old["projects"]:
+        if e["name"] == "engine":
+            e["path"] = e["path"].swapcase()                                # the catalog spelled it another way
+    r = projects.where(old, "engine fix-branch")
+    assert [c["name"] for c in r["candidates"]] == ["engine"]
+
+
+def two_clones(tmp_path):
+    root = tmp_path / "ws"
+    for n in ("tool-a", "tool-b"):
+        git_repo(root / n, remote="git@github.com:someone/tool.git")
+    return root
+
+
+def test_two_clones_of_one_repository_stay_two_and_say_so(tmp_path):
+    root = two_clones(tmp_path)
+    cat = projects.scan([str(root)])
+    assert {e["name"] for e in cat["projects"]} == {"tool-a", "tool-b"}      # not merged: each may have its own edits
+    r = projects.where(cat, "tool")
+    by = {c["name"]: c for c in r["candidates"]}
+    assert by["tool-a"]["same_repo_as"] == [str(root / "tool-b")]
+    assert by["tool-b"]["same_repo_as"] == [str(root / "tool-a")]
+    assert r["pick"] is None                                                # the person chooses
+
+
+def test_the_clone_used_last_comes_first_counting_its_worktrees(tmp_path):
+    root = two_clones(tmp_path)
+    fake_worktree(root / "tool-a", root / "wt-a", "wt-a")
+    old = projects._scan_raw([str(root)])
+    now = int(time.time())
+    ago = {"tool-a": 9000, "tool-b": 600, "wt-a": 30}          # tool-a itself is the oldest, its worktree the newest
+    for e in old["projects"]:
+        e["last_active"] = now - ago[e["name"]]
+    got = projects.where(old, "tool")["candidates"]
+    assert [c["name"] for c in got] == ["tool-a", "tool-b"]    # one folder's work counts for the whole repository
+    assert got[0]["worktrees"] == ["wt-a"] and "worktrees" not in got[1]
+    assert got[0]["same_repo_as"] == [str(root / "tool-b")]
+
+
+def test_the_main_folder_gone_leaves_its_worktree_a_project(tmp_path):
+    import shutil
+    root = repo_with_worktree(tmp_path)
+    old = projects._scan_raw([str(root)])
+    shutil.rmtree(root / "engine", onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+    r = projects.where(old, "fix-branch")
+    assert [c["name"] for c in r["candidates"]] == ["fix-branch"] and r["pick"] == "fix-branch"
+    assert [c["name"] for c in projects.where(old, "engine")["candidates"]] == []
+
+
+def test_a_project_gone_is_listed_marked_and_a_worktree_is_not_listed_alone(tmp_path):
+    import shutil
+    root = repo_with_worktree(tmp_path)
+    git_repo(root / "other", remote=None)
+    projects.save(paths(), projects._scan_raw([str(root)]))
+    shutil.rmtree(root / "other", onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+    rows = {r["name"]: r for r in ccx("projects")["projects"]}
+    assert set(rows) == {"engine", "other"} and rows["other"]["missing"] is True and "missing" not in rows["engine"]
+
+
+def test_an_alias_does_not_stand_in_for_a_project_of_that_exact_name_that_is_gone(tmp_path):
+    root = tmp_path / "ws"
+    git_repo(root / "live-one", remote=None)
+    cat = projects.scan([str(root)])
+    cat["projects"][0]["aliases"].append("old-name")
+    cat["projects"].append(dict(cat["projects"][0], name="old-name", aliases=["old-name"],
+                                path=str(tmp_path / "gone" / "old-name")))
+    assert projects.find(cat, "old-name") is None                  # the person says which
+    assert projects.find(cat, "live-one")["path"] == str(root / "live-one")
+
+
+def test_remote_key_keeps_only_host_and_path():
+    key = projects._remote_key
+    assert key("https://user:p@ss@Example.com/A/b.git") == "example.com/a/b"
+    assert key("git@github.com:A/b") == "github.com/a/b" == key("ssh://git@github.com/A/b.git/")
+    assert key("git@host:path@x/repo.git") == "host/path@x/repo"
+    assert key("") == ""
+
+
+def worktree_run_env(tmp_path):
+    root = repo_with_worktree(tmp_path)
+    projects.save(paths(), projects.scan([str(root)]))
+    env = run_env(tmp_path)
+    env["FAKE_TOUCH"] = "1"
+    return root, env
+
+
+def run_raw(env, *args):
+    return subprocess.run([sys.executable, str(REPO / "ccx.py"), *args], capture_output=True, text=True,
+                          encoding="utf-8", env=env)
+
+
+def test_run_project_on_a_repository_with_worktrees_says_where_it_runs(tmp_path):
+    root, env = worktree_run_env(tmp_path)
+    out = ccx("where", "engine")
+    assert out["candidates"][0]["worktrees"] == ["fix-branch"]
+    args = ("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--approved", "--review", "off")
+    r = run_raw(env, *args, "--project", "engine", "rename foo to bar in a.py")
+    assert r.returncode == 0 and "running in the repository folder" in r.stderr and "fix-branch" in r.stderr
+    r = run_raw(env, *args, "--project", str(root / "fix-branch"), "rename foo to bar in a.py")
+    assert r.returncode == 0 and "running in the repository folder" not in r.stderr    # asked for the worktree
+
+
+def test_run_project_whose_folder_is_gone_starts_nothing(tmp_path):
+    import shutil
+    root = tmp_path / "ws"
+    git_repo(root / "solo", remote=None)
+    projects.save(paths(), projects.scan([str(root)]))
+    shutil.rmtree(root / "solo", onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+    env = run_env(tmp_path)
+    r = run_raw(env, "run", "--from", "claude", "--to", "codex", "--tier", "T1", "--project", "solo", "x")
+    assert r.returncode == 3 and "is not there" in r.stdout and "disk" in r.stdout
+    assert not (tmp_path / "calls.jsonl").exists()
+
+def test_other_remotes_are_not_the_same_repository(tmp_path):
+    root = tmp_path / "ws"
+    git_repo(root / "tool-a", remote="git@github.com:someone/tool.git")
+    git_repo(root / "tool-b", remote="git@github.com:someone/other.git")
+    git_repo(root / "tool-c", remote=None)
+    r = projects.where(projects.scan([str(root)]), "tool")
+    assert len(r["candidates"]) == 3 and all("same_repo_as" not in c for c in r["candidates"])
+    # https and ssh spellings of one remote are one repository
+    g = tmp_path / "ws2"
+    git_repo(g / "app-a", remote="https://github.com/someone/App.git")
+    git_repo(g / "app-b", remote="git@github.com:someone/app")
+    r = projects.where(projects.scan([str(g)]), "app")
+    assert all(c.get("same_repo_as") for c in r["candidates"])
+
+
+def test_a_deleted_folder_is_not_recommended_and_nothing_fails(tmp_path):
+    import shutil
+    root = tmp_path / "ws"
+    git_repo(root / "alpha-tool", remote=None)
+    git_repo(root / "alpha-gone", remote=None)
+    cat = projects.scan([str(root)])
+    projects.save(paths(), cat)
+    stored = projects.store(paths()).read_bytes()
+    shutil.rmtree(root / "alpha-gone", onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+    out = ccx("where", "alpha")
+    assert [c["name"] for c in out["candidates"]] == ["alpha-tool"]
+    assert out["pick"] == "alpha-tool"
+    assert projects.store(paths()).read_bytes() == stored                  # the user's record is left as it was
+    assert {e["name"] for e in projects.load(paths())["projects"]} == {"alpha-tool", "alpha-gone"}
+    assert ccx("projects", "show", "alpha-gone")["name"] == "alpha-gone"   # a name given in full still shows its record
+
+
+def test_a_deleted_folder_does_not_hide_a_live_one_of_the_same_name(tmp_path):
+    import shutil
+    root = tmp_path / "ws"
+    git_repo(root / "twin", remote=None)
+    cat = projects.scan([str(root)])
+    ghost = dict(cat["projects"][0], path=str(tmp_path / "gone" / "twin"))
+    cat["projects"].append(ghost)
+    assert projects.find(cat, "twin")["path"] == str(root / "twin")
+    assert [c["path"] for c in projects.where(cat, "twin")["candidates"]] == [str(root / "twin")]
+    shutil.rmtree(root / "twin", onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+    assert projects.where(cat, "twin")["candidates"] == []
+
+
+def test_one_result_keeps_its_old_shape(tmp_path):
+    catalog(tmp_path)
+    out = ccx("where", "那个", "桌宠")
+    assert set(out) == {"query", "terms", "pick", "candidates", "path", "read_first"}
+    assert set(out["candidates"][0]) == {"name", "path", "score", "confidence", "why", "summary"}
+
+
+def test_many_projects_fold_quickly(tmp_path):
+    root = tmp_path / "ws"
+    for i in range(60):
+        d = root / f"proj{i:02d}"
+        d.mkdir(parents=True)
+        (d / "pyproject.toml").write_text('name = "x"\n', encoding="utf-8")
+    fake_worktree(root / "proj00", root / "wt00", "wt00")                   # one linked worktree among them
+    cat = projects.scan([str(root)])
+    t = time.time()
+    for _ in range(20):
+        projects.where(cat, "proj")
+    assert (time.time() - t) / 20 < 0.5

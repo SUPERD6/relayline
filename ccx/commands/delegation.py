@@ -17,6 +17,7 @@ from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, 
 from ..delegate import Request, compact, exit_ok, human_summary, recap, run, verify
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import find_bin
+from ..rungs import split_rung
 from ..workspace import missing_test_paths
 from .common import (SIZE_SIGNALS, _brief, read_user_text, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
@@ -758,10 +759,9 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
     own = f.read_text(encoding="utf-8") if f.exists() else step["title"]
     text = (f"{own}\n\n(An earlier attempt at this step, run {last['run_id']}, was cut off before its session "
             "started. Look at `git diff` for anything it already changed; do not redo finished work.)\n\n" + brief)
-    rung = (last.get("first_rung") or "").split(":")
-    if last.get("pinned") and len(rung) > 3:          # #917: a model name that holds ':'
-        rung = [rung[0], ":".join(rung[1:-1]), rung[-1]]
-    model, effort = (rung[1], rung[2]) if len(rung) == 3 and rung[0] == last["to"] else (None, None)
+    first = last.get("first_rung") or ""
+    rung = split_rung(first) if first.count(":") >= 2 else ()      # #1223: a model name may hold ':'
+    model, effort = (rung[1], rung[2]) if rung and rung[0] == last["to"] else (None, None)
     req = Request(to=last["to"], brief=text, mode=last.get("mode") or "write", cwd=Path(last.get("cwd") or root),
                   caller=_caller(a.caller), task=a.task, step=step["n"],
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
@@ -1334,7 +1334,7 @@ def _route_pick(a) -> dict:
         _, out = resolve_role(spec, _caller(None), p, cfg, resolve=resolve)
         out["mode"] = mode
         if out.get("rung"):
-            agent, model, effort = out["rung"].split(":", 2)
+            agent, model, effort = split_rung(out["rung"])
             out["role_note"] = (f"角色 {a.role} 指定 {agent}:{model}，强度按难度 → {effort}"
                                 if out.get("role_effort_auto") else f"角色 {a.role} 指定 {agent}:{model}:{effort}")
             out["role_note"] += "；优先级：角色 > 配额 > 难度 > 能力表（建议）"

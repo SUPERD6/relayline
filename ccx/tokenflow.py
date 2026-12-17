@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 
 from .config import Paths
+from .rungs import model_of
 
 DATA = Path(__file__).resolve().parent / "data" / "measured.json"
 TASKS_MAX = 40                 # newest task groups shown; the rest is counted and said
@@ -99,7 +100,7 @@ def _zero() -> dict:
 def _model(row: dict) -> str:
     rungs = row.get("rungs") or []
     if rungs and isinstance(rungs[-1], str) and rungs[-1].count(":") >= 1:
-        return rungs[-1].split(":")[1]
+        return model_of(rungs[-1])
     return ""
 
 
@@ -187,7 +188,7 @@ class Flow:
     def tokens(self, rows: list[dict], period: str = "7d", project: str | None = None, tests: bool = False,
                now: float | None = None) -> dict:
         from . import ledger
-        from .ui import _brief_of, _pid, _short, project_root, is_scratch, scratch_roots
+        from .ui import _brief_of, _pid, _short, is_scratch, scratch_roots, shown_root
         now = now or time.time()
         period = period if period in PERIODS else "7d"
         since = since_of(period, now)
@@ -196,7 +197,7 @@ class Flow:
 
         def root(cwd):
             if cwd not in roots:
-                roots[cwd] = project_root(cwd)
+                roots[cwd] = shown_root(cwd)
             return roots[cwd]
 
         runs = [r for r in rows if not r.get("type") and r.get("run_id") and not r.get("ephemeral")

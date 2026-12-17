@@ -38,6 +38,9 @@ def _own_hub(tmp_path, monkeypatch):
         d = tmp_path / sub
         d.mkdir()
         monkeypatch.setenv(var, str(d))
+    # Codex keeps its databases where CODEX_SQLITE_HOME says, apart from CODEX_HOME: on a machine that sets it for good
+    # the test process would still carry the real folder (#1187). The same temp folder, as ccx/demo.py does.
+    monkeypatch.setenv("CODEX_SQLITE_HOME", os.environ["CODEX_HOME"])
     monkeypatch.setenv("CCX_CONFIG", str(tmp_path / "user-config.toml"))
     # sessions.archive = after_run would end most runs with a `codex archive` call; the tests that are about it
     # switch it back on (tests/test_archive_after_run.py)

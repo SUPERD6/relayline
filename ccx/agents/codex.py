@@ -145,6 +145,13 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
     if not out.ok:
         out.error = (errors[-1] if errors else stderr.strip()[-800:]) or f"exit code {rc}"
         out.kind = classify(" ".join(errors) + " " + stderr)
+        if out.kind == "quota":
+            from ..quota_signals import parse_reset_time     # #1190: None for any wording it does not know
+            for msg in (*reversed(errors), stderr[-500:]):    # newest first; only errors that are themselves quota
+                if classify(msg) == "quota":
+                    out.retry_after = parse_reset_time(msg)
+                    if out.retry_after:
+                        break
     return out
 
 

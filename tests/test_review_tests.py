@@ -120,7 +120,9 @@ class TestTestReview(Env):
         def fake_run(req, p):
             captured.append(req.brief)
             return {"ok": True, "run_id": "fake", "result": {"summary": "REVIEW: pass"}}
-        record = {"run_id": "r", "result": {"summary": "done"}}
+        # the run's name check left nothing out (scanned here, the header-less stand-in diff below would rightly be
+        # told as a file it could not check, #1232)
+        record = {"run_id": "r", "result": {"summary": "done"}, "namecheck": {"hits": [], "files": 1}}
         with mock.patch("ccx.workspace.run_snapshot", return_value={"base": "HEAD"}), \
                 mock.patch.object(review, "changes", return_value=(["a.py"], "+x = 2\n")), \
                 mock.patch.object(review, "reviewers", return_value=[("claude", "haiku", "low")]), \

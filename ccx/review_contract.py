@@ -35,10 +35,11 @@ def outline(text: str) -> str:
 
 
 def before_change(p, record: dict, cwd: Path, limit: int = 24000) -> str:
-    from .review import _git, is_test_file
+    from .review import _git, diff_base, is_test_file
     from .workspace import run_snapshot
     snap = run_snapshot(p, record)
-    base = (snap or {}).get("base") or record.get("review_interface_base")
+    # diff_base: with no commit at the start, `HEAD` is by now whatever the run itself committed (#1232)
+    base = diff_base(cwd, snap) if (snap or {}).get("base") else record.get("review_interface_base")
     if not base:
         return "Unknown: no pre-change Python interface available"
     root = Path((snap or {}).get("repo") or _git(cwd, "rev-parse", "--show-toplevel").strip() or cwd)
@@ -67,11 +68,16 @@ def reviewer(candidates: list, rc: dict) -> tuple[str, str, str]:
     pin = rc.get("tests_model") or ""
     from .agents import NAMES
     if ":" in pin and pin.split(":", 1)[0] in NAMES:
-        fields = pin.split(":")
-        if len(fields) not in (2, 3) or fields[0] not in NAMES or not all(fields):
+        from .rungs import split_spec        # #1223: the model may hold ':'; only a known effort name ends it
+        agent, model, pinned_effort = split_spec(pin)
+        if agent not in NAMES or not model or any(not x for x in model.split(":")) or pinned_effort == "":
             raise ValueError("test reviewer must be vendor:model[:effort]")
-        agent, model = fields[:2]
-        effort = fields[2] if len(fields) == 3 else next((c[2] for c in candidates if c[0] == agent), effort)
+        from .rungs import EFFORT_NAMES
+        if pinned_effort is None and EFFORT_NAMES.intersection(model.split(":")[1:]):
+            # `claude:sonnet:low:extra`: an effort name inside the model with a last part that is none: a mistyped pin
+            raise ValueError("test reviewer must be vendor:model[:effort]; when the model name itself holds an "
+                             "effort name, write the effort again at the end (codex:x:high:medium)")
+        effort = pinned_effort or next((c[2] for c in candidates if c[0] == agent), effort)
     else:
         model = pin or model
     return agent, model, rc.get("tests_effort") or effort

@@ -34,6 +34,7 @@ if log:
     with locked_append(log) as f:
         f.write(json.dumps({"agent": "codex", "argv": argv, "prompt": prompt,
                             "depth": os.environ.get("CCX_DEPTH"),
+                            "codex_homes": [os.environ.get("CODEX_HOME"), os.environ.get("CODEX_SQLITE_HOME")],  # #1187
                             "deepseek_key": os.environ.get("DEEPSEEK_API_KEY"),
                             "credential_vars": [k for k in os.environ if k.endswith(("_API_KEY", "_AUTH_TOKEN", "_BASE_URL"))],
                             # names only, of the test's own fake values (#907)
@@ -181,6 +182,9 @@ for spec in filter(None, _writes.split(";")):   # "path=content;path2=content"
     path, _, content = spec.partition("=")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(content)
+for path in filter(None, "" if "[ccx review" in prompt else os.environ.get("FAKE_STAGE", "").split(";")):   # files the builder `git add`s
+    import subprocess
+    subprocess.run(["git", "-c", "core.autocrlf=false", "add", "--", path], check=True)
 for path in filter(None, "" if "[ccx review" in prompt else os.environ.get("FAKE_DELETE", "").split(";")):   # files the builder deletes
     os.remove(path)
 if os.environ.get("FAKE_TOUCH") and "[ccx review" not in prompt:         # a change of its own on every call: a new file in its working folder

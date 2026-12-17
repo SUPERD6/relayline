@@ -41,6 +41,7 @@ from . import accuracy, learn, ledger, tiermodels, usage
 from .config import Paths, load_config
 from .readscope import once
 from .runners import exe_path
+from .rungs import model_of
 
 STREAMS = [("claude", "lead"), ("claude", "sub"), ("codex", "lead"), ("codex", "sub"), ("gemini", "sub"),
            ("claude", "builtin"), ("codex", "builtin"), ("deepseek", "sub"), ("other", "sub")]
@@ -137,7 +138,7 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
 
     events, quota_events = [], []
     for r in runs:
-        model = (r.get("rungs") or ["::"])[-1].split(":")[1] if r.get("rungs") else "?"
+        model = model_of((r.get("rungs") or ["::"])[-1]) if r.get("rungs") else "?"
         ok = ledger._ok_num      # a bad number in a damaged row (`inf`, `NaN`, too large for a float) is "not known" (#1158)
         u = r.get("usage4") or {"input_tokens": ok(r["usage"].get("input", 0)) - ok(r["usage"].get("cache_write", 0)),
                                 "cache_write_tokens": r["usage"].get("cache_write", 0),
