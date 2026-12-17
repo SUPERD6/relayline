@@ -79,15 +79,27 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
    read), `login_argv` (the login-status command) and `login_how` (how to log in, for `ccx doctor` and `ccx setup`),
    `login_files` / `login_env` (what shows it is logged in, stat'ed or checked for presence, never read),
    `lead_env` / `session_env` (the variables it sets for the commands it runs, if it can lead). The template says
-   what each empty value means.
+   what each empty value means. What it can do is said by its capability fields, never by its name in the core:
+   `can_work` (takes sub-tasks), `can_lead` (sits in the lead's chair: start hook, memory, `ccx turn --as`),
+   `quota_readable` (ccx reads its quota: only then does `--to auto` pick it by itself, unless no such tool is
+   installed), `pay_per_token` (billed per token: never picked by itself), `needs_tier_model` (ships no model),
+   `live_cost`, `turn_hook`.
 2. `ccx/config.py`: add the agent at the end of `DELEGATE_AGENTS`, the one list of agents (`ccx/agents` `NAMES`
    is that list). At the end, the order ties are broken in and the order leads are recognised in stay as they are.
 3. `config/tiers.toml`: a model and effort per tier, and `[permissions.<agent>]` for `read` and `write`.
 4. `skills/task-routing/data/priors.toml`: rungs (model, effort, ability) and prices, with the source of the prices.
 5. `tests/fakes/fake_<agent>.py`: a stand-in that prints the same events as the real CLI, and tests like
    `TestGemini` in `tests/test_adapters.py`.
-6. Run it once against the real CLI and say so in the PR (version, what you ran, what came back).
-7. Optional: `takeover` in the adapter names a reader of its session files, so the next lead (another tool) is told
+6. It is wired in when your tests and these pass with no change to the core:
+   `python -m pytest -q tests/test_adapters.py tests/test_vendor_literals.py tests/test_vendor_combos.py tests/test_vendor_install.py tests/test_third_vendor.py tests/test_cli_surface.py`.
+   `tests/test_third_vendor.py` shows the whole path on a made-up tool (the template): it takes work and reports
+   usage, reviews Codex's work when only the two are installed, is listed by `ccx agents` with what it cannot do,
+   and is used when a role names it; copy its cases for your tool. `tests/test_vendor_literals.py` fails when the
+   core spells out a tool's name (`agent == "codex"`, `("claude", "codex")`): ask an adapter field instead, or,
+   when only that tool behaves so, add the line to `tests/data/vendor_literals_allow.toml` with a reason. The two
+   `vendor_*` tests keep what people with Claude Code and Codex see exactly as recorded.
+7. Run it once against the real CLI and say so in the PR (version, what you ran, what came back).
+8. Optional: `takeover` in the adapter names a reader of its session files, so the next lead (another tool) is told
    when it stopped mid-task (`ccx/takeover.py`; `ccx/agents/takeover_codex.py` is an example). Without one the tool
    is skipped. Its read command (`ccx handoff --from-transcript`) does not read a new tool yet (#1220).
 
