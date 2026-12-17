@@ -80,7 +80,6 @@ ADAPTER = Adapter(
     login_argv=None,                      # e.g. ("auth", "status") if the CLI can say whether it is logged in
     home=lambda: Path.home() / f".{NAME}",
     session_files="not read by ccx yet",
-    lead_events=None,                     # "module:function" once ccx can read its lead conversations
     context_file="AGENTS.md", start_hook=None,
     permissions="read-only / write flags (config [permissions.example])",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=False, quota_readable=False,

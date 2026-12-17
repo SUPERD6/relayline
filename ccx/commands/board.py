@@ -281,13 +281,17 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
         parts.extend(late)
         shown = True
         hints(parts, agent)
-        if lead and context.turn_hint_for(agent) and not minimal:    # advice, not a completion notification
+        if lead and not minimal:                                     # advice, not a completion notification
+            asked = False
             try:
-                parts.append(context.hint(paths(), agent, data, threshold))
+                asked = context.turn_hint_for(agent)    # asks its reader, whose module may fail to load: in the try
+                if asked:
+                    parts.append(context.hint(paths(), agent, data, threshold))
             except Exception as e:  # noqa: BLE001 — advice only: failing, it costs nothing else of the turn (#889)
                 print(f"ccx turn: long-conversation hint skipped ({type(e).__name__})", file=sys.stderr)
                 hooktimeout.note(e, "long-conversation hint")
-            hints(parts, agent)
+            if asked:
+                hints(parts, agent)
     except Exception as e:  # noqa: BLE001 — what is already taken (a notice, board messages) is shown even if a
         if not shown:       # later step fails: neither is offered again
             parts.extend(late)

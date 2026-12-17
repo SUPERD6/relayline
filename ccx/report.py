@@ -133,7 +133,8 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
     selfruns = [r for r in rows if r.get("type") == "selfrun"]
     sub_sessions = {s for r in ledger.rows(p) if not r.get("type") for s in r.get("sessions", [])}
     unread: list = []          # compressed Codex session files in the window whose usage is not counted in full
-    lead_ev, quota = (usage.lead_events(since, sub_sessions, cfg, unread, compressed=compressed)
+    failed: list = []          # (tool, why): a tool whose reader failed, left out of the lead usage (#1199)
+    lead_ev, quota = (usage.lead_events(since, sub_sessions, cfg, unread, compressed=compressed, failed=failed)
                       if include_lead else ([], []))
 
     events, quota_events = [], []
@@ -174,7 +175,8 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
             "relay_usage": [r for r in rows if r.get("type") == "relay_usage"],
             "selfruns": selfruns, "quota": quota, "lead_models": cfg.get("lead", {}),
             "lead_seen": include_lead, "billing": {"mode": billing["mode"]},
-            "codex_compressed_unread": len(unread)}
+            "codex_compressed_unread": len(unread),
+            "lead_not_read": [{"agent": a, "why": w} for a, w in failed]}
 
 
 def _trial(p: Paths, compressed: bool = False) -> dict | None:
@@ -389,6 +391,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         **({"relay": relay_summary(data)} if data.get("relay_usage") else {}),
         **({"codex_compressed_unread": data["codex_compressed_unread"]}
            if data.get("codex_compressed_unread") else {}),
+        **({"lead_not_read": data["lead_not_read"]} if data.get("lead_not_read") else {}),
         "ab": ab, "trial": tr, "quota": list(quota.values()), "compare": compare,
         "accuracy": accuracy.summary(p, include_evals=bool(data.get("include_evals"))),
     }
@@ -713,6 +716,9 @@ def render_html(s: dict) -> str:
         missed = "could not be read in full" if rolloutcache.available() else "were not read"
         lead_note += (f'<p class="note">{n:,} compressed Codex session file(s) (.jsonl.zst) in this window {missed}: '
                       "lead and built-in sub-agent usage and quota readings may be missing here.</p>")
+    for x in s.get("lead_not_read") or []:      # a tool whose reader failed: its lead usage is left out (#1199)
+        lead_note += (f'<p class="note">{_esc(x["agent"])} lead usage could not be read ({_esc(x["why"])}): '
+                      "it is left out here.</p>")
     basis = ("quota units are a configured token proxy, not remaining subscription quota; secondary amounts are "
              "API-equivalent USD (AE$)" if subscription else
              "amounts are API-equivalent USD (AE$), not your subscription bill")
@@ -755,7 +761,8 @@ def write(p: Paths, days: int = 30, out: Path | None = None, include_lead: bool 
     if "billing" in s:
         result["billing"] = s["billing"]
     for key in ("relay",         # #524: only when a relay was launched in the window
-                "codex_compressed_unread"):          # #904: only when there are such files
+                "codex_compressed_unread",           # #904: only when there are such files
+                "lead_not_read"):                    # #1199: only when a tool's reader failed
         if key in s:
             result[key] = s[key]
     return result

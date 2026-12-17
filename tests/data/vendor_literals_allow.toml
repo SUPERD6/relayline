@@ -286,8 +286,8 @@ why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_l
 file = "ccx/quota.py"
 code = '''agent == 'claude''''
 kind = "own"
-why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe)"
-count = 2
+why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe); another tool has no readings kept here"
+count = 3
 
 [[allow]]
 file = "ccx/quota.py"
@@ -568,18 +568,6 @@ kind = "later"
 why = "a line about Gemini when it was named in a step; pipeline.py is changed by another session (the lead schedules it into #1199 step 4)"
 
 [[allow]]
-file = "ccx/quota.py"
-code = '''('claude', 'codex')'''
-kind = "later"
-why = "as above, the freshness of those readings"
-
-[[allow]]
-file = "ccx/quota.py"
-code = '''('codex', 'claude')'''
-kind = "later"
-why = "the subscription pressure of the two tools whose quota ccx reads; could loop over quota_readable adapters (same two today)"
-
-[[allow]]
 file = "ccx/runners.py"
 code = '''agent != 'codex''''
 kind = "later"
@@ -614,7 +602,7 @@ why = "the tools the page offers for the lead's chair (LEAD_NAMES, LEAD_LABEL); 
 file = "ccx/archive.py"
 code = '''agent == 'claude''''
 kind = "own"
-why = "each tool archives its own sessions its own way (Claude Code: the file moved under ccx-archive; Codex: `codex archive`; dsh: the desktop app's archived list)"
+why = "each tool archives its own sessions its own way (Claude Code: the file moved under ccx-archive; Codex: `codex archive`; dsh: the desktop app's archived list). Not moved into the adapter's `sessions` reader: that reader only reads, while archiving changes the tool's own files or app state and is undone by `ccx archive --restore`, which keeps one record format for all three; a fourth tool would add a branch here, after its archive behaviour is checked on the real tool"
 count = 2
 
 [[allow]]
@@ -750,12 +738,6 @@ file = "ccx/tokenflow.py"
 code = '''a.get('agent') == 'claude''''
 kind = "own"
 why = "Claude Code's built-in helpers of a run are read from its session files; Codex's come in the run's record"
-
-[[allow]]
-file = "ccx/trial.py"
-code = '''agent != 'claude''''
-kind = "own"
-why = "a Codex lead with no turns is told from a missing session by its own rollout layout (usage.has_codex_session)"
 
 [[allow]]
 file = "ccx/trial.py"
