@@ -82,8 +82,7 @@ def _preset(a, p) -> int:
             return 0
     try:
         cap = max_usd(a, cfg)                 # --max-usd, else [run] max_usd: the whole pipeline's cap; a bad one
-        if cap == float("inf"):               # fails before anything starts. Infinity is no amount (and is no JSON)
-            raise ValueError("--max-usd / [run] max_usd must be 0 (no limit) or a positive amount")
+                                              # fails before anything starts
     except ValueError:
         if given or not a.dry_run:
             raise

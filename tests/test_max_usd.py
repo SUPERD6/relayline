@@ -125,6 +125,25 @@ class TestRun(Env):
         self.assertEqual(self.builds(), [])                             # before anything was detached
         self.assertNotEqual(self.ccx("config", "set", "run.max_usd", "-1").returncode, 0)
 
+    def test_an_infinite_cap_is_an_error(self):
+        # #1286: it would be no limit, which is what 0 says, and `Infinity` in run.json, which is no JSON
+        said = "must be 0 (no limit) or a positive amount"
+        go = ("run", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low")
+        for args in ((*go, "--max-usd", "inf", "--bg", "x"), ("resume", "some-run", "--max-usd", "inf", "x"),
+                     ("config", "set", "run.max_usd", "inf")):
+            r = self.ccx(*args)
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertIn(said, r.stdout + r.stderr, args)
+        # one written by hand in the settings file stops a run too, until it is set to an amount or to 0
+        Paths(self.hub).user_tiers.parent.mkdir(parents=True, exist_ok=True)
+        Paths(self.hub).user_tiers.write_text("[run]\nmax_usd = inf\n", encoding="utf-8")
+        r = self.ccx(*go, "x")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(said, r.stdout + r.stderr)
+        self.assertEqual(self.builds(), [])
+        self.assertEqual(self.ccx("config", "set", "run.max_usd", "0").returncode, 0)
+        self.assertNotIn("max_usd", self.go("--review", "off"))
+
     def test_config_default_and_resume_flag(self):
         Paths(self.hub).user_tiers.parent.mkdir(parents=True, exist_ok=True)
         Paths(self.hub).user_tiers.write_text(f"[run]\nmax_usd = {TINY}\n", encoding="utf-8")
