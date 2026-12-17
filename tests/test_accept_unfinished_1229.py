@@ -21,9 +21,10 @@ FAIL = f'"{sys.executable}" -c "raise SystemExit(1)"'
 
 
 class KilledEnv(LockEnv):
-    def killed(self, approved=False):
+    def killed(self, approved=False, hook=False):
         """q1 (a.txt) killed in its joint check after its merge, q2 (b.txt) waiting -> (q1, q2, commit before q1).
-        approved: q1 got `ccx q done q1 --ok 1` before its accept (the documented order, see accepted_unmerged)."""
+        approved: q1 got `ccx q done q1 --ok 1` before its accept (the documented order, see accepted_unmerged).
+        hook: a post-merge hook commits version.txt on top of the merge, once."""
         self.repo()
         q1 = self.piece("one", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
         q2 = self.piece("two", {"b.txt": "b\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
@@ -31,6 +32,15 @@ class KilledEnv(LockEnv):
             self.q("done", q1, "--ok", "1")
             self.assertIs(wq.load(self.work)["items"][q1]["verdict"], True)
         prev = git(self.work, "rev-parse", "HEAD")
+        if hook:
+            flag = (self.work.parent / "played").as_posix()
+            h = self.work / ".git" / "hooks" / "post-merge"
+            h.parent.mkdir(exist_ok=True)
+            h.write_text(f'#!/bin/sh\n[ -e "{flag}" ] && exit 0\ntouch "{flag}"\n'
+                         "unset GIT_DIR GIT_INDEX_FILE GIT_PREFIX\n"
+                         "echo v > version.txt; git add version.txt; git commit -qm version\nexit 0\n",
+                         encoding="utf-8", newline="\n")
+            h.chmod(0o755)
         a, gate = self.holding(q1, 0)
         a.kill()                                          # the process this test started, by its handle
         a.communicate(timeout=60)
@@ -146,19 +156,60 @@ class TestReviewOfPR1252(KilledEnv):
         self.assertIn("choose one", str(e.exception))
         self.assertIn(out["unfinished"]["record"], str(e.exception))
 
-    def test_new_work_in_its_worktree_is_taken_back_with_the_old_merge(self):
-        q1, q2, prev = self.killed()
+    def more_in_its_worktree(self, q1):
         wt = Path(wq.load(self.work)["items"][q1]["worktree"])
         (wt / "a2.txt").write_text("a2\n", encoding="utf-8")
         git(wt, "add", "-A")
         git(wt, "commit", "-qm", "more")
-        out = self.next_accept(q1, "--check", FAIL, code=2)
-        self.assertEqual([x["id"] for x in out.get("rolled_back", [])], [q1], out)
-        self.assertEqual(git(self.work, "rev-parse", "HEAD"), prev)      # both merges out, not only the new one
-        self.assertFalse((self.work / "a.txt").exists())
+
+    def refused_until_settled(self, q1):
+        """New work in q1's worktree since its cut-off merge: nothing new is merged on top of that merge."""
+        head = git(self.work, "rev-parse", "HEAD")
+        records = sorted(Paths(self.hub).state.glob("land-*.open.json"))
+        self.assertEqual(len(records), 1)
+        ledger_before = self.ledger_rows("q_accept")
+        out = self.next_accept(q1, "--check", PASS, code=2)
+        self.assertEqual(out["accepted"], [], out)
+        refused = [x for x in out["refused"] if x["id"] == q1]
+        self.assertEqual(len(refused), 1, out)
+        self.assertIn("settle that merge first", refused[0]["why"].lower())
+        self.assertIn("revert --no-edit -m 1", refused[0]["why"])     # how to take the old merge out
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)      # not merged, not checked
         self.assertFalse((self.work / "a2.txt").exists())
-        out = self.accept(q2, "--check", PASS)
-        self.assertEqual([x["id"] for x in out["accepted"]], [q2], out)
+        self.assertFalse(wq.load(self.work)["items"][q1].get("merged"))
+        self.assertEqual([r.get("result") for r in self.ledger_rows("q_accept")],
+                         [r.get("result") for r in ledger_before] + ["refused"])
+        self.assertEqual(sorted(Paths(self.hub).state.glob("land-*.open.json")), records)   # the record stays
+
+    def test_new_work_in_its_worktree_is_refused_until_the_merge_is_settled(self):
+        q1, q2, prev = self.killed()
+        self.more_in_its_worktree(q1)
+        self.refused_until_settled(q1)
+
+    def test_new_work_and_commits_after_the_merge_are_refused_too(self):
+        q1, q2, prev = self.killed()
+        (self.work / "c.txt").write_text("c\n", encoding="utf-8")
+        git(self.work, "add", "c.txt")
+        git(self.work, "commit", "-qm", "mine")
+        self.more_in_its_worktree(q1)
+        self.refused_until_settled(q1)
+
+    def test_a_hook_commit_after_the_merge_is_told_as_such(self):
+        q1, q2, prev = self.killed(hook=True)
+        self.assertEqual(git(self.work, "log", "-1", "--format=%s"), "version")
+        out = self.next_accept(q2, "--check", PASS, code=2)
+        self.assertEqual(out["unfinished"]["id"], q1, out)
+        self.assertIn("cannot take it back", out["unfinished"]["next"])
+        self.assertNotIn("when it fails the merge is taken back", out["unfinished"]["next"])
+
+    def test_a_renamed_branch_keeps_its_record(self):
+        q1, q2, prev = self.killed()
+        git(self.work, "branch", "-m", "work", "work2")
+        out = self.next_accept(q2, "--check", PASS, code=2)
+        self.assertEqual(out["unfinished"]["id"], q1, out)
+        self.assertEqual(out["into"], "work2")
+        self.assertIn("work2", out["unfinished"]["next"])
+        self.assertFalse((self.work / "b.txt").exists())
 
     def test_commits_after_the_merge_keep_the_record_when_the_check_fails(self):
         q1, q2, prev = self.killed()

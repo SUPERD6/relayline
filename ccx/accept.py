@@ -636,10 +636,11 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         kept = unfinished.settle(p, root, top, again, wq.load(root)["items"]) if again else unfinished.drop(
             p, top, ref)
         halt = row.pop("halt", None)
-        if kept:
+        if kept and "Settle that merge first" not in str(row.get("why")):     # unfinished.settle_first says it all
             row["why"] = (f"{row['why']}; " if row.get("why") else "") + (
                 f"the merge its cut-off accept left is still in {target}, not checked: the next accept says how to "
                 "settle it (上次中断留下的合并还在分支上，没检查；下一次验收会说明怎么处理)")
+        if kept:
             halt = halt or (f"stopped: {i}, whose earlier accept was cut off, is not settled: look at what it says "
                             "before accepting the rest")
         if row.get("merged"):
@@ -917,8 +918,9 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     """Merge one piece into `target`, confirmed at `tip`; run the joint check; take the merge back when it fails or when
     the project changed under us (#1112); record the outcome. Never raises on git. `halt` in the answer: why nothing
     more may be landed in this batch. #1229: right before the merge, unfinished.begin notes it (the caller drops the
-    note once this returns); `cut`: the note an earlier accept of this piece left when it was cut off: when its merge
-    is still the tip of `target`, the check runs on it now, and a failure takes it back to where it was before."""
+    note once this returns); `cut`: the note an earlier accept of this piece left when it was cut off. Nothing new is
+    merged on top of that merge (its worktree has more since: refused); the same commit is checked as it is, and a
+    failure takes it back to where it was before when it is still the tip (unfinished.on_tip)."""
     run_id, branch, wt = it.get("run"), step["branch"], Path(it["worktree"])
     row: dict = {"id": it["id"], "run": run_id}
     sha, err = autonomy.commit_sha(wt, f"ccx run {run_id}: q:{it['id']}", ident=True)
@@ -940,6 +942,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         ledger.append_event(p, {**event, "result": "refused", "error": why})
         return {**row, "key": "refused", "why": f"{why}; this piece was not merged"}
     new = autonomy._git(root, "merge-base", "--is-ancestor", sha, tip)[0] != 0    # False: target had it before
+    if cut and new:          # #1229: its worktree has more since the cut-off merge: nothing new lands on top of that
+        return refused(unfinished.settle_first(_top(root), cut, it["id"]))
     more = more_than_shown(p, root, it, tip, sha) if new else None     # again, on the very commit that gets merged
     if more:
         ledger.append_event(p, {**event, "result": "refused", "error": more})
@@ -952,21 +956,16 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     if lost:
         return refused(f"{target} has this commit already, but {lost}")
     head = at = tip                                             # `at`: where the branch has to be from here on
-    # #1229: the cut-off accept's merge of this piece, still the tip (nothing on top): a failing check takes the branch
-    # back to where it was before that merge. Of this very commit: checked now; of an older one (the worktree has more
-    # since): merged again on top and checked together
-    on_top = bool(cut and cut.get("head") == tip and autonomy._git(
-        root, "rev-list", "--parents", "-n1", tip)[1].split() == [tip, str(cut.get("prev")), str(cut.get("sha"))])
-    again = on_top and not new and cut["sha"] == sha
+    # #1229: the cut-off accept's merge of this very commit, still the tip (unfinished.on_tip): checked now, and a
+    # failing check takes the branch back to where it was before that merge
+    again = bool(cut and cut["sha"] == sha and unfinished.on_tip(root, tip, cut["head"], cut["prev"], sha))
     if again:
         tip = str(cut["prev"])                                  # what a failed check takes it back to
         event.update({"from": tip, "cut_off_before": True})
-    note = None
-    if new and (on_top or not cut):          # under a cut-off merge with commits on top, its own record stays as it is
-        note = unfinished.begin(p, _top(root), {
-            "id": it["id"], "run": run_id, "branch": branch, "into": target, "ref": ref, "sha": sha,
-            "check": step.get("check"), "what": f"ccx q accept {it['id']}",
-            **({"prev": cut["prev"], "head": cut["head"]} if on_top else {"prev": tip})})
+    if new:
+        note = unfinished.begin(p, _top(root), {"id": it["id"], "run": run_id, "branch": branch, "into": target,
+                                                "ref": ref, "prev": tip, "sha": sha, "check": step.get("check"),
+                                                "what": f"ccx q accept {it['id']}"})
         m = autonomy.merge_branch(root, branch, f"Merge {branch} (ccx q accept {it['id']})", ident=True, ref=sha)
         if not m["merged"]:
             moved = autonomy.project_moved(root, target, tip)
@@ -1000,7 +999,6 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         if where is None:
             return refused(changed("the project was switched to something that has this commit already"))
         head = at = where["head"]
-        unfinished.merged(note, head)
         # a post-merge hook that commits: MERGE_HEAD is still there then, so its commit has the piece as second parent
         # too, on top of the merge itself. It is there before the check, which then speaks for it as well
         if where["warning"] and where["into"] == target and autonomy._git(
@@ -1008,6 +1006,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
             head = where["from"]
         elif where["warning"]:
             return _elsewhere(p, root, row, event, where, target, tip, patterns, changed)
+        unfinished.merged(note, head)                       # the merge itself, under a post-merge hook's commit
         want, has = _merged(root, tip, sha), autonomy._git(root, "rev-parse", f"{head}^{{tree}}")[1]
         gone = _index_still(root, tip, head)                # then a check would look at a tree without this piece
         moved = _moved(root, target, ref, at) or (
@@ -1015,9 +1014,6 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
             "(合并的内容被从暂存区里撤掉了)" if gone else
             "the merge is not what git computed for it: look at `branch.*.mergeOptions` and the merge hooks "
             "(合并结果和预先算出的不一样)" if want and (want[1] or want[0] != has) else None)
-        if on_top:                                  # a failure takes both merges out: the cut-off one is under it
-            tip = str(cut["prev"])
-            event.update({"from": tip, "cut_off_before": True})
     cmd = step.get("check")
     chk = run_check(cmd, root, timeout) if cmd and not moved else None
     if chk:
@@ -1050,9 +1046,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
             row["check"] = brief
         still = autonomy._git(root, "merge-base", "--is-ancestor", head, ref)[0] == 0
         if not back:
-            return {**row, "key": "rolled_back", "why": f"{why}: this merge was rolled back" + (
-                        ", with the one its cut-off accept left under it (连同上次中断留下的那次合并一起撤回)"
-                        if new and on_top else "") if new or again else
+            return {**row, "key": "rolled_back", "why": f"{why}: this merge was rolled back" if new or again else
                     f"{why}; {target} had this commit before, so nothing was taken back"}
         return {**row, "key": "rollback_failed", "head": head, "prev": tip,
                 "why": f"{why} and the rollback did not go through ({back}): the merge is "

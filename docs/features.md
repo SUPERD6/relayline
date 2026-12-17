@@ -1380,7 +1380,10 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   fails; or take the merge out yourself with the git lines given. To keep the merge without a check, delete the
   record file it names. The record is per branch: an accept into another branch goes on and says in a line
   (`unfinished_elsewhere`) that one is left there; the commands name the branch to switch back to. When that branch has
-  commits after the merge, a failing check cannot take it back by itself, and `next` says so; the record then stays.
+  commits after the merge (somebody's, or a post-merge hook's), a failing check cannot take it back by itself, and
+  `next` says so; the record then stays. Nothing new of that piece is merged on top of it either: when its worktree
+  has new commits since, its accept is refused until the merge is settled (take it out with the lines given, then
+  accept it again: old and new changes land and are checked together). A renamed branch keeps its record.
   A verdict given before the accept (`ccx q done --ok 1`) does not settle it: only `merged` in the queue does. A
   record that no longer matches (the merge was taken out or reverted, the piece recorded as merged since, the branch
   gone) is dropped, with `unfinished_cleared` saying so once. The workbench's Merge button shows the same `next`.

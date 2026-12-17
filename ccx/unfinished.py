@@ -5,9 +5,12 @@ autonomy.landing); when that piece's outcome is recorded, the file goes. A file 
 the one that wrote it never finished: an accept into that branch stops and says so, with the two ways on, and the
 person chooses; an accept into another branch goes on and says in a line that the other branch has one. Nothing here
 changes a branch.
+Until it is settled nothing new of that piece is merged either: when its worktree has more commits since, its accept is
+refused with the way to take the cut-off merge out first (then old and new land and are checked together).
 A record goes only once its merge is settled: the queue recorded the piece as merged (`merged`, not a verdict: a piece
 given `ccx q done --ok 1` before its accept is exactly the kind that gets cut off), or the merge is out of the branch
-(taken back, reverted), or the branch is gone, or the file cannot be read. Then it is dropped with a note; deleting the
+(taken back, reverted), or no local branch has it any more (a renamed branch still has it: the record then speaks for
+the branch that does), or the file cannot be read. Then it is dropped with a note; deleting the
 file always lets accepts through again, and the stop says where it is."""
 from __future__ import annotations
 
@@ -64,13 +67,30 @@ def _unlink(f: Path) -> None:
         pass
 
 
+def on_tip(root: Path, tip: str, head: str, prev: str, sha: str) -> bool:
+    """Is the cut-off merge still the branch's last commit, made on `prev` from the piece's `sha`? Only then can a
+    failing check take it back by moving the branch to `prev`; with anything after it (somebody's commit, a post-merge
+    hook's) it cannot."""
+    return tip == head and autonomy._git(root, "rev-list", "--parents", "-n1", tip)[1].split() == [tip, prev, sha]
+
+
+def settle_first(top: Path, cut: dict, i: str) -> str:
+    """Why `ccx q accept` of the cut-off piece merges nothing new while its worktree has more since that merge."""
+    branch = cut["ref"].removeprefix("refs/heads/")
+    return (f"its worktree has new commits since the merge its cut-off accept left in {cut['into']} "
+            f"({cut['head'][:12]}, not checked): nothing new is merged on top of that one. Settle that merge first, "
+            f"take it out (先处理上次中断留下的合并：先撤回它): " + autonomy.way_back(top, branch, cut["head"], cut["prev"])
+            + f"\n# then `ccx q accept {i}` again: the old and the new changes land together and are checked together "
+              "(撤回后再验收这一块，新旧改动一起合并、一起检查)")
+
+
 def look(p, root: Path, top: Path, items: dict, ref: str, clear: bool) -> tuple[dict | None, str | None, str | None]:
     """(what a cut-off accept into `ref` left, when its merge is still in that branch and the queue has not recorded it;
     why old records were dropped, when some no longer match; a line about such a merge in another branch). Only `clear`
     (a real accept, which holds the merge lock) deletes a record; a dry run only looks."""
     cut, cleared, elsewhere = None, [], []
     for f in sorted(p.state.glob(f"{_stem(top)}-*.open.json")) if p.state.is_dir() else []:
-        found, why = _judge(p, root, top, f, items)
+        found, why = _judge(p, root, top, f, items, ref)
         if found is None:
             if clear:
                 _unlink(f)
@@ -86,14 +106,15 @@ def settle(p, root: Path, top: Path, cut: dict, items: dict) -> bool:
     """After this piece was accepted again: is its cut-off merge still unsettled (the record stays then)? Else the
     record goes."""
     f = Path(cut["record"])
-    found, _ = _judge(p, root, top, f, items)
+    found, _ = _judge(p, root, top, f, items, cut["ref"])
     if found is None:
         _unlink(f)
     return found is not None
 
 
-def _judge(p, root: Path, top: Path, f: Path, items: dict) -> tuple[dict | None, str]:
-    """(what the record `f` says is unsettled, None when it does not hold any more; why not)."""
+def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str) -> tuple[dict | None, str]:
+    """(what the record `f` says is unsettled, None when it does not hold any more; why not). `now`: the branch the
+    project is on, which a renamed branch's record speaks for when that branch has the merge."""
     from .accept import _came_in, _taken_out
     who = "a piece"
 
@@ -115,8 +136,15 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict) -> tuple[dict | None,
         return gone(f"{i} was recorded as merged since")
     branch = ref.removeprefix("refs/heads/")
     rc, tip = autonomy._git(root, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}")
-    if rc != 0 or not tip:
-        return gone(f"the branch {autonomy.shown(branch)} is not there any more")
+    if rc != 0 or not tip:                     # renamed (`git branch -m`)? whichever branch has the merge now
+        rc, out = autonomy._git(root, "for-each-ref", "--format=%(refname)", "--contains",
+                                str(rec.get("head") or sha), "refs/heads/")
+        holders = out.splitlines() if rc == 0 else []
+        if not holders:
+            return gone(f"the branch {autonomy.shown(branch)} is not there any more, and no branch has its merge")
+        ref = now if now in holders else holders[0]
+        branch = ref.removeprefix("refs/heads/")
+        tip = autonomy._git(root, "rev-parse", f"{ref}^{{commit}}")[1]
     head = rec.get("head")
     if not head and autonomy._git(root, "merge-base", "--is-ancestor", sha, tip)[0] == 0:
         base, work = _came_in(root, sha, tip)
@@ -135,7 +163,7 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict) -> tuple[dict | None,
     g = f'git -C "{top}"'
     switch = (f"with the project on {name} (项目在 {name} 上；不在就先切回去: `{g} switch --no-guess {branch}`)"
               if autonomy.plain_name(branch) else f"with the project on {name} (项目先切回 {name})")
-    if tip == head:
+    if on_tip(root, tip, head, prev, sha):
         after = (f"when it fails the merge is taken back to {prev} "
                  "(接着检查：通过就记为已验收，不通过就撤回)")
     else:
