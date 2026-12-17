@@ -1,0 +1,140 @@
+# A fixed pipeline from one sentence (`ccx way --preset`)
+
+English · [中文](pipeline.zh.md) · back to the [documentation index](README.md)
+
+**Experimental, effect Unknown.** Nothing measured shows that a pipeline gets work more often right, or cheaper,
+than one agent doing it alone with a review. The one comparison of a similar split (2026-10-25, ccx 0.4.0, clearly
+specified medium tasks) spent 38.7x what one cheap model did alone, and got 14/14 right against 12/14, a difference
+that is not significant. Presets themselves have only run with fake CLIs in the tests, never with real agents.
+For most work, `ccx run --review on` is the cheaper default.
+
+## What it is
+
+You write down once who does each step of a job, and from then on one sentence runs it: a **plan** stage, a
+**build** stage, a **review** stage (with one fix round in the build's own session) and a **docs** stage that may
+change documentation only. Each stage is pinned to one `agent:model:effort`: no other model is picked on the way, no
+fallback. A stage that does not pass stops the pipeline, and the receipt says where, why, what changed, what it cost
+and how to go on or put it back. Every step happens in the folder you run it in, which must be a git repository.
+
+## Set up your own lineup
+
+Add a preset to your personal config (`~/.ccx/config.toml`, or the file `CCX_CONFIG` names). The stages come in the
+order plan, build, review, docs; build is required, the others are optional. Each stage has:
+
+- `kind`: `plan`, `build`, `review` or `docs`;
+- `use`: `agent:model:effort`, or a list of them (the first that can start now is taken). Left out: the `[roles]`
+  entry with the stage's name, else build goes to another vendor than the lead and the rest to the lead's own;
+- `note`: a line added to that stage's brief;
+- `paths` (docs only): the files it may change, from the repository root (default `*.md`, `*.rst`, `*.adoc`).
+
+The built-in presets `code` (plan, build, review) and `full` (also docs) choose everyone this way.
+
+Example 1, Claude and Codex both installed:
+
+```toml
+[presets.mine]
+stages = [
+  { kind = "plan",   use = "claude:opus:high" },
+  { kind = "build",  use = "codex:gpt-6.1-sol:medium" },
+  { kind = "review", use = "claude:sonnet:medium" },
+  { kind = "docs",   use = "claude:haiku:low", paths = ["*.md", "docs/**"] },
+]
+```
+
+Example 2, no Claude: GPT through Codex builds, Gemini CLI reviews and writes the docs. **Gemini has never run on a
+real machine with ccx** (only its fake CLI in the tests); `ccx way --dry-run` says so too.
+
+```toml
+[presets.gpt-gemini]
+stages = [
+  { kind = "plan",   use = "codex:gpt-6.1-sol:high" },
+  { kind = "build",  use = "codex:gpt-6.1-sol:medium" },
+  { kind = "review", use = "gemini:pro" },
+  { kind = "docs",   use = "gemini:flash" },
+]
+```
+
+Use the model names your CLIs accept; `gemini:pro` leaves the effort to the tier table.
+
+## Look first, then run
+
+```sh
+ccx way --preset mine --dry-run "change x to 2"
+ccx way --preset gpt-gemini --dry-run "change x to 2"
+```
+
+The dry run costs nothing: it lists who does each stage, where that choice came from, what past runs of the same
+models cost here (or "unknown"), and why it could not start (an agent not installed or not logged in, a model not
+allowed by `security.allowed_models`, not a git repository). Then run it; `--yes` is your agreement to the cost:
+
+```sh
+ccx way --preset mine --yes --check "<your test command>" "change x to 2"
+```
+
+`--check` is run by the build stage and again by ccx after it, and once more after the docs stage. The answer has
+the pipeline's id (`w-...`), one line per stage run (who, the model that really ran, the result, the cost) and the
+total.
+
+## Stop it, and go on later
+
+```sh
+ccx stop w-<id>
+ccx resume w-<id>
+```
+
+`ccx stop w-<id>` stops the stage running now and starts no further stage. `ccx resume w-<id>` goes on from there:
+the stages that passed are not run again and not paid for again; a stage cut off in its run continues that run's
+conversation. This works after Ctrl+C, a closed window or a killed process too. Before going on it compares the
+folder with how the pipeline left it; if a file, HEAD or the branch changed (a commit you made counts, and is said as
+one), or a stage still to come would now be done by someone else, it lists that and runs nothing ($0). After looking:
+
+```sh
+ccx resume w-<id> --yes
+```
+
+With `--check`, the check runs first on the folder as it is now; if it fails, nothing goes on. A stage stopped by a
+usage limit says when the limit resets; ccx does not wait and does not hand the stage to anyone else. A pipeline that
+ended on a result (the review still found problems after the fix round, a plan with no step) is not resumed: it
+would end the same way. Only one ccx runs a pipeline at a time.
+
+## A spending cap
+
+```sh
+ccx config set run.max_usd 2
+```
+
+`[run] max_usd` (0 = no cap) is the whole pipeline's cap in API-equivalent dollars, looked at before each stage; a
+stage that has started runs to its end, so the total can go over by one stage. The cap is kept with the pipeline: a
+resume uses it and counts what was already spent. Stopped at the cap, it goes on only with a higher one:
+
+```sh
+ccx resume w-<id> --max-usd 5
+```
+
+An attempt with no known price is said as unknown, never as $0, and the cap cannot hold that part back.
+
+## What the docs stage cannot see
+
+It starts only after every stage before it passed, and may change only the files its `paths` allow. ccx compares
+the whole working tree before and after it; any other file changed stops the pipeline and names the files. Not seen:
+files `.gitignore`d, `.ccx/` and `.git/`, anything outside the repository, uncommitted changes inside a submodule,
+and a file changed and changed back within the stage. A file you edit yourself while it runs counts as its change:
+don't edit the folder while it runs.
+
+## Put it back
+
+The receipt lists `ccx undo` commands in the order to run them (the docs runs first, then the build chain). Look
+first, then apply:
+
+```sh
+ccx undo <run id>
+ccx undo <run id> --apply
+```
+
+New files are moved aside, not deleted. Commits are not undone. Undoing only the docs runs keeps the build's change.
+
+## What is not known
+
+Whether a preset beats one agent with a review, on correctness or cost: no data. The wording a stage cut off in its
+run is sent when it continues has only run against fake CLIs. More detail on each part: the `ccx way --preset`
+items in [features](features.md); every option: [advanced](advanced.md).

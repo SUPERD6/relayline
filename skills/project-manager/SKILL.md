@@ -233,4 +233,9 @@ asking again; only what step 7 lists stops you.
   (`spent_usd` in `ccx q ls --long`).
 
 **Queue or fixed pipeline:** pieces of one job, side by side or one after another, go through the queue as above. A
-fixed chain of stages, each by one vendor (plan → build → review → write), is `ccx way` and its presets (#917).
+fixed chain of stages, each by one vendor (plan → build → review → docs), is `ccx way --preset` (#917,
+experimental, effect Unknown). Use it only when the person has a lineup of their own (a `[presets.<name>]` other than
+the built-in `code` and `full`) and says to use it ("照我的阵容做", "use my lineup"): `ccx way --preset <name> --dry-run
+"<task>"` shows who does each stage (an unknown name lists the configured ones); then the same with `--yes` instead
+of `--dry-run`, which is the person's yes to its cost. Stopped or cut off: `ccx resume w-<id>`, as its receipt says;
+add `--yes` only after the person saw what it lists. No lineup of their own: don't mention it.
