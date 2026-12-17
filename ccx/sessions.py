@@ -24,13 +24,18 @@ class Sessions:
     session_file(session, home=None) -> Path | None: a conversation's file by its id, wherever it is; None = found
         through `events` instead.
     last_turn(path, state_file=None) -> (usage, model, turns) | None: its last request, read from the end of the
-        file (state_file keeps the offset between calls); None = not read this way (no per-turn hint)."""
+        file (state_file keeps the offset between calls); None = not read this way (no per-turn hint).
+    latest_user(path) -> str: the person's last message in that conversation, for a brief that carries their own
+        words (delegate.user_words); None = not read.
+    session_id(path) -> str: the id of the conversation in that file ("" when it cannot be told)."""
     find: Callable
     read: Callable
     events: Callable
     stream_floor: Callable | None = None
     session_file: Callable | None = None
     last_turn: Callable | None = None
+    latest_user: Callable | None = None
+    session_id: Callable | None = None
 
 
 def _load(ref: str | None):

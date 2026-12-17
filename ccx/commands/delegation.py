@@ -817,7 +817,8 @@ def cmd_task(a) -> int:
         to = other(last["to"], load_config(p))
         text = (f"Continue step {nxt['n']} ({nxt['title']}) of a task another agent started and was cut off "
                 f"by its quota. Do not redo finished steps. Look at `git diff` for work already done.\n\n{brief}")
-        if last.get("session_id") and last["to"] in ("claude", "codex"):
+        from .. import sessions
+        if last.get("session_id") and sessions.of(last["to"]) is not None:     # its sessions are read (#1199)
             # what the cut-off session itself had got to, read by code from its session file
             from .memory import transcript_handoff
             got = transcript_handoff(p, root, last["to"], last["session_id"], 3000, use_model=False)

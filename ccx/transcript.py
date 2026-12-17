@@ -371,10 +371,15 @@ def find_session(agent: str, root: Path, exclude: set[str], session: str | None 
     such a compressed file may be the answer: the one named after `session`, else the first of the newest HEAD_TRIES
     whose first line says this folder. The decoder cannot stop after the first line, so each is decoded whole, at most
     FILE_S each and all within the command's budget (begin_decoding); the one picked keeps its lines in memory for
-    read_codex. Files not looked at, or not read, stay in `unread`."""
-    if agent == "codex":
-        return find_codex_session(root, exclude, session, codex_home, since_mtime, unread, compressed)
-    return find_claude_session(root, exclude, session, claude_home)
+    read_codex. Files not looked at, or not read, stay in `unread`.
+    The adapter's `sessions` reader does the finding (#1199 step 4); None for a tool whose sessions ccx cannot read.
+    `codex_home` / `claude_home`: that tool's own folder, as callers have always passed it (one of them is given)."""
+    from . import sessions
+    s = sessions.of(agent)
+    if s is None:
+        return None
+    return s.find(root, exclude, session, home=codex_home or claude_home, since_mtime=since_mtime, unread=unread,
+                  compressed=compressed)
 
 
 def find_codex_session(root: Path, exclude: set[str], session: str | None = None, home: Path | None = None,

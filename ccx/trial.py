@@ -115,12 +115,14 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
           compressed: bool = False, memo: dict | None = None) -> dict:
     """The lead's own usage in a delegated run's window. "unmeasured" says why it could not be read (the lead
     conversation's files gone or unreadable): such a run is shown but left out of the comparison."""
-    from . import learn, usage
+    from . import learn, sessions, usage
     skipped: list = []
     unread: list = []                      # compressed Codex files in the window that were not read in full (#904)
-    evs = (usage.claude_events(start_ts, subs, skipped=skipped, memo=memo) if agent == "claude"
-           else usage.codex_events(start_ts, subs, skipped=skipped, unread=unread, compressed=compressed,
-                                   memo=memo)[0])
+    if sessions.of(agent) is None:         # not read at all (#1199 step 4): said so, never a zero spend
+        return {"tokens": 0, "usd": 0.0, "turns": 0, "unread": unread,
+                "unmeasured": f"{sessions.not_read(agent)}: lead conversation {session}"}
+    evs = sessions.events(agent, start_ts, subs, skipped=skipped, unread=unread, compressed=compressed,
+                          memo=memo)[0]
     why = next((r for d, r in skipped if session and session in str(d)), None)
     if why is None and session and agent == "claude" and not usage.session_files(session):
         why = "files gone"                 # e.g. a temporary scratchpad's conversation, deleted with it

@@ -179,21 +179,19 @@ def _last_turn_claude_whole(transcript: Path) -> tuple[dict, str, int] | None:
 def lead_now(agent: str, session: str | None, home: Path | None = None) -> int | None:
     """Tokens the lead's conversation reads per request right now (its last request), from that conversation's own
     file; None when it can't be found."""
-    if not session:
+    from . import sessions
+    s = sessions.of(agent)                  # its adapter's reader (#1199 step 4); None: not read, so not known
+    if not session or s is None:
         return None
-    if agent == "claude":
-        from .transcript import claude_session_file
-        for f in filter(None, [claude_session_file(session, home)]):
-            got = _last_turn_claude(f)
+    if s.session_file and s.last_turn:      # its file by id, read from the end
+        for f in filter(None, [s.session_file(session, home)]):
+            got = s.last_turn(f)
             if got:
                 return turn_tokens(got[0])
         return None
-    if agent == "codex":
-        from . import usage
-        evs = [e for e in usage.codex_events(time.time() - 6 * 3600, set(), home)[0]
-               if e["session"] == session and e.get("role") == "lead"]
-        return turn_tokens(max(evs, key=lambda e: e["ts"])["usage"]) if evs else None
-    return None
+    evs = [e for e in s.events(time.time() - 6 * 3600, set(), home)[0]
+           if e["session"] == session and e.get("role") == "lead"]
+    return turn_tokens(max(evs, key=lambda e: e["ts"])["usage"]) if evs else None
 
 
 def _in_subagent() -> bool:
@@ -235,15 +233,24 @@ def _count(v) -> int:
     return v if type(v) is int and v > 0 else 1
 
 
+def turn_hint_for(agent: str) -> bool:
+    """The long-conversation hint is for a lead with a per-turn hook (turn_hook) whose last turn ccx reads from its
+    own file (its sessions reader's last_turn); #1199 step 4, was Claude Code by name."""
+    from . import sessions
+    from .agents import NAMES, get
+    s = sessions.of(agent)
+    return agent in NAMES and get(agent).turn_hook and s is not None and s.last_turn is not None
+
+
 def hint(p, agent: str, hook_input: dict, threshold: int = THRESHOLD, every: int = EVERY) -> str:
     """One line for the lead's next turn when its conversation is long; '' otherwise. Per conversation the next one
     comes `every` turns after the first, then after twice that gap each time (state in the hub). Nothing on a machine
     turn, which also leaves the schedule as it was. Advice for the lead only: a ccx sub-agent (CCX_DEPTH > 0)
     gets nothing, since handing over to a fresh conversation is not its call."""
-    from . import learn
-    if agent != "claude" or not hook_input.get("transcript_path") or _in_subagent():
+    from . import learn, sessions
+    if not turn_hint_for(agent) or not hook_input.get("transcript_path") or _in_subagent():
         return ""
-    got = _last_turn_claude(Path(hook_input["transcript_path"]), p.state / "context-turns.json")
+    got = sessions.of(agent).last_turn(Path(hook_input["transcript_path"]), p.state / "context-turns.json")
     if not got:
         return ""
     u, model, turns = got

@@ -380,11 +380,11 @@ def cold_start(w: Wizard, p) -> None:
                  "pitfalls worth keeping? (read only; rules, no model)", default=True):
         return
     from . import memsuggest
-    from .transcript import read_claude, read_codex
+    from . import sessions
     added: list[dict] = []
     for agent, f in recent_sessions():
         try:
-            d = (read_claude if agent == "claude" else read_codex)(f)
+            d = sessions.read(agent, f)
             added += memsuggest.add(p, memsuggest.gather(d, f))
         except Exception:  # noqa: BLE001 — one odd session file must not stop setup
             continue

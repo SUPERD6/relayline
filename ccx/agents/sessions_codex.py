@@ -21,4 +21,14 @@ def _events(since, exclude, home=None, skipped=None, unread=None, compressed=Fal
     return codex_events(since, exclude, home, skipped=skipped, unread=unread, compressed=compressed, memo=memo)
 
 
-SESSIONS = Sessions(find=_find, read=_read, events=_events)
+def _session_id(f):
+    if f.name.endswith(".zst"):               # compressed (#904): its id is the end of its name
+        return f.name.partition(".jsonl")[0][-36:]
+    try:
+        from ..sessionmeta import header
+        return str(header(f).get("id") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+SESSIONS = Sessions(find=_find, read=_read, events=_events, session_id=_session_id)

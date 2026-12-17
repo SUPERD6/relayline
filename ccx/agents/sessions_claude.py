@@ -31,4 +31,10 @@ def _last_turn(path, state_file=None):
     return _last_turn_claude(path, state_file) if state_file is not None else _last_turn_claude(path)
 
 
-SESSIONS = Sessions(find=_find, read=_read, events=_events, session_file=_session_file, last_turn=_last_turn)
+def _latest_user(path):
+    from ..user_words import latest_claude
+    return latest_claude(path)
+
+
+SESSIONS = Sessions(find=_find, read=_read, events=_events, session_file=_session_file, last_turn=_last_turn,
+                    latest_user=_latest_user, session_id=lambda f: f.stem)

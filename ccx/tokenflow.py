@@ -47,7 +47,15 @@ TEXT_MAX = 400                 # one advice line / cause
 BODY_MAX = 1_500_000           # bytes of one /api/tokens answer; above, fewer tasks are sent
 PERIODS = ("today", "7d", "all")
 _SID = re.compile(r"[A-Za-z0-9_-]{1,80}")
-LEAD_AGENTS = {"claude": "claude", "codex": "codex", "anthropic": "claude", "openai": "codex"}
+
+
+def lead_agent(name: str) -> str | None:
+    """A lead whose conversations ccx reads, by its name or its vendor's (a record's caller / caller_vendor);
+    None for anything else (#1199 step 4: was a table of two)."""
+    from . import sessions
+    from .agents import get
+    readable = sessions.readable()
+    return name if name in readable else next((a for a in readable if get(a).vendor == name), None)
 
 
 def clip(s, n: int = LABEL_MAX) -> str:
@@ -418,7 +426,7 @@ class Flow:
         by: dict[tuple, dict] = {}
         for r in runs:
             sid = r.get("lead_session")
-            agent = LEAD_AGENTS.get(str(r.get("caller") or "")) or LEAD_AGENTS.get(str(r.get("caller_vendor") or ""))
+            agent = lead_agent(str(r.get("caller") or "")) or lead_agent(str(r.get("caller_vendor") or ""))
             if not sid or not agent or not _SID.fullmatch(str(sid)):
                 continue
             g = by.setdefault((agent, str(sid)), {"agent": agent, "session": str(sid), "runs": 0, "usd": 0.0,
@@ -430,16 +438,18 @@ class Flow:
 
     # ---- /api/leadcost
     def lead_file(self, agent: str, session: str) -> Path | None:
-        from .transcript import claude_session_file, find_session
-        if agent == "claude":
-            return claude_session_file(session)
-        return find_session("codex", Path("."), set(), session)
+        from . import sessions
+        s = sessions.of(agent)              # its adapter's reader (#1199 step 4)
+        if s is None:
+            return None
+        return s.session_file(session) if s.session_file else s.find(Path("."), set(), session)
 
     def leadcost(self, rows: list[dict], agent: str, session: str) -> dict:
         """One lead conversation: what each turn re-reads, part by part, the cache breaks and their likely cause, and
         the advice: exactly what `ccx lead --breakdown` / `--cache` compute. Only a session the ledger names."""
         from . import leadcost
-        if agent not in ("claude", "codex") or not _SID.fullmatch(session or ""):
+        from . import sessions
+        if sessions.of(agent) is None or not _SID.fullmatch(session or ""):
             raise ValueError("bad lead session")
         if not any(str(r.get("lead_session") or "") == session for r in rows if not r.get("type")):
             raise FileNotFoundError("not a lead session in the ledger")
