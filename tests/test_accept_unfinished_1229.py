@@ -127,6 +127,25 @@ class TestReviewOfPR1252(KilledEnv):
         self.assertEqual(out["unfinished"]["id"], q1, out)
         self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)
 
+    def test_an_approved_piece_can_be_checked_again(self):
+        # its branch is in, with a verdict: elsewhere "already accepted"; here the merge was never checked
+        q1, q2, prev = self.killed(approved=True)
+        head = git(self.work, "rev-parse", "HEAD")
+        out = self.next_accept(q1, "--check", PASS, code=0)
+        self.assertEqual([x["id"] for x in out["accepted"]], [q1], out)
+        self.assertEqual(wq.load(self.work)["items"][q1]["merged"], head)
+        out = self.accept(q2, "--check", PASS)
+        self.assertEqual([x["id"] for x in out["accepted"]], [q2], out)
+
+    def test_the_workbench_says_both_ways_and_where_the_record_is(self):
+        q1, q2, prev = self.killed()
+        out = self.next_accept(q2, "--check", PASS, code=2)
+        from ccx.ui import merge_preview
+        with self.assertRaises(LookupError) as e:
+            merge_preview(Paths(self.hub), ["ccx", "q", "accept", q2, "--cwd", str(self.work)])
+        self.assertIn("choose one", str(e.exception))
+        self.assertIn(out["unfinished"]["record"], str(e.exception))
+
     def test_new_work_in_its_worktree_is_taken_back_with_the_old_merge(self):
         q1, q2, prev = self.killed()
         wt = Path(wq.load(self.work)["items"][q1]["worktree"])

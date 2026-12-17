@@ -1378,9 +1378,13 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   exit 2) and merges nothing on top of it. Its `next` gives both ways on, for you to choose: run `ccx q accept` of that
   piece again (with the same `--check`), which checks the merge as it is and takes it back to `prev` when the check
   fails; or take the merge out yourself with the git lines given. To keep the merge without a check, delete the
-  record file it names. A record that no longer matches (the merge was taken out or reverted, or the piece recorded
-  since) is dropped, with `unfinished_cleared` saying so once. `ccx autonomy merge --apply` does not look at this
-  record yet.
+  record file it names. The record is per branch: an accept into another branch goes on and says in a line
+  (`unfinished_elsewhere`) that one is left there; the commands name the branch to switch back to. When that branch has
+  commits after the merge, a failing check cannot take it back by itself, and `next` says so; the record then stays.
+  A verdict given before the accept (`ccx q done --ok 1`) does not settle it: only `merged` in the queue does. A
+  record that no longer matches (the merge was taken out or reverted, the piece recorded as merged since, the branch
+  gone) is dropped, with `unfinished_cleared` saying so once. The workbench's Merge button shows the same `next`.
+  `ccx autonomy merge --apply` does not look at this record yet (#1254).
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.

@@ -1,13 +1,17 @@
 """#1229: a `ccx q accept` cut off (killed, window closed, power gone) between its merge and its last record leaves the
 merge on the project's branch, unchecked and unrecorded. Right before each merge, accept writes down which piece it
-lands and where the branch was (one small file next to its merge lock, autonomy.landing); when that piece's outcome is
-recorded, the file goes. A file still there at the next accept means the one that wrote it never finished: that
-accept stops and says so, with the two ways on, and the person chooses. Nothing here changes a branch.
-A record that no longer matches (the merge is out of the branch, its changes were reverted, the piece was recorded
-since, the branch is gone, the file cannot be read) is dropped with a note; deleting the file always lets accepts
-through again, and the stop says where it is."""
+lands, into which branch, and where that branch was (one small file per branch, next to its merge lock,
+autonomy.landing); when that piece's outcome is recorded, the file goes. A file still there at the next accept means
+the one that wrote it never finished: an accept into that branch stops and says so, with the two ways on, and the
+person chooses; an accept into another branch goes on and says in a line that the other branch has one. Nothing here
+changes a branch.
+A record goes only once its merge is settled: the queue recorded the piece as merged (`merged`, not a verdict: a piece
+given `ccx q done --ok 1` before its accept is exactly the kind that gets cut off), or the merge is out of the branch
+(taken back, reverted), or the branch is gone, or the file cannot be read. Then it is dropped with a note; deleting the
+file always lets accepts through again, and the stop says where it is."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -16,18 +20,23 @@ from pathlib import Path
 from . import autonomy
 
 
-def record_file(p, top: Path) -> Path:
-    """Next to the merge lock of `top` (the same key): one record per working tree."""
-    return p.state / (autonomy._landing_name(top).removesuffix(".lock") + ".open.json")
+def _stem(top: Path) -> str:
+    return autonomy._landing_name(top).removesuffix(".lock")
+
+
+def record_file(p, top: Path, ref: str) -> Path:
+    """Next to the merge lock of `top` (the same key), one per branch (`ref`, the full name)."""
+    return p.state / f"{_stem(top)}-{hashlib.sha256(ref.encode('utf-8')).hexdigest()[:8]}.open.json"
 
 
 def begin(p, top: Path, about: dict) -> Path | None:
-    """Written right before the merge (`about`: id, run, branch, into, ref, prev, sha, check, what); None when it
-    cannot be written: the accept goes on as before this record."""
-    f = record_file(p, top)
+    """Written right before the merge (`about`: id, run, branch, into, ref, prev, sha, check, what, and `head` when an
+    earlier merge of this piece is under it); None when it cannot be written: the accept goes on as before."""
+    f = record_file(p, top, about["ref"])
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(json.dumps({**about, "head": None, "pid": os.getpid(), "since": time.time()}), encoding="utf-8")
+        f.write_text(json.dumps({"head": None, **about, "pid": os.getpid(), "since": time.time()}),
+                     encoding="utf-8")
     except OSError:
         return None
     return f
@@ -41,46 +50,73 @@ def merged(f: Path | None, head: str) -> None:
         rec = json.loads(f.read_text(encoding="utf-8"))
         f.write_text(json.dumps({**rec, "head": head}), encoding="utf-8")
     except (OSError, ValueError, TypeError):
-        pass                      # look() finds the merge from `prev` and `sha` as well
+        pass                      # _judge() finds the merge from `prev` and `sha` as well
 
 
-def drop(p, top: Path) -> None:
+def drop(p, top: Path, ref: str) -> None:
+    _unlink(record_file(p, top, ref))
+
+
+def _unlink(f: Path) -> None:
     try:
-        record_file(p, top).unlink()
+        f.unlink()
     except OSError:
         pass
 
 
-def look(p, root: Path, top: Path, items: dict, clear: bool) -> tuple[dict | None, str | None]:
-    """(what a cut-off accept left, when its merge is still in the branch and the queue has not recorded it; why an
-    old record was dropped, when one was there that no longer matches). Only `clear` (a real accept, which holds the
-    merge lock) deletes such a record; a dry run only looks."""
-    from .accept import _came_in, _taken_out
-    f = record_file(p, top)
-    if not f.exists():
-        return None, None
+def look(p, root: Path, top: Path, items: dict, ref: str, clear: bool) -> tuple[dict | None, str | None, str | None]:
+    """(what a cut-off accept into `ref` left, when its merge is still in that branch and the queue has not recorded it;
+    why old records were dropped, when some no longer match; a line about such a merge in another branch). Only `clear`
+    (a real accept, which holds the merge lock) deletes a record; a dry run only looks."""
+    cut, cleared, elsewhere = None, [], []
+    for f in sorted(p.state.glob(f"{_stem(top)}-*.open.json")) if p.state.is_dir() else []:
+        found, why = _judge(p, root, top, f, items)
+        if found is None:
+            if clear:
+                _unlink(f)
+                cleared.append(why)
+        elif found["ref"] == ref:
+            cut = found
+        else:
+            elsewhere.append(found["elsewhere"])
+    return cut, "; ".join(cleared) or None, "; ".join(elsewhere) or None
 
-    def gone(why: str) -> tuple[None, str | None]:
-        if not clear:
-            return None, None
-        drop(p, top)
+
+def settle(p, root: Path, top: Path, cut: dict, items: dict) -> bool:
+    """After this piece was accepted again: is its cut-off merge still unsettled (the record stays then)? Else the
+    record goes."""
+    f = Path(cut["record"])
+    found, _ = _judge(p, root, top, f, items)
+    if found is None:
+        _unlink(f)
+    return found is not None
+
+
+def _judge(p, root: Path, top: Path, f: Path, items: dict) -> tuple[dict | None, str]:
+    """(what the record `f` says is unsettled, None when it does not hold any more; why not)."""
+    from .accept import _came_in, _taken_out
+    who = "a piece"
+
+    def gone(why: str) -> tuple[None, str]:
         return None, (f"an older accept of {who} had been cut off, but {why}: its record was dropped "
                       "(之前有一次验收中途断了，但它的记录已经对不上，已删掉)")
-    who = "a piece"
     try:
         rec = json.loads(f.read_text(encoding="utf-8"))
         i, ref, prev, sha = (str(rec[k]) for k in ("id", "ref", "prev", "sha"))
+    except FileNotFoundError:
+        return None, ""
     except (OSError, ValueError, TypeError, KeyError):
         return gone(f"its record {f} cannot be read")
     who = i
     it = items.get(i)
     if not it:
         return gone(f"{i} is not in the queue any more")
-    if it.get("merged") or it.get("verdict") is True:
-        return gone(f"{i} was recorded as accepted since")
+    if it.get("merged"):                       # a verdict alone is not a merge: `q done --ok 1` comes before accept
+        return gone(f"{i} was recorded as merged since")
+    branch = ref.removeprefix("refs/heads/")
     rc, tip = autonomy._git(root, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}")
     if rc != 0 or not tip:
-        return gone(f"the branch {autonomy.shown(ref.removeprefix('refs/heads/'))} is not there any more")
+        return gone(f"the branch {autonomy.shown(branch)} is not there any more")
     head = rec.get("head")
     if not head and autonomy._git(root, "merge-base", "--is-ancestor", sha, tip)[0] == 0:
         base, work = _came_in(root, sha, tip)
@@ -90,22 +126,32 @@ def look(p, root: Path, top: Path, items: dict, clear: bool) -> tuple[dict | Non
     head = str(head)
     if _taken_out(p, root, it, sha, tip):
         return gone("its changes are not all in the branch now (reverted, maybe)")
-    branch = ref.removeprefix("refs/heads/")
+    name = autonomy.shown(branch)
     since = rec.get("since")
     when = time.strftime(" at %H:%M:%S on %Y-%m-%d", time.localtime(float(since))) if isinstance(
         since, (int, float)) else ""
     check = rec.get("check")
     again = f"`ccx q accept {i}`" + (f" with the same check as before (it was running: {check})" if check else "")
-    why = (f"the accept of {i} that began{when} was cut off after merging it into {autonomy.shown(branch)} "
+    g = f'git -C "{top}"'
+    switch = (f"with the project on {name} (项目在 {name} 上；不在就先切回去: `{g} switch --no-guess {branch}`)"
+              if autonomy.plain_name(branch) else f"with the project on {name} (项目先切回 {name})")
+    if tip == head:
+        after = (f"when it fails the merge is taken back to {prev} "
+                 "(接着检查：通过就记为已验收，不通过就撤回)")
+    else:
+        after = (f"{name} has commits after that merge, so a failing check cannot take it back by itself: take it out "
+                 "yourself then, with line 1 below (合并之后分支上又有了提交，检查不过时没法自动撤回，要用下面第一行自己撤)")
+    why = (f"the accept of {i} that began{when} was cut off after merging it into {name} "
            f"(merge {head[:12]}, on top of {prev[:12]}) and before its joint check and records were done: that merge "
-           "is in the branch, not checked and not recorded, and nothing is merged on top of it until you settle it "
+           f"is in {name}, not checked and not recorded, and nothing is merged on top of it until you settle it "
            "(上一次验收在合并之后、检查和记账完成之前中断了：这次合并留在分支上，没检查、没记账；在你处理之前不往上叠)")
-    nxt = (f"choose one (二选一，由你决定): 1) check it now: {again}; when the check passes it is recorded as accepted, "
-           f"when it fails the merge is taken back to {prev} (接着检查：通过就记为已验收，不通过就撤回). "
-           f"2) take it back yourself (撤回): " + autonomy.way_back(top, branch, head, prev)
+    nxt = (f"choose one (二选一，由你决定): 1) check it now, {switch}: {again}; when the check passes it is recorded as "
+           f"accepted; {after}. 2) take it back yourself (撤回): " + autonomy.way_back(top, branch, head, prev)
            + f"\n# then accept the others again. If the merge is to stay as it is without a check, delete the record "
-             f"{f} instead; the next accept then goes on on top of it (要原样保留、不检查，就删掉这个记录文件，"
-             "下一次验收会接着往上合)")
-    return {"id": i, "run": rec.get("run"), "into": autonomy.shown(branch), "prev": prev, "head": head,
-            "record": str(f), "why": why, "next": nxt}, None
-
+             f"{f} instead; the next accept into {name} then goes on on top of it (要原样保留、不检查，就删掉这个记录"
+             "文件，下一次验收会接着往上合)")
+    other = (f"{name} has a merge of {i} ({head[:12]}) from an accept that was cut off, not checked and not recorded: "
+             f"an accept into {name} stops until it is settled, and says how (那个分支上有一次没检查完的合并；"
+             f"往 {name} 验收时会停下并说明怎么处理). Record: {f}")
+    return {"id": i, "run": rec.get("run"), "into": name, "ref": ref, "prev": prev, "head": head, "sha": sha,
+            "record": str(f), "why": why, "next": nxt, "elsewhere": other}, ""
