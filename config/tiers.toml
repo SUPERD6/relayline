@@ -33,12 +33,19 @@ enabled = false
 [roles]
 
 # Experimental, effect Unknown (#917): fixed pipelines for `ccx way --preset NAME`: --dry-run shows who does each
-# stage, --yes runs them in order (a docs stage does not run yet). Shape: [plan] -> build -> [review] -> [docs], each at most once. A stage has `kind`, and optionally
+# stage, --yes runs them in order. Shape: [plan] -> build -> [review] -> [docs], each at most once. A stage has `kind`, and optionally
 # `use` ("agent:model:effort", or a list of choices tried in order), `note`, and on docs `paths`. Without `use` a
 # stage takes the [roles] entry of its name, else build = another vendor than the lead, the rest = the lead's agent.
+# The docs stage starts only after every stage before it passed, and may change documentation files only: by default
+# *.md, *.rst, *.adoc (not .txt); `paths` replaces that list (paths from the repository root, fnmatch, `*` goes
+# across `/`, a pattern without `/` matches the file name; case does not count on Windows). Any other file changed,
+# added, deleted or renamed stops the pipeline (undo it with `ccx undo <docs run id> --apply`).
 # A preset of the same name in <hub>/ccx/tiers.toml replaces the built-in one.
-# 实验性，效果未知（#917）：`ccx way --preset 名字` 用的固定流水线：--dry-run 看每段是谁，--yes 按顺序跑（docs 段还不能跑）。段的组成和顺序固定为
+# 实验性，效果未知（#917）：`ccx way --preset 名字` 用的固定流水线：--dry-run 看每段是谁，--yes 按顺序跑。段的组成和顺序固定为
 # [plan] → build → [review] → [docs]。不写 use 时用 [roles] 里同名的角色，再没有则 build 用另一家、其余用主导那家。
+# docs 段在前面各段都通过后才启动，只能改文档：默认 *.md、*.rst、*.adoc（不含 .txt），写 paths 换掉整张清单（仓库根起的相对路径，
+# fnmatch 通配，`*` 跨 `/`，不带 `/` 的只比文件名；Windows 上不分大小写）。改、增、删、改名了清单外的文件就停下（用
+# `ccx undo <docs 段的 run id> --apply` 撤销）。
 # 例 / example:
 # [presets.mine]
 # stages = [{ kind = "plan", use = "claude:opus:high" }, { kind = "build", use = "codex:gpt-6.1-sol:medium" },
