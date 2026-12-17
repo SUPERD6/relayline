@@ -686,7 +686,7 @@ def _undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
     return False, {"undone": float(ts), **({"undo_left": left} if left else {})}
 
 
-UNDO_LISTS = ("not_undone", "not_moved", "not_restored", "new_left", "left_untracked")    # what undone.json says was not taken back
+UNDO_LISTS = ("not_undone", "not_moved", "not_restored", "new_left", "left_untracked", "left_ignored")    # what undone.json says was not taken back
 UNDO_LIST_MAX = 30                 # files named in the page's undo confirm box and partial-undo note
 
 
@@ -734,6 +734,12 @@ def undo_preview(p: Paths, run_id: str) -> dict:
         more = f" and {len(left) - 5} more" if len(left) > 5 else ""
         raise LookupError(f"undo would leave files that appeared or changed after the run as they are "
                           f"({', '.join(left[:5])}{more}). `ccx undo {run_id}` in a terminal lists everything first")
+    ignored = dry.get("left_ignored") or []
+    if ignored:                               # #1222: the confirm box has no place to say what stays: terminal
+        more = f" and {len(ignored) - 5} more" if len(ignored) > 5 else ""
+        raise LookupError("undo would leave files as they are that git ignored when the run started (or that cannot "
+                          f"be told), because the run changed a .gitignore ({', '.join(ignored[:5])}{more}). "
+                          f"`ccx undo {run_id}` in a terminal lists everything first")
     only_index = [x for x in dry.get("unstage") or [] if x not in dry["move_aside"] and x not in (dry.get("aliases") or {})]
     if only_index:                            # #896: the confirm box lists files put back or moved, not these
         raise LookupError(f"undo would also take files out of the git index that it neither puts back nor moves "

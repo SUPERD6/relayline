@@ -146,7 +146,11 @@ def test_a_repo_with_commits_is_read_as_before(repo):
 
 def test_the_review_brief_says_what_the_check_could_not_do():
     hit = {"file": "a.py", "line": 2, "func": "f", "name": "nowhere"}
-    before = review.nck.brief_note({"hits": [hit]}) if hasattr(review, "nck") else namecheck.brief_note({"hits": [hit]})
+    # a run with nothing the check could not do reads exactly as it did before #1232 (the old line compared the
+    # function with itself, so it could not fail); #1237
+    before = ("\nA static check (`ccx namecheck`, weak evidence: confirm by reading the code) found names that no scope "
+              "defines in the changed functions:\n- a.py:2 f() uses undefined name 'nowhere'\n")
+    assert namecheck.brief_note({"hits": [hit]}) == before
     assert namecheck.brief_note({"hits": [hit], "files": 1}) == before
     assert namecheck.brief_note({"hits": [], "files": 1, "not_checked": ["m.py: star import"]}) == ""
     assert namecheck.brief_note({"hits": [], "files": 0, "skipped": "no undo snapshot (not a git repo?)"}) == ""
