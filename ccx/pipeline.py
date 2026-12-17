@@ -1298,7 +1298,10 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         rec["check"] = {**chk, "by": "the pipeline, after the docs stage"}
         said = ("stopped" if chk.get("stopped") else "broken" if chk.get("broken") else
                 "passed" if chk.get("passed") else "failed")
+        if "kind_before_check" in rec:          # this check failed before: now this result counts, not that one (#1305)
+            rec["kind"] = rec.pop("kind_before_check")
         if said in ("broken", "failed") and rec.get("kind") in (None, "ok", "no_changes"):
+            rec["kind_before_check"] = rec.get("kind")
             rec["kind"] = "check_broken" if said == "broken" else "check_failed"
         _save_record(p, rec)
         row = row_of("docs")
@@ -1308,7 +1311,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         elif nothing_changed(rec):
             say_nothing("docs")
         else:
-            row["headline"] = receipt_headline(compact(as_judged(rec), cfg))
+            judged = compact(as_judged(rec), cfg)
+            row["headline"], row["ok"] = receipt_headline(judged), judged["ok"]
         undo = (f"See what the docs stage changed with `ccx undo {rec.get('run_id')}` and put it back with "
                 f"`ccx undo {rec.get('run_id')} --apply`")
         if said == "stopped":       # the docs stage stays done: `ccx resume` runs only this check again

@@ -555,6 +555,44 @@ class TestStopRequests(Unit):
         self.assertEqual((out["state"], out["stopped_at"]), ("failed", "docs"), out.get("why"))
         self.nothing_to_change(self.resume(out["pipeline"]))              # now it can
 
+    def test_the_same_without_a_check(self):                                                        # #1305
+        self.act["docs"] = lambda n, rec, req: rec.update(kind="no_changes", no_changes=True)
+        with mock.patch.object(pipeline, "changes", lambda *a: None):
+            out = self.go(("build", "docs"))
+        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "docs"), out.get("why"))
+        out = self.resume(out["pipeline"])
+        row = out["stages"][-1]
+        self.assertEqual((out["state"], row["headline"], row["ok"]), ("done", "NOTHING_TO_CHANGE", True), out.get("why"))
+
+    def failed_then_passed(self):
+        """The check after the docs stage fails; what it looks for is put right outside the tree; `ccx resume`."""
+        good, script = self.root / "good", self.root / "chk.py"
+        script.write_text(f"import pathlib, sys\nsys.exit(0 if pathlib.Path({str(good)!r}).exists() else 1)\n",
+                          encoding="utf-8")
+        out = self.go(("build", "docs"), check=f'"{sys.executable}" "{script}"')
+        row = out["stages"][-1]
+        self.assertEqual((out["state"], row["headline"], row["ok"]), ("failed", "CHECK_FAILED", False), out.get("why"))
+        again = self.resume(out["pipeline"])                # still failing: what the run itself was is not lost
+        self.assertEqual(again["stages"][-1]["headline"], "CHECK_FAILED")
+        good.write_text("x", encoding="utf-8")
+        out = self.resume(out["pipeline"])
+        rec = json.loads((self.p.runs / out["stages"][-1]["run_id"] / "run.json").read_text(encoding="utf-8"))
+        return out, rec
+
+    def test_docs_with_nothing_to_change_whose_check_failed_once_is_no_failure_when_it_passes(self):  # #1305
+        self.act["docs"] = lambda n, rec, req: rec.update(kind="no_changes", no_changes=True)
+        out, rec = self.failed_then_passed()
+        self.nothing_to_change(out)
+        self.assertEqual((rec["kind"], rec["check"]["passed"]), ("no_changes", True))
+
+    def test_docs_whose_check_failed_once_is_no_failure_when_it_passes(self):                         # #1305
+        self.act["docs"] = lambda n, rec, req: (self.cwd / "README.md").write_text("x is 2", encoding="utf-8") and None
+        out, rec = self.failed_then_passed()
+        row = out["stages"][-1]
+        self.assertEqual((out["state"], row["check"], row["ok"]), ("done", "passed", True), out.get("why"))
+        self.assertNotIn(row["headline"], ("CHECK_FAILED", "FAILED", "NOTHING_TO_CHANGE"))
+        self.assertEqual(rec["kind"], "ok")
+
     def test_docs_continued_with_nothing_more_to_change_is_no_failure_after_the_check(self):         # #1265, #1305
         def docs(n, rec, req):
             if n == 1:

@@ -1,1 +1,3 @@
-- `ccx way --preset` 带 `--check` 时，文档段没什么要改不再显示成 `FAILED`，而是 `NOTHING_TO_CHANGE`（#1305，真实运行里看到）。
+- `ccx way --preset` with `--check`: a docs stage that had nothing to change is shown as `NOTHING_TO_CHANGE`, no
+  longer as `FAILED`, also after `ccx resume`; a docs stage whose check failed once no longer stays
+  `CHECK_FAILED` when the check passes on `ccx resume` (#1305).
