@@ -222,7 +222,7 @@ def _start_matches(recorded, now: str | None) -> bool | None:
     old, new = recorded.split(":"), now.split(":")
     if old[0] != new[0]:
         return None
-    if old[0] == "nt":
+    if old[0] in ("nt", "mac"):
         return recorded == now
     if old[0] == "linux" and len(old) == 5 and len(new) == 5:
         if old[1] != new[1]:
@@ -240,7 +240,7 @@ def left_running(rec: dict, run_dir: Path) -> tuple[int, bool] | None:
     ccx gone, or that someone other than the run's own ccx closed (the sweep, `ccx stop`): a run that closed itself
     waited for its sub-agent. Only the recorded process counts, never one found by name.
     sure: the record kept its start (`pid_start`) and the process holding the number now has that start (#1045): it is
-    the sub-agent, and `ccx stop` may end it. Not sure (a record without it, macOS, which has no reader): the number only
+    the sub-agent, and `ccx stop` may end it. Not sure (a record without it, or one that cannot be read): the number only
     still looks like the sub-agent (Windows: the same program; POSIX: the leader of its own process group, as
     start_new_session made it), so a resume is refused and the person is asked to look, but nothing is ended. Never
     guessed: process 1, this process, its parent, or a record older than SWEEP_DAYS."""

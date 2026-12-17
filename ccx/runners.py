@@ -761,9 +761,28 @@ def _linux_start(pid: int) -> str | None:
     return f"linux:{boot}:{ns}:{tns}:{ticks}"
 
 
+def _mac_start(pid: int) -> str | None:
+    """macOS: `mac:<seconds>.<microseconds>`, when the process started (#1273). The kernel wrote it down then, so a
+    clock changed later does not move it. From libproc's proc_pidinfo, so no `ps` is started and no date text is read.
+    None for a process of another user, an ended one nobody has reaped, and an answer that is not the whole record
+    (struct proc_bsdinfo in <sys/proc_info.h>: 136 bytes, pbi_pid at 12, pbi_start_tvsec and _tvusec at 120)."""
+    import ctypes
+    import struct
+    info = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+    info.restype = ctypes.c_int
+    info.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
+    buf = ctypes.create_string_buffer(136)
+    if info(pid, 3, 0, buf, len(buf)) != len(buf):           # 3: PROC_PIDTBSDINFO
+        return None
+    sec, usec = struct.unpack_from("=QQ", buf.raw, 120)
+    if struct.unpack_from("=I", buf.raw, 12)[0] != pid or not sec or usec >= 1_000_000:
+        return None
+    return f"mac:{sec}.{usec:06d}"
+
+
 def proc_start(pid: int | None) -> str | None:
     """Who this process number is right now, as a short string, or None when that cannot be read (no such process,
-    no permission, a platform without a reader: macOS has none yet). The same process gives the same string for as
+    no permission, a platform without a reader). The same process gives the same string for as
     long as it lives; a process that took the number later gives another one. Run records keep it (`ccx_start`,
     `pid_start`) so that a reused number can be told from the original (#1045)."""
     if not pid:
@@ -773,6 +792,8 @@ def proc_start(pid: int | None) -> str | None:
             return _win_start(int(pid))
         if sys.platform.startswith("linux"):
             return _linux_start(int(pid))
+        if sys.platform == "darwin":
+            return _mac_start(int(pid))
     except Exception:  # noqa: BLE001 — unknown, and unknown always means "still the same"
         return None
     return None
@@ -791,7 +812,7 @@ def same_process(pid: int | None, recorded: str | None) -> bool:
     old, new = str(recorded).split(":"), now.split(":")
     if old[0] != new[0]:
         return True
-    if old[0] == "nt":
+    if old[0] in ("nt", "mac"):
         return recorded == now
     if old[0] == "linux" and len(old) == 5 and len(new) == 5:
         # (boot, pid ns, time ns, ticks); any other length (a draft 4-part format that was never released) is unknown

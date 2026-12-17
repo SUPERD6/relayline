@@ -31,7 +31,7 @@ class TestStopWhileRecordSaysRunning(t13.Base):
 
     def test_a_number_whose_start_cannot_be_checked_is_named_not_ended(self):
         run_id, rec = self.ccx_gone()
-        with mock.patch("ccx.runners.proc_start", return_value=None):      # macOS, or a record that kept no start
+        with mock.patch("ccx.runners.proc_start", return_value=None):      # unreadable, or a record that kept no start
             out = stop.stop(self.p, run_id, 1)
         self.assertFalse(out["killed"], out)
         self.assertTrue(pid_alive(rec["pid"]), "a number ccx could not check was ended")

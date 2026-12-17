@@ -150,7 +150,7 @@ class TestSweep(RecoverEnv):
 
     def _stop_after_ccx_died(self, readable):
         """#1240, #1272: `ccx stop` on a run whose ccx died, the sub-agent still running. readable: its start is read and
-        matches the record, so it is ended; else (macOS has no reader) it is only named. The usage is recorded and the
+        matches the record, so it is ended; else (no reader) it is only named. The usage is recorded and the
         record closed either way. The ccx of start_and_kill_ccx is a process whose reader cannot be patched, so
         the stop runs in this process with proc_start patched (the record's own start is used when this system can read
         one: then the readable case is the real one, as a process)."""
