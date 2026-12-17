@@ -344,7 +344,42 @@ def _first_line(text: str) -> str:
 HANDOFF_WHOLE = 2000      # shorter handoffs are shown whole at session start
 # sections a new lead needs to start; finished "- [x]" items are left out
 HANDOFF_KEEP = ("next", "stopped", "open question", "key file", "note", "rule", "todo", "to-do",
-                "接下来", "下一步", "待办", "停在", "未解决", "问题", "关键文件", "注意", "规则")
+                "接下来", "下一步", "待办", "停在", "未解决", "问题", "关键文件", "注意", "规则",
+                "未决定", "待决定", "undecided", "open decision", "pending decision")   # not yet decided: still open
+
+# What was decided and what must still be obeyed: shown first and kept out of the length cut (a long handoff used
+# to lose its "Decisions" section entirely). English words match whole words, so "disagreed" is not "agreed".
+_FIRST_EN = re.compile(r"\b(?:decisions?|constraints?|must[- ]keep|agreed)\b", re.I)
+_FIRST_ZH = ("决定", "约定", "约束", "必须保留", "已定")
+HANDOFF_FIRST_CAP = 3000  # their own budget (about 750 tokens), apart from `limit`; cut per item, with a note
+# one list item per line: "- x", "* x", "+ x", "1. x", "1) x", "1、x" (also used to number the items, #1258)
+HANDOFF_BULLET = re.compile(r"^(\s*)(?:[-*+]\s+|\d{1,3}(?:[.)]\s+|[、．]\s*))(.*\S)\s*$")
+
+
+def is_first_heading(heading: str) -> bool:
+    """A "## " heading of a decision / constraint / must-keep section; "not decided yet" ones are open questions."""
+    low = heading.lower()
+    if any(k in low for k in HANDOFF_KEEP[-5:]):
+        return False
+    return bool(_FIRST_EN.search(heading)) or any(k in heading for k in _FIRST_ZH)
+
+
+def handoff_entries(lines: list[str]) -> list[str]:
+    """The entries of a section: a top-level list item with the lines under it, or a paragraph (text between
+    blank lines) that is not a list. This is the unit the summary cuts by, never in the middle of one."""
+    out: list[str] = []
+    fresh = True                                    # the next text line starts a new entry (after a blank line)
+    for line in lines:
+        if not line.strip():
+            fresh = True
+            continue
+        top = HANDOFF_BULLET.match(line) and not line.startswith((" ", "\t"))
+        if top or fresh or not out:
+            out.append(line)
+        else:
+            out[-1] += "\n" + line
+        fresh = False
+    return [e.rstrip() for e in out]
 
 
 def _handoff_summary(text: str, limit: int = 2500) -> str:
@@ -353,7 +388,8 @@ def _handoff_summary(text: str, limit: int = 2500) -> str:
         if line.startswith("# ") and not title:
             title = line
         elif line.startswith("## "):
-            cur = line if any(k in line.lower() for k in HANDOFF_KEEP) else None
+            low = line.lower()
+            cur = line if any(k in low for k in HANDOFF_KEEP) or is_first_heading(line) else None
             if cur:
                 keep.append(["", cur])
             skip_item = False
@@ -367,5 +403,58 @@ def _handoff_summary(text: str, limit: int = 2500) -> str:
             keep[-1].append(line)
     if not keep:
         return text[:limit]
-    out = "\n".join([title, *("\n".join(sec).rstrip() for sec in keep)]).strip()
-    return out if len(out) <= limit else out[:limit] + "\n…"
+    is_first = [is_first_heading(s[1]) for s in keep]
+    first = [s for s, f in zip(keep, is_first) if f]
+    if not first:                                # nothing to put first: the output is exactly what it always was
+        out = "\n".join([title, *("\n".join(sec).rstrip() for sec in keep)]).strip()
+        return out if len(out) <= limit else out[:limit] + "\n…"
+    rest = [s for s, f in zip(keep, is_first) if not f]
+    # two separate budgets: the other sections get `limit` exactly as before, the decisions their own
+    first_out, hidden, partial = _first_part(first)
+    parts, notes = ([title] if title else []) + [first_out], []
+    if hidden:
+        notes.append(f"{hidden} more decision/constraint item(s) not shown")
+    if partial:
+        notes.append(f"{partial} decision/constraint item(s) shown only in part")
+    if rest:
+        rest_out = "\n".join([title, *("\n".join(sec).rstrip() for sec in rest)]).strip()
+        if len(rest_out) > limit:
+            rest_out = rest_out[:limit] + "\n…"
+            lines_shown = set(rest_out.splitlines())
+            gone = [s[1].lstrip("# ").strip() for s in rest if s[1] not in lines_shown]
+            notes.append("other sections were cut" + (f" (not shown: {', '.join(gone)})" if gone else ""))
+        parts.append(rest_out[len(title):].lstrip("\n") if title and rest_out.startswith(title) else rest_out)
+    out = "\n".join(p for p in parts if p).strip()
+    return out + (f"\n\n[{'; '.join(notes)}: read the full handoff]" if notes else "")
+
+
+def _first_part(first: list) -> tuple[str, int, int]:
+    """The decision / constraint sections within HANDOFF_FIRST_CAP characters, cut per entry: every section gets an
+    equal share first (its first entry always shows, cut short if it alone is longer than the share), then what is
+    left goes to whichever section has more. Returns the text, the entries left out and the ones cut short."""
+    secs = [handoff_entries(s[2:]) for s in first]
+    share = HANDOFF_FIRST_CAP // len(first)
+    taken, partial = [0] * len(secs), set()
+    used = [0] * len(secs)
+    for i, ents in enumerate(secs):                       # round 1: each section's own share
+        while taken[i] < len(ents):
+            n = len(ents[taken[i]]) + 1
+            if used[i] + n > share and taken[i]:
+                break
+            if n > share:                                 # one entry longer than the whole share
+                partial.add((i, taken[i]))
+                n = share
+            used[i] += n
+            taken[i] += 1
+    spare = HANDOFF_FIRST_CAP - sum(used)
+    for i, ents in enumerate(secs):                       # round 2: leftovers, in file order
+        while taken[i] < len(ents) and len(ents[taken[i]]) + 1 <= spare:
+            spare -= len(ents[taken[i]]) + 1
+            taken[i] += 1
+    out = []
+    for i, (sec, ents) in enumerate(zip(first, secs)):
+        body = [ents[k][:share].rstrip() + " …" if (i, k) in partial else ents[k] for k in range(taken[i])]
+        out.append("\n".join([sec[1], *body]))
+    return "\n".join(out).strip(), sum(len(e) - t for e, t in zip(secs, taken)), len(partial)
+
+

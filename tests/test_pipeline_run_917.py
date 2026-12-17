@@ -107,9 +107,10 @@ class TestRun(Base):
                                                                            "REVIEW_ISSUES"))
         self.assertIn("after one fix round", out["why"])
         self.assertEqual(len(self.runs()), 5)
-        self.assertIn("Going on from here is not built yet", out["next"])
-        self.assertNotIn("ccx undo", out["next"])
-        self.assertNotIn("ccx resume", out["next"])
+        # #917 PR E: a result, not an interruption, so no `ccx resume`; the fix round undoes its chain (the build) too
+        self.assertIn("That is a result, not an interruption", out["next"])
+        self.assertNotIn("resume", out)
+        self.assertEqual(out["undo"], [f"ccx undo {out['stages'][3]['run_id']} --apply"])
 
     def test_a_failed_check_stops_before_the_review(self):
         out = self.go("--check", f'"{sys.executable}" -c "raise SystemExit(1)"', "change x to 2", code=1)
