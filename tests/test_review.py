@@ -815,6 +815,7 @@ class TestReviewRun(Env):
         self.assertIn("1. [must] a.py:3", issues)
         self.assertIn("off by one in the loop", issues)
         fix = fix.split("## Checks", 1)[0]
+        self.assertIn("<<<ccx-ref ", fix)
         self.assertIn("-x = 2", fix)                                       # only what the fix round changed
         self.assertIn("+x = 3", fix)
         self.assertIn("-y = 1", fix)                                       # a new file the first run made, too

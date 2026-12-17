@@ -273,6 +273,12 @@ def test_same_model_is_the_name_its_dated_build_or_a_known_alias():
     assert pipeline.same_model("gpt-6.1-sol", "gpt-6.1-sol") is True
     assert pipeline.same_model("gpt-6.1", "gpt-6.1-sol") is False
     assert pipeline.same_model("gpt-6.1-sol", "gpt-6.1") is False
+    assert pipeline.same_model("opus[1m]", "claude-opus-5-5[1m]", claude) is True
+    assert pipeline.same_model("claude-opus-5-5", "us.anthropic.claude-opus-5-5-20261201-v1:0") is True
+    assert pipeline.same_model("claude-opus-5-5", "anthropic/claude-opus-5-5") is True
+    assert pipeline.same_model("claude-opus-5-5", "us.anthropic.claude-sonnet-5-5-v1:0") is False
+    assert pipeline.same_model("opusplan", "claude-sonnet-5-5", claude) is None        # it switches: not checked
+    assert pipeline.same_model("gpt-6.1", "openai/gpt-6.1-sol") is False
     assert pipeline.same_model("sonnet", None) is None
 
 
@@ -348,4 +354,26 @@ def test_an_error_on_the_way_writes_the_receipt_then_is_raised():
         saved = json.loads(next((Path(tmp) / "hub").rglob("pipeline.json")).read_text(encoding="utf-8"))
     assert (saved["state"], saved["stopped_at"], saved["headline"]) == ("failed", "build", "FAILED")
     assert [s["stage"] for s in saved["stages"]] == ["plan"] and "RuntimeError: boom" in saved["why"]
-    assert saved["usd"] == 0.01
+    assert (saved["usd"], saved["missing_cost_n"]) == (0.01, 1)        # the build's own spend is not known
+    assert saved["cost"].startswith("at least $0.0100")
+
+
+def test_a_receipt_that_cannot_be_written_does_not_hide_the_error(monkeypatch):
+    def broken(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(pipeline, "_finish", broken)
+    with tempfile.TemporaryDirectory() as tmp:
+        with pytest.raises(KeyboardInterrupt):
+            _run(tmp, "build", **{"raise": KeyboardInterrupt()})
+
+
+def test_a_model_switching_alias_is_said_to_be_not_checkable():
+    with tempfile.TemporaryDirectory() as tmp:
+        cwd = Path(tmp)
+        lineup = pipeline.Lineup("t", cwd, "codex", (pipeline.Seat("build", "write", "T2", "test", "claude", "opusplan",
+                                                                    "low"),), (), ())
+        out = pipeline.run(Paths(cwd / "hub"), {}, lineup, "change x", runner=lambda **req: _record(
+            "build", cwd, actual_model="claude-sonnet-5-5", stop_requested=True))
+    row = out["stages"][0]
+    assert "model_mismatch" not in row and row["model_check"].startswith("cannot be checked")
+    assert "(not checkable)" in pipeline.receipt_lines(out)[1]
