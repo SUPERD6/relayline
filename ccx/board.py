@@ -21,8 +21,18 @@ from pathlib import Path
 
 from . import ghpriv, hooktimeout, ledger, memory, printed
 
-VENDORS = ("claude", "codex", "deepseek")
 ALIASES = {"dsh": "deepseek", "deepseek-codex": "deepseek", "human": "user", "person": "user"}
+
+
+def _vendors() -> tuple[str, ...]:
+    """Who writes and reads on the board: every tool that can lead (`can_lead` in its adapter, so it has open
+    sessions), by its board name (dsh = deepseek), sorted. Today claude, codex, deepseek, as spelled out before
+    #1199; a new tool that can lead joins by its adapter alone."""
+    from .agents import leads
+    return tuple(sorted({ALIASES.get(n, n) for n in leads()}))
+
+
+VENDORS = _vendors()
 MARK = "[ccx board"                 # starts every message ccx pushes into a session: such a turn is not a person's
 MAX_MACHINE = 6                     # machine messages in a row in one thread before a person must speak
 TURN_CHARS = 1200                   # ~300 tokens: what one turn may spend on the board and the shared document

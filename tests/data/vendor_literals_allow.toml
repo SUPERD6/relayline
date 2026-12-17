@@ -556,12 +556,6 @@ kind = "later"
 why = "ability rows are kept under these tool names (the seed file's keys); could be made from each adapter's vendor, which changes the stored keys (the lead schedules it into #1199 step 4)"
 
 [[allow]]
-file = "ccx/board.py"
-code = '''('claude', 'codex', 'deepseek')'''
-kind = "later"
-why = "the board's readers and writers by vendor; a new tool that can lead would need its vendor here (no tool other than these leads today)"
-
-[[allow]]
 file = "ccx/pipeline.py"
 code = ''''gemini' in ' '.join((s.agent, s.problem, *s.skipped))'''
 kind = "later"
@@ -618,12 +612,6 @@ code = '''agent == 'dsh''''
 kind = "own"
 why = "as above: the dsh desktop app's archivedSessionIds"
 count = 2
-
-[[allow]]
-file = "ccx/commands/board.py"
-code = '''['claude', 'codex', 'deepseek', 'dsh']'''
-kind = "step4"
-why = "`ccx peek` reads that tool's open session; its choices follow the `sessions` field in step 4 (no choice is removed)"
 
 [[allow]]
 file = "ccx/context_share.py"

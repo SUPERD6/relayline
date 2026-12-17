@@ -138,6 +138,18 @@ def test_a_quota_stop_does_not_switch_to_a_tool_known_to_be_logged_out(monkeypat
     assert plan._fallback_target(req, paths(), load_config(), {"agent": "claude", "tier": "T2"}) is None
 
 
+def test_the_board_takes_every_tool_that_can_lead(monkeypatch):
+    """Board names come from the adapters that can lead (as before: claude, codex, deepseek); one more that can
+    lead joins without an edit to the board."""
+    import dataclasses
+    from ccx import agents, board
+    assert board.VENDORS == ("claude", "codex", "deepseek")
+    real = agents.get
+    monkeypatch.setattr(agents, "get", lambda n: dataclasses.replace(real(n), can_lead=True) if n == "gemini"
+                        else real(n))
+    assert board._vendors() == ("claude", "codex", "deepseek", "gemini")
+
+
 def test_ask_gives_no_effort_when_the_tools_tier_table_says_so():
     from ccx.commands.common import default_effort
     assert default_effort(_no_effort(load_config(), "codex"), "codex", "low") == "default"

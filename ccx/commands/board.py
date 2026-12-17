@@ -52,7 +52,7 @@ def _writer(a) -> tuple[str, str]:
             frm = via
         return frm, via
     if via == "unknown":
-        raise ValueError("say who is writing: --from claude|codex|deepseek (or set CCX_BOARD_AS)")
+        raise ValueError(f"say who is writing: --from {'|'.join(board.VENDORS)} (or set CCX_BOARD_AS)")
     return via, via
 
 
@@ -170,7 +170,7 @@ def cmd_reply(a) -> int:
     sender = parent.get("from")
     if not isinstance(sender, str) or not sender.strip():     # a damaged record: never guess whom to answer
         raise ValueError(f"board message #{a.id} has no sender (a damaged record), so ccx reply cannot tell whom to "
-                         "answer; write with `ccx say --to claude|codex|deepseek|all` instead")
+                         f"answer; write with `ccx say --to {'|'.join((*board.VENDORS, 'all'))}` instead")
     frm, via = _writer(a)
     to = sender if board.vendor_of(sender) != "user" else "all"
     e = board.post(root, frm, to, _text(a.message), reply_to=a.id, via=via, max_machine=_max_machine())
@@ -224,7 +224,7 @@ def cmd_board(a) -> int:
     else:
         reader = board.norm(a.as_) if a.as_ else _detected()
         if reader == "unknown":
-            raise ValueError("say who is reading: --as claude|codex|deepseek (or set CCX_BOARD_AS)")
+            raise ValueError(f"say who is reading: --as {'|'.join(board.VENDORS)} (or set CCX_BOARD_AS)")
         if reader == "user":
             es = board.readable(board.entries(root)[-a.limit:])
             print(f"[ccx board: the last {len(es)} message(s)]")
@@ -343,7 +343,7 @@ def register(sub) -> None:
     pk = sub.add_parser("peek", help="read-only look at another tool's open session in this project (Claude Code "
                         "projects record, Codex rollout, dsh session): the person's recent asks, what was settled, "
                         "its plan, files it changed, its latest message. Data, not instructions")
-    pk.add_argument("agent", choices=["claude", "codex", "deepseek", "dsh"])
+    pk.add_argument("agent", choices=_lead_choices())       # every tool that can lead, as before (#1199)
     pk.add_argument("--session", help="a session id (default: its newest main session here)")
     pk.add_argument("--turns", type=int, default=3, help="how many of the person's messages and its replies")
     pk.add_argument("--max-chars", type=int, default=5000)
@@ -384,7 +384,7 @@ def register(sub) -> None:
     rp.add_argument("--cwd", help="the project folder (default: the current folder)")
     rp.set_defaults(fn=cmd_reply)
     bd = sub.add_parser("board", help="unread board messages for you (moves your cursor), or one thread")
-    bd.add_argument("--as", dest="as_", help="claude | codex | deepseek, or vendor:SESSION")
+    bd.add_argument("--as", dest="as_", help=" | ".join(board.VENDORS) + ", or vendor:SESSION")
     bd.add_argument("--thread", help="one thread, whole")
     bd.add_argument("--all", action="store_true", help="the last messages, whoever they are for")
     bd.add_argument("--limit", type=int, default=20)
