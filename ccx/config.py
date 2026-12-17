@@ -567,10 +567,10 @@ SETTINGS = {
     "run.stall_minutes": (float, "experimental: stop an attempt whose CLI printed no event (stdout line) for this "
                                  "many minutes, as a timeout marked stalled (default 0 = off; keep it above the longest "
                                  "quiet stretch: a long model step or a long tool command prints nothing)"),
-    "run.max_usd": Setting(float, "default --max-usd of ccx run / resume: stop the delegation (its attempts, review "
+    "run.max_usd": Setting(float, "default --max-usd of ccx run / resume / way --preset: stop the delegation (its attempts, review "
                                   "and fix round together) once it has spent this many API-equivalent $ (0 = no limit, "
-                                  "the default; `ccx way --preset` reads it as the whole pipeline's cap; batch, q run, way "
-                                  "without --preset and task resume do not read it)",
+                                  "the default; `ccx way --preset` reads it as the whole pipeline's cap, which its own --max-usd "
+                                  "overrides; batch, q run, way without --preset and task resume do not read it)",
                            before=partial(_not_negative, float, "0 (no limit) or a positive amount")),
     "run.preflight_files": (_bool, "true | false: ccx run stops before any agent starts when a file the brief "
                                    "(Read/Inspect/Open/Summarise...) or a git pathspec in --check names does not exist "

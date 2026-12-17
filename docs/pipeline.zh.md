@@ -81,17 +81,19 @@ ccx way --preset gpt-gemini --dry-run "change x to 2"
 
 ## 设花费上限
 
-**默认没有上限。** 开跑时的上限只来自 `[run] max_usd`（0 = 不设上限）：`ccx way` 没有 `--max-usd` 选项（issue
-[#1262](https://github.com/SUPERD6/relayline/issues/1262)）。跑之前先设一个：
+**默认没有上限。** 只管这一条流水线，开跑时加 `--max-usd`（0 = 不设上限）；想给所有流水线一个默认值，设 `[run] max_usd`；
+两个都有时以 `--max-usd` 为准：
 
 ```sh
+ccx way --preset mine --yes --max-usd 2 "change x to 2"
 ccx config set run.max_usd 2
 ```
 
 它是整条流水线的上限，按 API 等价美元算，每段开始前看一次，段内每一步之间（一次尝试、一次审查、修复轮）也看：到顶时
 正在跑的那一步会跑完，下一步不再开始，所以总数可能超出一步。不知道价格的尝试
-记为「未知」，不记 $0，上限也拦不住这部分。上限跟着流水线存下：续跑时沿用，并把已经花的算进去。因到顶停下的，要给一个
-更高的上限才能接着跑：
+记为「未知」，不记 $0，上限也拦不住这部分。上限只能是 0 或一个正常的金额：负数、`nan`、`inf` 在任何东西开跑前就被拒绝。
+不加 `--yes` 时，`--dry-run` 和「等你同意」的预览都会写出这次的上限和它的来源（`--max-usd on ccx way` 或 `[run] max_usd`）。
+上限连同来源一起跟着流水线存下：续跑时沿用，并把已经花的算进去。因到顶停下的，要给一个更高的上限才能接着跑：
 
 ```sh
 ccx resume w-<id> --max-usd 5
@@ -99,7 +101,7 @@ ccx resume w-<id> --max-usd 5
 
 ## 真跑
 
-`--yes` 表示你同意这笔花费（有上面设的上限；`[run] max_usd` 是 0 时就没有上限）：
+`--yes` 表示你同意这笔花费（有上面设的上限；`--max-usd` 和 `[run] max_usd` 都没设时就没有上限）：
 
 ```sh
 ccx way --preset mine --yes --check "<your test command>" "change x to 2"

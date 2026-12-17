@@ -89,18 +89,21 @@ allowed by `security.allowed_models`, not a git repository).
 
 ## Set a spending cap
 
-**By default there is no cap.** The cap a pipeline starts with comes only from `[run] max_usd` (0 = no cap): `ccx way`
-has no `--max-usd` option (issue [#1262](https://github.com/SUPERD6/relayline/issues/1262)). Set one before you run:
+**By default there is no cap.** Give one for this pipeline alone with `--max-usd` (0 = no cap), or set a default for
+every pipeline with `[run] max_usd`; `--max-usd` wins when both are there:
 
 ```sh
+ccx way --preset mine --yes --max-usd 2 "change x to 2"
 ccx config set run.max_usd 2
 ```
 
 It is the whole pipeline's cap in API-equivalent dollars, looked at before each stage and between the steps inside
 one (an attempt, a review, the fix round): the step running when the cap is reached runs to its end and the next
 one does not start, so the total can go over by one step. An attempt with no known price is said as unknown, never as $0,
-and the cap cannot hold that part back. The cap is kept with the pipeline: a resume uses it and counts what was
-already spent. Stopped at the cap, it goes on only with a higher one:
+and the cap cannot hold that part back. The cap must be 0 or a plain amount: a negative number, `nan` and `inf` are
+refused before anything starts. Without `--yes`, `--dry-run` and the preview that asks for your yes both show the cap
+and where it comes from (`--max-usd on ccx way` or `[run] max_usd`). The cap is kept with the pipeline, with that
+source: a resume uses it and counts what was already spent. Stopped at the cap, it goes on only with a higher one:
 
 ```sh
 ccx resume w-<id> --max-usd 5
@@ -108,7 +111,7 @@ ccx resume w-<id> --max-usd 5
 
 ## Run it
 
-`--yes` is your agreement to the cost (with the cap above, or with none if `[run] max_usd` is 0):
+`--yes` is your agreement to the cost (with the cap above, or with none if neither `--max-usd` nor `[run] max_usd` is set):
 
 ```sh
 ccx way --preset mine --yes --check "<your test command>" "change x to 2"

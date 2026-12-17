@@ -1056,7 +1056,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             out["max_usd_reached"] = True
             m = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
             cap = max_usd or (m["cap"] if isinstance(m.get("cap"), (int, float)) else 0)   # its own, when none now
-            return end("stopped", name, f"budget cap: [run] max_usd ${cap:g} was reached during this stage "
+            return end("stopped", name, f"budget cap: max_usd ${cap:g} was reached during this stage "
                                         f"(${m.get('spent', spent['usd']):.4f} spent; its next {m.get('stopped_before', 'step')} "
                                         "did not start)")
         if nothing:
@@ -1379,7 +1379,7 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
     out["cost"] = (f"at least ${usd:.4f} ({n} attempt(s) with no known cost)" if n and usd else
                    "unknown" if n else f"${usd:.4f}")
     if max_usd and n:
-        out["cost_note"] = (f"{n} attempt(s) have no known cost: [run] max_usd ${max_usd:g} could not hold back that "
+        out["cost_note"] = (f"{n} attempt(s) have no known cost: max_usd ${max_usd:g} could not hold back that "
                             "part")
     check = out["check"]
     last_build = next((s for s in reversed(out["stages"]) if s["stage"].startswith("build")), None)
