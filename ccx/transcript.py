@@ -372,7 +372,16 @@ def find_session(agent: str, root: Path, exclude: set[str], session: str | None 
     whose first line says this folder. The decoder cannot stop after the first line, so each is decoded whole, at most
     FILE_S each and all within the command's budget (begin_decoding); the one picked keeps its lines in memory for
     read_codex. Files not looked at, or not read, stay in `unread`."""
-    from .config import claude_home as ch, codex_home as xh
+    if agent == "codex":
+        return find_codex_session(root, exclude, session, codex_home, since_mtime, unread, compressed)
+    return find_claude_session(root, exclude, session, claude_home)
+
+
+def find_codex_session(root: Path, exclude: set[str], session: str | None = None, home: Path | None = None,
+                       since_mtime: float | None = None, unread: list | None = None,
+                       compressed: bool = False) -> Path | None:
+    """find_session for Codex: its rollouts under <CODEX_HOME>/sessions (and archived_sessions)."""
+    from .config import codex_home as xh
     from .usage import codex_parent
     from .sessionmeta import header
     here = str(root.resolve()).lower().rstrip("\\/")
@@ -381,68 +390,75 @@ def find_session(agent: str, root: Path, exclude: set[str], session: str | None 
         return (_resolved(meta.get("cwd")) == here and meta.get("originator") != "codex_exec"
                 and not codex_parent(meta) and (meta.get("id") or meta.get("session_id")) not in exclude)
 
-    if agent == "codex":
-        home, packed = codex_home or xh(), []
+    home, packed = home or xh(), []
 
-        def wanted(newer_than: float) -> list:
-            return sorted(((n, m, p) for n, m, p in packed if m > newer_than and m >= (since_mtime or 0) and (
-                session in n if session else n.partition(".jsonl")[0][-36:] not in exclude)), key=lambda x: -x[1])
+    def wanted(newer_than: float) -> list:
+        return sorted(((n, m, p) for n, m, p in packed if m > newer_than and m >= (since_mtime or 0) and (
+            session in n if session else n.partition(".jsonl")[0][-36:] not in exclude)), key=lambda x: -x[1])
 
-        def note(newer_than: float) -> Path | None:
-            from . import zstdlines
-            cands = wanted(newer_than)
-            if compressed and cands and zstdlines.decoder_available() == "none":
-                pass                                   # nothing can read them: all counted below
-            elif compressed and cands and session:
-                return cands[0][2]                     # named after it: no need to open it
-            elif compressed and cands:
-                look = [c[2] for c in cands[:HEAD_TRIES]]
-                keys = [_key(p) for p in look]
-                todo = [p for p, k in zip(look, keys) if k not in _heads and k not in _lines]
-                with contextlib.closing(_decode(todo, per_file=True)) as rs:
-                    for i, (p, k) in enumerate(zip(look, keys)):
-                        meta = _heads.get(k)
-                        if meta is None and k in _lines:
-                            meta = _first(_lines[k][0])
-                        elif meta is None:
-                            res = next(rs, None)       # the decoder reads the whole file: no early stop in it
-                            lines, why = (res.lines, "" if res.status == "ok" else res.why) if res else ([], "none")
-                            meta = _first(lines)
-                            size = sum(len(x) for x in lines)
-                            kept = sum(len(x) for v in _lines.values() for x in v[0])
-                            if mine(meta) or (meta and meta.get("originator") != "codex_exec"
-                                              and not codex_parent(meta) and kept + size <= KEEP_BYTES):
-                                _lines[k] = (lines, why)    # read_codex (or the next folder) uses it, not decoded again
-                            if meta:
-                                _heads[k] = meta
-                        if mine(meta):
-                            if unread is not None:
-                                unread.extend(c[0] for c in cands[:i] if c)
-                            return p
-                        if meta and k in _heads:
-                            cands[i] = None            # read, and someone else's: not a file left unread
-            if unread is not None:
-                unread.extend(c[0] for c in cands if c)
-            return None
+    def note(newer_than: float) -> Path | None:
+        from . import zstdlines
+        cands = wanted(newer_than)
+        if compressed and cands and zstdlines.decoder_available() == "none":
+            pass                                   # nothing can read them: all counted below
+        elif compressed and cands and session:
+            return cands[0][2]                     # named after it: no need to open it
+        elif compressed and cands:
+            look = [c[2] for c in cands[:HEAD_TRIES]]
+            keys = [_key(p) for p in look]
+            todo = [p for p, k in zip(look, keys) if k not in _heads and k not in _lines]
+            with contextlib.closing(_decode(todo, per_file=True)) as rs:
+                for i, (p, k) in enumerate(zip(look, keys)):
+                    meta = _heads.get(k)
+                    if meta is None and k in _lines:
+                        meta = _first(_lines[k][0])
+                    elif meta is None:
+                        res = next(rs, None)       # the decoder reads the whole file: no early stop in it
+                        lines, why = (res.lines, "" if res.status == "ok" else res.why) if res else ([], "none")
+                        meta = _first(lines)
+                        size = sum(len(x) for x in lines)
+                        kept = sum(len(x) for v in _lines.values() for x in v[0])
+                        if mine(meta) or (meta and meta.get("originator") != "codex_exec"
+                                          and not codex_parent(meta) and kept + size <= KEEP_BYTES):
+                            _lines[k] = (lines, why)    # read_codex (or the next folder) uses it, not decoded again
+                        if meta:
+                            _heads[k] = meta
+                    if mine(meta):
+                        if unread is not None:
+                            unread.extend(c[0] for c in cands[:i] if c)
+                        return p
+                    if meta and k in _heads:
+                        cands[i] = None            # read, and someone else's: not a file left unread
+        if unread is not None:
+            unread.extend(c[0] for c in cands if c)
+        return None
 
-        for f in (_codex_sessions(home) if unread is None and not compressed
-                  else _codex_sessions(home, packed, compressed)):
-            if since_mtime is not None:
-                try:
-                    if f.stat().st_mtime < since_mtime:
-                        break
-                except OSError:                        # gone since the listing: skipped, as reading its first line was
-                    continue
-            if session and session not in f.name:
-                continue
+    for f in (_codex_sessions(home) if unread is None and not compressed
+              else _codex_sessions(home, packed, compressed)):
+        if since_mtime is not None:
             try:
-                meta = header(f)
-            except (OSError, ValueError):
+                if f.stat().st_mtime < since_mtime:
+                    break
+            except OSError:                        # gone since the listing: skipped, as reading its first line was
                 continue
-            if session or mine(meta):
-                return note(f.stat().st_mtime) or f
-        return note(0.0)
-    cands = sorted((f for d in claude_project_dirs(root, claude_home or ch()) for f in d.glob("*.jsonl")),
+        if session and session not in f.name:
+            continue
+        try:
+            meta = header(f)
+        except (OSError, ValueError):
+            continue
+        if session or mine(meta):
+            return note(f.stat().st_mtime) or f
+    return note(0.0)
+
+
+def find_claude_session(root: Path, exclude: set[str], session: str | None = None, home: Path | None = None,
+                        since_mtime: float | None = None, unread: list | None = None,
+                        compressed: bool = False) -> Path | None:
+    """find_session for Claude Code: <projects>/<folder slug>/<session>.jsonl (since_mtime, unread and
+    compressed are about Codex's files and change nothing here)."""
+    from .config import claude_home as ch
+    cands = sorted((f for d in claude_project_dirs(root, home or ch()) for f in d.glob("*.jsonl")),
                    key=lambda f: f.stat().st_mtime, reverse=True)
     for f in cands:
         if (session and f.stem == session) or (not session and f.stem not in exclude):
