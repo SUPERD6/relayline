@@ -401,6 +401,8 @@ def context_changes(root: Path, reader: str, advance: bool = True) -> str:
     old = seen.read_text(encoding="utf-8", errors="replace") if seen.exists() else None
     if advance and old != now:
         seen.parent.mkdir(parents=True, exist_ok=True)
+        if not (seen.parent / ".gitignore").exists():       # #824: the folder ignores itself, like .ccx/relay/
+            (seen.parent / ".gitignore").write_text("*\n", encoding="utf-8", newline="")
         seen.write_text(now, encoding="utf-8")
     if old is None or old == now:
         return ""
