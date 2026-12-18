@@ -226,7 +226,7 @@ def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, 
     if left:
         out["next_offset"] = end
         notes.append(f"{left} more are not listed: add `--offset {end}` to list the next page (reading does not move the "
-                     "position), and tell the person; `--seen` leaves what was not listed as news.")
+                     "position), and tell the person; after `--seen`, what was not listed stays as news.")
     if notes:
         out["note"] = " ".join(notes)
     if status == "ok" and hits and not seen:        # #1307: without it an assistant showed the list and never marked it
@@ -236,6 +236,8 @@ def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, 
     if seen:
         groups, at_by = groups_of(index["projects"], index["tasks"]), {}
         page = {r["key"] for r, _ in hits[offset:end]}
+        if status != "ok" and not page:         # no usable record and nothing listed: nothing is seen, so nothing is written
+            return out
         if status == "ok":
             for r, _ in hits:                   # not listed by this call (before the page, after it, or an empty page)
                 if r["key"] in page:
