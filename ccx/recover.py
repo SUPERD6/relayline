@@ -14,6 +14,7 @@ import json
 import os
 import socket
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from . import ledger
@@ -151,7 +152,7 @@ def partial_usage(cli: str, sid: str | None, stdout: str = "", cwd: Path | None 
 
 
 def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
-               attempt_kind: str | None = None) -> dict | None:
+               attempt_kind: str | None = None, *, claim_guard=None) -> dict | None:
     """Close a run whose own ccx process is gone: the attempt it was in the middle of becomes one attempt with the
     usage read back (kind `attempt_kind`, else `kind`), then the final state and its one ledger row. None if
     someone else closed it."""
@@ -159,7 +160,11 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     from .agents.codex import _codex_seen
     run_dir = p.runs / run_id
     taken_over = False
-    if not ledger.claim_final(run_dir, by):
+    # --abandon serializes the claim with live writes. Once final.lock exists the
+    # owner skips them, so reading transcripts and writing the ledger need no guard.
+    with claim_guard or nullcontext():
+        claimed = ledger.claim_final(run_dir, by)
+    if not claimed:
         # #1132: claimed by a closer that died before it wrote the final record (the run's own ccx, a sweep, `ccx stop`):
         # the first caller to see it gone takes the claim over; a live closer keeps it, as before
         held, rec = ledger.final_holder(run_dir), ledger.load_run(p, run_id)

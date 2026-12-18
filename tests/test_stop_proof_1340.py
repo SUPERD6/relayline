@@ -1,15 +1,19 @@
 """#1340: a signal is not proof of exit. Exercise the CLI from a temporary working directory."""
 import json
+import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from unittest import mock
 
 from test_ccx import FAKES, ROOT
 from test_stop import StopEnv, wait_for
 
-from ccx import ledger, runners
+from ccx import delegate, ledger, oslock, recover, runners
+from ccx.config import Paths
 
 
 class TestStopProof(StopEnv):
@@ -92,3 +96,169 @@ class TestStopProof(StopEnv):
             self.wait_ccx_exit(rec)
         self.assertEqual(self.record(rid)["state"], "abandoned")
         self.assertEqual([r["kind"] for r in self.ledger_rows(rid)], ["abandoned"])
+
+    def test_abandon_then_stop_the_live_agent(self):
+        rid, rec = self.start_agent()
+        self.assertEqual(self.ccx("stop", rid, "--abandon").returncode, 0)
+        self.assertTrue(runners.pid_alive(rec["pid"]))
+        result = self.ccx("stop", rid, "--wait", "4")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(json.loads(result.stdout)["stopped"])
+        self.assertFalse(runners.pid_alive(rec["pid"]))
+        self.wait_ccx_exit(rec)
+        self.assertEqual(self.record(rid)["state"], "abandoned")
+        self.assertEqual([r["kind"] for r in self.ledger_rows(rid)], ["abandoned"])
+
+
+class TestStopRace(StopEnv):
+    rid = "20261218-000000-1341"
+
+    def put(self, **fields):
+        folder = self.run_dir(self.rid)
+        folder.mkdir(parents=True, exist_ok=True)
+        ledger.write_record(folder, dict(run_id=self.rid, to="codex", state="running", attempts=[],
+                                         ts=time.time(), **fields))
+        return folder
+
+    def simulate(self, code):
+        self.ccx_entrypoint = self.work / "stop_cli.py"
+        self.ccx_entrypoint.write_text(
+            f"import sys, runpy\nsys.path.insert(0, {str(ROOT)!r})\n"
+            f"import ccx.stop\n{code}\n"
+            f"runpy.run_path({str(ROOT / 'ccx.py')!r}, run_name='__main__')\n", encoding="utf-8", newline="")
+
+    def stop_during(self, folder, **update):
+        def publish():
+            if wait_for((folder / "stop.request").exists, 8):
+                ledger.write_record(folder, {**self.record(self.rid), **update})
+        writer = threading.Thread(target=publish)
+        writer.start()
+        try:
+            return self.ccx("stop", self.rid, "--wait", "2")
+        finally:
+            writer.join()
+
+    def test_remote_exit_proved_by_shared_record(self):
+        folder = self.put(host="other-machine", pid=123456)
+        result = self.stop_during(folder, state="stopped", kind="user_stopped", pid=None)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        out = json.loads(result.stdout)
+        self.assertTrue(out["requested"] and out["stopped"])
+        self.assertEqual(out["state"], "stopped")
+
+    def test_remote_timeout_keeps_request(self):
+        self.put(host="other-machine", pid=123456)
+        result = self.ccx("stop", self.rid, "--wait", "0")
+        self.assertEqual(result.returncode, 2)
+        out = json.loads(result.stdout)
+        self.assertEqual(out["status"], "stop_unknown")
+        self.assertTrue(out["requested"])
+        self.assertFalse(out["stopped"])
+        self.assertIn("123456", out["hint"])
+        self.assertIn("ps -p", out["hint"])
+        self.assertIn("tasklist", out["hint"])
+
+    def test_pid_appears_while_preparing(self):
+        folder = self.put()
+        result = self.stop_during(folder, pid=123456, ccx_pid=os.getpid(), host=socket.gethostname())
+        self.assertEqual(result.returncode, 0, result.stdout)
+        out = json.loads(result.stdout)
+        self.assertTrue(out["requested"])
+        self.assertFalse(out["stopped"])
+        self.assertNotEqual(out.get("status"), "stop_unknown")
+
+    def live_owner(self, probe, others="[]"):
+        self.put(ccx_pid=os.getpid(), host=socket.gethostname(), pid=123456)
+        self.simulate("ccx.stop.kill_tree = lambda pid: True\n"
+                      f"ccx.stop._exited = lambda pid, start: {probe}\n"
+                      f"ccx.runners.left_others = lambda pid, start: {others}")
+        result = self.ccx("stop", self.rid, "--wait", "0.1")
+        return result.returncode, json.loads(result.stdout)
+
+    def test_live_owner_unconfirmed_exit(self):
+        code, out = self.live_owner(False)
+        self.assertEqual((code, out["status"], out["stopped"]), (2, "stop_unknown", False))
+        self.assertEqual(self.record(self.rid)["state"], "running")
+
+    def test_exited_before_owner_finishes_record(self):
+        code, out = self.live_owner(True)
+        self.assertEqual((code, out["stopped"]), (0, True))
+        self.assertEqual(self.record(self.rid)["state"], "running")
+        self.assertNotEqual(out.get("status"), "stop_unknown")
+
+    def test_surviving_descendants_are_named(self):
+        code, out = self.live_owner(True, "[(234567, 'helper', '2026-12-01')]")
+        self.assertEqual((code, out["status"]), (2, "stop_unknown"))
+        self.assertEqual(out["left_running"]["others"][0]["pid"], 234567)
+        self.assertIn("234567", out["why"])
+        self.assertIn("234567", out["hint"])
+
+    def test_pipeline_propagates_unidentified_process_with_or_without_owner(self):
+        wid = "w-" + self.rid
+        self.put(pipeline={"id": wid}, pid=123456)
+        folder = Paths(self.hub).state / "ways" / wid
+        folder.mkdir(parents=True)
+        progress = dict(task="fake", seats={}, done=[], runs={"build": self.rid}, costs={}, unsettled={},
+                        recheck=[], docs={"runs": []}, lead="claude", running={"stage": "build", "run_id": self.rid})
+        (folder / "pipeline.json").write_text(json.dumps({"progress": progress, "stages": []}), encoding="utf-8")
+        self.simulate("ccx.stop.recover.unjudged_left = lambda rec: rec['pid']")
+        for owner in (False, True):
+            with self.subTest(owner=owner):
+                lock = oslock.take(folder / "run.lock", 0, AssertionError) if owner else None
+                try:
+                    result = self.ccx("stop", wid, "--wait", "0")
+                finally:
+                    if lock:
+                        oslock.let_go(lock)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                out = json.loads(result.stdout)
+                self.assertEqual(out["status"], "stop_unknown")
+                self.assertEqual(out["hint"], out["run"]["hint"])
+                self.assertFalse(out["stopped"])
+                self.assertNotIn("resume", out)
+                self.assertEqual(self.record(self.rid)["state"], "running")
+
+    def test_busy_record_lock_does_not_crash_owner(self):
+        folder = self.put()
+
+        def busy(path, wait, held):
+            raise held()
+
+        with mock.patch.object(oslock, "take", side_effect=busy):
+            rec = self.record(self.rid)
+            delegate._write_record(folder, {**rec, "session_id": "first"})
+            self.assertEqual(self.record(self.rid)["session_id"], "first")
+            self.assertTrue(ledger.claim_final(folder, "ccx abandon"))
+            delegate._write_record(folder, {**rec, "session_id": "late"})
+            self.assertEqual(self.record(self.rid)["session_id"], "first")
+
+    def test_abandon_releases_record_lock_before_accounting(self):
+        from ccx.stop import stop
+        folder = self.put(current={"agent": "codex", "model": "fake", "rung": "fake", "t0": time.time()})
+
+        def partial(*args):
+            self.assertTrue((folder / "final.lock").exists())
+            lock = oslock.take(folder / "record.lock", 0, lambda: AssertionError("still locked"))
+            oslock.let_go(lock)
+            delegate._write_record(folder, {**self.record(self.rid), "session_id": "late"})
+            return {}, None, []
+
+        with mock.patch.object(recover, "_partial", side_effect=partial):
+            out = stop(Paths(self.hub), self.rid, abandon=True)
+        self.assertEqual(out["state"], "abandoned")
+        self.assertNotIn("session_id", self.record(self.rid))
+
+    def test_abandon_during_final_checks_skips_learning_and_snapshot(self):
+        def abandon(req, p, cfg, record, cwd):
+            result = self.ccx("stop", record["run_id"], "--abandon")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        req = delegate.Request(to="codex", caller="claude", brief="change x", cwd=self.work,
+                               tier="T1", mode="write", review="off", fallback=False, escalate=False)
+        with (mock.patch.dict(os.environ, self.env), mock.patch.object(delegate, "_namecheck", abandon),
+              mock.patch.object(delegate.learn, "record_outcomes") as learn,
+              mock.patch.object(delegate, "mark_run_end") as mark):
+            rec = delegate.run(req, Paths(self.hub))
+        self.assertEqual(rec["state"], "abandoned")
+        learn.assert_not_called()
+        mark.assert_not_called()

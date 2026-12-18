@@ -2117,6 +2117,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             continue
         break
 
+    if (run_dir / "final.lock").exists():     # --abandon can land during the last attempt's checks
+        return _closed_by_another(p, run_id, run_dir)
     status = (oc.result or {}).get("status")
     if record.get("parallel_fork_turns") and any(a.get("agent") != "codex" for a in record["attempts"]):
         record["parallel_fork_turns_moved"] = True    # it went on another agent: no spawn_agent there (M3 drops it)
@@ -2175,11 +2177,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # finished keeps its result. Start nothing more: no review, no fix round; the run ends as stopped
         oc, check_passed = _mark_stopped(oc, record), None
     no_review = ("check_failed", "check_broken", BASELINE_FAILED, "user_stopped")
+    if (run_dir / "final.lock").exists():
+        return _closed_by_another(p, run_id, run_dir)
     if bg_review is not None:
         _finish_review(bg_review, record, p, keep=record.get("kind") not in no_review)
     elif want_review and record.get("kind") not in no_review:
-        if (run_dir / "final.lock").exists():
-            return _closed_by_another(p, run_id, run_dir)
         if stop_file.exists():
             # #828: no check ran and the review has not begun: the finished work stands (ok, as before) and no
             # review starts; stop_requested (set below) keeps auto-merge away
@@ -2208,6 +2210,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["check"]["unchanged_tree"] = True
         if record.get("kind") in (None, "ok"):
             record["kind"] = "no_changes"
+    if (run_dir / "final.lock").exists():     # a review can outlive abandonment too
+        return _closed_by_another(p, run_id, run_dir)
     if req.task and req.step:
         if oc.kind in ("quota", "capacity", "timeout", "user_stopped"):
             args = ["fail", req.task, str(req.step), "--reason", "quota" if oc.kind == "quota" else "error",

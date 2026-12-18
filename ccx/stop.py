@@ -175,22 +175,43 @@ def _exited(pid: int, start: str | None) -> bool:
     return runners.unreaped(pid)
 
 
-def _confirmed(rec: dict, deadline: float) -> bool:
+def _unconfirmed(rec: dict, deadline: float) -> recover.Left | None:
+    """None proves exit. Otherwise keep the last evidence, including surviving descendants."""
     pid, start = rec["pid"], rec.get("pid_start")
+    others = []
     while True:
         try:
-            if _exited(pid, start) and not runners.left_others(pid, start):
-                return True
+            if _exited(pid, start):
+                others = runners.left_others(pid, start)
+                if not others:
+                    return None
         except OSError:
-            return False
+            break
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False
+        if not remaining > 0:
+            break
         time.sleep(min(0.05, remaining))
+    return recover.Left(pid, False, others)
+
+
+def _wait_record(p: Paths, run_id: str, deadline: float) -> dict:
+    while True:
+        rec = ledger.load_run(p, run_id)
+        remaining = deadline - time.monotonic()
+        if rec.get("state") != "running" or not remaining > 0:
+            return rec
+        time.sleep(min(0.2, remaining))
 
 
 def _unknown(run_id: str, rec: dict, why: str = "", left=None) -> dict:
-    hint = f"Check `ccx show {run_id}` and the recorded process on its host before retrying."
+    hint = f"Check `ccx show {run_id}` before retrying."
+    others = getattr(left, "others", ())
+    if others and not why:
+        why = "The sub-agent exited, but processes it started are still running: " + ", ".join(str(o[0]) for o in others)
+    pid = others[0][0] if others else rec.get("pid")
+    if type(pid) is int and pid > 0:
+        hint += (f' On the run host, inspect PID {pid} with `tasklist /FI "PID eq {pid}"` on Windows '
+                 f'or `ps -p {pid}` elsewhere.')
     out = {"run_id": run_id, "status": "stop_unknown", "stopped": False, "killed": False,
            "state": rec.get("state"), "kind": rec.get("kind"), "hint": hint,
            "why": why or "ccx could not confirm that the sub-agent exited."}
@@ -203,11 +224,11 @@ def _unknown(run_id: str, rec: dict, why: str = "", left=None) -> dict:
 def record_guard(run_dir, *, required=False):
     """Serialize abandonment with the live owner's intermediate run.json writes."""
     try:
-        lock = oslock.take(run_dir / "record.lock", 5, lambda: RuntimeError("run record is busy"))
+        lock = oslock.take(run_dir / "record.lock", 5, lambda: oslock.Unlockable("run record is busy"))
     except oslock.Unlockable as e:
         if required:
             raise RuntimeError(f"Cannot abandon without locking the run record: {e}") from e
-        yield                                    # preserve normal runs on filesystems without locks
+        yield                    # the owner still checks final.lock before writing, even on timeout
         return
     try:
         yield
@@ -217,16 +238,24 @@ def record_guard(run_dir, *, required=False):
 
 def _abandon(p: Paths, run_id: str) -> dict:
     why = "Abandoned without stopping the process. It may still be running."
-    with record_guard(p.runs / run_id, required=True):
-        rec = ledger.load_run(p, run_id)
-        if rec.get("state") == "running":
-            rec = (recover.close_dead(p, run_id, "abandoned", "abandoned", why, "ccx abandon")
-                   or ledger.load_run(p, run_id))
+    rec = ledger.load_run(p, run_id)
+    if rec.get("state") == "running":
+        rec = (recover.close_dead(p, run_id, "abandoned", "abandoned", why, "ccx abandon",
+                                  claim_guard=record_guard(p.runs / run_id, required=True))
+               or ledger.load_run(p, run_id))
     out = {"run_id": run_id, "stopped": False, "killed": False, "state": rec.get("state"), "kind": rec.get("kind")}
     if rec.get("state") == "abandoned":
         out.update(status="abandoned", why=why)
     else:
         out["why"] = f"Run already closed or being closed. Check `ccx show {run_id}`."
+    return out
+
+
+def stop_for_cli(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -> dict:
+    """The same proof and exit reporting for a single run and a pipeline stage."""
+    out = stop(p, run_id, wait, abandon=abandon, close_unidentified=False)
+    if out.get("process_exited"):
+        out["stopped"] = True
     return out
 
 
@@ -265,11 +294,15 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
             # #1213: closed (by the sweep, as interrupted) after its ccx process ended, while the sub-agent it had
             # started kept running (its recorded start matches): end that one process and the ones it started,
             # nothing found by name
+            if rec.get("state") == "abandoned" and ccx_alive(rec):
+                _request(run_dir, host)  # only this later, explicit stop asks the live owner to help
             killed = kill_tree(left[0])
-            if not _confirmed(rec, time.monotonic() + wait):
-                return _unknown(run_id, rec)
+            remaining = _unconfirmed(rec, time.monotonic() + wait)
+            if remaining:
+                return _unknown(run_id, rec, left=remaining)
             out = {"run_id": run_id, "stopped": True, "state": rec.get("state"), "kind": rec.get("kind"),
-                   "killed": killed, "closed_by": "already closed (its ccx process was gone)",
+                   "killed": killed, "closed_by": "already closed" if rec.get("state") == "abandoned"
+                   else "already closed (its ccx process was gone)",
                    "why": (f"the run was already closed as {rec.get('state')}, but its sub-agent (process {left[0]}) "
                            "was still running and has now exited")}
             if rec.get("session_id"):
@@ -304,8 +337,13 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
     if rec.get("host") and rec["host"] != host:
         # the run's own ccx sees the request: within about a second while the sub-agent or the check runs
         if rec.get("pid"):
+            remote = {"requested": True, "host": rec["host"], "check": f"ccx show {run_id}"}
+            final = _wait_record(p, run_id, time.monotonic() + wait)
+            if final.get("state") in ("stopped", "finished"):
+                return {**remote, "run_id": run_id, "stopped": True, "state": final["state"],
+                        "kind": final.get("kind"), "killed": False, "closed_by": "its own ccx process"}
             return {**_unknown(run_id, rec, "Stop requested on another machine. Exit is unconfirmed."),
-                    "host": rec["host"], "check": f"ccx show {run_id}"}
+                    **remote, "state": final.get("state"), "kind": final.get("kind")}
         return {"run_id": run_id, "requested": True, "host": rec["host"],
                 "why": "runs on another machine: its own ccx stops the sub-agent or a running check within about a "
                        "second; a review is not interrupted. It starts nothing more (no review, no fix round) and ends "
@@ -344,17 +382,15 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
     if maybe and not close_unidentified:
         return _unknown(run_id, rec, maybe, maybe_left)
     deadline = time.monotonic() + wait
-    if pid and not maybe and not _confirmed(rec, deadline):
-        return _unknown(run_id, rec)
+    if pid and not maybe:
+        remaining = _unconfirmed(rec, deadline)
+        if remaining:
+            return _unknown(run_id, rec, left=remaining)
     if parent:
         # no sub-agent pid: past it (running the check or the review, #828), or not started yet. Nothing here can end
         # that step sooner, so wait only the moment a between-attempts stop needs, then answer
         end = deadline if pid else time.monotonic() + min(wait, 2.0)
-        while True:                          # its own ccx writes the final state
-            rec = ledger.load_run(p, run_id)
-            if rec.get("state") != "running" or time.monotonic() >= end:
-                break
-            time.sleep(0.2)
+        rec = _wait_record(p, run_id, end)
         out = {"run_id": run_id, "stopped": rec.get("state") != "running", "state": rec.get("state"),
                "kind": rec.get("kind"), "killed": killed, "closed_by": "its own ccx process"}
         if rec.get("state") == "running":
@@ -365,11 +401,16 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
                     "still running after a while (its ccx process may already be gone), run `ccx stop "
                     f"{run_id}` again once nothing has changed in it for 10 minutes: that closes it (or the sweep behind "
                     f"`ccx show` has closed it as interrupted by then). See `ccx show {run_id}`."))
+            elif pid and rec.get("pid") in (pid, None):
+                # Legacy callers use stopped for record closure. The CLI reports the
+                # confirmed process exit separately from the owner's pending write.
+                out.update(process_exited=True, why=(
+                    "The process stopped. Its ccx process has not closed the run yet and will write the final record. "
+                    f"Check `ccx show {run_id}` again within a second."))
             elif rec.get("pid"):
-                out["why"] = "stop requested; its ccx process has not closed the run yet. Check again within a second."
-                out.update(status="stop_unknown", hint=f"Check `ccx show {run_id}` before retrying.")
-                if preparing:      # the run reached the sub-agent while we waited: the request is in all the same
-                    out["requested"] = True
+                out.update(requested=True, why=(
+                    "Stop requested while the sub-agent was starting. Its ccx process has not closed the run yet. "
+                    f"Check `ccx show {run_id}`."))
             else:       # the request is in and will be honoured; the run is not stopped yet (exit 0, like another machine)
                 out.update(requested=True, why=(
                     "stop requested. The run is past the sub-agent (it is running the check or the review): a running "

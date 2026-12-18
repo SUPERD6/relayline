@@ -1140,15 +1140,14 @@ def _session_gone(rec: dict) -> bool:
 
 def cmd_stop(a) -> int:
     from .. import pipeline_resume
-    from ..stop import stop
+    from ..stop import stop_for_cli
     p = paths()
     if pipeline_resume.is_id(p, a.run_id):            # a `ccx way --preset` pipeline (experimental, #917 §6)
         if a.abandon:
             raise ValueError("--abandon requires a run id, not a pipeline id")
         out = pipeline_resume.stop(p, a.run_id, wait=a.wait)
-        _out(out)
-        return 0 if out.get("stopped") or out.get("requested") else 2
-    out = stop(p, a.run_id, wait=a.wait, abandon=a.abandon, close_unidentified=False)
+    else:
+        out = stop_for_cli(p, a.run_id, a.wait, abandon=a.abandon)
     _out(out)
     if out.get("status") == "abandoned":
         return 0
