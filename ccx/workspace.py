@@ -876,6 +876,8 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     t0 = time.perf_counter()        # a duration: monotonic, unmoved by wall-clock changes (#392)
     ran = quote_k_expr(cmd)
     check_env = without_launcher_vars(os.environ if env is None else env)
+    from .plan_check import env_for
+    check_env = env_for(log_dir, check_env)     # where a plan's changed_only check counts changes from
     no_cwd_exe = os.name == "nt" and check_no_cwd_exe(load_config())
     if no_cwd_exe:
         check_env = _no_cwd_exe_env(check_env)

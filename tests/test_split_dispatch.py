@@ -15,9 +15,10 @@ SPLIT = ROOT / "skills" / "task-split" / "scripts" / "split_plan.py"
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
 
 
-def has(name: str) -> str:
-    """A check that passes when the file is there."""
-    return f'python -c "import os,sys; sys.exit(0 if os.path.exists(\'{name}\') else 1)"'
+def has(name: str) -> dict:
+    """A check that passes when the file is there (a plan's check runs no command unless check.plan_commands lists
+    it: ccx/plan_check.py)."""
+    return {"file_exists": name}
 
 
 def piece(pid: str, out: str, *, to=None, deps=(), files=None, fail=False, by=None) -> dict:

@@ -86,6 +86,7 @@ class Request:
     ephemeral: bool = False         # one-shot (ask/selftest): nothing saved to the tools' session history
     keep_session: bool = False      # ephemeral for ccx, but the tool keeps its session (a discuss turn resumed once)
     check: str | None = None        # acceptance command: the sub-agent runs it, then ccx runs it again
+    check_not_run: str | None = None   # why a check from a plan or an agent was not run (ccx/plan_check.py)
     mode_source: str = "explicit"   # explicit | inferred | default (ccx/modes.py)
     mode_why: str = ""
     allow_subagents: bool = True    # the sub-agent may use its own sub-agents (one level, counted, capped: F9)
@@ -1398,6 +1399,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"max_usd_cap": req.max_usd, "max_usd_chain": [req.chain_usd, req.chain_unknown]}
            if req.max_usd is not None else {}),
         "mode_source": req.mode_source, "mode_why": req.mode_why, "check_cmd": req.check, "risk": req.risk,
+        **({"check_not_run": req.check_not_run} if req.check_not_run else {}),
         "namecheck_mode": req.namecheck,
         **({"brief_warnings": req.brief_warnings} if req.brief_warnings else {}),
         **({"user_task": req.user_task} if req.user_task is not None and
@@ -2817,6 +2819,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["hint"] = REVIEW_FAILED_HINT.format(run_id=record["run_id"])
         first = ((record.get("review") or {}).get("issues") or ["(see review)"])[0]
         out["needs_lead"] = f"review_failed: {first}"[:300]
+    if record.get("check_not_run"):                # a check from a plan or an agent that ccx did not run
+        out["check_not_run"] = record["check_not_run"]
     if "check_baseline" in record:
         out["check_baseline"] = record["check_baseline"]
     if "check_sensitivity_mode" in record and "check_baseline_seconds" in record:

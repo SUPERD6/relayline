@@ -159,7 +159,10 @@ asking again; only step 2's one question and what step 7 lists stop you.
    already spent).
 4. Split (task-split) into `.ccx/split-plan.json`: ccx's clean-folder check skips `.ccx/`, while a plan file
    anywhere else in the project makes the folder look changed and every writer shares it. `pieces` with `id`, `title`, `brief` (the person's own words for that piece, the paths you know,
-   the check), `minutes`, `depends_on`, `files`, `check`, `mode`. A piece under ~10 minutes joins a neighbour. One
+   the check), `minutes`, `depends_on`, `files`, `check`, `mode`. A piece's `check` runs a command only when the
+   person listed that command in `check.plan_commands`; otherwise write it as file checks (`{"file_exists": "path"}`,
+   `{"file_contains": {"path": ..., "text": ...}}`, `{"changed_only": ["src/*"]}`) or it does not run
+   (`check_not_run`). A piece under ~10 minutes joins a neighbour. One
    piece left: no table, one delegation (agent-delegate) or do it yourself.
 5. Who does each piece, written into its `to`: the queue keeps only the vendor and routes inside it, so the
    table's vendor holds and its model is routing's estimate (the report says what ran, step 11). No

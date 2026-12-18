@@ -4,7 +4,6 @@ import subprocess
 
 from test_adapters import AdapterEnv
 
-FAIL = 'python -c "import sys; sys.exit(1)"'
 NEW_FILE = 'python -c "import uuid; open(uuid.uuid4().hex + \'.txt\', \'w\').write(\'x\')"'
 
 
@@ -71,7 +70,7 @@ class TestLanes(AdapterEnv):
 
     def test_failed_piece_hands_the_next_a_fresh_session(self):
         tasks = self.pieces(3)
-        tasks[1]["check"] = FAIL
+        tasks[1]["check"] = {"file_exists": "no-such-file.txt"}     # fails; a plan runs no unlisted command
         out = self.batch(tasks, "--lanes", "1")
         res = out["results"]
         self.assertEqual([r["ok"] for r in res][0], True)

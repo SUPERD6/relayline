@@ -11,7 +11,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import lanes, ledger, printed, queue as wq, resources
+from .. import lanes, ledger, plan_check, printed, queue as wq, resources
 from ..assessment import assess
 from ..config import load_config, paths
 from ..delegate import Request, compact, run, verify
@@ -35,9 +35,18 @@ def cmd_q(a) -> int:
     root = _root(a)
     if a.q_cmd == "add":
         if a.plan:
-            _out(wq.add_plan(root, json.loads(Path(a.plan).read_text(encoding="utf-8"))))
+            plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+            out = wq.add_plan(root, plan)
+            tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
+            told = plan_check.warnings(tasks, load_config(paths()), lambda n, t: f"plan task {t.get('id') or n}")
+            if told:                         # a check from a plan runs only listed commands (ccx/plan_check.py)
+                out["warnings"] = [*out.get("warnings", []), *told]
+            _out(out)
             return 0
+        # a check typed here is the person's (or the lead's own command line): it runs as given; one from a plan or
+        # a sub-agent's split does not carry this mark (ccx/plan_check.py)
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check,
+                    check_from=plan_check.FLAG if a.check else None,
                     minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget)
         _out(it)
     elif a.q_cmd in ("ls", "tree"):
@@ -487,9 +496,11 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         left = (max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))   # F11: the cap is what it has left
                 if it.get("budget_usd") is not None else None)
         brief = (RESUME_NOTE + spec["brief"]) if resume else spec["brief"]
+        check, not_run = plan_check.for_item(it, cfg)     # a plan's or a split's check: only listed commands
         rec = run(Request(brief=brief, mode=spec["mode"], mode_source=spec["mode_source"], run_id=live,
                           mode_why=spec["mode_why"], cwd=root, caller=caller, label=f"q:{it['id']}",
-                          check=it.get("check"), resume_run=resume or warm, continued=bool(warm and not resume),
+                          check=check, check_not_run=not_run,
+                          resume_run=resume or warm, continued=bool(warm and not resume),
                           budget_usd=left, worktree=worktree, **kw), p)
         if got is not None:
             got["rec"] = rec
@@ -514,6 +525,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         wq.update(root, it["id"], **fields)
         out = {"id": it["id"], "status": fields["status"], "run": rec["run_id"],
                "assessment": res.get("assessment") or assess(rec)}
+        if rec.get("check_not_run"):
+            out["check_not_run"] = rec["check_not_run"]
         if unknown or it.get("cost_unknown"):
             out["cost_unknown"] = True
         if why:

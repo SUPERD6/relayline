@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .. import allowlist, lanes, learn, ledger, merge, quota, router, usage
+from .. import allowlist, lanes, learn, ledger, merge, plan_check, quota, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
 from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run, verify
@@ -1203,8 +1203,10 @@ def cmd_batch(a) -> int:
         if kw is None:
             skipped.append({"id": t.get("id"), "advice": route.get("advice")})
             continue
+        # a plan file's check is data: it runs only a command check.plan_commands lists (ccx/plan_check.py)
+        check, not_run = plan_check.resolve(t.get("check"), cfg)
         r = Request(brief=t["brief"], mode=t["mode"], mode_source=t["mode_source"], mode_why=t["mode_why"],
-                    check=t.get("check"), review=t.get("review", "auto"), risk=t.get("risk"),
+                    check=check, check_not_run=not_run, review=t.get("review", "auto"), risk=t.get("risk"),
                     cwd=Path(t.get("cwd") or os.getcwd()), caller=caller, label=t.get("id", ""),
                     task=t.get("task"), step=t.get("step"), **kw)
         try:       # #1059: a task the model list refuses is left out, said, and the others still run (not one

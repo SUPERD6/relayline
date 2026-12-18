@@ -16,10 +16,11 @@ and the like) unless the person said yes (--into-protected). --dry-run only show
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
-from . import autonomy, ledger, queue as wq, unfinished
+from . import autonomy, ledger, plan_check, queue as wq, unfinished
 from .assessment import assess
 from .workspace import canonical, full_tree, run_check, worktree_repo
 
@@ -595,9 +596,13 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         branch, why = piece_branch(p, items[i])
         held = sorted(_upstream(q, i) & lost)
         if branch and not held:
-            plan.append({"id": i, "run": items[i].get("run"), "branch": branch,
-                         **_check_of(cut if cut and cut["id"] == i else None, check, items[i].get("check")),
-                         **_assessment(p, items[i])})
+            # the piece's own check, when it came from a plan or a split, runs only a listed command (plan_check)
+            own, not_run = plan_check.for_item(items[i], cfg)
+            step = {"id": i, "run": items[i].get("run"), "branch": branch,
+                    **_check_of(cut if cut and cut["id"] == i else None, check, own), **_assessment(p, items[i])}
+            if not_run and not step.get("check"):
+                step["check_not_run"] = not_run
+            plan.append(step)
             continue
         lost.add(i)                 # its worktree left its branch since why_not looked: never merge a None branch
         order.remove(i)
@@ -637,8 +642,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         kept = unfinished.settle(p, root, top, again, wq.load(root)["items"]) if again else unfinished.drop(
             p, top, ref)
         halt = row.pop("halt", None)
-        if step.get("check_from"):
-            row["check_from"] = step["check_from"]
+        for k in ("check_from", "check_not_run"):
+            if step.get(k):
+                row[k] = step[k]
         if kept and "Settle that merge first" not in str(row.get("why")):     # unfinished.settle_first says it all
             row["why"] = (f"{row['why']}; " if row.get("why") else "") + (
                 f"the merge its cut-off accept left is still in {target}, not checked: the next accept says how to "
@@ -648,14 +654,15 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                             "before accepting the rest")
         if row.get("merged"):
             tip = row["head"]
-            out["accepted"].append({k: row[k] for k in ("id", "run", "head", "check", "check_from")
+            out["accepted"].append({k: row[k] for k in ("id", "run", "head", "check", "check_from", "check_not_run")
                                     if row.get(k) is not None})
         else:
             not_landed.add(i)
             key = row.pop("key")
             out.setdefault(key, []).append({k: v for k, v in row.items()
                                             if k in ("id", "run", "conflicts", "why", "check", "head", "prev",
-                                                     "into", "project_moved", "warning", "check_from")})
+                                                     "into", "project_moved", "warning", "check_from",
+                                                     "check_not_run")})
             if key == "rollback_failed":
                 halt = f"stopped: the merge of {i} could not be taken back: first do what its `warning` says"
         dirty = [x for x in autonomy._git(root, "diff", "HEAD", "--name-only")[1].splitlines() if x.strip()]
@@ -1032,7 +1039,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
             "the merge is not what git computed for it: look at `branch.*.mergeOptions` and the merge hooks "
             "(合并结果和预先算出的不一样)" if want and (want[1] or want[0] != has) else None)
     cmd = step.get("check")
-    chk = run_check(cmd, root, timeout) if cmd and not moved else None
+    # CCX_CHECK_BASE: a plan's changed_only check counts what this merge brought in (ccx/plan_check.py)
+    chk = run_check(cmd, root, timeout, env={**os.environ, "CCX_CHECK_BASE": tip}) if cmd and not moved else None
     if chk:
         moved = _moved(root, target, ref, at)
     if moved or (chk and not chk["passed"]):

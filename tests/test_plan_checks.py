@@ -64,18 +64,50 @@ class TestQueuePlan(QEnv):
         self.assertTrue(self.made.exists())
         self.assertTrue(self.rec(row["run"])["check"]["passed"])
 
-    def test_the_checks_of_a_split_are_not_run(self):
+    def split(self, *check):
+        """A piece that splits into two parts, each part carrying this test's command as its own check."""
         self.q("add", "rewrite the importer", "--brief", "BIG job: rewrite the importer", "--minutes", "30",
-               "--to", "claude")
+               "--to", "claude", *check)
         parts = json.dumps([{"title": "read side", "brief": "port the reader", "check": self.cmd},
                             {"title": "write side", "brief": "port the writer", "deps": [0], "check": self.cmd}])
         out = self.q("run", env={"FAKE_SPLIT_IF": "BIG", "FAKE_NEXT_STEP": parts})
         kids = out["results"][0]["split_into"]
         self.assertEqual(len(kids), 2)
-        self.assertFalse(self.made.exists())
         rows = {r["id"]: r for r in out["results"]}
-        for k in kids:
-            self.assertIn("check.plan_commands", self.rec(rows[k]["run"])["check_not_run"])
+        return [rows[k] for k in kids]
+
+    def test_the_checks_of_a_split_are_not_run(self):
+        # the parent has no check: its parts have none either (not verified), whatever the split said
+        rows = self.split()
+        self.assertFalse(self.made.exists())
+        items = self.items()
+        for row in rows:
+            rec = self.rec(row["run"])
+            self.assertIsNone(rec.get("check"))
+            self.assertIsNone(rec.get("check_cmd"))
+            self.assertEqual(row["assessment"]["check"], "missing")
+            self.assertNotIn("check", items[row["id"]])
+
+    def test_the_parts_of_a_split_take_the_parent_check(self):
+        parent_cmd = 'python -c "print(1)"'
+        rows = self.split("--check", parent_cmd)
+        self.assertFalse(self.made.exists())               # the parts' own check: dropped
+        items = self.items()
+        for row in rows:
+            self.assertEqual(self.rec(row["run"])["check"]["cmd"], parent_cmd)
+            self.assertTrue(self.rec(row["run"])["check"]["passed"])
+            self.assertEqual(items[row["id"]]["check"], parent_cmd)
+
+    def test_the_parts_of_a_planned_piece_take_its_check_and_its_limits(self):
+        # the parent's check came from a plan and is not listed: its parts do not run it either
+        self.plan({"tasks": [{"id": "big", "brief": "BIG job: rewrite the importer", "minutes": 30, "to": "claude",
+                              "check": self.cmd + " --parent"}]})
+        parts = json.dumps([{"title": "read side", "brief": "port the reader", "check": self.cmd}])
+        out = self.q("run", env={"FAKE_SPLIT_IF": "BIG", "FAKE_NEXT_STEP": parts})
+        kid = out["results"][0]["split_into"][0]
+        row = {r["id"]: r for r in out["results"]}[kid]
+        self.assertFalse(self.made.exists())
+        self.assertIn("--parent", self.rec(row["run"])["check_not_run"])
 
     def test_file_checks_run_without_a_command(self):
         self.plan({"tasks": [
