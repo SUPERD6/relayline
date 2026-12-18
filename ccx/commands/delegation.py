@@ -758,12 +758,16 @@ def cmd_ask(a) -> int:
         model = spec["model"]
         effort = default_effort(cfg, to, "low")      # takes no effort setting: said by its tier table (#1199)
     req = Request(to=to, brief=_brief(a), mode="read", cwd=Path(a.cwd or os.getcwd()), caller=caller,
-                  escalate=False, label="ask", model=model, effort=effort, ephemeral=True)
+                  escalate=False, label="ask", model=model, effort=effort, ephemeral=True,
+                  # #1324: the refusal then names `--model`, as `run` does, not "a model the caller or a role fixed"
+                  **({"given": {"model": model, "to": to, **({"effort": a.effort} if a.effort else {})}}
+                     if pinned else {}))
     from ..agents import same_vendor
     # #1199: with only one tool installed, --to auto asks that same tool (it used to fail on the missing one); say so,
     # so the answer is not taken for another vendor's view
     note = (f"same vendor as you: no other tool --to auto can use is installed, so this opinion is {to}'s own, "
-            "not another vendor's" if a.to == "auto" and caller in NAMES and same_vendor(to, caller, cfg) else None)
+            "not another vendor's" if a.to == "auto" and not pinned and caller in NAMES and same_vendor(to, caller, cfg)
+            else None)
     if note:
         print(f"ccx: {note}", file=sys.stderr, flush=True)
     rec = run(req, p)
@@ -1866,8 +1870,8 @@ def register(sub) -> None:
     ak.add_argument("brief", nargs="*"); ak.add_argument("--brief-file")
     ak.add_argument("--to", choices=["auto", *DELEGATE_AGENTS, *PROVIDER_AGENTS], default="auto")
     ak.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"]); ak.add_argument("--cwd")
-    ak.add_argument("--model", help="pin the model (default: the agent's T2 model), e.g. gpt-6.3-astra; checked against "
-                    "security.allowed_models like `ccx run --model`")
+    ak.add_argument("--model", help="name the model (default: the agent's T2 model), e.g. gpt-6.3-astra; same as `ccx run --model`: checked "
+                    "against security.allowed_models, but ccx may still swap it if the account cannot use it")
     ak.add_argument("--effort", help="reasoning effort, used only together with --model (default: low)")
     ak.set_defaults(fn=cmd_ask)
     tk = sub.add_parser("task", help="long tasks: status, or resume an interrupted one (task-checkpoint)")

@@ -44,3 +44,13 @@ class AskModel(Base):
         self.allow("codex:gpt-ok")
         out = self.j("ask", "--from", "claude", "--to", "codex", "--model", "gpt-ok", "q")
         self.assertEqual(out["model"], "gpt-ok/low")
+
+    def test_no_same_vendor_note_when_model_picks_own_vendor(self):
+        r = self.ccx("ask", "--from", "claude", "--model", "sonnet", "q")
+        self.assertNotIn("same vendor as you", r.stdout + r.stderr)
+
+    def test_refusal_names_model_option(self):
+        self.allow("codex:gpt-ok")
+        r = self.ccx("ask", "--from", "claude", "--to", "codex", "--model", "gpt-other", "q")
+        self.assertIn("--model", r.stdout + r.stderr)
+        self.assertNotIn("a model the caller or a role fixed", r.stdout + r.stderr)
