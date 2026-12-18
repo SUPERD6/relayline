@@ -2182,7 +2182,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         oc, check_passed = _mark_stopped(oc, record), None
     res_now = oc.result or {}
     if (req.mode == "read" and oc.ok and status in ("done", "partial") and record.get("kind") in (None, "ok")
-            and not str(req.label or "").startswith("discuss") and no_answer(res_now)):
+            and not str(req.label or "").startswith("discuss") and no_answer(res_now, req.user_task)):
         # 2026-10-31 install walkthrough: the README's first example (a read run on T1) came back 4/4 with an empty
         # answer and the receipt said ok. A read run's answer is its summary: none is not a success
         record["kind"] = "no_answer"
@@ -2572,12 +2572,32 @@ NO_ANSWER_WORDS = {"", "ok", "okay", "done", "finished", "complete", "completed"
                    "已完成", "无"}
 
 
-def no_answer(res: dict) -> bool:
+_ASKED_FOR = (r"(?:reply|replies|answer|respond|say|output|print|type|write|return)\b"
+              r"(?:[\s:,]+(?:with|only|just|exactly|simply|the|a|one|single|word|text|string|reply|answer|and)\b)*"
+              r"[\s:,]*[\"'`“‘「]?\s*")
+_ASKED_FOR_ZH = r"(?:只|仅)?(?:回复|回答|回覆|答复|输出|说|写)\s*[:：]?\s*[\"'`“‘「]?\s*"
+
+
+def _asked_for(word: str, task: str) -> bool:
+    """The task explicitly asks for this word as the reply ("Reply with the single word ok", "只回复好"); a task
+    that only mentions it ("Check whether the migration is done") does not."""
+    t = " ".join(str(task).split()).lower()
+    w = re.escape(word)
+    if re.search(_ASKED_FOR + w + r"(?![\w])", t):
+        return True
+    return bool(re.search(_ASKED_FOR_ZH + w, t))
+
+
+def no_answer(res: dict, task: str | None = None) -> bool:
     """The read run answered nothing: its summary is empty or a placeholder, and nothing is in open_questions or
-    next_step either (a short real answer such as "42" or "Yes." counts)."""
+    next_step either (a short real answer such as "42" or "Yes." counts). A placeholder word that the task
+    explicitly asked to be the reply ("Reply with the single word ok", #1323) is the answer; a task that only
+    mentions the word does not make it one."""
     if res.get("open_questions") or str(res.get("next_step") or "").strip():
         return False
     s = " ".join(str(res.get("summary") or "").split()).strip(" .!。！").lower()
+    if s and s in NO_ANSWER_WORDS and task and _asked_for(s, task):
+        return False
     return s in NO_ANSWER_WORDS
 
 
