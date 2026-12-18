@@ -302,7 +302,7 @@ def _unfinished_next(u: dict) -> str:
     if u.get("why") == PARTIAL:
         return where
     wt = u["worktree"]
-    if u["status"] in ("todo", "dep_blocked"):
+    if u.get("status") in ("todo", "dep_blocked"):
         return (f'unfinished: {where}; next q run retries when ready. Before taking over manually, '
                 f'park it with `ccx q done {u["id"]} --ok 0`')
     return (f'unfinished: {where}; look with `git -C "{wt}" status` and `git -C "{wt}" show --stat HEAD`, go on with '
