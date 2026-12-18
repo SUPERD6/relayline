@@ -403,9 +403,12 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None) -> bool:
     #402 (the run's real branch is not known then).
     #413: a ref that is not an ancestor still counts when its changes are already there (landed by squash,
     cherry-pick or rebase), see _content_in.
-    Limits: uncommitted changes in the worktree are not looked at. With the worktree gone only the noted name is left:
-    a resumed piece that noted no branch then reads as not landed, and commits made only on a detached worktree are
-    not seen."""
+    #1347: with `since` (the commit the run started from), the branch must also have a commit of its own after it,
+    so a branch still at its fork point (its per-piece commit failed) is not landed.
+    Limits: uncommitted changes in the worktree are not looked at here (landed_head checks a worktree that still
+    exists). With the worktree gone only the noted name is left: a resumed piece that noted no branch then reads as
+    not landed, commits made only on a detached worktree are not seen, and uncommitted work lost with the worktree
+    is not noticed."""
     noted = it.get("branch")
     branch = noted if noted and noted != "HEAD" else f"ccx/{it.get('run')}"   # #384: `HEAD` is always an ancestor
     wt = it.get("worktree")
