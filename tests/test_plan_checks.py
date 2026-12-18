@@ -530,14 +530,14 @@ def test_changed_only_runs_no_hook_when_git_refreshes_the_index(tmp_path):
 
 
 def test_git_settings_for_the_file_checks(tmp_path, monkeypatch):
-    """What the check process gives git: settings through GIT_CONFIG_* (never `-c`), and with no --show-scope
-    (git before 2.26) every filter it can read emptied."""
+    """What the check process gives git: settings through GIT_CONFIG_* (never `-c`); only the filters the
+    repository's own config sets are emptied."""
     from ccx import plan_check
 
     def fake(args):
-        if "--show-scope" in args:
-            return 129, ""
-        return 0, "filter.x.clean prog\nfilter.a=b.process prog\nfilter.lfs.required true\n"
+        assert "--show-scope" in args
+        return 0, ("local\tfilter.x.clean prog\nworktree\tfilter.a=b.process prog\n"
+                   "global\tfilter.lfs.process git-lfs filter-process\n")
     monkeypatch.setattr(plan_check, "_run_git", fake)
     env = plan_check._quiet_env({"GIT_CONFIG_PARAMETERS": "'core.fsmonitor=prog'", "GIT_CONFIG_COUNT": "1",
                                  "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "t"}, str(tmp_path))
@@ -546,10 +546,87 @@ def test_git_settings_for_the_file_checks(tmp_path, monkeypatch):
     assert pairs["user.name"] == "t"                           # what was there stays
     assert pairs["core.fsmonitor"] == "false" and pairs["core.hooksPath"] == str(tmp_path)
     assert pairs["diff.submodule"] == "short"
-    for name in ("x", "a=b", "lfs"):
+    for name in ("x", "a=b"):
         assert pairs[f"filter.{name}.clean"] == pairs[f"filter.{name}.process"] == ""
         assert pairs[f"filter.{name}.required"] == "false"
+    assert "filter.lfs.process" not in pairs                   # your own global filter still applies
     assert (env["GIT_OPTIONAL_LOCKS"], env["GIT_NO_LAZY_FETCH"], env["GIT_ALLOW_PROTOCOL"]) == ("0", "1", "none")
+
+
+def _fake_git(monkeypatch, version: str = "git version 2.40.0", scope_rc: int = 0) -> list:
+    """plan_check._run_git answering `version` and the filter listing; every call is kept in the list returned."""
+    from ccx import plan_check
+    calls: list = []
+
+    def fake(args, env=None):
+        calls.append(list(args))
+        if args == ["version"]:
+            return 0, version + "\n"
+        if "--show-scope" in args:
+            return scope_rc, ""
+        return 0, ""
+    monkeypatch.setattr(plan_check, "_run_git", fake)
+    return calls
+
+
+def test_an_old_git_leaves_changed_only_not_verified(monkeypatch):
+    """git before 2.31 ignores GIT_CONFIG_*: a changed_only check is not run (not verified), and ccx asks git
+    nothing but its version."""
+    import subprocess
+    from ccx import plan_check
+    calls: list = []
+
+    def fake_run(argv, *a, **k):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, b"git version 2.30.1\n", b"")
+    monkeypatch.setattr(plan_check.subprocess, "run", fake_run)
+    monkeypatch.setattr(plan_check, "_VERSIONS", {}, raising=False)
+    cmd, why = plan_check.resolve({"changed_only": ["src/*"], "file_exists": "a.txt"}, {})
+    assert cmd is None and "git older than 2.31" in why
+    assert calls and all(c[1:] == ["version"] for c in calls), calls
+    cmd, why = plan_check.resolve({"file_exists": "a.txt"}, {})          # no changed_only: git is not needed
+    assert cmd and why is None
+
+
+def test_an_old_git_in_the_check_process(monkeypatch):
+    from ccx import plan_check
+    calls = _fake_git(monkeypatch, "git version 2.30.9")
+    names, why = plan_check._changed()
+    assert names is None and "git older than 2.31" in why
+    assert calls == [["version"]]
+
+
+def test_a_git_that_cannot_list_its_filter_settings_fails_the_check(monkeypatch):
+    from ccx import plan_check
+    calls = _fake_git(monkeypatch, scope_rc=129)
+    names, why = plan_check._changed()
+    assert names is None and "filter" in why
+    assert not any("diff" in c for c in calls), calls                   # nothing compared without the settings
+
+
+def test_git_not_found_and_git_not_started(monkeypatch):
+    from ccx import plan_check
+    monkeypatch.setenv("CCX_CHECK_GIT", sys.executable)                 # an absolute path that exists
+
+    def raising(exc):
+        def run(*a, **k):
+            raise exc
+        return run
+    monkeypatch.setattr(plan_check.subprocess, "run", raising(FileNotFoundError("git")))
+    assert plan_check._run_git(["version"]) == (127, "")
+    monkeypatch.setattr(plan_check.subprocess, "run", raising(PermissionError("git")))
+    assert plan_check._run_git(["version"]) == (126, "")
+
+
+def test_no_temporary_folder_fails_the_check_with_a_reason(monkeypatch):
+    from ccx import plan_check
+    _fake_git(monkeypatch)
+
+    def no_folder(*a, **k):
+        raise OSError("read-only file system")
+    monkeypatch.setattr(plan_check.tempfile, "TemporaryDirectory", no_folder)
+    names, why = plan_check._changed()
+    assert names is None and "temporary folder" in why
 
 
 def test_config_set_takes_a_list(tmp_path, monkeypatch):
