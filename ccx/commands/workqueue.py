@@ -43,7 +43,7 @@ def cmd_q(a) -> int:
     elif a.q_cmd in ("ls", "tree"):
         from ..recover import sweep
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
-        q = wq.view(wq.judged(paths(), wq.load(root)))   # stuck dependencies and rejected runs: shown, not written
+        q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
         if a.q_cmd == "tree":
             print("\n".join(wq.tree(q)) or "(queue empty)")
         elif not getattr(a, "long", False):
@@ -107,6 +107,11 @@ def cmd_q(a) -> int:
         _out(out)
         return code
     elif a.q_cmd in ("run", "resume"):
+        if getattr(a, "retry", None) is not None:
+            if not a.force or not (a.reason or "").strip() or len(a.reason.splitlines()) != 1:
+                raise ValueError("retry needs --force and --reason with one non-empty line")
+        elif getattr(a, "reason", None) is not None:
+            raise ValueError("--reason requires --retry ID")
         from .delegation import _refused_off      # routing.mode=off (P0-9): nothing is delegated without --force
         p = paths()
         if _refused_off(p, load_config(p), a, f"ccx q {a.q_cmd}"):
@@ -475,14 +480,15 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             spec["clarity"] = "goal"                       # switch on routing even without an estimate
         kw, route = resolve(spec, caller, p, cfg)
         if kw is None:
-            wq.update(root, it["id"], status="todo", summary=route.get("advice"))
+            wq.update(root, it["id"], summary=route.get("advice"))
             return {"id": it["id"], "status": "todo", "skipped": route.get("advice")}
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
         live = ledger.new_run_id(p)
         resources.attach(p, (got or {}).get("claim"), live)        # #1259: from now the claim is as live as this run
-        wq.update(root, it["id"], status="doing", agent=kw["to"], live=live)
+        note = {"retry_reason": it["_retry_reason"]} if "_retry_reason" in it else {}
+        wq.update(root, it["id"], status="doing", agent=kw["to"], live=live, **note)
         resume = it.get("run") if it.get("resume") else None
         left = (max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))   # F11: the cap is what it has left
                 if it.get("budget_usd") is not None else None)
@@ -508,11 +514,12 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             wq.update(root, it["id"], **fields)
             kids = wq.add_split(root, it, pieces)
             return {"id": it["id"], "split_into": kids}
-        fields["status"], why = _settle(rec)
+        attempt, why = _settle(rec)
+        fields.update(wq.outcome(it, attempt, cfg))
         if why:
             fields["why"] = why
         wq.update(root, it["id"], **fields)
-        out = {"id": it["id"], "status": fields["status"], "run": rec["run_id"],
+        out = {"id": it["id"], "status": attempt, "run": rec["run_id"],
                "assessment": res.get("assessment") or assess(rec)}
         if unknown or it.get("cost_unknown"):
             out["cost_unknown"] = True
@@ -544,7 +551,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             ran = {"run": live}                          # no record yet but the folder holds something: name it
             row["run"] = live
         try:
-            wq.update(root, it["id"], status="failed", summary=why, live=None, **ran)
+            wq.update(root, it["id"], **wq.outcome(it, "failed", cfg), summary=why, live=None, **ran)
         except Exception as e2:  # noqa: BLE001   writing the failure back failed too: still report, never raise
             row["not_recorded"] = f"{type(e2).__name__}: {e2}"[:300]
         return row
@@ -668,6 +675,21 @@ def _note_queue_waits(report, q: dict, root: Path) -> None:
                     report.hold(i, [{"item": j, "project": str(root), "run": None, "resources": s}], other_process=False)
 
 
+def _ready(a, q: dict, gate: bool) -> list[dict]:
+    """A manual override applies to one item in memory only, still subject to normal gates."""
+    if getattr(a, "retry", None) is None:
+        return wq.ready(q, gate)
+    i = wq.norm_id(a.retry, q["items"])
+    it = q["items"].get(i)
+    if not it or it["status"] != "failed" or it.get("verdict") is False:
+        raise ValueError(f"{i} is not a failed dispatch")
+    candidate = {**it, "status": "todo", "_retry_reason": a.reason.strip()}
+    view = {**q, "items": {**q["items"], i: candidate}}
+    if candidate not in wq.ready(view, gate):
+        raise ValueError(f"{i} is not ready to retry")
+    return [candidate]
+
+
 def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
            shared: list | None = None, report=None) -> dict | None:
     """Warm lanes: ready items for the same agent and mode share at most n sessions, one after another. An item is
@@ -680,13 +702,13 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
     hit: dict = {}
     report = report or resources.Report("ccx q run")
     while True:
-        wq.propagate(root)             # a stuck dependency: what waits for it is dep_blocked, not left todo forever
+        wq.propagate(root, wq.failure_limit(cfg))
         stop = _over_budget(root)
         if stop:
             return stop
         q = wq.judged(p, wq.load(root))
         _note_queue_waits(report, q, root)
-        batch = [it for it in wq.ready(q, gate) if it["id"] not in started]
+        batch = [it for it in _ready(a, q, gate) if it["id"] not in started]
         claims: dict[str, str | None] = {}
         held: dict = {}
         if any(it.get("uses") for it in batch):
@@ -750,7 +772,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
             held: dict = {}             # #1259: item id -> the other folders' runs it waits for this round
             claims: dict[str, str | None] = {}
             if stop is None and (first or not a.once):
-                wq.propagate(root)
+                wq.propagate(root, wq.failure_limit(cfg))
                 stop = _over_budget(root)
                 if stop is None:
                     running = [x[0] for x in live.values()]
@@ -758,7 +780,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     q = wq.judged(p, wq.load(root))
                     _note_queue_waits(report, q, root)
                     asked: set[str] = set()
-                    ready = wq.ready(q, gate)
+                    ready = _ready(a, q, gate)
                     for it in ready:
                         if len(live) + len(new) >= width:
                             break
@@ -1017,7 +1039,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
                     where, sha = _tree_fields(last)
                     status, why = _settle(last)
-                    wq.update(root, it["id"], status=status, run=last["run_id"], agent=last.get("to"), cost_usd=cost,
+                    wq.update(root, it["id"], **wq.outcome(it, status, cfg), run=last["run_id"],
+                              agent=last.get("to"), cost_usd=cost,
                               summary=str((last.get("result") or {}).get("summary") or "")[:300], resume=False,
                               live=None, **({"why": why} if why else {}), **where, **unk)
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
@@ -1032,6 +1055,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 run_id = last["run_id"] if last.get("session_id") else it.get("run")
                 wq.update(root, it["id"], status="todo", resume=bool(run_id), run=run_id, cost_usd=cost, live=None, **unk)
     width = int(a.max or cfg["defaults"].get("max_parallel", 3))
+    if getattr(a, "retry", None) is not None:
+        a.once = True
     gate = bool(getattr(a, "gate", False))
     shared: list[str] = []            # writers that shared the folder (uncommitted changes): see _place
     n = lanes.width(getattr(a, "lanes", None), cfg)
@@ -1092,6 +1117,9 @@ def register(sub) -> None:
                       ("resume", "experimental: after a crash or a closed window: items left 'doing' continue, "
                                  "then run")):
         r = qs.add_parser(name, help=hlp, description=hlp)
+        if name == "run":
+            r.add_argument("--retry", metavar="ID", help="retry only this failed item once; requires --force and --reason")
+            r.add_argument("--reason", help="one line explaining the retry, recorded on the item")
         r.add_argument("--max", type=int, help="parallel runs (default: defaults.max_parallel)")
         r.add_argument("--once", action="store_true", help="one round only")
         r.add_argument("--lanes", type=int, metavar="N", help="warm lanes: ready items for the same agent share at "

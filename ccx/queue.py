@@ -256,6 +256,7 @@ def load(root: Path) -> dict:
         if ev.get("ev") == "add":
             it = {k: v for k, v in ev.items() if k not in ("ev", "ts")}
             it.setdefault("status", "todo")
+            it.setdefault("failures", 0)
             it["added"] = ev["ts"]
             items[it["id"]] = it
             order.append(it["id"])
@@ -519,6 +520,21 @@ def rejected_behind(q: dict, item_id: str) -> list[str]:
     return [i for i in q["order"] if i in seen and i != item_id and items[i].get("rejected")]
 
 
+def failure_limit(cfg: dict) -> int:
+    limit = cfg.get("defaults", {}).get("queue_failure_limit", 3)
+    if type(limit) is not int or limit < 1:
+        raise ValueError("defaults.queue_failure_limit must be a positive integer")
+    return limit
+
+
+def outcome(it: dict, status: str, cfg: dict) -> dict:
+    """The attempt still reports failed. Only the next queue invocation may try it again."""
+    if status == "failed":
+        failures = it.get("failures", 0) + 1
+        return {"failures": failures, "status": "failed" if failures >= failure_limit(cfg) else "todo"}
+    return {"status": status, **({"failures": 0} if status == "done" else {})}
+
+
 def ready(q: dict, gate: bool = False) -> list[dict]:
     items = q["items"]
     return [items[i] for i in q["order"] if items[i]["status"] == "todo"
@@ -591,7 +607,7 @@ def stuck_on(q: dict) -> dict[str, list[str]]:
             out = []
             for d in items.get(i, {}).get("deps", []):
                 st = items.get(d, {}).get("status")
-                if st in STUCK:
+                if st in STUCK or (st == "todo" and items[d].get("failures")):
                     out.append(d)
                 elif st in ("todo", "dep_blocked"):
                     out += causes(d)
@@ -600,8 +616,18 @@ def stuck_on(q: dict) -> dict[str, list[str]]:
     return {i: causes(i) for i in q["order"] if items[i]["status"] in ("todo", "dep_blocked") and causes(i)}
 
 
-def view(q: dict) -> dict:
+def _at_limit(q: dict, limit: int):
+    # The limit may have been lowered since the previous dispatch.
+    return [i for i, it in q["items"].items() if it["status"] in ("todo", "dep_blocked")
+            and it.get("failures", 0) >= limit]
+
+
+def view(q: dict, limit: int | None = None) -> dict:
     """The queue as propagate would leave it, without writing (`q ls` / `q tree` only read)."""
+    if limit is not None:
+        q = {**q, "items": q["items"].copy()}
+        for i in _at_limit(q, limit):
+            q["items"][i] = {**q["items"][i], "status": "failed"}
     stuck = stuck_on(q)
     items = {}
     for i, it in q["items"].items():
@@ -613,7 +639,7 @@ def view(q: dict) -> dict:
     return {**q, "items": items}
 
 
-def propagate(root: Path) -> dict:
+def propagate(root: Path, limit: int | None = None) -> dict:
     """A dependency that did not finish (failed, blocked, needs_write) can never release its dependents: mark them
     (and theirs) dep_blocked with the piece to fix in blocked_by, so a run ends with an answer instead of leaving
     them todo forever. Once the lead settles it (`ccx q done <id> --ok 1`), they go back to todo. One read and its
@@ -621,6 +647,10 @@ def propagate(root: Path) -> dict:
     out: dict[str, list[str]] = {"dep_blocked": [], "unblocked": []}
     with _lock(root):
         q = load(root)
+        if limit is not None:
+            for i in _at_limit(q, limit):
+                _append(root, {"ev": "update", "id": i, "status": "failed"})
+                q["items"][i]["status"] = "failed"
         stuck = stuck_on(q)
         for i in q["order"]:
             it = q["items"][i]

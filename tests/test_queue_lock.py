@@ -440,7 +440,8 @@ class TestFailedRow(unittest.TestCase):
         self.assertEqual((row["status"], row["run"]), ("failed", "r-1"))
         self.assertIn("after the run", row["error"])
         got = wq.load(root)["items"][it["id"]]
-        self.assertEqual((got["status"], got["run"], got["agent"]), ("failed", "r-1", "codex"))
+        self.assertEqual((got["status"], got["failures"]), ("todo", 1))
+        self.assertEqual((got["run"], got["agent"]), ("r-1", "codex"))
         self.assertAlmostEqual(got["cost_usd"], 0.75)
         self.assertAlmostEqual(wq.spent(wq.load(root)), 0.75)
         self.assertIsNone(got.get("live"))                             # no stale `live` for `ccx show --any --wait`
@@ -462,7 +463,7 @@ class TestFailedRow(unittest.TestCase):
         self.assertEqual(row["status"], "failed")
         self.assertNotIn("run", row)
         got = wq.load(root)["items"][it["id"]]
-        self.assertEqual(got["status"], "failed")
+        self.assertEqual((got["status"], got["failures"]), ("todo", 1))
         self.assertIn("the run itself broke", got["summary"])
         self.assertNotIn("run", got)
         self.assertIsNone(got.get("live"))
@@ -483,7 +484,8 @@ class TestFailedRow(unittest.TestCase):
                 mock.patch.object(workqueue, "_cost", return_value=0.4):
             row = workqueue._one(it, root, "claude", p, {})
         got = wq.load(root)["items"][it["id"]]
-        self.assertEqual((got["status"], got["run"], got["agent"]), ("failed", row["run"], "codex"))
+        self.assertEqual((got["status"], got["failures"]), ("todo", 1))
+        self.assertEqual((got["run"], got["agent"]), (row["run"], "codex"))
         self.assertAlmostEqual(got["cost_usd"], 0.4)
         self.assertIsNone(got.get("live"))
 

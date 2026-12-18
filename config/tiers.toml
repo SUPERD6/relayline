@@ -67,6 +67,8 @@ capacity_fallback = true  # Skip models at capacity; at most two switches / 容�
 focused_retry = false     # 说做完了但 --check 没过时，下一次（同一家）续同一会话，带上失败的命令和约 2000 字的输出，只修失败处；
 # false = 照旧（升档提示 + 400 字）。r6a 里这类重试中位 389 s、比首轮还慢；默认关，等一轮实测确认不降正确率再开
 max_parallel = 3         # batch 并行上限
+# Dispatch failure threshold from orca (see THIRD_PARTY_NOTICES.md).
+queue_failure_limit = 3  # consecutive failures before q run requires --retry ID --force --reason TEXT
 max_depth = 1             # 子智能体不能再派子智能体，防止套娃烧 token
 timeout_sec = 1800        # per attempt (run/resume), seconds / 每次尝试的秒数；默认仍为 30 分钟
 # Experimental: tell the worker the limit up front and ask for a partial result near it. No runtime injection.
