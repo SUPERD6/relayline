@@ -27,11 +27,12 @@ For a listed task, read **only** `cp brief <task>` (a few hundred tokens). Then:
 ## The person comes back and asks what happened ("我不在时怎么样了", "what's new in <project>")
 
 `ccx ui --changes [--project DIR] [--days N]` prints, as JSON, what is new since this machine's last look: a new piece,
-a check or the files that changed, a verdict (at most 10, with `total`, and the `ccx show ...` to open each). It only
+a check or the files that changed, a verdict (10 per page, with `total`, `more`, `remaining`, and the `ccx show ...` to open each). It only
 reads. If it says `baseline: none` or `unreadable` there is no usable record of the last look: say so, read the list by
 time, and do not call any of it new. Show the list to the person first; only then run `ccx ui --changes --seen`, which
-moves the position to now (so "new" is not used up before they have read it). It is kept per machine. If `total` is
-more than the items listed, say how many are left out: `--seen` leaves those as new. `open` is a command with `<cwd>`
+moves the position to now (so "new" is not used up before they have read it). It is kept per machine. If `more` is
+true, read the next page with `--offset <next_offset>` (it does not move the position) before you show or summarise, or
+say how many are left out; `--seen` leaves what is after the page just shown as new, so run it after the last page. `open` is a command with `<cwd>`
 (and maybe `<thread>`): put the item's `cwd` (and `thread`) field there, in double quotes. Experimental: not yet used on a real hub.
 
 ## Switched tools mid-task (Codex <-> Claude Code)
