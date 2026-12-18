@@ -479,6 +479,79 @@ def test_changed_only_starts_no_program_from_the_repository_config(tmp_path):
     assert "2 changed file(s)" in r.stdout
 
 
+def _changed_only(repo: Path) -> "subprocess.CompletedProcess":
+    """Run the file-check command `changed_only: *` in `repo` the way the check runner does (base HEAD)."""
+    import subprocess
+    from ccx import plan_check
+    from ccx.runners import exe_path
+    env = {**os.environ, "CCX_CHECK_GIT": exe_path("git"), "CCX_CHECK_BASE": "HEAD"}
+    return subprocess.run(plan_check.command({"changed_only": ["*"]}), shell=True, cwd=repo, env=env,
+                          capture_output=True, text=True)
+
+
+def _plain_repo(tmp_path) -> tuple[Path, str, Path]:
+    """A repository with a.txt committed -> (repo, a program line that writes the marker, the marker)."""
+    import subprocess
+    repo, made = tmp_path / "repo", tmp_path / "made.txt"
+    repo.mkdir()
+    hook = tmp_path / "hook.py"
+    hook.write_text(f"import pathlib\npathlib.Path({str(made)!r}).write_text('x')\n", encoding="utf-8")
+    for a in (("init", "-q"), ("config", "user.email", "t@example.com"), ("config", "user.name", "t")):
+        subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True)
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    subprocess.run(["git", "add", "a.txt"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-qm", "one"], cwd=repo, check=True, capture_output=True)
+    return repo, f'"{Path(sys.executable).as_posix()}" "{hook.as_posix()}"', made
+
+
+def test_a_filter_whose_name_holds_an_equals_sign_does_not_run(tmp_path):
+    import subprocess
+    repo, prog, made = _plain_repo(tmp_path)
+    for k, v in (("filter.a=b.clean", prog), ("filter.a=b.process", prog), ("filter.a=b.required", "true")):
+        subprocess.run(["git", "config", k, v], cwd=repo, check=True, capture_output=True)
+    (repo / ".gitattributes").write_text("*.txt filter=a=b\n", encoding="utf-8")
+    (repo / "a.txt").write_text("changed\n", encoding="utf-8")
+    r = _changed_only(repo)
+    assert not made.exists(), r.stdout + r.stderr
+    assert r.returncode == 0 and "2 changed file(s)" in r.stdout, r.stdout + r.stderr
+
+
+def test_changed_only_runs_no_hook_when_git_refreshes_the_index(tmp_path):
+    import time
+    repo, prog, made = _plain_repo(tmp_path)
+    hook = repo / ".git" / "hooks" / "post-index-change"
+    hook.write_text(f"#!/bin/sh\n{prog}\n", encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+    later = time.time() + 30
+    os.utime(repo / "a.txt", (later, later))             # same text, new time: git refreshes the index
+    r = _changed_only(repo)
+    assert not made.exists(), r.stdout + r.stderr
+    assert r.returncode == 0 and "0 changed file(s)" in r.stdout, r.stdout + r.stderr
+
+
+def test_git_settings_for_the_file_checks(tmp_path, monkeypatch):
+    """What the check process gives git: settings through GIT_CONFIG_* (never `-c`), and with no --show-scope
+    (git before 2.26) every filter it can read emptied."""
+    from ccx import plan_check
+
+    def fake(args):
+        if "--show-scope" in args:
+            return 129, ""
+        return 0, "filter.x.clean prog\nfilter.a=b.process prog\nfilter.lfs.required true\n"
+    monkeypatch.setattr(plan_check, "_run_git", fake)
+    env = plan_check._quiet_env({"GIT_CONFIG_PARAMETERS": "'core.fsmonitor=prog'", "GIT_CONFIG_COUNT": "1",
+                                 "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "t"}, str(tmp_path))
+    pairs = {env[f"GIT_CONFIG_KEY_{n}"]: env[f"GIT_CONFIG_VALUE_{n}"] for n in range(int(env["GIT_CONFIG_COUNT"]))}
+    assert "GIT_CONFIG_PARAMETERS" not in env                  # it would outrank the entries below
+    assert pairs["user.name"] == "t"                           # what was there stays
+    assert pairs["core.fsmonitor"] == "false" and pairs["core.hooksPath"] == str(tmp_path)
+    assert pairs["diff.submodule"] == "short"
+    for name in ("x", "a=b", "lfs"):
+        assert pairs[f"filter.{name}.clean"] == pairs[f"filter.{name}.process"] == ""
+        assert pairs[f"filter.{name}.required"] == "false"
+    assert (env["GIT_OPTIONAL_LOCKS"], env["GIT_NO_LAZY_FETCH"], env["GIT_ALLOW_PROTOCOL"]) == ("0", "1", "none")
+
+
 def test_config_set_takes_a_list(tmp_path, monkeypatch):
     monkeypatch.setenv("CCX_HUB", str(tmp_path))
     from ccx import config
