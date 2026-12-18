@@ -412,6 +412,8 @@ class TestBaselineCommand(AdapterEnv):
                   "check": command + (extra if i else "")} for i in range(2)]
         plan = self.hub / "plan.json"                 # leave the dispatch repository clean
         plan.write_text(json.dumps({"tasks": tasks}), encoding="utf-8")
+        # a plan's command check runs only when listed (ccx/plan_check.py)
+        self.j("config", "set", "check.plan_commands", ";".join(dict.fromkeys([command, command + extra])))
         return self.j("batch", str(plan), "--from", "claude", "--merge", code=2,
                       env=env or {"FAKE_WRITE": "state.txt=edited"})
 

@@ -11,7 +11,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import lanes, ledger, printed, queue as wq, resources
+from .. import lanes, ledger, plan_check, printed, queue as wq, resources
 from ..assessment import assess
 from ..config import load_config, paths
 from ..delegate import Request, compact, run, verify
@@ -36,10 +36,21 @@ def cmd_q(a) -> int:
     root = _root(a)
     if a.q_cmd == "add":
         if a.plan:
-            _out(wq.add_plan(root, json.loads(Path(a.plan).read_text(encoding="utf-8"))))
+            plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+            out = wq.add_plan(root, plan)
+            tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
+            told = plan_check.warnings(tasks, load_config(paths()), lambda n, t: f"plan task {t.get('id') or n}")
+            if told:                         # a check from a plan runs only listed commands (ccx/plan_check.py)
+                out["warnings"] = [*out.get("warnings", []), *told]
+            _out(out)
             return 0
+        # a check typed here is the person's (or the lead's own command line): it runs as given. ccx notes that in its
+        # own state too, outside the project, where the queue file is (ccx/plan_check.py::mark_typed)
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check,
+                    check_from=plan_check.FLAG if a.check else None,
                     minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget)
+        if a.check:
+            plan_check.mark_typed(paths(), root, it["id"], a.check)
         _out(it)
     elif a.q_cmd in ("ls", "tree"):
         from ..recover import sweep
@@ -529,9 +540,13 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         left = (max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))   # F11: the cap is what it has left
                 if it.get("budget_usd") is not None else None)
         brief = (RESUME_NOTE + spec["brief"]) if resume else spec["brief"]
+        # a plan's or a split's check runs only listed commands; a typed one as typed (ccx/plan_check.py)
+        check, not_run, origin = plan_check.for_item(it, cfg, p, root)
         rec = run(Request(brief=brief, mode=spec["mode"], mode_source=spec["mode_source"], run_id=live,
                           mode_why=spec["mode_why"], cwd=root, caller=caller, label=f"q:{it['id']}",
-                          check=it.get("check"), resume_run=resume or warm, continued=bool(warm and not resume),
+                          check=check, check_not_run=not_run, check_origin=origin,
+                          check_spec=it.get("check") if origin == plan_check.PLAN else None,
+                          resume_run=resume or warm, continued=bool(warm and not resume),
                           budget_usd=left, worktree=worktree, **kw), p)
         current = wq.load(root)["items"][it["id"]]
         if not _still_live(p, current, live):
@@ -562,6 +577,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             if not _write_back(p, root, it["id"], live, **fields):
                 return stale()
             kids = wq.add_split(root, it, pieces)
+            if origin == plan_check.FLAG:            # the parts take the typed check, noted for each (mark_typed)
+                for kid in kids:
+                    plan_check.mark_typed(p, root, kid, it["check"])
             return {"id": it["id"], "split_into": kids}
         fields["status"], why = _settle(rec)
         if why:
@@ -570,6 +588,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             return stale()
         out = {"id": it["id"], "status": fields["status"], "run": rec["run_id"],
                "assessment": res.get("assessment") or assess(rec)}
+        if rec.get("check_not_run"):
+            out["check_not_run"] = rec["check_not_run"]
         if unknown or it.get("cost_unknown"):
             out["cost_unknown"] = True
         if why:

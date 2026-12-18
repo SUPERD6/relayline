@@ -250,6 +250,17 @@ SELFCHECK_CMD_SLIM = ("The acceptance check is `{check}`; ccx runs it again afte
                       "result counts. List the check in commands_run and its outcome in verification. summary says "
                       "what changed and why; put anything you are unsure of, or that the lead must decide, in "
                       "open_questions.")
+# a plan's check that looks at files (ccx/plan_check.py) is shown in words: a condition ccx checks itself afterwards,
+# not a command line for the sub-agent to run (write mode; read mode keeps SELFCHECK_CMD_READ, which says the same)
+SELFCHECK_PLAN = ("When you finish, ccx checks this itself, outside your sandbox, and that result counts: {check}. "
+                  "It is a condition for your change to meet, not a command for you to run; you need not check it "
+                  "yourself, and not being able to is not a reason to report partial, blocked or unverified. "
+                  + WIRING + "List what you ran in commands_run and its outcome in verification. In summary say what "
+                  "changed and why; put anything you are unsure of, or that the lead must decide, in open_questions.")
+SELFCHECK_PLAN_SLIM = ("When you finish, ccx checks this itself and that result counts: {check}. It is a condition "
+                       "for your change to meet, not a command for you to run; not being able to check it is not a "
+                       "reason to report partial, blocked or unverified. summary says what changed and why; put "
+                       "anything you are unsure of, or that the lead must decide, in open_questions.")
 
 
 def guidance_text() -> str:
