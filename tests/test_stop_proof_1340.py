@@ -17,6 +17,50 @@ from ccx.config import Paths
 
 
 class TestStopProof(StopEnv):
+    def test_abandon_during_final_check_cancels_background_review(self):
+        self.check_abandon_review("gpt-6.2-astra", "high")
+
+    def test_abandon_during_in_loop_check_cancels_background_review(self):
+        self.check_abandon_review("gpt-6-luna", "low")
+
+    def check_abandon_review(self, model, effort):
+        from test_stop_during_check import GATE_SCRIPT
+
+        # Hold both workers open. Release only the check so a normal review exit
+        # cannot be mistaken for cancellation by the owner.
+        check = self.work.parent / "check"
+        review = self.work.parent / "review"
+        (self.work / "check.py").write_text(GATE_SCRIPT, encoding="utf-8", newline="")
+        subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
+        result = self.ccx("run", "--to", "codex", "--model", model, "--effort", effort,
+                          "--mode", "write", "--no-fallback", "--no-ab", "--review", "on",
+                          "--check", f'"{sys.executable}" check.py "{check}"', "--bg", "write a.py",
+                          env={"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n", "FAKE_REVIEW_GATE": str(review)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rid = json.loads(result.stdout)["run_id"]
+        self._bg = [rid]
+        reviewer = None
+        try:
+            self.assertTrue(wait_for(check.with_suffix(".started").exists), "check never started")
+            self.assertTrue(wait_for(review.with_suffix(".started").exists), "review never started")
+            reviewer = next(r for d in Paths(self.hub).runs.iterdir()
+                            if (r := self.record(d.name)).get("label") == f"review:{rid}")
+            self.assertTrue(runners.pid_alive(reviewer["pid"]))
+            result = self.ccx("stop", rid, "--abandon")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(runners.pid_alive(reviewer["pid"]))
+            check.touch()
+            self.wait_ccx_exit(reviewer)
+            self.assertEqual(self.record(rid)["state"], "abandoned")
+            self.assertEqual(self.record(reviewer["run_id"])["state"], "stopped")
+            self.assertTrue((self.run_dir(reviewer["run_id"]) / "stop.request").exists())
+            self.assertFalse(runners.pid_alive(reviewer["pid"]))
+        finally:
+            check.touch()
+            review.touch()
+            if reviewer:
+                self.assertTrue(wait_for(lambda: not runners.pid_alive(reviewer["pid"])))
+
     def test_agent_survives_stop(self):
         # Even a reported success from the OS can leave the agent alive. Simulate that
         # boundary in the CLI subprocess (a real SIGKILL cannot be ignored).

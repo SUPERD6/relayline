@@ -2118,6 +2118,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         break
 
     if (run_dir / "final.lock").exists():     # --abandon can land during the last attempt's checks
+        if bg_review is not None:
+            _finish_review(bg_review, record, p, keep=False)
         return _closed_by_another(p, run_id, run_dir)
     status = (oc.result or {}).get("status")
     if record.get("parallel_fork_turns") and any(a.get("agent") != "codex" for a in record["attempts"]):
@@ -2178,6 +2180,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         oc, check_passed = _mark_stopped(oc, record), None
     no_review = ("check_failed", "check_broken", BASELINE_FAILED, "user_stopped")
     if (run_dir / "final.lock").exists():
+        if bg_review is not None:
+            _finish_review(bg_review, record, p, keep=False)
         return _closed_by_another(p, run_id, run_dir)
     if bg_review is not None:
         _finish_review(bg_review, record, p, keep=record.get("kind") not in no_review)

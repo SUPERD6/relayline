@@ -567,12 +567,13 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      while it runs count as its changes, and the undo it suggests puts those back too, along with the docs it wrote
      correctly: don't edit the folder while it runs. With `--check`, ccx runs the check again after it. `--dry-run` and the receipt say which files it may
      change and which it did.
-   - Stop and go on with a `ccx way --preset` pipeline (experimental, effect Unknown): `ccx stop w-<id>` stops the
-     stage running now (the same way `ccx stop <run id>` stops a run) and starts no further stage; its answer says at
-     which stage it stopped, or that nothing runs. `ccx resume w-<id>` goes on from there: the stages that passed are
-     not run again and not paid for again; a stage cut off in its run continues that run's session, model and effort;
-     one whose run had already ended when ccx was cut off is judged from that run's record (its verdict, the docs
-     check) instead of being run again; the plan, the review's verdict, the cost so far, the cap and the pinned models
+   - For a `ccx way --preset` pipeline (experimental, effect Unknown), `ccx stop w-<id>` requests a stop for the
+     current stage and prevents later stages from starting. It names the stage or reports that nothing is running.
+     If ccx cannot confirm the process has exited, it returns `status: stop_unknown` (exit 2) and a `hint` on how
+     to check. `ccx resume w-<id>` skips stages that passed, so you do not pay for them again. An interrupted stage
+     continues with the same session, model and effort. If its run had already ended when ccx was cut off,
+     ccx uses the recorded verdict and docs check to judge the stage without running it again.
+     The plan, the review's verdict, the cost so far, the cap and the pinned models
      carry over. The pipeline's record (`<hub>/ccx/ways/<id>/pipeline.json`) is written at the start and the end of
      every stage, so this works after Ctrl+C, a closed window or a killed process too. Before it goes on it compares
      the working tree, HEAD and the branch with how the pipeline left them and, for a stage not started yet, who would

@@ -129,9 +129,11 @@ ccx stop w-<id>
 ccx resume w-<id>
 ```
 
-`ccx stop w-<id>` stops the stage running now and starts no further stage. `ccx resume w-<id>` goes on from there:
-the stages that passed are not run again and not paid for again; a stage cut off in its run continues that run's
-conversation. This works after Ctrl+C, a closed window or a killed process too. Before going on it looks at what
+`ccx stop w-<id>` requests a stop for the current stage and prevents later stages from starting.
+If ccx cannot confirm the process has exited, it returns `status: stop_unknown` (exit 2).
+Follow `hint` to check the process before resuming. `ccx resume w-<id>` skips stages that passed, so you do
+not pay for them again. An interrupted stage continues the same conversation.
+This works after Ctrl+C, a closed window or a killed process too. Before going on it looks at what
 changed meanwhile, and lists these and runs nothing ($0):
 
 - a file, HEAD or the branch is not as the pipeline left it, or it cannot be compared (a commit you made counts, and
