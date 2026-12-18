@@ -97,7 +97,8 @@ class TestReceipts(QEnv):
         self.assertEqual(row["status"], "failed")
         self.assertIn("queue lock timeout", row["error"])
         item = queue.load(self.work)["items"][self.qid]
-        self.assertEqual(item["status"], "failed")
+        # #1337: one failure is not final any more; the piece goes back to todo for the next q run
+        self.assertEqual((item["status"], item["failures"]), ("todo", 1))
         self.assertEqual(item["summary"], row["error"])
         self.assertNotIn("run", item)
         self.assertEqual(self.stale(), [])

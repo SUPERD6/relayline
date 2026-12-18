@@ -225,8 +225,14 @@ asking again; only step 2's one question and what step 7 lists stop you.
     `ccx archive --older-than 1 --apply`.
 
 **When something goes wrong**
-- A piece failed: the others go on; what waits on it shows `dep_blocked`. Once: `ccx resume <run_id> "<what is
-  missing>"` (never the same brief again). The queue does not see the resume, so the piece stays failed. A worktree
+- After a failed attempt, independent pieces continue and dependents show `dep_blocked`. A result with `retry`
+  means the piece is `todo` and the next `ccx q run` retries it automatically. At the limit (default 3) it stays
+  `failed`. To retry it once use `ccx q run --retry ID --force --reason "what changed"`. This also overrides
+  `routing.mode=off` and `self_first`. For a split piece, retry the failed child.
+- To take over by hand, wait until `ccx q ls` shows no runner. First park the piece with `ccx q done <id> --ok 0`
+  (also records its run as wrong). A parked piece cannot rejoin the queue with `--retry`. Finish it yourself
+  or use `ccx resume <run_id> "what is missing"` if there is a run, then mark it with `ccx q done <id> --ok 1`.
+  Without parking first, the queue can start the same work again while you are doing it. A worktree
   piece: a resumed run does not commit, so first commit as its receipt's `commit_state.next` says (else `q accept`
   sees nothing new and refuses it as already in); then, once `ccx q ls` shows no runner, `ccx q done <id> --ok 1`
   and at once `ccx q accept <id>`, then `ccx q run --bg --max <N>`. Or do it yourself, or split it. Done by you

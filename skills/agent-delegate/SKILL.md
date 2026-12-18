@@ -150,7 +150,11 @@ sub-agent. The extra requests came from the habits below.
   verified) or stopped at a conflict. Never into main without the person. Pieces under `waiting` / `unmerged`
   in `q run`'s output are those; one that ran in this checkout: `ccx q done <id> --ok 1` (several ids at once:
   `--note "<id>: what you checked"` for each without a passed check). `dep_blocked` pieces wait on one that
-  failed (`references/three-way.md`). `last_run` with `stopped: backpressure` (quota/auth): start nothing new
+  failed. A `retry` result means the next `ccx q run` retries it. Before a manual resume, wait for the runner
+  to stop and park it with `ccx q done <id> --ok 0` (also judges it wrong). A parked piece cannot rejoin
+  with `--retry`. Finish it manually, then run `ccx q done <id> --ok 1`. For an unparked piece at the limit use
+  `ccx q run --retry ID --force --reason "what changed"` (see `references/three-way.md`).
+  `last_run` with `stopped: backpressure` (quota/auth): start nothing new
   until it has reset.
 - **Leave `--review` at its default (auto)**; `--review on` / `--risk visible` only for risky or user-facing work
   (and for an L2 auto-merge, which needs a passed review).
@@ -220,8 +224,8 @@ A printed result with a `run_id` means that delegation ran: do not send the same
 - `check_broken` = the check tested nothing: `ccx resume <run_id> "what to test" --check "..."`. The task names an entry point
   (a command, a CLI) and no test runs it as a real process: resume once asking for one.
 - `no_changes` = a write run said done/partial but changed nothing (no edit, no commit; its check ran on the
-  unchanged tree; `ccx q` marks the piece failed, so its dependents wait): accept only if the task was already
-  met, else resume it. `base` on a `--worktree` run: it
+  unchanged tree; queue dependents wait): accept only if the task was already
+  met, else follow the queue retry rules above or resume a standalone run. `base` on a `--worktree` run: it
   started from the point `base` shows (the local HEAD by default, `@{upstream}` with `base = upstream`) without your
   uncommitted changes, so its check did not test them. `commit_state` on a `--worktree`
   run: the files it left uncommitted (sub-agents never commit; Codex's sandbox cannot write the git directory): review

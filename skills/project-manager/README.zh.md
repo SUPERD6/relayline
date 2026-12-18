@@ -154,8 +154,13 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
     `ccx archive --older-than 1 --apply`。
 
 **中途出事**
-- 一块失败：其他块照跑；等它的块显示 `dep_blocked`。补一次：`ccx resume <run_id> "<缺什么>"`（不重派同一份简报）。队列看不到
-  这次续跑，这块仍是失败。worktree 里的块：续跑不会提交，先按回执里的 `commit_state.next` 提交（不提交的话 `q accept` 看不到新东西，
+- 一次派发失败后，其他独立的块照跑，等它的块显示 `dep_blocked`。结果里有 `retry` 时，这块回到 `todo`，
+  下次 `ccx q run` 自动重试。达到上限（默认 3 次）后保持 `failed`。要再试一次，用
+  `ccx q run --retry ID --force --reason "改了什么"`，这也会绕过 `routing.mode=off` 和 `self_first`。拆过的块只重试失败的子块。
+- 要手动接手，等 `ccx q ls` 显示没有 runner，再用 `ccx q done <id> --ok 0` 停掉自动重试（也会把已有运行记为做错）。
+  停掉后不能用 `--retry` 放回队列。自己完成，或在有运行编号时用 `ccx resume <run_id> "缺什么"` 续跑，
+  确认完成后用 `ccx q done <id> --ok 1`。先停再接手，避免队列同时派出同一份工作。
+  worktree 里的块：续跑不会提交，先按回执里的 `commit_state.next` 提交（不提交的话 `q accept` 看不到新东西，
   会当成已经合过而拒绝）；然后等 `ccx q ls` 显示没有 runner，`ccx q done <id> --ok 1`，紧接着 `ccx q accept <id>`，
   再 `ccx q run --bg --max <N>`。或者自己做、再拆。你自己（在它的 worktree 外）做完的：先提交你的改动（后面的 worktree 从分支开始），
   `git worktree remove --force <它的 worktree>`（分支留着），再 `ccx q done <id> --ok 1 --note "done by the lead"` 放行等它的块

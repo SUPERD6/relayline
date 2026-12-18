@@ -44,7 +44,7 @@ class TestRefusedByTheList(Base):
         self.assertIn("security.allowed_models", res["error"])
         self.assertNotIn("run", res)
         last = self.last_update(item["id"])
-        self.assertEqual(last["status"], "failed")
+        self.assertEqual((last["status"], last["failures"]), ("todo", 1))
         self.assertIn("security.allowed_models", last["summary"])
         self.assertNotIn("run", last)
         self.assertIsNone(last["live"])
@@ -52,12 +52,16 @@ class TestRefusedByTheList(Base):
         self.assertEqual(self.calls(), [])
 
     def test_the_q_commands_cope_with_a_failed_piece_that_names_no_run(self):
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text(
+            "[defaults]\nqueue_failure_limit = 1\n", encoding="utf-8", newline="")
         self.j("config", "set", "security.allowed_models", "codex:an-unpriced-model")
         item = self.add()
         self.j("q", "run", "--max", "1", "--from", "claude")
         ls = self.ccx("q", "ls")
         self.assertEqual(ls.returncode, 0, ls.stdout + ls.stderr)
-        self.assertIn("failed", ls.stdout)
+        self.assertIn(f"{item['id']} failed ", ls.stdout)
+        self.assertEqual(self.last_update(item["id"])["failures"], 1)
         self.assertEqual(self.ccx("q", "ls", "--long").returncode, 0)
         acc = self.ccx("q", "accept", item["id"], "--dry-run")
         self.assertNotIn("Traceback", acc.stderr)
@@ -109,7 +113,7 @@ class TestOtherEarlyFailures(Base):
         self.assertIn("boom on the rerun", res["error"])
         self.assertNotIn("run", res)
         last = self.last_update(item["id"])
-        self.assertEqual(last["status"], "failed")
+        self.assertEqual((last["status"], last["failures"]), ("todo", 1))
         self.assertIn("boom on the rerun", last["summary"])
         self.assertEqual(wq.load(self.work)["items"][item["id"]]["run"], old.name)    # still the earlier run
         self.assertTrue((old / "run.json").exists())

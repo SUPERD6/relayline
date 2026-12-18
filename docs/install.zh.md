@@ -234,9 +234,13 @@ ccx q add "标题" --brief "..." [--dep q1] [--check CMD]   # 项目的待办队
 ccx q run [--gate] | resume | tree | done q3 --ok 1   # 就绪的块并行跑；多个写任务各开 worktree（仅限没有未提交改动时），依赖它们的块
                                     # 等你合并并 q done --ok 1；--gate（默认关）让所有下游都等你的结论；
                                     # 依赖失败的块标成 dep_blocked，不再一直卡着
+                                    # 结果有 retry 时下次 q run 自动重试。手动接手前先等队列停止，
+                                    # 再用 ccx q done ID --ok 0 停掉自动重试（也会把已有运行记为做错）。
+                                    # 停掉后不能用 --retry 放回队列，手动完成后用 ccx q done ID --ok 1。
+ccx q run --retry ID --force --reason "改了什么"  # 未手动停止且达上限后再试一次，也会绕过 routing.mode=off 和 self_first
 ccx q ls [--long]                   # 一块一行：id、状态、智能体、秒数、$（worktree 里做完还没落地的块显示 `unmerged`，
                                     # 附 `next: ccx q done qN --ok 1, then ccx q accept qN`，先给结论
-                                    # 再合并；已给结论的只附 `next: ccx q accept qN`；没做完（failed 或 blocked）却在
+                                    # 再合并；已给结论的只附 `next: ccx q accept qN`；某次派发没做完却在
                                     # worktree 分支上留了改动的块，显示分支和接下来怎么办，`q run` 汇总把它列在
                                     # `unfinished`，不放进 `unmerged`）；--long 是完整 JSON
 ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # 把 worktree 里的块落地：按依赖顺序合并，每合并一块
