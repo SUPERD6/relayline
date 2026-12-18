@@ -5,9 +5,10 @@ Only when it is worth it (`auto`, the default): the task was marked visible or c
 code lines, the sub-agent listed things it is unsure of (open_questions), or its claimed files don't match the
 actual diff, or the evidence is weak (H13, judged from the run itself: no acceptance command, a command that runs
 no tests, tests that never name a changed file or public function, or a command that let wrong work through before;
-at most `weak_daily` of these a day, on the other vendors' cheapest rung). `on` reviews every write run
+at most `weak_daily` of these a day, on the other vendors' cheapest rung, or the same vendor's if there is no other). `on` reviews every write run
 with changes, `off` never. The same model reviewing its own work misses its own mistakes, so the reviewer is always
-another vendor ([review] by in tiers.toml). Issues go back to the same sub-session for one fix round, which is
+another vendor ([review] by in tiers.toml); when only one vendor is installed, a fresh read-only session of the same
+vendor on its cheapest rung reviews instead and is marked independent: false (#1315). Issues go back to the same sub-session for one fix round, which is
 reviewed again; still failing -> kind review_failed, for the lead to decide."""
 from __future__ import annotations
 
@@ -620,18 +621,16 @@ def reviewers(cfg: dict, worker: str, installed, p=None, cheapest: bool = False,
 def same_vendor_reviewers(cfg: dict, worker: str, installed, unlisted: list | None = None,
                           worker_model: str | None = None) -> list[tuple[str, str, str]]:
     """(#1315) The fall-back when `reviewers` finds nobody: fresh read-only sessions of the worker's own vendor,
-    on its cheapest rung (T1) and on [review] also rungs of that vendor, a model other than the worker's first.
+    on its cheapest rung (T1) only (never the costlier [review] also rungs), a model other than the worker's first.
     Not an independent review (the caller says so); never a cash provider; security.allowed_models still applies."""
     from .agents import NAMES, get, same_vendor
     from .rungs import split_rung
-    rc = cfg.get("review") or {}
     rungs = []
     for agent in NAMES:
         if same_vendor(agent, worker, cfg) and installed(agent):
             t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
             if isinstance(t1, dict) and t1.get("model"):
                 rungs.append(f"{agent}:{t1['model']}:{t1.get('effort', 'low')}")
-    rungs += list(rc.get("also") or [])
     allow = allowlist.predicate(cfg)
     out = []
     for rung in filter(None, rungs):
@@ -1023,7 +1022,9 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         return
     same_vendor_fallback = False
     if not cands and review_tests.mode(rc) != "tests":     # #1315: nobody from another vendor: a fresh session of the same one
-        cands = same_vendor_reviewers(cfg, req.provider or req.to, find_bin, worker_model=req.model)
+        from . import ledger
+        used = ([a.get("model") for a in ledger.attempts_of(record) if a.get("model")] or [req.model])[-1]
+        cands = same_vendor_reviewers(cfg, req.provider or req.to, find_bin, worker_model=used)
         same_vendor_fallback = bool(cands)
     if not cands:
         record["review"] = {"verdict": "not-run", "reason": why, "error": (
@@ -1108,7 +1109,9 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     record["review"] = {**v, "reason": why, "by": first_by, "run_id": rev["run_id"], "usd": round(usd, 4),
                         **({"usd_unknown": unknown} if unknown and req.max_usd is not None else {})}
     if same_vendor_fallback:
-        record["review"].update(independent=False, same_vendor=True, note=SAME_VENDOR_NOTE)
+        record["review"].update(independent=False, same_vendor=True, note=SAME_VENDOR_NOTE + (
+            f"; the reviewers of another vendor ({', '.join(dict.fromkeys(unlisted))}) are outside "
+            "security.allowed_models" if unlisted else ""))
     if selfc:
         record["review"]["self_checked"] = True       # told to hold the code against the task text (P0-8)
     if repro_note:

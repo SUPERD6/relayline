@@ -25,10 +25,9 @@ def test_same_vendor_candidates_are_the_cheapest_rung_of_the_workers_own_agent()
     assert review.same_vendor_reviewers(CFG, "codex", lambda a: False) == []
 
 
-def test_a_model_other_than_the_workers_goes_first():
+def test_the_costlier_also_rungs_are_never_used_for_the_same_vendor_fallback():
     cfg = {"tiers": CFG["tiers"], "review": {"also": ["codex:gpt-6-astra:medium"]}}
-    got = review.same_vendor_reviewers(cfg, "codex", lambda a: a == "codex", worker_model="gpt-6-luna")
-    assert got[0] == ("codex", "gpt-6-astra", "medium") and ("codex", "gpt-6-luna", "low") in got
+    assert review.same_vendor_reviewers(cfg, "codex", lambda a: a == "codex") == [("codex", "gpt-6-luna", "low")]
 
 
 def test_the_allowlist_still_applies_to_the_same_vendor_fallback():
@@ -92,3 +91,69 @@ def test_the_same_vendor_review_is_in_the_compact_result(tmp_path, monkeypatch):
     record, _ = _review(tmp_path, monkeypatch, [], [("codex", "gpt-6-luna", "low")])
     rv = compact(_compactable(record))["review"]
     assert rv["independent"] is False and "same vendor" in rv["note"]
+
+
+def _res(**review_fields):
+    return {"run_id": "r1", "status": "done", "ok": True, "check": {"cmd": "pytest -q", "passed": True, "exit": 0},
+            "review": {"verdict": "pass", "by": "codex:gpt-6-luna:low", **review_fields}}
+
+
+def test_the_one_line_receipt_keeps_the_not_independent_mark():
+    from ccx import leadview
+    out, _ = leadview.render(_res(independent=False, same_vendor=True, note="same vendor"), {})
+    assert out["review"].get("independent") is False and out["review"].get("note") == "same vendor"
+    assert leadview.clean(_res(independent=False)) is False
+    assert leadview.clean(_res()) is True
+
+
+def test_a_same_vendor_pass_is_not_independent_evidence_for_the_headline():
+    from ccx import leadview
+    weak = _res(independent=False)
+    weak["check"] = {"cmd": "pytest -q", "passed": True, "exit": 0, "weak": True}
+    assert leadview.receipt_headline(weak) == "UNVERIFIED"
+    other = _res()
+    other["check"] = weak["check"]
+    assert leadview.receipt_headline(other) == "DONE"
+
+
+def test_a_same_vendor_pass_does_not_stand_in_for_the_self_checked_warning():
+    from ccx.coverage import reviewed_ok
+    assert reviewed_ok({"review": {"self_checked": True, "verdict": "pass"}}) is True
+    assert reviewed_ok({"review": {"self_checked": True, "verdict": "pass", "independent": False}}) is False
+
+
+def test_a_failed_same_vendor_review_reports_needs_lead(tmp_path, monkeypatch):
+    _, run_id, wt = run_with(tmp_path, {"n.py": b"n = 1\n"})
+    monkeypatch.setattr(delegate, "run", lambda req, p: {"ok": False, "run_id": "r", "attempts": [], "error": "quota"})
+    monkeypatch.setattr(review, "reviewers", lambda *a, **k: [])
+    monkeypatch.setattr(review, "same_vendor_reviewers", lambda *a, **k: [("codex", "gpt-6-luna", "low")])
+    record = {**record_of(run_id), "review": None,
+              "result": {"status": "done", "summary": "s", "files_changed": ["n.py"]}}
+    review.review_run(Request(to="codex", brief="b", mode="write", cwd=wt, review="on"), paths(), {}, record, wt,
+                      paths().runs / run_id)
+    assert record["review"]["verdict"] == "not-run"
+    out = compact(_compactable(record))
+    assert "no independent review" in out["needs_lead"]
+
+
+def test_the_no_independent_review_line_is_added_to_an_earlier_needs_lead():
+    rec = _compactable({"review": {"verdict": "not-run", "error": "no reviewer from another vendor installed"}})
+    rec.update(kind="check_baseline_failed")
+    out = compact(rec)
+    assert "no independent review" in out["needs_lead"] and "check_baseline_failed" in out["needs_lead"]
+
+
+def test_the_fallback_says_when_the_allowlist_blocked_the_other_vendors(tmp_path, monkeypatch):
+    def blocked(cfg, worker, installed, *a, unlisted=None, **k):
+        unlisted.append("claude:haiku")
+        return []
+    monkeypatch.setattr(review, "reviewers", blocked)
+    _, run_id, wt = run_with(tmp_path, {"n.py": b"n = 1\n"})
+    monkeypatch.setattr(delegate, "run", lambda req, p: {"ok": True, "run_id": "r", "attempts": [], "result": {
+        "status": "done", "summary": "REVIEW: pass", "open_questions": []}})
+    monkeypatch.setattr(review, "same_vendor_reviewers", lambda *a, **k: [("codex", "gpt-6-luna", "low")])
+    record = {**record_of(run_id), "review": None,
+              "result": {"status": "done", "summary": "s", "files_changed": ["n.py"]}}
+    review.review_run(Request(to="codex", brief="b", mode="write", cwd=wt, review="on"), paths(), {}, record, wt,
+                      paths().runs / run_id)
+    assert "security.allowed_models" in record["review"]["note"] and "claude:haiku" in record["review"]["note"]

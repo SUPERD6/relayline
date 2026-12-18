@@ -2773,9 +2773,11 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                                             "edited_tests", "downgraded", "skipped") if rv.get(k)}
         if rv.get("same_vendor"):                     # #1315: a fresh session of the same vendor, not a cross-vendor review
             out["review"].update(independent=False, note=rv.get("note"))
-        if rv.get("verdict") == "not-run" and rv.get("error") == "no reviewer from another vendor installed":
-            out["needs_lead"] = ("no independent review: no reviewer from another vendor and no usable "
-                                 "same-vendor session; look at this change yourself or review it")
+        if rv.get("verdict") == "not-run" and (rv.get("same_vendor")
+                                               or rv.get("error") == "no reviewer from another vendor installed"):
+            note = ("no independent review: no reviewer from another vendor and no usable same-vendor session; "
+                    "look at this change yourself or review it")
+            out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + note
         if rv.get("review_mode") == "tests":
             out["review_mode"] = "tests"
             out["review"].update({k: rv[k] for k in ("review_mode", "tests_written", "tests_run", "tests_failed",
