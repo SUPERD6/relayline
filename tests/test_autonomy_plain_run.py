@@ -1,11 +1,14 @@
 """L0 ("propose only") also holds for a plain `ccx run` and `ccx q run`: no --project, no --autonomy. At L1 and L2
 a plain run goes on as before. Real CLI in a subprocess, fake agents."""
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_projects import run_ccx, run_env  # noqa: E402
+from test_projects import catalog, run_ccx, run_env  # noqa: E402
 
+from ccx import autonomy  # noqa: E402
 from ccx.config import paths, set_setting  # noqa: E402
 
 RUN = ("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--review", "off")
@@ -92,3 +95,110 @@ def test_project_file_l0_stops_a_plain_run_and_q_run_when_config_is_l2(tmp_path)
     code, out = run_ccx(env, "q", "run", "--max", "1", "--from", "claude", "--cwd", str(d))
     assert code == 0 and out["delegated"] is False and out["autonomy"]["level"] == "L0", out
     assert not calls(tmp_path)
+
+
+# ---- the folder a run starts in is a subfolder of the project ----
+
+def repo(tmp_path):
+    r = tmp_path / "repo"
+    (r / "src").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=r, check=True)
+    return r
+
+
+def both_stop(tmp_path, cwd, source):
+    env = run_env(tmp_path)
+    code, out = run_ccx(env, *RUN, "--mode", "read", "--cwd", str(cwd), "explain a.py")
+    assert code == 0 and out["delegated"] is False and out["autonomy"]["source"] == source, out
+    queue_one(env, cwd)
+    code, out = run_ccx(env, "q", "run", "--max", "1", "--from", "claude", "--cwd", str(cwd))
+    assert code == 0 and out["delegated"] is False and out["autonomy"]["level"] == "L0", out
+    assert not calls(tmp_path)
+
+
+def test_project_file_at_the_repo_top_counts_from_a_subfolder(tmp_path):
+    level(tmp_path, "L2")
+    r = repo(tmp_path)
+    (r / ".ccx").mkdir()
+    (r / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
+    both_stop(tmp_path, r / "src", "project .ccx/autonomy.toml")
+
+
+def test_hub_project_level_counts_from_a_subfolder(tmp_path):
+    level(tmp_path, "L2")
+    catalog(tmp_path)
+    autonomy.set_level(paths(), "L0", "desk-pet")
+    both_stop(tmp_path, tmp_path / "ws" / "group" / "desk-pet", "hub project")
+    sub = tmp_path / "ws" / "group" / "desk-pet" / "src"
+    sub.mkdir()
+    both_stop(tmp_path, sub, "hub project")
+
+
+def test_a_relative_cwd_is_not_taken_for_a_project_name(tmp_path):
+    level(tmp_path, "L0")
+    env = run_env(tmp_path)
+    (tmp_path / "work").mkdir()
+    env_cwd = tmp_path
+    r = subprocess.run([sys.executable, str(Path(__file__).resolve().parent.parent / "ccx.py"), *RUN, "--mode",
+                        "read", "--cwd", "work", "x"], capture_output=True, text=True, encoding="utf-8", env=env,
+                       cwd=env_cwd)
+    assert '"delegated": false' in r.stdout and not calls(tmp_path), r.stdout + r.stderr
+
+
+# ---- a project file that cannot be read means the strictest level ----
+
+def test_broken_project_file_means_l0(tmp_path):
+    level(tmp_path, "L2")
+    d = work(tmp_path)
+    (d / ".ccx").mkdir()
+    (d / ".ccx" / "autonomy.toml").write_text("level = L0\n", encoding="utf-8")   # no quotes: not TOML
+    env = run_env(tmp_path)
+    code, out = run_ccx(env, *RUN, "--mode", "read", "--cwd", str(d), "explain a.py")
+    assert code == 0 and out["delegated"] is False and out["autonomy"]["level"] == "L0", out
+    assert not calls(tmp_path)
+
+
+# ---- --bg ----
+
+def runs(tmp_path):
+    d = tmp_path / "hub" / "ccx" / "runs"
+    return [x for x in d.iterdir()] if d.exists() else []
+
+
+def wait_calls(tmp_path, n, limit=90):
+    end = time.time() + limit
+    while time.time() < end and len(calls(tmp_path)) < n:
+        time.sleep(0.5)
+    time.sleep(2)                       # a second dispatch, if there were one, would show by now
+    return len(calls(tmp_path))
+
+
+def test_l0_run_bg_starts_nothing_and_with_approved_once(tmp_path):
+    level(tmp_path, "L0")
+    env, d = run_env(tmp_path), work(tmp_path)
+    code, out = run_ccx(env, *RUN, "--mode", "read", "--bg", "--cwd", str(d), "explain a.py")
+    assert code == 0 and out["delegated"] is False, out
+    assert not runs(tmp_path) and not calls(tmp_path)
+    code, out = run_ccx(env, *RUN, "--mode", "read", "--bg", "--approved", "--cwd", str(d), "explain a.py")
+    assert code == 0 and out.get("delegated") is not False, out
+    assert wait_calls(tmp_path, 1) == 1
+
+
+def test_l0_q_run_bg_starts_nothing_and_with_approved_once(tmp_path):
+    level(tmp_path, "L0")
+    env, d = run_env(tmp_path), work(tmp_path)
+    queue_one(env, d)
+    code, out = run_ccx(env, "q", "run", "--max", "1", "--from", "claude", "--bg", "--cwd", str(d))
+    assert code == 0 and out["delegated"] is False and "state" not in out, out
+    assert not runs(tmp_path) and not calls(tmp_path)
+    code, out = run_ccx(env, "q", "run", "--max", "1", "--from", "claude", "--bg", "--approved", "--cwd", str(d))
+    assert code == 0 and out.get("state") == "started", out
+    assert wait_calls(tmp_path, 1) == 1
+
+
+def test_l0_q_run_names_the_ready_pieces(tmp_path):
+    level(tmp_path, "L0")
+    env, d = run_env(tmp_path), work(tmp_path)
+    queue_one(env, d)
+    code, out = run_ccx(env, "q", "run", "--from", "claude", "--cwd", str(d))
+    assert out["plan"]["ready"][0]["id"] == "q1", out
