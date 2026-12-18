@@ -424,8 +424,10 @@ class TestReviewers(Base):
                      env={"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         rec = self.rec(json.loads(r.stdout)["run_id"])
-        self.assertEqual(rec["review"]["verdict"], "not-run")
-        self.assertIn("security.allowed_models", rec["review"]["error"])
+        # #1315: the other vendors are all outside the list, so the allowed same vendor reviews (not independent)
+        # and the receipt says why; no reviewer of another vendor was started
+        self.assertIs(rec["review"]["same_vendor"], True)
+        self.assertIn("security.allowed_models", rec["review"]["note"])
         self.assertEqual([m for a, m in self.started() if a != "codex"], [])     # no reviewer was started
 
 

@@ -25,6 +25,8 @@ check_status(record) -> str          the check ccx itself ran
 review_status(record) -> str         the independent review
     "missing"       no review, or none could run because no usable reviewer from another vendor exists
     "passed"        it finished and passed
+    "not-independent"  it passed, but a session of the same vendor as the sub-agent did it (#1315): evidence like a
+                    missing review, never the independent review an automatic merge needs
     "issues"        it found issues (kind review_issues / review_failed)
     "skipped"       the review policy skipped it
     "not-run"       it was due but did not run (an error, the --max-usd cap, `ccx stop`)
@@ -49,7 +51,7 @@ why_stop(assessment, *, ok) -> str | None   "the previous step did not pass: doe
     `ok` is the previous step's receipt `ok`. None: the next step may run. Otherwise one line saying why not, in
     this order: not an assessment of version 1; execution not "finished"; decision "rejected"; decision "accepted"
     (the lead's verdict) lets it run whatever else says; `ok` not True; delivery not "done"; check not one of
-    "passed", "self_checked", "weak", "missing"; review not one of "passed", "missing", "skipped". An allow-list:
+    "passed", "self_checked", "weak", "missing"; review not one of "passed", "missing", "skipped", "not-independent". An allow-list:
     a value added later, or a missing key, stops it. No check and no review, a weak or self-written check, a
     provisional decision and an unknown revision do not stop it: this answers "did it fail or stay unfinished",
     not "was it verified".
@@ -186,7 +188,7 @@ def review_status(record: object) -> str:
     if (verdict != "pass" or review.get("error") or review.get("downgraded")
             or review.get("status", "done") != "done"):
         return "unknown"
-    return "passed"
+    return "not-independent" if review.get("independent") is False else "passed"
 
 
 def _text(value: object) -> str:
@@ -215,7 +217,7 @@ def assess(record: object, *, current_tree: str | None = None) -> dict:
 
 
 _CHECK_GOES = ("passed", "self_checked", "weak", "missing")
-_REVIEW_GOES = ("passed", "missing", "skipped")
+_REVIEW_GOES = ("passed", "missing", "skipped", "not-independent")   # #1315: same-vendor review
 
 
 def why_stop(assessment: object, *, ok: object) -> str | None:

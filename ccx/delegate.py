@@ -2216,7 +2216,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                         positive_self_report((oc.result or {}).get("verification")))
     verified = check_passed is False or (checked and not record.get("stop_requested")
                                          and not record.get("max_usd")
-                                         and review_status(record) in ("passed", "missing", "skipped"))
+                                         and review_status(record) in ("passed", "missing", "skipped", "not-independent"))
     if oc.kind not in ("quota", "capacity", "auth", "timeout", "model", "needs_write", "split", "over_budget", "user_stopped",
                        "max_usd", "review_issues", "review_failed", "env") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
                                                         or (status == "done" and verified)):
@@ -2791,6 +2791,13 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         rv = record["review"]
         out["review"] = {k: rv[k] for k in ("verdict", "reason", "by", "issues", "notes", "usd", "error",
                                             "edited_tests", "downgraded", "skipped") if rv.get(k)}
+        if rv.get("same_vendor"):                     # #1315: a fresh session of the same vendor, not a cross-vendor review
+            out["review"].update(independent=False, note=rv.get("note"))
+        if rv.get("verdict") == "not-run" and (rv.get("same_vendor")
+                                               or rv.get("error") == "no reviewer from another vendor installed"):
+            note = ("no independent review: no reviewer from another vendor and no usable same-vendor session; "
+                    "look at this change yourself or review it")
+            out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + note
         if rv.get("review_mode") == "tests":
             out["review_mode"] = "tests"
             out["review"].update({k: rv[k] for k in ("review_mode", "tests_written", "tests_run", "tests_failed",

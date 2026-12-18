@@ -46,6 +46,18 @@ class TestVerdicts(Env):
         summary = self.run_ccx("stats", "--summary")["totals"]
         self.assertEqual((summary["verified"], summary["soft_verified"], summary["reasons"]), (1, 0, {"wrong": 1}))
 
+    def test_a_same_vendor_review_is_not_review_evidence_for_a_probable_verdict(self):
+        run = self.run_ccx("run", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off",
+                           "--check", "exit 0", "change x")["run_id"]
+        f = self.hub / "ccx" / "runs" / run / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec["review"] = {"verdict": "pass", "by": "codex:gpt-6-luna:low", "independent": False}   # #1315
+        f.write_text(json.dumps(rec), encoding="utf-8")
+        got = self.run_ccx("verify", "--sweep", "--after-h", "0")["recorded"]
+        self.assertEqual([(g["run_id"], g["ok"]) for g in got], [(run, True)])
+        self.assertIn("check passed", got[0]["why"])
+        self.assertNotIn("review passed", got[0]["why"])
+
     def test_dismissed_counts_neither_way_and_is_never_learned(self):
         from unittest import mock
         from ccx import ledger, learn, ui, ways

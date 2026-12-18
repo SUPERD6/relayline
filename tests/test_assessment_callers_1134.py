@@ -41,6 +41,7 @@ GO = {"version": 1, "execution": "finished", "delivery": "done", "check": "passe
     ({"check": "self_checked"}, True, None),
     ({"check": "weak"}, True, None),
     ({"review": "skipped"}, True, None),
+    ({"review": "not-independent"}, True, None),                       # #1315: only one vendor installed; not a failure
     ({"decision": "provisional"}, True, None),
     ({"revision": "changed"}, True, None),                             # not its question
     ({}, False, "did not end ok"),                                     # no_changes, no_answer: finished and done
@@ -69,6 +70,7 @@ def test_why_stop(change, ok, stops):
 
 
 def test_why_stop_reads_what_assess_gives():
+    assert why_stop(assess(run(review={"verdict": "pass", "independent": False})), ok=True) is None   # #1315
     assert why_stop(assess(DONE), ok=True) is None
     assert why_stop(assess(run(state="stopped")), ok=False)
     assert why_stop("not an assessment", ok=True) == "no readable assessment of the previous step"
@@ -82,6 +84,7 @@ def test_why_stop_reads_what_assess_gives():
     (run(check={"cmd": "x", "passed": True, "exit": 0, "covers": EDITED}), ("done", None)),
     (run(kind="ok_self_checked"), ("done", None)),
     (run(review={"verdict": "not-run", "error": "x"}), ("done", None)),
+    (run(review={"verdict": "pass", "independent": False}), ("done", None)),     # #1315: a same-vendor pass
     (run(kind="check_failed", check={"cmd": "x", "passed": False, "exit": 1}), ("failed", None)),
     (run(kind="check_baseline_failed", check={"cmd": "x", "passed": False, "exit": 1}), ("blocked", None)),
     (run(kind="needs_write"), ("needs_write", None)),

@@ -382,7 +382,8 @@ SELF_CHECKED_NOTE = ("check basis self-authored: every test the check ran was wr
 def reviewed_ok(record: dict) -> bool:
     """An ok_self_checked run whose review was told to hold it against the task text, and passed (not downgraded)."""
     rv = record.get("review") or {}
-    return bool(rv.get("self_checked") and rv.get("verdict") == "pass" and not rv.get("downgraded"))
+    return bool(rv.get("self_checked") and rv.get("verdict") == "pass" and not rv.get("downgraded")
+                and rv.get("independent") is not False)       # #1315: a same-vendor pass is not independent
 
 
 def on_self_checked(cfg: dict) -> str:

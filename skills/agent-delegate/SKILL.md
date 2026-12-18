@@ -231,7 +231,8 @@ A printed result with a `run_id` means that delegation ran: do not send the same
   only after they fixed it run `ccx resume RID --env-fixed` (without the flag the resume is refused). A
   `blocked` or `failed` status is never `ok`.
 - `verification: not-run` = unverified — say so.
-- A `review` field is the independent review: `pass` (its notes are optional reading) or `issues` with
+- A `review` field is the independent review (unless it says `independent: false`: only one vendor was installed, so a
+  fresh session of the same vendor read it; say so, it is not a cross-vendor review): `pass` (its notes are optional reading) or `issues` with
   `file:line`. ccx runs one fix round itself (`show --wait` follows it); after that, `needs_lead` is
   your call and `review_failed` is below. Judge `kind` only from a final result: `ccx run ... --bg --wait` that
   printed one, or `ccx show <run_id>` (it follows the fix round, with or without `--wait`; `fix_round: starting`

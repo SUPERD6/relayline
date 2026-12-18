@@ -77,7 +77,7 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
             continue
         check = record.get("check")
         rev = review_status(record)
-        if rev not in ("passed", "missing", "skipped"):
+        if rev not in ("passed", "missing", "skipped", "not-independent"):     # the last: no review evidence (#1315)
             continue
         status = check_status(record)
         chk = check if isinstance(check, dict) else {}
