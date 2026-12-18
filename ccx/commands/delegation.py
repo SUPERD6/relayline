@@ -391,31 +391,49 @@ def dry_run_flag(a) -> bool:
     return bool(getattr(a, "dry_run", False))
 
 
-def _repo_top(start: Path) -> Path | None:
-    """The main checkout of the repository `start` is in (a linked worktree maps to its main checkout), where the
-    project's own .ccx/autonomy.toml and its catalog entry are; None outside git."""
+def _git_tops(start: Path) -> list[Path]:
+    """The top folder of the working tree `start` is in and, for a linked worktree, its main checkout (one git call);
+    [] outside git. Each may hold the project's own .ccx/autonomy.toml; the main checkout is also the catalog entry."""
     try:
-        r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=start,
-                           capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           stdin=subprocess.DEVNULL, timeout=20)
+        r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--show-toplevel",
+                            "--git-common-dir"], cwd=start, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", stdin=subprocess.DEVNULL, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
-        return None
-    common = Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
-    return common.parent if common and common.name == ".git" else None
+        return []
+    lines = r.stdout.strip().splitlines() if r.returncode == 0 else []
+    out = [Path(x) for x in lines[:1]]
+    if len(lines) == 2 and Path(lines[1]).name == ".git":
+        out.append(Path(lines[1]).parent)
+    return out
 
 
 def plain_l0(p, cfg, cwd) -> dict | None:
     """The autonomy info of a run that named no project and no --autonomy, when its level is L0; else None. The
-    folder's own .ccx/autonomy.toml (it may only lower the level) and the catalog entry for the folder count."""
+    catalog entry is the first one found for the folder, its project root, its git top or its main checkout; the
+    .ccx/autonomy.toml of each of those counts, the strictest wins (a project file only ever lowers the level)."""
     from .. import autonomy, project
     start = Path(cwd).resolve()                # an absolute path: a relative --cwd is never taken for a project name
-    root = project.find_root(start) or _repo_top(start) or start
-    try:
-        entry = autonomy._entry(p, str(root))
-    except Exception:
-        entry = None
-    info = autonomy.level_for(entry or {"name": None, "path": str(root)}, p, cfg)
-    return info if info["level"] == "L0" else None
+    found = project.find_root(start)
+    cands, seen = [], set()
+    for c in ([found] if found else []) + [start] + _git_tops(start):
+        k = os.path.normcase(str(c))
+        if k not in seen:
+            seen.add(k)
+            cands.append(c)
+    entry = None
+    for c in cands:
+        try:
+            entry = autonomy._entry(p, str(c))
+        except Exception:
+            entry = None
+        if entry:
+            break
+    name = entry["name"] if entry else None
+    for c in cands:
+        info = autonomy.level_for({"name": name, "path": str(c)}, p, cfg)
+        if info["level"] == "L0":
+            return info
+    return None
 
 
 def _cmd_run(a) -> int:

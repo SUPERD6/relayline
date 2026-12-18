@@ -82,12 +82,16 @@ def _project_file(path: str | None) -> dict:
     if not path:
         return {}
     f = Path(path) / ".ccx" / "autonomy.toml"
-    if not f.is_file():
-        return {}
     try:
-        return tomllib.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"level": "L0"}                 # there but unreadable or not TOML: the strictest, not "no file"
+        text = f.read_text(encoding="utf-8")
+    except (FileNotFoundError, NotADirectoryError):
+        return {}                              # no file
+    except OSError:                            # there but unreadable (a folder, no permission): the strictest
+        return {"level": "L0"}
+    try:
+        return tomllib.loads(text)
+    except ValueError:
+        return {"level": "L0"}                 # not TOML (or not text): the strictest, not "no file"
 
 
 def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, flag: str | None = None) -> dict:
@@ -103,7 +107,7 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
     if own.get("level"):
         level, source = _norm(own["level"]), "hub project"
     pf = _project_file(e.get("path") if e else None)
-    if pf.get("level"):
+    if pf.get("level") is not None:
         try:
             lower = _norm(pf["level"])
         except ValueError:

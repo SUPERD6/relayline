@@ -130,7 +130,10 @@ def cmd_q(a) -> int:
             q = wq.load(root)
             ready = [{"id": x["id"], "title": x.get("title"), **({"to": x["to"]} if x.get("to") else {})}
                      for x in wq.ready(q, bool(getattr(a, "gate", False)))]
-            stop = autonomy.gate(info, "write", bool(a.approved), {"queue": str(root), "ready": ready})
+            plan = {"queue": str(root), "ready": ready}
+            if a.q_cmd == "resume":            # what `resume` would continue first: pieces left "doing"
+                plan["resume"] = [i for i, it in q["items"].items() if it.get("status") == "doing"]
+            stop = autonomy.gate(info, "write", bool(a.approved), plan)
             if stop:
                 _out(stop)
                 return 0
