@@ -136,13 +136,63 @@ def test_hub_project_level_counts_from_a_subfolder(tmp_path):
 
 def test_a_relative_cwd_is_not_taken_for_a_project_name(tmp_path):
     level(tmp_path, "L0")
+    catalog(tmp_path)
+    autonomy.set_level(paths(), "L2", "notes-site")     # the catalog project of that name is at L2
+    where = tmp_path / "elsewhere"
+    (where / "notes-site").mkdir(parents=True)          # a folder of the same name, not that project
     env = run_env(tmp_path)
-    (tmp_path / "work").mkdir()
-    env_cwd = tmp_path
     r = subprocess.run([sys.executable, str(Path(__file__).resolve().parent.parent / "ccx.py"), *RUN, "--mode",
-                        "read", "--cwd", "work", "x"], capture_output=True, text=True, encoding="utf-8", env=env,
-                       cwd=env_cwd)
+                        "read", "--cwd", "notes-site", "x"], capture_output=True, text=True, encoding="utf-8",
+                       env=env, cwd=where)
     assert '"delegated": false' in r.stdout and not calls(tmp_path), r.stdout + r.stderr
+
+
+def commit_repo(r):
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    (r / "a.txt").write_text("a", encoding="utf-8")
+    subprocess.run([*git, "add", "a.txt"], cwd=r, check=True)
+    subprocess.run([*git, "commit", "-qm", "init"], cwd=r, check=True)
+
+
+def worktree(tmp_path):
+    r = repo(tmp_path)
+    commit_repo(r)
+    w = tmp_path / "w"
+    subprocess.run(["git", "worktree", "add", "-q", str(w), "-b", "side"], cwd=r, check=True)
+    (w / "src").mkdir()
+    return r, w
+
+
+def test_a_worktrees_own_project_file_counts(tmp_path):
+    level(tmp_path, "L2")
+    r, w = worktree(tmp_path)                           # the main checkout has no file
+    (w / ".ccx").mkdir()
+    (w / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
+    both_stop(tmp_path, w, "project .ccx/autonomy.toml")
+    both_stop(tmp_path, w / "src", "project .ccx/autonomy.toml")
+
+
+def test_the_main_checkouts_project_file_counts_in_a_worktree(tmp_path):
+    level(tmp_path, "L2")
+    r, w = worktree(tmp_path)
+    (r / ".ccx").mkdir()
+    (r / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
+    both_stop(tmp_path, w, "project .ccx/autonomy.toml")
+
+
+def test_a_project_file_that_is_a_folder_means_l0(tmp_path):
+    level(tmp_path, "L2")
+    d = work(tmp_path)
+    (d / ".ccx" / "autonomy.toml").mkdir(parents=True)
+    both_stop(tmp_path, d, "project .ccx/autonomy.toml")
+
+
+def test_a_whole_number_level_in_the_project_file_counts(tmp_path):
+    level(tmp_path, "L2")
+    d = work(tmp_path)
+    (d / ".ccx").mkdir()
+    (d / ".ccx" / "autonomy.toml").write_text("level = 0\n", encoding="utf-8")
+    both_stop(tmp_path, d, "project .ccx/autonomy.toml")
 
 
 # ---- a project file that cannot be read means the strictest level ----
@@ -202,3 +252,12 @@ def test_l0_q_run_names_the_ready_pieces(tmp_path):
     queue_one(env, d)
     code, out = run_ccx(env, "q", "run", "--from", "claude", "--cwd", str(d))
     assert out["plan"]["ready"][0]["id"] == "q1", out
+
+
+def test_l0_q_resume_names_what_it_would_continue(tmp_path):
+    level(tmp_path, "L0")
+    env, d = run_env(tmp_path), work(tmp_path)
+    queue_one(env, d)
+    code, out = run_ccx(env, "q", "resume", "--from", "claude", "--cwd", str(d))
+    assert code == 0 and out["delegated"] is False and out["plan"]["ready"][0]["id"] == "q1", out
+    assert out["plan"]["resume"] == [], out
