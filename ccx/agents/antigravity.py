@@ -75,7 +75,7 @@ def antigravity_invocation(*, model: str, effort: str, perm: list[str], cwd: Pat
     if resume_id:
         argv += ["--conversation", resume_id]
     line = json.dumps({"event": "user", "message": {"content": body}})
-    return Invocation(argv, line + "\n", cwd, None)
+    return Invocation(argv, line + "\n", cwd, None, spill_dir=run_dir)
 
 
 def _usage(u: dict) -> tuple[int, int, int]:

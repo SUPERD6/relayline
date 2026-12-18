@@ -41,6 +41,8 @@ status = "blocked" if mode == "blocked" or (mode == "blocked_then_done" and not 
 res = {"status": status, "summary": f"fake dsh {status}", "files_changed": [], "commands_run": [],
        "verification": "not-run", "open_questions": [], "next_step": ""}
 ev(type="status", phase="step_start", turn=1, step=1)
+from fake_receipt import receipt  # noqa: E402
+res.update(receipt(task))
 ev(type="thinking", text="reading the task")
 ev(type="tool_call", callId="c1", tool="read", input={"path": "a.py"})
 ev(type="tool_result", callId="c1", status="completed", result="x = 1")

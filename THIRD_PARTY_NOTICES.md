@@ -31,3 +31,4 @@ SOFTWARE.
 | what was borrowed | orca file @ commit 6cbfdd4 | ccx file | copied or idea only |
 | --- | --- | --- | --- |
 | Report a stop only on confirmed process exit, else stop_unknown; abandon without killing | [docs/site/content/docs/cli/orchestration.mdx](https://github.com/stablyai/orca/blob/6cbfdd4/docs/site/content/docs/cli/orchestration.mdx) | ccx/stop.py, ccx/commands/delegation.py | idea only |
+| Worker reports carry both task and dispatch IDs; a result settles only against its own dispatch, so a stale retry cannot complete the wrong one | [docs/site/content/docs/cli/orchestration.mdx](https://github.com/stablyai/orca/blob/6cbfdd4/docs/site/content/docs/cli/orchestration.mdx), [src/cli/orchestration/workers/orchestration-worker-settlement.ts](https://github.com/stablyai/orca/blob/6cbfdd4/src/cli/orchestration/workers/orchestration-worker-settlement.ts) | ccx/prompts.py, ccx/delegate.py, ccx/verdicts.py, ccx/commands/workqueue.py | idea only |

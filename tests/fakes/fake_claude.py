@@ -139,6 +139,8 @@ from fake_discuss import answer as _discuss  # noqa: E402
 res = _discuss(prompt, "claude", log) or res
 from fake_test_review import answer as _test_review  # noqa: E402
 res = _test_review(prompt) or res
+from fake_receipt import receipt  # noqa: E402
+res.update(receipt(prompt))
 if "Actual test execution" in prompt and os.environ.get("FAKE_TEST_CONFIRM_BUDGET"):
     print(json.dumps({"type": "result", "subtype": "error_max_budget_usd", "is_error": True, "session_id": sid,
                       "result": "Reached maximum budget ($0.05)", "total_cost_usd": 0.051,

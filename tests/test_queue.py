@@ -24,9 +24,11 @@ class TestQueue(AdapterEnv):
         self.assertTrue(items[a["id"]]["run"])                            # each item keeps its ccx run
 
     def test_a_piece_too_big_is_split_and_the_parent_waits(self):
-        big = self.q("add", "rewrite the importer", "--brief", "BIG job: rewrite the importer", "--minutes", "30",
-                     "--to", "claude")
         check = checked_output(self.env)
+        # #1339 + #1341: the parts take the parent's check (not their own), and a write part with no check would wait
+        # as unverified; the parent carries one so this test stays about splitting
+        big = self.q("add", "rewrite the importer", "--brief", "BIG job: rewrite the importer", "--minutes", "30",
+                     "--to", "claude", "--check", check)
         parts = json.dumps([{"title": "read side", "brief": "port the reader", "check": check},
                             {"title": "write side", "brief": "port the writer", "deps": [0], "check": check}])
         out = self.q("run", env={"FAKE_SPLIT_IF": "BIG", "FAKE_NEXT_STEP": parts})

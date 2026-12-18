@@ -84,6 +84,8 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "dispatch.cheap_first": on_off("dispatch.cheap_first"),
     "check.baseline": choice("check.baseline", "off or on_fail", "off", "on_fail"),
     "check.sensitivity": choice("check.sensitivity", "off, warn or escalate", "off", "warn", "escalate"),
+    "check.plan_commands": ({"pytest -q": ["pytest -q"], " pytest -q tests ; ruff check . ;;": ["pytest -q tests", "ruff check ."],
+                             "": []}, {}),
     "check.no_cwd_exe": on_off("check.no_cwd_exe"),
     "review.mode": choice("review.mode", "read, tests, auto, on or off", "read", "tests", "auto", "on", "off"),
     "review.tests_model": text(),

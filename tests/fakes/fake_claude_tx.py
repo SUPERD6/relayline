@@ -84,6 +84,8 @@ for r in plan["requests"]:
 last = plan["requests"][-1]
 res = {"status": "done", "summary": "fake", "files_changed": [], "commands_run": [], "verification": "not-run",
        "open_questions": [], "next_step": ""}
+from fake_receipt import receipt  # noqa: E402
+res.update(receipt(prompt))
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": sid,
                   "result": json.dumps(res), "structured_output": res, "total_cost_usd": sess["cost"],
                   "usage": usage(last, last["out"]), "modelUsage": sess["models"]}), flush=True)

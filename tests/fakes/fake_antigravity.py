@@ -99,6 +99,8 @@ res = {"status": status, "summary": f"fake agy {status}", "files_changed": files
        "verification": "not-run", "open_questions": [], "next_step": ""}
 if "[ccx review" in prompt:                # ccx's independent reviewer
     res["summary"] = "REVIEW: pass"
+from fake_receipt import receipt  # noqa: E402
+res.update(receipt(prompt))
 response = json.dumps(res)
 if mode == "response_only":
     response = "```json\n" + response + "\n```"
