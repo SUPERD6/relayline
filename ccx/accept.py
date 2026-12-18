@@ -614,7 +614,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if mine:
             plan = mine + [s for s in plan if s["id"] != cut["id"]]
         else:
-            out["unfinished"] = {k: v for k, v in cut.items() if k != "elsewhere"}
+            out["unfinished"] = {k: v for k, v in cut.items() if k not in ("elsewhere", "check_origin", "check_spec")}
             out["refused"] += [{"id": s["id"], "why": cut["why"], **_assessment(p, items[s["id"]])} for s in plan]
             order, plan = [], []
     if dry_run:
