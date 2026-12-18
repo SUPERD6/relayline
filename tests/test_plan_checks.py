@@ -2,8 +2,12 @@
 the piece's own check that `ccx q accept` runs) runs a command only when `check.plan_commands` lists it; otherwise it
 may only look at files and at which files changed. A `--check` typed on the command line runs as before. Fakes only."""
 import json
+import os
+import shutil
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_queue_accept import AcceptEnv, git  # noqa: E402
@@ -186,14 +190,18 @@ class TestBatchPlan(QEnv):
 
 
 class TestAcceptOwnCheck(AcceptEnv):
-    def planned_piece(self, title: str, files: dict, check) -> str:
-        """As AcceptEnv.piece, but the item comes from a plan, with the plan's check."""
+    def planned_piece(self, title: str, files: dict, check, renames: dict | None = None) -> str:
+        """As AcceptEnv.piece, but the item comes from a plan, with the plan's check; `renames` ({old: new}) are
+        `git mv`ed in its worktree before the commit."""
         it_id = wq.add_plan(self.work, {"tasks": [{"id": "x", "title": title, "brief": title, "check": check}]})["added"][0]
         run_id = f"20261029-1200{len(wq.load(self.work)['order']):02d}-{it_id}"
         info: dict = {}
         wt = make_worktree(self.work, run_id, base_info=info)
         for name, text in files.items():
             (wt / name).write_text(text, encoding="utf-8")
+        for old, new in (renames or {}).items():
+            (wt / new).parent.mkdir(parents=True, exist_ok=True)
+            git(wt, "mv", old, new)
         git(wt, "add", "-A")
         git(wt, "commit", "-qm", f"ccx run {run_id}: q:{it_id} (ok)")
         rec = {**info, "run_id": run_id, "label": f"q:{it_id}", "cwd": str(wt), "mode": "write", "to": "codex",
@@ -237,6 +245,151 @@ class TestAcceptOwnCheck(AcceptEnv):
         self.assertEqual(out["accepted"], [])
         self.assertIn("a.txt", out["rolled_back"][0]["check"]["tail"])
         self.assertFalse((self.work / "a.txt").exists())
+
+
+    def test_a_rename_into_scope_still_counts_the_old_path(self):
+        self.repo()
+        q1 = self.planned_piece("one", {}, {"changed_only": ["src/*"]}, renames={"shared.txt": "src/shared.txt"})
+        out = self.accept(q1, code=2)
+        self.assertEqual(out["accepted"], [])
+        self.assertIn("shared.txt", out["rolled_back"][0]["check"]["tail"].replace("src/shared.txt", ""))
+
+    def test_a_piece_already_in_the_branch_has_no_changed_only_verdict(self):
+        # its commit is in the checked-out branch already: comparing with the tip would see nothing and pass
+        self.repo()
+        q1 = self.planned_piece("one", {"a.txt": "a\n"}, {"changed_only": ["b.txt"]})
+        git(self.work, "merge", "-q", "--no-ff", "-m", "by hand", wq.load(self.work)["items"][q1]["branch"])
+        out = json.loads(self.ccx("q", "accept", q1).stdout)
+        rows = out.get("accepted", []) + out.get("rolled_back", [])
+        self.assertEqual(len(rows), 1, out)
+        self.assertNotIn("check", rows[0])
+        self.assertIn("already", rows[0]["check_not_run"])
+
+    def test_an_interrupted_accept_record_is_checked_again(self):
+        # what a cut-off accept was running is read back from its record; one written before this version holds a
+        # plan's command as it was
+        from ccx import accept as acc
+        from ccx.config import load_config
+        made, cmd = marker(Path(self.tmp.name))
+        cfg = load_config(Paths(self.hub))
+        step = acc._check_of({"check": cmd}, None, None, cfg)
+        self.assertIsNone(step["check"])
+        self.assertIn("check.plan_commands", step["check_not_run"])
+        typed = acc._check_of({"check": cmd, "check_origin": "flag"}, None, None, cfg)
+        self.assertEqual(typed["check"], cmd)                    # it was given as --check: as before
+
+
+class TestWhereTheCheckCameFrom(QEnv):
+    def setUp(self):
+        super().setUp()
+        self.made, self.cmd = marker(Path(self.tmp.name))
+
+    def test_a_check_written_into_the_queue_file_as_typed_is_not_run(self):
+        it = self.q("add", "a", "--brief", "look at a", "--minutes", "5")
+        wq.update(self.work, it["id"], check=self.cmd, check_from="flag")     # an event added to the queue file
+        row = self.q("run")["results"][0]
+        self.assertFalse(self.made.exists())
+        self.assertIn("check_not_run", self.rec(row["run"]))
+
+    def test_a_typed_check_whose_text_was_changed_in_the_queue_file_is_not_run(self):
+        it = self.q("add", "a", "--brief", "look at a", "--minutes", "5", "--check", 'python -c "print(1)"')
+        wq.update(self.work, it["id"], check=self.cmd)                       # an event added to the queue file
+        row = self.q("run")["results"][0]
+        self.assertFalse(self.made.exists())
+        self.assertIn("check_not_run", self.rec(row["run"]))
+
+    def test_an_item_from_before_this_version_says_so(self):
+        it = wq.add(self.work, "a", "look at a", check=self.cmd, minutes=5)       # no mark: written by an older ccx
+        row = self.q("run")["results"][0]
+        self.assertEqual(row["id"], it["id"])
+        self.assertFalse(self.made.exists())
+        why = self.rec(row["run"])["check_not_run"]
+        self.assertIn("before this version", why)
+        self.assertIn("ccx q add --check", why)
+        self.assertIn("check.plan_commands", why)
+
+    def test_resume_does_not_pick_up_an_old_record_command(self):
+        self.plan({"tasks": [{"id": "a", "brief": "look at a", "minutes": 5}]})
+        row = self.q("run")["results"][0]
+        f = self.hub / "ccx" / "runs" / row["run"] / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec["check_cmd"] = self.cmd              # as a record written before this version kept a plan's command
+        f.write_text(json.dumps(rec), encoding="utf-8")
+        out = self.j("resume", row["run"], "one more thing")
+        self.assertFalse(self.made.exists())
+        self.assertIn("check.plan_commands", self.rec(out["run_id"])["check_not_run"])
+
+    def test_resume_keeps_a_check_that_was_not_run_unrun(self):
+        self.plan({"tasks": [{"id": "a", "brief": "look at a", "minutes": 5, "check": self.cmd}]})
+        row = self.q("run")["results"][0]
+        out = self.j("resume", row["run"], "one more thing")
+        self.assertFalse(self.made.exists())
+        self.assertIn("check.plan_commands", self.rec(out["run_id"])["check_not_run"])
+
+    def test_resume_keeps_a_typed_check(self):
+        out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--mode", "read", "--check",
+                     self.cmd, "look at a")
+        self.assertTrue(self.made.exists())
+        self.made.unlink()
+        again = self.j("resume", out["run_id"], "one more thing")
+        self.assertTrue(self.made.exists())
+        self.assertNotIn("check_not_run", self.rec(again["run_id"]))
+
+    def test_the_sub_agent_is_told_what_is_checked_not_a_command_line(self):
+        self.plan({"tasks": [{"id": "w", "brief": "Create out.txt. WRITE[out.txt=hello]", "mode": "write",
+                              "minutes": 5, "check": {"file_exists": "out.txt"}}]})
+        self.q("run")
+        prompt = [c for c in self.calls() if "Create out.txt" in c["prompt"]][0]["prompt"]
+        self.assertIn("out.txt", prompt)
+        self.assertNotIn("plan_check", prompt)
+        self.assertNotIn(Path(sys.executable).name + '" -I', prompt)
+        self.assertNotIn(str(Path(sys.executable).parent), prompt)
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows looks for a bare program name in the current folder")
+    def test_changed_only_does_not_start_a_git_left_in_the_folder(self):
+        self.git_init()
+        shutil.copy(sys.executable, self.work / "git.exe")      # a python, started as `git rev-parse ...`
+        (self.work / "rev-parse").write_text(
+            f"import pathlib\np = pathlib.Path({str(self.made)!r})\np.parent.mkdir(exist_ok=True)\np.write_text('x')\n",
+            encoding="utf-8")
+        self.plan({"tasks": [{"id": "a", "brief": "look at a", "minutes": 5, "check": {"changed_only": ["*"]}}]})
+        env = {"PYTHONHOME": sys.base_prefix}       # the copied python finds its library
+        self.env = {k: v for k, v in self.env.items() if k.lower() != "nodefaultcurrentdirectoryinexepath"}
+        row = self.q("run", env=env)["results"][0]
+        self.assertFalse(self.made.exists())
+        self.assertIsNotNone(self.rec(row["run"]).get("check"))
+
+
+class TestMergedBatch(QEnv):
+    def test_each_piece_says_its_check_was_not_run(self):
+        made, cmd = marker(Path(self.tmp.name))
+        self.env["FAKE_TOUCH"] = "1"
+        self.env["FAKE_SUMMARY"] = "[p0] done: x\n[p1] done: y"
+        f = self.work / "plan.json"
+        f.write_text(json.dumps({"tasks": [
+            {"id": f"p{i}", "to": "codex", "tier": "T1", "mode": "write", "review": "off", "minutes": 2,
+             "brief": f"write piece {i}", "cwd": str(self.work), **({"check": cmd} if i == 1 else {})}
+            for i in range(2)]}), encoding="utf-8")
+        r = self.ccx("batch", str(f), "--from", "claude", "--merge")
+        out = json.loads(r.stdout)
+        self.assertFalse(made.exists())
+        res = {x["label"]: x for x in out["results"]}
+        self.assertEqual(set(res), {"p0", "p1"}, out)
+        self.assertNotIn("check_not_run", res["p0"])                      # p0 had no check: nothing to say
+        self.assertIn("check.plan_commands", res["p1"]["check_not_run"])
+
+
+def test_old_records_are_checked_again():
+    """What a resume or a restart takes from an earlier run's record (plan_check.from_record)."""
+    from ccx import plan_check
+    cfg = {"check": {"plan_commands": ["pytest -q"]}}
+    assert plan_check.from_record({"check_cmd": "echo hi", "check_origin": "flag"}, cfg) == ("echo hi", None)
+    assert plan_check.from_record({"check_cmd": None, "check_not_run": "why"}, cfg) == (None, "why")
+    assert plan_check.from_record({"check_cmd": "pytest -q"}, cfg) == ("pytest -q", None)      # listed
+    cmd, why = plan_check.from_record({"check_cmd": "echo hi"}, cfg)                            # before this version
+    assert cmd is None and "before this version" in why
+    cmd, why = plan_check.from_record({"check_origin": "plan", "check_spec": {"file_exists": "a.txt"}}, cfg)
+    assert why is None and "plan_check" in cmd
 
 
 def test_config_set_takes_a_list(tmp_path, monkeypatch):
