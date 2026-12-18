@@ -260,10 +260,13 @@ def command(spec: dict) -> str:
     return shlex.join([exe, "-I", here, data])
 
 
-def env_for(log_dir: Path | None, env: dict) -> dict:
-    """The check runner's environment with CCX_CHECK_GIT (git's absolute path on Windows, found on PATH and never in
-    the current folder: runners.exe_path) and CCX_CHECK_START (the run's undo.json), when there is one and no base
-    is set."""
+def env_for(log_dir: Path | None, env: dict, cmd: str = "") -> dict:
+    """For a command that runs the file checks (command() above; any other check's environment is left as it is): the
+    check runner's environment with CCX_CHECK_GIT (git's absolute path on Windows, found on PATH and never in the
+    current folder: runners.exe_path) and CCX_CHECK_START (the run's undo.json), when there is one and no base is
+    set."""
+    if str(Path(__file__).resolve()) not in str(cmd or ""):
+        return env
     if not env.get("CCX_CHECK_GIT"):
         from .runners import exe_path
         try:

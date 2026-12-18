@@ -877,7 +877,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     ran = quote_k_expr(cmd)
     check_env = without_launcher_vars(os.environ if env is None else env)
     from .plan_check import env_for
-    check_env = env_for(log_dir, check_env)     # where a plan's changed_only check counts changes from
+    check_env = env_for(log_dir, check_env, cmd)   # a plan's file checks: git's path, where changes count from
     no_cwd_exe = os.name == "nt" and check_no_cwd_exe(load_config())
     if no_cwd_exe:
         check_env = _no_cwd_exe_env(check_env)
