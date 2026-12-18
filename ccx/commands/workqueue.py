@@ -153,6 +153,8 @@ def done_notes(p, q: dict, ids: list[str], ok: bool, notes: list[str]) -> dict[s
     unknown = [i for i in ids if i not in items]
     if unknown:
         raise ValueError(f"no piece {', '.join(unknown)} in this queue (`ccx q ls` lists them)")
+    for i in ids:  # Check the whole batch before recording any verdict.
+        decisions.require_answered(items[i])
     if len(ids) == 1:
         return {ids[0]: " ".join(notes)}
     out, lacking = {}, []
@@ -795,6 +797,8 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
         return wq.ready(q, gate)
     i = wq.norm_id(a.retry, q["items"])
     it = q["items"].get(i)
+    if it:
+        decisions.require_answered(it)
     if not it or it["status"] != "failed" or it.get("verdict") is False:
         raise ValueError(f"{i} is not a failed dispatch")
     if wq.children(q, i):

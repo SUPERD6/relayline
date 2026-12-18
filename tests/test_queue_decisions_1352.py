@@ -54,8 +54,50 @@ class TestQueueDecisions(AdapterEnv):
         p = Paths(self.hub)
         result = workqueue._one(selected, self.work, "claude", p, load_config(p))
         self.assertIn("skipped", result)
+        self.assertEqual(result["skipped"], "waiting for an answer")
         self.assertFalse(any(c["prompt"] for c in self.calls()))
         self.assertEqual(queue.load(self.work)["items"][self.piece]["status"], "todo")
+
+    def test_done_requires_answer_before_either_verdict(self):
+        question_id = self.hold()
+        other = self.j("q", "add", "Unrelated")["id"]
+        for ids, ok in [([self.piece], "1"), ([self.piece], "0"), ([other, self.piece], "0")]:
+            with self.subTest(ids=ids, ok=ok):
+                result = self.ccx("q", "done", *ids, "--ok", ok)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"ccx q decide {question_id} --answer", result.stdout + result.stderr)
+        self.assertEqual([it["status"] for it in self.j("q", "ls", "--long")["items"]], ["todo", "todo"])
+        self.j("q", "decide", question_id, "--answer", "yes")
+        self.j("q", "done", self.piece, "--ok", "1")
+
+    def test_old_completed_piece_does_not_show_a_stale_question(self):
+        self.hold()
+        queue.update(self.work, self.piece, status="done", verdict=True, worktree=str(self.work))
+        self.assertNotIn("held", self.j("q", "ls", "--long"))
+        row, = self.j("ui", "--project", str(self.work), "--changes")["changes"]
+        self.assertEqual(row["status"], "accepted")
+        snapshot = self.work / "completed.html"
+        self.j("ui", "--project", str(self.work), "--export", str(snapshot))
+        data = snapshot.read_text(encoding="utf-8").split('id="ccx-snapshot">', 1)[1]
+        piece = json.loads(data.split("</script>", 1)[0])["projects"][0]["tasks"][0]["pieces"][0]
+        self.assertEqual(piece["status"], "done")
+        self.assertIsNone(piece["act"])
+        self.assertIn("b_q_merge", [button["label"] for button in piece["ctl"]])
+
+    def test_decide_accepts_trimmed_numeric_piece_id(self):
+        question_id = self.hold()
+        answered = self.j("q", "decide", " 1.1 ", "--answer", "yes")
+        self.assertEqual(answered["id"], question_id)
+        self.assertTrue(self.j("q", "decide", question_id, "--answer", "yes")["already_answered"])
+
+    def test_retry_explains_which_question_to_answer(self):
+        queue.update(self.work, self.piece, status="failed")
+        question_id = self.hold()
+        result = self.ccx("q", "run", "--retry", self.piece, "--force", "--reason", "fixed")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"waits on {question_id}", result.stdout + result.stderr)
+        self.assertIn(f"ccx q decide {question_id} --answer", result.stdout + result.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_only_first_answer_sticks(self):
         question_id = self.hold("--options", "yes,no")

@@ -18,7 +18,7 @@ def hold(root: Path, piece: str, question: str, options: str | None) -> dict:
         if i not in items:
             raise ValueError(f"no piece {i} in this queue")
         item = items[i]
-        if item["status"] not in ("todo", "dep_blocked", "failed"):
+        if item["status"] not in queue.QUESTION_STATES:
             raise ValueError(f"{i} is {item['status']}, not waiting for dispatch")
         if pending := queue.open_question(item):
             raise ValueError(f"{i} already waits on {pending['id']}")
@@ -30,8 +30,11 @@ def hold(root: Path, piece: str, question: str, options: str | None) -> dict:
 
 def decide(root: Path, question_id: str, answer: str) -> dict:
     with queue._lock(root):
-        i = question_id.partition(".")[0]
-        questions = queue.load(root)["items"].get(i, {}).get("questions", [])
+        items = queue.load(root)["items"]
+        piece, sep, number = question_id.strip().partition(".")
+        i = queue.norm_id(piece, items)
+        question_id = i + sep + number
+        questions = items.get(i, {}).get("questions", [])
         question = next((q for q in questions if q["id"] == question_id), None)
         if not question:
             raise ValueError(f"unknown question {question_id}")
@@ -44,6 +47,12 @@ def decide(root: Path, question_id: str, answer: str) -> dict:
         question["answer"] = _line(answer)
         queue._append(root, {"ev": "update", "id": i, "questions": questions})
         return question
+
+
+def require_answered(item: dict) -> None:
+    if pending := queue.open_question(item):
+        qid = pending["id"]
+        raise ValueError(f"{item['id']} waits on {qid}. Answer first with `ccx q decide {qid} --answer <text>`")
 
 
 def held(q: dict) -> dict:

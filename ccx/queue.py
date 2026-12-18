@@ -29,6 +29,7 @@ from pathlib import Path
 MAX_DEPTH = 3
 SPLIT = "SPLIT"
 TERMINAL = ("done", "failed")
+QUESTION_STATES = ("todo", "dep_blocked", "failed")
 
 
 def qdir(root: Path) -> Path:
@@ -293,6 +294,9 @@ def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, 
 
 
 def open_question(item: dict) -> dict | None:
+    # Older queues may retain an unanswered question after the piece was settled.
+    if item.get("status") not in QUESTION_STATES:
+        return None
     questions = item.get("questions")
     return questions[-1] if questions and "answer" not in questions[-1] else None
 
