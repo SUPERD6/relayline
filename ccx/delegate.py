@@ -40,7 +40,6 @@ from .runners import BUILDERS, Outcome, execute, proc_start, usage_dict, wall_no
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
-from .ledger import write_record as _write_record  # noqa: F401
 from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _within_budget, other  # noqa: F401
 from .prompts import (READ_GIT_NOTE, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
@@ -1122,6 +1121,18 @@ def _branch(cwd: Path) -> str | None:
     return None
 
 
+def _write_record(run_dir: Path, record: dict) -> None:
+    """An abandoned agent can still report a session or exit. Keep its owner's
+    intermediate writes from replacing the final record made by --abandon."""
+    from . import stop
+    if record.get("state") == "running":
+        with stop.record_guard(run_dir):
+            if not (run_dir / "final.lock").exists():
+                ledger.write_record(run_dir, record)
+    else:
+        ledger.write_record(run_dir, record)
+
+
 def _closed_by_another(p: Paths, run_id: str, run_dir: Path) -> dict:
     """The run was closed by another writer (`ccx stop`, the sweep) while its own ccx was alive: that writer's record
     and ledger row stand. Returns the record as it is now."""
@@ -1499,13 +1510,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     if req.progress and _progress_wanted():
         threading.Thread(target=_progress, args=(record, beat), daemon=True).start()
-    if not record["attempts"] and (run_dir / "final.lock").exists():
-        # #1050: while this run prepared, another writer (the sweep, `ccx stop`) closed it and wrote its ledger row:
-        # start no sub-agent whose work would be written over that record and never counted; its record stands
-        return _closed_by_another(p, run_id, run_dir)
-
     mcp_warned = False                            # #778: the MCP warning once per run, not per attempt
     while i < len(plan):
+        # #1050, #1340: closed while preparing or between attempts. Start no further sub-agent.
+        if (run_dir / "final.lock").exists():
+            return _closed_by_another(p, run_id, run_dir)
         if stop_file.exists():                    # stopped between attempts: start nothing more
             oc = Outcome(ok=False, kind="user_stopped", error="stopped by `ccx stop`") if not (oc and oc.ok) else oc
             break
@@ -1746,6 +1755,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             raise
         finally:
             hb.close()
+        if (run_dir / "final.lock").exists():     # --abandon: leave the result alone and start no check or review
+            return _closed_by_another(p, run_id, run_dir)
         record["pid"] = None          # #828: the child is gone; a late `ccx stop` must not kill a pid the OS has reused
         _write_record(run_dir, record)
         dt = round(time.time() - t0, 1)
@@ -2106,6 +2117,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             continue
         break
 
+    if (run_dir / "final.lock").exists():     # --abandon can land during the last attempt's checks
+        if bg_review is not None:
+            _finish_review(bg_review, record, p, keep=False)
+        return _closed_by_another(p, run_id, run_dir)
     status = (oc.result or {}).get("status")
     if record.get("parallel_fork_turns") and any(a.get("agent") != "codex" for a in record["attempts"]):
         record["parallel_fork_turns_moved"] = True    # it went on another agent: no spawn_agent there (M3 drops it)
@@ -2164,6 +2179,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # finished keeps its result. Start nothing more: no review, no fix round; the run ends as stopped
         oc, check_passed = _mark_stopped(oc, record), None
     no_review = ("check_failed", "check_broken", BASELINE_FAILED, "user_stopped")
+    if (run_dir / "final.lock").exists():
+        if bg_review is not None:
+            _finish_review(bg_review, record, p, keep=False)
+        return _closed_by_another(p, run_id, run_dir)
     if bg_review is not None:
         _finish_review(bg_review, record, p, keep=record.get("kind") not in no_review)
     elif want_review and record.get("kind") not in no_review:
@@ -2195,6 +2214,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["check"]["unchanged_tree"] = True
         if record.get("kind") in (None, "ok"):
             record["kind"] = "no_changes"
+    if (run_dir / "final.lock").exists():     # a review can outlive abandonment too
+        return _closed_by_another(p, run_id, run_dir)
     if req.task and req.step:
         if oc.kind in ("quota", "capacity", "timeout", "user_stopped"):
             args = ["fail", req.task, str(req.step), "--reason", "quota" if oc.kind == "quota" else "error",

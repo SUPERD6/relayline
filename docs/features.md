@@ -403,7 +403,22 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    - A timeout or crash: `ccx resume <run_id>` continues (as does `ccx task resume` for a checkpointed task),
      keeping the run's label, acceptance check and review setting (`ccx resume` takes `--check` / `--review` to
      change them; `ccx task resume` always keeps them).
-   - You want it to stop: `ccx stop <run_id>` ends the sub-agent and everything it started; `ccx resume` goes on.
+   - `ccx stop <run_id>` asks the run to stop and tries to end its recorded sub-agent and process tree.
+     With a live sub-agent, `stopped: true` (exit 0) requires proof of exit (#1340). If the local process has
+     exited but ccx is still writing the record, the answer includes `process_exited: true` and `state: running`.
+     Check `ccx show <run_id>` for the final record. With a shared hub and a sub-agent on another machine,
+     ccx waits up to `--wait` seconds (default 15) for that machine to record `stopped` or `finished`.
+     Both success and timeout keep `requested: true` for that remote request.
+
+     A live or unreadable process, surviving descendants, or a remote timeout give `status: stop_unknown`,
+     `stopped: false` and exit 2. Follow `hint` to check the run and PID on the host. A run's own ccx may
+     already have recorded `stopped` for its child while descendants listed in `left_running.others` still run.
+     The same checks apply to the active stage of `ccx stop w-<id>`.
+
+     `ccx stop <run_id> --abandon` (experimental, run IDs only) records `abandoned` without asking the agent
+     to stop or checking for exit. Its own ccx can still enforce timeout and cost limits. You can later use
+     plain `ccx stop <run_id>` to end an identified surviving agent. The record stays `abandoned`.
+
      Once the sub-agent is done, how a stop ends the run depends on how far ccx got (#828):
      - A check was running or had run, or the review began: the run ends as `user_stopped` (`state` stopped, `ok`
        false, `stop_requested: true`, exit code 2), and no review after the check and no fix round start. A running
@@ -411,7 +426,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
        `check.passed` is `null` and `check.stopped` is `true` (`check.started: false` when the stop came before it
        began, so it was never started); what it had printed stays in its logs. A check that had finished keeps its
        result. A review is not interrupted; its verdict stays in the record. After at most a couple of seconds
-       `ccx stop` itself answers `stopped: true` if the run has closed by then, else `requested: true` (exit 0 both).
+       `ccx stop` during this check or review answers `stopped: true` if the run has closed by then, else
+       `requested: true` (exit 0 both).
        The kill is a hard one: the check's own cleanup does not run. On Windows the check also runs in a Job Object, so a
        stop or a timeout ends a process whose parent had already exited too (#911); a check that ends by itself leaves
        what it started running. The job lets no process leave it, so a program in a check that asks to break away
@@ -457,7 +473,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      `stop_requested: true` (or a `stop.request` file in the run's folder) makes L2 auto-merge refuse the run in
      every case; the person decides.
      If the run already ended because its review found problems and ccx is running the fix round (a run of its own,
-     with a new id), `ccx stop` on the first run's id stops that fix round (exit 0); its answer carries the fix round's
+     with a new id), `ccx stop` on the first run's id applies the same stop checks to that fix round. Its answer carries the fix round's
      `run_id`, `followed_from` (the id you gave) and says so in `why`. The fix round's own record can appear up to 30 s
      after the first run ended, so while that is still possible (its ccx is alive) `ccx stop` looks for it for as long
      as it waits; if none shows up it answers `not running` (exit 2) with a note that it may still start: stop again
@@ -479,8 +495,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      another machine is judged by its process number alone, as before.
      A run that is still preparing (its record is on disk but has no `ccx_pid` and no sub-agent `pid` yet: those are
      written when the sub-agent starts) is no longer taken for dead (#1046): `ccx stop` writes the request and, while
-     the run's `beat` / `run.json` is newer than 10 minutes, answers `requested: true` (exit 0) instead of closing it;
-     the run stops once its preparing steps are done, before it starts the sub-agent, and ends as `user_stopped`. A run
+     the run's `beat` / `run.json` is newer than 10 minutes, answers `requested: true` (exit 0) without closing it.
+     This also applies if the sub-agent starts during the wait. The request alone makes no claim of exit.
+     Normally the run sees it before starting the sub-agent and ends as `user_stopped`. A run
      whose ccx died while preparing (for example Ctrl+C during the snapshot) stays `running`; only after 10 minutes
      without any change in it does `ccx stop` close it (or the sweep behind `ccx show` / `ls` / `stats` has closed it as
      `interrupted` by then): the answer says so. A run that has just started and has not written its record yet (its id
@@ -527,7 +544,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      slept or was slow for more than 10 minutes, the two clocks differ by that much, the shared folder reports file
      times late, or it runs a version from before this change and its closing took more than 10 minutes; then the
      record ends as `finished` and the ledger can hold two rows for it, or the record says `interrupted` while the
-     ledger says it succeeded. Only the sweep takes over another machine's run; `ccx stop` never closes a run of
+     ledger says it succeeded. Only the sweep takes over another machine's run. Plain `ccx stop` never closes a run of
      another machine (it asks that machine's ccx to stop it).
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
      limit) stops the whole delegation once its attempts, review and fix round together have spent that much
@@ -550,12 +567,13 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      while it runs count as its changes, and the undo it suggests puts those back too, along with the docs it wrote
      correctly: don't edit the folder while it runs. With `--check`, ccx runs the check again after it. `--dry-run` and the receipt say which files it may
      change and which it did.
-   - Stop and go on with a `ccx way --preset` pipeline (experimental, effect Unknown): `ccx stop w-<id>` stops the
-     stage running now (the same way `ccx stop <run id>` stops a run) and starts no further stage; its answer says at
-     which stage it stopped, or that nothing runs. `ccx resume w-<id>` goes on from there: the stages that passed are
-     not run again and not paid for again; a stage cut off in its run continues that run's session, model and effort;
-     one whose run had already ended when ccx was cut off is judged from that run's record (its verdict, the docs
-     check) instead of being run again; the plan, the review's verdict, the cost so far, the cap and the pinned models
+   - For a `ccx way --preset` pipeline (experimental, effect Unknown), `ccx stop w-<id>` requests a stop for the
+     current stage and prevents later stages from starting. It names the stage or reports that nothing is running.
+     If ccx cannot confirm the process has exited, it returns `status: stop_unknown` (exit 2) and a `hint` on how
+     to check. `ccx resume w-<id>` skips stages that passed, so you do not pay for them again. An interrupted stage
+     continues with the same session, model and effort. If its run had already ended when ccx was cut off,
+     ccx uses the recorded verdict and docs check to judge the stage without running it again.
+     The plan, the review's verdict, the cost so far, the cap and the pinned models
      carry over. The pipeline's record (`<hub>/ccx/ways/<id>/pipeline.json`) is written at the start and the end of
      every stage, so this works after Ctrl+C, a closed window or a killed process too. Before it goes on it compares
      the working tree, HEAD and the branch with how the pipeline left them and, for a stage not started yet, who would
@@ -610,7 +628,10 @@ time, `ccx stop <run_id>` ends that one process and the ones it started; when it
 readable, older records), ccx only names the number and how to look at it, `ccx stop` ends nothing, and after checking it is not
 the sub-agent `ccx resume <run_id> --not-agent <pid>` goes on (give `--not-agent` once per number). Such a guess is not
 made for a record older than 14 days. The sweep's `interrupted` note says the same. The same two kinds hold for a record
-still `running` whose ccx is gone (#1233; before, an unreadable start let `ccx stop` end the number); a stop that leaves such a process running answers `stopped: false` (exit 2) with no `resume`, the first time as the second, and a record ccx does not judge (no `host`; older than 14 days) whose number still runs is named the same way (records in an older format are therefore named, not ended, once their ccx is gone). The answer's `left_running` gives the number, the command the record says it ran and `ended: false`; `why` says how to look at it and end it. A
+still `running` whose ccx is gone (#1233). If ccx cannot identify the surviving process, the CLI leaves the
+record open and the process alone. It returns `status: stop_unknown`, `stopped: false` (exit 2) and no `resume`.
+This includes an unverified live PID on records with no `host` or older than 14 days. The answer's `left_running`
+gives the PID, recorded command and `ended: false`. See `why` and `hint` for how to inspect it. A
 sub-agent that ended itself while processes it started still run counts as still running (#1236). Linux: those in
 its process group; an unreaped leader whose start matches is ended with its group, a reaped one is only named. macOS
 (experimental): the same group, read through libproc (written without a Mac to run it on; CI on main is the first place it runs).
