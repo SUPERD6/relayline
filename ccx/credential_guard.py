@@ -131,13 +131,14 @@ def protected_dirs(project: Path, cwd: Path, env: dict, extra: list[str]) -> lis
                      for p in _aliases(source[key], base))
     claude = [h / ".claude" for h in homes]
     codex = [h / ".codex" for h in homes]
+    sqlite = []          # Codex keeps its databases in CODEX_SQLITE_HOME when that is set apart from CODEX_HOME
     for source, base in ((os.environ, project), (env, cwd)):
-        for key, paths in (("CODEX_HOME", codex), ("CLAUDE_CONFIG_DIR", claude)):
+        for key, paths in (("CODEX_HOME", codex), ("CLAUDE_CONFIG_DIR", claude), ("CODEX_SQLITE_HOME", sqlite)):
             if source.get(key):
                 paths.extend(_aliases(source[key], base))
     targets = []
     for paths, names in ((claude, (".credentials.json", "auth*")),
-                         (codex, ("auth*", "*.sqlite*"))):
+                         (codex, ("auth*", "*.sqlite*")), (sqlite, ("*.sqlite*",))):
         for home in dict.fromkeys(paths):
             for alias in _aliases(home, cwd):
                 targets.extend(alias / name for name in names)
@@ -217,6 +218,7 @@ def protect(cli: str, inv, cfg: dict, project: Path, env: dict) -> dict | None:
             deny.append(f"Bash(*{root}/{sub}*)")
     for root, names in (("$CODEX_HOME", ("auth*", "*.sqlite*")),
                         ("${CODEX_HOME}", ("auth*", "*.sqlite*")),
+                        ("$CODEX_SQLITE_HOME", ("*.sqlite*",)), ("${CODEX_SQLITE_HOME}", ("*.sqlite*",)),
                         ("$CLAUDE_CONFIG_DIR", (".credentials.json", "auth*")),
                         ("${CLAUDE_CONFIG_DIR}", (".credentials.json", "auth*"))):
         deny.extend(f"Bash(*{root}/{name}*)" for name in names)

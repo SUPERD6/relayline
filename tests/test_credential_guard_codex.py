@@ -78,6 +78,17 @@ def test_resume_gets_the_profile_too(codex):
     assert profile_of(inv.argv)["extends"] == ":read-only"
 
 
+def test_profile_denies_databases_in_a_separate_codex_database_folder(codex, tmp_path):
+    build, chome, work = codex
+    inv, cfg, env = build()
+    env["CODEX_SQLITE_HOME"] = str(tmp_path / "separate-db")
+    protect("codex", inv, cfg, work, env)
+    fs = profile_of(inv.argv)["filesystem"]
+    db = (tmp_path / "separate-db").as_posix()
+    assert fs.get(f"{db}/*.sqlite*") == "deny"
+    assert db not in fs and f"{db}/auth*" not in fs          # the folder itself is not denied as a whole
+
+
 @pytest.mark.parametrize("extra, match", [
     (["--sandbox", "read-only"], "--sandbox"),
     (["--sandbox=danger-full-access"], "--sandbox"),
