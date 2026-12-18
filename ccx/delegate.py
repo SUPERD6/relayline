@@ -118,6 +118,7 @@ class Request:
     allowlist_note: dict | None = None  # #1059: set by first_plan only when security.allowed_models limits an agent
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume
+    queue_run: str | None = None    # runner that owns this piece, independent of its task or session
 
 
 def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
@@ -1152,7 +1153,10 @@ def _closed_by_another(p: Paths, run_id: str, run_dir: Path) -> dict:
 @quota.reading_scope()
 @_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
+    from .stop import DispatchStopped, dispatch_guard
     cfg = load_config(p)
+    parent = req.queue_run or os.environ.get("CCX_PARENT_RUN")
+    dispatch_guard(p, parent)
     depth_guard(cfg)
     if req.subagents == "off":
         req.allow_subagents = False
@@ -1381,6 +1385,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     why_rung = rung_why(req, plan, requested, cheap_dispatch, before_budget)   # after role_effort_reason
     record = {
         "run_id": run_id, "label": req.label, "to": plan[0]["agent"], "caller": req.caller,
+        **({"parent_run": parent} if parent else {}),
         "task_id": task_id, "dispatch_id": run_id,
         "requested_agent": requested["agent"], "requested_model": requested["model"],
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
@@ -1454,6 +1459,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["queue_dispatch_id"] = (prev.get("queue_dispatch_id", prev["run_id"])
                                        if req.review_round and prev else run_id)
     start(p, record, lambda: _write_record(run_dir, record))
+    # A stop may have scanned the hub during preparation, before this record became visible.
+    try:
+        dispatch_guard(p, parent)
+    except DispatchStopped:
+        (run_dir / "stop.request").touch()
 
     # heartbeat: where the pid can't be checked (another machine, or before the sub-agent has started and `ccx_pid` is
     # written), a stale one tells the run is gone. Started with the record (#1050): the steps below (undo snapshot, the
@@ -2391,12 +2401,17 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               allow_subagents=req.allow_subagents, subagents=req.subagents,
                               budget_usd=req.budget_usd, mcp=req.mcp,
                               step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress,
+                              queue_run=req.queue_run,
                               prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
                                                 or []),
                               merge_of=req.merge_of or (run_id if req.finish_note else None),
                               finish_note=req.finish_note, max_usd=req.max_usd,
                               chain_usd=req.chain_usd + _spent(record),
                               chain_unknown=req.chain_unknown + _unknown(record)), p)
+        except DispatchStopped:
+            record["stop_requested"] = True
+            _write_record(run_dir, record)
+            return record
         except ModelNotAllowed as e:       # #1059: the fix round's first rung is outside security.allowed_models
             # nothing started: like a capped fix round, the review's issues stay the final result (kind review_issues)
             _stopped_by_list(record, {"step": FIX_ROUND_STEP, "agent": req.to,

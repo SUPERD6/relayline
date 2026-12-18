@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from ..delegate import Request, compact, run, verify
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import _no_price, cost_unknown
 from ..modes import resolve_mode
+from ..stop import DispatchStopped, queue_runner
 from ..verdicts import receipt_matches
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve
@@ -242,7 +244,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         tail.insert(0, "ready " + ",".join(ready))
     held = runner(root)
     if held:
-        tail.append(f"runner pid {held.get('pid')}")
+        tail.append(f"runner pid {held.get('pid')}" + (f" {held['run_id']}" if held.get("run_id") else ""))
     try:
         last = json.loads((wq.qdir(root) / LAST).read_text(encoding="utf-8"))
         tail.append(f"last_run exit {last.get('code')}" + (f" stopped: {last['stopped']}" if last.get("stopped")
@@ -571,6 +573,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         # a plan's or a split's check runs only listed commands; a typed one as typed (ccx/plan_check.py)
         check, not_run, origin = plan_check.for_item(it, cfg, p, root)
         rec = run(Request(brief=brief, mode=spec["mode"], mode_source=spec["mode_source"], run_id=live,
+                          queue_run=(got or {}).get("queue_run"),
                           mode_why=spec["mode_why"], cwd=root, caller=caller, label=f"q:{it['id']}",
                           check=check, check_not_run=not_run, check_origin=origin,
                           check_spec=it.get("check") if origin == plan_check.PLAN else None,
@@ -630,6 +633,13 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if resume:
             out["restored"] = restored(resume, rec)
         return out
+    except DispatchStopped as e:
+        # No attempt was made. Leave the piece available without consuming a retry.
+        _dropped_empty_run(p, live)
+        _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=str(e))
+        if got is not None:
+            got["stop"] = {"stopped": "dispatch stopped", "ask": str(e)}
+        return {"id": it["id"], "skipped": str(e)}
     except Exception as e:  # noqa: BLE001
         why = f"{type(e).__name__}: {e}"[:300]
         row = {"id": it["id"], "status": "failed", "error": why}
@@ -795,6 +805,12 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
     return [{**it, "_retry_reason": a.reason.strip()}]
 
 
+def _queue_stop(a) -> dict | None:
+    if getattr(a, "stop_request", None) and a.stop_request.exists():
+        return {"stopped": "ccx stop", "run": a.queue_run}
+    return None
+
+
 def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
            shared: list | None = None, report=None) -> dict | None:
     """Warm lanes: ready items for the same agent and mode share at most n sessions, one after another. An item is
@@ -808,7 +824,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
     report = report or resources.Report("ccx q run")
     while True:
         wq.propagate(root, wq.failure_limit(cfg))
-        stop = _over_budget(root)
+        stop = _queue_stop(a) or _over_budget(root)
         if stop:
             return stop
         q = wq.judged(p, wq.load(root))
@@ -836,15 +852,21 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         tree = _place(root, [it["id"] for it in batch if _writer(it)], {}, st)
 
         def step(it, warm):
+            if requested := _queue_stop(a):
+                hit.setdefault("stop", requested)
             if hit:
                 resources.release(p, claims.get(it["id"]))
+                if hit["stop"]["stopped"] != "backpressure":
+                    return {"id": it["id"], "skipped": hit["stop"].get("ask", "ccx stop")}, None
                 return {"id": it["id"], "skipped": "backpressure: a run hit a quota/auth limit or an environment "
                         "problem"}, None
-            got: dict = {"claim": claims.get(it["id"])}
+            got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None)}
             kw = {"worktree": True} if tree.get(it["id"]) else {}
             if getattr(a, "_user_force", False):
                 kw["user_force"] = True
             res = _one(it, root, caller, p, cfg, warm=warm, got=got, **kw)
+            if got.get("stop"):
+                hit.setdefault("stop", got["stop"])
             kind = _pressure(got.get("rec"))
             if kind:
                 hit.setdefault("stop", _backpressure(kind, got.get("rec")))
@@ -878,7 +900,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
             claims: dict[str, str | None] = {}
             if stop is None and (first or not a.once):
                 wq.propagate(root, wq.failure_limit(cfg))
-                stop = _over_budget(root)
+                stop = _queue_stop(a) or _over_budget(root)
                 if stop is None:
                     running = [x[0] for x in live.values()]
                     new: list[dict] = []
@@ -906,7 +928,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                                   {x[0]["id"]: x[2] for x in live.values() if _writer(x[0])}, st)
                     for it in new:
                         started.add(it["id"])
-                        got: dict = {"claim": claims.get(it["id"])}
+                        got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None)}
                         wt = bool(tree.get(it["id"]))
                         kw = {"worktree": True} if wt else {}
                         if getattr(a, "_user_force", False):
@@ -930,6 +952,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
             for fu in fin:
                 _, got, _ = live.pop(fu)
                 done.append(fu.result())
+                stop = stop or got.get("stop")
                 kind = _pressure(got.get("rec"))
                 if kind and stop is None:
                     stop = _backpressure(kind, got.get("rec"))
@@ -950,7 +973,7 @@ def runner(root: Path) -> dict | None:
     return info if isinstance(info, dict) and pid_alive(info.get("pid")) else None
 
 
-def _claim(root: Path) -> dict | None:
+def _claim(root: Path, run_id: str | None = None) -> dict | None:
     """Take the queue's runner lock; the holder's info if another live `q run` has it (two runners would hand
     the same ready item out twice, and `q resume` would re-dispatch items the other one is running)."""
     wq.qdir(root).mkdir(parents=True, exist_ok=True)
@@ -968,7 +991,7 @@ def _claim(root: Path) -> dict | None:
                 pass
             continue
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump({"pid": os.getpid(), "started": time.time()}, fh)
+            json.dump({"pid": os.getpid(), "started": time.time(), "run_id": run_id}, fh)
         return None
     return runner(root) or {"pid": None}
 
@@ -1108,7 +1131,8 @@ def _run(a, root: Path) -> int:
             _ready(a, q, a.gate)  # fail in the foreground; the child checks again under the runner lock
         return _background(a, root)
     bg = os.environ.pop(BG, None)           # taken away: what this batch starts is not the detached child itself
-    held = _claim(root)
+    a.queue_run = "q-" + uuid.uuid4().hex
+    held = _claim(root, a.queue_run)
     if held:
         _out(_busy(held))
         if bg:
@@ -1116,7 +1140,8 @@ def _run(a, root: Path) -> int:
         return 2
     crash: BaseException | None = None
     try:
-        out, code = _locked_run(a, root)
+        with queue_runner(paths(), a.queue_run) as a.stop_request:
+            out, code = _locked_run(a, root)
     except BaseException as e:
         crash = e
         raise

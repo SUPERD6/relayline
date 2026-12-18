@@ -403,7 +403,19 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    - A timeout or crash: `ccx resume <run_id>` continues (as does `ccx task resume` for a checkpointed task),
      keeping the run's label, acceptance check and review setting (`ccx resume` takes `--check` / `--review` to
      change them; `ccx task resume` always keeps them).
+   - `ccx stop --all` (experimental, fake CLIs only) first pauses dispatch in this hub, then stops
+     running delegations and queues. Its JSON groups evidence under `stopped` and `stop_unknown`.
+     Any unconfirmed stop gives exit 2. Follow each `hint`. The `unreachable` list names what to stop
+     yourself: threads and schedules in their apps, and sessions started outside ccx in their app or terminal.
+     Even after a restart or an unconfirmed stop, new dispatch (including resume, queue and batch) stays
+     blocked. You can still use `ccx show`, `ccx q ls`, `ccx ui` and `ccx stop`. To allow new dispatch,
+     confirm `ccx stop --lift` in a terminal or use `ccx stop --lift --yes`. A sub-agent cannot lift it.
+     Lifting does not restart any work.
    - `ccx stop <run_id>` asks the run to stop and tries to end its recorded sub-agent and process tree.
+     It also stops active delegations the run started through ccx, reporting each under `children`.
+     To stop one whole queue run, use the `q-...` ID in `ccx q ls --long` (`runner.run_id`).
+     The runner stops taking new pieces. Each active piece has its own stop result. These links are
+     experimental and available for runs started with this version.
      With a live sub-agent, `stopped: true` (exit 0) requires proof of exit (#1340). If the local process has
      exited but ccx is still writing the record, the answer includes `process_exited: true` and `state: running`.
      Check `ccx show <run_id>` for the final record. With a shared hub and a sub-agent on another machine,

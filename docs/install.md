@@ -262,7 +262,9 @@ ccx resume <run_id> "follow-up"       # same sub-session; also how an interrupte
 ccx run "task" ... --bg --wait 540     # detached, then waits in the same call: the final result, or (not done by
                                       # then) exactly the --bg output; the id goes to stderr at once.
                                       # `ccx resume ... --bg [--wait N]` likewise
-ccx stop <run_id>                     # stop a running delegation (its whole process tree); resume continues it
+ccx stop <run_id>                     # include child runs, or use runner.run_id from ccx q ls --long for a queue
+ccx stop --all                        # pause this hub and stop active delegations and queues (experimental)
+ccx stop --lift                       # confirm in a terminal or pass --yes (person only)
                                       # (during the check or review it starts nothing more and ends when that step ends)
 ccx task status | resume <task>       # long tasks: one command continues the interrupted step (hands off on quota)
 ccx handoff --by claude --to codex "what's done / decided / next" [--next "task 5" ...]   # switch leads

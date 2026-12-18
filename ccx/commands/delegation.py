@@ -18,6 +18,7 @@ from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok,
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import find_bin
 from ..rungs import split_rung
+from ..stop import DispatchStopped
 from ..workspace import missing_test_paths
 from .common import (SIZE_SIGNALS, _brief, read_user_text, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
@@ -606,6 +607,9 @@ def _cmd_run(a) -> int:
         proposals.answer(p, a.proposal, True, source="tier")
     try:
         rec = run(req, p)
+    except DispatchStopped as e:
+        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=str(e))
+        raise
     except SessionBusy as e:            # a busy --seat under --bg: a record, not a silent exit (as `ccx resume`)
         _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to,
                     next_step="wait for the run or process named in the error, then run this task again")
@@ -1096,6 +1100,9 @@ def _cmd_resume(a) -> int:
     from ..delegate import ModelNotAllowed, NothingToResume, SessionBusy
     try:
         rec = run(req, p)
+    except DispatchStopped as e:
+        _bg_refused(p, a, req.caller, str(e), cwd=str(req.cwd), to=req.to, next_step=str(e))
+        raise
     except NothingToResume as e:        # #1215: started anew meanwhile, or its task text went: a record, as below
         prev = ledger.load_run(p, a.run_id)
         _bg_refused(p, a, req.caller, str(e), cwd=prev.get("cwd"), to=prev.get("to"),
@@ -1144,8 +1151,19 @@ def _session_gone(rec: dict) -> bool:
 
 def cmd_stop(a) -> int:
     from .. import pipeline_resume
-    from ..stop import stop_for_cli
+    from ..stop import lift, stop_all, stop_for_cli
     p = paths()
+    if a.yes and not a.lift:
+        raise ValueError("--yes requires --lift")
+    if a.abandon and not a.run_id:
+        raise ValueError("--abandon requires a run id")
+    if a.lift:
+        _out(lift(p, a.yes))
+        return 0
+    if a.all:
+        out = stop_all(p, a.wait)
+        _out(out)
+        return 2 if out["stop_unknown"] else 0
     if pipeline_resume.is_id(p, a.run_id):            # a `ccx way --preset` pipeline (experimental, #917 §6)
         if a.abandon:
             raise ValueError("--abandon requires a run id, not a pipeline id")
@@ -1994,9 +2012,13 @@ def register(sub) -> None:
                     "(default HEAD; untracked .py files count as new)")
     nc.add_argument("--json", action="store_true")
     nc.set_defaults(fn=cmd_namecheck)
-    sp = sub.add_parser("stop", help="stop a running delegation (its whole process tree); `ccx resume` continues it")
-    sp.add_argument("run_id", help="a run id, or a pipeline id (w-..., from `ccx way --preset`; experimental): stops "
-                    "the stage running now and starts no further stage; `ccx resume w-...` goes on")
+    sp = sub.add_parser("stop", help="stop one delegation tree or pause all dispatch in this hub")
+    target = sp.add_mutually_exclusive_group(required=True)
+    target.add_argument("run_id", nargs="?", help="a run id, queue runner id (q-...), or pipeline id (w-..., "
+                        "from `ccx way --preset`; experimental): stops the stage running now and starts no further stage")
+    target.add_argument("--all", action="store_true", help="pause new dispatch, then stop all delegations and queues")
+    target.add_argument("--lift", action="store_true", help="allow new dispatch again (person only)")
+    sp.add_argument("--yes", action="store_true", help="confirm --lift without a terminal prompt")
     sp.add_argument("--wait", type=float, default=15.0, help="seconds to wait for the run to record the stop (15)")
     sp.add_argument("--abandon", action="store_true", help="mark a run abandoned without stopping its process")
     sp.set_defaults(fn=cmd_stop)
