@@ -1428,7 +1428,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     from .sessionguard import start
     if queue_id:
         # The queue owns the initial run and its review's fix rounds, not a subsequent resume.
-        record["queue_dispatch_id"] = (prev.get("queue_dispatch_id", run_id)
+        record["queue_dispatch_id"] = (prev.get("queue_dispatch_id", prev["run_id"])
                                        if req.review_round and prev else run_id)
     start(p, record, lambda: _write_record(run_dir, record))
 

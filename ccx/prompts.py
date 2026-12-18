@@ -11,10 +11,12 @@ def bind_receipt(inv, ids: dict) -> None:
     text (including a retry's original prompt) must never carry an earlier attempt's IDs."""
     from .config import RESULT_SCHEMA
 
-    note = "\nReturn these two fields unchanged in the final JSON result: " + json.dumps(ids) + "\n"
+    note = ("\nFor these IDs, use null if you do not know them. "
+            "Return these two fields unchanged in the final JSON result: " + json.dumps(ids) + "\n")
     schema = RESULT_SCHEMA.read_text(encoding="utf-8")
     extended = json.loads(schema)
-    extended["properties"].update({k: {"type": "string"} for k in ids})
+    fields = {k: {"type": ["string", "null"]} for k in ids}
+    extended["properties"].update(fields)
     extended["required"].extend(ids)
     encoded = json.dumps(extended)
     # The adapters send the schema as a file, inline on argv, or in the task text.
@@ -23,13 +25,16 @@ def bind_receipt(inv, ids: dict) -> None:
             continue
         i = inv.argv.index(flag) + 1
         if inv.argv[i] == str(RESULT_SCHEMA):
-            path = (inv.last_message_file.parent if inv.last_message_file else inv.spill_dir) / "receipt.schema.json"
+            directory = inv.last_message_file.parent if inv.last_message_file else inv.spill_dir
+            if directory is None:
+                continue  # no per-run file location: keep the original schema and still send the note
+            path = directory / "receipt.schema.json"
             path.write_text(encoded, encoding="utf-8")
             inv.argv[i] = str(path)
         else:
             # Keep the inline adapter's relaxed required list.
             inline = json.loads(inv.argv[i])
-            inline["properties"].update({k: {"type": "string"} for k in ids})
+            inline["properties"].update(fields)
             inv.argv[i] = json.dumps(inline)
     if "--input-format" in inv.argv and inv.argv[inv.argv.index("--input-format") + 1] == "stream-json":
         msg = json.loads(inv.stdin)

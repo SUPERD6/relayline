@@ -2,10 +2,13 @@
 import json
 from unittest.mock import patch
 
-from ccx import ledger, queue
+from ccx import delegate, ledger, queue
 from ccx.commands import workqueue
-from ccx.config import Paths
+from ccx.config import RESULT_SCHEMA, Paths
+from ccx.prompts import bind_receipt
+from ccx.runners import Invocation
 from ccx.verdicts import receipt_matches
+from ccx.workspace import canonical
 from test_queue_pipeline import QEnv
 
 
@@ -18,6 +21,86 @@ class TestReceipts(QEnv):
 
     def stale(self):
         return [r for r in ledger.rows(self.p) if r.get("type") == "stale_receipt"]
+
+    def test_codex_schema_requires_nullable_ids(self):
+        out = self.q("run", env={"FAKE_RECEIPT": json.dumps({"task_id": None, "dispatch_id": None})})
+        call = next(c for c in self.calls() if "exec" in c["argv"])
+        path = canonical(call["argv"][call["argv"].index("--output-schema") + 1])
+        schema = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("task_id", "dispatch_id"):
+            self.assertIn(key, schema["required"])
+            self.assertEqual(schema["properties"][key]["type"], ["string", "null"])
+        self.assertIn("use null if you do not know them", call["prompt"])
+        self.assertEqual(out["results"][0]["status"], "done")
+        self.assertEqual(self.rec(out["results"][0]["run"])["receipt"], "missing")
+        self.assertEqual(self.stale(), [])
+
+    def test_no_schema_directory_keeps_the_prompt_note(self):
+        inv = Invocation(["worker", "--output-schema", str(RESULT_SCHEMA)], "task", self.work)
+        bind_receipt(inv, {"task_id": self.qid, "dispatch_id": "d1"})
+        self.assertEqual(canonical(inv.argv[-1]), canonical(RESULT_SCHEMA))
+        self.assertIn(self.qid, inv.stdin)
+        self.assertIn("d1", inv.stdin)
+
+    def test_plain_queue_run_resumes_after_stale_report(self):
+        other = queue.add(self.work, "next", "look at y", deps=[self.qid], to="codex", mode="read", minutes=5)
+        replay = {"task_id": self.qid, "dispatch_id": "old"}
+        first = self.q("run", env={"FAKE_RECEIPT": json.dumps(replay)})
+        self.assertEqual(len(first["results"]), 1)
+        item = self.items()[self.qid]
+        self.assertEqual(item["status"], "todo")
+        self.assertTrue(item["resume"])
+        self.assertIsNone(item["live"])
+        self.assertEqual(item["why"], "stale_receipt")
+        self.assertEqual(self.rec(item["run"])["kind"], "stale_receipt")
+        rows = self.q("run")["results"]
+        self.assertEqual([(r["id"], r["status"]) for r in rows], [(self.qid, "done"), (other["id"], "done")])
+        self.assertEqual(self.rec(rows[0]["run"])["resumed_from"], item["run"])
+        self.assertIsNone(self.items()[self.qid].get("why"))
+        self.assertEqual(len(self.stale()), 1)
+
+    def test_warm_lane_echoes_new_task_and_dispatch(self):
+        other = queue.add(self.work, "next", "look at y", to="codex", mode="read", minutes=5)
+        first, second = self.q("run", "--lanes", "1")["results"]
+        a, b = self.rec(first["run"]), self.rec(second["run"])
+        self.assertTrue(b["continued"])
+        self.assertEqual(a["session_id"], b["session_id"])
+        self.assertEqual((a["task_id"], b["task_id"]), (self.qid, other["id"]))
+        self.assertNotEqual(a["dispatch_id"], b["dispatch_id"])
+        for key in ("task_id", "dispatch_id"):
+            self.assertEqual(b["result"][key], b[key])
+        self.assertEqual(second["status"], "done")
+        self.assertEqual(self.stale(), [])
+
+    def test_fix_round_keeps_the_pre_dispatch_run_as_queue_owner(self):
+        old = ledger.new_run_id(self.p)
+        ledger.write_record(self.p.runs / old, {
+            "run_id": old, "label": f"q:{self.qid}", "to": "codex", "tier": "T2", "mode": "read",
+            "cwd": str(self.work), "session_id": "old-session", "attempts": [], "state": "finished", "ok": True})
+        req = delegate.Request(to="codex", brief="fix this", resume_run=old, review_round=1, caller="claude")
+        with patch.dict("os.environ", self.env, clear=True):
+            rec = delegate.run(req, self.p)
+        self.assertEqual(rec["queue_dispatch_id"], old)
+        self.assertTrue(workqueue._current_receipt(self.p, {"id": self.qid, "live": old}, rec))
+
+    def test_failure_to_mark_doing_is_not_a_stale_receipt(self):
+        update = queue.update
+
+        def fail_start(root, item_id, **fields):
+            if fields["status"] == "doing":
+                raise RuntimeError("queue lock timeout")
+            update(root, item_id, **fields)
+
+        with patch.object(queue, "update", side_effect=fail_start), \
+                patch.object(workqueue, "resolve", return_value=({"to": "codex"}, {})):
+            row = workqueue._one(self.item, self.work, "claude", self.p, {})
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("queue lock timeout", row["error"])
+        item = queue.load(self.work)["items"][self.qid]
+        self.assertEqual(item["status"], "failed")
+        self.assertEqual(item["summary"], row["error"])
+        self.assertNotIn("run", item)
+        self.assertEqual(self.stale(), [])
 
     def test_replayed_agent_json_does_not_settle_a_resumed_run(self):
         first = self.j("run", "--to", "codex", "--mode", "read", "--tier", "T1", "--new",

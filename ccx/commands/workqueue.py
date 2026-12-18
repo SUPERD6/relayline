@@ -497,6 +497,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
     warm: a lane's last run (ccx/lanes.py), whose session takes this item as a new task; got["rec"]: its record.
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`)."""
     rec, live = None, None
+    published = False
 
     def stale():
         return {"id": it["id"], "status": "ignored", "why": "stale_receipt"}
@@ -521,7 +522,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         # share a run folder and a ccx/<run> branch)
         live = ledger.new_run_id(p)
         resources.attach(p, (got or {}).get("claim"), live)        # #1259: from now the claim is as live as this run
-        wq.update(root, it["id"], status="doing", agent=kw["to"], live=live)
+        wq.update(root, it["id"], status="doing", agent=kw["to"], live=live,
+                  **({"why": None} if it.get("why") == "stale_receipt" else {}))
+        published = True
         resume = it.get("run") if it.get("resume") else None
         left = (max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))   # F11: the cap is what it has left
                 if it.get("budget_usd") is not None else None)
@@ -531,7 +534,16 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                           check=it.get("check"), resume_run=resume or warm, continued=bool(warm and not resume),
                           budget_usd=left, worktree=worktree, **kw), p)
         current = wq.load(root)["items"][it["id"]]
-        if not _still_live(p, current, live) or not _current_receipt(p, current, rec):
+        if not _still_live(p, current, live):
+            return stale()
+        if rec.get("kind") == "stale_receipt":
+            # Our worker finished without a usable result. A plain q run can resume it next time.
+            # Charge this dispatch's work, but never write back over a newer dispatch.
+            _write_back(p, root, it["id"], live, status="todo", run=rec["run_id"], resume=True,
+                        live=None, why="stale_receipt", cost_usd=round(float(it.get("cost_usd") or 0) + _item_cost(rec), 6),
+                        **({"cost_unknown": True} if _cost_unknown(p, rec) else {}))
+            return stale()
+        if not _current_receipt(p, current, rec):
             return stale()
         if got is not None:
             got["rec"] = rec
@@ -588,7 +600,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             ran = {"run": live}                          # no record yet but the folder holds something: name it
             row["run"] = live
         try:
-            if not _write_back(p, root, it["id"], live, status="failed", summary=why, live=None, **ran):
+            # Reserving a run folder does not make it the queue's live dispatch if publication failed.
+            if not _write_back(p, root, it["id"], live if published else None,
+                               status="failed", summary=why, live=None, **ran):
                 return stale()
         except Exception as e2:  # noqa: BLE001   writing the failure back failed too: still report, never raise
             row["not_recorded"] = f"{type(e2).__name__}: {e2}"[:300]
