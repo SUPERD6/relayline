@@ -41,7 +41,7 @@ def _serve(p, project, days: float, a) -> int:
 
 def _changes(p, project, days: float, a) -> int:
     """#1257: what is news since this machine's last look, as JSON; reads only, unless --seen says the list was shown."""
-    from .. import desk_seen, ui as page, workbench
+    from .. import ui as page, workbench
     index, _ = workbench.collect(page.Reader(p, keep_last=False), project, days)
     out = desk_seen.report(p, index, days, seen=a.seen, offset=a.offset, limit=a.limit)
     _out(out)
@@ -57,11 +57,13 @@ def cmd_ui(a) -> int:
     if seen and not changes:
         print("--seen goes with --changes", file=sys.stderr)
         return 2
-    paged = getattr(a, "offset", 0) != 0 or getattr(a, "limit", desk_seen.SHOWN) != desk_seen.SHOWN
-    if paged and not changes:
+    given = getattr(a, "offset", None) is not None or getattr(a, "limit", None) is not None
+    if given and not changes:
         print("--offset and --limit go with --changes", file=sys.stderr)
         return 2
-    if changes and (getattr(a, "offset", 0) < 0 or getattr(a, "limit", desk_seen.SHOWN) < 0):
+    a.offset = getattr(a, "offset", None) or 0
+    a.limit = desk_seen.SHOWN if getattr(a, "limit", None) is None else a.limit
+    if changes and (a.offset < 0 or a.limit < 0):
         print("--offset and --limit are not negative (--limit 0 lists all)", file=sys.stderr)
         return 2
     if changes and (a.export or getattr(a, "demo", False) or getattr(a, "workbench", False)):
@@ -113,9 +115,9 @@ def register(sub) -> None:
     u.add_argument("--changes", action="store_true", help="experimental: print as JSON what is new since this machine's last "
                    "look (a new piece, a changed check, files or verdict), 10 at a time (--offset for the next page); reads "
                    "only, serves nothing")
-    u.add_argument("--offset", type=int, default=0, help="with --changes: skip the first N items (the next page; the "
+    u.add_argument("--offset", type=int, default=None, help="with --changes: skip the first N items (the next page; the "
                    "output says which --offset follows)")
-    u.add_argument("--limit", type=int, default=desk_seen.SHOWN, help="with --changes: items per page (0 = all; "
+    u.add_argument("--limit", type=int, default=None, help="with --changes: items per page (0 = all; "
                    f"default {desk_seen.SHOWN})")
     u.add_argument("--seen", action="store_true", help="with --changes: after the list was shown to the person, move "
                    "this machine's last-look position to now (what is after the page just shown stays as news)")

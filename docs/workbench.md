@@ -53,8 +53,11 @@ then), **Decision changed**, **Check changed**, **Files changed** or **Can't tel
 **Since last look** filter lists them. A heartbeat or a rewritten record is not news. **All seen** (press twice) records
 now, for the project you have open or for all of them; it records what the page showed, so a change that arrived after
 the last refresh stays new. Nothing marks anything new until something has been recorded: with no record, or a damaged
-one, the page says so instead of calling old work new. Nothing else writes it, except `ccx ui --changes --seen` after an
-assistant has shown you the list; `ccx ui --changes` alone only reads and prints 10 items at a time as JSON, with `total`, `more` and `remaining`; `--offset N` (and `--limit N`, 0 for all) reads the next page without moving anything. What you saw
+one, the page says so instead of calling old work new. Nothing else writes it,
+except `ccx ui --changes --seen` after an assistant has shown you the list; `ccx ui --changes` alone only reads and
+prints 10 items at a time as JSON, with `total`, `more` and `remaining`. `--offset N` (and `--limit N`, 0 for all) reads
+another page without moving anything. `--seen` marks only the items that call listed: to mark everything after paging
+through, run `ccx ui --changes --limit 0 --seen`; a page past the end is empty and marks nothing. What you saw
 on another machine is not known here. Experimental, like the rest of the page; the same data checks as above, not yet
 used on a real hub.
 

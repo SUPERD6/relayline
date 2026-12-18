@@ -195,8 +195,8 @@ def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, 
     """The output of `ccx ui --changes`: the rows that are news (a page of `limit`, 0 = all, starting at `offset`, then
     the total and whether more follow), or, when this machine has no usable record, the latest rows by time with nothing
     marked. Writes only when `seen` is true, and then after it worked out what to show: a failed write still returns the
-    list (`marked` false, `mark_error`). Rows after the page were not shown, so `--seen` leaves them as they were: still
-    news; rows before it were shown by the earlier pages and are marked with the page."""
+    list (`marked` false, `mark_error`). `--seen` marks only the rows this call listed; every other news row (before the page,
+    after it, or when the page is empty) is left as it was: still news."""
     state, projects = read(p)
     judged, status, bad = judge(index["tasks"], state, projects)
     names = {pr["key"]: pr["name"] for pr in index["projects"]}
@@ -235,7 +235,10 @@ def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, 
     if seen:
         groups, at_by = groups_of(index["projects"], index["tasks"]), {}
         if status == "ok":
-            for r, _ in hits[end:]:             # not shown: keep what the record had, and the position it is judged by
+            page = {r["key"] for r, _ in hits[offset:end]}
+            for r, _ in hits:                   # not listed by this call (before the page, after it, or an empty page)
+                if r["key"] in page:
+                    continue                    # not shown: keep what the record had, and the position it is judged by
                 v = view(state, projects, r["project"])
                 old = v["marks"].get(r["key"])
                 if old is None:

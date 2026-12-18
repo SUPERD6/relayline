@@ -32,7 +32,8 @@ reads. If it says `baseline: none` or `unreadable` there is no usable record of 
 time, and do not call any of it new. Show the list to the person first; only then run `ccx ui --changes --seen`, which
 moves the position to now (so "new" is not used up before they have read it). It is kept per machine. If `more` is
 true, read the next page with `--offset <next_offset>` (it does not move the position) before you show or summarise, or
-say how many are left out; `--seen` leaves what is after the page just shown as new, so run it after the last page. `open` is a command with `<cwd>`
+say how many are left out; `--seen` marks only the items that call listed and leaves the rest as new (an empty page marks
+nothing): after the person has seen every page, run `ccx ui --changes --limit 0 --seen` to mark all of them. `open` is a command with `<cwd>`
 (and maybe `<thread>`): put the item's `cwd` (and `thread`) field there, in double quotes. Experimental: not yet used on a real hub.
 
 ## Switched tools mid-task (Codex <-> Claude Code)
