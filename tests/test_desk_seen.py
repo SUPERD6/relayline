@@ -368,3 +368,115 @@ def test_a_file_that_cannot_be_read_for_now_is_never_replaced(tmp_path, hub, cap
     assert out["marked"] is False and out["mark_error"] == "PermissionError" and out["changes"]
     monkeypatch.setattr(pathlib.Path, "read_text", real)
     assert seen_file(hub).read_bytes() == content                # other machines' and projects' marks survive
+
+
+def _eleven_new(hub, tmp_path, capsys):
+    """Eleven pieces that are all news and all carry the same title (the runs differ only by id)."""
+    _run(hub, tmp_path / "a", "start")
+    changes(capsys, "--seen")
+    for i in range(11):
+        _run(hub, tmp_path / "a", f"r{i:02d}", ts=time.time() + 5 + i)
+
+
+def test_the_eleventh_piece_can_be_listed_by_asking_for_the_next_page(tmp_path, hub, capsys):
+    _eleven_new(hub, tmp_path, capsys)
+    before = seen_file(hub).read_bytes()
+    first = changes(capsys)
+    assert first["total"] == 11 and len(first["changes"]) == 10
+    assert first["more"] is True and first["remaining"] == 1 and first["offset"] == 0 and first["next_offset"] == 10
+    assert "1 more" in first["note"] and "--offset 10" in first["note"]
+    second = changes(capsys, "--offset", "10")
+    assert second["total"] == 11 and len(second["changes"]) == 1
+    assert second["more"] is False and second["remaining"] == 0 and second["offset"] == 10
+    assert "next_offset" not in second
+    ids = [c["run_id"] for c in first["changes"] + second["changes"]]
+    assert len(set(ids)) == 11 and set(ids) == {f"r{i:02d}" for i in range(11)}     # same title, still eleven pieces
+    assert seen_file(hub).read_bytes() == before                                    # looking at a page moves nothing
+
+
+def test_no_more_flag_when_everything_fits(tmp_path, hub, capsys):
+    _run(hub, tmp_path / "a", "start")
+    changes(capsys, "--seen")
+    for i in range(3):
+        _run(hub, tmp_path / "a", f"r{i}", ts=time.time() + 5 + i)
+    out = changes(capsys)
+    assert out["total"] == 3 and out["more"] is False and out["remaining"] == 0 and "next_offset" not in out
+    assert "more are not listed" not in out.get("note", "")
+
+
+def test_limit_sets_the_page_size_and_zero_means_all(tmp_path, hub, capsys):
+    _eleven_new(hub, tmp_path, capsys)
+    assert len(changes(capsys, "--limit", "11")["changes"]) == 11
+    assert len(changes(capsys, "--limit", "0")["changes"]) == 11
+    out = changes(capsys, "--limit", "4", "--offset", "4")
+    assert len(out["changes"]) == 4 and out["remaining"] == 3 and out["next_offset"] == 8 and out["more"] is True
+
+
+def test_seen_marks_only_the_items_this_call_listed(tmp_path, hub, capsys):
+    _eleven_new(hub, tmp_path, capsys)
+    out = changes(capsys, "--offset", "10", "--seen")
+    assert out["marked"] is True and len(out["changes"]) == 1
+    listed = out["changes"][0]["run_id"]
+    after = changes(capsys)
+    assert after["total"] == 10 and listed not in {c["run_id"] for c in after["changes"]}      # the ten not listed stay news
+
+
+def test_an_empty_page_marks_nothing_even_with_seen(tmp_path, hub, capsys):
+    _eleven_new(hub, tmp_path, capsys)
+    out = changes(capsys, "--offset", "50", "--seen")
+    assert out["changes"] == [] and out["total"] == 11 and out["more"] is False and out["remaining"] == 0
+    assert changes(capsys)["total"] == 11
+    assert changes(capsys, "--seen")["marked"] is True                  # the first page, then the leftover one
+    assert changes(capsys, "--offset", "10", "--seen")["changes"] == []     # as the hint says; an empty page
+    assert changes(capsys)["total"] == 1                                # the leftover one is still news
+
+
+def test_limit_zero_with_seen_marks_everything(tmp_path, hub, capsys):
+    _eleven_new(hub, tmp_path, capsys)
+    out = changes(capsys, "--limit", "0", "--seen")
+    assert len(out["changes"]) == 11 and out["marked"] is True
+    assert changes(capsys)["total"] == 0
+
+
+def test_seen_on_the_first_page_still_leaves_the_rest_as_news(tmp_path, hub, capsys):
+    _eleven_new(hub, tmp_path, capsys)
+    assert changes(capsys, "--seen")["marked"] is True
+    after = changes(capsys)
+    assert after["total"] == 1 and after["changes"][0]["what"] == ["new"]
+
+
+def test_the_page_flags_are_checked(tmp_path, hub, capsys, monkeypatch):
+    def no_server(*a, **k):
+        raise AssertionError("the page must not be served")
+    monkeypatch.setattr(ui, "UI", no_server)
+    assert cli.main(["ui", "--changes", "--offset", "-1"]) == 2
+    assert cli.main(["ui", "--changes", "--limit", "-1"]) == 2
+    assert cli.main(["ui", "--offset", "3", "--no-open"]) == 2
+    assert cli.main(["ui", "--limit", "3", "--no-open"]) == 2
+    assert cli.main(["ui", "--limit", "10", "--no-open"]) == 2          # given, even if it is the default
+    assert cli.main(["ui", "--offset", "0", "--no-open"]) == 2
+    capsys.readouterr()
+
+
+def test_without_a_record_the_note_does_not_promise_that_seen_keeps_the_rest(tmp_path, hub, capsys):
+    for i in range(11):
+        _run(hub, tmp_path / "a", f"r{i:02d}", ts=time.time() - 50 + i)
+    out = changes(capsys)
+    assert out["baseline"] == "none" and out["total"] == 11 and out["more"] is True and out["next_offset"] == 10
+    assert "1 more" in out["note"] and "--offset 10" in out["note"]
+    assert "leaves what was not listed as news" not in out["note"]
+    assert "marks all" in out["note"] and "#1336" in out["note"]
+
+
+def test_seen_on_a_page_of_one_project_leaves_the_other_projects_items_as_news(tmp_path, hub, capsys):
+    _run(hub, tmp_path / "a", "a-start")
+    _run(hub, tmp_path / "b", "b-start")
+    changes(capsys, "--seen")
+    _run(hub, tmp_path / "a", "a-new", ts=time.time() + 5)
+    _run(hub, tmp_path / "b", "b-new", ts=time.time() + 6)
+    out = changes(capsys, "--limit", "1", "--seen")
+    assert len(out["changes"]) == 1 and out["total"] == 2
+    listed = out["changes"][0]["run_id"]
+    after = changes(capsys)
+    assert after["total"] == 1 and after["changes"][0]["run_id"] != listed
+    assert after["changes"][0]["what"] == ["new"]

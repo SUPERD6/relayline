@@ -191,11 +191,12 @@ def _open(row: dict) -> str:
     return "ccx q ls --cwd <cwd>"
 
 
-def report(p, index: dict, days: float, *, seen: bool = False) -> dict:
-    """The output of `ccx ui --changes`: the rows that are news (at most SHOWN, then the total), or, when this machine
-    has no usable record, the latest rows by time with nothing marked. Writes only when `seen` is true, and then after
-    it worked out what to show: a failed write still returns the list (`marked` false, `mark_error`). Rows beyond SHOWN
-    were not shown, so `--seen` leaves them as they were: still news."""
+def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, limit: int = SHOWN) -> dict:
+    """The output of `ccx ui --changes`: the rows that are news (a page of `limit`, 0 = all, starting at `offset`, then
+    the total and whether more follow), or, when this machine has no usable record, the latest rows by time with nothing
+    marked. Writes only when `seen` is true, and then after it worked out what to show: a failed write still returns the
+    list (`marked` false, `mark_error`). `--seen` marks only the rows this call listed; every other news row (before the page,
+    after it, or when the page is empty) is left as it was: still news."""
     state, projects = read(p)
     judged, status, bad = judge(index["tasks"], state, projects)
     names = {pr["key"]: pr["name"] for pr in index["projects"]}
@@ -215,11 +216,17 @@ def report(p, index: dict, days: float, *, seen: bool = False) -> dict:
     items = [{"title": r.get("title"), "project": names.get(r["project"]), "what": h[0] if h else [],
               "before": h[1] if h else {}, "now": h[2] if h else {}, "status": r.get("status"), "at": r.get("at"),
               "run_id": r.get("run_id"), "thread": r.get("thread"), "cwd": r.get("home"), "open": _open(r)}
-             for r, h in hits[:SHOWN]]
+             for r, h in hits[offset:offset + limit if limit else None]]
+    end = offset + len(items)
+    left = max(len(hits) - end, 0)
     out = {"baseline": status, "since": max((m["at"] for m in projects.values() if m), default=None)
-           if status == "ok" else None, "days": days, "total": len(hits), "changes": items, "marked": False}
-    if status == "ok" and len(hits) > SHOWN:
-        notes.append(f"{len(hits) - SHOWN} more are not listed: tell the person, and `--seen` leaves them as news.")
+           if status == "ok" else None, "days": days, "total": len(hits), "offset": offset, "more": left > 0,
+           "remaining": left, "changes": items, "marked": False}
+    if left:
+        out["next_offset"] = end
+        notes.append(f"{left} more are not listed: add `--offset {end}` to list the next page (reading does not move the "
+                     "position), and tell the person; " + ("`--seen` leaves what was not listed as news." if status == "ok" else
+                     "with no record of the last look `--seen` marks all of them, listed or not (#1336)."))
     if notes:
         out["note"] = " ".join(notes)
     if status == "ok" and hits and not seen:        # #1307: without it an assistant showed the list and never marked it
@@ -229,7 +236,10 @@ def report(p, index: dict, days: float, *, seen: bool = False) -> dict:
     if seen:
         groups, at_by = groups_of(index["projects"], index["tasks"]), {}
         if status == "ok":
-            for r, _ in hits[SHOWN:]:           # not shown: keep what the record had, and the position it is judged by
+            page = {r["key"] for r, _ in hits[offset:end]}
+            for r, _ in hits:                   # not listed by this call (before the page, after it, or an empty page)
+                if r["key"] in page:
+                    continue                    # not shown: keep what the record had, and the position it is judged by
                 v = view(state, projects, r["project"])
                 old = v["marks"].get(r["key"])
                 if old is None:

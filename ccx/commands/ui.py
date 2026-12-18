@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from .. import ui
+from .. import desk_seen, ui
 from ..config import paths
 from .common import _out
 
@@ -41,9 +41,9 @@ def _serve(p, project, days: float, a) -> int:
 
 def _changes(p, project, days: float, a) -> int:
     """#1257: what is news since this machine's last look, as JSON; reads only, unless --seen says the list was shown."""
-    from .. import desk_seen, ui as page, workbench
+    from .. import ui as page, workbench
     index, _ = workbench.collect(page.Reader(p, keep_last=False), project, days)
-    out = desk_seen.report(p, index, days, seen=a.seen)
+    out = desk_seen.report(p, index, days, seen=a.seen, offset=a.offset, limit=a.limit)
     _out(out)
     if out.get("mark_error"):
         print(f"ccx ui: could not write the position of what was last seen ({out['mark_error']}); nothing was marked",
@@ -56,6 +56,15 @@ def cmd_ui(a) -> int:
     changes, seen = getattr(a, "changes", False), getattr(a, "seen", False)
     if seen and not changes:
         print("--seen goes with --changes", file=sys.stderr)
+        return 2
+    given = getattr(a, "offset", None) is not None or getattr(a, "limit", None) is not None
+    if given and not changes:
+        print("--offset and --limit go with --changes", file=sys.stderr)
+        return 2
+    a.offset = getattr(a, "offset", None) or 0
+    a.limit = desk_seen.SHOWN if getattr(a, "limit", None) is None else a.limit
+    if changes and (a.offset < 0 or a.limit < 0):
+        print("--offset and --limit are not negative (--limit 0 lists all)", file=sys.stderr)
         return 2
     if changes and (a.export or getattr(a, "demo", False) or getattr(a, "workbench", False)):
         print("--changes only prints: it goes with --project and --days, not --export, --demo or --workbench",
@@ -104,9 +113,14 @@ def register(sub) -> None:
     u.add_argument("--days", type=float, default=7, help="runs from the last N days")
     u.add_argument("--export", metavar="FILE", help="write a static snapshot page instead of serving")
     u.add_argument("--changes", action="store_true", help="experimental: print as JSON what is new since this machine's last "
-                   "look (a new piece, a changed check, files or verdict), at most 10; reads only, serves nothing")
+                   "look (a new piece, a changed check, files or verdict), 10 at a time (--offset for the next page); reads "
+                   "only, serves nothing")
+    u.add_argument("--offset", type=int, default=None, help="with --changes: skip the first N items (the next page; the "
+                   "output says which --offset follows)")
+    u.add_argument("--limit", type=int, default=None, help="with --changes: items per page (0 = all; "
+                   f"default {desk_seen.SHOWN})")
     u.add_argument("--seen", action="store_true", help="with --changes: after the list was shown to the person, move "
-                   "this machine's last-look position to now")
+                   "this machine's last-look position to now (with a record of the last look, only the items listed by this call)")
     u.add_argument("--demo", action="store_true", help="the page on made-up data (same as `ccx demo`)")
     u.add_argument("--keep", action="store_true", help="with --demo: keep the demo folder after the page closes")
     u.set_defaults(fn=cmd_ui)
