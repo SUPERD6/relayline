@@ -52,6 +52,17 @@ class TestNoAnswer(Env):
         self.assertFalse(no_answer({"summary": "OK."}, "Reply with the single word ok"))
         self.assertTrue(no_answer({"summary": "ok"}, "Summarise README.md"))
         self.assertTrue(no_answer({"summary": "ok"}, "Check the book for the token"))
+        # a task that only mentions the word does not make a bare placeholder an answer (review of #1328)
+        self.assertTrue(no_answer({"summary": "done"}, "Check whether the migration is done and list gaps"))
+        self.assertTrue(no_answer({"summary": "ok"}, "Is the build ok? explain why"))
+        self.assertTrue(no_answer({"summary": "ok"}, "Reply with a summary of whether the build is ok"))
+        self.assertTrue(no_answer({"summary": "ok"}, None))
+        for task in ("Reply with the single word ok", "Answer only: ok", "respond with 'ok' and nothing else",
+                     "Say ok", "Reply with exactly \"ok\""):
+            self.assertFalse(no_answer({"summary": "ok"}, task), task)
+        for task in ("只回复好", "只回复 好", "请回答：好", "回复“好”"):
+            self.assertFalse(no_answer({"summary": "好"}, task), task)
+        self.assertTrue(no_answer({"summary": "好"}, "检查迁移是否完成，好不好"))
 
     def test_ccx_ask_says_so_and_exits_2(self):
         r = self.ccx("ask", "--to", "codex", "What does README.md say?", env={"FAKE_SUMMARY": " "})
