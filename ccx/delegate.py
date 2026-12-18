@@ -51,7 +51,7 @@ from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_che
 from .assessment import assess, positive_self_report, review_status
 from .merge import REVIEW_LINE
 from .review import review_run as _review  # noqa: F401
-from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, soft_verdicts, verify,  # noqa: F401
+from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
 from .workspace import (_git, bash_form, chain_snapshot, commit_state, diffstat, make_worktree, mark_run_end,  # noqa: F401
                         full_tree, run_check, run_snapshot, undo, undo_snapshot, worktree_repo, write_end_tree)
@@ -1213,6 +1213,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     # ledger.new_run_id makes the folder: two runs started in the same second never share one
     run_id = req.run_id or os.environ.pop("CCX_RUN_ID", None) or ledger.new_run_id(p)
+    # A resume gets a new run folder, but the same task. A warm session takes a new task.
+    queue_id = req.label[2:] if req.label and req.label.startswith("q:") else None
+    previous_task = (prev_for_settings or {}).get("task_id") or (prev_for_settings or {}).get("run_id")
+    task_id = queue_id or req.task or previous_task or run_id
     run_dir = p.runs / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1358,6 +1362,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     why_rung = rung_why(req, plan, requested, cheap_dispatch, before_budget)   # after role_effort_reason
     record = {
         "run_id": run_id, "label": req.label, "to": plan[0]["agent"], "caller": req.caller,
+        "task_id": task_id, "dispatch_id": run_id,
         "requested_agent": requested["agent"], "requested_model": requested["model"],
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
         "caller_vendor": _vendor(req.caller, cfg),
@@ -1421,6 +1426,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if prev.get("quota_fallback"):
             record["quota_fallback"] = dict(prev["quota_fallback"])
     from .sessionguard import start
+    if queue_id:
+        # The queue owns the initial run and its review's fix rounds, not a subsequent resume.
+        record["queue_dispatch_id"] = (prev.get("queue_dispatch_id", run_id)
+                                       if req.review_round and prev else run_id)
     start(p, record, lambda: _write_record(run_dir, record))
 
     # heartbeat: where the pid can't be checked (another machine, or before the sub-agent has started and `ccx_pid` is
@@ -1720,6 +1729,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             from . import reqstats
             ch = child_env.get("CLAUDE_CONFIG_DIR")
             prior_total = reqstats.session_total(resume_id, inv.cwd or cwd, Path(ch).expanduser() if ch else None)
+        # A run ID is already reserved uniquely. Further launches in that folder need their own suffix.
+        if record["attempts"]:
+            record["dispatch_id"] = f"{run_id}.{len(record['attempts']) + 1}"
+            record.pop("receipt", None)  # the previous attempt's missing echo stays on that attempt
+        inv.receipt = {"task_id": task_id, "dispatch_id": record["dispatch_id"]}
         t0 = time.time()
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "cli": cli, "tier": spec.get("tier"),
@@ -1754,8 +1768,18 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # one attempt ahead of a recovered attempt's copy (rare; recover.close_dead keeps the launch evidence)
         note_denials(record, guard, observed_denials(cli, so, oc.permission_denials) if guard is not None else {})
         from . import capacity
-        capacity_signal = (None if env_failure((oc.result or {}).get("status"), oc.ok, oc.kind, se, oc.error)
-                           else capacity.signal(cfg, oc, so, se))
+        if oc.receipt is not None:
+            # This process owns the worker's stdout. Missing echoes are diagnostic;
+            # an explicit contradiction is evidence of a replay.
+            if any(oc.receipt.get(k) in (None, "") for k in inv.receipt):
+                record["receipt"] = "missing"
+            if not receipt_matches(p, record, oc.receipt, run_id):
+                record.pop("receipt", None)
+                oc.result, oc.ok, oc.kind = None, False, "stale_receipt"
+                oc.error = "ignored a receipt with a mismatched task_id or dispatch_id"
+        capacity_signal = None
+        if oc.kind != "stale_receipt" and not env_failure((oc.result or {}).get("status"), oc.ok, oc.kind, se, oc.error):
+            capacity_signal = capacity.signal(cfg, oc, so, se)
         if capacity_signal:
             oc.kind = "capacity"
         recovered, partial = None, False
@@ -1823,6 +1847,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 req_usages = None
         ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0, requests=req_usages) if oc.usage else None
         record["attempts"].append({
+            "dispatch_id": record["dispatch_id"],
+            **({"receipt": record["receipt"]} if "receipt" in record else {}),
             **({"credential_guard": guard} if guard is not None else {}), **env_report,
             **({"dispatch_phase": dispatch_phase} if cheap_dispatch else {}),
             "agent": to, "tier": spec.get("tier"), "rung": spec["rung"], "model": spec["model"],
@@ -1857,6 +1883,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record.update(agent=to, model=spec["model"], effort=spec["effort"])
         record["actual_first_rung"] = actual_first_rung(record["attempts"])
         _write_record(run_dir, record)
+        if oc.kind == "stale_receipt":
+            break
         if oc.kind == "quota":
             try:                       # H2: what made this a quota stop, kept to check the call later
                 from . import quota
@@ -2195,7 +2223,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["check"]["unchanged_tree"] = True
         if record.get("kind") in (None, "ok"):
             record["kind"] = "no_changes"
-    if req.task and req.step:
+    if req.task and req.step and oc.kind != "stale_receipt":
         if oc.kind in ("quota", "capacity", "timeout", "user_stopped"):
             args = ["fail", req.task, str(req.step), "--reason", "quota" if oc.kind == "quota" else "error",
                     "--note", f"ccx run {run_id}: {oc.kind}; resume with `ccx resume {run_id}`"]
@@ -2218,7 +2246,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                          and not record.get("max_usd")
                                          and review_status(record) in ("passed", "missing", "skipped", "not-independent"))
     if oc.kind not in ("quota", "capacity", "auth", "timeout", "model", "needs_write", "split", "over_budget", "user_stopped",
-                       "max_usd", "review_issues", "review_failed", "env") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
+                       "max_usd", "review_issues", "review_failed", "env", "stale_receipt") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
                                                         or (status == "done" and verified)):
         try:
             learn.record_outcomes(p, record, final_ok=oc.ok and status == "done" and check_passed is not False)

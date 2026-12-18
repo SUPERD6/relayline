@@ -18,6 +18,23 @@ SOFT_AFTER_H = 12.0          # a finished run nobody judged for this long, with 
 REASONS = ("unfinished", "wrong", "overreach", "other")
 
 
+def receipt_matches(p: Paths, expected: dict, receipt: dict, run_id: str) -> bool:
+    """Only a worker result marked missing by its launcher may omit IDs. Queue ownership stays strict."""
+    if "dispatch_id" not in expected:
+        return True
+    if not isinstance(receipt, dict):
+        receipt = {}
+    keys = ("task_id", "dispatch_id")
+    missing = expected.get("receipt") == "missing"
+    if all(expected.get(k) and (receipt.get(k) == expected[k] or (missing and receipt.get(k) in (None, "")))
+           for k in keys):
+        return True
+    ledger.append_event(p, {"type": "stale_receipt", "ts": time.time(), "run_id": run_id,
+                            "expected": {k: expected.get(k) for k in keys},
+                            "received": {k: receipt.get(k) for k in keys}})
+    return False
+
+
 def _hard_verdict(record: dict) -> bool:
     v = record.get("verdict") or {}
     return bool(v) and not v.get("soft")

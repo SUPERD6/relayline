@@ -1,7 +1,45 @@
 """The text ccx gives a sub-agent: the task prompt, follow-ups, escalation and retry notes (from delegate.py)."""
 from __future__ import annotations
 
+import json
+
 NEEDS_WRITE = "NEEDS_WRITE"    # a read-only run that can't finish without edits says so; the lead decides
+
+
+def bind_receipt(inv, ids: dict) -> None:
+    """Add the per-launch receipt to the wire prompt and its schema. The reusable task
+    text (including a retry's original prompt) must never carry an earlier attempt's IDs."""
+    from .config import RESULT_SCHEMA
+
+    note = "\nReturn these two fields unchanged in the final JSON result: " + json.dumps(ids) + "\n"
+    schema = RESULT_SCHEMA.read_text(encoding="utf-8")
+    extended = json.loads(schema)
+    extended["properties"].update({k: {"type": "string"} for k in ids})
+    extended["required"].extend(ids)
+    encoded = json.dumps(extended)
+    # The adapters send the schema as a file, inline on argv, or in the task text.
+    for flag in ("--output-schema", "--json-schema"):
+        if flag not in inv.argv:
+            continue
+        i = inv.argv.index(flag) + 1
+        if inv.argv[i] == str(RESULT_SCHEMA):
+            path = (inv.last_message_file.parent if inv.last_message_file else inv.spill_dir) / "receipt.schema.json"
+            path.write_text(encoded, encoding="utf-8")
+            inv.argv[i] = str(path)
+        else:
+            # Keep the inline adapter's relaxed required list.
+            inline = json.loads(inv.argv[i])
+            inline["properties"].update({k: {"type": "string"} for k in ids})
+            inv.argv[i] = json.dumps(inline)
+    if "--input-format" in inv.argv and inv.argv[inv.argv.index("--input-format") + 1] == "stream-json":
+        msg = json.loads(inv.stdin)
+        msg["message"]["content"] = msg["message"]["content"].removesuffix(schema) + encoded + note
+        inv.stdin = json.dumps(msg) + "\n"
+    else:
+        if inv.stdin.endswith(schema):
+            inv.stdin = inv.stdin.removesuffix(schema) + encoded
+        inv.stdin += note
+
 
 # Kept tight: these lines are paid for on every run.
 KEEP_TESTS = ("do not change what an existing test sets up or asserts to make your change pass; if one conflicts "
