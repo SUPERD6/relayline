@@ -617,6 +617,40 @@ def reviewers(cfg: dict, worker: str, installed, p=None, cheapest: bool = False,
     return out
 
 
+def same_vendor_reviewers(cfg: dict, worker: str, installed, unlisted: list | None = None,
+                          worker_model: str | None = None) -> list[tuple[str, str, str]]:
+    """(#1315) The fall-back when `reviewers` finds nobody: fresh read-only sessions of the worker's own vendor,
+    on its cheapest rung (T1) and on [review] also rungs of that vendor, a model other than the worker's first.
+    Not an independent review (the caller says so); never a cash provider; security.allowed_models still applies."""
+    from .agents import NAMES, get, same_vendor
+    from .rungs import split_rung
+    rc = cfg.get("review") or {}
+    rungs = []
+    for agent in NAMES:
+        if same_vendor(agent, worker, cfg) and installed(agent):
+            t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
+            if isinstance(t1, dict) and t1.get("model"):
+                rungs.append(f"{agent}:{t1['model']}:{t1.get('effort', 'low')}")
+    rungs += list(rc.get("also") or [])
+    allow = allowlist.predicate(cfg)
+    out = []
+    for rung in filter(None, rungs):
+        agent, model, effort = split_rung(rung)
+        if (agent in NAMES and not get(agent).pay_per_token and same_vendor(agent, worker, cfg)
+                and installed(agent) and (agent, model, effort) not in out):
+            if allow is not None and not allow(agent, model):
+                if unlisted is not None:
+                    unlisted.append(f"{agent}:{model}")
+                continue
+            out.append((agent, model, effort))
+    out.sort(key=lambda c: c[1] == worker_model)      # stable: a model other than the worker's goes first
+    return out
+
+
+SAME_VENDOR_NOTE = ("reviewed by a fresh read-only session of the same vendor as the sub-agent: not an independent "
+                    "(cross-vendor) review; look at the change yourself if it matters")
+
+
 def _covers_line(covers: dict | None) -> str:
     """P1-10: under Checks, which test files the acceptance command runs and which of them the agent wrote or
     changed, so the reviewer judges coverage against the task, not against the agent's own tests."""
@@ -987,6 +1021,10 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel)
         return
+    same_vendor_fallback = False
+    if not cands and review_tests.mode(rc) != "tests":     # #1315: nobody from another vendor: a fresh session of the same one
+        cands = same_vendor_reviewers(cfg, req.provider or req.to, find_bin, worker_model=req.model)
+        same_vendor_fallback = bool(cands)
     if not cands:
         record["review"] = {"verdict": "not-run", "reason": why, "error": (
             "no reviewer from another vendor installed" if not unlisted else
@@ -1069,6 +1107,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         repro_note["downgraded"] = v.get("downgraded", 0)
     record["review"] = {**v, "reason": why, "by": first_by, "run_id": rev["run_id"], "usd": round(usd, 4),
                         **({"usd_unknown": unknown} if unknown and req.max_usd is not None else {})}
+    if same_vendor_fallback:
+        record["review"].update(independent=False, same_vendor=True, note=SAME_VENDOR_NOTE)
     if selfc:
         record["review"]["self_checked"] = True       # told to hold the code against the task text (P0-8)
     if repro_note:
