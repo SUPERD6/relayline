@@ -400,7 +400,13 @@ def _git_tops(start: Path) -> list[Path]:
                            errors="replace", stdin=subprocess.DEVNULL, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
         return []
-    lines = r.stdout.strip().splitlines() if r.returncode == 0 else []
+    return _tops_from(r.stdout if r.returncode == 0 else "")
+
+
+def _tops_from(text: str) -> list[Path]:
+    """[the working tree's top, its main checkout when it is a linked worktree] from `git rev-parse` output. A line
+    that is not an absolute path is skipped: git before 2.31 does not know --path-format and prints it back."""
+    lines = [x for x in text.strip().splitlines() if Path(x).is_absolute()]
     out = [Path(x) for x in lines[:1]]
     if len(lines) == 2 and Path(lines[1]).name == ".git":
         out.append(Path(lines[1]).parent)
@@ -427,6 +433,8 @@ def plain_l0(p, cfg, cwd) -> dict | None:
         except Exception:
             entry = None
         if entry:
+            if entry.get("path") and os.path.normcase(str(entry["path"])) not in seen:
+                cands.append(Path(entry["path"]))      # found by another name or path (also_at): its own folder too
             break
     name = entry["name"] if entry else None
     for c in cands:

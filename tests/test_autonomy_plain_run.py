@@ -295,7 +295,9 @@ def test_a_dangling_link_for_the_project_file_means_l0(tmp_path, broken):
         gone.mkdir()                    # Windows without the symlink right: a folder junction, then its target goes
         subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(gone)], check=True, capture_output=True)
         gone.rmdir()
-    both_stop(tmp_path, d, "project .ccx/autonomy.toml")
+    code, out = run_ccx(run_env(tmp_path), *RUN, "--mode", "read", "--cwd", str(d), "explain a.py")   # no queue here
+    assert code == 0 and out["delegated"] is False and out["autonomy"]["level"] == "L0", out
+    assert not calls(tmp_path)
 
 
 def test_git_tops_skips_lines_that_are_not_paths(tmp_path):
