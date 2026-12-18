@@ -4,7 +4,8 @@ A `--check CMD` typed on the command line (`ccx run`, `ccx q add`, `ccx q accept
 given: the person wrote it. A check that comes from a file or from an agent's answer is data:
 
   * the `check` of a task in `ccx q add --plan` or `ccx batch` (a plan file, usually written by the lead agent),
-  * the `check` of a piece a sub-agent proposes in a SPLIT,
+  * a check a sub-agent writes into the pieces of a SPLIT is not even kept: each part takes its parent's check and
+    where that came from (ccx/queue.py::add_split), so it runs exactly as the parent's would,
   * a queue piece's own check, when `ccx q run` runs the piece and when `ccx q accept` runs it on the merged tree
     (only a check given with `ccx q add --check` is marked as typed: `check_from` = "flag").
 
