@@ -249,5 +249,6 @@ the built-in `code` and `full`) and says to use it ("照我的阵容做", "use m
 who does each stage, what such runs cost before and the cap (`--max-usd USD` on that command caps this pipeline;
 without it `[run] max_usd` does); with no cap (no `--max-usd`, `[run] max_usd` is 0) or an unknown cost,
 ask once before running, unless they already settled the cost or said to just run it. Then the same command with
-`--yes` instead of `--dry-run`, after the person agreed to the cost. Stopped or cut off: `ccx resume w-<id>`, as its receipt says;
+`--yes` instead of `--dry-run`, after the person agreed to the cost. When the project has a test command (README,
+CLAUDE.md, CI), add `--check "<test command>"` to that run, also when the person said to just run it: without it no test runs. Stopped or cut off: `ccx resume w-<id>`, as its receipt says;
 add `--yes` only after the person saw what it lists. No lineup of their own: don't mention it.

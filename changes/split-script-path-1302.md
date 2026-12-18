@@ -1,1 +1,1 @@
-- `project-manager` 技能写明分工脚本就在旁边的 `task-split` 文件夹里，助手不再搜硬盘、用到旧副本（#1302）。
+- The `project-manager` skill now says the division-of-work script sits in the `task-split` folder next to it, so the assistant no longer searches the disk and picks up an old copy (#1302).

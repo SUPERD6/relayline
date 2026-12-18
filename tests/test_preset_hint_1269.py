@@ -65,6 +65,22 @@ class StartHint(Env):
         self.assertIn("用户已说好花费或说了直接跑就不再问", line)
         self.assertNotIn("code", line.split("。")[0])
 
+    def test_hint_says_to_pass_the_test_command_1306(self):
+        """#1306: "just run it" skips the preview, so the start-up line itself must say `--check`."""
+        self.conf(GOOD)
+        self.assertIn('--check "<test command>"', self.line(self.start("claude")))
+        self.conf(GOOD + '\n[ui]\nlang = "zh"\n')
+        self.assertIn('--check "<测试命令>"', self.line(self.start("claude")))
+
+    def test_skill_says_to_pass_the_test_command_1306(self):
+        root = Path(__file__).resolve().parent.parent / "skills" / "project-manager"
+        for name, want in (("SKILL.md", '--check "<'), ("README.zh.md", '--check "<')):
+            text = (root / name).read_text(encoding="utf-8")
+            paras = [x for x in text.split("\n\n") if "--dry-run" in x and "ccx way --preset" in x]
+            self.assertTrue(paras, f"{name}: the lineup paragraph moved")
+            para = paras[0]
+            self.assertIn(want, para, name)
+
     def test_one_written_wrong_is_left_out_quietly(self):
         self.conf(BROKEN)
         for agent in ("claude", "codex"):
