@@ -51,7 +51,7 @@ why_stop(assessment, *, ok) -> str | None   "the previous step did not pass: doe
     `ok` is the previous step's receipt `ok`. None: the next step may run. Otherwise one line saying why not, in
     this order: not an assessment of version 1; execution not "finished"; decision "rejected"; decision "accepted"
     (the lead's verdict) lets it run whatever else says; `ok` not True; delivery not "done"; check not one of
-    "passed", "self_checked", "weak", "missing"; review not one of "passed", "missing", "skipped". An allow-list:
+    "passed", "self_checked", "weak", "missing"; review not one of "passed", "missing", "skipped", "not-independent". An allow-list:
     a value added later, or a missing key, stops it. No check and no review, a weak or self-written check, a
     provisional decision and an unknown revision do not stop it: this answers "did it fail or stay unfinished",
     not "was it verified".
@@ -217,7 +217,7 @@ def assess(record: object, *, current_tree: str | None = None) -> dict:
 
 
 _CHECK_GOES = ("passed", "self_checked", "weak", "missing")
-_REVIEW_GOES = ("passed", "missing", "skipped")
+_REVIEW_GOES = ("passed", "missing", "skipped", "not-independent")   # #1315: same-vendor review
 
 
 def why_stop(assessment: object, *, ok: object) -> str | None:
