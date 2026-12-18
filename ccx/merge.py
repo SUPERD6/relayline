@@ -204,7 +204,9 @@ def _route(reqs: list) -> dict | None:
 def merged_request(reqs: list, tasks: list[dict]):
     """One Request for the group: the first piece's agent / model / folder, the strictest review, the highest risk,
     no check of its own (the pieces' checks run afterwards), no escalation, no sub-agents, the merged Finish text."""
+    # no check of its own, and none of the first piece's reason or origin either (each piece reports its own)
     return dataclasses.replace(reqs[0], brief=brief(reqs, tasks), label=_label(reqs), check=None, escalate=False,
+                               check_not_run=None, check_origin=plan_check.FLAG, check_spec=None,
                                allow_subagents=False, parallel=None, review=_review_of(reqs), risk=_risk_of(reqs),
                                route=_route(reqs), task=None, step=None, finish_note=FINISH,
                                budget_usd=None)       # a spending cap is for its own sub-agents: it has none

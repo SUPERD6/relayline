@@ -202,6 +202,8 @@ def take_from_record(req, rec: dict, cfg: dict) -> None:
     if rec.get("check_origin") != FLAG and (req.check or req.check_not_run):
         req.check_origin = PLAN
         req.check_spec = rec.get("check_spec") if rec.get("check_origin") else rec.get("check_cmd")
+    else:                                   # typed (or none): as typed, with no plan words left from before
+        req.check_origin, req.check_spec = FLAG, None
 
 
 def scoped(raw) -> bool:
@@ -215,6 +217,8 @@ def describe(raw) -> str:
         return raw.strip()
     if not isinstance(raw, dict):
         return str(raw)
+    if set(raw) == {"run"} and isinstance(raw["run"], str):
+        return raw["run"].strip()                  # a listed command alone: the command, as typed in the plan
     parts: list[str] = []
     fe = raw.get("file_exists")
     parts += [f"{x} exists" for x in ([fe] if isinstance(fe, str) else fe if isinstance(fe, list) else [])]
@@ -227,8 +231,15 @@ def describe(raw) -> str:
         pats = [co] if isinstance(co, str) else co
         parts.append("every changed file matches " + ", ".join(map(str, pats)))
     if isinstance(raw.get("run"), str):
-        parts.append(raw["run"].strip())
+        parts.append(f"`{raw['run'].strip()}` passes")
     return "; ".join(parts)
+
+
+def described(req) -> bool:
+    """A plan's check with file checks in it: the sub-agent is told it as a condition (describe), not a command."""
+    spec = getattr(req, "check_spec", None)
+    return bool(req.check) and getattr(req, "check_origin", FLAG) == PLAN and isinstance(spec, dict) and any(
+        k in spec for k in KEYS if k != "run")
 
 
 def shown(req) -> str | None:
@@ -281,7 +292,7 @@ def env_for(log_dir: Path | None, env: dict, cmd: str = "") -> dict:
 
 # ---- below: what the check process itself runs (standard library only; nothing from ccx is imported) ----
 
-def _git(*args: str) -> tuple[int, str]:
+def _run_git(args: list[str]) -> tuple[int, str]:
     exe = os.environ.get("CCX_CHECK_GIT") or ""
     if os.name == "nt" and not (os.path.isabs(exe) and os.path.isfile(exe)):
         return 127, ""          # a bare `git` would be looked for in the project folder first
@@ -290,6 +301,37 @@ def _git(*args: str) -> tuple[int, str]:
     except OSError:
         return 127, ""
     return r.returncode, r.stdout.decode("utf-8", "replace")
+
+
+_QUIET: list[str] | None = None
+
+
+def _quiet() -> list[str]:
+    """`-c` settings that keep git from starting a program the repository's own config names while it lists and
+    compares files: fsmonitor off, and every filter driver set in the repository's (or its worktree's) config
+    emptied, so a changed file is read as it is (a filter in your own global config still applies). Reading the
+    config starts nothing. Hooks do not run for rev-parse, diff and ls-files; --no-ext-diff and --no-textconv go on
+    the diff itself."""
+    global _QUIET
+    if _QUIET is None:
+        out = ["-c", "core.fsmonitor=false"]
+        rc, text = _run_git(["config", "--show-scope", "--get-regexp", r"^filter\."])
+        names: list[str] = []
+        for line in text.splitlines() if rc == 0 else []:
+            scope, _, rest = line.partition("\t")
+            key = rest.split(" ", 1)[0]
+            name = key[len("filter."):key.rfind(".")] if key.startswith("filter.") else ""
+            if scope in ("local", "worktree") and name and name not in names:
+                names.append(name)
+        for name in names:
+            out += [x for k in ("clean", "smudge", "process") for x in ("-c", f"filter.{name}.{k}=")]
+            out += ["-c", f"filter.{name}.required=false"]
+        _QUIET = out
+    return _QUIET
+
+
+def _git(*args: str) -> tuple[int, str]:
+    return _run_git([*_quiet(), *args])
 
 
 def _start() -> tuple[str, set[str]]:
@@ -315,8 +357,8 @@ def _changed() -> tuple[list[str] | None, str]:
     if rc != 0:
         return None, "not in a git repository"
     prefix = prefix.strip()
-    rc, diff = _git("-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", "--relative", "-z", base,
-                    "--", ".", ":(exclude).ccx")
+    rc, diff = _git("-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", "--no-ext-diff",
+                    "--no-textconv", "--relative", "-z", base, "--", ".", ":(exclude).ccx")
     if rc != 0:
         return None, f"git could not compare with {base}"
     rc, new = _git("-c", "core.quotepath=off", "ls-files", "-z", "--others", "--exclude-standard", "--", ".",
