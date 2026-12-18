@@ -464,7 +464,7 @@ def test_without_a_record_the_note_says_seen_leaves_the_rest_as_news(tmp_path, h
     out = changes(capsys)
     assert out["baseline"] == "none" and out["total"] == 11 and out["more"] is True and out["next_offset"] == 10
     assert "1 more" in out["note"] and "--offset 10" in out["note"]
-    assert "`--seen` leaves what was not listed as news" in out["note"]
+    assert "after `--seen`, what was not listed stays as news" in out["note"]
     assert "marks all" not in out["note"] and "#1336" not in out["note"]
 
 
@@ -494,7 +494,7 @@ def test_seen_with_no_record_marks_only_what_it_listed(tmp_path, hub, capsys):
     first = changes(capsys, "--seen")
     assert first["baseline"] == "none" and first["total"] == 11 and len(first["changes"]) == 10
     assert first["marked"] is True and "r10" not in {c["run_id"] for c in first["changes"]}
-    assert "marks all" not in first["note"] and "`--seen` leaves what was not listed as news" in first["note"]
+    assert "marks all" not in first["note"] and "after `--seen`, what was not listed stays as news" in first["note"]
     after = changes(capsys)
     assert after["baseline"] == "ok" and after["total"] == 1
     assert [(c["run_id"], c["what"]) for c in after["changes"]] == [("r10", ["new"])]
@@ -510,3 +510,52 @@ def test_seen_with_a_broken_record_marks_only_what_it_listed(tmp_path, hub, caps
     assert first["baseline"] == "unreadable" and first["total"] == 11 and len(first["changes"]) == 10
     after = changes(capsys)
     assert after["baseline"] == "ok" and [c["run_id"] for c in after["changes"]] == ["r10"]
+
+
+def test_seen_on_an_empty_page_with_no_record_writes_nothing(tmp_path, hub, capsys):
+    _eleven(hub, tmp_path)
+    out = changes(capsys, "--offset", "50", "--seen")
+    assert out["changes"] == [] and out["total"] == 11 and out["marked"] is False
+    assert not seen_file(hub).exists() and changes(capsys)["baseline"] == "none"
+    broken = b'{"hosts": {"machine-one": 5}}'
+    seen_file(hub).parent.mkdir(parents=True, exist_ok=True)
+    seen_file(hub).write_bytes(broken)
+    out = changes(capsys, "--offset", "50", "--seen")
+    assert out["baseline"] == "unreadable" and out["marked"] is False
+    assert seen_file(hub).read_bytes() == broken and changes(capsys)["baseline"] == "unreadable"
+
+
+def test_no_record_note_does_not_contradict_itself(tmp_path, hub, capsys):
+    _eleven(hub, tmp_path)
+    note = changes(capsys)["note"]
+    assert "nothing is marked as new" in note and "stays as news" in note
+    assert "leaves what was not listed as news" not in note
+
+
+def test_seen_with_no_record_on_a_later_page_marks_only_that_page(tmp_path, hub, capsys):
+    _eleven(hub, tmp_path)
+    out = changes(capsys, "--offset", "10", "--seen")
+    assert [c["run_id"] for c in out["changes"]] == ["r10"] and out["marked"] is True
+    after = changes(capsys)
+    assert after["baseline"] == "ok" and after["total"] == 10
+    assert sorted(c["run_id"] for c in after["changes"]) == sorted(f"r{i}" for i in range(10))
+
+
+def test_seen_with_no_record_and_no_limit_marks_everything(tmp_path, hub, capsys):
+    _eleven(hub, tmp_path)
+    out = changes(capsys, "--limit", "0", "--seen")
+    assert len(out["changes"]) == 11 and out["marked"] is True
+    assert changes(capsys)["total"] == 0
+
+
+def test_seen_with_no_record_and_two_projects_keeps_only_the_unlisted_ones_new(tmp_path, hub, capsys):
+    """Project a is newest and wholly on the first page; project b has 11 items, the 4 oldest are not listed."""
+    for i in range(3):
+        _run(hub, tmp_path / "a", f"a{i}", ts=time.time() - 10 - i)
+    for i in range(11):
+        _run(hub, tmp_path / "b", f"b{i}", ts=time.time() - 1000 - i * 100)
+    first = changes(capsys, "--seen")
+    assert first["total"] == 14 and len(first["changes"]) == 10 and first["marked"] is True
+    after = changes(capsys)
+    assert after["baseline"] == "ok"
+    assert sorted(c["run_id"] for c in after["changes"]) == ["b10", "b7", "b8", "b9"]
