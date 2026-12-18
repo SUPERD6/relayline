@@ -1,0 +1,125 @@
+"""#1313: gpt-6.3-astra is a routing rung (so automatic picking can choose it, and an allow list that leaves only it
+still gets a pick), but not a default: the tiers stay as they were and, with no measurements, it is not ranked
+above gpt-6-astra. Fake state only; never a real CLI."""
+import importlib.util
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("task_routing", ROOT / "skills" / "task-routing" / "scripts" / "task_routing.py")
+tr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tr)
+
+MODEL = "gpt-6.3-astra"
+
+
+def rungs(pri, model):
+    return {r["effort"]: r for r in pri["rungs"] if r["agent"] == "codex" and r["model"] == model}
+
+
+class TestGpt63Rung(unittest.TestCase):
+    def setUp(self):
+        self.pri = {k: v for k, v in tr.load_priors().items() if k != "observed"}
+        self.state = {"offsets": {}, "counts": {}, "outcomes": []}
+
+    def test_is_a_priced_rung(self):
+        got = rungs(self.pri, MODEL)
+        self.assertEqual(set(got), {"xhigh", "max"})
+        for r in got.values():
+            self.assertIn(r["price"], self.pri["prices"])
+            self.assertEqual(self.pri["prices"][r["price"]]["input"], 8.0)
+
+    def test_not_ranked_above_gpt_6_astra_without_data(self):
+        new, old = rungs(self.pri, MODEL), rungs(self.pri, "gpt-6-astra")
+        order = [(r["model"], r["effort"]) for r in self.pri["rungs"]]
+        for effort in ("xhigh", "max"):
+            self.assertLessEqual(new[effort]["theta"], old[effort]["theta"])
+            self.assertLess(order.index(("gpt-6-astra", effort)), order.index((MODEL, effort)))   # climbs reach it first
+
+    def test_only_listed_model_still_gets_a_pick(self):
+        only = {**self.pri, "rungs": [r for r in self.pri["rungs"] if r["model"] == MODEL]}
+        res = tr.route(8, only, self.state, ["codex"], tradeoff="balanced")
+        self.assertTrue(res["pick"]["rung"].startswith(f"codex:{MODEL}:"))
+        for rung in res["pick"].get("escalates_to", []):
+            self.assertIn(MODEL, rung)
+
+    def test_equal_strength_sibling_is_no_escalation(self):
+        state = {**self.state, "counts": {f"codex:{MODEL}:xhigh": 3, f"codex:{MODEL}:max": 3}}   # measured: in the ladder
+        res = tr.route(10, self.pri, state, ["codex"])
+        rows = {r["rung"]: r for r in res["rows"]}
+        self.assertEqual(rows["codex:gpt-6-astra:xhigh"]["escalates_to"], ["codex:gpt-6-astra:max"])
+        self.assertEqual(rows[f"codex:{MODEL}:xhigh"]["escalates_to"], [f"codex:{MODEL}:max"])   # same model first
+        self.assertTrue(res["advice"].startswith("split"))          # an impossible task still says so
+
+    def test_automatic_picks_equal_those_without_the_rungs(self):
+        base = {**self.pri, "rungs": [r for r in self.pri["rungs"] if r["model"] != MODEL]}
+        n = 0
+        for agents in (["codex"], ["codex", "claude"], ["codex", "claude", "deepseek", "gemini"]):
+            for tradeoff in ("save", "balanced", "fast"):
+                for b2 in range(0, 21):
+                    for verifiable in (True, False):
+                        a = tr.route(b2 / 2, self.pri, self.state, agents, tradeoff=tradeoff, verifiable=verifiable)
+                        o = tr.route(b2 / 2, base, self.state, agents, tradeoff=tradeoff, verifiable=verifiable)
+                        self.assertEqual((a["pick"]["rung"], a["advice"], a["pick"].get("escalates_to")),
+                                         (o["pick"]["rung"], o["advice"], o["pick"].get("escalates_to")),
+                                         (agents, tradeoff, b2, verifiable))
+                        n += 1
+        self.assertEqual(n, 378)
+
+    def test_recorded_outcome_makes_it_pickable(self):
+        state = {**self.state, "counts": {f"codex:{MODEL}:xhigh": 1, f"codex:{MODEL}:max": 1}}
+        res = tr.route(9, self.pri, state, ["codex"], tradeoff="save")
+        self.assertIn(MODEL, {r["rung"].split(":")[1] for r in res["rows"]})
+
+    def test_substitute_skips_it_while_unmeasured(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from ccx import learn
+        with tempfile.TemporaryDirectory() as d:
+            from ccx.config import Paths
+            self.assertNotEqual(learn.substitute(Paths(Path(d)), "codex", "gpt-6.1-sol", "xhigh")[0], MODEL)
+
+    def test_climbs_and_swaps_equal_main_for_the_old_rungs(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from ccx import learn
+        from ccx.config import Paths
+        with tempfile.TemporaryDirectory() as d:
+            p = Paths(Path(d))
+            self.assertEqual(learn.ladder_after(p, "codex:gpt-6-astra:xhigh", 2), ["codex:gpt-6-astra:max"])
+            self.assertEqual(learn.ladder_after(p, "codex:gpt-6.1-sol:xhigh", 2),
+                             ["codex:gpt-6-astra:xhigh", "codex:gpt-6-astra:max"])
+            self.assertEqual(learn.ladder_after(p, "codex:gpt-6-astra:max", 2), [])
+            # an explicit 6.3 start climbs on 6.3, one strictly stronger step
+            self.assertEqual(learn.ladder_after(p, f"codex:{MODEL}:xhigh", 2), [f"codex:{MODEL}:max"])
+
+    def test_swap_for_an_unavailable_model_skips_it_until_measured(self):
+        import sys
+        from unittest import mock
+        sys.path.insert(0, str(ROOT))
+        from ccx import learn
+        from ccx.config import Paths
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict("os.environ", {"TASK_ROUTING_HOME": d}):
+            p = Paths(Path(d))
+            t = learn.module(p, "routing")
+            st = t.load_state()
+            t.mark_unavailable(st, "codex", "gpt-6-astra")
+            t.save_state(st)
+            self.assertEqual(learn.substitute(p, "codex", "gpt-6-astra", "xhigh"), ("gpt-6.1-sol", "xhigh"))   # as on main
+            self.assertEqual(learn.substitute(p, "codex", "gpt-6-astra", "max"), ("gpt-6.1-sol", "xhigh"))
+            # only 6.3 allowed: the unmeasured rung is the last resort, at the lowest effort that is as able
+            self.assertEqual(learn.substitute(p, "codex", "gpt-6-astra", "xhigh", allow=lambda m: m == MODEL),
+                             (MODEL, "xhigh"))
+
+    def test_default_tiers_do_not_name_it(self):
+        text = (ROOT / "config" / "tiers.toml").read_text(encoding="utf-8")
+        tiers = tomllib.loads(text)["tiers"]
+        for name, tier in tiers.items():
+            self.assertNotEqual(tier.get("codex", {}).get("model"), MODEL, name)
+        self.assertNotEqual(tomllib.loads(text).get("lead", {}).get("codex"), MODEL)
+
+
+if __name__ == "__main__":
+    unittest.main()

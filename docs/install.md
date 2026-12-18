@@ -293,6 +293,7 @@ ccx handoff --from-transcript codex --to claude   # the old lead can't write it 
 ccx undo <run_id> [--apply] [--wrong]   # put back what a write run changed (new files moved aside); --wrong: also judge it wrong
 ccx ask "question"                    # quick read-only second opinion from the other agent, low effort
                                       # [--model M [--effort E]] names the model, checked against security.allowed_models
+                                      # [--no-fallback] hard pin: no model swap, no other vendor; stops with an error instead
 ccx archive [--apply] | --restore <run>   # archive finished sub-sessions (automatic once a result is final;
                                           # sessions.archive = after_run | hours | off)
 ccx batch plan.json                   # independent tasks in parallel; parallel writers get separate worktrees

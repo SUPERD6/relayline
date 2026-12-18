@@ -759,6 +759,8 @@ def cmd_ask(a) -> int:
         effort = default_effort(cfg, to, "low")      # takes no effort setting: said by its tier table (#1199)
     req = Request(to=to, brief=_brief(a), mode="read", cwd=Path(a.cwd or os.getcwd()), caller=caller,
                   escalate=False, label="ask", model=model, effort=effort, ephemeral=True,
+                  # #1329: pinned = one rung as named, no model swap, no other vendor (the same switch `way` stages use)
+                  **({"pinned": True, "fallback": False} if a.no_fallback else {}),
                   # #1324: the refusal then names `--model`, as `run` does, not "a model the caller or a role fixed"
                   **({"given": {"model": model, "to": to, **({"effort": a.effort} if a.effort else {})}}
                      if pinned else {}))
@@ -1140,14 +1142,19 @@ def _session_gone(rec: dict) -> bool:
 
 def cmd_stop(a) -> int:
     from .. import pipeline_resume
-    from ..stop import stop
+    from ..stop import stop_for_cli
     p = paths()
     if pipeline_resume.is_id(p, a.run_id):            # a `ccx way --preset` pipeline (experimental, #917 §6)
+        if a.abandon:
+            raise ValueError("--abandon requires a run id, not a pipeline id")
         out = pipeline_resume.stop(p, a.run_id, wait=a.wait)
-        _out(out)
-        return 0 if out.get("stopped") or out.get("requested") else 2
-    out = stop(p, a.run_id, wait=a.wait)
+    else:
+        out = stop_for_cli(p, a.run_id, a.wait, abandon=a.abandon)
     _out(out)
+    if out.get("status") == "abandoned":
+        return 0
+    if out.get("status") == "stop_unknown":
+        return 2
     return 0 if out.get("stopped") or out.get("requested") else 2
 
 
@@ -1856,7 +1863,8 @@ def register(sub) -> None:
                    "[defaults] namecheck); fail = a hit fails the work like a failed --check; off")
     adv.add_argument("--no-escalate", action="store_true")
     adv.add_argument("--no-fallback", action="store_true", help="on quota/rate limit, stop instead of "
-                   "retrying on the other agent")
+                   "retrying on the other agent (it does not stop a model swap when the account cannot use the "
+                   "model; `ccx ask --no-fallback` does)")
     r.add_argument("--context", choices=["auto", "on", "off"], help="shared work context: attach what your "
                    "conversation has been about lately (the person's recent asks, what was settled, your plan, files "
                    "you changed), read by code from your session file. auto = write tasks only (default, "
@@ -1871,8 +1879,11 @@ def register(sub) -> None:
     ak.add_argument("--to", choices=["auto", *DELEGATE_AGENTS, *PROVIDER_AGENTS], default="auto")
     ak.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"]); ak.add_argument("--cwd")
     ak.add_argument("--model", help="name the model (default: the agent's T2 model), e.g. gpt-6.3-astra; same as `ccx run --model`: checked "
-                    "against security.allowed_models, but ccx may still swap it if the account cannot use it")
+                    "against security.allowed_models, but ccx may still swap it if the account cannot use it (unless --no-fallback)")
     ak.add_argument("--effort", help="reasoning effort, used only together with --model (default: low)")
+    ak.add_argument("--no-fallback", action="store_true", help="hard-pin: if the account cannot use the model, or the "
+                    "agent's quota is used up, stop with an error instead of swapping the model or handing the ask "
+                    "to the other vendor (default off: ccx may do either)")
     ak.set_defaults(fn=cmd_ask)
     tk = sub.add_parser("task", help="long tasks: status, or resume an interrupted one (task-checkpoint)")
     tks = tk.add_subparsers(dest="task_cmd", required=True)
@@ -1982,6 +1993,7 @@ def register(sub) -> None:
     sp.add_argument("run_id", help="a run id, or a pipeline id (w-..., from `ccx way --preset`; experimental): stops "
                     "the stage running now and starts no further stage; `ccx resume w-...` goes on")
     sp.add_argument("--wait", type=float, default=15.0, help="seconds to wait for the run to record the stop (15)")
+    sp.add_argument("--abandon", action="store_true", help="mark a run abandoned without stopping its process")
     sp.set_defaults(fn=cmd_stop)
     b = sub.add_parser("batch", help="run independent tasks in parallel from plan.json",
                        epilog="See also `ccx q add --plan` + `ccx q run` (experimental): a queue kept on disk that "
