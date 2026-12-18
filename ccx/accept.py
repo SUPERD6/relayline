@@ -8,9 +8,10 @@ done <id> --ok 1` would (its run gets the lead's verdict, what waited on it is r
 ledger (`q_accept` rows, runs/<run>/merge.json).
 
 --all-ready skips unverified pieces. Naming one in `q accept` manually accepts it and lands its branch, if any.
-Alternatively, `ccx verify <run_id> --ok 1` confirms the run first. Worktree pieces still need `q accept` to land.
+Alternatively, `ccx verify <run_id> --ok 1` confirms the run first. Use `q accept` for any branch still outstanding.
 Refused, each with why: a piece that is not done (running, failed, no_changes, review_failed, blocked, still
-todo), whose review is still running, whose branch is missing, whose run was said to be wrong or that builds on such a
+todo), a done piece with no evidence (older queues), a piece whose review is still running, whose branch is
+missing, whose run was said to be wrong or that builds on such a
 piece (#1224, queue.judged), or that waits on a piece not accepted. A conflict stops
 that piece (and what waits on it) and leaves the others. Never pushes. Never merges into a protected branch (main
 and the like) unless the person said yes (--into-protected). --dry-run only shows the plan."""
@@ -371,6 +372,14 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None) -
             f"2.38; 比不出合进去会改什么). {by_hand()}")
 
 
+def landed_head(root: Path, it: dict) -> str | None:
+    """The project commit containing a hand merge. Do not record it if HEAD moved during the check."""
+    rc, head = autonomy._git(root, "rev-parse", "--verify", "HEAD")
+    if rc or not head or not branch_landed(root, it):
+        return None
+    return head if autonomy._git(root, "rev-parse", "--verify", "HEAD") == (0, head) else None
+
+
 def branch_landed(root: Path, it: dict) -> bool:
     """Are the piece's committed branch commits already ancestors of what the project has checked out (merged by
     hand, say)?
@@ -577,6 +586,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     out["into"] = target
     stop = None
     merging = any(items[i].get("worktree") for i in order)
+    dirty_project = False
     if order:
         if busy:                                     # a dry run's look (#1212); a real accept never gets here busy
             stop = busy
@@ -586,9 +596,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                                                        autonomy.settings(cfg)["protected"]):
             stop = (f"{target} is protected: merging into it goes to the person; check out a working branch, "
                     "or add --into-protected once the person said yes")
-        elif merging and autonomy._git(root, "status", "--porcelain", "--untracked-files=no")[1]:
-            stop = "the project has uncommitted changes: commit or stash them first"
         else:
+            dirty_project = merging and bool(autonomy._git(root, "status", "--porcelain", "--untracked-files=no")[1])
             w = _writer_here(p, q, root)
             if w:
                 stop = f"{w} is writing in the project folder right now: accept after it has finished"
@@ -597,6 +606,12 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         order = []
     plan, lost = [], set()
     for i in list(order):
+        if dirty_project and items[i].get("worktree"):
+            # A local verdict does not merge anything. Only this branch and its dependents must wait.
+            lost.add(i)
+            order.remove(i)
+            out["refused"].append({"id": i, "why": "the project has uncommitted changes: commit or stash them first"})
+            continue
         held = sorted(_upstream(q, i) & lost)
         if not items[i].get("worktree"):
             if held:

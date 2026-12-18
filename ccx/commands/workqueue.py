@@ -73,6 +73,7 @@ def cmd_q(a) -> int:
         ids = list(dict.fromkeys(wq.norm_id(x, q["items"]) for x in a.id))
         wq.judged(paths(), q, also=ids)      # #1224: your verdict goes to the newest run of a piece once rejected
         notes = done_notes(paths(), q, ids, bool(a.ok), a.note or [])
+        loose = []
         for i in ids:
             it = q["items"][i]
             if it.get("run"):
@@ -80,15 +81,21 @@ def cmd_q(a) -> int:
             settled = {"why": None} if it.get("why") else {}     # your verdict settles why it was stuck (#1053)
             if it["status"] == "unverified" and a.ok:
                 settled["verified_run"] = it.get("run")
+            if a.ok and it.get("worktree") and not it.get("merged"):
+                from ..accept import branch_landed, landed_head
+                if it["status"] == "unverified" or wq.awaiting_merge(it):
+                    head = landed_head(root, it)
+                    if head:
+                        settled["merged"] = head
+                    else:
+                        loose.append(i)
+                elif not branch_landed(root, it):
+                    loose.append(i)
             wq.update(root, i, status="done" if a.ok else "failed", verdict=bool(a.ok), **settled)
         out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
-        if a.ok:
-            from ..accept import branch_landed
-            loose = [i for i in ids if q["items"][i].get("worktree") and not q["items"][i].get("merged")
-                     and not branch_landed(root, q["items"][i])]
-            if loose:   # recorded as asked; but their work is still only on their branches
-                out["not_merged"] = {"ids": loose, "next": "their branches are not in the checked-out branch: "
-                                     "land them with `ccx q accept " + " ".join(loose) + "`"}
+        if loose:   # recorded as asked; but their work is still only on their branches
+            out["not_merged"] = {"ids": loose, "next": "their branches are not in the checked-out branch: "
+                                 "land them with `ccx q accept " + " ".join(loose) + "`"}
         out["closed_parents"] = wq.close_parents(root)
         moved = wq.propagate(root)
         out.update({k: v for k, v in moved.items() if v})

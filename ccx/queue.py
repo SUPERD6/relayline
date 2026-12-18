@@ -329,8 +329,13 @@ def record_run_verdict(record: dict) -> None:
                 continue
             if it["status"] != "unverified" and not (it["status"] == "done" and it.get("verified_run") == rid):
                 return
-            _append(root, {"ev": "update", "id": item_id, "status": "done", "verified_run": rid,
-                           "verdict": record["verdict"]["ok"]})
+            event = {"ev": "update", "id": item_id, "status": "done", "verified_run": rid,
+                     "verdict": record["verdict"]["ok"]}
+            if event["verdict"] and it.get("worktree") and not it.get("merged"):
+                from .accept import landed_head
+                if head := landed_head(root, it):
+                    event["merged"] = head
+            _append(root, event)
         close_parents(root)
         propagate(root)
         return

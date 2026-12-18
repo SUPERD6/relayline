@@ -4,7 +4,7 @@ import time
 from ccx import queue, ui, workbench
 from ccx.config import Paths
 from ccx.commands.workqueue import _settle
-from test_queue_accept import AcceptEnv
+from test_queue_accept import AcceptEnv, git
 from test_queue_pipeline import QEnv
 
 
@@ -101,6 +101,60 @@ class TestUnverified(QEnv):
 
 
 class TestUnverifiedBranch(AcceptEnv):
+    def hand_merge(self):
+        self.repo()
+        w = self.piece("writer", {"a.py": "x = 2\n"}, check=None, status="unverified")
+        dep = self.q("add", "reader", "--brief", "read a.py", "--mode", "read", "--dep", w)["id"]
+        item = self.items()[w]
+        git(self.work, "merge", "-q", "--no-ff", "-m", "by hand", item["branch"])
+        self.assertEqual(self.q("ls", "--long")["ready"], [])
+        return item, dep, git(self.work, "rev-parse", "HEAD")
+
+    def test_hand_merge_then_done_survives_worktree_removal(self):
+        item, dep, head = self.hand_merge()
+        out = self.q("done", item["id"], "--ok", "1")
+        self.assertNotIn("not_merged", out)
+        git(self.work, "worktree", "remove", item["worktree"])
+        self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [dep])
+        self.assertEqual(self.items()[item["id"]]["merged"], head)
+
+    def test_hand_merge_then_verify_survives_worktree_removal(self):
+        item, dep, head = self.hand_merge()
+        self.j("verify", item["run"], "--ok", "1")
+        git(self.work, "worktree", "remove", item["worktree"])
+        self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [dep])
+        self.assertEqual(self.items()[item["id"]]["merged"], head)
+
+    def test_hand_merge_then_verify_with_worktree_present(self):
+        item, dep, head = self.hand_merge()
+        self.j("verify", item["run"], "--ok", "1")
+        self.assertEqual(self.q("ls", "--long")["ready"], [dep])
+        self.assertIn("already accepted", self.accept(item["id"], code=2)["refused"][0]["why"])
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)
+
+    def test_hand_merge_then_named_accept_is_a_noop_for_git(self):
+        item, dep, head = self.hand_merge()
+        out = self.accept(item["id"])
+        self.assertEqual(out["accepted"][0]["head"], head)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)
+        self.assertEqual(self.q("ls", "--long")["ready"], [dep])
+
+    def test_mixed_accept_dirty_project_only_stops_branch(self):
+        self.repo()
+        self.j("config", "set", "review.mode", "off")
+        branch = self.piece("branch", {"a.py": "x = 2\n"}, check=None, status="unverified")
+        local = self.q("add", "local", "--brief", "edit shared.txt", "--mode", "write", "--to", "codex")["id"]
+        self.q("run", env={"FAKE_WRITE": "shared.txt=local"})
+        self.assertEqual(self.items()[local]["status"], "unverified")
+        out = self.accept(branch, local, code=2)
+        self.assertEqual([r["id"] for r in out["accepted"]], [local])
+        self.assertEqual([r["id"] for r in out["refused"]], [branch])
+        self.assertIn("uncommitted changes", out["refused"][0]["why"])
+        self.assertEqual(self.items()[branch]["status"], "unverified")
+        self.assertEqual(self.items()[local]["status"], "done")
+        self.assertFalse((self.work / "a.py").exists())
+        self.assertEqual((self.work / "shared.txt").read_text(encoding="utf-8"), "local")
+
     def test_q_done_on_unverified_worktree_still_waits_for_the_merge(self):
         self.repo()
         w = self.piece("writer", {"a.py": "x = 2\n"}, check=None, status="unverified")
