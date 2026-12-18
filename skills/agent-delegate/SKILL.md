@@ -151,7 +151,8 @@ sub-agent. The extra requests came from the habits below.
   in `q run`'s output are those; one that ran in this checkout: `ccx q done <id> --ok 1` (several ids at once:
   `--note "<id>: what you checked"` for each without a passed check). `dep_blocked` pieces wait on one that
   failed. A `retry` result means the next `ccx q run` retries it. Before a manual resume, wait for the runner
-  to stop and park it with `ccx q done <id> --ok 0` (also judges it wrong). At the limit use
+  to stop and park it with `ccx q done <id> --ok 0` (also judges it wrong). A parked piece cannot rejoin
+  with `--retry`. Finish it manually, then run `ccx q done <id> --ok 1`. For an unparked piece at the limit use
   `ccx q run --retry ID --force --reason "what changed"` (see `references/three-way.md`).
   `last_run` with `stopped: backpressure` (quota/auth): start nothing new
   until it has reset.

@@ -153,3 +153,8 @@ class TestRetryBranch(AcceptEnv):
         current = wq.load(self.work)["items"][i]
         self.assertEqual(current["left_branches"][0]["run"], old["run"])
         self.assertFalse(current.get("branch"))
+        for hint in (self.ccx("q", "ls").stdout, out["next"]):
+            self.assertIn(old["branch"], hint)
+            self.assertIn(f'git worktree remove "{old["worktree"]}"', hint)
+            self.assertNotIn("ccx resume", hint)
+            self.assertNotIn("ccx q done", hint)

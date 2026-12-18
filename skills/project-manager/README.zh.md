@@ -156,7 +156,8 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
   下次 `ccx q run` 自动重试。达到上限（默认 3 次）后保持 `failed`。要再试一次，用
   `ccx q run --retry ID --force --reason "改了什么"`，这也会绕过 `routing.mode=off` 和 `self_first`。拆过的块只重试失败的子块。
 - 要手动接手，等 `ccx q ls` 显示没有 runner，再用 `ccx q done <id> --ok 0` 停掉自动重试（也会把已有运行记为做错）。
-  然后自己做，或在有运行编号时用 `ccx resume <run_id> "缺什么"` 续跑，避免队列同时派出同一份工作。
+  停掉后不能用 `--retry` 放回队列。自己完成，或在有运行编号时用 `ccx resume <run_id> "缺什么"` 续跑，
+  确认完成后用 `ccx q done <id> --ok 1`。先停再接手，避免队列同时派出同一份工作。
   worktree 里的块：续跑不会提交，先按回执里的 `commit_state.next` 提交（不提交的话 `q accept` 看不到新东西，
   会当成已经合过而拒绝）；然后等 `ccx q ls` 显示没有 runner，`ccx q done <id> --ok 1`，紧接着 `ccx q accept <id>`，
   再 `ccx q run --bg --max <N>`。或者自己做、再拆。你自己（在它的 worktree 外）做完的：先提交你的改动（后面的 worktree 从分支开始），

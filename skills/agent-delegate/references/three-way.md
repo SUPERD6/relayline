@@ -34,7 +34,8 @@ check after each merge, rollback when it fails), then `ccx q run` again; a piece
 accepted with `ccx q done <id> --ok 1`.
 Pieces under `dep_blocked` wait on a piece that failed or got stuck. A `retry` result means the next `ccx q run`
 retries it automatically. To take over manually, wait for the runner to stop and use `ccx q done <id> --ok 0`
-first (also judges the run wrong). At the limit, retry a failed dispatch with
+first (also judges the run wrong). A parked piece cannot rejoin with `--retry`. Finish it manually, then run
+`ccx q done <id> --ok 1`. For an unparked piece at the limit, retry a failed dispatch with
 `ccx q run --retry ID --force --reason "what changed"` (also bypasses `routing.mode=off` and `self_first`). A piece
 whose sub-agent reported `partial` is stuck too (`blocked`, `why: partial`): go on with `ccx resume <run> "what is left"` (it needs
 the task text) or finish it yourself, then give your verdict (`ccx q done <id> --ok 1`, and `ccx q accept <id>` for

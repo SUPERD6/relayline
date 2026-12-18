@@ -307,7 +307,8 @@ ccx q run --gate                      # dependents start only after `ccx q done 
                                       # your merge + verdict; a piece whose dependency failed is marked dep_blocked
                                       # retry in a result means the next q run tries again. Before manual takeover,
                                       # wait for the runner to stop and use ccx q done ID --ok 0 (judges it wrong).
-ccx q run --retry ID --force --reason "what changed"  # at the limit; also bypasses routing.mode=off and self_first
+                                      # --retry cannot restore a parked piece. Finish it and use ccx q done ID --ok 1.
+ccx q run --retry ID --force --reason "what changed"  # unparked, at the limit; also bypasses routing.mode=off and self_first
 ccx q ls [--long]                     # one line a piece: id, state, agent, seconds, $ (a worktree piece not landed
                                       # yet shows `unmerged` with `next: ccx q done qN --ok 1, then ccx q
                                       # accept qN`, or `next: ccx q accept qN` once judged; an unfinished attempt

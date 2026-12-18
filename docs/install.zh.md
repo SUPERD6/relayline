@@ -235,7 +235,8 @@ ccx q run [--gate] | resume | tree | done q3 --ok 1   # 就绪的块并行跑；
                                     # 依赖失败的块标成 dep_blocked，不再一直卡着
                                     # 结果有 retry 时下次 q run 自动重试。手动接手前先等队列停止，
                                     # 再用 ccx q done ID --ok 0 停掉自动重试（也会把已有运行记为做错）。
-ccx q run --retry ID --force --reason "改了什么"  # 达上限后再试一次，也会绕过 routing.mode=off 和 self_first
+                                    # 停掉后不能用 --retry 放回队列，手动完成后用 ccx q done ID --ok 1。
+ccx q run --retry ID --force --reason "改了什么"  # 未手动停止且达上限后再试一次，也会绕过 routing.mode=off 和 self_first
 ccx q ls [--long]                   # 一块一行：id、状态、智能体、秒数、$（worktree 里做完还没落地的块显示 `unmerged`，
                                     # 附 `next: ccx q done qN --ok 1, then ccx q accept qN`，先给结论
                                     # 再合并；已给结论的只附 `next: ccx q accept qN`；某次派发没做完却在

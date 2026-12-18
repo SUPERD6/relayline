@@ -168,7 +168,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
     previous = {}
     for u in _unfinished(root, q):
         if u.get("previous"):
-            previous.setdefault(u["id"], []).append(printed.shown(str(u.get("branch") or u["worktree"])))
+            previous.setdefault(u["id"], []).append(_unfinished_next(u))
         else:
             left[u["id"]] = u
     on_rejected = {w["id"]: w["rejected"] for w in waits if w.get("rejected")}    # #1224
@@ -295,6 +295,8 @@ def _unfinished_next(u: dict) -> str:
     A partial piece already has its steps from _partial_next, so it gets only where the work is."""
     branch = str(u.get("branch") or "?")
     name = printed.shown(branch)     # this line also has commands to copy
+    if u.get("previous"):
+        return f'{name}: inspect first, then if no longer needed `git worktree remove "{u["worktree"]}"`'
     masked = "" if name == branch else " (other characters show as ?, the worktree has the exact name)"
     where = f"its work is on branch {name}{masked} (worktree {u['worktree']})"
     if u.get("why") == PARTIAL:
@@ -993,9 +995,13 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     unfin = [u for u in _unfinished(root, q) if u["id"] not in waited_on or u.get("previous")]
     if unfin:                            # #1070: not done, so not for `q accept`; their work is only on these branches
         out["unfinished"] = [{k: v for k, v in u.items() if v} for u in unfin]
-        more = ("inspect unfinished branches before continuing. The next q run retries todo pieces; "
-                "before taking one over manually, park it with `ccx q done <id> --ok 0`. "
-                "Entries marked previous belong to earlier attempts")
+        hints = [_unfinished_next(u) for u in unfin if u.get("previous")]
+        if len(hints) < len(unfin):
+            hints.insert(0, "inspect unfinished branches before continuing")
+        if any(u["status"] == "todo" for u in unfin):
+            hints.append("the next q run retries todo pieces; before taking one over manually, "
+                         "park it with `ccx q done <id> --ok 0`")
+        more = "; ".join(hints)
         out["next"] = f"{out['next']}; {more}" if out.get("next") else more
     if shared:
         out["shared_folder"] = {"ids": list(dict.fromkeys(shared)), "why": SHARED_WHY}
