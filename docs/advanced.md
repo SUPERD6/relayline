@@ -172,7 +172,7 @@ Defaults are the shipped values in `config/tiers.toml`.
 | `defaults.capacity_fallback` (`true`) | skip models at capacity, at most two switches | Experimental (model-busy switching: fake CLIs only) |
 | `defaults.focused_retry` (`false`) | a retry after a failed `--check` resumes the session with the failing output | Experimental (the r6a retries were slow; waits for a measured round) |
 | `defaults.max_parallel` (3) | parallel sub-agents in `ccx batch` | Shipped |
-| `defaults.queue_failure_limit` (3) | a queue item that failed this many times is marked `failed` and `ccx q run` no longer dispatches it; run it again with `ccx q run --retry ID --force --reason "one line"` | Experimental (fake CLIs only) |
+| `defaults.queue_failure_limit` (3) | Failures count until the item succeeds. A result with `retry` means the next `ccx q run` retries it. Before taking over manually, wait for the runner to stop and use `ccx q done ID --ok 0` (also judges the run wrong). At the limit the item stays `failed`. For one more attempt use `ccx q run --retry ID --force --reason "one line"`. Here `--force` also bypasses `routing.mode=off` and `self_first`. | Experimental (fake CLIs only) |
 | `dispatch.cheap_first` (`false`) | cheap first attempt, needs an independent `--check` ([dispatch](dispatch.md)) | Experimental |
 | `lead.claude` (`opus`), `lead.codex` (`gpt-6.1-sol`) | the lead's model, for savings estimates | Shipped |
 | `lead.model_by_task` (`false`) | choose a new lead conversation's model from difficulty (`[lead_by_task]`) | Measured, not recommended (Unknown: n=10 per arm, one round) |

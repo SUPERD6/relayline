@@ -52,12 +52,15 @@ class TestRefusedByTheList(Base):
         self.assertEqual(self.calls(), [])
 
     def test_the_q_commands_cope_with_a_failed_piece_that_names_no_run(self):
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text(
+            "[defaults]\nqueue_failure_limit = 1\n", encoding="utf-8", newline="")
         self.j("config", "set", "security.allowed_models", "codex:an-unpriced-model")
         item = self.add()
         self.j("q", "run", "--max", "1", "--from", "claude")
         ls = self.ccx("q", "ls")
         self.assertEqual(ls.returncode, 0, ls.stdout + ls.stderr)
-        self.assertIn(f"{item['id']} todo ", ls.stdout)
+        self.assertIn(f"{item['id']} failed ", ls.stdout)
         self.assertEqual(self.last_update(item["id"])["failures"], 1)
         self.assertEqual(self.ccx("q", "ls", "--long").returncode, 0)
         acc = self.ccx("q", "accept", item["id"], "--dry-run")

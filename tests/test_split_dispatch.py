@@ -158,6 +158,10 @@ class TestLandingWithoutAPassedCheck(SplitEnv):
             {"id": "skip", "title": "make skip.txt", "minutes": 20, "files": ["skip.txt"], "to": "claude",
              "brief": "Create skip.txt. FAILONCE", "check": has("skip.txt")},       # the counter-example, below
             piece("after", "after.txt", deps=("fix",), to="codex")]}
+        # #1337: one failure is final here, so the lead's manual resume below is the only retry (not the queue's)
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text(
+            "[defaults]\nqueue_failure_limit = 1\n", encoding="utf-8", newline="")
         r = self.ccx("config", "set", "review.mode", "off")             # no review either: nothing vouches for plain
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         ids = self.dispatch(plan)

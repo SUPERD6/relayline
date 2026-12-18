@@ -136,6 +136,17 @@ def test_probable_verdict_in_both_journals_is_not_a_human_queue_decision(tmp_pat
     assert desk.detail(_find(desk, run_id="new-work")["key"])["related"] == []
 
 
+def test_queue_lowered_failure_limit_blocks_without_writing(tmp_path, desk):
+    root = tmp_path / "job"
+    _run(desk.p, root, "other")
+    queue.add(root, "job", "brief")
+    queue.update(root, "q1", failures=1)
+    (desk.p.hub / "ccx" / "tiers.toml").write_text(
+        "[defaults]\nqueue_failure_limit = 1\n", encoding="utf-8", newline="")
+    assert _find(desk, queue_id="q1")["status"] == "blocked"
+    assert queue.load(root)["items"]["q1"]["status"] == "todo"
+
+
 def test_queue_live_id_names_current_run_without_counting_it_twice(tmp_path, desk):
     root = tmp_path / "job"
     _run(desk.p, root, "now", state="running")

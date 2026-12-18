@@ -580,16 +580,30 @@ def unmerged(q: dict) -> list[dict]:
             if items[i]["status"] == "done" and items[i].get("worktree") and items[i].get("verdict") is not True]
 
 
+def _branch(it: dict) -> dict:
+    return {k: it.get(k) for k in ("id", "status", "branch", "worktree", "run", "why")}
+
+
+def preserve_branch(it: dict) -> dict:
+    """Move the last failed attempt's branch aside before a new run can replace its run id."""
+    if not it.get("worktree") or it.get("merged") or it.get("verdict") is not None:
+        return {}
+    previous = {**_branch(it), "status": "failed", "previous": True}
+    return {"left_branches": [*it.get("left_branches", []), previous], "worktree": None, "branch": None}
+
+
 def unfinished(q: dict) -> list[dict]:
-    """Pieces that did not finish (failed, or blocked: partial included) but left a worktree branch, not merged and
-    not rejected by the lead (#1070). Not `unmerged`: those are done and wait for a merge; these cannot be accepted
-    as they are. Whether the branch holds any change is not known here (`workqueue._unfinished` checks)."""
-    items = q["items"]
-    return [{"id": i, "status": items[i]["status"], "branch": items[i].get("branch"),
-             "worktree": items[i]["worktree"], "run": items[i].get("run"), "why": items[i].get("why")}
-            for i in q["order"]
-            if items[i]["status"] in ("failed", "blocked") and items[i].get("worktree")
-            and not items[i].get("merged") and items[i].get("verdict") is None]
+    """Branches of unfinished attempts, including earlier attempts of a retried piece.
+    workqueue._unfinished checks whether the worktree still exists and holds changes (#1070)."""
+    out = []
+    for i in q["order"]:
+        it = q["items"][i]
+        out.extend(it.get("left_branches", []))
+        pending = it["status"] in ("todo", "dep_blocked") and it.get("failures")
+        if ((pending or it["status"] in ("failed", "blocked")) and it.get("worktree")
+                and not it.get("merged") and it.get("verdict") is None):
+            out.append(_branch(it))
+    return out
 
 
 # a dependency in one of these will not release what waits on it until the lead settles it
@@ -597,8 +611,8 @@ STUCK = ("failed", "blocked", "needs_write")
 
 
 def stuck_on(q: dict) -> dict[str, list[str]]:
-    """{todo or dep_blocked item: the pieces that did not finish (failed, blocked, needs_write) that it waits on,
-    directly or through other waiting pieces}. Names the piece to fix, never a piece that only waits itself."""
+    """Map waiting items to their direct or transitive causes. A failed attempt awaiting automatic
+    retry (todo with failures) holds dependents just like failed, blocked or needs_write."""
     items, memo = q["items"], {}
 
     def causes(i: str) -> list[str]:

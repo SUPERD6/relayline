@@ -32,7 +32,10 @@ when there is no check or review evidence (not `q done --ok 1`: it releases what
 dependency order, joint
 check after each merge, rollback when it fails), then `ccx q run` again; a piece that ran in this checkout is
 accepted with `ccx q done <id> --ok 1`.
-Pieces under `dep_blocked` wait on a piece that failed or got stuck: fix it, then accept it the same way. A piece
+Pieces under `dep_blocked` wait on a piece that failed or got stuck. A `retry` result means the next `ccx q run`
+retries it automatically. To take over manually, wait for the runner to stop and use `ccx q done <id> --ok 0`
+first (also judges the run wrong). At the limit, retry a failed dispatch with
+`ccx q run --retry ID --force --reason "what changed"` (also bypasses `routing.mode=off` and `self_first`). A piece
 whose sub-agent reported `partial` is stuck too (`blocked`, `why: partial`): go on with `ccx resume <run> "what is left"` (it needs
 the task text) or finish it yourself, then give your verdict (`ccx q done <id> --ok 1`, and `ccx q accept <id>` for
 a worktree piece). Until then it also holds back the pieces that name a file in common with it

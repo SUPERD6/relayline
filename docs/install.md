@@ -305,9 +305,12 @@ ccx q add --plan plan.json            # a whole plan: {"tasks": ...} or task-spl
 ccx q run --gate                      # dependents start only after `ccx q done <id> --ok 1` (default off); parallel
                                       # writers get worktrees (clean checkout only), and what waits on one waits for
                                       # your merge + verdict; a piece whose dependency failed is marked dep_blocked
+                                      # retry in a result means the next q run tries again. Before manual takeover,
+                                      # wait for the runner to stop and use ccx q done ID --ok 0 (judges it wrong).
+ccx q run --retry ID --force --reason "what changed"  # at the limit; also bypasses routing.mode=off and self_first
 ccx q ls [--long]                     # one line a piece: id, state, agent, seconds, $ (a worktree piece not landed
                                       # yet shows `unmerged` with `next: ccx q done qN --ok 1, then ccx q
-                                      # accept qN`, or `next: ccx q accept qN` once judged; a failed or blocked piece
+                                      # accept qN`, or `next: ccx q accept qN` once judged; an unfinished attempt
                                       # that left changes on a worktree branch shows that branch and how to go on,
                                       # and `q run` lists it under `unfinished`, not `unmerged`); --long = the full JSON
 ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # land worktree pieces: merge in dependency order,
