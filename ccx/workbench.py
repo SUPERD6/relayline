@@ -409,7 +409,7 @@ def collect(rd: ui.Reader, project: Path | None, days: float, now=None):
         rows = []
         qfile = queue.qdir(root) / "queue.jsonl"
         try:
-            items = queue.view(queue.load(root))["items"] if qfile.is_file() else {}
+            items = queue.view(queue.load(root), queue.failure_limit(cfg))["items"] if qfile.is_file() else {}
             linked = Counter(_bound_run(it) for it in items.values() if _bound_run(it))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             incomplete += 1

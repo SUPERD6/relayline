@@ -160,6 +160,10 @@ class TestLandingWithoutAPassedCheck(SplitEnv):
              "brief": "Create skip.txt. FAILONCE", "check": has("skip.txt")},       # the counter-example, below
             piece("after", "after.txt", deps=("fix",), to="codex"),
             piece("reader", "reader.txt", deps=("plain",), to="codex")]}
+        # #1337: one failure is final here, so the lead's manual resume below is the only retry (not the queue's)
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text(
+            "[defaults]\nqueue_failure_limit = 1\n", encoding="utf-8", newline="")
         r = self.ccx("config", "set", "review.mode", "off")             # no review either: nothing vouches for plain
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         ids = self.dispatch(plan)
@@ -204,6 +208,36 @@ class TestLandingWithoutAPassedCheck(SplitEnv):
         refused = self.ccx("q", "accept", ids["skip"])
         self.assertIn("already accepted", refused.stdout + refused.stderr)
         self.assertFalse((self.work / "skip.txt").exists())
+
+    def test_default_limit_manual_takeover_lands_once_and_releases_dependent(self):
+        plan = {"title": "manual takeover", "pieces": [
+            piece("parallel", "parallel.txt", to="codex"),  # concurrent writers get separate worktrees
+            {"id": "fix", "title": "make fix.txt", "minutes": 20, "files": ["fix.txt"], "to": "claude",
+             "brief": "Create fix.txt. FAILONCE", "check": has("fix.txt")},
+            piece("after", "after.txt", deps=("fix",), to="codex")]}
+        ids = self.dispatch(plan)
+        fix, after = ids["fix"], ids["after"]
+        attempt = next(r for r in self.ran["results"] if r["id"] == fix)
+        self.assertEqual((attempt["status"], attempt["retry"]), ("failed", "next q run (failure 1 of 3)"))
+        self.assertEqual(self.ran["dep_blocked"], {after: [fix]})
+        self.assertEqual(self.q("ls", "--long")["ready"], [fix])
+        self.q("done", fix, "--ok", "0", "--note", "taking over")
+        self.assertEqual(self.q("run")["results"], [])
+        self.assertIs(self.items()[fix]["verdict"], False)
+        wt = Path(attempt["worktree"])
+        resumed = self.ccx("resume", attempt["run"], "WRITE[fix.txt=fixed]")
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertEqual((wt / "fix.txt").read_text(encoding="utf-8"), "fixed")
+        for args in (["add", "fix.txt"], ["commit", "-qm", "resumed fix"]):
+            subprocess.run([*GIT, *args], cwd=wt, check=True, capture_output=True)
+        self.q("done", fix, "--ok", "1", "--note", "checked resumed fix")
+        landed = self.q("accept", fix)
+        self.assertEqual([x["id"] for x in landed["accepted"]], [fix])
+        self.assertEqual((self.work / "fix.txt").read_text(encoding="utf-8"), "fixed")
+        last = self.q("run")
+        self.assertEqual([(r["id"], r["status"]) for r in last["results"]], [(after, "done")])
+        self.assertEqual(self.items()[fix]["run"], attempt["run"])
+        self.assertEqual((self.work / "after.txt").read_text(encoding="utf-8"), "after done")
 
 
 class TestSameFile(SplitEnv):
