@@ -116,7 +116,8 @@ def _tier(r: dict) -> str:
 NOT_THE_AGENTS = ("quota", "capacity", "auth", "timeout", "model", "policy", "needs_write", "split", "over_budget",
                   "user_stopped", "killed", "interrupted", "max_usd", "review_issues", "review_failed", "env",
                   "check_broken", "check_baseline_failed", "no_changes", "no_answer",
-                  "refused")        # #1130: security.allowed_models stopped it before any attempt: the settings' doing
+                  "refused",        # #1130: security.allowed_models stopped it before any attempt: the settings' doing
+                  "stale_receipt")  # #1338: the receipt named an earlier dispatch: nothing to judge the agent on
 
 
 def opening_failed(r: dict) -> bool:

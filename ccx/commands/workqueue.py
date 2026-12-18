@@ -18,6 +18,7 @@ from ..delegate import Request, compact, run, verify
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import _no_price, cost_unknown
 from ..modes import resolve_mode
+from ..verdicts import receipt_matches
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve
 from ..runners import exe_path
@@ -359,6 +360,39 @@ def _runs_cost(runs: list[dict]) -> float:
     return sum(_item_cost(rec) for rec in runs if rec.get("run_id") not in inside)
 
 
+def _current_receipt(p, it: dict, rec: dict) -> bool:
+    """Bind the worker's result to its attempt and the run (including fix rounds) to this queue dispatch."""
+    if rec.get("kind") == "stale_receipt":
+        return False  # already logged by delegate
+    if "dispatch_id" not in rec:
+        return True  # pre-#1338
+    rid = rec["run_id"]
+    if it.get("live"):
+        expected = {"task_id": it["id"], "dispatch_id": it["live"]}
+        received = {"task_id": rec.get("task_id"), "dispatch_id": rec.get("queue_dispatch_id", rid)}
+        if not receipt_matches(p, expected, received, rid):
+            return False
+    return rec.get("result") is None or receipt_matches(p, rec, rec["result"], rid)
+
+
+def _still_live(p, item: dict, live: str) -> bool:
+    """Check before worktree side effects, and again under the queue lock at write-back."""
+    expected = {"task_id": item["id"], "dispatch_id": item.get("live") if item["status"] == "doing" else None}
+    return receipt_matches(p, expected, {"task_id": item["id"], "dispatch_id": live}, live)
+
+
+def _write_back(p, root: Path, item_id: str, dispatch_id: str | None, **fields) -> bool:
+    """A newer dispatch may have taken over while the worker or recovery was reading the result."""
+    if dispatch_id is None:  # no launch yet, or recovery of a queue without live IDs
+        wq.update(root, item_id, **fields)
+        return True
+    with wq._lock(root):
+        if not _still_live(p, wq.load(root)["items"][item_id], dispatch_id):
+            return False
+        wq._append(root, {"ev": "update", "id": item_id, **fields})
+        return True
+
+
 def item_runs(p, root: Path, it: dict) -> list[dict]:
     """The ccx runs this item started since it last went 'doing' (label q:<id>, this project), oldest first: the
     first run and a review's fix round. Found from the runs folder because the item hears of them only when
@@ -375,7 +409,8 @@ def item_runs(p, root: Path, it: dict) -> list[dict]:
         try:
             rec = ledger.read_record(d / "run.json")
             if rec.get("label") == f"q:{it['id']}" and _here(Path(rec.get("cwd") or ""), root):
-                out.append(rec)
+                if _current_receipt(p, it, rec):
+                    out.append(rec)
         except (OSError, ValueError):
             continue
     return _by_start(out)
@@ -462,6 +497,11 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
     warm: a lane's last run (ccx/lanes.py), whose session takes this item as a new task; got["rec"]: its record.
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`)."""
     rec, live = None, None
+    published = False
+
+    def stale():
+        return {"id": it["id"], "status": "ignored", "why": "stale_receipt"}
+
     try:
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
             wq.update(root, it["id"], status="blocked", summary="its budget is used up")
@@ -482,7 +522,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         # share a run folder and a ccx/<run> branch)
         live = ledger.new_run_id(p)
         resources.attach(p, (got or {}).get("claim"), live)        # #1259: from now the claim is as live as this run
-        wq.update(root, it["id"], status="doing", agent=kw["to"], live=live)
+        wq.update(root, it["id"], status="doing", agent=kw["to"], live=live,
+                  **({"why": None} if it.get("why") == "stale_receipt" else {}))
+        published = True
         resume = it.get("run") if it.get("resume") else None
         left = (max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))   # F11: the cap is what it has left
                 if it.get("budget_usd") is not None else None)
@@ -491,6 +533,18 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                           mode_why=spec["mode_why"], cwd=root, caller=caller, label=f"q:{it['id']}",
                           check=it.get("check"), resume_run=resume or warm, continued=bool(warm and not resume),
                           budget_usd=left, worktree=worktree, **kw), p)
+        current = wq.load(root)["items"][it["id"]]
+        if not _still_live(p, current, live):
+            return stale()
+        if rec.get("kind") == "stale_receipt":
+            # Our worker finished without a usable result. A plain q run can resume it next time.
+            # Charge this dispatch's work, but never write back over a newer dispatch.
+            _write_back(p, root, it["id"], live, status="todo", run=rec["run_id"], resume=True,
+                        live=None, why="stale_receipt", cost_usd=round(float(it.get("cost_usd") or 0) + _item_cost(rec), 6),
+                        **({"cost_unknown": True} if _cost_unknown(p, rec) else {}))
+            return stale()
+        if not _current_receipt(p, current, rec):
+            return stale()
         if got is not None:
             got["rec"] = rec
         res = compact(rec)
@@ -505,13 +559,15 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         fields.update(where)
         pieces = wq.parse_split(rec.get("result")) if status == "blocked" else None
         if pieces and it.get("depth", 0) < wq.MAX_DEPTH:
-            wq.update(root, it["id"], **fields)
+            if not _write_back(p, root, it["id"], live, **fields):
+                return stale()
             kids = wq.add_split(root, it, pieces)
             return {"id": it["id"], "split_into": kids}
         fields["status"], why = _settle(rec)
         if why:
             fields["why"] = why
-        wq.update(root, it["id"], **fields)
+        if not _write_back(p, root, it["id"], live, **fields):
+            return stale()
         out = {"id": it["id"], "status": fields["status"], "run": rec["run_id"],
                "assessment": res.get("assessment") or assess(rec)}
         if unknown or it.get("cost_unknown"):
@@ -544,7 +600,10 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             ran = {"run": live}                          # no record yet but the folder holds something: name it
             row["run"] = live
         try:
-            wq.update(root, it["id"], status="failed", summary=why, live=None, **ran)
+            # Reserving a run folder does not make it the queue's live dispatch if publication failed.
+            if not _write_back(p, root, it["id"], live if published else None,
+                               status="failed", summary=why, live=None, **ran):
+                return stale()
         except Exception as e2:  # noqa: BLE001   writing the failure back failed too: still report, never raise
             row["not_recorded"] = f"{type(e2).__name__}: {e2}"[:300]
         return row
@@ -1017,9 +1076,11 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
                     where, sha = _tree_fields(last)
                     status, why = _settle(last)
-                    wq.update(root, it["id"], status=status, run=last["run_id"], agent=last.get("to"), cost_usd=cost,
-                              summary=str((last.get("result") or {}).get("summary") or "")[:300], resume=False,
-                              live=None, **({"why": why} if why else {}), **where, **unk)
+                    if not _write_back(p, root, it["id"], it.get("live"), status=status, run=last["run_id"],
+                                       agent=last.get("to"), cost_usd=cost, live=None, resume=False,
+                                       summary=str((last.get("result") or {}).get("summary") or "")[:300],
+                                       **({"why": why} if why else {}), **where, **unk):
+                        continue
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
                            "restored": "decide" if why else "finished", **unk, "assessment": assess(last)}
                     if why:
@@ -1030,7 +1091,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     continue
                 # the run it was in the middle of (a review's fix round included): its session goes on
                 run_id = last["run_id"] if last.get("session_id") else it.get("run")
-                wq.update(root, it["id"], status="todo", resume=bool(run_id), run=run_id, cost_usd=cost, live=None, **unk)
+                _write_back(p, root, it["id"], it.get("live"), status="todo", resume=bool(run_id), run=run_id,
+                            cost_usd=cost, live=None, **unk)
     width = int(a.max or cfg["defaults"].get("max_parallel", 3))
     gate = bool(getattr(a, "gate", False))
     shared: list[str] = []            # writers that shared the folder (uncommitted changes): see _place
