@@ -412,10 +412,29 @@ def test_limit_sets_the_page_size_and_zero_means_all(tmp_path, hub, capsys):
     assert len(out["changes"]) == 4 and out["remaining"] == 3 and out["next_offset"] == 8 and out["more"] is True
 
 
-def test_seen_after_the_last_page_uses_up_everything_that_was_shown(tmp_path, hub, capsys):
+def test_seen_marks_only_the_items_this_call_listed(tmp_path, hub, capsys):
     _eleven_new(hub, tmp_path, capsys)
     out = changes(capsys, "--offset", "10", "--seen")
     assert out["marked"] is True and len(out["changes"]) == 1
+    listed = out["changes"][0]["run_id"]
+    after = changes(capsys)
+    assert after["total"] == 10 and listed not in {c["run_id"] for c in after["changes"]}      # the ten not listed stay news
+
+
+def test_an_empty_page_marks_nothing_even_with_seen(tmp_path, hub, capsys):
+    _eleven_new(hub, tmp_path, capsys)
+    out = changes(capsys, "--offset", "50", "--seen")
+    assert out["changes"] == [] and out["total"] == 11 and out["more"] is False and out["remaining"] == 0
+    assert changes(capsys)["total"] == 11
+    assert changes(capsys, "--seen")["marked"] is True                  # the first page, then the leftover one
+    assert changes(capsys, "--offset", "10", "--seen")["changes"] == []     # as the hint says; an empty page
+    assert changes(capsys)["total"] == 1                                # the leftover one is still news
+
+
+def test_limit_zero_with_seen_marks_everything(tmp_path, hub, capsys):
+    _eleven_new(hub, tmp_path, capsys)
+    out = changes(capsys, "--limit", "0", "--seen")
+    assert len(out["changes"]) == 11 and out["marked"] is True
     assert changes(capsys)["total"] == 0
 
 
@@ -426,9 +445,14 @@ def test_seen_on_the_first_page_still_leaves_the_rest_as_news(tmp_path, hub, cap
     assert after["total"] == 1 and after["changes"][0]["what"] == ["new"]
 
 
-def test_the_page_flags_are_checked(tmp_path, hub, capsys):
+def test_the_page_flags_are_checked(tmp_path, hub, capsys, monkeypatch):
+    def no_server(*a, **k):
+        raise AssertionError("the page must not be served")
+    monkeypatch.setattr(ui, "UI", no_server)
     assert cli.main(["ui", "--changes", "--offset", "-1"]) == 2
     assert cli.main(["ui", "--changes", "--limit", "-1"]) == 2
     assert cli.main(["ui", "--offset", "3", "--no-open"]) == 2
     assert cli.main(["ui", "--limit", "3", "--no-open"]) == 2
+    assert cli.main(["ui", "--limit", "10", "--no-open"]) == 2          # given, even if it is the default
+    assert cli.main(["ui", "--offset", "0", "--no-open"]) == 2
     capsys.readouterr()
