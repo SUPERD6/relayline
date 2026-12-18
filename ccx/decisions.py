@@ -1,0 +1,59 @@
+"""Queue questions. An unanswered question on the piece is itself the hold."""
+from pathlib import Path
+
+from . import queue
+
+
+def _line(text: str) -> str:
+    if not text.strip() or text.splitlines() != [text]:
+        raise ValueError("questions, options and answers must each be one non-empty line")
+    return text
+
+
+def hold(root: Path, piece: str, question: str, options: str | None) -> dict:
+    choices = [_line(s.strip()) for s in options.split(",")] if options is not None else []
+    with queue._lock(root):
+        items = queue.load(root)["items"]
+        i = queue.norm_id(piece, items)
+        if i not in items:
+            raise ValueError(f"no piece {i} in this queue")
+        item = items[i]
+        if item["status"] not in ("todo", "dep_blocked", "failed"):
+            raise ValueError(f"{i} is {item['status']}, not waiting for dispatch")
+        if pending := queue.open_question(item):
+            raise ValueError(f"{i} already waits on {pending['id']}")
+        previous = item.get("questions", [])
+        new = {"id": f"{i}.{len(previous) + 1}", "question": _line(question), "options": choices}
+        queue._append(root, {"ev": "update", "id": i, "questions": [*previous, new]})
+        return new
+
+
+def decide(root: Path, question_id: str, answer: str) -> dict:
+    with queue._lock(root):
+        i = question_id.partition(".")[0]
+        questions = queue.load(root)["items"].get(i, {}).get("questions", [])
+        question = next((q for q in questions if q["id"] == question_id), None)
+        if not question:
+            raise ValueError(f"unknown question {question_id}")
+        if "answer" in question:
+            if question["answer"] != answer:
+                raise ValueError("answer_conflict")
+            return {**question, "already_answered": True}
+        if question["options"] and answer not in question["options"]:
+            raise ValueError("answer must be one of: " + ", ".join(question["options"]))
+        question["answer"] = _line(answer)
+        queue._append(root, {"ev": "update", "id": i, "questions": questions})
+        return question
+
+
+def held(q: dict) -> dict:
+    return {i: pending for i, it in q["items"].items() if (pending := queue.open_question(it))}
+
+
+def describe(question: dict) -> str:
+    choices = f" ({', '.join(question['options'])})" if question["options"] else ""
+    return f"{question['id']} {question['question']}{choices}"
+
+
+def answers(questions: list[dict]) -> str:
+    return "".join(f"\n\nQuestion: {q['question']}\nAnswer: {q['answer']}" for q in questions)

@@ -1355,7 +1355,13 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
         pc["id"], pc["qid"] = _sid(it["id"]), it["id"]
         pc["usd"] = round(float(it.get("cost_usd") or pc["usd"] or 0), 6)
         st = it.get("status")
-        if st == "todo":
+        if pending := wq.open_question(it):
+            from . import decisions
+            show = _btn("b_tree", ["ccx", "q", "ls", "--long", "--cwd", str(root)])
+            pc.update(status="decide", title=decisions.describe(pending),
+                      act={"kind": "decide", "what": "conv_asks_badge", "held": pending,
+                           "why": ["w_q_blocked", {"s": title}], "buttons": [show]})
+        elif st == "todo":
             pc.update(status="queued", act=None)
         elif st == "doing" and pc["status"] not in ("run", "decide"):
             pc["status"] = "run"

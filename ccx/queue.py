@@ -292,9 +292,23 @@ def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, 
         return {**it, "status": "todo"}
 
 
-def update(root: Path, item_id: str, **fields) -> None:
+def open_question(item: dict) -> dict | None:
+    questions = item.get("questions")
+    return questions[-1] if questions and "answer" not in questions[-1] else None
+
+
+def update(root: Path, item_id: str, *, starting: bool = False, **fields) -> list[dict] | None:
+    """At dispatch, recheck under the lock in case a question arrived after ready().
+    Return the latest answers to send, or None if the start was refused."""
     with _lock(root):
+        answers = None
+        if starting:
+            item = load(root)["items"][item_id]
+            if open_question(item):
+                return None
+            answers = item.get("questions", [])
         _append(root, {"ev": "update", "id": item_id, **fields})
+        return answers
 
 
 def set_budget(root: Path, usd: float | None) -> None:
@@ -538,6 +552,7 @@ def outcome(it: dict, status: str, cfg: dict) -> dict:
 def ready(q: dict, gate: bool = False) -> list[dict]:
     items = q["items"]
     return [items[i] for i in q["order"] if items[i]["status"] == "todo"
+            and not open_question(items[i])
             and all(accepted(items.get(d, {}), gate, q) for d in items[i].get("deps", []))
             and not held_by(q, items[i], gate) and not rejected_behind(q, i)]
 

@@ -11,7 +11,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import lanes, ledger, plan_check, printed, queue as wq, resources
+from .. import decisions, lanes, ledger, plan_check, printed, queue as wq, resources
 from ..assessment import assess
 from ..config import load_config, paths
 from ..delegate import Request, compact, run, verify
@@ -52,6 +52,10 @@ def cmd_q(a) -> int:
         if a.check:
             plan_check.mark_typed(paths(), root, it["id"], a.check)
         _out(it)
+    elif a.q_cmd == "hold":
+        _out(decisions.hold(root, a.id, a.question, a.options))
+    elif a.q_cmd == "decide":
+        _out(decisions.decide(root, a.id, a.answer))
     elif a.q_cmd in ("ls", "tree"):
         from ..recover import sweep
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
@@ -64,6 +68,8 @@ def cmd_q(a) -> int:
             gate = bool(getattr(a, "gate", False))
             out = {"items": [q["items"][i] for i in q["order"]], "ready": [x["id"] for x in wq.ready(q, gate)],
                    "spent_usd": wq.spent(q), "budget_usd": q["budget_usd"]}
+            if questions := decisions.held(q):
+                out["held"] = questions
             held = runner(root)
             if held:
                 out["runner"] = held                 # a `q run` (--bg or not) is working on it now
@@ -232,6 +238,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             said = resources.words(p, root, q, it, wq)
             if said:
                 row += f" {said}"
+        if pending := wq.open_question(it):
+            row += " waits on " + decisions.describe(pending)
         if i in previous:
             row += " earlier unfinished branches: " + ", ".join(previous[i])
         title = str(it.get("title") or "")
@@ -562,12 +570,15 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             note.update(wq.preserve_branch(it))
         if it.get("why") == "stale_receipt":
             note["why"] = None
-        wq.update(root, it["id"], status="doing", agent=kw["to"], live=live, **note)
+        questions = wq.update(root, it["id"], starting=True, status="doing", agent=kw["to"], live=live, **note)
+        if questions is None:
+            _dropped_empty_run(p, live)
+            return {"id": it["id"], "status": it["status"], "skipped": "waiting for an answer"}
         published = True
         resume = it.get("run") if it.get("resume") else None
         left = (max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))   # F11: the cap is what it has left
                 if it.get("budget_usd") is not None else None)
-        brief = (RESUME_NOTE + spec["brief"]) if resume else spec["brief"]
+        brief = (RESUME_NOTE if resume else "") + spec["brief"] + decisions.answers(questions)
         # a plan's or a split's check runs only listed commands; a typed one as typed (ccx/plan_check.py)
         check, not_run, origin = plan_check.for_item(it, cfg, p, root)
         rec = run(Request(brief=brief, mode=spec["mode"], mode_source=spec["mode_source"], run_id=live,
@@ -1031,6 +1042,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     q = wq.judged(paths(), wq.load(root))
     out = {"results": done, "open": [i for i in q["order"] if q["items"][i]["status"] not in ("done", "failed")],
            "spent_usd": wq.spent(q), "tree": wq.tree(q)}
+    if questions := decisions.held(q):
+        out["held"] = questions
     stuck = [i for i in q["order"] if q["items"][i]["status"] == "dep_blocked"]
     if stuck:
         # {piece: the pieces that did not finish behind it}: settle those (fix, then `ccx q done <id> --ok 1`)
@@ -1215,6 +1228,13 @@ def register(sub) -> None:
     ad.add_argument("--plan", help="plan JSON: {\"tasks\": [{id, title?, brief, deps?, check?, minutes?, mode?, kind?, "
                     "to?, files?}]} or task-split's {\"pieces\": [{id, title, depends_on?, files?}]}; a dependency may "
                     "name a later piece; an unknown id is an error")
+    hold = qs.add_parser("hold", help="wait for an answer before dispatching a piece")
+    hold.add_argument("id", help="piece id (q1 or 1)")
+    hold.add_argument("--question", required=True, help="one line for the person to answer")
+    hold.add_argument("--options", help="allowed answers, separated by commas")
+    decide = qs.add_parser("decide", help="answer a queue question (the first answer is kept)")
+    decide.add_argument("id", help="question id from q hold or q ls")
+    decide.add_argument("--answer", required=True, help="one line to include in the brief")
     for name, hlp in (("ls", "one line per piece (--long: items as JSON)"), ("tree", "items as a tree")):
         ls = qs.add_parser(name, help=hlp)
         if name == "ls":

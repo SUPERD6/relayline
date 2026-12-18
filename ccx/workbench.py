@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import board, desk_seen, ledger, queue, runners, ui, workbench_history, workspace
+from . import board, decisions as queue_decisions, desk_seen, ledger, queue, runners, ui, workbench_history, workspace
 from .assessment import assess
 from .workbench_history import parent as _parent
 
@@ -221,6 +221,10 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
            "worker": _text(worker.get("agent") or rec.get("to") or item.get("agent") or item.get("to"), 90),
            "model": _text(worker.get("model") or rec.get("model"), 128), "mode": rec.get("mode") or item.get("mode"),
            "facts": facts}
+    if pending := queue.open_question(item):
+        # A new question is news even when the person has seen this piece before.
+        row.update(key=_digest(pid, "question", pending["id"]), status="asks", actions=[],
+                   at=item.get("updated"), title=queue_decisions.describe(pending), held=pending)
     return Entry(root, row, rec, item, verdict=verdict, receipts=receipts, undo=undone, checkpoint=checkpoint, end=end,
                  after=_dict(undo.get("after")))
 
