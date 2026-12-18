@@ -33,6 +33,7 @@ import os
 import re
 from pathlib import Path
 
+from . import plan_check
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
 
 DEFAULTS = {"default": False, "max_pieces": 5, "piece_minutes": 5.0, "total_minutes": 15.0}
@@ -182,7 +183,7 @@ def brief(reqs: list, tasks: list[dict]) -> str:
         files = sorted(_files(t))
         parts.append(PIECE.format(k=k, n=n, id=pid, brief=r.brief.strip(),
                                   files=(" (files: " + ", ".join(files) + ")") if files else "",
-                                  check=f"Check for this piece: `{r.check}`\n" if r.check else ""))
+                                  check=f"Check for this piece: `{plan_check.shown(r)}`\n" if r.check else ""))
     return "".join(parts)
 
 
@@ -295,12 +296,14 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         stop_kind = kind or "error"                      # it ended without a result: nothing was reported done
     fix_id, fix_runs = None, []
     todo = [x for x in pieces if not x["ok"] and x["state"] != BASELINE_FAILED]
+    told = {x["id"]: plan_check.shown(r) for x, r in zip(pieces, reqs)}      # a plan's check in words (plan_check)
     if todo and not (stop_kind or held) and rec.get("session_id"):
         lines = []
         for x in todo:
             if x.get("check"):
                 tail = str(x["check"].get("retry_tail", x["check"].get("tail")) or "")[-TAIL_CHARS:]
-                lines.append(f"- [{x['id']}] `{x['check_cmd']}` failed (exit {x['check'].get('exit')}):\n```\n{tail}\n```")
+                lines.append(f"- [{x['id']}] `{told.get(x['id']) or x['check_cmd']}` failed (exit "
+                             f"{x['check'].get('exit')}):\n```\n{tail}\n```")
             elif x["state"] == "unconfirmed":
                 lines.append(f"- [{x['id']}] your summary had no line for it: do it if it is not done, then report it")
             else:
@@ -389,7 +392,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     except Exception:  # noqa: BLE001
         pass
     results = []
-    for n, (x, t) in enumerate(zip(pieces, tasks)):
+    for n, (x, t, r) in enumerate(zip(pieces, tasks, reqs)):
         if n in spun:
             out = compact(spun[n], cfg)
             # `ccx run` keeps exit 0 for a failed check (its old exit code); a piece whose check failed is not done
@@ -407,6 +410,9 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         if files is None:
             out["files_note"] = "this piece declared no paths: these are the whole merged run's files"
         out.pop("check", None)
+        out.pop("check_not_run", None)
+        if r.check_not_run:                  # a check from the plan that ccx did not run: this piece is not verified
+            out["check_not_run"] = r.check_not_run
         out.pop("kind", None)
         out.pop("hint", None)
         # #1134: a piece has no run record of its own, and the merged run's assessment describes another check and

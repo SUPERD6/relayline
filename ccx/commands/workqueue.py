@@ -43,11 +43,13 @@ def cmd_q(a) -> int:
                 out["warnings"] = [*out.get("warnings", []), *told]
             _out(out)
             return 0
-        # a check typed here is the person's (or the lead's own command line): it runs as given; one from a plan or
-        # a sub-agent's split does not carry this mark (ccx/plan_check.py)
+        # a check typed here is the person's (or the lead's own command line): it runs as given. ccx notes that in its
+        # own state too, outside the project, where the queue file is (ccx/plan_check.py::mark_typed)
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check,
                     check_from=plan_check.FLAG if a.check else None,
                     minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget)
+        if a.check:
+            plan_check.mark_typed(paths(), root, it["id"], a.check)
         _out(it)
     elif a.q_cmd in ("ls", "tree"):
         from ..recover import sweep
@@ -496,10 +498,12 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         left = (max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))   # F11: the cap is what it has left
                 if it.get("budget_usd") is not None else None)
         brief = (RESUME_NOTE + spec["brief"]) if resume else spec["brief"]
-        check, not_run = plan_check.for_item(it, cfg)     # a plan's or a split's check: only listed commands
+        # a plan's or a split's check runs only listed commands; a typed one as typed (ccx/plan_check.py)
+        check, not_run, origin = plan_check.for_item(it, cfg, p, root)
         rec = run(Request(brief=brief, mode=spec["mode"], mode_source=spec["mode_source"], run_id=live,
                           mode_why=spec["mode_why"], cwd=root, caller=caller, label=f"q:{it['id']}",
-                          check=check, check_not_run=not_run,
+                          check=check, check_not_run=not_run, check_origin=origin,
+                          check_spec=it.get("check") if origin == plan_check.PLAN else None,
                           resume_run=resume or warm, continued=bool(warm and not resume),
                           budget_usd=left, worktree=worktree, **kw), p)
         if got is not None:
@@ -518,6 +522,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if pieces and it.get("depth", 0) < wq.MAX_DEPTH:
             wq.update(root, it["id"], **fields)
             kids = wq.add_split(root, it, pieces)
+            if origin == plan_check.FLAG:            # the parts take the typed check, noted for each (mark_typed)
+                for kid in kids:
+                    plan_check.mark_typed(p, root, kid, it["check"])
             return {"id": it["id"], "split_into": kids}
         fields["status"], why = _settle(rec)
         if why:

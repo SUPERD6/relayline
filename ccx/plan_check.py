@@ -6,8 +6,15 @@ given: the person wrote it. A check that comes from a file or from an agent's an
   * the `check` of a task in `ccx q add --plan` or `ccx batch` (a plan file, usually written by the lead agent),
   * a check a sub-agent writes into the pieces of a SPLIT is not even kept: each part takes its parent's check and
     where that came from (ccx/queue.py::add_split), so it runs exactly as the parent's would,
-  * a queue piece's own check, when `ccx q run` runs the piece and when `ccx q accept` runs it on the merged tree
-    (only a check given with `ccx q add --check` is marked as typed: `check_from` = "flag").
+  * a queue piece's own check, when `ccx q run` runs the piece and when `ccx q accept` runs it on the merged tree.
+    Only a check given with `ccx q add --check` runs as typed: the item says so (`check_from` = "flag") and ccx
+    notes it in its own state, outside the project (mark_typed); the queue file is in the project, where a
+    sub-agent can write, so the item's word alone is not taken. An item from before this version has no
+    `check_from` at all and is treated as from a plan (its reason says so),
+  * the check a resumed or restarted run takes from the record of the run before it, and the check a cut-off
+    `ccx q accept` was running: the record says where the check came from (`check_origin`: "flag" or "plan", with
+    the plan's own words in `check_spec`), and a plan's check is resolved again (from_record); a record from before
+    this version says neither, so its command runs only when listed.
 
 Such a check runs a command only when `check.plan_commands` (the person's config; default [] = none) lists that very
 command (compared after trimming spaces, nothing else). Otherwise it may only look at files:
@@ -28,11 +35,17 @@ The file checks run as a small process of their own (this file, run by the same 
 only), so they go through the ordinary check runner: the same record, log, retry, baseline and `ccx stop` as any
 check. Where the changes start from: CCX_CHECK_BASE (a commit; `ccx q accept` sets the tip before the merge), else
 the run's undo snapshot (CCX_CHECK_START, the path of its undo.json, which the check runner sets), else HEAD. In
-`ccx batch --merge` (experimental) the pieces share one run, so a piece's changed_only sees every piece's files."""
+`ccx batch --merge` (experimental) the pieces share one run, so a piece's changed_only sees every piece's files.
+Renames count as two paths (the old one and the new one). git is started by the absolute path ccx found on PATH
+(CCX_CHECK_GIT, set by the check runner), never by a bare name that Windows would look for in the project folder
+first. A piece `ccx q accept` finds already in the branch has no changed_only verdict: there is nothing to compare,
+so its check is not run and the row says so. The sub-agent is shown what such a check looks at (describe), not the
+command line ccx runs for it."""
 from __future__ import annotations
 
 import base64
 import fnmatch
+import hashlib
 import json
 import os
 import shlex
@@ -42,7 +55,16 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 KEYS = ("run", "file_exists", "file_contains", "changed_only")
 FLAG = "flag"                 # a queue item's `check_from` when its check was typed as `ccx q add --check`
+PLAN = "plan"                 # a check from a plan file, a split, or an item that cannot show it was typed
 SETTING = "check.plan_commands"
+_FROM_PLAN = "was written into a plan or by an agent"
+_FIX_PLAN = f"list it with `ccx config set {SETTING} ...` or give it yourself as --check"
+_FROM_OLD_ITEM = ("is on a queue item added before this version of ccx, which did not note whether a check was typed "
+                  "with --check, so ccx can't tell it came from you")
+_FIX_OLD_ITEM = f"add the piece again with `ccx q add --check`, or list the command with `ccx config set {SETTING} ...`"
+_FROM_OLD_RECORD = ("is in the record of a run made before this version of ccx, which did not note whether the check "
+                    "was typed with --check, so ccx can't tell it came from you")
+_FIX_OLD_RECORD = f"give it yourself as --check, or list it with `ccx config set {SETTING} ...`"
 
 
 def listed(cfg: dict) -> list[str]:
@@ -92,8 +114,9 @@ def _spec(raw: dict) -> dict:
     return spec
 
 
-def resolve(raw, cfg: dict) -> tuple[str | None, str | None]:
-    """(the command ccx runs for a check from a plan or an agent, why nothing runs); (None, None) for no check."""
+def resolve(raw, cfg: dict, came: str = _FROM_PLAN, fix: str = _FIX_PLAN) -> tuple[str | None, str | None]:
+    """(the command ccx runs for a check from a plan or an agent, why nothing runs); (None, None) for no check.
+    `came` and `fix` word the reason for a command that is not listed."""
     if raw is None or raw == "" or raw == {}:
         return None, None
     if isinstance(raw, str):
@@ -115,20 +138,104 @@ def resolve(raw, cfg: dict) -> tuple[str | None, str | None]:
         if not isinstance(run, str) or not run.strip():
             return None, "the check's `run` is not a command, so nothing was run for it"
         if run.strip() not in listed(cfg):
-            return None, (f"the command {run.strip()!r} was written into a plan or by an agent and is not in "
-                          f"{SETTING}, so it was not run (such a check runs only a listed command, or looks at "
-                          f"files: file_exists, file_contains, changed_only); list it with `ccx config set "
-                          f"{SETTING} ...` or give it yourself as --check")
+            return None, (f"the command {run.strip()!r} {came} and is not in {SETTING}, so it was not run (such a "
+                          f"check runs only a listed command, or looks at files: file_exists, file_contains, "
+                          f"changed_only); {fix}")
         parts.append(run.strip())
     return " && ".join(parts), None
 
 
-def for_item(it: dict, cfg: dict) -> tuple[str | None, str | None]:
-    """resolve() for a queue item: a check typed as `ccx q add --check` runs as given."""
+def _typed_note(p, root, item_id: str, cmd: str) -> Path:
+    key = "\0".join((os.path.normcase(str(Path(root).resolve())), str(item_id), cmd))
+    return Path(p.state) / "typed-checks" / hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def mark_typed(p, root, item_id: str, cmd: str) -> None:
+    """Note, in ccx's own state (outside the project), that item `item_id` of the queue at `root` was given `cmd` as
+    `ccx q add --check` (or is a part of a split of such an item)."""
+    f = _typed_note(p, root, item_id, cmd)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("", encoding="utf-8")
+
+
+def is_typed(p, root, item_id: str, cmd: str) -> bool:
+    return _typed_note(p, root, item_id, cmd).is_file()
+
+
+def for_item(it: dict, cfg: dict, p, root) -> tuple[str | None, str | None, str]:
+    """resolve() for a queue item, and where its check counts as coming from (FLAG or PLAN): a check typed as
+    `ccx q add --check` runs as given when ccx noted it so (mark_typed); the item's own `check_from` is not enough."""
     check = it.get("check")
-    if it.get("check_from") == FLAG and isinstance(check, str):
-        return check, None
-    return resolve(check, cfg)
+    src = it.get("check_from")
+    if src == FLAG and isinstance(check, str) and check.strip() and is_typed(p, root, it.get("id"), check):
+        return check, None, FLAG
+    if src is None and check not in (None, ""):
+        cmd, why = resolve(check, cfg, _FROM_OLD_ITEM, _FIX_OLD_ITEM)
+    else:
+        cmd, why = resolve(check, cfg)
+    if why and src == FLAG:
+        why = (f"the item says its check was typed with `ccx q add --check`, but ccx has no note of that in its own "
+               f"state (the queue file is in the project, where a sub-agent can write), so it was taken as from a "
+               f"plan: {why}")
+    return cmd, why, PLAN
+
+
+def from_record(rec: dict, cfg: dict) -> tuple[str | None, str | None]:
+    """The check a resumed or restarted run takes from the record of the run before it (or a cut-off accept's): a
+    typed one as it was, a plan's resolved again from its own words, and one from a record that does not say where it
+    came from (before this version) runs only when listed."""
+    origin, cmd = rec.get("check_origin"), rec.get("check_cmd")
+    if origin == FLAG:
+        return cmd or None, None
+    if origin == PLAN:
+        return resolve(rec.get("check_spec"), cfg)
+    if rec.get("check_not_run") and not cmd:
+        return None, rec["check_not_run"]
+    if not cmd:
+        return None, None
+    return resolve(cmd, cfg, _FROM_OLD_RECORD, _FIX_OLD_RECORD)
+
+
+def take_from_record(req, rec: dict, cfg: dict) -> None:
+    """Set `req`'s check from the record of the run before it (from_record), with where it came from."""
+    req.check, req.check_not_run = from_record(rec, cfg)
+    if rec.get("check_origin") != FLAG and (req.check or req.check_not_run):
+        req.check_origin = PLAN
+        req.check_spec = rec.get("check_spec") if rec.get("check_origin") else rec.get("check_cmd")
+
+
+def scoped(raw) -> bool:
+    """A check that compares the files changed (changed_only): it needs a start to compare with."""
+    return isinstance(raw, dict) and "changed_only" in raw
+
+
+def describe(raw) -> str:
+    """What a check from a plan looks at, in words, for the sub-agent's prompt (not the command ccx runs for it)."""
+    if isinstance(raw, str):
+        return raw.strip()
+    if not isinstance(raw, dict):
+        return str(raw)
+    parts: list[str] = []
+    fe = raw.get("file_exists")
+    parts += [f"{x} exists" for x in ([fe] if isinstance(fe, str) else fe if isinstance(fe, list) else [])]
+    fc = raw.get("file_contains")
+    for x in [fc] if isinstance(fc, dict) else fc if isinstance(fc, list) else []:
+        if isinstance(x, dict):
+            parts.append(f"{x.get('path')} contains {x.get('text')!r}")
+    co = raw.get("changed_only")
+    if co:
+        pats = [co] if isinstance(co, str) else co
+        parts.append("every changed file matches " + ", ".join(map(str, pats)))
+    if isinstance(raw.get("run"), str):
+        parts.append(raw["run"].strip())
+    return "; ".join(parts)
+
+
+def shown(req) -> str | None:
+    """The check as the sub-agent is told it: a plan's in words (describe), a typed one as typed."""
+    if req.check and getattr(req, "check_origin", FLAG) == PLAN and getattr(req, "check_spec", None) is not None:
+        return describe(req.check_spec)
+    return req.check
 
 
 def warnings(tasks: list, cfg: dict, label) -> list[str]:
@@ -154,7 +261,15 @@ def command(spec: dict) -> str:
 
 
 def env_for(log_dir: Path | None, env: dict) -> dict:
-    """The check runner's environment with CCX_CHECK_START (the run's undo.json), when there is one and no base is set."""
+    """The check runner's environment with CCX_CHECK_GIT (git's absolute path on Windows, found on PATH and never in
+    the current folder: runners.exe_path) and CCX_CHECK_START (the run's undo.json), when there is one and no base
+    is set."""
+    if not env.get("CCX_CHECK_GIT"):
+        from .runners import exe_path
+        try:
+            env = {**env, "CCX_CHECK_GIT": exe_path("git")}
+        except OSError:
+            pass                       # no git: a changed_only check says git could not compare
     if log_dir is None or env.get("CCX_CHECK_BASE") or env.get("CCX_CHECK_START"):
         return env
     undo = Path(log_dir) / "undo.json"
@@ -164,7 +279,13 @@ def env_for(log_dir: Path | None, env: dict) -> dict:
 # ---- below: what the check process itself runs (standard library only; nothing from ccx is imported) ----
 
 def _git(*args: str) -> tuple[int, str]:
-    r = subprocess.run(["git", *args], capture_output=True, stdin=subprocess.DEVNULL)
+    exe = os.environ.get("CCX_CHECK_GIT") or ""
+    if os.name == "nt" and not (os.path.isabs(exe) and os.path.isfile(exe)):
+        return 127, ""          # a bare `git` would be looked for in the project folder first
+    try:
+        r = subprocess.run([exe or "git", *args], capture_output=True, stdin=subprocess.DEVNULL)
+    except OSError:
+        return 127, ""
     return r.returncode, r.stdout.decode("utf-8", "replace")
 
 
@@ -186,11 +307,13 @@ def _changed() -> tuple[list[str] | None, str]:
     """The files changed since the start, relative to here (None and why when git cannot say)."""
     base, before = _start()
     rc, prefix = _git("rev-parse", "--show-prefix")
+    if rc == 127:
+        return None, "git was not found (ccx gives its path as CCX_CHECK_GIT)"
     if rc != 0:
         return None, "not in a git repository"
     prefix = prefix.strip()
-    rc, diff = _git("-c", "core.quotepath=off", "diff", "--name-only", "--relative", "-z", base, "--", ".",
-                    ":(exclude).ccx")
+    rc, diff = _git("-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", "--relative", "-z", base,
+                    "--", ".", ":(exclude).ccx")
     if rc != 0:
         return None, f"git could not compare with {base}"
     rc, new = _git("-c", "core.quotepath=off", "ls-files", "-z", "--others", "--exclude-standard", "--", ".",

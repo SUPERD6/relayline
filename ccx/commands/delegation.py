@@ -797,9 +797,11 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
     req = Request(to=last["to"], brief=text, mode=last.get("mode") or "write", cwd=Path(last.get("cwd") or root),
                   caller=_caller(a.caller), task=a.task, step=step["n"],
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
-                  model=model, effort=effort, check=last.get("check_cmd"), provider=last.get("provider"),
+                  model=model, effort=effort, provider=last.get("provider"),
                   pinned=bool(last.get("pinned")),
                   review=last.get("review_mode") or "auto")
+    # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
+    plan_check.take_from_record(req, last, load_config(p))
     rec = run(req, p)
     _out(compact(rec) | {"restarted": last["run_id"], "why": "the earlier run was cut off before its session "
                          "started, so there was nothing to resume"})
@@ -1206,7 +1208,8 @@ def cmd_batch(a) -> int:
         # a plan file's check is data: it runs only a command check.plan_commands lists (ccx/plan_check.py)
         check, not_run = plan_check.resolve(t.get("check"), cfg)
         r = Request(brief=t["brief"], mode=t["mode"], mode_source=t["mode_source"], mode_why=t["mode_why"],
-                    check=check, check_not_run=not_run, review=t.get("review", "auto"), risk=t.get("risk"),
+                    check=check, check_not_run=not_run, check_origin=plan_check.PLAN, check_spec=t.get("check"),
+                    review=t.get("review", "auto"), risk=t.get("risk"),
                     cwd=Path(t.get("cwd") or os.getcwd()), caller=caller, label=t.get("id", ""),
                     task=t.get("task"), step=t.get("step"), **kw)
         try:       # #1059: a task the model list refuses is left out, said, and the others still run (not one

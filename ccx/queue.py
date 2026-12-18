@@ -779,6 +779,7 @@ def add_plan(root: Path, plan) -> dict:
         uses = ([str(t["uses"])] if isinstance(t.get("uses"), str) else [str(u) for u in t.get("uses") or []]) or None
         it = add(root, str(t.get("title") or own[:60]), brief,
                  deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
+                 check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
                  mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
                  mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
                  budget_usd=t.get("budget_usd", t.get("budget")))

@@ -597,10 +597,11 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         held = sorted(_upstream(q, i) & lost)
         if branch and not held:
             # the piece's own check, when it came from a plan or a split, runs only a listed command (plan_check)
-            own, not_run = plan_check.for_item(items[i], cfg)
+            own, not_run, origin = plan_check.for_item(items[i], cfg, p, root)
             step = {"id": i, "run": items[i].get("run"), "branch": branch,
-                    **_check_of(cut if cut and cut["id"] == i else None, check, own), **_assessment(p, items[i])}
-            if not_run and not step.get("check"):
+                    **_check_of(cut if cut and cut["id"] == i else None, check, own, cfg, origin,
+                                items[i].get("check")), **_assessment(p, items[i])}
+            if not_run and not step.get("check") and not step.get("check_not_run"):
                 step["check_not_run"] = not_run
             plan.append(step)
             continue
@@ -618,7 +619,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             order, plan = [], []
     if dry_run:
         out.pop("accepted")
-        out["plan"] = plan
+        out["plan"] = [{k: v for k, v in s.items() if k not in ("check_origin", "check_spec")} for s in plan]
         if order:
             out["next"] = "ccx q accept " + " ".join(order)
         return _tidy(out), (2 if out["refused"] else 0)
@@ -687,17 +688,29 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     return _tidy(out), (2 if bad else 0)
 
 
-def _check_of(cut: dict | None, given: str | None, own: str | None) -> dict:
-    """The joint check of one step: --check, else the piece's own. #1229: accepting a cut-off piece again without
-    --check runs the check that accept was running (from its record), and says so; with none there either, it says
-    that no check runs on that merge."""
+def _check_of(cut: dict | None, given: str | None, own: str | None, cfg: dict, origin: str = plan_check.FLAG,
+              spec=None) -> dict:
+    """The joint check of one step: --check, else the piece's own (`origin` and `spec`: where it came from, its words;
+    ccx/plan_check.py). #1229: accepting a cut-off piece again without --check runs the check that accept was running
+    (from its record, resolved again like a resumed run's: plan_check.from_record), and says so; with none there
+    either, it says that no check runs on that merge."""
+    def mine(cmd, o, sp) -> dict:
+        return {"check": cmd, "check_origin": o,
+                **({"check_spec": sp} if o == plan_check.PLAN and sp is not None else {})}
     if cut is None or given:
-        return {"check": given or own}
+        return mine(given, plan_check.FLAG, None) if given else mine(own, origin, spec)
     if cut.get("check"):
-        return {"check": cut["check"], "check_from": "the check its cut-off accept was running, from that accept's "
-                                                     "record (上次中断时正在跑的检查，取自记录)"}
-    return {"check": own, **({} if own else {"check_from": "none: its cut-off accept had no check and none is given "
-                                                            "here, so no check runs on that merge (没有跑检查)"})}
+        cmd, why = plan_check.from_record({"check_cmd": cut["check"], "check_origin": cut.get("check_origin"),
+                                           "check_spec": cut.get("check_spec")}, cfg)
+        if cmd:
+            o = cut.get("check_origin") or plan_check.PLAN
+            return {**mine(cmd, o, cut.get("check_spec") if cut.get("check_origin") else cut["check"]),
+                    "check_from": "the check its cut-off accept was running, from that accept's record (上次中断时正在"
+                                  "跑的检查，取自记录)"}
+        return {**mine(own, origin, spec), **({} if own else {"check_not_run": why})}
+    return {**mine(own, origin, spec),
+            **({} if own else {"check_from": "none: its cut-off accept had no check and none is given here, so no "
+                                             "check runs on that merge (没有跑检查)"})}
 
 
 def _tidy(out: dict) -> dict:
@@ -989,6 +1002,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     if new:
         note = unfinished.begin(p, _top(root), {"id": it["id"], "run": run_id, "branch": branch, "into": target,
                                                 "ref": ref, "prev": tip, "sha": sha, "check": step.get("check"),
+                                                **{k: step[k] for k in ("check_origin", "check_spec") if k in step},
                                                 "what": f"ccx q accept {it['id']}", "root": str(Path(root).resolve())})
         m = autonomy.merge_branch(root, branch, f"Merge {branch} (ccx q accept {it['id']})", ident=True, ref=sha)
         if not m["merged"]:
@@ -1039,6 +1053,12 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
             "the merge is not what git computed for it: look at `branch.*.mergeOptions` and the merge hooks "
             "(合并结果和预先算出的不一样)" if want and (want[1] or want[0] != has) else None)
     cmd = step.get("check")
+    if cmd and not new and not again and step.get("check_origin") == plan_check.PLAN and plan_check.scoped(
+            step.get("check_spec")):
+        # the branch had this commit already: nothing comes in to compare, so changed_only would pass on nothing
+        cmd = None
+        row["check_not_run"] = ("its commit was already in the branch, so its changed_only check had nothing to "
+                                "compare and was not run (已在分支里，没有可比较的改动，没跑检查)")
     # CCX_CHECK_BASE: a plan's changed_only check counts what this merge brought in (ccx/plan_check.py)
     chk = run_check(cmd, root, timeout, env={**os.environ, "CCX_CHECK_BASE": tip}) if cmd and not moved else None
     if chk:

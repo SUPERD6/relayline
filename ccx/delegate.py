@@ -30,7 +30,7 @@ import time
 from dataclasses import dataclass, replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, quota, recover, subagents
+from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, plan_check, quota, recover, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
@@ -87,6 +87,8 @@ class Request:
     keep_session: bool = False      # ephemeral for ccx, but the tool keeps its session (a discuss turn resumed once)
     check: str | None = None        # acceptance command: the sub-agent runs it, then ccx runs it again
     check_not_run: str | None = None   # why a check from a plan or an agent was not run (ccx/plan_check.py)
+    check_origin: str = "flag"      # where `check` came from: "flag" (typed) or "plan" (a plan, a split: plan_check)
+    check_spec: object = None       # a plan's check in its own words (resolved again on resume; shown to the agent)
     mode_source: str = "explicit"   # explicit | inferred | default (ccx/modes.py)
     mode_why: str = ""
     allow_subagents: bool = True    # the sub-agent may use its own sub-agents (one level, counted, capped: F9)
@@ -1181,7 +1183,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # of the task, and its row with a lead_session would be picked by find_continuable as the one to continue
         if not req.side_message:
             req.lead_session = req.lead_session or prev.get("lead_session")
-        req.check = req.check or prev.get("check_cmd")
+        # a check typed for the run before is kept; a plan's is resolved again from its own words, and one from a
+        # record that does not say where it came from runs only when listed (ccx/plan_check.py::from_record)
+        if not req.check and not req.check_not_run:
+            plan_check.take_from_record(req, prev, cfg)
         req.risk = req.risk or prev.get("risk")
         req.namecheck = req.namecheck or prev.get("namecheck_mode")
         # and its review setting: a run started with --review off was resumed with the default auto, so a resume
@@ -1272,8 +1277,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             slim, guidance_path, guidance_err = False, None, str(x)
     # #834: a Claude write run on Windows is shown the check in the spelling Git Bash can write (same command, slashes);
     # built once from the first target, like READ_GIT_NOTE. Codex, read mode and every other platform: untouched
-    shown_check, shown_note = req.check, ""
-    if req.check and req.mode != "read" and not reviewer:
+    shown_check, shown_note = plan_check.shown(req), ""
+    if req.check and shown_check == req.check and req.mode != "read" and not reviewer:
         _pv = provider_of(cfg, req.provider or req.to)
         if (_pv.get("agent", "claude") if _pv else req.to) == "claude":
             shown_check = bash_form(req.check)
@@ -1281,7 +1286,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 shown_note = SELFCHECK_BASH_FORM
     selfcheck = (REVIEW_FINISH if reviewer
                  else req.finish_note if req.finish_note
-                 else (SELFCHECK_CMD_READ_SLIM if slim else SELFCHECK_CMD_READ).format(check=req.check)
+                 else (SELFCHECK_CMD_READ_SLIM if slim else SELFCHECK_CMD_READ).format(check=shown_check)
                  if req.check and req.mode == "read"            # #735: ccx runs it and decides by it; skipping it is not partial
                  else (SELFCHECK_CMD_SLIM if slim else SELFCHECK_CMD).format(check=shown_check) + shown_note if req.check
                  else SELFCHECK_SLIM if slim
@@ -1400,6 +1405,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
            if req.max_usd is not None else {}),
         "mode_source": req.mode_source, "mode_why": req.mode_why, "check_cmd": req.check, "risk": req.risk,
         **({"check_not_run": req.check_not_run} if req.check_not_run else {}),
+        **({"check_origin": req.check_origin} if req.check or req.check_not_run else {}),
+        **({"check_spec": req.check_spec} if req.check_origin == plan_check.PLAN and req.check_spec is not None
+           else {}),
         "namecheck_mode": req.namecheck,
         **({"brief_warnings": req.brief_warnings} if req.brief_warnings else {}),
         **({"user_task": req.user_task} if req.user_task is not None and
@@ -2045,7 +2053,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 retry_tail = chk.get("retry_tail", chk["tail"])
                 # #856: the retry shows the check in the spelling the first prompt used (shown_check is req.check unless a
                 # Claude write run on Windows was shown the slash form); Codex and a check that is not req.check keep theirs
-                shown = shown_check if (cli == "claude" and chk["cmd"] == req.check) else chk["cmd"]
+                shown = (shown_check if chk["cmd"] == req.check and (cli == "claude" or shown_check != req.check)
+                         else chk["cmd"])
                 summary = f"you said done, but `{shown}` failed (exit {chk['exit']}):\n{retry_tail[-400:]}"
                 nxt = plan[i + 1]
                 if insensitive_retry and only_baseline(chk):
@@ -2323,6 +2332,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               + (REVIEW_LINE if req.finish_note else ""),
                               resume_run=run_id, caller=req.caller, cwd=req.cwd, review="on", risk=req.risk,
                               review_round=req.review_round + 1, check=req.check, fallback=False, task=req.task,
+                              check_not_run=req.check_not_run, check_origin=req.check_origin,
+                              check_spec=req.check_spec,
                               escalate=req.escalate,       # #1058: --no-escalate holds for the fix round too
                               # #1068: so do the settings that decide what the sub-agent may start and spend. `parallel`
                               # is left out on purpose: it only adds "use sub-agents for the parts" to a brief
