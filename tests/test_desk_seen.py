@@ -559,3 +559,21 @@ def test_seen_with_no_record_and_two_projects_keeps_only_the_unlisted_ones_new(t
     after = changes(capsys)
     assert after["baseline"] == "ok"
     assert sorted(c["run_id"] for c in after["changes"]) == ["b10", "b7", "b8", "b9"]
+
+
+def test_seen_on_a_project_with_nothing_to_list_still_starts_its_position(tmp_path, hub, capsys):
+    """An empty list because there is nothing (not because the page is past the end) still writes the position (now),
+    so the first run that comes after counts as new."""
+    _run(hub, tmp_path / "b", "other", ts=time.time() - 100)
+    (tmp_path / "a" / ".git").mkdir(parents=True)
+    out = changes(capsys, "--project", str(tmp_path / "a"), "--seen")
+    assert out["baseline"] == "none" and out["total"] == 0 and out["changes"] == [] and out["marked"] is True
+    _run(hub, tmp_path / "a", "fresh", ts=time.time() + 5)
+    after = changes(capsys, "--project", str(tmp_path / "a"))
+    assert after["baseline"] == "ok" and [(c["run_id"], c["what"]) for c in after["changes"]] == [("fresh", ["new"])]
+
+
+def test_the_note_of_an_unwritten_seen_says_so(tmp_path, hub, capsys):
+    _eleven(hub, tmp_path)
+    out = changes(capsys, "--offset", "50", "--seen")
+    assert out["marked"] is False and "nothing was listed, so nothing was written" in out["note"]
