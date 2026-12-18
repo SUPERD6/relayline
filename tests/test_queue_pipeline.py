@@ -41,7 +41,9 @@ class QEnv(AdapterEnv):
 class TestPlan(QEnv):
     def test_task_split_pieces_with_a_forward_dependency(self):
         # "wire" names "disk", which comes later in the file: it used to be dropped, so wire ran first
-        check = checked_output(self.env)
+        checked_output(self.env)
+        check = {"file_exists": "output.json"}   # #1341: a plan check runs only as a file check or a listed command;
+        #                                          #1339: a write piece needs one to release what waits on it
         out = self.plan({"pieces": [
             {"id": "wire", "title": "wire it in", "minutes": 5, "depends_on": ["disk"], "files": ["loader.py"],
              "check": check},

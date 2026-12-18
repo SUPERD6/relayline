@@ -104,7 +104,9 @@ class TestRejectedRunHoldsTheQueue(RejectEnv):
 
     def test_a_piece_sharing_a_file_waits(self):
         plan = self.work / "plan.json"
-        piece = {"id": "a", "title": "first", "files": ["x.py"], "check": checked_output(self.env)}
+        checked_output(self.env)
+        # #1341 + #1339: a file check (a plan command would not run), so the first piece is done, not unverified
+        piece = {"id": "a", "title": "first", "files": ["x.py"], "check": {"file_exists": "output.json"}}
         plan.write_text(json.dumps({"pieces": [piece]}), encoding="utf-8")
         self.q("add", "--plan", str(plan))
         self.q("run", "--once")
