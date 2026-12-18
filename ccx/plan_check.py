@@ -135,6 +135,10 @@ def resolve(raw, cfg: dict, came: str = _FROM_PLAN, fix: str = _FIX_PLAN) -> tup
         spec = _spec(raw)
     except ValueError as e:
         return None, f"{e}, so nothing was run for this check"
+    if "changed_only" in spec:
+        old = _old_git()
+        if old:
+            return None, f"{old}, so nothing was run for this check"
     parts = [command(spec)] if spec else []
     if "run" in raw:
         run = raw["run"]
@@ -274,6 +278,41 @@ def command(spec: dict) -> str:
     return shlex.join([exe, "-I", here, data])
 
 
+MIN_GIT = (2, 31)            # GIT_CONFIG_COUNT / _KEY_n / _VALUE_n: older git ignores them all (changes/797.md)
+_VERSIONS: dict[str, tuple[int, int] | None] = {}
+
+
+def _version_of(text: str) -> tuple[int, int] | None:
+    import re
+    m = re.match(r"\s*git version (\d+)\.(\d+)", text or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def _too_old(v: tuple[int, int] | None) -> str | None:
+    if v is None:
+        return "changed_only: git's version could not be read (it needs git 2.31 or newer)"
+    if v < MIN_GIT:
+        return (f"changed_only: git older than 2.31 (found {v[0]}.{v[1]}), which ignores the settings that keep git "
+                "from starting programs the repository's config names")
+    return None
+
+
+def _old_git() -> str | None:
+    """Why a changed_only check cannot run with the git on PATH (ccx's side, before anything runs), or None."""
+    from .runners import exe_path
+    try:
+        exe = exe_path("git")
+    except OSError:
+        return "changed_only: git was not found"
+    if exe not in _VERSIONS:
+        try:
+            r = subprocess.run([exe, "version"], capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+            _VERSIONS[exe] = _version_of(r.stdout.decode("utf-8", "replace")) if r.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            _VERSIONS[exe] = None
+    return _too_old(_VERSIONS[exe])
+
+
 def env_for(log_dir: Path | None, env: dict, cmd: str = "") -> dict:
     """For a command that runs the file checks (command() above; any other check's environment is left as it is): the
     check runner's environment with CCX_CHECK_GIT (git's absolute path on Windows, found on PATH and never in the
@@ -301,25 +340,25 @@ def _run_git(args: list[str], env: dict | None = None) -> tuple[int, str]:
         return 127, ""          # a bare `git` would be looked for in the project folder first
     try:
         r = subprocess.run([exe or "git", *args], capture_output=True, stdin=subprocess.DEVNULL, env=env)
+    except FileNotFoundError:
+        return 127, ""          # not there (on Linux and macOS: not on PATH)
     except OSError:
-        return 126, ""          # found, but it could not be started
+        return 126, ""          # there, but it could not be started
     return r.returncode, r.stdout.decode("utf-8", "replace")
 
 
 def _filter_names() -> list[str]:
     """The filter drivers git starts a program for that the repository's own config (local or worktree, includes
-    counted) sets. git before 2.26 has no --show-scope: then every filter git can read, your global ones too (a
-    changed file is then read without them, which can only add to the changed files)."""
+    counted) sets. RuntimeError when git cannot list them (every git from 2.31 has --show-scope)."""
     rc, text = _run_git(["config", "--show-scope", "--get-regexp", r"^filter\."])
-    scoped = rc == 0
     if rc not in (0, 1):                     # 1: no filter at all
-        rc, text = _run_git(["config", "--get-regexp", r"^filter\."])
+        raise RuntimeError("git could not list its filter settings")
     names: list[str] = []
     for line in text.splitlines() if rc == 0 else []:
-        scope, key = line.partition("\t")[::2] if scoped else ("", line)
+        scope, key = line.partition("\t")[::2]
         key = key.split(" ", 1)[0]
         name = key[len("filter."):key.rfind(".")] if key.startswith("filter.") else ""
-        if name and (not scoped or scope in ("local", "worktree")) and name not in names:
+        if name and scope in ("local", "worktree") and name not in names:
             names.append(name)
     return names
 
@@ -331,8 +370,9 @@ def _quiet_env(env: dict, no_hooks: str) -> dict:
     left out. What is switched off:
 
       * core.fsmonitor=false (a program the config names, started while git lists files),
-      * core.hooksPath = an empty folder, and GIT_OPTIONAL_LOCKS=0 (git does not write a refreshed index), so
-        post-index-change and any other hook does not run,
+      * core.hooksPath = an empty folder, so post-index-change and any other hook does not run (measured: a
+        post-index-change hook ran without it); GIT_OPTIONAL_LOCKS=0 is set too, as readguard sets it (not
+        measured on its own here),
       * filter.<name>.clean / .smudge / .process emptied and .required=false for each filter in _filter_names,
       * diff.submodule=short, and the diff itself takes --ignore-submodules=dirty, --no-ext-diff and --no-textconv
         (no process in a submodule, no external diff, no textconv),
@@ -374,9 +414,22 @@ def _start() -> tuple[str, set[str]]:
 
 
 def _changed() -> tuple[list[str] | None, str]:
-    """The files changed since the start, relative to here (None and why when git cannot say)."""
-    with tempfile.TemporaryDirectory(prefix="ccx-no-hooks-") as d:
-        return _changed_with(_quiet_env(dict(os.environ), Path(d).as_posix()))
+    """The files changed since the start, relative to here (None and why when git cannot say). git older than 2.31
+    ignores the settings _quiet_env gives (GIT_CONFIG_*): then nothing else is asked of it. ccx's side says so before
+    the check runs (resolve: not verified); here, in the check itself, the check fails."""
+    rc, text = _run_git(["version"])
+    if rc == 127:
+        return None, "git was not found (ccx gives its path as CCX_CHECK_GIT)"
+    old = _too_old(_version_of(text) if rc == 0 else None)
+    if old:
+        return None, old.removeprefix("changed_only: ")
+    try:
+        with tempfile.TemporaryDirectory(prefix="ccx-no-hooks-") as d:
+            return _changed_with(_quiet_env(dict(os.environ), Path(d).as_posix()))
+    except RuntimeError as e:
+        return None, str(e)
+    except OSError as e:
+        return None, f"no temporary folder for an empty hooks folder ({e})"
 
 
 def _changed_with(env: dict) -> tuple[list[str] | None, str]:
