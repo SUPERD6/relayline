@@ -25,4 +25,6 @@ if mode == "quota":
 res = {"status": mode, "summary": f"fake example {mode}", "files_changed": [], "commands_run": [],
        "verification": "not-run", "open_questions": [], "next_step": ""}
 ev(type="usage", input=1200, cached=800, output=150)
+from fake_receipt import receipt  # noqa: E402
+res.update(receipt(stdin))
 ev(type="final", text=json.dumps(res))

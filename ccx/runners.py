@@ -234,6 +234,7 @@ class Invocation:
     last_message_file: Path | None = None
     spill_dir: Path | None = None        # where a long --settings JSON goes as a file (#585); None = always inline
     settings_file: Path | None = None    # the file ccx wrote for `--settings` (the credential guard may rewrite it)
+    receipt: dict | None = None          # task and dispatch IDs of this launch, for delegate.run
 
 
 @dataclass
@@ -261,6 +262,7 @@ class Outcome:
     # is the session's `modelUsage` totals; None when `usage` came from `result.usage` alone (no modelUsage), which a
     # resumed session must not have an earlier total subtracted from
     cumulative_from: dict | None = None
+    receipt: dict | None = None  # IDs returned over the CLI, None when there was no worker report
 
 
 # Usage is normalized to the same four buckets for every agent (billing differs per bucket):
@@ -1050,6 +1052,9 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         return Outcome(ok=False, error="stopped by `ccx stop`", kind="user_stopped"), "", ""
     try:
         from .semantic_cli import launch_argv
+        if inv.receipt:
+            from .prompts import bind_receipt
+            bind_receipt(inv, inv.receipt)
         argv = launch_argv(inv.argv)     # #713: a .cmd shim never gets an argument cmd.exe would re-interpret
     except ValueError as e:
         return Outcome(ok=False, error=f"could not start {agent} (ccx launch refused): {e}", kind="error"), "", ""
@@ -1155,6 +1160,10 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     t_err.join(timeout=5)
     so, se = "".join(out_lines), "".join(err_chunks)
     oc = PARSERS[agent](so, se, rc, inv.last_message_file)
+    if inv.receipt and oc.result is not None:
+        # Missing IDs stay missing. A receipt is never populated from the outgoing prompt.
+        reported = oc.result if isinstance(oc.result, dict) else {}
+        oc.receipt = {key: reported.get(key) for key in inv.receipt}
     oc.started_at = started_at
     if first_event:
         oc.first_event_at = first_event[0][0]

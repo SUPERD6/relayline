@@ -8,10 +8,12 @@ import os
 import sys
 
 argv = sys.argv[1:]
-sys.stdin.buffer.read()
+prompt = sys.stdin.buffer.read().decode("utf-8")
 enc = os.environ.get("FAKE_ENCODING", "utf-8")
 report = {"status": "done", "summary": "已修复回归，完整测试约 43%", "files_changed": [],
           "verification": "pytest 通过", "open_questions": ["是否涉及本次改动？"], "next_step": ""}
+from fake_receipt import receipt  # noqa: E402
+report.update(receipt(prompt))
 text = json.dumps(report, ensure_ascii=False)
 out = sys.stdout.buffer
 out.write((json.dumps({"type": "thread.started", "thread_id": "t-enc"}) + "\n").encode("ascii"))

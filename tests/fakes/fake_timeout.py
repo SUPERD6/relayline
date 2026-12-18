@@ -18,6 +18,8 @@ once = os.environ.get("FAKE_TIMEOUT_ONCE")
 if once and Path(once).exists():
     result = {"status": "done", "summary": "Recovered after timeout", "files_changed": ["a.py"],
               "commands_run": [], "verification": "not-run", "open_questions": [], "next_step": ""}
+    from fake_receipt import receipt  # noqa: E402
+    result.update(receipt(prompt))
     if agent == "codex":
         print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(result)}}))
     else:
