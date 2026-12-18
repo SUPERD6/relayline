@@ -38,7 +38,9 @@ the run's undo snapshot (CCX_CHECK_START, the path of its undo.json, which the c
 `ccx batch --merge` (experimental) the pieces share one run, so a piece's changed_only sees every piece's files.
 Renames count as two paths (the old one and the new one). git is started by the absolute path ccx found on PATH
 (CCX_CHECK_GIT, set by the check runner), never by a bare name that Windows would look for in the project folder
-first. A piece `ccx q accept` finds already in the branch has no changed_only verdict: there is nothing to compare,
+first, with the settings in _quiet_env (fsmonitor, hooks, the repository's filters, submodules and lazy fetch
+switched off; changes inside a submodule's own folder are not counted, a new submodule commit is). A piece
+`ccx q accept` finds already in the branch has no changed_only verdict: there is nothing to compare,
 so its check is not run and the row says so. The sub-agent is shown what such a check looks at (describe), not the
 command line ccx runs for it."""
 from __future__ import annotations
@@ -51,6 +53,7 @@ import os
 import shlex
 import subprocess
 import sys
+import tempfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 KEYS = ("run", "file_exists", "file_contains", "changed_only")
@@ -292,46 +295,68 @@ def env_for(log_dir: Path | None, env: dict, cmd: str = "") -> dict:
 
 # ---- below: what the check process itself runs (standard library only; nothing from ccx is imported) ----
 
-def _run_git(args: list[str]) -> tuple[int, str]:
+def _run_git(args: list[str], env: dict | None = None) -> tuple[int, str]:
     exe = os.environ.get("CCX_CHECK_GIT") or ""
     if os.name == "nt" and not (os.path.isabs(exe) and os.path.isfile(exe)):
         return 127, ""          # a bare `git` would be looked for in the project folder first
     try:
-        r = subprocess.run([exe or "git", *args], capture_output=True, stdin=subprocess.DEVNULL)
+        r = subprocess.run([exe or "git", *args], capture_output=True, stdin=subprocess.DEVNULL, env=env)
     except OSError:
-        return 127, ""
+        return 126, ""          # found, but it could not be started
     return r.returncode, r.stdout.decode("utf-8", "replace")
 
 
-_QUIET: list[str] | None = None
+def _filter_names() -> list[str]:
+    """The filter drivers git starts a program for that the repository's own config (local or worktree, includes
+    counted) sets. git before 2.26 has no --show-scope: then every filter git can read, your global ones too (a
+    changed file is then read without them, which can only add to the changed files)."""
+    rc, text = _run_git(["config", "--show-scope", "--get-regexp", r"^filter\."])
+    scoped = rc == 0
+    if rc not in (0, 1):                     # 1: no filter at all
+        rc, text = _run_git(["config", "--get-regexp", r"^filter\."])
+    names: list[str] = []
+    for line in text.splitlines() if rc == 0 else []:
+        scope, key = line.partition("\t")[::2] if scoped else ("", line)
+        key = key.split(" ", 1)[0]
+        name = key[len("filter."):key.rfind(".")] if key.startswith("filter.") else ""
+        if name and (not scoped or scope in ("local", "worktree")) and name not in names:
+            names.append(name)
+    return names
 
 
-def _quiet() -> list[str]:
-    """`-c` settings that keep git from starting a program the repository's own config names while it lists and
-    compares files: fsmonitor off, and every filter driver set in the repository's (or its worktree's) config
-    emptied, so a changed file is read as it is (a filter in your own global config still applies). Reading the
-    config starts nothing. Hooks do not run for rev-parse, diff and ls-files; --no-ext-diff and --no-textconv go on
-    the diff itself."""
-    global _QUIET
-    if _QUIET is None:
-        out = ["-c", "core.fsmonitor=false"]
-        rc, text = _run_git(["config", "--show-scope", "--get-regexp", r"^filter\."])
-        names: list[str] = []
-        for line in text.splitlines() if rc == 0 else []:
-            scope, _, rest = line.partition("\t")
-            key = rest.split(" ", 1)[0]
-            name = key[len("filter."):key.rfind(".")] if key.startswith("filter.") else ""
-            if scope in ("local", "worktree") and name and name not in names:
-                names.append(name)
-        for name in names:
-            out += [x for k in ("clean", "smudge", "process") for x in ("-c", f"filter.{name}.{k}=")]
-            out += ["-c", f"filter.{name}.required=false"]
-        _QUIET = out
-    return _QUIET
+def _quiet_env(env: dict, no_hooks: str) -> dict:
+    """The environment git runs in for the file checks. Its settings go as GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n /
+    GIT_CONFIG_VALUE_n, which git reads after the repository's config (the same way as ccx/readguard.py
+    git_guard_env), never as `-c` (a filter name may hold "="); GIT_CONFIG_PARAMETERS, which would outrank them, is
+    left out. What is switched off:
 
+      * core.fsmonitor=false (a program the config names, started while git lists files),
+      * core.hooksPath = an empty folder, and GIT_OPTIONAL_LOCKS=0 (git does not write a refreshed index), so
+        post-index-change and any other hook does not run,
+      * filter.<name>.clean / .smudge / .process emptied and .required=false for each filter in _filter_names,
+      * diff.submodule=short, and the diff itself takes --ignore-submodules=dirty, --no-ext-diff and --no-textconv
+        (no process in a submodule, no external diff, no textconv),
+      * GIT_NO_LAZY_FETCH=1 and GIT_ALLOW_PROTOCOL=none: a partial clone does not fetch a missing object (which would
+        run remote.<name>.uploadpack, core.sshCommand, core.gitProxy).
 
-def _git(*args: str) -> tuple[int, str]:
-    return _run_git([*_quiet(), *args])
+    Not covered: a sub-agent that can write `.git` can still change what git reads there in ways not listed here
+    (objects, refs, other settings), so changed_only may then be wrong, as any check run in a tree the agent
+    controls may be. A filter in the repository's config is emptied even when it is git-lfs (`git lfs install
+    --local`): an LFS file whose times changed may then count as changed, so changed_only is stricter there."""
+    out = {k: v for k, v in env.items() if k.upper() != "GIT_CONFIG_PARAMETERS"}
+    pairs = [("core.fsmonitor", "false"), ("core.hooksPath", no_hooks), ("diff.submodule", "short")]
+    for name in _filter_names():
+        pairs += [(f"filter.{name}.{k}", "") for k in ("clean", "smudge", "process")]
+        pairs.append((f"filter.{name}.required", "false"))
+    try:
+        have = max(0, int(str(out.get("GIT_CONFIG_COUNT", "0")).strip() or 0))
+    except ValueError:
+        have = 0
+    out.update({"GIT_CONFIG_COUNT": str(have + len(pairs)), "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1",
+                "GIT_ALLOW_PROTOCOL": "none"})
+    for n, (key, value) in enumerate(pairs, start=have):
+        out[f"GIT_CONFIG_KEY_{n}"], out[f"GIT_CONFIG_VALUE_{n}"] = key, value
+    return out
 
 
 def _start() -> tuple[str, set[str]]:
@@ -350,19 +375,27 @@ def _start() -> tuple[str, set[str]]:
 
 def _changed() -> tuple[list[str] | None, str]:
     """The files changed since the start, relative to here (None and why when git cannot say)."""
+    with tempfile.TemporaryDirectory(prefix="ccx-no-hooks-") as d:
+        return _changed_with(_quiet_env(dict(os.environ), Path(d).as_posix()))
+
+
+def _changed_with(env: dict) -> tuple[list[str] | None, str]:
     base, before = _start()
-    rc, prefix = _git("rev-parse", "--show-prefix")
+    rc, prefix = _run_git(["rev-parse", "--show-prefix"], env)
     if rc == 127:
         return None, "git was not found (ccx gives its path as CCX_CHECK_GIT)"
+    if rc == 126:
+        return None, "git could not be started"
     if rc != 0:
         return None, "not in a git repository"
     prefix = prefix.strip()
-    rc, diff = _git("-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", "--no-ext-diff",
-                    "--no-textconv", "--relative", "-z", base, "--", ".", ":(exclude).ccx")
+    rc, diff = _run_git(["-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", "--no-ext-diff",
+                         "--no-textconv", "--ignore-submodules=dirty", "--relative", "-z", base, "--", ".",
+                         ":(exclude).ccx"], env)
     if rc != 0:
         return None, f"git could not compare with {base}"
-    rc, new = _git("-c", "core.quotepath=off", "ls-files", "-z", "--others", "--exclude-standard", "--", ".",
-                   ":(exclude).ccx")
+    rc, new = _run_git(["-c", "core.quotepath=off", "ls-files", "-z", "--others", "--exclude-standard", "--", ".",
+                        ":(exclude).ccx"], env)
     if rc != 0:
         return None, "git could not list the new files"
     old = {x[len(prefix):] for x in before if x.startswith(prefix)}
