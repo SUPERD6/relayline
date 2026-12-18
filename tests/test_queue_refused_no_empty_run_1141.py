@@ -14,13 +14,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from test_adapters import AdapterEnv  # noqa: E402
+from test_queue_pipeline import checked_output  # noqa: E402
 
 LUNA, SOL = "gpt-6-luna", "gpt-6.1-sol"
 
 
 class Base(AdapterEnv):
-    def add(self):
-        return self.j("q", "add", "fix state", "--brief", "fix state.txt", "--minutes", "5", "--to", "codex")
+    def add(self, *args):
+        return self.j("q", "add", "fix state", "--brief", "fix state.txt", "--minutes", "5", "--to", "codex", *args)
 
     def run_dirs(self):
         runs = self.hub / "ccx" / "runs"
@@ -67,7 +68,7 @@ class TestRefusedByTheList(Base):
 
     def test_a_model_in_the_list_runs_as_before(self):
         self.j("config", "set", "security.allowed_models", f"codex:{LUNA}")
-        item = self.add()
+        item = self.add("--check", checked_output(self.env))
         out = self.j("q", "run", "--max", "1", "--from", "claude")
         res = out["results"][0]
         self.assertEqual(res["status"], "done", res)

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .. import lanes, ledger, printed, queue as wq, resources
 from ..assessment import assess
+from ..verdicts import unverified_write
 from ..config import load_config, paths
 from ..delegate import Request, compact, run, verify
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
@@ -180,6 +181,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             there = already_in(root, q, it)
             if there:
                 row += f"; {there}"
+        elif st == "unverified":
+            row += f" next: ccx q accept {i}"
         elif st == "todo" and i in on_rejected:
             row += f" blocked: {','.join(on_rejected[i])} judged wrong (see its line)"
         elif unm and it.get("verdict") is None and i not in loose:
@@ -237,9 +240,8 @@ def _settle(rec: dict) -> tuple[str, str | None]:
     """(status, why) a finished run gives its item; why only when the status alone does not say it. `q run` writes
     this and `q resume` asks it about a run that was cut off before it was written back, so both agree.
     #1134: a check that failed or tested nothing, or a review that found issues, fails the item whether the run's
-    kind says so or only assessment.assess does. No check, no review, a weak or self-written check stay done as
-    before: the queue asks for no evidence (`q accept` and `--gate` do). A baseline that already failed stays
-    blocked: not this run's fault, the lead settles it."""
+    kind says so or only assessment.assess does. Writes without evidence wait for manual acceptance.
+    A baseline that already failed stays blocked: not this run's fault, the lead settles it."""
     status = (rec.get("result") or {}).get("status")
     if rec.get("kind") == "needs_write":
         return "needs_write", None
@@ -252,9 +254,11 @@ def _settle(rec: dict) -> tuple[str, str | None]:
         return "blocked", None
     if status == PARTIAL:
         return "blocked", PARTIAL       # not done: nothing that waits on it may start
-    said = assess(rec)                  # only ever turns done into failed, never another status
+    said = assess(rec)
     if said["check"] in ("failed", "broken") or said["review"] == "issues":
         return "failed", None
+    if unverified_write(rec, said):
+        return "unverified", None
     return "done", None
 
 
@@ -902,8 +906,11 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     stays the done ones."""
     wq.propagate(root)
     q = wq.judged(paths(), wq.load(root))
-    out = {"results": done, "open": [i for i in q["order"] if q["items"][i]["status"] not in ("done", "failed")],
+    out = {"results": done, "open": [i for i in q["order"] if q["items"][i]["status"] not in wq.TERMINAL],
            "spent_usd": wq.spent(q), "tree": wq.tree(q)}
+    pending = [i for i in q["order"] if q["items"][i]["status"] == "unverified"]
+    if pending:
+        out["unverified"] = pending
     stuck = [i for i in q["order"] if q["items"][i]["status"] == "dep_blocked"]
     if stuck:
         # {piece: the pieces that did not finish behind it}: settle those (fix, then `ccx q done <id> --ok 1`)
@@ -919,7 +926,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         out["waiting"] = waits
         part = list(dict.fromkeys(x for w in waits for x in w.get("partial", [])))
         steps = []
-        if any(x not in w.get("partial", []) and x not in no for w in waits for x in w["on"]):
+        if any(x not in w.get("partial", []) and x not in no and x not in pending for w in waits for x in w["on"]):
             steps.append("they wait for your verdict on what they depend on: a piece on a worktree branch lands with "
                          "`ccx q accept <id>` (merge + joint check), one in the project folder with "
                          "`ccx q done <id> --ok 1`")
@@ -931,7 +938,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
                          + ("; `ccx q done` alone already releases them, so accept the branch first"
                             if first.get("worktree") else ""))
         steps += [f"{x}: {no[x]}" for x in dict.fromkeys(x for w in waits for x in w.get("rejected", []))]
-        out["next"] = "; ".join(steps) + "; then `ccx q run` again"
+        out["next"] = "; ".join([*steps, "then `ccx q run` again"])
     waited_on = {x for w in waits for x in w["on"]}
     loose = [u for u in wq.unmerged(q) if u["id"] not in waited_on]
     if loose:
@@ -954,6 +961,9 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     if back:
         # resumed = same session; fresh = started again; decide = needs you; finished = it had finished already
         out["restored"] = back
+    if pending:
+        action = "review the unverified work, then `ccx q accept " + " ".join(pending) + "`"
+        out["next"] = action + ("; " + out["next"] if out.get("next") else "")
     if stop and stop.get("stopped") == "backpressure" and not out["open"]:
         out["backpressure"] = {"kind": stop["kind"], "run": stop.get("run")}
         stop = None
@@ -985,7 +995,8 @@ def _run(a, root: Path) -> int:
     try:
         (wq.qdir(root) / LAST).write_text(json.dumps(
             {"ended": time.time(), "code": code, "stopped": out.get("stopped"), "kind": out.get("kind"),
-             "open": out.get("open"), "ask": out.get("ask")}, ensure_ascii=False), encoding="utf-8")
+             "open": out.get("open"), "ask": out.get("ask"),
+             **({"unverified": out["unverified"]} if out.get("unverified") else {})}, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
     _out(out)
@@ -1078,7 +1089,8 @@ def register(sub) -> None:
     dn.add_argument("id", nargs="+", help="piece id(s), q1 or 1; several with --ok 1 need evidence for each")
     dn.add_argument("--ok", type=int, choices=[0, 1], required=True, help="1 = right, 0 = wrong")
     dn.add_argument("--note", action="append", help='why (repeat; with several ids, one each: "q1: what you checked")')
-    hlp = ("experimental: land finished worktree pieces: merge each branch in dependency order, run the joint check "
+    hlp = ("experimental: manually accept named unverified pieces or land finished worktree pieces: "
+           "merge each branch in dependency order, run the joint check "
            "after each merge, roll that merge back if it fails (never pushes)")
     ac = qs.add_parser("accept", help=hlp, description=hlp)
     ac.add_argument("ids", nargs="*", help="piece ids (q1 or 1)")

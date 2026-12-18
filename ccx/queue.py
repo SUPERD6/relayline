@@ -4,7 +4,7 @@ Stored in <project>/.ccx/queue/queue.jsonl as append-only events (add / update),
 agent (or the next lead) sees the same state. Each item: id, parent, title, brief, deps, kind, minutes, mode,
 check, to/model (optional pins), status, run (last ccx run id), owner agent, cost, summary, depth.
 
-status: todo -> doing -> done | failed | blocked | needs_write | split (waits for its children) ; review is set by
+status: todo -> doing -> done | unverified | failed | blocked | needs_write | split (waits for its children) ; review is set by
 the lead's verdict through `ccx q done`. A run that reports status partial leaves its item blocked with
 why "partial" (not done). Ready = todo with every dependency done (and accepted by the lead when the
 dependency's work is in a worktree, or under `q run --gate`). A todo item whose dependency did not finish (failed,
@@ -28,7 +28,7 @@ from pathlib import Path
 
 MAX_DEPTH = 3
 SPLIT = "SPLIT"
-TERMINAL = ("done", "failed")
+TERMINAL = ("done", "failed", "unverified")  # execution ended; only accepted() can release dependencies
 
 
 def qdir(root: Path) -> Path:
@@ -344,7 +344,7 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
         o = q["items"][j]
         st = o["status"]
         if overlaps(it, o):
-            if (st == "doing" or (st == "done" and not accepted(o, gate, q)) or (before and st == "todo")
+            if (st in ("doing", "unverified") or (st == "done" and not accepted(o, gate, q)) or (before and st == "todo")
                     or (st == "blocked" and o.get("why") == "partial")):
                 out.append(j)
         elif (st == "doing" or (before and st == "todo")) and shared_uses(it, o, q.get("root")):
@@ -535,10 +535,10 @@ def waiting(q: dict, gate: bool = False) -> list[dict]:
     for i in q["order"]:
         it = items[i]
         deps = [items.get(d, {}) for d in it.get("deps", [])]
-        if it["status"] != "todo" or not all(d.get("status") == "done" for d in deps):
+        if it["status"] != "todo" or not all(d.get("status") in ("done", "unverified") for d in deps):
             continue
         on = [x for d in deps for x in _unaccepted(d, gate, q)]
-        on += [items[j] for j in held_by(q, it, gate) if items[j]["status"] in ("done", "blocked")]
+        on += [items[j] for j in held_by(q, it, gate) if items[j]["status"] in ("done", "blocked", "unverified")]
         on += [items[j] for j in rejected_behind(q, i)]
         if not on:
             continue
@@ -839,11 +839,15 @@ def unfinished_line(root: Path) -> str:
     """For the session-start hook: one line when this project's queue has open work, else ''."""
     q = load(root)
     open_ = [it for it in q["items"].values() if it["status"] not in TERMINAL + ("split",)]
-    if not open_:
+    pending = [i for i in q["order"] if q["items"][i]["status"] == "unverified"]
+    if not open_ and not pending:
         return ""
     from .config import paths
     from .lang import say
     go = ready(q)
     if go and _maybe_rejected(paths(), q):        # #1224; a session start reads no more than that when nothing was
         go = ready(judged(paths(), q))
-    return say("hint_queue", n=len(open_), r=len(go))
+    hint = say("hint_queue", n=len(open_), r=len(go)) if open_ else ""
+    if pending:
+        hint = (hint + " " + say("hint_queue_unverified", n=len(pending), ids=" ".join(pending))).strip()
+    return hint

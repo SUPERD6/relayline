@@ -2,6 +2,7 @@
 import json
 
 from test_adapters import AdapterEnv
+from test_queue_pipeline import checked_output
 
 
 class TestQueue(AdapterEnv):
@@ -9,8 +10,10 @@ class TestQueue(AdapterEnv):
         return self.j("q", *args, env=env, code=code)
 
     def test_dependencies_decide_the_order(self):
-        a = self.q("add", "write the parser", "--brief", "write parse() in p.py", "--minutes", "5")
-        b = self.q("add", "test the parser", "--brief", "add tests for parse()", "--dep", a["id"], "--minutes", "5")
+        check = checked_output(self.env)
+        a = self.q("add", "write the parser", "--brief", "write parse() in p.py", "--minutes", "5", "--check", check)
+        b = self.q("add", "test the parser", "--brief", "add tests for parse()", "--dep", a["id"], "--minutes", "5",
+                   "--check", check)
         ls = self.q("ls", "--long")
         self.assertEqual(ls["ready"], [a["id"]])                          # b waits for a
         out = self.q("run")
@@ -23,8 +26,9 @@ class TestQueue(AdapterEnv):
     def test_a_piece_too_big_is_split_and_the_parent_waits(self):
         big = self.q("add", "rewrite the importer", "--brief", "BIG job: rewrite the importer", "--minutes", "30",
                      "--to", "claude")
-        parts = json.dumps([{"title": "read side", "brief": "port the reader"},
-                            {"title": "write side", "brief": "port the writer", "deps": [0]}])
+        check = checked_output(self.env)
+        parts = json.dumps([{"title": "read side", "brief": "port the reader", "check": check},
+                            {"title": "write side", "brief": "port the writer", "deps": [0], "check": check}])
         out = self.q("run", env={"FAKE_SPLIT_IF": "BIG", "FAKE_NEXT_STEP": parts})
         first = out["results"][0]
         self.assertEqual(first["id"], big["id"])
@@ -43,7 +47,7 @@ class TestQueue(AdapterEnv):
         self.assertEqual(out["stopped"], "budget reached")
 
     def test_resume_puts_interrupted_items_back(self):
-        a = self.q("add", "x", "--brief", "do x", "--minutes", "5")
+        a = self.q("add", "x", "--brief", "do x", "--minutes", "5", "--check", checked_output(self.env))
         self.q("run", env={"FAKE_STATUS": "blocked"})                     # not finished
         from ccx import queue as wq
         wq.update(self.work, a["id"], status="doing")                    # as if the machine had stopped mid-run
@@ -57,7 +61,7 @@ class TestQueue(AdapterEnv):
         from ccx import queue as wq
         wq.update(self.work, a["id"], status="doing")
         r = self.ccx("run", "--from", "claude", "--to", "claude", "--label", f"q:{a['id']}", "--new", "--no-ab",
-                     "--force", "do x")
+                     "--force", "--check", checked_output(self.env), "do x")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         n = len(self.calls())
         out = self.q("resume")

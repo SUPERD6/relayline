@@ -150,7 +150,8 @@ sub-agent. The extra requests came from the habits below.
   verified) or stopped at a conflict. Never into main without the person. Pieces under `waiting` / `unmerged`
   in `q run`'s output are those; one that ran in this checkout: `ccx q done <id> --ok 1` (several ids at once:
   `--note "<id>: what you checked"` for each without a passed check). `dep_blocked` pieces wait on one that
-  failed (`references/three-way.md`). `last_run` with `stopped: backpressure` (quota/auth): start nothing new
+  failed (`references/three-way.md`). `unverified` = a write piece finished with no passed check, review or
+  verdict of yours: what waits on it stays waiting until you read its diff and `ccx q accept <id>` (#1339). `last_run` with `stopped: backpressure` (quota/auth): start nothing new
   until it has reset.
 - **Leave `--review` at its default (auto)**; `--review on` / `--risk visible` only for risky or user-facing work
   (and for an L2 auto-merge, which needs a passed review).

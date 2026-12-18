@@ -127,6 +127,8 @@ def _state(rec, item, facts, now, beat, conflict, undone):
             return "accepted", []
         if item.get("verdict") is False:
             return "rejected", []
+        if status == "unverified":
+            return "unverified", []
         if status in ("blocked", "dep_blocked", "failed", "needs_write"):
             return "blocked", []
         return ("stale" if status == "doing" else "queued" if status in ("todo", "split") else "history"), []
@@ -148,6 +150,8 @@ def _state(rec, item, facts, now, beat, conflict, undone):
             or rec.get("kind") not in (None, "ok", "ok_self_checked")
             or _dict(rec.get("namecheck")).get("hits")):
         return "rework", ["reject"]
+    if item.get("status") == "unverified":
+        return "unverified", ["reject"] if item.get("worktree") else ["accept", "reject"]
     if item and (item.get("status") != "done" or item.get("worktree") and not item.get("merged")):
         return "blocked", ["reject"]  # do not release a dependency whose files are still on a branch
     if facts["check"] != "passed":

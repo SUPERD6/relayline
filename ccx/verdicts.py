@@ -18,6 +18,12 @@ SOFT_AFTER_H = 12.0          # a finished run nobody judged for this long, with 
 REASONS = ("unfinished", "wrong", "overreach", "other")
 
 
+def unverified_write(record: dict, facts: dict) -> bool:
+    """A reported write needs a passed check, independent review or explicit lead acceptance."""
+    return (record.get("mode") == "write" and facts["decision"] != "accepted"
+            and facts["review"] != "passed" and facts["check"] not in ("passed", "weak", "self_checked"))
+
+
 def _hard_verdict(record: dict) -> bool:
     v = record.get("verdict") or {}
     return bool(v) and not v.get("soft")

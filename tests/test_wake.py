@@ -234,6 +234,26 @@ class TestQueueWakes(Env):
         self.assertIn("not the person", t)
         self.assertNotIn("batch of pieces", self.turn())                  # shown once
 
+    def test_unverified_background_write_has_finished_and_needs_acceptance(self):
+        self.env["FAKE_WRITE"] = "a.py=x = 2"
+        self.ccx("q", "add", "w", "--brief", "change x in a.py", "--mode", "write", "--to", "codex", env=self.LEAD)
+        r = self.ccx("q", "run", "--bg", env=self.LEAD)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.said()["via"], "hook")
+        ls = json.loads(self.ccx("q", "ls", "--long").stdout)
+        self.assertNotIn("runner", ls)
+        self.assertEqual(ls["items"][0]["status"], "unverified")
+        self.assertEqual(ls["last_run"]["open"], [])
+        self.assertEqual(ls["last_run"]["unverified"], ["q1"])
+        rid = ls["items"][0]["run"]
+        show = json.loads(self.ccx("show", rid, "--any", "--wait", "1").stdout)
+        self.assertEqual(show["running"], [])
+        self.assertEqual(len(show["finished"]), 1)
+        notice = self.turn()
+        self.assertIn("unverified: q1", notice)
+        self.assertIn("ccx q accept q1", notice)
+        self.assertNotIn("still open: q1", notice)
+
     def test_a_run_in_the_foreground_sends_nothing(self):
         self.ccx("q", "add", "first", "--brief", "explain a.py", "--mode", "read", "--minutes", "30", env=self.LEAD)
         self.ccx("q", "run", env=self.LEAD)
@@ -305,6 +325,13 @@ class TestQueueLine(unittest.TestCase):
         self.assertIn("wait for the reset", self.sent[0])
         self.assertIn("has ended] it ended without a result", self.sent[1])
         self.assertIn("boom", self.sent[1])
+
+    def test_waiting_on_the_run_does_not_hide_pending_acceptance(self):
+        with wake.waiting(self.p, RID):
+            self.ended({"results": [{"id": "q1", "status": "unverified", "run": RID}], "open": []})
+        line, = self.sent
+        self.assertIn("unverified: q1", line)
+        self.assertIn("ccx q accept q1", line)
 
     def test_a_waiting_lead_is_told_only_what_its_wait_does_not_show(self):
         done = {"results": [{"id": "q1", "status": "done", "run": RID}], "open": []}

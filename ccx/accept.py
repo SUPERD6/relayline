@@ -7,6 +7,7 @@ fails, or when somebody switched the project or committed meanwhile (#1112). A m
 done <id> --ok 1` would (its run gets the lead's verdict, what waited on it is released) and the merge goes into the
 ledger (`q_accept` rows, runs/<run>/merge.json).
 
+An explicitly named unverified piece gets a manual verdict here, without a merge if already in the project.
 Refused, each with why: a piece that is not done (running, failed, no_changes, review_failed, blocked, still
 todo), whose review is still running, whose work is not on a branch, that is not verified (no passed check, no
 passed review, no verdict of yours, and no --check here), whose run was said to be wrong or that builds on such a
@@ -117,7 +118,7 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     if st == "failed":
         kind = (rec or {}).get("kind")
         return FAILED_WHY.get(kind, f"it failed ({kind or 'failed'})")
-    if st != "done":
+    if st not in ("done", "unverified"):
         return f"it is {st}, not done"
     if it.get("merged"):
         there = already_in(root, q, it) if it.get("rejected") else ""
@@ -129,7 +130,7 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     if behind:
         return (f"it builds on {', '.join(behind)}, judged wrong: settle {'that' if len(behind) == 1 else 'those'} "
                 "first (`ccx q ls` says how)")
-    if not it.get("worktree"):
+    if not it.get("worktree") and st != "unverified":
         if it.get("verdict") is True:
             return "already accepted"
         return f"its work is already in the project folder (no branch to merge): `ccx q done {it['id']} --ok 1`"
@@ -146,11 +147,6 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         return "its run is still running"
     if review_running(p, now["run_id"]):
         return "its review is still running: wait for it"
-    if not Path(it["worktree"]).exists() or autonomy._git(Path(it["worktree"]), "rev-parse", "HEAD")[0] != 0:
-        return f"its worktree is gone ({it['worktree']})"
-    branch, why = autonomy.run_branch(p, rec, Path(it["worktree"]), rec["run_id"])   # #384: what accept merges
-    if not branch:
-        return off_branch(p, it, why)
     said = assess(now)
     if said["decision"] != "accepted" and (said["check"] in ("failed", "broken") or said["review"] == "issues"):
         # #1134: a piece left `done` while its run's check failed or its review found issues (an item settled before
@@ -158,8 +154,16 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         return (f"its run's check {said['check']}" if said["check"] in ("failed", "broken") else
                 "its run's review found issues") + (f": fix it (`ccx resume {now['run_id']}`), or verify it ok "
                                                     f"first (`ccx verify {now['run_id']} --ok 1`)")
-    if not joint and not (evidence(now) and (said["decision"] == "accepted" or said["review"] == "passed"
-                                             or said["check"] in ("passed", "self_checked", "weak"))):
+    if not it.get("worktree"):
+        return None  # explicitly named unverified piece, already in the project
+    if not Path(it["worktree"]).exists() or autonomy._git(Path(it["worktree"]), "rev-parse", "HEAD")[0] != 0:
+        return f"its worktree is gone ({it['worktree']})"
+    branch, why = autonomy.run_branch(p, rec, Path(it["worktree"]), rec["run_id"])   # #384: what accept merges
+    if not branch:
+        return off_branch(p, it, why)
+    passed = (said["decision"] == "accepted" or said["review"] == "passed"
+              or said["check"] in ("passed", "self_checked", "weak"))
+    if st != "unverified" and not joint and not (passed and evidence(now)):
         # #1134: evidence() as before, and assessment.assess must say so too (a check it cannot read is none).
         # A self-written or edited check stays evidence here, as before: an ordinary run
         return ("not verified: no check passed, no review passed and no verdict of yours; look at the diff and "
@@ -572,16 +576,17 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                                                   f"(`ccx q accept {' '.join(sorted(missing))} {i}`)"})
     out["into"] = target
     stop = None
+    merging = any(items[i].get("worktree") for i in order)
     if order:
         if busy:                                     # a dry run's look (#1212); a real accept never gets here busy
             stop = busy
-        elif not target:
+        elif merging and not target:
             stop = "the project is not on a branch: check out a working branch first"
-        elif not into_protected and autonomy.protected(root, ref.removeprefix("refs/heads/"),
+        elif merging and not into_protected and autonomy.protected(root, ref.removeprefix("refs/heads/"),
                                                        autonomy.settings(cfg)["protected"]):
             stop = (f"{target} is protected: merging into it goes to the person; check out a working branch, "
                     "or add --into-protected once the person said yes")
-        elif autonomy._git(root, "status", "--porcelain", "--untracked-files=no")[1]:
+        elif merging and autonomy._git(root, "status", "--porcelain", "--untracked-files=no")[1]:
             stop = "the project has uncommitted changes: commit or stash them first"
         else:
             w = _writer_here(p, q, root)
@@ -592,8 +597,16 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         order = []
     plan, lost = [], set()
     for i in list(order):
-        branch, why = piece_branch(p, items[i])
         held = sorted(_upstream(q, i) & lost)
+        if not items[i].get("worktree"):
+            if held:
+                lost.add(i)
+                order.remove(i)
+                out["refused"].append({"id": i, "why": f"it waits on {', '.join(held)}, which cannot land now"})
+                continue
+            plan.append({"id": i, "run": items[i]["run"], "check": check, **_assessment(p, items[i])})
+            continue
+        branch, why = piece_branch(p, items[i])
         if branch and not held:
             plan.append({"id": i, "run": items[i].get("run"), "branch": branch,
                          **_check_of(cut if cut and cut["id"] == i else None, check, items[i].get("check")),
@@ -630,6 +643,17 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             out.setdefault("skipped", []).append({"id": i, "why": f"it waits on {', '.join(held)}, which did not "
                                                                     "land"})
             not_landed.add(i)
+            continue
+        if not it.get("worktree"):
+            from .verdicts import verify
+            chk = run_check(check, root, timeout) if check else None
+            if chk and not chk["passed"]:
+                out.setdefault("failed", []).append({"id": i, "why": "project check failed", "check": chk})
+                not_landed.add(i)
+                continue
+            verify(p, it["run"], True, "ccx q accept: manually accepted in the project folder")
+            wq.update(root, i, status="done", verdict=True)
+            out["accepted"].append({"id": i, "run": it["run"], "check": chk})
             continue
         again = cut if cut and cut["id"] == i else None
         row = _land(p, root, it, step, target, ref, tip, autonomy.settings(cfg)["protected"], timeout, again)
@@ -1087,7 +1111,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
             verify(p, it.get("latest_run") or run_id, True, note)
         except Exception:  # noqa: BLE001   the merge stands; a verdict that could not be written is not a reason
             pass
-    wq.update(Path(root), it["id"], verdict=True, merged=head)
+    wq.update(Path(root), it["id"], status="done", verdict=True, merged=head)
     brief = {"cmd": cmd, "passed": True, "seconds": chk["seconds"]} if chk else None
     rowl = {**event, "result": "merged", "head": head, "check": brief}
     ledger.append_event(p, rowl)

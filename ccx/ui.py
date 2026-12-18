@@ -1365,7 +1365,11 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
                 # one order in the CLI (`ccx q ls`) and here: the verdict first, then the merge (`ccx q accept`)
                 pc["ctl"] = [{**_btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary"),
                               "note": "act_merge_note"}, *pc.get("ctl", [])]
-        elif st == "done" and pc.get("act") and pc["act"]["kind"] == "review":
+        elif st == "unverified" and not rec:
+            pc.update(status="review", step=STEP["verdict"],
+                      act={"kind": "review", "what": "a_review", "why": None,
+                           "buttons": [_btn("b_tree", "ccx q tree")]})
+        elif st in ("done", "unverified") and pc.get("act") and pc["act"]["kind"] == "review":
             b = pc["act"]["buttons"]
             b[0] = _btn(b[0]["label"], ["ccx", "q", "done", it["id"], "--ok", "1", "--cwd", str(root)], b[0]["style"])
             b[1] = _btn(b[1]["label"], ["ccx", "q", "done", it["id"], "--ok", "0", "--note", "{note}", "--cwd",
@@ -1701,7 +1705,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         if not q["items"]:
             continue
         last = max(float(it.get("updated") or it.get("added") or 0) for it in q["items"].values())
-        open_ = any(it["status"] not in wq.TERMINAL for it in q["items"].values())
+        open_ = any(it["status"] not in ("done", "failed") for it in q["items"].values())  # keep unverified visible
         if not open_ and last < since:
             continue
         in_queue |= {it["run"] for it in q["items"].values() if it.get("run")}
