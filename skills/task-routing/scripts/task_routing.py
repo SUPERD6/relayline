@@ -494,7 +494,12 @@ def route(b: float, pri: dict, state: dict, agents: list[str], tradeoff: str = "
         for i, x in enumerate(ladder):
             if x["agent"] != agent:
                 break                                          # those start on their own agent's ladder
-            chain = ladder[i:i + 1 + max_escalations]
+            chain = [x]
+            for y in ladder[i + 1:]:                           # an escalation is a strictly stronger rung: a sibling
+                if len(chain) > max_escalations:               # model of the same strength (#1313) is no new chance
+                    break
+                if y["theta"] > chain[-1]["theta"]:
+                    chain.append(y)
             exp_cost, fail = 0.0, 1.0
             parts = {"money": 0.0, "quota": 0.0, "time": 0.0, "minutes": 0.0}
             for y in chain:

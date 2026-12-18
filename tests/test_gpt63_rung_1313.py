@@ -1,0 +1,64 @@
+"""#1313: gpt-6.3-astra is a routing rung (so automatic picking can choose it, and an allow list that leaves only it
+still gets a pick), but not a default: the tiers stay as they were and, with no measurements, it is not ranked
+above gpt-6-astra. Fake state only; never a real CLI."""
+import importlib.util
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("task_routing", ROOT / "skills" / "task-routing" / "scripts" / "task_routing.py")
+tr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tr)
+
+MODEL = "gpt-6.3-astra"
+
+
+def rungs(pri, model):
+    return {r["effort"]: r for r in pri["rungs"] if r["agent"] == "codex" and r["model"] == model}
+
+
+class TestGpt63Rung(unittest.TestCase):
+    def setUp(self):
+        self.pri = {k: v for k, v in tr.load_priors().items() if k != "observed"}
+        self.state = {"offsets": {}, "counts": {}, "outcomes": []}
+
+    def test_is_a_priced_rung(self):
+        got = rungs(self.pri, MODEL)
+        self.assertEqual(set(got), {"xhigh", "max"})
+        for r in got.values():
+            self.assertIn(r["price"], self.pri["prices"])
+            self.assertEqual(self.pri["prices"][r["price"]]["input"], 8.0)
+
+    def test_not_ranked_above_gpt_6_astra_without_data(self):
+        new, old = rungs(self.pri, MODEL), rungs(self.pri, "gpt-6-astra")
+        order = [(r["model"], r["effort"]) for r in self.pri["rungs"]]
+        for effort in ("xhigh", "max"):
+            self.assertLessEqual(new[effort]["theta"], old[effort]["theta"])
+            self.assertLess(order.index(("gpt-6-astra", effort)), order.index((MODEL, effort)))   # climbs reach it first
+
+    def test_only_listed_model_still_gets_a_pick(self):
+        only = {**self.pri, "rungs": [r for r in self.pri["rungs"] if r["model"] == MODEL]}
+        res = tr.route(8, only, self.state, ["codex"], tradeoff="balanced")
+        self.assertTrue(res["pick"]["rung"].startswith(f"codex:{MODEL}:"))
+        for rung in res["pick"].get("escalates_to", []):
+            self.assertIn(MODEL, rung)
+
+    def test_equal_strength_sibling_is_no_escalation(self):
+        res = tr.route(10, self.pri, self.state, ["codex"])
+        rows = {r["rung"]: r for r in res["rows"]}
+        self.assertEqual(rows["codex:gpt-6-astra:xhigh"]["escalates_to"], ["codex:gpt-6-astra:max"])
+        self.assertEqual(rows[f"codex:{MODEL}:xhigh"]["escalates_to"], ["codex:gpt-6-astra:max"])
+        self.assertTrue(res["advice"].startswith("split"))          # an impossible task still says so
+
+    def test_default_tiers_do_not_name_it(self):
+        text = (ROOT / "config" / "tiers.toml").read_text(encoding="utf-8")
+        tiers = tomllib.loads(text)["tiers"]
+        for name, tier in tiers.items():
+            self.assertNotEqual(tier.get("codex", {}).get("model"), MODEL, name)
+        self.assertNotEqual(tomllib.loads(text).get("lead", {}).get("codex"), MODEL)
+
+
+if __name__ == "__main__":
+    unittest.main()
