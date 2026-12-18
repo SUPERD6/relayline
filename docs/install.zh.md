@@ -222,6 +222,7 @@ ccx handoff --from-transcript codex --to claude   # 原主导写不了（额度�
                                                   # （先用代码提取；格式认不出时交给自动选出的子智能体整理，--no-model 不用模型）
 ccx undo <run_id> [--apply] [--wrong]   # 撤回某次可写运行改动的文件（新建的挪到一边）；--wrong 同时记成做错
 ccx ask "问题"                       # 让另一个模型快速给个第二意见（只读、低强度）
+                                    # [--model M [--effort E]] 指定型号，照 security.allowed_models 检查
 ccx archive [--apply] | --restore <run>   # 归档用完的子会话（结果确定时自动归档；
                                           # sessions.archive = after_run | hours | off）
 ccx batch plan.json                 # 互不依赖的任务并行；多个写任务自动分到不同 worktree（有未提交改动时共用项目目录：先提交）；
