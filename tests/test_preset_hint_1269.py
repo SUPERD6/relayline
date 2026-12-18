@@ -76,8 +76,9 @@ class StartHint(Env):
         root = Path(__file__).resolve().parent.parent / "skills" / "project-manager"
         for name, want in (("SKILL.md", '--check "<'), ("README.zh.md", '--check "<')):
             text = (root / name).read_text(encoding="utf-8")
-            para = text[text.index("ccx way --preset"):]
-            para = para[:para.index("没配自己的阵容" if name.endswith("zh.md") else "No lineup of their own")]
+            paras = [x for x in text.split("\n\n") if "--dry-run" in x and "ccx way --preset" in x]
+            self.assertTrue(paras, f"{name}: the lineup paragraph moved")
+            para = paras[0]
             self.assertIn(want, para, name)
 
     def test_one_written_wrong_is_left_out_quietly(self):
