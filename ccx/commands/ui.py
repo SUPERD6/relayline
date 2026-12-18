@@ -120,7 +120,7 @@ def register(sub) -> None:
     u.add_argument("--limit", type=int, default=None, help="with --changes: items per page (0 = all; "
                    f"default {desk_seen.SHOWN})")
     u.add_argument("--seen", action="store_true", help="with --changes: after the list was shown to the person, move "
-                   "this machine's last-look position to now (what is after the page just shown stays as news)")
+                   "this machine's last-look position to now (with a record of the last look, only the items listed by this call)")
     u.add_argument("--demo", action="store_true", help="the page on made-up data (same as `ccx demo`)")
     u.add_argument("--keep", action="store_true", help="with --demo: keep the demo folder after the page closes")
     u.set_defaults(fn=cmd_ui)

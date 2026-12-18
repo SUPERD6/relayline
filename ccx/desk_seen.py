@@ -225,7 +225,8 @@ def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, 
     if left:
         out["next_offset"] = end
         notes.append(f"{left} more are not listed: add `--offset {end}` to list the next page (reading does not move the "
-                     "position), and tell the person; `--seen` leaves what was not listed as news.")
+                     "position), and tell the person; " + ("`--seen` leaves what was not listed as news." if status == "ok" else
+                     "with no record of the last look `--seen` marks all of them, listed or not (#1336)."))
     if notes:
         out["note"] = " ".join(notes)
     if status == "ok" and hits and not seen:        # #1307: without it an assistant showed the list and never marked it
