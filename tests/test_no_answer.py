@@ -39,6 +39,20 @@ class TestNoAnswer(Env):
         self.assertFalse(no_answer({"summary": "", "open_questions": ["which file do you mean?"]}))
         self.assertFalse(no_answer({"summary": "", "next_step": "run the tests"}))
 
+    def test_a_word_the_task_asked_for_is_an_answer(self):
+        """#1323: "Reply with the single word ok" answered "ok" and was judged no_answer."""
+        r = self.ccx("run", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--mode", "read",
+                     "--no-fallback", "--no-escalate", "--review", "off", "Reply with the single word ok",
+                     env={"FAKE_SUMMARY": "ok"})
+        out = json.loads(r.stdout)
+        self.assertTrue(out["ok"], out)
+        self.assertNotIn("kind", out)
+        self.assertEqual(r.returncode, 0)
+        from ccx.delegate import no_answer
+        self.assertFalse(no_answer({"summary": "OK."}, "Reply with the single word ok"))
+        self.assertTrue(no_answer({"summary": "ok"}, "Summarise README.md"))
+        self.assertTrue(no_answer({"summary": "ok"}, "Check the book for the token"))
+
     def test_ccx_ask_says_so_and_exits_2(self):
         r = self.ccx("ask", "--to", "codex", "What does README.md say?", env={"FAKE_SUMMARY": " "})
         out = json.loads(r.stdout)
