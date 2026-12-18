@@ -480,6 +480,12 @@ def route(b: float, pri: dict, state: dict, agents: list[str], tradeoff: str = "
                      "h50_minutes": round(h50_minutes(theta)),
                      "n": state["counts"].get(k, 0),
                      **({"theta_prior": r["theta_prior"], "bench": r["bench"]} if "bench" in r else {})})
+    # a rung marked `unmeasured` (#1313) takes no part in automatic picking until an outcome was recorded on it; it stays
+    # when it is all that is left for its agent (an allow list that names only it, `--model` never comes through here)
+    unmeasured = {rung_key(x) for x in pri["rungs"] if x.get("unmeasured")}
+    held_back = lambda r: r["rung"] in unmeasured and r["n"] == 0       # noqa: E731
+    has_others = {r["agent"] for r in rows if not held_back(r)}
+    rows = [r for r in rows if not (held_back(r) and r["agent"] in has_others)]
     if not rows:
         raise ValueError("no rungs available for agents " + ",".join(agents))
 
@@ -494,7 +500,13 @@ def route(b: float, pri: dict, state: dict, agents: list[str], tradeoff: str = "
         for i, x in enumerate(ladder):
             if x["agent"] != agent:
                 break                                          # those start on their own agent's ladder
-            chain = ladder[i:i + 1 + max_escalations]
+            chain = [x]
+            tail = sorted(ladder[i + 1:], key=lambda y: (y["theta"], y["rung"].split(":")[1] != x["rung"].split(":")[1]))
+            for y in tail:                                     # on equal strength the same model comes first; an escalation is a strictly stronger rung: a sibling
+                if len(chain) > max_escalations:               # model of the same strength (#1313) is no new chance
+                    break
+                if y["theta"] > chain[-1]["theta"]:
+                    chain.append(y)
             exp_cost, fail = 0.0, 1.0
             parts = {"money": 0.0, "quota": 0.0, "time": 0.0, "minutes": 0.0}
             for y in chain:

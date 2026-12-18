@@ -30,4 +30,5 @@ SOFTWARE.
 
 | what was borrowed | orca file @ commit 6cbfdd4 | ccx file | copied or idea only |
 | --- | --- | --- | --- |
+| Report a stop only on confirmed process exit, else stop_unknown; abandon without killing | [docs/site/content/docs/cli/orchestration.mdx](https://github.com/stablyai/orca/blob/6cbfdd4/docs/site/content/docs/cli/orchestration.mdx) | ccx/stop.py, ccx/commands/delegation.py | idea only |
 | Dispatch circuit breaker: stop dispatching after 3 failures (the constant 3; ccx also fences manual retries) | [src/main/runtime/orchestration/db/dispatch-context/dispatch-circuit-breaker.ts](https://github.com/stablyai/orca/blob/6cbfdd4/src/main/runtime/orchestration/db/dispatch-context/dispatch-circuit-breaker.ts) | config/tiers.toml, ccx/queue.py, ccx/commands/workqueue.py | copied constant, ccx logic |
