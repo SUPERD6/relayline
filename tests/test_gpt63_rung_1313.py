@@ -81,6 +81,38 @@ class TestGpt63Rung(unittest.TestCase):
             from ccx.config import Paths
             self.assertNotEqual(learn.substitute(Paths(Path(d)), "codex", "gpt-6.1-sol", "xhigh")[0], MODEL)
 
+    def test_climbs_and_swaps_equal_main_for_the_old_rungs(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from ccx import learn
+        from ccx.config import Paths
+        with tempfile.TemporaryDirectory() as d:
+            p = Paths(Path(d))
+            self.assertEqual(learn.ladder_after(p, "codex:gpt-6-astra:xhigh", 2), ["codex:gpt-6-astra:max"])
+            self.assertEqual(learn.ladder_after(p, "codex:gpt-6.1-sol:xhigh", 2),
+                             ["codex:gpt-6-astra:xhigh", "codex:gpt-6-astra:max"])
+            self.assertEqual(learn.ladder_after(p, "codex:gpt-6-astra:max", 2), [])
+            # an explicit 6.3 start climbs on 6.3, one strictly stronger step
+            self.assertEqual(learn.ladder_after(p, f"codex:{MODEL}:xhigh", 2), [f"codex:{MODEL}:max"])
+
+    def test_swap_for_an_unavailable_model_skips_it_until_measured(self):
+        import sys
+        from unittest import mock
+        sys.path.insert(0, str(ROOT))
+        from ccx import learn
+        from ccx.config import Paths
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict("os.environ", {"TASK_ROUTING_HOME": d}):
+            p = Paths(Path(d))
+            t = learn.module(p, "routing")
+            st = t.load_state()
+            t.mark_unavailable(st, "codex", "gpt-6-astra")
+            t.save_state(st)
+            self.assertEqual(learn.substitute(p, "codex", "gpt-6-astra", "xhigh"), ("gpt-6.1-sol", "xhigh"))   # as on main
+            self.assertEqual(learn.substitute(p, "codex", "gpt-6-astra", "max"), ("gpt-6.1-sol", "xhigh"))
+            # only 6.3 allowed: the unmeasured rung is the last resort, at the lowest effort that is as able
+            self.assertEqual(learn.substitute(p, "codex", "gpt-6-astra", "xhigh", allow=lambda m: m == MODEL),
+                             (MODEL, "xhigh"))
+
     def test_default_tiers_do_not_name_it(self):
         text = (ROOT / "config" / "tiers.toml").read_text(encoding="utf-8")
         tiers = tomllib.loads(text)["tiers"]
