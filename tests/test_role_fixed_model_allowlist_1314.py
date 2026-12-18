@@ -45,4 +45,6 @@ def test_fixed_model_with_auto_effort_is_not_refused_when_listed(monkeypatch, ca
 def test_fixed_model_not_on_the_list_is_still_refused(monkeypatch, capsys):
     _setup(monkeypatch, "codex:some-other-model")
     rc, out = _run(capsys, f"codex:{MODEL}:auto")
-    assert rc != 0 and "security.allowed_models" in json.dumps(out), (rc, out)
+    # the refusal must name the role's fixed model: only the check on the first attempt says that (the ranking pick's
+    # own refusal does not), so this fails if that check is lost
+    assert rc != 0 and "security.allowed_models" in json.dumps(out) and MODEL in json.dumps(out), (rc, out)
