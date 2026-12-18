@@ -552,7 +552,9 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
                 return None, route
         eligible = ranked["eligible"] if to == "auto" and ranked["eligible"] else agents
         from ..allowlist import predicate
-        allow = predicate(cfg)               # #1059: ccx picks among the models the list allows, not one it then refuses
+        # #1059: ccx picks among the models the list allows, not one it then refuses. #1314: not when the pick only
+        # sizes the effort for a model the person's role already fixed; the list is checked for that model when it runs
+        allow = None if spec.get("_sizing_only") else predicate(cfg)
         pick_args = (p, route["b"], eligible, tradeoff)
         pick_kw = dict(max_escalations=int(cfg["defaults"].get("max_escalations", 1)), mode=spec.get("mode"),
                        kind=spec.get("kind"), quota=spec.get("quota"), risk=spec.get("risk"))
