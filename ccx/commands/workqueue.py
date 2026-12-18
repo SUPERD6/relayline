@@ -78,6 +78,8 @@ def cmd_q(a) -> int:
             if it.get("run"):
                 verify(paths(), it.get("latest_run") or it["run"], bool(a.ok), notes[i])
             settled = {"why": None} if it.get("why") else {}     # your verdict settles why it was stuck (#1053)
+            if it["status"] == "unverified" and a.ok:
+                settled["verified_run"] = it.get("run")
             wq.update(root, i, status="done" if a.ok else "failed", verdict=bool(a.ok), **settled)
         out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
         if a.ok:
@@ -165,7 +167,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
     for i in q["order"]:
         it = q["items"][i]
         st = it["status"]
-        unm = (st == "done" and it.get("worktree") and it.get("verdict") is not True) or i in loose
+        unm = (st == "done" and it.get("worktree") and it.get("verdict") is not True) or i in loose or wq.awaiting_merge(it)
         if st == "doing":
             secs = now - float(it.get("updated") or it.get("added") or now)
         else:

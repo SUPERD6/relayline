@@ -70,6 +70,23 @@ class TestUnverified(QEnv):
         self.assertEqual(self.rec(run["run_id"])["state"], "finished")
         self.assertIn(f"ccx q accept {w}", queue.unfinished_line(self.work))
 
+    def test_verify_reject_then_approve_settles_the_project_piece(self):
+        w = self.writer()
+        dep = self.q("add", "reader", "--brief", "read a.py", "--mode", "read", "--dep", w)["id"]
+        rid = self.q("run")["results"][0]["run"]
+        for ok, status in (("0", "rejected"), ("1", "accepted")):
+            self.j("verify", rid, "--ok", ok)
+            ls = self.q("ls", "--long", "--gate")
+            self.assertEqual(ls["ready"], [dep] if ok == "1" else [])
+            self.assertEqual(ls["items"][0]["status"], "done")
+            self.assertEqual(bool(ls["items"][0].get("rejected")), ok == "0")
+            self.assertEqual(self.q("ls", "--long")["ready"], [dep] if ok == "1" else [])
+            rd = ui.Reader(Paths(self.hub))
+            rows = workbench.collect(rd, self.work, 7)[0]["tasks"]
+            self.assertEqual(next(r["status"] for r in rows if r["queue_id"] == w), status)
+            pc = ui._queue_pieces(rd, self.work, queue.load(self.work), {rid: self.rec(rid)}, {}, time.time())[0]
+            self.assertEqual(pc["status"], "done" if ok == "1" else "fail")
+
     def test_passed_check(self):
         (self.work / "check.py").write_text("from a import x\nassert x == 2\n", encoding="utf-8")
         w = self.writer("--check", "python check.py")
@@ -84,6 +101,36 @@ class TestUnverified(QEnv):
 
 
 class TestUnverifiedBranch(AcceptEnv):
+    def test_q_done_on_unverified_worktree_still_waits_for_the_merge(self):
+        self.repo()
+        w = self.piece("writer", {"a.py": "x = 2\n"}, check=None, status="unverified")
+        dep = self.q("add", "reader", "--brief", "read a.py", "--mode", "read", "--dep", w)["id"]
+        self.q("done", w, "--ok", "1")
+        self.assertEqual(self.items()[w]["status"], "done")
+        self.assertEqual(self.q("ls", "--long")["ready"], [])
+        self.assertEqual(self.accept(w)["accepted"][0]["id"], w)
+        self.assertEqual(self.q("ls", "--long")["ready"], [dep])
+
+    def test_verify_before_merge_does_not_release_a_dependent(self):
+        self.repo()
+        w = self.piece("writer", {"a.py": "x = 2\n"}, check=None, status="unverified")
+        dep = self.q("add", "reader", "--brief", "read a.py", "--mode", "read", "--dep", w)["id"]
+        rid = self.items()[w]["run"]
+        rd = ui.Reader(Paths(self.hub))
+        pc = ui._queue_pieces(rd, self.work, queue.load(self.work), {rid: self.rec(rid)}, {}, time.time())[0]
+        yes, no = pc["act"]["buttons"][:2]
+        self.assertEqual(yes["argv"][:4], ["ccx", "q", "accept", w])
+        self.assertEqual(no["argv"][:6], ["ccx", "q", "done", w, "--ok", "0"])
+        self.j("verify", rid, "--ok", "1", "--note", "read the diff")
+        self.assertEqual(self.items()[w]["status"], "done")
+        self.assertEqual(self.q("ls", "--long")["ready"], [])
+        rows = workbench.collect(ui.Reader(Paths(self.hub)), self.work, 7)[0]["tasks"]
+        self.assertEqual(next(r["status"] for r in rows if r["queue_id"] == w), "blocked")
+        pc = ui._queue_pieces(rd, self.work, queue.load(self.work), {rid: self.rec(rid)}, {}, time.time())[0]
+        self.assertEqual(pc["act"]["buttons"][0]["argv"][:4], ["ccx", "q", "accept", w])
+        self.assertEqual(self.accept(w)["accepted"][0]["id"], w)
+        self.assertEqual(self.q("ls", "--long")["ready"], [dep])
+
     def test_only_explicit_accept_lands_unverified_work(self):
         self.repo()
         w = self.piece("writer", {"a.py": "x = 2\n"}, check=None, status="unverified")

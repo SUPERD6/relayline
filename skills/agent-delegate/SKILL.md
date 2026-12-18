@@ -139,19 +139,20 @@ sub-agent. The extra requests came from the habits below.
   a queued piece's files (its undo snapshot and check would take in your edits).
 - **Pipeline: hand off, don't wait.** Hand the independent pieces off together (above), then
   `ccx show <live ids> --any --wait` (the `live` ids are in `ccx q ls`, one line a piece) hands back each one as
-  it finishes. A finished worktree piece shows `unmerged`: land it while the others run with
-  `ccx q accept <id>` (or `--all-ready`; `--dry-run` shows the plan; with no check or review evidence, read
-  the diff and give a verdict on that run first, `ccx verify <run_id> --ok 1`; not `q done --ok 1`, which releases
-  what waits before the merge). It merges in dependency order, runs the
+  it finishes. A write without a passed check, review or your verdict shows `unverified`.
+  `--all-ready` skips it. After reading the diff, name it in `ccx q accept <id>` to approve it manually
+  and land its branch, if any. Or give a verdict first with `ccx verify <run_id> --ok 1`. This releases
+  dependents in the project folder. A worktree piece still needs `ccx q accept <id>` to land before they start.
+  Land verified `unmerged` pieces while others run with `ccx q accept --all-ready` (`--dry-run` previews).
+  It merges in dependency order, runs the
   joint check after each merge (`--check "<union of the checks>"`, else the piece's own), rolls back a merge
   whose check fails or during which somebody switched the project or committed (leave the project alone while it runs;
   for `rollback_failed` do what its `warning` says),
-  and says why it refused a piece (no_changes, failed, review failed or still running, not
-  verified) or stopped at a conflict. Never into main without the person. Pieces under `waiting` / `unmerged`
+  and says why it refused a piece (no_changes, failed, review failed or still running)
+  or stopped at a conflict. Never into main without the person. Pieces under `waiting` / `unmerged`
   in `q run`'s output are those; one that ran in this checkout: `ccx q done <id> --ok 1` (several ids at once:
   `--note "<id>: what you checked"` for each without a passed check). `dep_blocked` pieces wait on one that
-  failed (`references/three-way.md`). `unverified` = a write piece finished with no passed check, review or
-  verdict of yours: what waits on it stays waiting until you read its diff and `ccx q accept <id>` (#1339). `last_run` with `stopped: backpressure` (quota/auth): start nothing new
+  failed (`references/three-way.md`). `last_run` with `stopped: backpressure` (quota/auth): start nothing new
   until it has reset.
 - **Leave `--review` at its default (auto)**; `--review on` / `--risk visible` only for risky or user-facing work
   (and for an L2 auto-merge, which needs a passed review).

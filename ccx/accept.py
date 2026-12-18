@@ -7,10 +7,10 @@ fails, or when somebody switched the project or committed meanwhile (#1112). A m
 done <id> --ok 1` would (its run gets the lead's verdict, what waited on it is released) and the merge goes into the
 ledger (`q_accept` rows, runs/<run>/merge.json).
 
-An explicitly named unverified piece gets a manual verdict here, without a merge if already in the project.
+--all-ready skips unverified pieces. Naming one in `q accept` manually accepts it and lands its branch, if any.
+Alternatively, `ccx verify <run_id> --ok 1` confirms the run first. Worktree pieces still need `q accept` to land.
 Refused, each with why: a piece that is not done (running, failed, no_changes, review_failed, blocked, still
-todo), whose review is still running, whose work is not on a branch, that is not verified (no passed check, no
-passed review, no verdict of yours, and no --check here), whose run was said to be wrong or that builds on such a
+todo), whose review is still running, whose branch is missing, whose run was said to be wrong or that builds on such a
 piece (#1224, queue.judged), or that waits on a piece not accepted. A conflict stops
 that piece (and what waits on it) and leaves the others. Never pushes. Never merges into a protected branch (main
 and the like) unless the person said yes (--into-protected). --dry-run only shows the plan."""
@@ -134,7 +134,7 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         if it.get("verdict") is True:
             return "already accepted"
         return f"its work is already in the project folder (no branch to merge): `ccx q done {it['id']} --ok 1`"
-    if it.get("verdict") is True and not cut_off and branch_landed(root, it):
+    if it.get("verdict") is True and not cut_off and not wq.awaiting_merge(it) and branch_landed(root, it):
         return "already accepted (its branch is already in the checked-out branch)"
     if rec is None:
         return f"its run record ({it.get('run')}) is missing"
@@ -651,7 +651,10 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                 out.setdefault("failed", []).append({"id": i, "why": "project check failed", "check": chk})
                 not_landed.add(i)
                 continue
-            verify(p, it["run"], True, "ccx q accept: manually accepted in the project folder")
+            try:
+                verify(p, it.get("latest_run") or it["run"], True, "ccx q accept: manually accepted in the project folder")
+            except Exception:  # As for a landed branch, the manual decision still belongs in the queue.
+                pass
             wq.update(root, i, status="done", verdict=True)
             out["accepted"].append({"id": i, "run": it["run"], "check": chk})
             continue

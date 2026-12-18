@@ -1359,6 +1359,10 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             pc.update(status="queued", act=None)
         elif st == "doing" and pc["status"] not in ("run", "decide"):
             pc["status"] = "run"
+        elif wq.awaiting_merge(it) and it.get("verdict") is True:
+            pc.update(status="review", step=STEP["verdict"],
+                      act={"kind": "review", "what": "a_review", "why": None,
+                           "buttons": [_btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary")]})
         elif st == "done" and it.get("verdict") is not None:
             pc.update(status="done" if it["verdict"] else "fail", step=STEP["done"], act=None)
             if it["verdict"] is True and _unmerged(it):
@@ -1371,10 +1375,14 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
                            "buttons": [_btn("b_tree", "ccx q tree")]})
         elif st in ("done", "unverified") and pc.get("act") and pc["act"]["kind"] == "review":
             b = pc["act"]["buttons"]
-            b[0] = _btn(b[0]["label"], ["ccx", "q", "done", it["id"], "--ok", "1", "--cwd", str(root)], b[0]["style"])
+            land = st == "unverified" and it.get("worktree") and not it.get("merged")
+            if land:
+                b[0] = _btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary")
+            else:
+                b[0] = _btn(b[0]["label"], ["ccx", "q", "done", it["id"], "--ok", "1", "--cwd", str(root)], b[0]["style"])
             b[1] = _btn(b[1]["label"], ["ccx", "q", "done", it["id"], "--ok", "0", "--note", "{note}", "--cwd",
                                         str(root)], b[1]["style"])
-            if it.get("worktree") and not it.get("merged"):     # after the verdict comes the merge: said now, too
+            if not land and it.get("worktree") and not it.get("merged"):
                 pc["act"]["then"] = f"ccx q accept {it['id']}"
         elif st == "dep_blocked":
             # waits on a piece that did not finish: the lead settles that one (`ccx q done <id> --ok 1`)

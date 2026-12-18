@@ -936,7 +936,11 @@ def _cmd_verify(a) -> int:
         return 0
     if not a.run_id:
         raise ValueError("give a run id, or --builtin <rung> --b <b> for work your own sub-agent did")
-    _out(verify(paths(), a.run_id, bool(a.ok), a.note, a.reason or ""))
+    from .. import queue
+    p = paths()
+    result = verify(p, a.run_id, bool(a.ok), a.note, a.reason or "")
+    queue.record_run_verdict(ledger.load_run(p, a.run_id))
+    _out(result)
     return 0
 
 

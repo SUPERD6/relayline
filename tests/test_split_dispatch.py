@@ -146,7 +146,7 @@ class TestThreePieces(SplitEnv):
 
 class TestLandingWithoutAPassedCheck(SplitEnv):
     """project-manager section 7, step 10 and "a piece failed" (#1203 review, rounds 1 and 2): a worktree piece with
-    no check lands by a verdict on its run, then `q accept`; a piece that failed writing nothing and was finished by
+    no check lands by explicit `q accept`; a piece that failed writing nothing and was finished by
     `ccx resume` lands once the resumed work is committed in its worktree, then `q done --ok 1` and `q accept`."""
 
     def test_unchecked_piece_and_resumed_piece_both_land(self):
@@ -157,24 +157,24 @@ class TestLandingWithoutAPassedCheck(SplitEnv):
              "brief": "Create fix.txt. FAILONCE", "check": has("fix.txt")},
             {"id": "skip", "title": "make skip.txt", "minutes": 20, "files": ["skip.txt"], "to": "claude",
              "brief": "Create skip.txt. FAILONCE", "check": has("skip.txt")},       # the counter-example, below
-            piece("after", "after.txt", deps=("fix",), to="codex")]}
+            piece("after", "after.txt", deps=("fix",), to="codex"),
+            piece("reader", "reader.txt", deps=("plain",), to="codex")]}
         r = self.ccx("config", "set", "review.mode", "off")             # no review either: nothing vouches for plain
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         ids = self.dispatch(plan)
         res = {r["id"]: r for r in self.ran["results"]}
-        self.assertEqual(res[ids["plain"]]["status"], "done")
+        self.assertEqual(res[ids["plain"]]["status"], "unverified")
         self.assertNotEqual(res[ids["fix"]]["status"], "done")
         items = self.items()
         self.assertTrue(items[ids["plain"]].get("worktree") and items[ids["fix"]].get("worktree"), items)
 
-        # no check: q accept wants evidence; a verdict on that run (not `q done`) gives it and releases nothing yet
-        refused = self.ccx("q", "accept", ids["plain"])
-        self.assertIn("not verified", refused.stdout + refused.stderr)
-        self.j("verify", items[ids["plain"]]["run"], "--ok", "1", "--note", "read the diff")
-        self.assertIsNone(self.items()[ids["plain"]].get("verdict"))
+        self.assertNotIn(ids["reader"], self.q("ls", "--long")["ready"])
+        self.assertEqual(self.q("accept", "--all-ready")["accepted"], [])
         landed = self.q("accept", ids["plain"])
         self.assertEqual([x["id"] for x in landed["accepted"]], [ids["plain"]])
         self.assertEqual((self.work / "plain.txt").read_text(encoding="utf-8"), "plain done")
+        self.assertEqual(self.q("ls", "--long")["ready"], [ids["reader"]])
+        self.assertEqual([x["id"] for x in self.q("run")["results"]], [ids["reader"]])
 
         # the failed piece: resume it with what was missing; the queue does not see the resume
         run, wt = items[ids["fix"]]["run"], Path(items[ids["fix"]]["worktree"])
