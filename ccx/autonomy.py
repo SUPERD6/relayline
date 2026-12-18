@@ -82,10 +82,12 @@ def _project_file(path: str | None) -> dict:
     if not path:
         return {}
     f = Path(path) / ".ccx" / "autonomy.toml"
+    if not f.is_file():
+        return {}
     try:
         return tomllib.loads(f.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
-        return {}
+    except (OSError, ValueError):
+        return {"level": "L0"}                 # there but unreadable or not TOML: the strictest, not "no file"
 
 
 def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, flag: str | None = None) -> dict:

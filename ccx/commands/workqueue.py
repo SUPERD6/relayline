@@ -127,7 +127,10 @@ def cmd_q(a) -> int:
         from .. import autonomy
         info = plain_l0(p, load_config(p), root)
         if info:
-            stop = autonomy.gate(info, "write", bool(a.approved), {"queue": str(root)})
+            q = wq.load(root)
+            ready = [{"id": x["id"], "title": x.get("title"), **({"to": x["to"]} if x.get("to") else {})}
+                     for x in wq.ready(q, bool(getattr(a, "gate", False)))]
+            stop = autonomy.gate(info, "write", bool(a.approved), {"queue": str(root), "ready": ready})
             if stop:
                 _out(stop)
                 return 0

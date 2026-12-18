@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -16,7 +17,7 @@ from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
 from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run, verify
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
-from ..runners import find_bin
+from ..runners import exe_path, find_bin
 from ..rungs import split_rung
 from ..workspace import missing_test_paths
 from .common import (SIZE_SIGNALS, _brief, read_user_text, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
@@ -390,11 +391,25 @@ def dry_run_flag(a) -> bool:
     return bool(getattr(a, "dry_run", False))
 
 
+def _repo_top(start: Path) -> Path | None:
+    """The main checkout of the repository `start` is in (a linked worktree maps to its main checkout), where the
+    project's own .ccx/autonomy.toml and its catalog entry are; None outside git."""
+    try:
+        r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=start,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           stdin=subprocess.DEVNULL, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    common = Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+    return common.parent if common and common.name == ".git" else None
+
+
 def plain_l0(p, cfg, cwd) -> dict | None:
     """The autonomy info of a run that named no project and no --autonomy, when its level is L0; else None. The
     folder's own .ccx/autonomy.toml (it may only lower the level) and the catalog entry for the folder count."""
     from .. import autonomy, project
-    root = project.find_root(Path(cwd)) or Path(cwd)
+    start = Path(cwd).resolve()                # an absolute path: a relative --cwd is never taken for a project name
+    root = project.find_root(start) or _repo_top(start) or start
     try:
         entry = autonomy._entry(p, str(root))
     except Exception:
