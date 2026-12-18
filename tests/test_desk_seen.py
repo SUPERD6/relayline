@@ -480,3 +480,33 @@ def test_seen_on_a_page_of_one_project_leaves_the_other_projects_items_as_news(t
     after = changes(capsys)
     assert after["total"] == 1 and after["changes"][0]["run_id"] != listed
     assert after["changes"][0]["what"] == ["new"]
+
+
+def _eleven(hub, tmp_path):
+    """Eleven runs in the last day, r0 the newest and r10 the oldest: the default page lists r0..r9."""
+    for i in range(11):
+        _run(hub, tmp_path / "a", f"r{i}", ts=time.time() - 100 - i * 100)
+
+
+def test_seen_with_no_record_marks_only_what_it_listed(tmp_path, hub, capsys):
+    """#1336: with no record of the last look, the 11th item was marked seen without ever being listed."""
+    _eleven(hub, tmp_path)
+    first = changes(capsys, "--seen")
+    assert first["baseline"] == "none" and first["total"] == 11 and len(first["changes"]) == 10
+    assert first["marked"] is True and "r10" not in {c["run_id"] for c in first["changes"]}
+    assert "marks all" not in first["note"] and "`--seen` leaves what was not listed as news" in first["note"]
+    after = changes(capsys)
+    assert after["baseline"] == "ok" and after["total"] == 1
+    assert [(c["run_id"], c["what"]) for c in after["changes"]] == [("r10", ["new"])]
+    assert changes(capsys, "--seen")["marked"] is True and changes(capsys)["total"] == 0
+
+
+def test_seen_with_a_broken_record_marks_only_what_it_listed(tmp_path, hub, capsys):
+    _eleven(hub, tmp_path)
+    seen_file(hub).parent.mkdir(parents=True, exist_ok=True)
+    seen_file(hub).write_bytes(b'{"hosts": {"machine-one": 5}}')
+    assert changes(capsys)["baseline"] == "unreadable"      # the record is damaged: its contents are not believed
+    first = changes(capsys, "--seen")
+    assert first["baseline"] == "unreadable" and first["total"] == 11 and len(first["changes"]) == 10
+    after = changes(capsys)
+    assert after["baseline"] == "ok" and [c["run_id"] for c in after["changes"]] == ["r10"]
