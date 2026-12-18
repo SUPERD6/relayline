@@ -236,7 +236,8 @@ def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, 
     if seen:
         groups, at_by = groups_of(index["projects"], index["tasks"]), {}
         page = {r["key"] for r, _ in hits[offset:end]}
-        if status != "ok" and not page:         # no usable record and nothing listed: nothing is seen, so nothing is written
+        if status != "ok" and hits and not page:    # no usable record, items exist, none listed: nothing is seen, nothing is written
+            out["note"] = (out.get("note", "") + " " if out.get("note") else "") + "nothing was listed, so nothing was written."
             return out
         if status == "ok":
             for r, _ in hits:                   # not listed by this call (before the page, after it, or an empty page)
