@@ -1,14 +1,16 @@
 """L0 ("propose only") also holds for a plain `ccx run` and `ccx q run`: no --project, no --autonomy. At L1 and L2
 a plain run goes on as before. Real CLI in a subprocess, fake agents."""
+import os
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pytest  # noqa: E402
 from test_projects import catalog, run_ccx, run_env  # noqa: E402
 
-from ccx import autonomy  # noqa: E402
+from ccx import autonomy, projects  # noqa: E402
 from ccx.config import paths, set_setting  # noqa: E402
 
 RUN = ("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--review", "off")
@@ -255,9 +257,67 @@ def test_l0_q_run_names_the_ready_pieces(tmp_path):
 
 
 def test_l0_q_resume_names_what_it_would_continue(tmp_path):
+    from ccx import queue as wq
     level(tmp_path, "L0")
     env, d = run_env(tmp_path), work(tmp_path)
     queue_one(env, d)
+    wq.update(d, "q1", status="doing")
     code, out = run_ccx(env, "q", "resume", "--from", "claude", "--cwd", str(d))
-    assert code == 0 and out["delegated"] is False and out["plan"]["ready"][0]["id"] == "q1", out
-    assert out["plan"]["resume"] == [], out
+    assert code == 0 and out["delegated"] is False and out["plan"]["resume"] == ["q1"], out
+
+
+def test_a_project_file_that_is_not_utf8_means_l0(tmp_path):
+    level(tmp_path, "L2")
+    d = work(tmp_path)
+    (d / ".ccx").mkdir()
+    (d / ".ccx" / "autonomy.toml").write_bytes(b"\xff\xfel\x00e\x00v\x00")   # UTF-16 with a BOM, as PowerShell writes
+    env = run_env(tmp_path)
+    code, out = run_ccx(env, *RUN, "--mode", "read", "--cwd", str(d), "explain a.py")
+    assert code == 0 and out["delegated"] is False and out["autonomy"]["level"] == "L0", out
+    assert not calls(tmp_path)
+
+
+@pytest.mark.parametrize("broken", ["file", "folder"])
+def test_a_dangling_link_for_the_project_file_means_l0(tmp_path, broken):
+    level(tmp_path, "L2")
+    d = work(tmp_path)
+    if broken == "file":
+        (d / ".ccx").mkdir()
+        link = d / ".ccx" / "autonomy.toml"
+    else:
+        link = d / ".ccx"
+    gone = tmp_path / "nowhere"
+    try:
+        os.symlink(gone, link)
+    except (OSError, NotImplementedError):
+        if broken == "file" or os.name != "nt":
+            pytest.skip("no permission to make a link here")
+        gone.mkdir()                    # Windows without the symlink right: a folder junction, then its target goes
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(gone)], check=True, capture_output=True)
+        gone.rmdir()
+    both_stop(tmp_path, d, "project .ccx/autonomy.toml")
+
+
+def test_git_tops_skips_lines_that_are_not_paths(tmp_path):
+    from ccx.commands.delegation import _tops_from
+    top, common = str(tmp_path / "w"), str(tmp_path / "main" / ".git")
+    for text in (f"{top}\n{common}\n", f"--path-format=absolute\n{top}\n{common}\n"):    # git before 2.31 echoes it
+        assert _tops_from(text) == [Path(top), tmp_path / "main"]
+    assert _tops_from(f"{top}\n{tmp_path / 'r' / '.git'}\n") == [Path(top), tmp_path / "r"]
+    assert _tops_from("") == []
+
+
+def test_a_catalog_entry_found_by_another_path_brings_its_own_project_file(tmp_path):
+    level(tmp_path, "L2")
+    catalog(tmp_path)
+    pet = tmp_path / "ws" / "group" / "desk-pet"
+    (pet / ".ccx").mkdir(exist_ok=True)
+    (pet / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
+    alias = tmp_path / "alias"
+    alias.mkdir()
+    cat = projects.load(paths())
+    for e in cat["projects"]:
+        if e["name"] == "desk-pet":
+            e["also_at"] = [str(alias)]
+    projects.save(paths(), cat)
+    both_stop(tmp_path, alias, "project .ccx/autonomy.toml")
