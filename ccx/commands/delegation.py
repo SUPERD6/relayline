@@ -759,6 +759,8 @@ def cmd_ask(a) -> int:
         effort = default_effort(cfg, to, "low")      # takes no effort setting: said by its tier table (#1199)
     req = Request(to=to, brief=_brief(a), mode="read", cwd=Path(a.cwd or os.getcwd()), caller=caller,
                   escalate=False, label="ask", model=model, effort=effort, ephemeral=True,
+                  # #1329: pinned = one rung as named, no model swap, no other vendor (the same switch `way` stages use)
+                  **({"pinned": True, "fallback": False} if a.no_fallback else {}),
                   # #1324: the refusal then names `--model`, as `run` does, not "a model the caller or a role fixed"
                   **({"given": {"model": model, "to": to, **({"effort": a.effort} if a.effort else {})}}
                      if pinned else {}))
@@ -1873,6 +1875,9 @@ def register(sub) -> None:
     ak.add_argument("--model", help="name the model (default: the agent's T2 model), e.g. gpt-6.3-astra; same as `ccx run --model`: checked "
                     "against security.allowed_models, but ccx may still swap it if the account cannot use it")
     ak.add_argument("--effort", help="reasoning effort, used only together with --model (default: low)")
+    ak.add_argument("--no-fallback", action="store_true", help="hard-pin: if the account cannot use the model, or the "
+                    "agent's quota is used up, stop with an error instead of swapping the model or handing the ask "
+                    "to the other vendor (default off: ccx may do either)")
     ak.set_defaults(fn=cmd_ask)
     tk = sub.add_parser("task", help="long tasks: status, or resume an interrupted one (task-checkpoint)")
     tks = tk.add_subparsers(dest="task_cmd", required=True)

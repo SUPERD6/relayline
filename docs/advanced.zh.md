@@ -38,7 +38,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `doctor` | 检查安装、登录和接线。`--verbose`、`--codex-lead`、`--backfill-kinds`（一次性，见下） | 普通功能 |
 | `doctor --codex-rule` | 打印一条规则，让沙箱里的 Codex 主导能在沙箱外运行 ccx | 实验性（还没在真实运行里核对过） |
 | `run` | 把一件事交给另一个智能体（全部选项见下） | 实测：见[实测](measured.zh.md) |
-| `ask` | 快速只读的第二意见（`--to`、`--from`、`--cwd`、`--brief-file`） | 普通功能 |
+| `ask` | 快速只读的第二意见（`--to`、`--from`、`--cwd`、`--brief-file`、`--model`、`--effort`、`--no-fallback`：硬钉住，不换型号、不转别家，不行就直接报错） | 普通功能 |
 | `resume` | 在同一个子会话里接着做。`--bg --wait`、`--env-fixed`、`--model --effort`、`--review`、`--check`、`--tier`、`--no-escalate`、`--budget`、`--max-usd`、`--namecheck`、`--from`、`--brief-file`、`--user-task-file` | 普通功能 |
 | `stop` | 停掉正在跑的委派（整棵进程树）。`--wait` | 普通功能 |
 | `undo` | 把可写运行改过的文件放回去；不带 `--apply` 只演练；`--wrong` 同时记一个判定；`--piece` 用于合并批次的运行；运行本身或接续它的运行还在跑时，`--apply` 会被拒绝（先 `ccx stop`；不带 `--apply` 的预演照常，并说明这一点；#888） | 普通功能 |
