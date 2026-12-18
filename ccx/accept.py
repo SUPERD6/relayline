@@ -23,6 +23,7 @@ from pathlib import Path
 
 from . import autonomy, ledger, queue as wq, unfinished
 from .assessment import assess
+from .config import paths
 from .workspace import canonical, full_tree, run_check, worktree_repo
 
 FAILED_WHY = {
@@ -373,14 +374,23 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None) -
 
 
 def landed_head(root: Path, it: dict) -> str | None:
-    """The project commit containing a hand merge. Do not record it if HEAD moved during the check."""
+    """Record a hand merge only for a clean piece with commits beyond its original fork."""
+    wt = Path(it["worktree"])
+    if wt.exists() and autonomy._git(wt, "status", "--porcelain", "--untracked-files=normal") != (0, ""):
+        return None
+    # After a merge, merge-base can be the branch tip itself. Use the pre-run snapshot instead.
+    p, run = paths(), it.get("run")
+    chain = autonomy._run_chain(p, _rec(p, run) or {}, run)
+    start = autonomy._run_head(p, chain[-1], "undo.json") if chain else None
+    if not start:
+        return None
     rc, head = autonomy._git(root, "rev-parse", "--verify", "HEAD")
-    if rc or not head or not branch_landed(root, it):
+    if rc or not head or not branch_landed(root, it, since=start):
         return None
     return head if autonomy._git(root, "rev-parse", "--verify", "HEAD") == (0, head) else None
 
 
-def branch_landed(root: Path, it: dict) -> bool:
+def branch_landed(root: Path, it: dict, *, since: str | None = None) -> bool:
     """Are the piece's committed branch commits already ancestors of what the project has checked out (merged by
     hand, say)?
 
@@ -406,6 +416,10 @@ def branch_landed(root: Path, it: dict) -> bool:
         if rc == 0 and top and canonical(top) == canonical(wt):
             rc, out = autonomy._git(Path(wt), "rev-parse", "--verify", "-q", "HEAD^{commit}")
             head = out if rc == 0 and out else None
+    if since:
+        rc, commit = autonomy._git(root, "rev-list", "-1", f"{since}..{head or branch}")
+        if rc or not commit:
+            return False
     if head is None:
         if autonomy._git(root, "rev-parse", "--verify", "-q", f"{branch}^{{commit}}")[0] != 0:
             return False

@@ -1,5 +1,6 @@
 """Offline exam 6: a writer's own report is not acceptance."""
 import time
+from pathlib import Path
 
 from ccx import queue, ui, workbench
 from ccx.config import Paths
@@ -101,6 +102,59 @@ class TestUnverified(QEnv):
 
 
 class TestUnverifiedBranch(AcceptEnv):
+    def check_uncommitted(self, verdict):
+        self.repo()
+        w = self.piece("writer", {}, check=None, status="unverified")
+        dep = self.q("add", "reader", "--brief", "read a.py", "--mode", "read", "--dep", w)["id"]
+        item = self.items()[w]
+        wt = Path(item["worktree"])
+        (wt / "a.py").write_text("x = 2\n", encoding="utf-8")
+        git(wt, "add", "a.py")  # commit_block staged the change, but the commit failed
+        if verdict == "verify":
+            self.j("verify", item["run"], "--ok", "1")
+        else:
+            self.q("done", w, "--ok", "1")
+        self.assertFalse(self.items()[w].get("merged"))
+        self.assertEqual(self.q("ls", "--long")["ready"], [])
+        self.assertEqual(self.accept(w)["accepted"][0]["id"], w)
+        self.assertEqual(git(self.work, "show", "HEAD:a.py"), "x = 2")
+        self.assertEqual(self.q("ls", "--long")["ready"], [dep])
+
+    def test_uncommitted_verify_waits_for_accept(self):
+        self.check_uncommitted("verify")
+
+    def test_uncommitted_done_waits_for_accept(self):
+        self.check_uncommitted("done")
+
+    def test_clean_branch_at_fork_is_not_a_hand_merge(self):
+        self.repo()
+        w = self.piece("writer", {}, check=None, status="unverified")
+        self.j("verify", self.items()[w]["run"], "--ok", "1")
+        self.assertFalse(self.items()[w].get("merged"))
+
+    def test_hand_merge_with_untracked_work_still_waits(self):
+        item, dep, _ = self.hand_merge()
+        (Path(item["worktree"]) / "extra.txt").write_text("pending", encoding="utf-8")
+        self.j("verify", item["run"], "--ok", "1")
+        self.assertFalse(self.items()[item["id"]].get("merged"))
+        self.assertNotIn(dep, self.q("ls", "--long")["ready"])
+
+    def test_squash_merge_then_verify(self):
+        self.repo()
+        w = self.piece("writer", {"a.py": "x = 2\n"}, check=None, status="unverified")
+        item = self.items()[w]
+        git(self.work, "merge", "--squash", item["branch"])
+        git(self.work, "commit", "-qm", "squash by hand")
+        self.j("verify", item["run"], "--ok", "1")
+        self.assertEqual(self.items()[w]["merged"], git(self.work, "rev-parse", "HEAD"))
+
+    def test_hand_merge_removed_before_verify(self):
+        item, dep, head = self.hand_merge()
+        git(self.work, "worktree", "remove", item["worktree"])
+        self.j("verify", item["run"], "--ok", "1")
+        self.assertEqual(self.items()[item["id"]]["merged"], head)
+        self.assertEqual(self.q("ls", "--long")["ready"], [dep])
+
     def hand_merge(self):
         self.repo()
         w = self.piece("writer", {"a.py": "x = 2\n"}, check=None, status="unverified")
