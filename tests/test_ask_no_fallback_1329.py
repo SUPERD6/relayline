@@ -35,3 +35,9 @@ class AskNoFallback(Base):
         out = self.j("ask", "--from", "claude", "--to", "codex", "--no-fallback", "q")
         self.assertTrue(out["ok"])
         self.assertEqual(len(self.models("codex")), 1)
+
+    def test_unavailable_model_error_names_ask_options_not_stages(self):
+        r = self.ccx(*ASK, "--no-fallback", "q", env={"FAKE_UNSUPPORTED": "gpt-6.1-sol"})
+        text = r.stdout + r.stderr
+        self.assertIn("another `--model`", text)
+        self.assertNotIn("roles set", text)

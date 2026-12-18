@@ -343,7 +343,7 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tup
 
 
 def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = None, *,
-                    pinned: bool = False) -> str | None:
+                    pinned: bool = False, ask: bool = False) -> str | None:
     """What to say when this account can't use a model `substitute` knows no ability for, ending with the CLI's own
     words (cut to 400 characters). None when it is rated, and when nothing can be claimed about it: the price table
     can't be read, or rates no model under this agent's own name (dsh: its models are rated as `deepseek`, see
@@ -351,6 +351,10 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
     top tier, `deepseek-v4-pro`, which the table does not rate, and that waits for the maintainer's yes).
     `pinned` (#917): nothing was looked for, whatever the table says, because the run keeps its model; said so, and
     `--model` is not offered (the pinned choice is changed where it was made)."""
+    if pinned and ask:      # #1329: an ask has no stage or role to change
+        return (f"{agent}:{model} is not available on this account. `--no-fallback` pins the ask, so ccx did not swap "
+                "in another model; rerun with another `--model`, or without `--no-fallback` to let ccx swap"
+                + (f". CLI said: {cli_error[:400]}" if cli_error else ""))
     if pinned:
         return (f"{agent}:{model} is not available on this account. The run is pinned to it, so ccx did not swap in "
                 "another model; change the model where the pinned choice was made (for a preset: the stage's `use`, "

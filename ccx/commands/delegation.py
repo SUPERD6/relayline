@@ -1858,7 +1858,8 @@ def register(sub) -> None:
                    "[defaults] namecheck); fail = a hit fails the work like a failed --check; off")
     adv.add_argument("--no-escalate", action="store_true")
     adv.add_argument("--no-fallback", action="store_true", help="on quota/rate limit, stop instead of "
-                   "retrying on the other agent")
+                   "retrying on the other agent (it does not stop a model swap when the account cannot use the "
+                   "model; `ccx ask --no-fallback` does)")
     r.add_argument("--context", choices=["auto", "on", "off"], help="shared work context: attach what your "
                    "conversation has been about lately (the person's recent asks, what was settled, your plan, files "
                    "you changed), read by code from your session file. auto = write tasks only (default, "
@@ -1873,7 +1874,7 @@ def register(sub) -> None:
     ak.add_argument("--to", choices=["auto", *DELEGATE_AGENTS, *PROVIDER_AGENTS], default="auto")
     ak.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"]); ak.add_argument("--cwd")
     ak.add_argument("--model", help="name the model (default: the agent's T2 model), e.g. gpt-6.3-astra; same as `ccx run --model`: checked "
-                    "against security.allowed_models, but ccx may still swap it if the account cannot use it")
+                    "against security.allowed_models, but ccx may still swap it if the account cannot use it (unless --no-fallback)")
     ak.add_argument("--effort", help="reasoning effort, used only together with --model (default: low)")
     ak.add_argument("--no-fallback", action="store_true", help="hard-pin: if the account cannot use the model, or the "
                     "agent's quota is used up, stop with an error instead of swapping the model or handing the ask "
