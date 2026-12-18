@@ -42,7 +42,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `run` | delegate one task to the other agent (all options below) | Measured: see [Measured](measured.md) |
 | `ask` | quick read-only second opinion (`--to`, `--from`, `--cwd`, `--brief-file`) | Shipped |
 | `resume` | follow up in the same sub-session. `--bg --wait`, `--env-fixed`, `--model --effort`, `--review`, `--check`, `--tier`, `--no-escalate`, `--budget`, `--max-usd`, `--namecheck`, `--from`, `--brief-file`, `--user-task-file` | Shipped |
-| `stop` | stop a running delegation (its whole process tree). `--wait` | Shipped |
+| `stop` | stop a running delegation (its whole process tree). `--wait`. A run counts as stopped only when its process is confirmed gone; otherwise `status: stop_unknown`, exit 2, with what to check next (#1340). `--abandon`: stop tracking the run without ending its process, recorded as `abandoned` (experimental, fake CLIs only) | Shipped |
 | `undo` | put back the files a write run changed; a dry run unless `--apply`; `--wrong` also records a verdict; `--piece` for a merged batch run; `--apply` is refused while the run, or a run that goes on from it, is running (`ccx stop` it first; the dry run still works and says so; #888) | Shipped |
 | `verify` | record your verdict (`--ok 1/0`, `--note`, `--reason`, `--dismiss`); the spot-check and sweep options are below | Shipped |
 | `show` | show a run: `--full`, `--wait [SECONDS]`, `--any` for several ids | Shipped |

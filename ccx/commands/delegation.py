@@ -1143,11 +1143,17 @@ def cmd_stop(a) -> int:
     from ..stop import stop
     p = paths()
     if pipeline_resume.is_id(p, a.run_id):            # a `ccx way --preset` pipeline (experimental, #917 §6)
+        if a.abandon:
+            raise ValueError("--abandon requires a run id, not a pipeline id")
         out = pipeline_resume.stop(p, a.run_id, wait=a.wait)
         _out(out)
         return 0 if out.get("stopped") or out.get("requested") else 2
-    out = stop(p, a.run_id, wait=a.wait)
+    out = stop(p, a.run_id, wait=a.wait, abandon=a.abandon, close_unidentified=False)
     _out(out)
+    if out.get("status") == "abandoned":
+        return 0
+    if out.get("status") == "stop_unknown":
+        return 2
     return 0 if out.get("stopped") or out.get("requested") else 2
 
 
@@ -1982,6 +1988,7 @@ def register(sub) -> None:
     sp.add_argument("run_id", help="a run id, or a pipeline id (w-..., from `ccx way --preset`; experimental): stops "
                     "the stage running now and starts no further stage; `ccx resume w-...` goes on")
     sp.add_argument("--wait", type=float, default=15.0, help="seconds to wait for the run to record the stop (15)")
+    sp.add_argument("--abandon", action="store_true", help="mark a run abandoned without stopping its process")
     sp.set_defaults(fn=cmd_stop)
     b = sub.add_parser("batch", help="run independent tasks in parallel from plan.json",
                        epilog="See also `ccx q add --plan` + `ccx q run` (experimental): a queue kept on disk that "
