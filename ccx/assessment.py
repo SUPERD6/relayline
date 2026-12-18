@@ -25,6 +25,8 @@ check_status(record) -> str          the check ccx itself ran
 review_status(record) -> str         the independent review
     "missing"       no review, or none could run because no usable reviewer from another vendor exists
     "passed"        it finished and passed
+    "not-independent"  it passed, but a session of the same vendor as the sub-agent did it (#1315): evidence like a
+                    missing review, never the independent review an automatic merge needs
     "issues"        it found issues (kind review_issues / review_failed)
     "skipped"       the review policy skipped it
     "not-run"       it was due but did not run (an error, the --max-usd cap, `ccx stop`)
@@ -186,7 +188,7 @@ def review_status(record: object) -> str:
     if (verdict != "pass" or review.get("error") or review.get("downgraded")
             or review.get("status", "done") != "done"):
         return "unknown"
-    return "passed"
+    return "not-independent" if review.get("independent") is False else "passed"
 
 
 def _text(value: object) -> str:

@@ -157,3 +157,33 @@ def test_the_fallback_says_when_the_allowlist_blocked_the_other_vendors(tmp_path
     review.review_run(Request(to="codex", brief="b", mode="write", cwd=wt, review="on"), paths(), {}, record, wt,
                       paths().runs / run_id)
     assert "security.allowed_models" in record["review"]["note"] and "claude:haiku" in record["review"]["note"]
+
+
+# ---- a same-vendor pass is never the independent review an automatic merge, a verdict or an accept needs ----
+
+def test_review_status_is_not_passed_for_a_same_vendor_pass():
+    from ccx.assessment import review_status
+    assert review_status({"review": {"verdict": "pass"}}) == "passed"
+    assert review_status({"review": {"verdict": "pass", "independent": False}}) == "not-independent"
+    assert review_status({"review": {"verdict": "issues", "independent": False}}) == "issues"
+
+
+def test_l2_does_not_merge_on_a_same_vendor_review(tmp_path):
+    from test_autonomy import L2, git, repo_with_run
+    from test_autonomy_merge_commits import edit_record
+    from ccx import autonomy
+    repo, run_id = repo_with_run(tmp_path)
+    edit_record(run_id, review={"verdict": "pass", "by": "codex:gpt-6-luna:low", "independent": False})
+    before = git(repo, "rev-parse", "HEAD")
+    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert not out["merged"] and not out["can_merge"], out
+    assert any("same vendor" in x for x in out["why_not"]), out
+    assert git(repo, "rev-parse", "HEAD") == before
+
+
+def test_a_same_vendor_pass_is_no_review_evidence_for_the_soft_verdict_or_accept():
+    from ccx.assessment import assess
+    rec = {"run_id": "r", "state": "finished", "ok": True, "kind": "ok", "result": {"status": "done"},
+           "check": {"cmd": "pytest -q", "passed": True, "exit": 0},
+           "review": {"verdict": "pass", "independent": False}}
+    assert assess(rec)["review"] == "not-independent"

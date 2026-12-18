@@ -2216,7 +2216,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                         positive_self_report((oc.result or {}).get("verification")))
     verified = check_passed is False or (checked and not record.get("stop_requested")
                                          and not record.get("max_usd")
-                                         and review_status(record) in ("passed", "missing", "skipped"))
+                                         and review_status(record) in ("passed", "missing", "skipped", "not-independent"))
     if oc.kind not in ("quota", "capacity", "auth", "timeout", "model", "needs_write", "split", "over_budget", "user_stopped",
                        "max_usd", "review_issues", "review_failed", "env") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
                                                         or (status == "done" and verified)):

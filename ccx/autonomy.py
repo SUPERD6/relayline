@@ -346,7 +346,10 @@ def _assessed(said: dict, told: set[str]) -> list[str]:
         out.append(f"the sub-agent did not report done (delivery: {said['delivery']})")
     if said["check"] not in ("passed", "weak") and "check" not in told:
         out.append(f"the check did not pass ({said['check']})")
-    if said["review"] != "passed" and "review" not in told:
+    if said["review"] == "not-independent" and "review" not in told:
+        out.append("the review was done by the same vendor as the sub-agent, not an independent one: "
+                   "merge it yourself, or have another vendor review it")
+    elif said["review"] != "passed" and "review" not in told:
         out.append(f"the independent review did not pass ({said['review']}): use --review on")
     if said["decision"] == "rejected":
         out.append("you rejected this run (`ccx verify --ok 0`): the person decides")
@@ -610,13 +613,17 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
         no.append("the review's [must] items were only downgraded for lack of a repro (must_needs_repro)")
     elif rv == "skipped":     # #427 [review] skip_when_clean: no review ran, which is not a failed one
         no.append("the independent review was skipped as clean ([review] skip_when_clean): use --review on")
+    elif rv == "pass" and (rec.get("review") or {}).get("independent") is False:     # #1315
+        no.append("the review was done by the same vendor as the sub-agent, not an independent one: "
+                  "merge it yourself, or have another vendor review it")
     elif rv != "pass":
         no.append(f"the independent review did not pass ({rv or 'none ran'}): use --review on")
     if (rec.get("result") or {}).get("status") == "partial":
         no.append("the sub-agent reported partial: the work is not finished")
     # #1134: what the record's own fields refused already; assessment.assess adds only what they missed
     told = {k for k, said in (("check", not c or c.get("stopped") or not c.get("passed") or c.get("weak")),
-                              ("review", rv != "pass" or (rec.get("review") or {}).get("downgraded")),
+                              ("review", rv != "pass" or (rec.get("review") or {}).get("downgraded")
+                               or (rec.get("review") or {}).get("independent") is False),
                               ("delivery", (rec.get("result") or {}).get("status") == "partial")) if said}
     if rec.get("risk") in ("visible", "critical"):
         no.append(f"risk is {rec['risk']}")
