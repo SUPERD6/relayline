@@ -458,14 +458,14 @@ def test_the_page_flags_are_checked(tmp_path, hub, capsys, monkeypatch):
     capsys.readouterr()
 
 
-def test_without_a_record_the_note_does_not_promise_that_seen_keeps_the_rest(tmp_path, hub, capsys):
+def test_without_a_record_the_note_says_seen_leaves_the_rest_as_news(tmp_path, hub, capsys):
     for i in range(11):
         _run(hub, tmp_path / "a", f"r{i:02d}", ts=time.time() - 50 + i)
     out = changes(capsys)
     assert out["baseline"] == "none" and out["total"] == 11 and out["more"] is True and out["next_offset"] == 10
     assert "1 more" in out["note"] and "--offset 10" in out["note"]
-    assert "leaves what was not listed as news" not in out["note"]
-    assert "marks all" in out["note"] and "#1336" in out["note"]
+    assert "`--seen` leaves what was not listed as news" in out["note"]
+    assert "marks all" not in out["note"] and "#1336" not in out["note"]
 
 
 def test_seen_on_a_page_of_one_project_leaves_the_other_projects_items_as_news(tmp_path, hub, capsys):

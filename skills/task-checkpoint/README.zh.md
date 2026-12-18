@@ -30,7 +30,7 @@
 
 ## 人回来问「我不在时怎么样了」
 
-`ccx ui --changes [--project DIR] [--days N]` 以 JSON 打印这台机器上次看过之后的新情况：新出现的任务、检查或改动文件变了、有了验收结论（一次 10 项，带 `total`、`more`、`remaining`，每项给出打开它的 `ccx show ...`）。它只读，不改任何记录。输出里 `baseline` 是 `none` 或 `unreadable` 时，说明没有可用的「上次看到哪」：照实说，按时间读列表，不要把任何一条说成「新」。先把列表给人看，再运行 `ccx ui --changes --seen` 把位置移到现在，免得「新」在人看到之前就被吃掉。记录按机器分开。`more` 为 true 时，用 `--offset <next_offset>` 读下一页（不移动位置），或告诉人还有几项没列；`--seen` 只标这次调用列出的项，其余仍算新（空页什么也不标；还没有上次的记录时会全部标掉，见 #1336）：人看完所有页之后，运行 `ccx ui --changes --limit 0 --seen` 全部标已读。`open` 里的 `<cwd>`（有时还有 `<thread>`）换成该项的 `cwd`（`thread`）字段，加双引号。实验性，还没在真实 hub 上用过。
+`ccx ui --changes [--project DIR] [--days N]` 以 JSON 打印这台机器上次看过之后的新情况：新出现的任务、检查或改动文件变了、有了验收结论（一次 10 项，带 `total`、`more`、`remaining`，每项给出打开它的 `ccx show ...`）。它只读，不改任何记录。输出里 `baseline` 是 `none` 或 `unreadable` 时，说明没有可用的「上次看到哪」：照实说，按时间读列表，不要把任何一条说成「新」。先把列表给人看，再运行 `ccx ui --changes --seen` 把位置移到现在，免得「新」在人看到之前就被吃掉。记录按机器分开。`more` 为 true 时，用 `--offset <next_offset>` 读下一页（不移动位置），或告诉人还有几项没列；`--seen` 只标这次调用列出的项，其余仍算新（空页什么也不标；还没有上次的记录时也一样）：人看完所有页之后，运行 `ccx ui --changes --limit 0 --seen` 全部标已读。`open` 里的 `<cwd>`（有时还有 `<thread>`）换成该项的 `cwd`（`thread`）字段，加双引号。实验性，还没在真实 hub 上用过。
 
 ## 中途换了一家（Codex 和 Claude Code 之间）
 

@@ -33,7 +33,7 @@ time, and do not call any of it new. Show the list to the person first; only the
 moves the position to now (so "new" is not used up before they have read it). It is kept per machine. If `more` is
 true, read the next page with `--offset <next_offset>` (it does not move the position) before you show or summarise, or
 say how many are left out; `--seen` marks only the items that call listed and leaves the rest as new (an empty page marks
-nothing; with no record of the last look yet it marks all, #1336): after the person has seen every page, run `ccx ui --changes --limit 0 --seen` to mark all of them. `open` is a command with `<cwd>`
+nothing; the same when there is no record of the last look yet): after the person has seen every page, run `ccx ui --changes --limit 0 --seen` to mark all of them. `open` is a command with `<cwd>`
 (and maybe `<thread>`): put the item's `cwd` (and `thread`) field there, in double quotes. Experimental: not yet used on a real hub.
 
 ## Switched tools mid-task (Codex <-> Claude Code)
