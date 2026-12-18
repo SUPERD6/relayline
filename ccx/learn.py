@@ -256,14 +256,26 @@ def ladder_after(p: Paths, rung: str, n: int) -> list[str]:
     pri, st = tr.load_priors(), tr.load_state()
     agent = rung.split(":", 1)[0]
     th = lambda r: r["theta"] + st["offsets"].get(tr.rung_key(r), 0.0)   # noqa: E731
-    rows = sorted((r for r in pri["rungs"] if r["agent"] == agent), key=th)
+    start_model = rung.split(":")[1] if rung.count(":") >= 2 else ""
+    held = lambda r: bool(r.get("unmeasured")) and r["model"] != start_model and not (  # noqa: E731
+        st.get("counts") or {}).get(tr.rung_key(r))                  # #1313: no outcome yet, not an escalation step
+    rows = sorted((r for r in pri["rungs"] if r["agent"] == agent and not held(r)), key=th)
     nxt = (pri.get("escalate_to") or {}).get(agent)
     if nxt and rows:
-        rows += sorted((r for r in pri["rungs"] if r["agent"] == nxt and th(r) > th(rows[-1])), key=th)
+        rows += sorted((r for r in pri["rungs"] if r["agent"] == nxt and th(r) > th(rows[-1]) and not held(r)), key=th)
     keys = [tr.rung_key(r) for r in rows]
-    if rung in keys:
-        return keys[keys.index(rung) + 1: keys.index(rung) + 1 + n]
-    return []
+    if rung not in keys:
+        return []
+    i = keys.index(rung)
+    out, top = [], th(rows[i])
+    # strictly stronger steps only; on equal strength the start's own model comes first
+    for r in sorted(rows[i + 1:], key=lambda r: (th(r), r["model"] != start_model)):
+        if len(out) >= n:
+            break
+        if th(r) > top:
+            out.append(tr.rung_key(r))
+            top = th(r)
+    return out
 
 
 def _with_cli(fn, *args, cli: str):
@@ -331,19 +343,30 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tup
                 next((r["theta"] for r in rows if r["model"] == model), None))
     if base is None:
         return None
+    def fresh(r):                                   # #1313: an unmeasured rung with no outcome is a last resort
+        return not (r.get("unmeasured") and not (st.get("counts") or {}).get(tr.rung_key(r)))
+
+    def usable(r):
+        return (r["model"] != model and not tr.unavailable(st, agent, r["model"])
+                and (allow is None or allow(r["model"])))
+
     for r in rows:
-        if (r["model"] != model and r["theta"] >= base and not tr.unavailable(st, agent, r["model"])
-                and (allow is None or allow(r["model"]))):
+        if usable(r) and r["theta"] >= base and fresh(r):
             return r["model"], r["effort"]
     for r in reversed(rows):                       # nothing as able: the best one left
-        if (r["model"] != model and not tr.unavailable(st, agent, r["model"])
-                and (allow is None or allow(r["model"]))):
+        if usable(r) and fresh(r):
+            return r["model"], r["effort"]
+    for r in rows:                                 # only unmeasured ones are left: the lowest effort that is as able
+        if usable(r) and r["theta"] >= base:
+            return r["model"], r["effort"]
+    for r in reversed(rows):
+        if usable(r):
             return r["model"], r["effort"]
     return None
 
 
 def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = None, *,
-                    pinned: bool = False) -> str | None:
+                    pinned: bool = False, ask: bool = False) -> str | None:
     """What to say when this account can't use a model `substitute` knows no ability for, ending with the CLI's own
     words (cut to 400 characters). None when it is rated, and when nothing can be claimed about it: the price table
     can't be read, or rates no model under this agent's own name (dsh: its models are rated as `deepseek`, see
@@ -351,6 +374,10 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
     top tier, `deepseek-v4-pro`, which the table does not rate, and that waits for the maintainer's yes).
     `pinned` (#917): nothing was looked for, whatever the table says, because the run keeps its model; said so, and
     `--model` is not offered (the pinned choice is changed where it was made)."""
+    if pinned and ask:      # #1329: an ask has no stage or role to change
+        return (f"{agent}:{model} is not available on this account. `--no-fallback` pins the ask, so ccx did not swap "
+                "in another model; rerun with another `--model`, or without `--no-fallback` to let ccx swap"
+                + (f". CLI said: {cli_error[:400]}" if cli_error else ""))
     if pinned:
         return (f"{agent}:{model} is not available on this account. The run is pinned to it, so ccx did not swap in "
                 "another model; change the model where the pinned choice was made (for a preset: the stage's `use`, "

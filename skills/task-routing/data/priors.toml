@@ -13,6 +13,11 @@ rungs = [
   { agent = "codex", model = "gpt-6.1-sol", effort = "xhigh", theta = 7.3, price = "gpt-6-1-sol" },
   { agent = "codex", model = "gpt-6-astra", effort = "xhigh", theta = 8.5, price = "gpt-6-astra" },
   { agent = "codex", model = "gpt-6-astra", effort = "max", theta = 9.2, price = "gpt-6-astra" },
+  # gpt-6.3-astra (#1313): selectable, not a default. `unmeasured`: no automatic pick (ccx run, quota fallback) chooses it
+  # until an outcome is recorded on that rung; `--model`, roles, and an allow list that leaves only it still reach it.
+  # It gets gpt-6-astra's theta and sits after it, so a climb reaches gpt-6-astra first.
+  { agent = "codex", model = "gpt-6.3-astra", effort = "xhigh", theta = 8.5, price = "gpt-6-3-astra", unmeasured = true },
+  { agent = "codex", model = "gpt-6.3-astra", effort = "max", theta = 9.2, price = "gpt-6-3-astra", unmeasured = true },
   { agent = "claude", model = "haiku", effort = "low", theta = 2.5, price = "haiku" },
   { agent = "claude", model = "sonnet", effort = "medium", theta = 5.5, price = "sonnet" },
   { agent = "claude", model = "sonnet", effort = "high", theta = 6.3, price = "sonnet" },
@@ -35,10 +40,10 @@ rungs = [
 
 # Price lookup by model name for models that are not routing rungs (explicit --model, providers).
 [model_prices]
+"gpt-6.3-astra" = "gpt-6-3-astra"  # also a rung now (#1313); the name lookup stays for #1060
 "deepseek-flash" = "deepseek-flash"
 "deepseek-v4-pro" = "deepseek-v4-pro"
 "gemini-4-argon" = "gemini-4-argon"
-"gpt-6.3-astra" = "gpt-6-3-astra"  # not a routing rung: priced by its name (#1060)
 "fable" = "fable"                  # no rung of its own: a fable lead or `--model fable` run is priced by its name
 "claude-fable-5-1" = "fable"
 # claude-fable-5: same input/output price, but its cache-read price is not known here (the source lists $0.25 as new
