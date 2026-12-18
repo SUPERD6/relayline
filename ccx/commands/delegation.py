@@ -386,6 +386,23 @@ def max_usd(a, cfg: dict) -> float | None:
     return v if v else None
 
 
+def dry_run_flag(a) -> bool:
+    return bool(getattr(a, "dry_run", False))
+
+
+def plain_l0(p, cfg, cwd) -> dict | None:
+    """The autonomy info of a run that named no project and no --autonomy, when its level is L0; else None. The
+    folder's own .ccx/autonomy.toml (it may only lower the level) and the catalog entry for the folder count."""
+    from .. import autonomy, project
+    root = project.find_root(Path(cwd)) or Path(cwd)
+    try:
+        entry = autonomy._entry(p, str(root))
+    except Exception:
+        entry = None
+    info = autonomy.level_for(entry or {"name": None, "path": str(root)}, p, cfg)
+    return info if info["level"] == "L0" else None
+
+
 def _cmd_run(a) -> int:
     p = paths()
     cfg = load_config(p)
@@ -409,9 +426,11 @@ def _cmd_run(a) -> int:
         if getattr(a, "mode", None) != "read" and _refused_off(p, cfg, a, "ccx run"):
             return 0
     auto = None
+    from .. import autonomy
     if proj or a.autonomy:                       # a manager's dispatch: its autonomy level decides (K4)
-        from .. import autonomy
         auto = autonomy.level_for(proj["name"] if proj else None, p, cfg, flag=a.autonomy)
+    elif not dry_run_flag(a):                    # a plain run: only L0 (propose only) applies; L1 and L2 leave it as it was
+        auto = plain_l0(p, cfg, a.cwd or os.getcwd())
     if a.check:
         a.check = _check_names_real_tests(a.check, Path(a.cwd or os.getcwd()))
     if a.bg and not a.brief and not a.brief_file:
