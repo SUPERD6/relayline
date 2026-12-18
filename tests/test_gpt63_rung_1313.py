@@ -46,11 +46,40 @@ class TestGpt63Rung(unittest.TestCase):
             self.assertIn(MODEL, rung)
 
     def test_equal_strength_sibling_is_no_escalation(self):
-        res = tr.route(10, self.pri, self.state, ["codex"])
+        state = {**self.state, "counts": {f"codex:{MODEL}:xhigh": 3, f"codex:{MODEL}:max": 3}}   # measured: in the ladder
+        res = tr.route(10, self.pri, state, ["codex"])
         rows = {r["rung"]: r for r in res["rows"]}
         self.assertEqual(rows["codex:gpt-6-astra:xhigh"]["escalates_to"], ["codex:gpt-6-astra:max"])
-        self.assertEqual(rows[f"codex:{MODEL}:xhigh"]["escalates_to"], ["codex:gpt-6-astra:max"])
+        self.assertEqual(rows[f"codex:{MODEL}:xhigh"]["escalates_to"], [f"codex:{MODEL}:max"])   # same model first
         self.assertTrue(res["advice"].startswith("split"))          # an impossible task still says so
+
+    def test_automatic_picks_equal_those_without_the_rungs(self):
+        base = {**self.pri, "rungs": [r for r in self.pri["rungs"] if r["model"] != MODEL]}
+        n = 0
+        for agents in (["codex"], ["codex", "claude"], ["codex", "claude", "deepseek", "gemini"]):
+            for tradeoff in ("save", "balanced", "fast"):
+                for b2 in range(0, 21):
+                    for verifiable in (True, False):
+                        a = tr.route(b2 / 2, self.pri, self.state, agents, tradeoff=tradeoff, verifiable=verifiable)
+                        o = tr.route(b2 / 2, base, self.state, agents, tradeoff=tradeoff, verifiable=verifiable)
+                        self.assertEqual((a["pick"]["rung"], a["advice"], a["pick"].get("escalates_to")),
+                                         (o["pick"]["rung"], o["advice"], o["pick"].get("escalates_to")),
+                                         (agents, tradeoff, b2, verifiable))
+                        n += 1
+        self.assertEqual(n, 378)
+
+    def test_recorded_outcome_makes_it_pickable(self):
+        state = {**self.state, "counts": {f"codex:{MODEL}:xhigh": 1, f"codex:{MODEL}:max": 1}}
+        res = tr.route(9, self.pri, state, ["codex"], tradeoff="save")
+        self.assertIn(MODEL, {r["rung"].split(":")[1] for r in res["rows"]})
+
+    def test_substitute_skips_it_while_unmeasured(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from ccx import learn
+        with tempfile.TemporaryDirectory() as d:
+            from ccx.config import Paths
+            self.assertNotEqual(learn.substitute(Paths(Path(d)), "codex", "gpt-6.1-sol", "xhigh")[0], MODEL)
 
     def test_default_tiers_do_not_name_it(self):
         text = (ROOT / "config" / "tiers.toml").read_text(encoding="utf-8")

@@ -333,6 +333,7 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tup
         return None
     for r in rows:
         if (r["model"] != model and r["theta"] >= base and not tr.unavailable(st, agent, r["model"])
+                and not (r.get("unmeasured") and not (st.get("counts") or {}).get(tr.rung_key(r)))   # #1313
                 and (allow is None or allow(r["model"]))):
             return r["model"], r["effort"]
     for r in reversed(rows):                       # nothing as able: the best one left
