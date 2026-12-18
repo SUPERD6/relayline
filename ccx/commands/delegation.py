@@ -739,15 +739,26 @@ def cmd_ask(a) -> int:
     p = paths()
     cfg = load_config(p)
     caller = _caller(a.caller)
-    to = _target(a.to, caller)
-    spec = tier_spec_safe(cfg, "T2", to)
-    if not spec:
-        from ..agents import model_hint
-        raise ValueError(f"no T2 model configured for {to}{model_hint(to)}")
-    from .common import default_effort
-    effort = default_effort(cfg, to, "low")          # takes no effort setting: said by its tier table (#1199)
+    from .common import _agent_of_model, default_effort
+    pinned = (a.model or "").strip() or None
+    # #1324: --model pins the model as `ccx run --model` does (--to auto: whose model it is); the allow-list is checked
+    # where the run starts (first_plan), so a model outside security.allowed_models is refused before anything starts
+    to = _agent_of_model(pinned, cfg) if pinned and a.to == "auto" else None
+    to = to or _target(a.to, caller)
+    if pinned:
+        model = pinned
+        effort = a.effort or default_effort(cfg, to, "low")
+    else:
+        if a.effort:
+            print(EFFORT_ALONE_NOTE, file=sys.stderr, flush=True)
+        spec = tier_spec_safe(cfg, "T2", to)
+        if not spec:
+            from ..agents import model_hint
+            raise ValueError(f"no T2 model configured for {to}{model_hint(to)}")
+        model = spec["model"]
+        effort = default_effort(cfg, to, "low")      # takes no effort setting: said by its tier table (#1199)
     req = Request(to=to, brief=_brief(a), mode="read", cwd=Path(a.cwd or os.getcwd()), caller=caller,
-                  escalate=False, label="ask", model=spec["model"], effort=effort, ephemeral=True)
+                  escalate=False, label="ask", model=model, effort=effort, ephemeral=True)
     from ..agents import same_vendor
     # #1199: with only one tool installed, --to auto asks that same tool (it used to fail on the missing one); say so,
     # so the answer is not taken for another vendor's view
@@ -1855,6 +1866,9 @@ def register(sub) -> None:
     ak.add_argument("brief", nargs="*"); ak.add_argument("--brief-file")
     ak.add_argument("--to", choices=["auto", *DELEGATE_AGENTS, *PROVIDER_AGENTS], default="auto")
     ak.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"]); ak.add_argument("--cwd")
+    ak.add_argument("--model", help="pin the model (default: the agent's T2 model), e.g. gpt-6.3-astra; checked against "
+                    "security.allowed_models like `ccx run --model`")
+    ak.add_argument("--effort", help="reasoning effort, used only together with --model (default: low)")
     ak.set_defaults(fn=cmd_ask)
     tk = sub.add_parser("task", help="long tasks: status, or resume an interrupted one (task-checkpoint)")
     tks = tk.add_subparsers(dest="task_cmd", required=True)

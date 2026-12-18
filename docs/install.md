@@ -292,6 +292,7 @@ ccx handoff --from-transcript codex --to claude   # the old lead can't write it 
                                                   # (by code; a format the code can't read goes to a routed sub-agent, --no-model to skip)
 ccx undo <run_id> [--apply] [--wrong]   # put back what a write run changed (new files moved aside); --wrong: also judge it wrong
 ccx ask "question"                    # quick read-only second opinion from the other agent, low effort
+                                      # [--model M [--effort E]] pins the model, checked against security.allowed_models
 ccx archive [--apply] | --restore <run>   # archive finished sub-sessions (automatic once a result is final;
                                           # sessions.archive = after_run | hours | off)
 ccx batch plan.json                   # independent tasks in parallel; parallel writers get separate worktrees
