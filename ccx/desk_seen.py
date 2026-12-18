@@ -196,7 +196,8 @@ def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, 
     the total and whether more follow), or, when this machine has no usable record, the latest rows by time with nothing
     marked. Writes only when `seen` is true, and then after it worked out what to show: a failed write still returns the
     list (`marked` false, `mark_error`). `--seen` marks only the rows this call listed; every other news row (before the page,
-    after it, or when the page is empty) is left as it was: still news."""
+    after it, or when the page is empty) is left as it was: still news. With no usable record the same holds: the record
+    then written has the listed rows, and its position is the time of the oldest unlisted row, so those stay news."""
     state, projects = read(p)
     judged, status, bad = judge(index["tasks"], state, projects)
     names = {pr["key"]: pr["name"] for pr in index["projects"]}
@@ -225,8 +226,7 @@ def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, 
     if left:
         out["next_offset"] = end
         notes.append(f"{left} more are not listed: add `--offset {end}` to list the next page (reading does not move the "
-                     "position), and tell the person; " + ("`--seen` leaves what was not listed as news." if status == "ok" else
-                     "with no record of the last look `--seen` marks all of them, listed or not (#1336)."))
+                     "position), and tell the person; after `--seen`, what was not listed stays as news.")
     if notes:
         out["note"] = " ".join(notes)
     if status == "ok" and hits and not seen:        # #1307: without it an assistant showed the list and never marked it
@@ -235,8 +235,11 @@ def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, 
                        "the same command with `--seen` added; until then the same items are listed again.")
     if seen:
         groups, at_by = groups_of(index["projects"], index["tasks"]), {}
+        page = {r["key"] for r, _ in hits[offset:end]}
+        if status != "ok" and hits and not page:    # no usable record, items exist, none listed: nothing is seen, nothing is written
+            out["note"] = (out.get("note", "") + " " if out.get("note") else "") + "nothing was listed, so nothing was written."
+            return out
         if status == "ok":
-            page = {r["key"] for r, _ in hits[offset:end]}
             for r, _ in hits:                   # not listed by this call (before the page, after it, or an empty page)
                 if r["key"] in page:
                     continue                    # not shown: keep what the record had, and the position it is judged by
@@ -247,6 +250,14 @@ def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, 
                 else:
                     groups[r["project"]][r["key"]] = old
                 at_by[r["project"]] = v["at"]
+        else:                                   # no usable record (#1336): nothing in it is believed; only the page is seen
+            for r, _ in hits:
+                if r["key"] in page:
+                    continue
+                groups[r["project"]].pop(r["key"], None)
+                at = _number(r.get("at"))
+                if at is not None:              # the position is the oldest unlisted row's time: it and newer ones stay news
+                    at_by[r["project"]] = min(at, at_by.get(r["project"], at))
         try:
             mark(p, groups, index["generated"], at_by)
             out["marked"] = True

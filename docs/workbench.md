@@ -56,7 +56,7 @@ the last refresh stays new. Nothing marks anything new until something has been 
 one, the page says so instead of calling old work new. Nothing else writes it,
 except `ccx ui --changes --seen` after an assistant has shown you the list; `ccx ui --changes` alone only reads and
 prints 10 items at a time as JSON, with `total`, `more` and `remaining`. `--offset N` (and `--limit N`, 0 for all) reads
-another page without moving anything. With a record of the last look, `--seen` marks only the items that call listed (with none yet it marks all, see #1336): to mark everything after paging
+another page without moving anything. `--seen` marks only the items that call listed (also when there is no record of a last look yet; the rest stay new): to mark everything after paging
 through, run `ccx ui --changes --limit 0 --seen`; a page past the end is empty and marks nothing. What you saw
 on another machine is not known here. Experimental, like the rest of the page; the same data checks as above, not yet
 used on a real hub.
