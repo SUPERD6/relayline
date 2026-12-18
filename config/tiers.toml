@@ -89,6 +89,12 @@ sensitivity = "off"      # experimental: off | warn | escalate; compare passing 
 no_cwd_exe = false       # experimental, Windows: true = a --check never takes a bare program name (git, ruff) from the task
 # directory first: NoDefaultCurrentDirectoryInExePath=1 for the whole process tree under the check (#753). For untrusted
 # repos: a root-level script then needs `\name` (gradlew, make.bat, build.bat). Default false: not measured, see DECISIONS.
+# Commands a check written into a plan or by an agent may run (`ccx q add --plan`, `ccx batch`, a piece's own check
+# in `ccx q accept`; the parts of a SPLIT take their parent's check, never their own), compared exactly. [] = none: such a check then only looks at files
+# (file_exists, file_contains, changed_only) and a command in it is not run (check_not_run says so). A --check you type
+# yourself is not limited by this list. See ccx/plan_check.py.
+# 计划里或智能体写的检查只能跑这里列出的命令（逐字相同）；默认空表＝一条都不跑，只能查文件和改动范围。你自己敲的 --check 不受限。
+plan_commands = []
 
 [git]
 auto_stage_resolved = false # experimental: parent stages marker-free resolved conflicts; never commits

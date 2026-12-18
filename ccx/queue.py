@@ -705,7 +705,8 @@ def close_parents(root: Path) -> list[str]:
 
 
 def parse_split(result: dict | None) -> list[dict] | None:
-    """The pieces a sub-agent proposes (summary starts with SPLIT:, pieces as a JSON list in next_step)."""
+    """The pieces a sub-agent proposes (summary starts with SPLIT:, pieces as a JSON list in next_step). A `check` a
+    piece carries is dropped: a part takes its parent's check (add_split), never one the sub-agent wrote."""
     r = result or {}
     if not str(r.get("summary") or "").lstrip().upper().startswith(SPLIT):
         return None
@@ -717,21 +718,22 @@ def parse_split(result: dict | None) -> list[dict] | None:
     for p in pieces if isinstance(pieces, list) else []:
         if isinstance(p, dict) and p.get("brief"):
             out.append({"title": str(p.get("title") or p["brief"][:60]), "brief": str(p["brief"]),
-                        "deps": [int(d) for d in p.get("deps", []) if isinstance(d, int)],
-                        "check": p.get("check")})
+                        "deps": [int(d) for d in p.get("deps", []) if isinstance(d, int)]})
     return out or None
 
 
 def add_split(root: Path, parent: dict, pieces: list[dict]) -> list[str]:
-    """Children of `parent`, their deps given as indexes into the pieces list; the parent waits on them."""
+    """Children of `parent`, their deps given as indexes into the pieces list; the parent waits on them. Each part
+    takes the parent's check and where it came from (ccx/plan_check.py: a check typed as `ccx q add --check` runs as
+    given, one from a plan runs only a listed command); with none, the parts have none (not verified)."""
     ids: list[str] = []
     left = None
     if parent.get("budget_usd") is not None:       # each part gets an equal share of what the parent has left
         left = max(0.0, float(parent["budget_usd"]) - float(parent.get("cost_usd") or 0)) / max(1, len(pieces))
     for p in pieces:
         deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
-        it = add(root, p["title"], p["brief"], deps=deps, parent=parent["id"], check=p.get("check"),
-                 kind=parent.get("kind"), mode=parent.get("mode"), to=parent.get("to"),
+        it = add(root, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
+                 check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"), to=parent.get("to"),
                  budget_usd=round(left, 6) if left is not None else None)
         ids.append(it["id"])
     update(root, parent["id"], status="split", summary=f"split into {', '.join(ids)}")
@@ -821,6 +823,7 @@ def add_plan(root: Path, plan) -> dict:
         uses = ([str(t["uses"])] if isinstance(t.get("uses"), str) else [str(u) for u in t.get("uses") or []]) or None
         it = add(root, str(t.get("title") or own[:60]), brief,
                  deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
+                 check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
                  mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
                  mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
                  budget_usd=t.get("budget_usd", t.get("budget")))

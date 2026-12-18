@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from ccx import merge  # noqa: E402
+from ccx.config import Paths  # noqa: E402
 from ccx.delegate import Request  # noqa: E402
 from test_adapters import AdapterEnv  # noqa: E402
 
@@ -117,6 +118,10 @@ class TestBatchMerge(AdapterEnv):
     def setUp(self):
         super().setUp()
         self.env["FAKE_TOUCH"] = "1"
+        # a plan's check runs only a listed command (ccx/plan_check.py); these hold ';', so not `ccx config set`
+        tiers = Paths(self.hub).user_tiers
+        tiers.parent.mkdir(parents=True, exist_ok=True)
+        tiers.write_text(f"[check]\nplan_commands = [{json.dumps(PASS)}, {json.dumps(FAIL)}]\n", encoding="utf-8")
 
     def batch(self, tasks, *flags, code=None, env=None):
         f = self.work / "plan.json"

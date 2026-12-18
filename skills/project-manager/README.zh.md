@@ -105,7 +105,9 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
    `git switch -c split/<主题>`，在表下面说一句），以及 `ccx q ls`（上次拆剩的块会一起跑；已有一个 runner 在跑；预算已经花掉多少）。
 4. 拆（task-split），写进 `.ccx/split-plan.json`：ccx 判断目录干不干净时跳过 `.ccx/`，放在项目里别的地方，
    目录就算有改动，所有写块挤在一起跑。`pieces` 里每块写 `id`、`title`、`brief`（用户对这一块的原话、已知的路径、检查）、`minutes`、
-   `depends_on`、`files`、`check`、`mode`。不到 10 分钟的块并到邻块。只剩一块：不出表，派一次（agent-delegate）或自己做。
+   `depends_on`、`files`、`check`、`mode`。块的 `check` 只有在用户把那条命令列进 `check.plan_commands` 时才跑命令；
+   否则写成查文件的检查（`{"file_exists": "路径"}`、`{"file_contains": {"path": ..., "text": ...}}`、
+   `{"changed_only": ["src/*"]}`），不然它不会跑（`check_not_run`）。不到 10 分钟的块并到邻块。只剩一块：不出表，派一次（agent-delegate）或自己做。
 5. 每块谁做，写进它的 `to`：队列只记哪一家、在这一家里选型号，所以表里的「哪一家」作数，型号只是路由的预估（实际用的
    看第 11 步）。不给任何一种活固定配哪家；按下面的顺序定，先答上的算：
    1. 用户这次点名的：那一家，`"by": "person"`；

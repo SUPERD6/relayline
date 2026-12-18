@@ -189,5 +189,5 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str) -> tuple[di
              f"an accept into {name} stops until it is settled, and says how (那个分支上有一次没检查完的合并；"
              f"往 {name} 验收时会停下并说明怎么处理). Record: {f}")
     return {"id": i, "run": rec.get("run"), "into": name, "ref": ref, "prev": prev, "head": head, "sha": sha,
-            "check": check,
+            "check": check, **{k: rec[k] for k in ("check_origin", "check_spec") if k in rec},   # ccx/plan_check.py
             "record": str(f), "why": why, "next": nxt, "elsewhere": other}, ""

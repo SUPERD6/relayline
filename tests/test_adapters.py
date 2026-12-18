@@ -340,17 +340,23 @@ class TestUndoAskTask(AdapterEnv):
         self.assertEqual(argv[:3], ["exec", "resume", "th-killed"])       # same session, not a fresh one
         self.assertIn("gpt-6-luna", argv)                                    # and the model it started on
 
-    def test_task_resume_restarts_a_run_killed_before_its_session(self):
+    def killed_early(self, **check) -> str:
+        """A task whose step-1 run was killed after 12 s in a real run: the record is there, but no session id yet
+        and no ledger row. `check`: the record's check fields."""
         tid = self.checkpoint("init", "--title", "long job", "--step", "part a")
-        # killed after 12 s in a real run: the record is there, but no session id yet and no ledger row
         d = self.hub / "ccx" / "runs" / "20261024-000000-early"
         d.mkdir(parents=True)
         (d / "brief.md").write_text("change x to 2 in a.py", encoding="utf-8")
         (d / "run.json").write_text(json.dumps({
             "run_id": "20261024-000000-early", "to": "codex", "caller": "claude", "tier": "rung", "mode": "write",
             "cwd": str(self.work), "session_id": None, "attempts": [], "state": "running", "ok": False,
-            "task": tid, "step": 1, "first_rung": "codex:gpt-6-luna:low", "check_cmd": "python -c pass",
+            "task": tid, "step": 1, "first_rung": "codex:gpt-6-luna:low", **check,
             "ts": time.time()}), encoding="utf-8")
+        return tid
+
+    def test_task_resume_restarts_a_run_killed_before_its_session(self):
+        # the record as ccx writes it now: a check typed with --check says so (check_origin "flag", ccx/plan_check.py)
+        tid = self.killed_early(check_cmd="python -c pass", check_origin="flag")
         out = self.j("task", "resume", tid)
         self.assertEqual(out["restarted"], "20261024-000000-early")
         call = self.calls()[-1]
@@ -358,6 +364,19 @@ class TestUndoAskTask(AdapterEnv):
         self.assertIn("gpt-6-luna", call["argv"])
         self.assertIn("change x to 2 in a.py", call["prompt"])                   # the person's own brief
         self.assertIn("python -c pass", call["prompt"])                          # and its acceptance command
+        self.assertNotIn("check_not_run", out)
+
+    def test_task_resume_does_not_take_a_command_from_a_record_without_its_origin(self):
+        # a record from before #1341 does not say whether its command was typed or came from a plan: the restarted
+        # run takes it only when check.plan_commands lists it, and says why otherwise (not verified)
+        tid = self.killed_early(check_cmd="python -c pass")
+        out = self.j("task", "resume", tid)
+        self.assertEqual(out["restarted"], "20261024-000000-early")
+        call = self.calls()[-1]
+        self.assertIn("change x to 2 in a.py", call["prompt"])
+        self.assertNotIn("python -c pass", call["prompt"])
+        self.assertIn("before this version", out["check_not_run"])
+        self.assertIn("check.plan_commands", out["check_not_run"])
 
     def test_explicit_pick_says_whether_it_teaches_routing(self):
         bare = self.j("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",

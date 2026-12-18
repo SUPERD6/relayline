@@ -459,6 +459,10 @@ SETTINGS = {
                               choices=("off", "on_fail")),
     "check.sensitivity": Setting(str, "off (default) | warn | escalate: experimental dispatch-tree check sensitivity",
                                  choices=("off", "warn", "escalate")),
+    "check.plan_commands": (path_list, "commands a check written into a plan or by an agent may run, separated by ';' "
+                                       "(replaces the whole list; compared exactly; a command that holds ';' goes "
+                                       "into tiers.toml by hand); empty (default) = none: such a check only looks at "
+                                       "files; a --check you type is not limited (ccx/plan_check.py)"),
     "check.no_cwd_exe": (_bool, "true | false: Windows only, for untrusted repos: a --check run by cmd.exe no longer "
                                 "finds a bare program name (git, ruff) in the task directory before PATH; a program "
                                 "in the repo root then needs .\\name (default false)"),
