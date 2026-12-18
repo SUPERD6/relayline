@@ -70,6 +70,39 @@ def test_relative_homes_use_task_cwd_instead_of_parent_process_cwd(guarded, monk
     assert str(child / "worker-claude" / ".credentials.json").replace("\\", "/") in paths
 
 
+def test_separate_codex_database_folder_is_covered(guarded, monkeypatch, tmp_path):
+    # CODEX_SQLITE_HOME puts Codex's databases in a folder of their own, apart from CODEX_HOME. Relative values
+    # resolve like the homes: the original one against the task directory, the child one against the worker cwd.
+    inv, cfg, env = guarded
+    task = tmp_path / "task"
+    child = task / "worker"
+    child.mkdir(parents=True)
+    monkeypatch.setenv("CODEX_SQLITE_HOME", "original-db")
+    env["CODEX_SQLITE_HOME"] = "worker-db"
+    paths = protected_dirs(task, child, env, [])
+    original_db = (tmp_path / "task" / "original-db").as_posix()
+    worker_db = (tmp_path / "task" / "worker" / "worker-db").as_posix()
+    assert f"{original_db}/*.sqlite*" in paths and f"{worker_db}/*.sqlite*" in paths
+    # only the databases: the folder itself and anything else in it stay readable
+    assert not any(p in (original_db, worker_db) or p.startswith((f"{original_db}/auth", f"{worker_db}/auth"))
+                   for p in paths)
+
+
+def test_codex_database_folder_gets_read_and_shell_rules(guarded, monkeypatch, tmp_path):
+    inv, cfg, env = guarded
+    db = tmp_path / "separate-db"
+    env["CODEX_SQLITE_HOME"] = str(db)
+    protect("claude", inv, cfg, inv.cwd, env)
+    rules = json.loads(inv.argv[-1])["permissions"]["deny"]
+    posix = db.as_posix()
+    read = ("//" + posix[0].lower() + posix[2:]) if posix[1:3] == ":/" else "/" + posix
+    assert f"Read({read}/*.sqlite*)" in rules
+    assert f"Bash(*{posix}/*.sqlite**)" in rules                # the path pattern, then the usual trailing *
+    assert "Bash(*$CODEX_SQLITE_HOME/*.sqlite**)" in rules
+    assert "Bash(*${CODEX_SQLITE_HOME}/*.sqlite**)" in rules
+    assert "Bash(*$CODEX_SQLITE_HOME*)" not in rules           # no blanket rule on the variable itself
+
+
 def test_resolved_alias_added_without_opening_or_listing(guarded, monkeypatch):
     inv, _, env = guarded
     alias = inv.cwd / "temporary-alias"

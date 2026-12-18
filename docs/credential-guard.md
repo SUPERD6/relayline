@@ -14,7 +14,8 @@ fallback and reviewer paths. The separate `ccx relay` direct-Popen launcher does
 
 Only credential targets are denied: `.credentials.json` and `auth*` in default
 and configured Claude homes; `auth*` (including `auth.json`) and root `*.sqlite*`
-databases/sidecars in default and configured Codex homes; the entire project
+databases/sidecars in default and configured Codex homes, and the same `*.sqlite*`
+in the database folder `CODEX_SQLITE_HOME` names when it is set; the entire project
 `.ccx/eval-codex-home`; and explicitly configured extra directories. Skills,
 `projects/*/memory`, tool-results and other home contents are not blanket-denied.
 Original and child homes are both included. Relative environment home paths use

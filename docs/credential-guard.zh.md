@@ -11,7 +11,8 @@
 **没有接入此保护**，不能假定 relay 已注入这些规则。
 
 默认只禁凭据：默认及配置的 Claude home 下 `.credentials.json`、`auth*`，默认及配置的 Codex home 下
-`auth*`（含 `auth.json`）、根目录 `*.sqlite*` 数据库与附属文件，整个项目 `.ccx/eval-codex-home`，
+`auth*`（含 `auth.json`）、根目录 `*.sqlite*` 数据库与附属文件，设了 `CODEX_SQLITE_HOME` 时它指的数据库目录下的
+`*.sqlite*`，整个项目 `.ccx/eval-codex-home`，
 以及明确追加的目录。正常 skills、`projects/*/memory`、tool-results 等不再被整 home 禁读。
 原始和子进程 home 都纳入；相对环境 home 分别按原始任务 cwd、worker cwd 解析，不按 ccx 进程 cwd。
 通过 `resolve(strict=False)` 同时纳入原始写法和规范路径。它会查询文件系统元数据，并非纯字符串操作；
