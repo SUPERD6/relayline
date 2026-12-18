@@ -344,6 +344,10 @@ class TestWhereTheCheckCameFrom(QEnv):
         self.assertNotIn("plan_check", prompt)
         self.assertNotIn(Path(sys.executable).name + '" -I', prompt)
         self.assertNotIn(str(Path(sys.executable).parent), prompt)
+        # a condition ccx checks itself: not a command for the sub-agent to run, and not a reason for partial
+        self.assertIn("not a command", prompt)
+        self.assertIn("not a reason to report partial", prompt)
+        self.assertNotIn("run the full check at most once", prompt)
 
     @pytest.mark.skipif(os.name != "nt", reason="Windows looks for a bare program name in the current folder")
     def test_changed_only_does_not_start_a_git_left_in_the_folder(self):
@@ -378,6 +382,33 @@ class TestMergedBatch(QEnv):
         self.assertNotIn("check_not_run", res["p0"])                      # p0 had no check: nothing to say
         self.assertIn("check.plan_commands", res["p1"]["check_not_run"])
 
+    def test_the_first_piece_does_not_lend_the_merged_run_its_reason(self):
+        # the merged run has no check of its own; the first piece's "not run" belongs to that piece only
+        made, cmd = marker(Path(self.tmp.name))
+        self.env["FAKE_TOUCH"] = "1"
+        self.env["FAKE_SUMMARY"] = "[p0] done: x\n[p1] done: y"
+        f = self.work / "plan.json"
+        f.write_text(json.dumps({"tasks": [
+            {"id": f"p{i}", "to": "codex", "tier": "T1", "mode": "write", "review": "off", "minutes": 2,
+             "brief": f"write piece {i}", "cwd": str(self.work), **({"check": cmd} if i == 0 else {})}
+            for i in range(2)]}), encoding="utf-8")
+        out = json.loads(self.ccx("batch", str(f), "--from", "claude", "--merge").stdout)
+        res = {x["label"]: x for x in out["results"]}
+        self.assertIn("check.plan_commands", res["p0"]["check_not_run"])
+        self.assertNotIn("check_not_run", res["p1"])
+        rec = json.loads((self.hub / "ccx" / "runs" / out["merged"][0]["run_id"] / "run.json").read_text(
+            encoding="utf-8"))
+        self.assertNotIn("check_not_run", rec)
+        self.assertNotIn("check_spec", rec)
+
+    def test_merged_request_carries_no_check_of_its_own(self):
+        from ccx import merge
+        from ccx.delegate import Request
+        reqs = [Request(to="codex", brief=f"b{i}", check=None, check_not_run="why", check_origin="plan", check_spec="x")
+                for i in range(2)]
+        m = merge.merged_request(reqs, [{"id": "p0"}, {"id": "p1"}])
+        self.assertEqual((m.check, m.check_not_run, m.check_origin, m.check_spec), (None, None, "flag", None))
+
 
 def test_old_records_are_checked_again():
     """What a resume or a restart takes from an earlier run's record (plan_check.from_record)."""
@@ -390,6 +421,62 @@ def test_old_records_are_checked_again():
     assert cmd is None and "before this version" in why
     cmd, why = plan_check.from_record({"check_origin": "plan", "check_spec": {"file_exists": "a.txt"}}, cfg)
     assert why is None and "plan_check" in cmd
+
+
+def test_a_typed_check_stays_typed_on_resume():
+    """take_from_record sets where the check came from both ways: a typed one is typed again."""
+    from ccx import plan_check
+    from ccx.delegate import Request
+    req = Request(to="codex", brief="b", check_origin="plan", check_spec={"file_exists": "a.txt"})
+    plan_check.take_from_record(req, {"check_cmd": "echo hi", "check_origin": "flag"}, {})
+    assert (req.check, req.check_origin, req.check_spec, req.check_not_run) == ("echo hi", "flag", None, None)
+
+
+def test_the_plan_prompt_says_ccx_checks_it():
+    from ccx import prompts
+    for text in (prompts.SELFCHECK_PLAN, prompts.SELFCHECK_PLAN_SLIM):
+        t = text.format(check="out.txt exists")
+        assert "out.txt exists" in t and "not a command" in t and "not a reason to report partial" in t
+
+
+def _repo_that_runs_a_program(tmp_path) -> tuple[Path, Path]:
+    """A repository whose own config names a program for git to start (fsmonitor and a clean filter) -> (repo,
+    the file that program writes)."""
+    import subprocess
+    repo, made = tmp_path / "repo", tmp_path / "made.txt"
+    repo.mkdir()
+    hook = tmp_path / "hook.py"
+    hook.write_text(f"import pathlib\npathlib.Path({str(made)!r}).write_text('x')\n", encoding="utf-8")
+    prog = f'"{Path(sys.executable).as_posix()}" "{hook.as_posix()}"'
+
+    def g(*a):
+        subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True)
+    g("init", "-q")
+    g("config", "user.email", "t@example.com")
+    g("config", "user.name", "t")
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    g("add", "a.txt")
+    g("commit", "-qm", "one")
+    g("config", "core.fsmonitor", prog)
+    g("config", "filter.x.clean", prog)
+    g("config", "filter.x.process", prog)
+    g("config", "filter.x.required", "true")
+    (repo / ".gitattributes").write_text("*.txt filter=x\n", encoding="utf-8")
+    (repo / "a.txt").write_text("changed\n", encoding="utf-8")
+    return repo, made
+
+
+def test_changed_only_starts_no_program_from_the_repository_config(tmp_path):
+    import subprocess
+    from ccx import plan_check
+    from ccx.runners import exe_path
+    repo, made = _repo_that_runs_a_program(tmp_path)
+    cmd = plan_check.command({"changed_only": ["*"]})
+    env = {**os.environ, "CCX_CHECK_GIT": exe_path("git"), "CCX_CHECK_BASE": "HEAD"}
+    r = subprocess.run(cmd, shell=True, cwd=repo, env=env, capture_output=True, text=True)
+    assert not made.exists(), r.stdout + r.stderr
+    assert r.returncode == 0, r.stdout + r.stderr          # a.txt and .gitattributes changed, both match *
+    assert "2 changed file(s)" in r.stdout
 
 
 def test_config_set_takes_a_list(tmp_path, monkeypatch):
