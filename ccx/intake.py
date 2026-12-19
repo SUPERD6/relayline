@@ -45,9 +45,14 @@ def _file(p) -> Path:
 def load(p) -> dict:
     f = _file(p)
     try:
-        st = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
-    except (OSError, ValueError):
+        st = json.loads(f.read_text(encoding="utf-8"))
+        if (not isinstance(st, dict) or not isinstance(st.get("issues", {}), dict)
+                or not isinstance(st.get("ignored", []), list)):
+            raise ValueError("expected an intake state with issues and ignored entries")
+    except FileNotFoundError:
         st = {}
+    except (OSError, ValueError, RecursionError) as e:
+        raise ValueError(f"could not read {f}: {e} (left as it is: fix or move it, then try again)") from e
     st.setdefault("issues", {})
     st.setdefault("ignored", [])
     return st
