@@ -37,6 +37,15 @@ def test_subtest_value_error_fails(tmp_path):
     assert result["tests_failed"] == 1
 
 
+def test_subtest_import_error_is_a_loading_error(tmp_path):
+    result = _review(tmp_path, """def test_check(self):
+    with self.subTest(value=1):
+        import a_module_that_is_not_installed
+""")
+    assert result["verdict"] == "unknown"
+    assert result["tests_failed"] == 0
+
+
 def test_unexpected_success_fails(tmp_path):
     result = _review(tmp_path, """@unittest.expectedFailure
 def test_check(self):

@@ -108,7 +108,8 @@ the reason in summary. Do not claim pass. Do not put test source in your JSON an
 only filenames and a short summary. Do not run the implementation's tests.
 """
 
-CONFIRM = """[ccx test review] Check whether the observed assertion failures or runtime exceptions justify a fix.
+CONFIRM = """[ccx test review] Check whether the observed failures (assertions, runtime exceptions, or a test marked
+expectedFailure that succeeded) justify a fix.
 ## Task
 {task}
 ## Original interface constraints
@@ -136,19 +137,23 @@ from pathlib import Path
 sys.path.insert(0, str(Path.cwd()))
 report = {"run": 0, "failed": 0, "errors": 0, "load_errors": 0, "skipped": 0}
 class Result(unittest.TextTestResult):
+    def count(self, test, err):
+        loading = issubclass(err[0], (ImportError, SyntaxError)) or isinstance(test, unittest.loader._FailedTest)
+        report["load_errors" if loading else "errors"] += 1
     def addError(self, test, err):
         super().addError(test, err)
-        loading = issubclass(err[0], (ImportError, SyntaxError)) or isinstance(test, unittest.loader._FailedTest)
-        if loading:
-            report["load_errors"] += 1
+        self.count(test, err)
+    def addSubTest(self, test, subtest, err):      # a subtest's exception does not come through addError
+        super().addSubTest(test, subtest, err)
+        if err is not None and not issubclass(err[0], test.failureException):
+            self.count(subtest, err)
 try:
     spec = importlib.util.spec_from_file_location("independent_check", sys.argv[1])
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     result = unittest.TextTestRunner(verbosity=2, resultclass=Result).run(unittest.defaultTestLoader.loadTestsFromModule(mod))
-    # Subtest errors go straight into result.errors without calling addError.
     report.update(run=result.testsRun, failed=len(result.failures) + len(result.unexpectedSuccesses),
-                  errors=len(result.errors) - report["load_errors"], skipped=len(result.skipped))
+                  skipped=len(result.skipped))
 except BaseException as exc:
     import traceback
     traceback.print_exc()
