@@ -1,4 +1,4 @@
-"""#1358 PR 4: the Windows Hello person check (route B in docs/grants.md), ccx/hello.py.
+"""#1358 PR 4: the Windows Hello person check (route B of the grant design), ccx/hello.py.
 
 Every case runs a fake powershell (tests/fakes/fake_powershell.py). Nothing here shows a real Windows Hello prompt,
 registers a credential or installs anything. The one case that starts the real Windows PowerShell only compiles the
@@ -21,6 +21,18 @@ from ccx.grants import VERIFIED, Guard, Kind, Refused
 REPO = Path(__file__).resolve().parents[1]
 FAKE = REPO / "tests" / "fakes" / "fake_powershell.py"
 ON = {"security": {"hello_verifier": True}}
+REAL_POWERSHELL_OK = {"test_fixed_script_compiles_on_windows"}
+
+
+@pytest.fixture(autouse=True)
+def no_real_powershell(request, monkeypatch):
+    """A regression that drops the fake argv must fail here, not show a real Windows Hello prompt."""
+    if request.node.originalname in REAL_POWERSHELL_OK:
+        return
+
+    def refuse():
+        raise OSError("tests never start the real PowerShell")
+    monkeypatch.setattr(hello, "powershell_path", refuse)
 
 
 @pytest.fixture
@@ -140,7 +152,25 @@ def test_empty_or_non_text_summary_fails_without_starting(ps):
     assert ps.calls() == []
 
 
+@pytest.mark.parametrize("bad", ["合并\n第 7 块", "a\rb", "a\x00b", "a\x1bb", "合并 \u202e7 块", "a\u2066b\u2069",
+                                 "a\u200bb", "a\u2028b", "a\u2029b", "a\ufeffb"])
+def test_hidden_or_control_characters_fail_without_starting(ps, bad):
+    """What the dialog shows must be what the grant says: line breaks, NUL, bidi overrides and zero-width
+    characters could hide or reorder part of the summary."""
+    assert verifier(ps)(bad) != VERIFIED
+    assert ps.calls() == []
+
+
+def test_script_gets_a_deadline_before_python_gives_up(ps):
+    """The script cancels the prompt itself shortly before Python kills it, so no dialog is left open."""
+    verifier(ps, timeout=60.0)("x")
+    (call,) = ps.calls()
+    wait = call["request"]["wait_s"]
+    assert isinstance(wait, (int, float)) and 0 < wait < 60.0
+
+
 def test_default_powershell_is_the_absolute_system_one(monkeypatch, tmp_path):
+    monkeypatch.undo()  # the real function, not the autouse refusal; it only builds a path
     monkeypatch.setenv("SystemRoot", str(tmp_path / "Win"))
     p = Path(hello.powershell_path())
     assert p.is_absolute()
