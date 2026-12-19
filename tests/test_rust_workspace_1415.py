@@ -1,7 +1,8 @@
 """#1415 step 2: the Rust workspace under rs/ and what CI must check about it. Nothing in ccx uses it yet.
 
 The tests that build need a working cargo and skip without one; CCX_TEST_REQUIRE_CARGO=1 (the `rust` CI job) turns the
-skip into a failure. They build into a temp folder, so a checkout stays clean."""
+skip into a failure. The other CI jobs skip them too: their runners carry whatever Rust is newest, and its new lints
+must not turn the Python matrix red. They build into a temp folder, so a checkout stays clean."""
 from __future__ import annotations
 
 import json
@@ -32,9 +33,12 @@ def _cargo() -> str | None:
 
 @pytest.fixture(scope="module")
 def cargo(tmp_path_factory):
+    required = os.environ.get("CCX_TEST_REQUIRE_CARGO") == "1"
+    if os.environ.get("CI") and not required:
+        pytest.skip("built in the `rust` job, with its pinned toolchain")
     exe = _cargo()
     if not exe:
-        if os.environ.get("CCX_TEST_REQUIRE_CARGO") == "1":
+        if required:
             pytest.fail("no working cargo, and this job must have one")
         pytest.skip("no working cargo")
     env = {**os.environ, "CARGO_TARGET_DIR": str(tmp_path_factory.mktemp("target")), "CARGO_TERM_COLOR": "never"}
@@ -105,8 +109,11 @@ def test_program_answers_about_itself(cargo, tmp_path):
     assert cargo("build", "--workspace", "--locked").returncode == 0
     exe = next(p for p in (cargo.target / "debug").iterdir() if p.stem == "ccx-rollouts" and p.suffix in ("", ".exe"))
 
+    work = tmp_path / "work"                # tmp_path itself holds the homes conftest makes
+    work.mkdir()
+
     def go(*args):
-        return subprocess.run([str(exe), *args], cwd=tmp_path, capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+        return subprocess.run([str(exe), *args], cwd=work, capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
     r = go("--about")
     assert r.returncode == 0 and r.stderr == b"" and r.stdout.count(b"\n") == 1 and b"\r" not in r.stdout
     about = json.loads(r.stdout)
@@ -114,4 +121,4 @@ def test_program_answers_about_itself(cargo, tmp_path):
     for args in ((), ("--nonsense",), ("--about", "extra")):
         r = go(*args)
         assert r.returncode == 2 and r.stdout == b"" and r.stderr.strip(), args
-    assert list(tmp_path.iterdir()) == []
+    assert list(work.iterdir()) == []
