@@ -1660,7 +1660,9 @@
     if (snap) {
       SNAP = true; STR = JSON.parse(inlineStr.textContent); ALL = JSON.parse(snap.textContent); D = view(ALL);
       if (!location.hash) location.hash = "#/";
-      render(); return;
+      render();
+      const panels = $("panels"); if (panels) panels.innerHTML = `<p class="lead">${t("panel_not_in_export")}</p>`;
+      return;
     }
     const m = location.hash.match(/^#k=([A-Za-z0-9_-]+)(?:&(\/.*))?$/);      // #k=TOKEN or #k=TOKEN&/project/task
     if (m) {
