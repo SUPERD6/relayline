@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sys
 import time
@@ -15,6 +16,16 @@ from .relay_state import atomic_json
 
 LABELS = {"done": "Work finished", "ask": "Decision needed", "failed": "Check failed",
           "quota": "Quota low", "error": "Agent stopped with an error"}
+WINDOW_DAYS = 7          # the same recent window as the work scan; older event hashes are dropped once gone
+POLL, MAX_BACKOFF = 5, 300
+
+
+class SendRefused(RuntimeError):
+    """The desktop definitely refused a notification; the batch stays pending."""
+
+
+def _stamp(at):
+    return type(at) is int or type(at) is float and math.isfinite(at)
 
 
 def _key(*fields):
@@ -31,7 +42,7 @@ def _hook(state, line):
     if not isinstance(row, dict):
         return state
     who, session, at = row.get("who"), row.get("session", row.get("session_id")), row.get("t")
-    if who not in ("claude", "codex") or not isinstance(session, str) or not session or type(at) is not int:
+    if who not in ("claude", "codex") or not isinstance(session, str) or not session or not _stamp(at):
         return state
     event = row.get("event", row.get("hook_event_name"))
     subtype = row.get("kind", row.get("notification_type"))
@@ -62,7 +73,7 @@ def _hook(state, line):
 
 
 def _work(rd):
-    index, _ = workbench.collect(rd, None, 7)
+    index, _ = workbench.collect(rd, None, WINDOW_DAYS)
     for row in index["tasks"]:
         status, facts = row["status"], row.get("facts", {})
         if status in ("asks", "stuck"):
@@ -107,38 +118,75 @@ class Watcher:
         self.state_file = _folder(p) / "state.json"
         self.first = False
         try:
-            state = json.loads(self.state_file.read_text(encoding="utf-8"))
+            state = self._load()
         except FileNotFoundError:
             self.first = True
-            state = {"seen": [], "pending": {}, "since": None}
-        if (not isinstance(state, dict) or not isinstance(state.get("seen"), list)
-                or not all(isinstance(k, str) for k in state["seen"])
-                or not isinstance(state.get("pending"), dict)
-                or not all(isinstance(k, str) and k in LABELS for k in state["pending"].values())
-                or state.get("since") is not None and type(state["since"]) not in (int, float)):
-            raise ValueError("invalid notify state")
-        self.seen = set(state["seen"])
+            state = {"seen": {}, "pending": {}, "since": None}
+        self.seen = state["seen"]  # event hash -> when it was last in a scan (refreshed daily)
         self.pending = state["pending"]
         self.since = state.get("since")
 
+    def _load(self):
+        raw = self.state_file.read_bytes()
+        try:
+            state = json.loads(raw.decode("utf-8"))
+            seen = state.get("seen") if isinstance(state, dict) else None
+            if isinstance(seen, list) and all(isinstance(k, str) for k in seen):
+                state["seen"] = seen = dict.fromkeys(seen, time.time())  # list written by an earlier build
+            if (not isinstance(seen, dict) or not all(isinstance(k, str) and _stamp(t) for k, t in seen.items())
+                    or not isinstance(state.get("pending"), dict)
+                    or not all(isinstance(k, str) and k in LABELS for k in state["pending"].values())
+                    or state.get("since") is not None and not _stamp(state["since"])):
+                raise ValueError("unexpected layout")
+            return state
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+            # Keep the damaged file for a look and start over from a baseline: nothing old is replayed.
+            kept = self.state_file.with_name(f"{self.state_file.name}.broken-{time.time_ns()}")
+            os.replace(self.state_file, kept)
+            print(f"ccx notify: state file was unreadable ({type(exc).__name__}), kept as {kept}; "
+                  "starting again from the current events without replaying them", file=sys.stderr, flush=True)
+            raise FileNotFoundError from None
+
     def save(self):
-        atomic_json(self.state_file, {"seen": sorted(self.seen), "pending": self.pending, "since": self.since})
+        atomic_json(self.state_file, {"seen": dict(sorted(self.seen.items())), "pending": self.pending,
+                                      "since": self.since})
+
+    def _remember(self, keys, now):
+        self.seen.update(dict.fromkeys(keys, now))
+
+    def _tidy(self, current, now):
+        """Refresh hashes still in a scan once a day; drop those gone for longer than the scan window. A hash that
+        is still in a scan is never dropped, so an event still listed (an old hook line) cannot fire again."""
+        day, window = 86400, WINDOW_DAYS * 86400
+        changed = False
+        for key, seen_at in list(self.seen.items()):
+            if key in current:
+                if now - seen_at >= day:
+                    self.seen[key], changed = now, True
+            elif now - seen_at > window:
+                del self.seen[key]
+                changed = True
+        return changed
 
     def poll(self, full=None, now=None):
         current = dict(_work(self.reader))
         current.update(self.reader.every("notify-quota", 30, lambda: _low_quota(self.p)))
         hooks, _ = self.reader.lines(self.hooks, _hook, ({}, {}))
         current.update(hooks)
+        if now is None:
+            now = time.time()
         if self.first:  # don't replay a week's history the first time someone turns this on
             self.first = False
-            self.seen.update(current)
+            self._remember(current, now)
             self.save()
             return
+        if self._tidy(current, now):
+            self.save()
         new = {k: v for k, v in current.items() if k not in self.seen and k not in self.pending}
         # Remember the other half of a paired approval even if the hook log rotates.
         paired = [k for k, v in new.items() if v is None]
         if paired:
-            self.seen.update(paired)
+            self._remember(paired, now)
             for k in paired:
                 del new[k]
             self.save()
@@ -146,8 +194,6 @@ class Watcher:
             return
         if full is None:
             full = notify_desktop.full_screen(self.settings["hold_programs"])
-        if now is None:
-            now = time.time()
         self.pending.update(new)
         if full and self.since is None:
             self.since = now
@@ -157,28 +203,29 @@ class Watcher:
             if new:
                 self.save()
             return
-        if self.since is not None:
+        if self.since is not None or len(self.pending) > 2:  # after a hold, or a burst: one line of counts
             counts = Counter(self.pending.values())
             line = ", ".join(f"{label} ({counts[k]})" for k, label in LABELS.items() if counts[k])
-            self._deliver(dict(self.pending), line)
+            self._deliver(dict(self.pending), line, now)
         else:
             for key, kind in list(self.pending.items()):
-                self._deliver({key: kind}, LABELS[kind])
+                self._deliver({key: kind}, LABELS[kind], now)
 
-    def _deliver(self, batch, line):
+    def _deliver(self, batch, line, now):
         # Reserve before calling the desktop. A crash after handoff must not replay a toast.
         since = self.since
-        self.seen.update(batch)
+        self._remember(batch, now)
         for key in batch:
             del self.pending[key]
         self.since = None
         self.save()
         if self.send(line) is False:  # definite refusal, retry on a later scan
-            self.seen.difference_update(batch)
+            for key in batch:
+                del self.seen[key]
             self.pending.update(batch)
             self.since = since
             self.save()
-            raise RuntimeError("ccx notify: desktop notification failed, kept for retry")
+            raise SendRefused("ccx notify: desktop notification failed, kept for retry")
 
 
 def run(p: Paths, *, once=False) -> int:
@@ -195,16 +242,24 @@ def run(p: Paths, *, once=False) -> int:
         pid = os.getpid()
         atomic_json(owner, {"ccx_pid": pid, "ccx_start": runners.proc_start(pid)})
         watcher = Watcher(p, settings, notify_desktop.send)
+        failures, explained = 0, False
         while True:
             try:
                 watcher.poll()
-            except RuntimeError as exc:
+                failures = 0
+            except (RuntimeError, OSError) as exc:
                 if once:
                     raise
-                print(str(exc), file=sys.stderr, flush=True)
+                failures += 1
+                wait = min(POLL * 2 ** failures, MAX_BACKOFF)
+                note = f" ({failures} in a row, next try in {wait} s)" if failures > 1 else ""
+                print(f"{exc}{note}", file=sys.stderr, flush=True)
+                if isinstance(exc, SendRefused) and not explained:
+                    explained = True
+                    print(notify_desktop.failure_hint(), file=sys.stderr, flush=True)
             if once:
                 return 0
-            time.sleep(5)
+            time.sleep(min(POLL * 2 ** failures, MAX_BACKOFF))
     except KeyboardInterrupt:
         return 0
     finally:

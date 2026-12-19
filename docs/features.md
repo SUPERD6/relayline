@@ -299,25 +299,33 @@ The first scan remembers existing events without replaying them. Every five seco
 the same recent runs, boards and queues as `ccx ui --changes`. It reports finished work, failed checks,
 requests for a decision and low quota (at least 90% used, once per window and reset, local readings
 checked every 30 seconds). It never probes an account, connects to the network, marks a message read,
-dispatches work or opens inbox attachments. The desktop sees only fixed labels and counts.
+dispatches work or opens inbox attachments. The desktop sees only fixed labels and counts. More than two
+new alerts in one scan become one line of counts.
 
 If you already log Claude Code or Codex hook summaries, set `hook_file` to the absolute path of that
 local UTF-8 JSONL file. The default is `<hub>/ccx/notify-hooks.jsonl`. Each complete line needs `who`
-(`claude` or `codex`), `session` (an opaque ID), `t` (Unix seconds) and `event` (`PermissionRequest`,
+(`claude` or `codex`), `session` (an opaque ID), `t` (Unix seconds, a whole or decimal number) and `event` (`PermissionRequest`,
 `Stop`, `StopFailure` or `Notification` with `kind` set to `permission_prompt`, `elicitation_dialog` or
 `agent_needs_input`). The watcher does not install hooks. Omit body text and skip delegated sessions
 already covered by ccx run records.
 
 Full screen or a foreground app in `hold_programs` delays alerts until exit or the hold time, then
 one line gives the counts. Use executable names on Windows, process names on macOS or WM_CLASS on X11.
-Windows uses a hidden PowerShell child for silent toasts (RemoteSigned for that child only). macOS uses
+Windows uses a hidden PowerShell child for silent toasts (RemoteSigned for that child only), shown under
+the app ID Windows registers for Windows PowerShell. macOS uses
 Notification Center and may require Accessibility permission for full-screen detection. Linux needs
 `notify-send` and a desktop that honors the silence hint. Detection needs `xprop` on local X11 and
 may miss Wayland or borderless windows. Desktop delivery remains unverified on real systems.
 
 `ccx notify --once` scans once. Under `<hub>/ccx/notify/` each machine has its own lock, PID and process
-start marker while running, plus event hashes and pending counts by category across restarts. A definite
-send failure is retried. To avoid duplicates, a crash or timeout during handoff can lose an alert.
+start marker while running, plus event hashes and pending counts by category across restarts. Hashes of
+events no longer in any scan are dropped after seven days. If that state file is damaged, the watcher
+renames it to `state.json.broken-<number>`, prints its full path and starts again from a baseline
+without replaying anything. A definite send failure is retried, waiting twice as long after each failure
+in a row (10 seconds up to 5 minutes), and the first failure prints likely causes (on Windows: an
+execution policy that blocks scripts, a script marked as downloaded after unpacking a ZIP, or no
+`powershell.exe`). Other errors, such as a file that cannot be read, are printed and the watcher keeps
+going; with `--once` they stop it. To avoid duplicates, a crash or timeout during handoff can lose an alert.
 
 ## How it works (one example)
 

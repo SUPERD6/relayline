@@ -1,6 +1,7 @@
 """Local desktop helpers for the experimental watcher. No shell, audio or action buttons."""
 from __future__ import annotations
 
+import ctypes
 import os
 import re
 import subprocess
@@ -8,6 +9,10 @@ import sys
 from pathlib import Path
 
 from .runners import exe_path
+
+# The Start-menu app ID Windows registers for Windows PowerShell (FOLDERID_System GUID + relative path). Windows drops
+# toasts from an unregistered ID without an error, so the script would exit 0 and the event would count as sent.
+WINDOWS_APP_ID = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe"
 
 _MAC_SEND = '''on run argv
     display notification (item 1 of argv) with title "ccx"
@@ -28,12 +33,28 @@ def _run(argv):
                           encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
+def _script() -> Path:
+    return Path(__file__).with_name("notify.ps1")
+
+
+def failure_hint() -> str:
+    """Likely reasons a send is refused on this platform. Fixed text plus the packaged script path, no data."""
+    if sys.platform == "win32":
+        return ("Possible causes: an execution policy set by Group Policy does not allow scripts; the script is "
+                f"marked as downloaded (unpacked from a ZIP), run Unblock-File -LiteralPath '{_script()}'; or "
+                "powershell.exe cannot be found in System32.")
+    if sys.platform == "darwin":
+        return "Possible causes: /usr/bin/osascript is missing, or notifications are turned off for Script Editor."
+    return "Possible causes: notify-send is not installed, or there is no desktop session (DBUS) for this user."
+
+
 def send(line: str) -> bool:
     try:
         if sys.platform == "win32":
             # Local packaged file, process scope only. Never interpolate data into PowerShell code.
             argv = [exe_path("powershell.exe"), "-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle",
-                    "Hidden", "-ExecutionPolicy", "RemoteSigned", "-File", str(Path(__file__).with_name("notify.ps1")), line]
+                    "Hidden", "-ExecutionPolicy", "RemoteSigned", "-File", str(_script()), "-AppId", WINDOWS_APP_ID,
+                    "-Line", line]
         elif sys.platform == "darwin":
             argv = ["/usr/bin/osascript", "-e", _MAC_SEND, line]
         else:
@@ -77,7 +98,10 @@ def full_screen(programs: set[str]) -> bool:
     """Best effort where the desktop exposes foreground state. Query only local X displays."""
     try:
         if sys.platform == "win32":
-            return _windows(programs)
+            try:
+                return _windows(programs)
+            except ctypes.ArgumentError:  # a handle Windows hands back that ctypes cannot pass on
+                return False
         if sys.platform == "darwin":
             result = _run(["/usr/bin/osascript", "-e", _MAC_FRONT])
             full, _, name = result.stdout.strip().partition("\n")
