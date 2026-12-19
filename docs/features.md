@@ -23,7 +23,8 @@ The receipt stays in place until the next action. A step number identifies a pre
 identifies a launched command. Launch alone does not establish delegation or success.
 Choose **Refresh tasks and progress** at the bottom to update the cards and discard the preview.
 The page never moves tasks automatically. A part whose data cannot be read says so on its own; the other parts
-and the refresh button keep working. Runs at `/runs`, static exports and `--workbench` keep their own views.
+and the refresh button keep working (malformed task pieces affect every part that reads them: tasks, decisions,
+reviews and progress). Runs at `/runs`, static exports and `--workbench` keep their own views.
 No desktop agent has been tested live. ccx does not read the screen or drive the keyboard or mouse.
 
 ## See delegated work

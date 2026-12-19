@@ -3659,9 +3659,11 @@ class UI:
         try:
             with self.settings_lock:
                 cfg = load_config(self.p)
-        except (OSError, ValueError):
+            section = cfg.get("ui") if isinstance(cfg, dict) else None
+            return {"enabled": isinstance(section, dict) and section.get("agent_friendly") is True,
+                    "lang": ui_lang(cfg)}
+        except (OSError, ValueError, TypeError, AttributeError):
             return {"enabled": False, "lang": None}
-        return {"enabled": (cfg.get("ui") or {}).get("agent_friendly") is True, "lang": ui_lang(cfg)}
 
     def beat(self, now: float | None = None, hidden: bool = False) -> None:
         """The page says it is still open; `hidden` when its tab is in the background (U3)."""

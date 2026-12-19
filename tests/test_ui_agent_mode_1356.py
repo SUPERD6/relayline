@@ -71,6 +71,15 @@ def test_broken_config_keeps_the_ordinary_page(server):
     assert "/agent.js" in request(server, "/settings")[1]
 
 
+@pytest.mark.parametrize("text", ['ui = "x"\n', 'ui = 3\n'])
+def test_ui_value_that_is_not_a_table_counts_as_off(server, text):
+    server.p.settings.parent.mkdir(parents=True, exist_ok=True)
+    server.p.settings.write_text(text, encoding="utf-8")
+    for route, name in CLASSIC.items():
+        status, _, body = get(server, route)
+        assert status == 200 and body.encode("utf-8") == (ui.STATIC / name).read_bytes(), route
+
+
 def test_settings_read_does_not_wait_for_the_data_lock(server):
     with server.lock:                       # /api/data holds it while it collects
         assert server.agent_settings() == {"enabled": False, "lang": None}
@@ -329,12 +338,13 @@ def test_one_broken_part_in_browser(server, tmp_path, lang, monkeypatch):
         for part in ("decisions", "tasks", "reviews", "budget"):
             assert now[part] == before[part], part
         # The page's words cannot be read: a sentence in both languages, and the button reloads.
+        original = ui._agent_strings
         monkeypatch.setattr(ui, "_agent_strings", lambda: b"{")
         browser.call("Page.reload")
         browser.wait_for("receipt.textContent.includes('Please refresh')")
         assert "这一页的文字读不到" in evaluate("receipt.textContent")
         assert evaluate("refresh.innerText") == "刷新 · Refresh"
-        monkeypatch.undo()
+        monkeypatch.setattr(ui, "_agent_strings", original)   # not undo(): that would also drop the test hub
         evaluate("refresh.click(); true")
         browser.wait_for("!!document.querySelector('#tasks article')")
     finally:
