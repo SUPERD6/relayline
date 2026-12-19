@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from ccx import board, ledger, queue
-from ccx.config import paths
+from ccx import board, ledger, memory, queue
+from ccx.config import paths, set_setting
 from test_workbench import _linked, _run
 
 
@@ -855,3 +855,164 @@ def test_github_ignores_unrelated_remotes_and_nested_project(project, github):
         '[remote "upstream"]\nurl = https://github.com/other/repo\n', encoding="utf-8")
     assert not now(project, "--refresh", "--json")["items"]
     assert not log.exists()
+
+
+@pytest.fixture
+def hook(project, monkeypatch):
+    for key in ("CCX_NO_START_ARCHIVE", "CCX_NO_BENCH_REFRESH", "CCX_NO_QUOTA_PROBE"):
+        monkeypatch.setenv(key, "1")
+    for key in ("CCX_LEAD_SESSION", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        monkeypatch.delenv(key, raising=False)
+    for tool in ("claude", "codex", "dsh"):
+        monkeypatch.setenv(f"CCX_{tool.upper()}_BIN", str(Path(__file__).parent / f"fakes/fake_{tool}.py"))
+
+    def run(*args, sid="reader", agent="codex", raw=False, **env):
+        cli = Path(__file__).resolve().parents[1] / "ccx.py"
+        if args[0] in ("mem", "turn"):
+            args = (*args, "--as", agent)
+        data = {"session_id": sid, "cwd": str(project / "src"), "prompt": "continue"}
+        r = subprocess.run([sys.executable, str(cli), *args], cwd=project / "src", env={**os.environ, **env},
+                           input=json.dumps(data).encode(), capture_output=True, timeout=15)
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        return r.stdout if raw else r.stdout.decode("utf-8").replace("\r\n", "\n")
+
+    return run
+
+
+@pytest.mark.parametrize("worker,reader", [("claude", "codex"), ("codex", "claude")])
+def test_now_hook_cross_tool_start(project, hook, worker, reader):
+    from ccx.now import NOTICE
+    run = json.loads(hook("run", "--from", reader, "--to", worker, "--tier", "T2", "--review", "off",
+                          "--mode", "read", "--label", "Check parser", "inspect parser"))
+    assert (run["agent"], run["status"]) == (worker, "done")
+    queue.add(project, "Build", "brief", agent=worker)
+    queue.update(project, "q1", status="failed", why="Fix compiler")
+    queue.add(project, "Package", "brief", deps=["q1"], agent=worker)
+    hook("config", "set", "lead.now_inject", "true")
+    out = hook("mem", "delta", agent=reader)
+    card = out[out.index("ccx now · "):]
+    assert card.rstrip().endswith(NOTICE) and len(card) <= 1200
+    for title, blocker, step in [("Check parser", "unknown", "unknown"), ("Build", "unknown", "Fix compiler"),
+                                 ("Package", "q1", "unknown")]:
+        line, = [s for s in card.splitlines() if title in s]
+        assert worker in line and f"blocked by {blocker}" in line and f"next: {step}" in line
+    assert NOTICE not in hook("turn", agent=reader)
+
+
+def test_now_hook_disabled_and_subagent_bytes(project, hook):
+    p = paths()
+    memory.add(p, "original note", by="user")
+    _run(p, project, "pending", state="running", result=None)
+    expected = ("From ccx (shared memory and delegated work):\n"
+                "[ccx shared memory: new since your last session]\n- #1 (user, general): original note\n")
+    for explicit in (False, True):
+        if explicit:
+            set_setting(p, "lead.now_inject", "false")
+        assert hook("mem", "delta", "--peek", raw=True) == expected.replace("\n", os.linesep).encode()
+        assert hook("turn", raw=True) == b""
+        set_setting(p, "lead.slim_context", "true")
+        assert hook("mem", "delta") == hook("turn") == ""
+        set_setting(p, "lead.slim_context", "false")
+    set_setting(p, "lead.now_inject", "true")
+    assert hook("mem", "delta", CCX_ROLE="subagent") == hook("turn", CCX_ROLE="subagent") == ""
+    assert not (p.state / "now-readers").exists()
+
+
+def test_now_hook_stale_pr_without_refresh(project, hook, github):
+    state, log = github
+    state.write_text(json.dumps([_pr(7)]), encoding="utf-8")
+    assert now(project, "--json")["github"] == "live"  # prime with fake gh outside the hooks
+    before = log.read_bytes()
+    cache, = paths().state.glob("now-github-*.json")
+    old = time.time() - 360
+    os.utime(cache, (old, old))
+    set_setting(paths(), "lead.now_inject", "true")
+    for text in (hook("mem", "delta"), hook("turn", sid="another")):
+        assert "GitHub stale" in text and "PR #7" in text and "CI passing" in text
+    assert log.read_bytes() == before and not (project / ".ccx").exists()
+
+
+def test_now_hook_slim_reader_changes_no_project_writes(project, hook, github):
+    from ccx.now import NOTICE
+    p = paths()
+    set_setting(p, "lead.now_inject", "true")
+    set_setting(p, "lead.slim_context", "true")
+    _run(p, project, "one", label="Unchanged")
+    _run(p, project, "two", label="Waiting", result={"status": "done", "next_step": "Read"})
+    before = snapshot(project)
+    for sid in ("a/b", "a_b"):
+        text = hook("mem", "delta", sid=sid)
+        assert "delivered 2" in text and "ccx now" in text and "GitHub unavailable" in text
+        assert len(text.splitlines()) == 2 and text.rstrip().endswith(NOTICE)
+        assert hook("turn", sid=sid) == ""
+    f = p.runs / "two" / "run.json"
+    rec = json.loads(f.read_text(encoding="utf-8"))
+    rec["result"]["next_step"] = "Approve sample"
+    ledger.write_record(f.parent, rec)
+    assert "Approve sample" in hook("mem", "delta", "--full", "--peek", sid="a/b")
+    for sid in ("a/b", "a_b"):
+        change = hook("turn", sid=sid)
+        assert "Approve sample" in change and "Unchanged" not in change and change.rstrip().endswith(NOTICE)
+        assert len(change) <= 300 and hook("turn", sid=sid) == ""
+    ledger.append_event(p, {"type": "verify", "run_id": "two", "ok": True})
+    assert "conflict" in hook("turn", sid="a/b")
+    rec["verdict"] = {"ok": True}
+    ledger.write_record(f.parent, rec)
+    assert "run two no longer listed" in hook("turn", sid="a/b")
+    assert not github[1].exists()
+    assert before == snapshot(project) and not (project / ".ccx").exists()
+
+
+def test_now_hook_overflow_and_first_turn(project, hook):
+    from ccx.now import NOTICE
+    p = paths()
+    set_setting(p, "lead.now_inject", "true")
+    for i in range(16):
+        _run(p, project, f"r{i}", label=f"Review {i}")
+    start = hook("mem", "delta", "--peek")
+    start = start[start.index("ccx now · "):]
+    for text, limit, suffix in [(start, 1200, " --all"), (hook("turn"), 300, "")]:
+        more = 16 - text.count("Review ")
+        assert 0 < more < 16 and f"{more} more · ccx now{suffix}\n{NOTICE}\n" in text
+        assert len(text) <= limit
+    assert hook("turn") == ""
+
+
+def test_now_hook_sync_only_without_start_hook(hook):
+    dsh = Path(os.environ["DSH_HOME"]) / "AGENTS.md"
+    codex = Path(os.environ["CODEX_HOME"]) / "AGENTS.md"
+    for slim, enabled in [(False, False), (False, True), (True, True), (True, False)]:
+        set_setting(paths(), "lead.slim_context", str(slim).lower())
+        set_setting(paths(), "lead.now_inject", str(enabled).lower())
+        hook("sync", "--only", "memory", "--apply")
+        assert dsh.read_text(encoding="utf-8").count("ccx now") == int(enabled)
+        assert "ccx now" not in codex.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("slow", [True, False])
+def test_now_hook_failure_keeps_existing_output(project, hook, tmp_path, slow):
+    from ccx import hooktimeout
+    p = paths()
+    memory.add(p, "Keep this note", by="user")
+    board.post(project, "claude", "codex", "Keep this message", "topic")
+    (project / ".ccx/context.md").touch()  # locate the board from src/ without a real Git checkout
+    set_setting(p, "lead.now_inject", "true")
+    (tmp_path / "sitecustomize.py").write_text(
+        "import sys, time\n"
+        f"sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})\n"
+        "from ccx import now\n"
+        "def fail(*args, **kw):\n"
+        f"    if {slow}: time.sleep(60)\n"
+        "    raise RuntimeError('private detail')\n"
+        "now.collect = fail\n", encoding="utf-8", newline="")
+    env = {"PYTHONPATH": str(tmp_path), "CCX_HOOK_TIMEOUT_S": "1"}
+    assert "Keep this note" in hook("mem", "delta", **env)
+    assert "Keep this message" in hook("turn", **env)
+    records = hooktimeout.recent(p) if slow else hooktimeout.recent_errors(p)
+    assert [r["cmd"] for r in records] == ["mem delta", "turn"]
+    if slow:
+        assert all(r["limit_s"] == 1 and r["elapsed_s"] < 2 and "now_hook" in r["step"] for r in records)
+    else:
+        assert all(r["step"] == "now card" and r["type"] == "RuntimeError" for r in records)
+        assert "private detail" not in hooktimeout.error_log(p).read_text(encoding="utf-8")
+    assert not (p.state / "now-readers").exists()

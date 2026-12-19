@@ -359,6 +359,7 @@ def cmd_mem(a) -> int:
         check()
         if os.environ.get("CCX_ROLE") == "subagent":
             return 0          # sub-agents get the notes their task is about in the brief (I6), not memory deltas
+        from .. import now_hook
         from ..lead_slim import minimal_context_on
         if not getattr(a, "full", False) and minimal_context_on(p):
             from ..relay_hint import pending_line
@@ -367,10 +368,13 @@ def cmd_mem(a) -> int:
             relay = pending_line(Path.cwd(), a.as_, p)
             slim = [minimal_memory_block() if p.snapshot_external else "", relay]
             hints(slim, a.as_)
-            slim.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(relay)))
+            hook = now_hook.start_input(p)
+            slim.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(relay), hook=hook))
             hints(slim, a.as_)             # saved before the notice is marked shown, as on the full path
             if not a.peek:
                 takeover.commit(p)
+            if hook is not None:
+                now_hook.append(slim, p, a.as_, hook, start=True, slim=True, peek=a.peek)
             if any(slim):
                 print(hook_text("\n\n".join(x for x in slim if x), a.as_))
             if not a.peek:
@@ -420,7 +424,8 @@ def cmd_mem(a) -> int:
         relay = pending_line(Path.cwd(), a.as_, p)
         parts.append(relay)
         hints(parts, a.as_)
-        parts.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(handoff or relay)))
+        hook = now_hook.start_input(p)
+        parts.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(handoff or relay), hook=hook))
         hints(parts, a.as_)
         if not a.peek:
             takeover.commit(p)                     # only once the notice is in the saved output
@@ -466,6 +471,8 @@ def cmd_mem(a) -> int:
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "presets")
         hints(parts, a.as_)
+        if hook is not None:
+            now_hook.append(parts, p, a.as_, hook, start=True, peek=a.peek)
         out = "\n\n".join(x for x in parts if x)
         hints(parts, a.as_)
         if out:
