@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -107,6 +108,22 @@ def test_config_fallback_and_repair_across_nested_reads(server):
         config.load_config(p)
 
 
+def test_a_broken_configuration_still_stops_buttons_and_export(server, tmp_path):
+    """The page may be drawn from the last readable settings; nothing that runs or writes may."""
+    p = server.p
+    assert fetch(server, "/api/data")
+    p.state.mkdir(exist_ok=True)
+    p.settings.write_text("[broken", encoding="utf-8")
+    assert fetch(server, "/api/data") and fetch(server, "/api/quota")
+    with pytest.raises(tomllib.TOMLDecodeError):    # LookupError would mean it went on and looked for the button
+        server.find_button({"project": "any", "task": "_lead", "btn": "c0"})
+    with pytest.raises(tomllib.TOMLDecodeError):
+        server.conv_root("p" + "0" * 10)
+    with pytest.raises(tomllib.TOMLDecodeError):
+        ui.export(p, tmp_path / "page.html")
+    assert not (tmp_path / "page.html").exists()
+
+
 def rollout():
     d = config.codex_home() / "sessions" / time.strftime("%Y/%m/%d")
     d.mkdir(parents=True, exist_ok=True)
@@ -135,6 +152,51 @@ def test_bad_samples_count_once_keep_good_windows_and_recover(server):
     row = next(r for r in fetch(server)["data"]["rows"] if r["vendor"] == "codex")
     assert row["skipped"] == 0 and row["used"] == 0.7
     assert not (server.p.state / "codex-quota-cache.json").exists()
+
+
+def test_an_overdrawn_plan_and_a_window_of_another_name_are_readings(server):
+    rollout().write_text(line(130), encoding="utf-8")
+    server.p.state.mkdir(exist_ok=True)
+    (server.p.state / "quota.jsonl").write_text("".join(json.dumps({"ts": time.time(), "window": w, "used": u}) + "\n"
+        for w, u in (("seven_day_other", 0.5), ("five_hour", 1.2), ("seven_day", -1))), encoding="utf-8")
+    data = fetch(server)["data"]
+    assert {(r["vendor"], r["window"], r["used"], r["skipped"]) for r in data["rows"]} == {
+        ("codex", "primary", 1.3, 0), ("claude", "seven_day_other", 0.5, 1), ("claude", "five_hour", 1.2, 1)}
+    assert [r["used"] for r in ui._codex_rates(ui.Reader(server.p))] == [1.3]      # the old view says the same
+
+
+def test_lines_added_half_written_or_rewritten_count_once(server):
+    def seen():
+        row = next(r for r in fetch(server)["data"]["rows"] if r["vendor"] == "codex")
+        return row["used"], row["skipped"]
+    f = rollout()
+    f.write_bytes((line(10) + line("broken")).encode())
+    assert seen() == (0.1, 1)
+    whole = line(20).encode()
+    with f.open("ab") as out:
+        out.write(whole[:60])
+    assert seen() == (0.1, 1)                       # half a line is not a damaged one
+    with f.open("ab") as out:
+        out.write(whole[60:] + line("broken").encode())
+    assert seen() == (0.2, 2)
+    f.write_bytes(f.read_bytes().replace(b'"used_percent": 20', b'"used_percent": 90'))
+    assert seen() == (0.9, 2)
+
+
+def test_a_session_archived_during_the_scan_is_not_unreadable(server, monkeypatch):
+    f = rollout()
+    f.write_text(line(10), encoding="utf-8")
+    f.with_name("rollout-two.jsonl").write_text(line(11), encoding="utf-8")
+    real = ui.Reader.lines
+
+    def lines(self, path, *args, **kwargs):
+        if path == f:
+            raise FileNotFoundError
+        return real(self, path, *args, **kwargs)
+
+    monkeypatch.setattr(ui.Reader, "lines", lines)
+    data = fetch(server)["data"]
+    assert data["sources"]["codex"] == "ok" and [r["used"] for r in data["rows"] if r["vendor"] == "codex"] == [0.11]
 
 
 def test_unreadable_is_not_empty_and_partial_keeps_readings(server, monkeypatch):
@@ -256,8 +318,8 @@ def test_slow_panel_is_single_flight_and_late_answers_stay_in_their_query(monkey
         first = console.run_panel("fixture", ctx, timeout=0)
         assert first["state"] == "loading" and first["why_code"] == "timeout" and not first["data"]
         assert entered.wait(10)
-        second = console.run_panel("fixture", ctx)
-        assert second["state"] == "loading" and calls == [7]
+        second = console.run_panel("fixture", ctx, timeout=0)
+        assert second == first and calls == [7]
         assert console.run_panel("quota", ctx)["ok"]
         other = replace(ctx, days=1)
         assert console.run_panel("fixture", other)["data"] == {"days": 1}
@@ -276,6 +338,30 @@ def test_slow_panel_is_single_flight_and_late_answers_stay_in_their_query(monkey
         stale = console.run_panel("fixture", query)
         assert stale["stale"] and stale["data"] == {"days": query.days}
     assert not console.run_panel("fixture", replace(ctx, project=None))["data"]
+
+
+def test_two_tabs_share_one_read_and_both_get_its_answer(monkeypatch):
+    from ccx import console
+    ctx = console.Context(config.paths())
+    entered, release, calls, answers = threading.Event(), threading.Event(), [], []
+
+    def slow(c):
+        calls.append(1)
+        entered.set()
+        release.wait()
+        return {"n": len(calls)}
+
+    monkeypatch.setitem(console.REGISTRY, "fixture", SimpleNamespace(schema=1, collect=slow, state=lambda d: "ok"))
+    tabs = [threading.Thread(target=lambda: answers.append(console.run_panel("fixture", ctx, timeout=30)))
+            for _ in range(2)]
+    tabs[0].start()
+    assert entered.wait(10)
+    tabs[1].start()
+    time.sleep(0.2)                                 # the second one is waiting by now, or will find it done
+    release.set()
+    for tab in tabs:
+        tab.join(30)
+    assert [a["ok"] for a in answers] == [True, True] and answers[0]["data"]["n"] == 1
 
 
 def test_hung_panel_cannot_keep_process_alive(tmp_path):

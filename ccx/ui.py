@@ -1088,6 +1088,8 @@ def _codex_rates(rd: Reader, days: float = 8) -> list[dict]:
                         if entry.stat().st_mtime < since:
                             continue
                         sample = rd.lines(Path(entry.path), _fold_rate, {"rows": [], "bad": 0}, strict=True)
+                    except FileNotFoundError:      # archived while we looked
+                        continue
                     except OSError:
                         source.unreadable = True
                         continue
@@ -1127,7 +1129,7 @@ def quota_view(rd: Reader, wait: bool = True, *, sources: dict | None = None) ->
                 source = quota._Source()
                 readings = quota.claude_readings(rd.p, **({} if sources is None else {"_source": source}))
                 if sources is not None:
-                    valid = [r for r in readings if 0 <= r["used"] <= 1 and r["window"] in quota.WINDOW_MIN]
+                    valid = [r for r in readings if r["used"] >= 0]
                     source.bad_lines += len(readings) - len(valid)
                     readings = valid
                     sources[agent] = source.report(readings)
@@ -1712,12 +1714,9 @@ def measured_ref(rd: Reader) -> dict | None:
 
 def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader | None = None,
             now: float | None = None, quota_wait: bool = True) -> dict:
+    """Reads the configuration strictly: the buttons and the export use this too. Only a GET that draws the page
+    wraps it in display_snapshot()."""
     rd = rd or Reader(p)
-    with display_snapshot(p, rd.config.read(p)):
-        return _collect(p, project, days, rd, now, quota_wait)
-
-
-def _collect(p, project, days, rd, now, quota_wait):
     now = now or time.time()
     since = now - days * 86400
     cfg = load_config(p)
@@ -3167,7 +3166,7 @@ class UI:
                         out = console.run_panel(panel, ui.panels)
                         return self._send(200, json.dumps(out, allow_nan=False).encode())
                     if path == "/api/data":
-                        with ui.lock:
+                        with ui.lock, display_snapshot(ui.p, ui.reader.config.read(ui.p)):
                             data = collect(ui.p, ui.project, ui.days, ui.reader, quota_wait=False)
                             ui.remember_boards(data)
                         return self._send(200, json.dumps(data, ensure_ascii=False, default=list).encode("utf-8"))

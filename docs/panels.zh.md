@@ -23,7 +23,7 @@
 
 | 原因 | 含义 |
 |---|---|
-| `timeout` | 仍在读取。发起读取的请求最多等两秒，期间的其他请求立即返回。 |
+| `timeout` | 仍在读取。撞在一起的请求共用这一次读取，最多等到它开始后两秒，之后的请求立即返回。 |
 | `read_error` | 来源读不到或取数过程抛出异常。 |
 | `bad_shape` | 数据未通过校验，例如缺少字段。 |
 | `config` | 尝试回退后仍无法准备读取所需的配置或上下文。 |
@@ -34,8 +34,8 @@
 ## 额度数据第 1 版
 
 `data.rows` 每个额度窗口一行，无读数时用 `window` 为 null 的占位行。`vendor` 为 `codex` 或 `claude`。
-Codex 的窗口名为 `primary` 和 `secondary`，Claude 的为 `five_hour` 和 `seven_day`。
-`minutes` 表示窗口时长（分钟）。`used` 是 0 到 1 的已用比例。
+Codex 的窗口名为 `primary` 和 `secondary`，Claude 的为 `five_hour`、`seven_day`，以及它报出的其他窗口名（原样给出）。
+`minutes` 表示窗口时长（分钟）。`used` 是已用比例，1 表示用完，大于 1 表示超额。
 `read_at` 和 `resets_at` 分别为原始读数和额度重置的 Unix 秒数。未知数值为 null。
 `skipped` 是本次扫描文件中该厂商的坏记录数，同一厂商的各窗口重复显示这个数，合计时只算一次。
 

@@ -225,7 +225,7 @@ def _codex_sample(e, out: list, *, token_only=False) -> bool:
         if w is None:                  # this plan may have only one window
             continue
         if (not isinstance(w, dict) or not _finite(w.get("used_percent"))
-                or (token_only and not 0 <= w["used_percent"] <= 100)
+                or w["used_percent"] < 0               # over 100 is real: the plan is overdrawn
                 or (w.get("resets_at") is not None and not _finite(w["resets_at"]))):
             valid = False
             continue

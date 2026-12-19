@@ -38,6 +38,8 @@ class _Slot:
     reader: object = None
     done: threading.Event | None = None
     last: dict | None = None
+    answer: dict | None = None      # what the read going on now will say; complete once `done` is set
+    started: float = 0
 
 
 @dataclass(frozen=True)
@@ -52,7 +54,8 @@ class Context:
 
 
 def run_panel(name: str, ctx: Context, *, timeout: float = 2) -> dict:
-    """Wait only for the read we start. An overlapping poll immediately gets the last snapshot."""
+    """At most one read at a time: polls that overlap share it, and none waits past `timeout` from its start, so
+    once a read is stuck every poll is answered at once with the last snapshot."""
     panel = REGISTRY[name]
     key = name, ctx.project, ctx.days
     base = {"panel": name, "schema": panel.schema, "as_of": None, "stale": False, "data": None}
@@ -68,13 +71,12 @@ def run_panel(name: str, ctx: Context, *, timeout: float = 2) -> dict:
         slot = ctx.slots.setdefault(key, _Slot())
         last = slot.last
         if slot.done is not None and not slot.done.is_set():
-            if last is None:
-                return {**base, "state": "loading", "ok": True, "config_stale": ctx.config.stale}
-            return failure("timeout")
-        done = slot.done = threading.Event()
-
-    # Keep this request's answer even if another poll starts before the waiter wakes.
-    answer = {}
+            done, answer, start = slot.done, slot.answer, False
+            timeout = min(timeout, slot.started + timeout - time.monotonic())
+        else:
+            # Keep this read's answer even if another one starts before a waiter wakes.
+            done, answer, start = threading.Event(), {}, True
+            slot.done, slot.answer, slot.started = done, answer, time.monotonic()
 
     def read():
         why, state, data = "config", "read_error", None
@@ -116,12 +118,12 @@ def run_panel(name: str, ctx: Context, *, timeout: float = 2) -> dict:
                 slot.last = answer
             done.set()
 
-    try:
-        threading.Thread(target=read, daemon=True).start()
-    except RuntimeError:
-        with ctx.lock:
+    if start:
+        try:
+            threading.Thread(target=read, daemon=True).start()
+        except RuntimeError:
+            answer.update(failure("read_error"))
             done.set()
-            return failure("read_error")
-    if done.wait(timeout):
+    if done.wait(max(0, timeout)):
         return answer
     return failure("timeout", "loading" if last is None else "read_error")

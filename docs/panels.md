@@ -25,7 +25,7 @@ the panel fails. No read starts a quota probe or writes a cache to disk.
 
 | Reason | Meaning |
 |---|---|
-| `timeout` | The read is still running. The initiating request waits up to two seconds. Other polls return immediately. |
+| `timeout` | The read is still running. Polls that overlap share one read and wait for it until two seconds after it started. After that each is answered at once. |
 | `read_error` | A source could not be read or collection raised an exception. |
 | `bad_shape` | The answer failed validation, for example a missing field. |
 | `config` | The server could not prepare a context even with fallback. |
@@ -37,8 +37,8 @@ The next poll can retry a failed read. A stuck worker cannot keep the process al
 ## Quota data, schema 1
 
 `data.rows` has one row per window or a placeholder with a null window. `vendor` is `codex` or `claude`.
-Codex reports `primary` and `secondary`. Claude reports `five_hour` and `seven_day`. `minutes` is the
-window length when known. `used` is a fraction from 0 to 1. `read_at` and `resets_at` are Unix seconds.
+Codex reports `primary` and `secondary`. Claude reports `five_hour`, `seven_day` and any other window it names, as is. `minutes` is the
+window length when known. `used` is a fraction: 1 is all of it, more means overdrawn. `read_at` and `resets_at` are Unix seconds.
 An unknown number is null. `skipped` counts damaged records per vendor across the scanned files.
 It repeats on each window, so count it once per vendor.
 

@@ -13,7 +13,7 @@ CCX.panels.register("quota", {
       const box = el("div", "quota-window"), row = el("div", "qrow"), bar = el("div", "qbar"), fill = el("i");
       const known = typeof r.used === "number", used = known ? Math.round(r.used * 100) : 0;
       const win = r.minutes === 300 ? t("w_5h") : r.minutes === 10080 ? t("w_7d")
-        : WINDOWS[r.window] ? t(WINDOWS[r.window]) : r.minutes ? t("w_min", {n: Math.round(r.minutes / 60)}) : "";
+        : WINDOWS[r.window] ? t(WINDOWS[r.window]) : r.minutes ? t("w_min", {n: Math.round(r.minutes / 60)}) : r.window || "";
       row.append(el("span", "", name(r.vendor) + (win ? " · " + win : "")),
                  el("span", "", known ? used + "%" : t("panel_quota_unknown")));
       fill.style.width = Math.min(100, Math.max(0, used)) + "%";
