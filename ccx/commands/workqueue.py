@@ -146,9 +146,18 @@ def cmd_q(a) -> int:
         p = paths()
         if _refused_off(p, load_config(p), a, f"ccx q {a.q_cmd}"):
             return 0
-        from .delegation import plain_l0       # L0 (propose only) holds here too: nothing starts without --approved
+        from .delegation import dispatch_grant, dispatch_op, plain_l0
         from .. import autonomy
         info = plain_l0(p, load_config(p), root)
+        approved = a.grant is not None or a.approved
+        if a.grant is not None or (info and a.approved):
+            op = dispatch_op(a, root, project=(info or {}).get("project"))
+            refusal = dispatch_grant(p, a, op)
+            if refusal:
+                _out(refusal)
+                if os.environ.get(BG):
+                    _tell_lead(a, root, {"stopped": refusal["why"], "kind": "refused"})
+                return 0
         if info:
             q = wq.load(root)
             ready = [{"id": x["id"], "title": x.get("title"), **({"to": x["to"]} if x.get("to") else {})}
@@ -156,7 +165,7 @@ def cmd_q(a) -> int:
             plan = {"queue": str(root), "ready": ready}
             if a.q_cmd == "resume":            # what `resume` would continue first: pieces left "doing"
                 plan["resume"] = [i for i, it in q["items"].items() if it.get("status") == "doing"]
-            stop = autonomy.gate(info, "write", bool(a.approved), plan)
+            stop = autonomy.gate(info, "write", approved, plan)
             if stop:
                 _out(stop)
                 return 0
@@ -1277,6 +1286,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
 
 
 def register(sub) -> None:
+    from .delegation import GRANT_HELP
     qp = sub.add_parser("q", help="the project's durable work queue: add pieces, see them, run every ready one")
     qs = qp.add_subparsers(dest="q_cmd", required=True)
     ad = qs.add_parser("add", help="add a piece (or --plan plan.json with ids and deps)",
@@ -1344,6 +1354,7 @@ def register(sub) -> None:
         r.add_argument("--force", action="store_true", help="delegate even with routing.mode off")
         r.add_argument("--approved", action="store_true", help="the person said yes to this dispatch (passes an "
                        "autonomy level L0 that only proposes, as `ccx run --approved` does)")
+        r.add_argument("--grant", metavar="ID", help=GRANT_HELP)
         r.add_argument("--bg", action="store_true", help="run detached; its output goes to a log in the queue "
                        "folder; `ccx q ls` shows each running item's run id (`live`), the runner and how the last "
                        "run ended")

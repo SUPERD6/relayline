@@ -2,7 +2,7 @@
 
 English · [中文](grants.zh.md)
 
-**Experimental. No entry point uses `ccx/grants.py` yet.** Buttons and commands are unchanged.
+**Experimental.** `ccx run`, `ccx q run` and `ccx q resume` use grants. Dashboard buttons are unchanged.
 
 A grant binds one random ID to an action kind, project, executor, exact payload and the target seen in the
 preview (for example, the commit to merge). The guard builds the summary and a SHA-256 digest from that snapshot.
@@ -16,6 +16,22 @@ It also records the approval strength, source and deadline. The default lifetime
 | `recorded` | `cli_dispatch` | The guard stores `recorded:` plus a citation. It cannot confirm who approved. |
 
 Unknown kinds are refused. A recorded grant cannot be upgraded.
+
+## Command line
+
+Keep using `--approved` or, on `run`, a `--proposal` the person accepted. At an autonomy gate, each such
+dispatch records the source and immediately consumes a new 15-minute grant. Without a gate these options
+create no grant. A tier's automatic decision does not count as a person's yes.
+
+Pass `--grant ID` to use an existing grant once, even without a gate. It must match the project, executor
+and command. For `run` that includes the working directory, mode, brief hash, requested model, effort, tier
+and check. A queue grant binds one batch command and its queue root, not a snapshot of individual items.
+An unmatched grant remains available to its own command.
+
+On refusal, check `delegated: false` and `grant.refused` in the JSON (exit code 0). Nothing is dispatched
+and there is no fallback to `--approved` or `--proposal`. With `--bg` the parent only checks an explicit ID.
+The child checks again and consumes the grant. `run --dry-run` leaves grants untouched. A `done` receipt
+for dispatch means permission was used. Check the run record for the task outcome.
 
 ## One attempt per ID
 
