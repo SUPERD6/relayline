@@ -103,7 +103,11 @@ def test_settings_switch_is_scoped_and_protected(server):
     assert "/agent.js" in request(server, "/settings")[1]
     config.set_setting(server.p, "ui.lang", "zh")
     for enabled in (True, False):
-        assert request(server, path, {"enabled": enabled}) == (200, {"enabled": enabled})
+        if enabled:
+            assert request(server, path, {"enabled": True}) == (200, {"enabled": True})
+        else:   # #1358: the page turns the mode on, only a terminal turns it off
+            assert request(server, path, {"enabled": False})[0] == 403
+            config.set_setting(server.p, "ui.agent_friendly", "off")
         assert request(server, path)[1] == {"enabled": enabled, "lang": "zh"}
         assert "af_codex" not in request(server, "/strings.json")[1]["zh"]
         assert "af_codex" in request(server, "/agent-strings.json")[1]["zh"]
@@ -154,14 +158,15 @@ def test_parts_are_separate():
     assert 'fetch("/agent-strings.json"' in words_load and "This page's text could not be loaded" in words_load
 
 
-# Opt-in like the other browser smokes (tests/test_ui_runs.py): a cold Chrome start on a CI runner can exceed the
-# helper's 15 s wait, so the browser is never picked up from PATH.
-BROWSER = os.environ.get("CCX_UI_BROWSER")
+# Opt-in like the other browser smokes (tests/test_ui_runs.py); CI runs them in the ui-browser job.
 
 
-@pytest.mark.skipif(not BROWSER, reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 @pytest.mark.parametrize("lang", ["zh", "en"])
 def test_buttons_and_receipts_in_browser(server, tmp_path, lang, monkeypatch):
+    # Simulate PR 4 with a working person check. The terminal-only switch remains enforced.
+    monkeypatch.setattr(ui.personcheck, "status", lambda: {"available": True, "why": None})
+    monkeypatch.setattr(ui.UI, "_person_gate", lambda *args, **kwargs: True)
     root = tmp_path / "project"
     (root / ".git").mkdir(parents=True)
     for rid in ("one", "two"):
@@ -183,7 +188,7 @@ def test_buttons_and_receipts_in_browser(server, tmp_path, lang, monkeypatch):
     monkeypatch.setattr(ui, "execute_chat", fake_chat)
     monkeypatch.setattr(ui, "execute", lambda *a, **kw: {"ok": True, "exit": 0})
     other = lambda raw: table["af_err_other"].replace("{raw}", raw)
-    browser = HeadlessBrowser(BROWSER, tmp_path / "profile")
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
     try:
         browser.call("Page.navigate", {"url": server.url})
         browser.wait_for("!!document.querySelector('#progress p') && !!document.querySelector('#tasks button')")
@@ -194,7 +199,7 @@ def test_buttons_and_receipts_in_browser(server, tmp_path, lang, monkeypatch):
         assert EVIL in evaluate("tasks.innerText")
         assert evaluate("document.querySelector('img,script:not([src])') === null")
         # One server failure per button, including each dynamically created confirmation.
-        evaluate("""window.actual = fetch;
+        click_tools = """window.actual = fetch;
             window.fetch = (url, opts) => window.fail && !url.includes('/alive')
               ? Promise.resolve(new Response('{"error":"refused"}', {status:409})) : actual(url, opts);
             window.buttons = () => [...document.querySelectorAll('button')].filter(b => b.getClientRects().length);
@@ -207,7 +212,8 @@ def test_buttons_and_receipts_in_browser(server, tmp_path, lang, monkeypatch):
               while (target.disabled) await new Promise(resolve => setTimeout(resolve, 5));
               window.fail = false;
               return [immediate, receipt.textContent];
-            }; true""")
+            }; true"""
+        evaluate(click_tools)
         draft = "Don't treat --mode write as flags"
         evaluate(f"draft.value = {json.dumps(draft)}")
         evaluate("document.querySelectorAll('input').forEach(i => i.value = '5')")
@@ -223,6 +229,10 @@ def test_buttons_and_receipts_in_browser(server, tmp_path, lang, monkeypatch):
             assert immediate.startswith(table["af_started"].split("{")[0])
             if fail:
                 assert final == table["af_failed"].replace("{reason}", other("refused"))
+            elif label == table["af_disable"]:
+                assert table["af_off_terminal"] in final
+                assert "ccx config set ui.agent_friendly off" in final
+                assert server.agent_settings()["enabled"] is True
             else:
                 assert final.startswith(tuple(table[k].split("{")[0] for k in ("af_done", "af_started"))), final
             assert evaluate("receipt.textContent") == final
@@ -256,8 +266,6 @@ def test_buttons_and_receipts_in_browser(server, tmp_path, lang, monkeypatch):
                 assert argv[-1] == draft and argv[argv.index("--to") + 1] == "codex"
                 assert argv[argv.index("--mode") + 1] == "read"
         assert confirmations == {table[k] for k in ("af_confirm", "af_spend", "af_send")}
-        click(table["af_enable"], True)
-        click(table["af_enable"], False)
         # A confirmation is bound to the draft, and an HTTP 200 alone is not a success.
         click(table["af_codex"], False)
         evaluate("draft.value = 'Changed'; draft.dispatchEvent(new Event('input', {bubbles:true}))")
@@ -270,11 +278,19 @@ def test_buttons_and_receipts_in_browser(server, tmp_path, lang, monkeypatch):
         server.demo = True
         demo = click(table["af_codex"], False)
         assert table["af_demo"] in demo and table["af_spend"] not in labels()
+        # Once switched off outside the page, /settings can still enable the mode.
+        config.set_setting(server.p, "ui.agent_friendly", "off")
+        browser.call("Page.navigate", {"url": server.url.replace("/#", "/settings#")})
+        browser.wait_for("location.pathname === '/settings' && !!document.querySelector('#mode button')")
+        evaluate(click_tools)
+        click(table["af_enable"], True)
+        click(table["af_enable"], False)
+        assert server.agent_settings()["enabled"] is True
     finally:
         browser.close()
 
 
-@pytest.mark.skipif(not BROWSER, reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 @pytest.mark.parametrize("lang", ["zh", "en"])
 def test_one_broken_part_in_browser(server, tmp_path, lang, monkeypatch):
     root = tmp_path / "project"
@@ -286,7 +302,7 @@ def test_one_broken_part_in_browser(server, tmp_path, lang, monkeypatch):
     config.set_setting(server.p, "ui.agent_friendly", "on")
     table = agent_words()[lang]
     parts = ("decisions", "tasks", "reviews", "budget", "progress")
-    browser = HeadlessBrowser(BROWSER, tmp_path / "profile")
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
     try:
         browser.call("Page.navigate", {"url": server.url})
         browser.wait_for("!!document.querySelector('#tasks article')")

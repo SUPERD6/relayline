@@ -282,11 +282,13 @@
     let h = `<h2>${t("sug_title")}</h2><p class="stat">${t("sug_lead")}</p><div class="todo sug">`;
     for (const s of ss) {
       const id = esc(s.id), busy = sugBusy[s.id];
+      const disabled = busy === 1 || busy === "err";
       h += `<div class="sugrow"><div><b>${esc(s.text)}</b><span class="where">${t(SUG_KINDS[s.kind] || "sug_other")} · ${esc(s.source || "")}</span></div>`;
       h += SNAP ? `<code>ccx mem accept ${id}</code>`
-        : `<span class="acts"><button class="btn primary" data-sug="${id}" data-ok="1"${busy ? " disabled" : ""}>${t("sug_yes")}</button>`
-          + `<button class="btn" data-sug="${id}" data-ok="0"${busy ? " disabled" : ""}>${t("sug_no")}</button></span>`;
-      h += (busy === "err" ? `<span class="warn">${t("sug_failed")}</span>` : "") + `</div>`;
+        : `<span class="acts"><button class="btn primary" data-sug="${id}" data-ok="1"${disabled ? " disabled" : ""}>${t("sug_yes")}</button>`
+          + `<button class="btn" data-sug="${id}" data-ok="0"${disabled ? " disabled" : ""}>${t("sug_no")}</button></span>`;
+      if (busy && busy !== 1) h += `<span class="warn">${busy === "err" ? t("sug_failed") : esc(busy)}</span>`;
+      h += `</div>`;
     }
     const more = ((D && D.suggestions_total) || 0) - ss.length;
     return h + `</div>` + (more > 0 ? `<p class="stat">${t("sug_more", {n: more})}</p>` : "");
@@ -295,12 +297,11 @@
   async function decideSug(id, ok) {
     sugBusy[id] = 1; render();
     try {
-      await api("/api/suggestion", {method: "POST", headers: {"X-CCX-Token": TOKEN, "Content-Type": "application/json"},
-                                    body: JSON.stringify({id: +id, accept: ok})});
+      await post("/api/suggestion", {id: +id, accept: ok});
       D.suggestions = (D.suggestions || []).filter(s => String(s.id) !== String(id));
       if (D.suggestions_total) D.suggestions_total--;
       delete sugBusy[id];
-    } catch (e) { sugBusy[id] = "err"; }
+    } catch (e) { sugBusy[id] = e.personCheck ? e.message : "err"; }
     render();
   }
   function discRecentHTML() {
@@ -622,6 +623,10 @@
     const r = await fetch(path, {method: "POST", cache: "no-store", credentials: "omit",
       headers: {"X-CCX-Token": TOKEN, "Content-Type": "application/json"}, body: JSON.stringify(body)});
     let j = {}; try { j = await r.json(); } catch (e) { /* empty */ }
+    if (r.status === 403 && j.error === "person_check_unavailable") {
+      const message = [t("person_check_unavailable"), j.copy].filter(Boolean).join("\n");
+      throw Object.assign(new Error(message), {personCheck: true});
+    }
     if (!r.ok) throw new Error(j.error || String(r.status));
     return j;
   }

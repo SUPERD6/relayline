@@ -18,6 +18,7 @@ them starts or lands until the verdict is changed or a newer run of the piece pa
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import threading
@@ -324,8 +325,25 @@ def update(root: Path, item_id: str, *, starting: bool = False, **fields) -> lis
         return answers
 
 
-def set_budget(root: Path, usd: float | None) -> None:
+class BudgetRaise(ValueError):
+    """Report the limit seen under the lock, even if another writer changes it later."""
+
+    def __init__(self, current: float | None):
+        super().__init__("cannot raise the queue budget with --lower-only")
+        self.current = current
+
+
+def set_budget(root: Path, usd: float | None, lower_only: bool = False) -> None:
     with _lock(root):
+        if lower_only:
+            # load() tolerates unreadable files and damaged rows for display. Neither proves there is no limit.
+            try:
+                lines = _file(root).read_text(encoding="utf-8").splitlines()
+            except FileNotFoundError:
+                lines = []
+            current = from_events(root, (json.loads(line) for line in lines if line.strip()))["budget_usd"]
+            if usd is None or not math.isfinite(usd) or (current is not None and usd > current):
+                raise BudgetRaise(current)
         _append(root, {"ev": "meta", "budget_usd": usd})
 
 
