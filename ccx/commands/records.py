@@ -62,11 +62,12 @@ def cmd_archive(a) -> int:
     from .. import archive as arc
     p = paths()
     if a.restore:
-        _out(arc.restore(p, a.restore))
-        return 0
-    ids = a.run_ids or arc.finished_runs(p, older_than_h=a.older_than)
-    _out(arc.archive(p, ids, apply=a.apply))
-    return 0
+        result = arc.restore(p, a.restore)
+    else:
+        ids = a.run_ids or arc.finished_runs(p, older_than_h=a.older_than)
+        result = arc.archive(p, ids, apply=a.apply)
+    _out(result)
+    return 1 if result["failed"] else 0
 
 
 def cmd_undo(a) -> int:

@@ -1,0 +1,294 @@
+"""Failed archive/restore operations remain retryable, including within one run (#1397)."""
+import json
+import os
+from pathlib import Path
+from unittest import mock
+
+from test_archive_after_run import ArchiveEnv
+from ccx import archive, ledger
+from ccx.config import Paths
+
+
+class TestArchiveFailure(ArchiveEnv):
+    def setUp(self):
+        super().setUp()
+        self.p = Paths(self.hub)
+        fake = self.work / "codex.py"
+        fake.write_text(
+            "import json, os, sys\n"
+            "with open(os.environ['FAKE_LOG'], 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps({'argv': sys.argv[1:]}) + '\\n')\n"
+            "if sys.argv[2] == os.environ.get('FAIL_SESSION'):\n"
+            "    sys.exit(7)\n", encoding="utf-8")
+        self.env["CCX_CODEX_BIN"] = str(fake)
+        self.no_cli = {"CCX_CODEX_BIN": "", "PATH": str(self.home_codex), "CCX_NO_LOCATE": "1"}
+
+    def candidate(self, rid, *sessions, agent="codex"):
+        rec = {"run_id": rid, "state": "finished", "to": agent, "session_id": sessions[-1],
+               "attempts": [{"agent": agent, "session_id": sid} for sid in sessions]}
+        d = self.p.runs / rid
+        d.mkdir(parents=True)
+        ledger.write_record(d, rec)
+        with self.p.ledger.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"run_id": rid, "ts": 1, "to": agent, "sessions": sessions, "usage4": {}}) + "\n")
+        return rec
+
+    def test_archive_retries_only_failed_sessions_including_shared_runs(self):
+        self.candidate("mixed", "first", "retry")
+        self.candidate("shared", "retry")
+        self.candidate("done", "last")
+        r = self.ccx("archive", "--apply", env={"FAIL_SESSION": "retry"})
+        assert archive.archived_ids(self.p) == {"done"}
+        assert r.returncode != 0
+        assert {e["run_id"] for e in json.loads(r.stdout)["failed"]} == {"mixed", "shared"}
+        assert self.codex_calls("archive") == ["first", "retry", "last"]
+        self.go("archive", "--apply", code=0)
+        assert self.codex_calls("archive")[3:] == ["retry"]
+        assert archive.archived_ids(self.p) == {"mixed", "shared", "done"}
+        self.go("archive", "--restore", "mixed", code=0)
+        assert self.codex_calls("unarchive") == ["first", "retry"]
+
+    def test_retry_by_id_does_not_repeat_an_already_archived_run(self):
+        self.candidate("done", "first")
+        self.candidate("other", "retry")
+        args = ("archive", "done", "other", "--apply")
+        assert self.ccx(*args, env={"FAIL_SESSION": "retry"}).returncode != 0
+        self.go(*args, code=0)
+        assert self.codex_calls("archive") == ["first", "retry", "retry"]
+        assert [e["run_id"] for e in self.archived()].count("done") == 1
+
+    def test_missing_cli_leaves_archive_and_restore_retryable(self):
+        self.candidate("run", "sid")
+        r = self.ccx("archive", "--apply", env=self.no_cli)
+        assert not archive.archived_ids(self.p)
+        assert r.returncode != 0 and "not found" in r.stdout
+        assert self.calls() == []
+        self.go("archive", "--apply", code=0)
+        assert self.codex_calls("archive") == ["sid"]
+        r = self.ccx("archive", "--restore", "run", env=self.no_cli)
+        assert r.returncode != 0 and "not found" in r.stdout
+        assert not any(e.get("restored") for e in self.archived())
+        self.go("archive", "--restore", "run", code=0)
+        assert self.codex_calls("unarchive") == ["sid"]
+
+    def test_restore_retries_only_failed_sessions(self):
+        self.candidate("run", "first", "retry")
+        self.go("archive", "--apply", code=0)
+        r = self.ccx("archive", "--restore", "run", env={"FAIL_SESSION": "retry"})
+        assert not any(e.get("restored") for e in self.archived())
+        assert r.returncode != 0
+        result = json.loads(r.stdout)
+        assert [e["session"] for e in result["restored"]] == ["first"]
+        assert [e["session"] for e in result["failed"]] == ["retry"]
+        assert self.codex_calls("unarchive") == ["first", "retry"]
+        assert archive.archived_ids(self.p) == {"run"}
+        with mock.patch.dict(os.environ, self.env):
+            assert archive.bring_back(self.p, "first") is None
+        self.go("archive", "--restore", "run", code=0)
+        assert self.codex_calls("unarchive")[2:] == ["retry"]
+        assert self.archived()[-1]["restored"] is True
+        assert not archive.archived_ids(self.p)
+
+    def test_missing_archived_transcript_is_not_restored(self):
+        self.candidate("run", "sid", agent="claude")
+        original = self.home_claude / "projects" / "project" / "sid.jsonl"
+        assert self.ccx("archive", "--apply").returncode != 0
+        assert not archive.archived_ids(self.p)
+        original.parent.mkdir(parents=True)
+        original.write_text("{}\n", encoding="utf-8")
+        self.go("archive", "--apply", code=0)
+        saved = self.home_claude / "ccx-archive" / "project" / original.name
+        aside = saved.rename(saved.with_suffix(".aside"))
+        r = self.ccx("archive", "--restore", "run")
+        assert not any(e.get("restored") for e in self.archived())
+        assert r.returncode != 0 and "moved back" not in r.stdout
+        assert not original.exists()
+        aside.rename(saved)
+        self.go("archive", "--restore", "run", code=0)
+        assert original.read_text(encoding="utf-8") == "{}\n"
+        assert self.archived()[-1]["restored"] is True
+
+    def test_startup_stops_retrying_but_the_command_still_does(self):
+        self.candidate("run", "sid")
+        with mock.patch.dict(os.environ, {**self.env, "CCX_NO_AUTO_ARCHIVE": "0", "FAIL_SESSION": "sid"}):
+            for _ in range(archive.AUTO_TRIES + 2):
+                assert archive.auto(self.p) == 0
+        assert self.codex_calls("archive") == ["sid"] * archive.AUTO_TRIES
+        self.go("archive", "--apply", code=0)
+        assert archive.archived_ids(self.p) == {"run"}
+
+    def test_dsh_failure_does_not_mark_success(self):
+        self.candidate("run", "sid", agent="dsh")
+        workspace = Path(self.env["DSH_HOME"]) / "storages" / "workspace.json"
+        workspace.parent.mkdir(parents=True)
+        workspace.write_text("{}", encoding="utf-8")
+        r = self.ccx("archive", "--apply")
+        assert r.returncode != 0 and not archive.archived_ids(self.p)
+        workspace.write_text('{"global":{"archivedSessionIds":[]}}', encoding="utf-8")
+        self.go("archive", "--apply", code=0)
+        workspace.write_text("{}", encoding="utf-8")
+        r = self.ccx("archive", "--restore", "run")
+        assert r.returncode != 0 and not any(e.get("restored") for e in self.archived())
+
+    def test_after_run_and_startup_do_not_count_a_failure_as_archived(self):
+        rec = self.candidate("run", "sid")
+        rec["verdict"] = {"ok": True}
+        with mock.patch.dict(os.environ, {**self.env, "CCX_NO_AUTO_ARCHIVE": "0", "FAIL_SESSION": "sid"}):
+            assert not archive.after_run(self.p, rec)
+            assert archive.auto(self.p) == 0
+        assert not archive.archived_ids(self.p)
+        self.go("archive", "--apply", code=0)
+        assert self.codex_calls("archive") == ["sid", "sid", "sid"]
+
+    def continued(self, agent):
+        with mock.patch.dict(os.environ, {**self.env, "CCX_NO_AUTO_ARCHIVE": "0"}):
+            a = self.candidate("a", "shared", agent=agent)
+            assert archive.after_run(self.p, {**a, "verdict": {"ok": True}})
+            assert archive.bring_back(self.p, "shared")["restored"]
+            b = self.candidate("b", "shared", agent=agent)
+            assert archive.after_run(self.p, {**b, "verdict": {"ok": True}})
+
+    def test_claude_cleanup_after_continuation_reuses_the_latest_archive(self):
+        original = self.home_claude / "projects" / "project" / "shared.jsonl"
+        original.parent.mkdir(parents=True)
+        original.write_text("continued\n", encoding="utf-8")
+        self.continued("claude")
+        self.go("archive", "--apply", code=0)
+        assert not any(e.get("archive_failed") for e in self.archived())
+        self.go("archive", "--restore", "a", code=0)
+        assert original.read_text(encoding="utf-8") == "continued\n"
+        assert not archive.archived_ids(self.p)
+
+    def test_codex_startup_after_continuation_does_not_archive_twice(self):
+        self.continued("codex")
+        with mock.patch.dict(os.environ, self.env):
+            archive.auto(self.p)
+        self.go("archive", "--apply", code=0)
+        assert self.codex_calls("archive") == ["shared", "shared"]
+        assert self.codex_calls("unarchive") == ["shared"]
+
+    def shared_restore(self):
+        self.candidate("a", "first", "shared")
+        self.candidate("b", "shared")
+        self.go("archive", "--apply", code=0)
+        self.go("archive", "--restore", "b", code=0)
+        self.candidate("c", "shared")
+
+    def test_shared_restore_invalidates_other_runs_on_explicit_archive(self):
+        self.shared_restore()
+        self.go("archive", "a", "b", "c", "--apply", code=0)
+        assert self.codex_calls("archive") == ["first", "shared", "shared"]
+        assert archive.archived_ids(self.p) == {"a", "b", "c"}
+
+    def test_shared_restore_invalidates_other_runs_on_batch_archive(self):
+        self.shared_restore()
+        assert not archive.archived_ids(self.p)
+        self.go("archive", "--apply", code=0)
+        assert self.codex_calls("archive") == ["first", "shared", "shared"]
+        assert archive.archived_ids(self.p) == {"a", "b", "c"}
+
+    def test_partial_restore_drops_only_restored_sessions_across_runs(self):
+        self.candidate("a", "done", "retry")
+        self.candidate("b", "done")
+        self.candidate("c", "retry")
+        self.go("archive", "--apply", code=0)
+        r = self.ccx("archive", "--restore", "a", env={"FAIL_SESSION": "retry"})
+        assert r.returncode != 0
+        assert archive.archived_ids(self.p) == {"a", "c"}
+        self.go("archive", "--restore", "c", code=0)
+        assert not archive.archived_ids(self.p)
+        with mock.patch.dict(os.environ, self.env):
+            assert archive.bring_back(self.p, "retry") is None
+        assert self.codex_calls("unarchive") == ["done", "retry", "retry"]
+
+    def test_legacy_journal_keeps_old_successes_and_skips_unreadable_rows(self):
+        self.candidate("a", "existing")
+        self.candidate("b", "unknown", agent="claude")
+        self.candidate("c", "other")
+        log = self.p.state / "archived.jsonl"
+        before = (b'{"run_id":"a","sessions":[["codex","existing",null]],"why":"after_run"}\n'
+                  b'{"run_id":"b","sessions":[]}\nnot-json\nnull\n{"irrelevant":1}\n'
+                  b'{"run_id":"c"}\n')
+        log.write_bytes(before)
+        self.go("archive", "--apply", code=0)
+        assert archive.auto(self.p) == 0
+        assert archive.archived_ids(self.p, after_run=False) == {"b", "c"}
+        assert log.read_bytes() == before
+        assert self.calls() == []
+
+    def test_dsh_without_a_desktop_has_nothing_to_archive(self):
+        self.candidate("run", "sid", agent="dsh")
+        result = self.go("archive", "--apply", code=0)
+        assert not result["failed"] and not result["archived"]
+        assert "not applicable" in result["sessions"][0]["action"]
+        assert [e["sessions"] for e in self.archived()] == [[]]      # settled: not listed again
+        assert not self.go("archive", "--apply", code=0)["sessions"]
+
+    def test_dsh_existing_unreadable_workspace_is_a_failure(self):
+        self.candidate("run", "sid", agent="dsh")
+        workspace = Path(self.env["DSH_HOME"]) / "storages" / "workspace.json"
+        workspace.parent.mkdir(parents=True)
+        workspace.write_text("broken", encoding="utf-8")
+        r = self.ccx("archive", "--apply")
+        assert r.returncode != 0 and not archive.archived_ids(self.p)
+        assert "never opened" not in r.stdout
+        assert workspace.read_text(encoding="utf-8") == "broken"
+        workspace.write_text('{"global":{"archivedSessionIds":[]}}', encoding="utf-8")
+        self.go("archive", "--apply", code=0)
+        workspace.write_text("{}", encoding="utf-8")
+        r = self.ccx("archive", "--restore", "run")
+        assert r.returncode != 0 and not any(e.get("restored") for e in self.archived())
+
+    def test_restore_keeps_newer_transcript_when_both_copies_exist(self):
+        self.candidate("run", "sid", agent="claude")
+        original = self.home_claude / "projects" / "project" / "sid.jsonl"
+        original.parent.mkdir(parents=True)
+        original.write_text("old\n", encoding="utf-8")
+        self.go("archive", "--apply", code=0)
+        original.write_text("continued\n", encoding="utf-8")
+        result = self.go("archive", "--restore", "run", code=0)
+        assert original.read_text(encoding="utf-8") == "continued\n"
+        assert "not overwritten" in result["restored"][0]["action"]
+        assert self.archived()[-1]["restored"] is True
+        self.go("archive", "--apply", code=0)
+        saved = self.home_claude / "ccx-archive" / "project" / original.name
+        assert saved.read_text(encoding="utf-8") == "continued\n"
+
+    def test_half_copied_transcript_is_not_taken_for_a_restore(self):
+        self.candidate("run", "sid", agent="claude")
+        original = self.home_claude / "projects" / "project" / "sid.jsonl"
+        original.parent.mkdir(parents=True)
+        original.write_text("the whole conversation\n", encoding="utf-8")
+        self.go("archive", "--apply", code=0)
+
+        def breaks_off(src, dst):
+            Path(dst).write_text("the wh", encoding="utf-8")
+            raise OSError("disk full")
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(archive.shutil, "move", breaks_off):
+            assert archive.restore(self.p, "run")["failed"]
+        self.go("archive", "--restore", "run", code=0)
+        assert original.read_text(encoding="utf-8") == "the whole conversation\n"
+
+    def test_continued_after_a_failed_unarchive_is_archived_again(self):
+        """unarchive also fails when the person already brought the session back in Codex."""
+        with mock.patch.dict(os.environ, {**self.env, "CCX_NO_AUTO_ARCHIVE": "0"}):
+            a = self.candidate("a", "shared")
+            assert archive.after_run(self.p, {**a, "verdict": {"ok": True}})
+            with mock.patch.dict(os.environ, {"FAIL_SESSION": "shared"}):
+                assert archive.bring_back(self.p, "shared")["failed"]
+            b = self.candidate("b", "shared")
+            assert archive.after_run(self.p, {**b, "verdict": {"ok": True}})
+        assert self.codex_calls("archive") == ["shared", "shared"]
+        assert archive.archived_ids(self.p) == {"a", "b"}
+
+    def test_only_startup_failures_spend_the_three_tries(self):
+        rec = self.candidate("run", "sid")
+        fail = {"FAIL_SESSION": "sid"}
+        with mock.patch.dict(os.environ, {**self.env, **fail, "CCX_NO_AUTO_ARCHIVE": "0"}):
+            assert not archive.after_run(self.p, {**rec, "verdict": {"ok": True}})
+            assert archive.auto(self.p) == 0
+            assert self.ccx("archive", "--apply", env=fail).returncode != 0
+            for _ in range(3):
+                assert archive.auto(self.p) == 0
+        assert self.codex_calls("archive") == ["sid"] * 5  # after_run, manual and three starts
+        assert self.archived()[-1]["tries"] == 3
