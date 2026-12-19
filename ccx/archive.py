@@ -31,10 +31,11 @@ from pathlib import Path
 from . import ledger
 from .config import Paths, claude_home, load_config
 from .memory import loads_line, log_lines, read_log_text
-from .runners import bin_argv, exe_path, find_bin, group_flags, kill_tree
+from .runners import bin_argv, exe_path, group_flags, kill_tree
 from .sessionguard import guarded, running_sessions
 
 COMMAND_TIMEOUT_S = 30
+AUTO_TRIES = 3                # failed attempts per run before the session-start clean-up leaves it alone
 
 
 def _log(p: Paths) -> Path:
@@ -54,18 +55,25 @@ def _entries(p: Paths) -> list[dict]:
     return out
 
 
+def _current(p: Paths) -> dict[str, dict]:
+    """Latest snapshot per run, newest first. Only sessions still archived belong in a snapshot."""
+    latest = {}
+    for e in reversed(_entries(p)):
+        latest.setdefault(e["run_id"], e)
+    return {rid: e for rid, e in latest.items() if not e.get("restored")}
+
+
+def _record(p: Paths, entry: dict) -> None:
+    _log(p).parent.mkdir(parents=True, exist_ok=True)
+    with _log(p).open("a", encoding="utf-8") as f:
+        f.write(json.dumps({**entry, "ts": time.time()}) + "\n")
+
+
 def archived_ids(p: Paths, after_run: bool = True) -> set[str]:
     """Runs whose sessions are archived now. after_run=False leaves out those archived by `after_run` (they come
     back by themselves when continued, so they still count as continuable)."""
-    out, auto = set(), set()
-    for e in _entries(p):
-        if e.get("restored"):
-            out.discard(e["run_id"])
-            auto.discard(e["run_id"])
-        else:
-            out.add(e["run_id"])
-            (auto.add if e.get("why") == "after_run" else auto.discard)(e["run_id"])
-    return out if after_run else out - auto
+    return {rid for rid, e in _current(p).items()
+            if not e.get("archive_failed") and (after_run or e.get("why") != "after_run")}
 
 
 def finished_runs(p: Paths, older_than_h: float = 0) -> list[str]:
@@ -243,11 +251,34 @@ def _dsh_write(add: set[str], remove: set[str]) -> tuple[bool, str]:
     return True, "ok"
 
 
+def _codex(verb: str, sid: str) -> tuple[bool, str]:
+    try:
+        rc, msg = _run([*bin_argv("codex"), verb, sid])
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)
+    return rc == 0, msg or f"exit {rc}"
+
+
+def _move(src: Path, dst: Path) -> tuple[bool, str]:
+    try:
+        if not src.is_file():
+            return False, f"no transcript at {src}"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dst))
+    except OSError as e:
+        return False, str(e)
+    return True, "ok"
+
+
 @guarded
 def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "") -> dict:
-    rows, handled = [], {}            # (agent, session) -> first run that archived it in this call
+    rows, failed, archived = [], [], 0
+    current = _current(p)
+    # Keep the original path for restore even when a retry skips a successful move.
+    handled = {(agent, sid): (rid, True, original) for rid in run_ids
+               for agent, sid, original in current.get(rid, {}).get("sessions", [])}
     busy = running_sessions(p)
-    for run_id in run_ids:
+    for run_id in dict.fromkeys(run_ids):
         try:
             sessions = _sessions(p, run_id)
         except FileNotFoundError:
@@ -256,86 +287,94 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "") ->
             rows.extend({"run_id": run_id, "agent": agent, "session": sid,
                          "action": "session is running: left alone"} for agent, sid in sessions)
             continue
-        done = []
-        timed_out = False
+        done, errors = [], []
         for agent, sid in sessions:
+            ok, original = False, None
             if (agent, sid) in handled:       # auto-continued runs share a session: archive it once
-                first, original = handled[(agent, sid)]
-                if apply and original is not False:
-                    done.append([agent, sid, original])
-                rows.append({"run_id": run_id, "agent": agent, "session": sid,
-                             "action": f"same session as {first}: handled there"})
-                continue
-            handled[(agent, sid)] = (run_id, False)
-            if agent == "codex":
+                first, ok, original = handled[(agent, sid)]
+                action = "already archived" if first == run_id else f"same session as {first}: handled there"
+                if apply and not ok:
+                    action += " (failed)"
+            elif agent == "codex":
                 action = f"codex archive {sid}"
                 if apply:
-                    if not find_bin("codex"):
-                        action += " (skipped: codex CLI not found)"
-                        rows.append({"run_id": run_id, "agent": agent, "session": sid, "action": action})
-                        continue
-                    rc, msg = _run([*bin_argv("codex"), "archive", sid])
-                    timed_out = timed_out or rc == -1
-                    action += " -> ok" if rc == 0 else f" -> failed: {msg}"
-                    if rc == 0:
-                        done.append([agent, sid, None])
-                        handled[(agent, sid)] = (run_id, None)
+                    ok, msg = _codex("archive", sid)
+                    action += " -> ok" if ok else f" -> failed: {msg}"
             elif agent == "dsh":
                 action = f"dsh desktop: add {sid} to archivedSessionIds"
+                original = "dsh-list"
                 if apply:
                     ok, msg = dsh_mark(sid, archived=True)
-                    action += (" -> " + ("ok" if msg in ("ok", "already so") else msg)) if ok else f" -> skipped: {msg}"
-                    if ok:
-                        done.append([agent, sid, "dsh-list"])
-                        handled[(agent, sid)] = (run_id, "dsh-list")
+                    action += (" -> " + ("ok" if msg in ("ok", "already so") else msg)) if ok else f" -> failed: {msg}"
             elif agent == "claude":
                 src = _claude_transcript(sid)
                 if not src:
-                    rows.append({"run_id": run_id, "agent": agent, "session": sid, "action": "no transcript (not saved)"})
-                    continue
-                dst = claude_home() / "ccx-archive" / src.parent.name / src.name
-                action = f"move {src} -> {dst}"
-                if apply:
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(src), str(dst))
-                    done.append([agent, sid, str(src)])
-                    handled[(agent, sid)] = (run_id, str(src))
+                    action = ("failed: " if apply else "") + "no transcript (not saved)"
+                else:
+                    dst = claude_home() / "ccx-archive" / src.parent.name / src.name
+                    action = f"move {src} -> {dst}"
+                    original = str(src)
+                    if apply:
+                        ok, msg = _move(src, dst)
+                        if not ok:
+                            action = f"failed: {msg}"
             else:
-                action = f"{agent}: no archive command, left alone"
-            rows.append({"run_id": run_id, "agent": agent, "session": sid, "action": action})
-        if apply and not timed_out:
-            _log(p).parent.mkdir(parents=True, exist_ok=True)
-            with open(_log(p), "a", encoding="utf-8") as f:
-                f.write(json.dumps({"run_id": run_id, "sessions": done, "ts": time.time(),
-                                    **({"why": why} if why else {})}) + "\n")
-    return {"applied": apply, "runs": len(run_ids), "sessions": rows,
+                rows.append({"run_id": run_id, "agent": agent, "session": sid,
+                             "action": f"{agent}: no archive command, left alone"})
+                continue
+            handled.setdefault((agent, sid), (run_id, ok, original))
+            row = {"run_id": run_id, "agent": agent, "session": sid, "action": action}
+            rows.append(row)
+            if apply and ok:
+                done.append([agent, sid, original])
+            elif apply:
+                errors.append(sid)
+                failed.append(row)
+        if apply:
+            previous = current.get(run_id, {})
+            entry = {"run_id": run_id, "sessions": done}
+            if why:
+                entry["why"] = why
+            if errors:
+                entry.update(archive_failed=errors, tries=previous.get("tries", 0) + 1)
+            elif (not previous.get("archive_failed") and previous.get("sessions") == done
+                  and previous.get("why", "") == why):
+                continue                     # explicit retry of a run already archived the same way
+            else:
+                archived += 1
+            _record(p, entry)
+    return {"applied": apply, "runs": len(run_ids), "sessions": rows, "failed": failed, "archived": archived,
             "note": "" if apply else "dry run: add --apply"}
 
 
 @guarded
 def restore(p: Paths, run_id: str) -> dict:
-    entries = _entries(p)
-    last = next((e for e in reversed(entries) if e["run_id"] == run_id and not e.get("restored")), None)
-    if not last:
+    last = _current(p).get(run_id)
+    if not last or not last.get("sessions"):
         raise FileNotFoundError(f"run {run_id} is not archived")
-    out = []
+    out, failed, remaining = [], [], []
     for agent, sid, original in last["sessions"]:
         if agent == "codex":
-            rc, msg = _run([*bin_argv("codex"), "unarchive", sid])
-            out.append({"session": sid, "action": "codex unarchive -> " + ("ok" if rc == 0 else msg)})
+            ok, msg = _codex("unarchive", sid)
+            action = "codex unarchive -> " + ("ok" if ok else f"failed: {msg}")
         elif agent == "dsh":
             ok, msg = dsh_mark(sid, archived=False)
-            out.append({"session": sid, "action": "dsh desktop: removed from archivedSessionIds"
-                        if ok and msg in ("ok", "already so") else f"dsh desktop: {msg}"})
+            action = ("dsh desktop: removed from archivedSessionIds" if ok and msg in ("ok", "already so")
+                      else f"dsh desktop: {msg}")
         elif agent == "claude" and original:
             src = claude_home() / "ccx-archive" / Path(original).parent.name / Path(original).name
-            if src.exists():
-                Path(original).parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(src), original)
-            out.append({"session": sid, "action": f"moved back to {original}"})
-    with open(_log(p), "a", encoding="utf-8") as f:
-        f.write(json.dumps({"run_id": run_id, "restored": True, "ts": time.time()}) + "\n")
-    return {"run_id": run_id, "restored": out}
+            ok, msg = _move(src, Path(original))
+            action = f"moved back to {original}" if ok else f"failed: {msg}"
+        else:
+            ok, action = False, f"{agent}: cannot restore this session"
+        (out if ok else failed).append({"session": sid, "action": action})
+        if not ok:
+            remaining.append([agent, sid, original])
+    if remaining:
+        _record(p, {**last, "sessions": remaining, "restore_failed": True})
+    else:
+        _record(p, {"run_id": run_id, "restored": True})
+    return {"run_id": run_id, "restored": out, "failed": failed}
 
 
 @guarded
@@ -348,10 +387,10 @@ def auto(p: Paths) -> int:
     hours = float((load_config(p).get("sessions") or {}).get("auto_archive_hours", 2) or 0)
     if hours <= 0 or mode(p) == "off":
         return 0
-    ids = finished_runs(p, older_than_h=hours)
-    if ids:
-        archive(p, ids, apply=True)
-    return len(ids)
+    current = _current(p)
+    # a session that is gone for good would fail at every session start: after a few tries only `ccx archive` retries
+    ids = [rid for rid in finished_runs(p, older_than_h=hours) if current.get(rid, {}).get("tries", 0) < AUTO_TRIES]
+    return archive(p, ids, apply=True)["archived"] if ids else 0
 
 
 KEEP_LABELS = ("discuss:", "review:", "seat:", "quota-probe", "selftest")   # their own lifetimes: left as they are
@@ -392,7 +431,8 @@ def after_run(p: Paths, record: dict) -> dict | None:
         return None
     if record["run_id"] in archived_ids(p) or not record.get("session_id"):
         return None
-    return archive(p, [record["run_id"]], apply=True, why="after_run")
+    result = archive(p, [record["run_id"]], apply=True, why="after_run")
+    return result if result["archived"] else None
 
 
 @guarded
@@ -400,8 +440,7 @@ def bring_back(p: Paths, session: str | None) -> dict | None:
     """Before a run continues `session`: if it is archived, put it back (codex unarchive / move the transcript)."""
     if not session:
         return None
-    gone = archived_ids(p)
-    for e in reversed(_entries(p)):
-        if e["run_id"] in gone and any(s[1] == session for s in e.get("sessions") or []):
+    for e in _current(p).values():
+        if any(s[1] == session for s in e.get("sessions") or []):
             return restore(p, e["run_id"])
     return None
