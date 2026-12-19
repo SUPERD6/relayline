@@ -686,6 +686,17 @@ def test_github_uses_first_fetch_url_for_cache_and_lookup(project, github):
     assert [a[a.index("-R") + 1] for a in calls] == ["github.com/own/example"] * 2 + ["github.com/first/repo"] * 2
 
 
+def test_github_does_not_skip_indented_non_github_fetch_url(project, github):
+    _, log = github
+    (project / ".git/config").write_text(
+        '[remote "origin"]\n'
+        '  pushurl = https://github.com/other/push.git\n'
+        '    url = https://example.invalid/first/repo.git\n'
+        '  url = https://github.com/other/repo.git\n', encoding="utf-8")
+    assert now(project, "--json")["github"] == "not applicable"
+    assert not log.exists()
+
+
 def test_github_groups_links_and_scope(project, github):
     state, log = github
     _run(paths(), project, "receipt", label="Same title #12")
