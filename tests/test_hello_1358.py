@@ -172,10 +172,13 @@ def test_script_gets_a_deadline_before_python_gives_up(ps):
     assert isinstance(wait, (int, float)) and 0 < wait < 60.0
 
 
-@pytest.mark.parametrize("timeout", [0, -1, 0.0, float("inf"), float("nan")])
-def test_unusable_timeout_fails_without_starting(ps, timeout):
-    assert verifier(ps, timeout=timeout)("x") != VERIFIED
-    assert ps.calls() == []
+@pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan")])
+def test_unusable_timeout_fails_without_starting(ps, monkeypatch, timeout):
+    """Count the starts themselves: a child killed at once leaves no log, so an empty log proves nothing here."""
+    starts = []
+    monkeypatch.setattr(hello.subprocess, "run", lambda *a, **kw: starts.append(a))
+    assert hello.run_script("verify", "x", argv=ps.argv, timeout=timeout) == "error:timeout"
+    assert starts == []
 
 
 def test_default_powershell_is_the_absolute_system_one(monkeypatch, tmp_path):
