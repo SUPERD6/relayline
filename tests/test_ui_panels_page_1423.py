@@ -254,7 +254,8 @@ def open_page(tmp_path, srv, hash_=""):
         window.beats = []; const real = window.fetch;
         window.fetch = (url, opts) => {
           if (String(url).includes('/api/alive')) {
-            beats.push((opts || {}).method + ' ' + (new Error().stack.includes('/app.js') ? 'app.js' : 'shell.js'));
+            const from = [...new Error().stack.matchAll(/\\/([\\w-]+\\.js)/g)].map(m => m[1]);
+            beats.push({who: (opts || {}).method + ' ' + [...new Set(from)].join(), at: performance.now()});
           }
           return real(url, opts);
         };"""})
@@ -279,10 +280,11 @@ def test_in_a_browser_the_panel_shows_while_the_old_request_hangs(tmp_path, serv
         assert "Claude · 7 days" in text and "1 bad record skipped" in text and "Codex: no usable reading yet" in text
         assert browser.evaluate("document.getElementById('main').textContent") == "…"       # still waiting
         end = time.monotonic() + 45                         # the timer too, while the old request still hangs
-        while browser.evaluate("beats.length") < 2 and time.monotonic() < end:
+        apart = "beats.length ? beats.at(-1).at - beats[0].at : 0"
+        while browser.evaluate(apart) < 8000 and time.monotonic() < end:        # a focus event would come at once
             time.sleep(0.2)
-        said = browser.evaluate("beats")
-        assert len(said) >= 2 and set(said) == {"POST shell.js"}        # app.js leaves it to the shell
+        assert browser.evaluate(apart) >= 8000
+        assert browser.evaluate("[...new Set(beats.map(b => b.who))]") == ["POST shell.js"]     # app.js leaves it
         assert server.last_beat
     finally:
         browser.close()
