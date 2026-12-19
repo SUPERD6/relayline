@@ -282,6 +282,7 @@ def test_daily_quota_first_read_and_scan_failure_keep_vendor_rows(server, monkey
     monkeypatch.setattr(quota, "claude_readings", lambda p: [])
     monkeypatch.setattr(ui, "leads", lambda *a: [])
     monkeypatch.setattr(ui, "month_view", lambda *a: None)
+    monkeypatch.setattr(ui, "_lead_ready", lambda agent: True)    # a vendor whose CLI is not found gets no row
     expected = {"codex", "claude", "gemini", "dsh", "antigravity", "remote-provider"}
     try:
         code, out = request(srv, "/api/quota")

@@ -2,7 +2,7 @@
 
 English · [中文](grants.zh.md)
 
-**Experimental.** `ccx run`, `ccx q run` and `ccx q resume` use grants. Dashboard buttons are unchanged.
+**Experimental.** `ccx run`, `ccx q run` and `ccx q resume` use grants. The dashboard does not issue grants yet.
 
 A grant binds one random ID to an action kind, project, executor, exact payload and the target seen in the
 preview (for example, the commit to merge). The guard builds the summary and a SHA-256 digest from that snapshot.
@@ -45,6 +45,32 @@ Admission spends the grant. A later step can still stop dispatch, for example a 
 a busy `--seat` session, a busy queue runner or `ccx stop`. The grant stays used even if no agent starts. Check the run or batch outcome before requesting
 another grant. A later change will move consumption inside the action's own lock.
 
+## Dashboard
+
+A desktop agent can click both preview and confirm. This cannot prove it is you. With `ui.agent_friendly` on,
+the dashboard blocks the following actions while the person check is unavailable. It shows a command to copy
+when it can identify the equivalent command. Review it in a terminal before running it.
+
+- Starting or resuming work, including chat, queue resume and granting write mode.
+- Verifying or undoing a run, accepting or returning work, and merging a queue item.
+- Replying on the board or workbench and accepting a suggested memory. Declining a suggestion still works.
+
+The server checks each request, including direct API calls and confirmations from an earlier preview.
+A refusal returns HTTP 403 and records `person_check_refused` in `ledger.jsonl` with the route, action kind,
+reason and time. A failed log write still leaves the action blocked.
+
+If the server cannot read or parse the settings, it still serves the ordinary home page and reports the mode
+as off in `GET /api/agent-friendly`. For writes it applies the desktop agent restrictions until it can read
+the settings again.
+
+Stop and handoff keep their two clicks. Budget buttons use `ccx q budget USD --lower-only`. Under the queue
+lock this can set the first limit or keep or lower the current one. A raise leaves the limit unchanged and
+returns `refused: raise` with the current budget and a nonzero exit code.
+
+Only a terminal can turn the mode off with `ccx config set ui.agent_friendly off`. With it off, ordinary
+controls work as before. PR 4 will add the Windows Hello verifier. Copy-only remains the fallback whenever
+verification is unavailable.
+
 ## One attempt per ID
 
 ```text
@@ -72,5 +98,6 @@ one hour.
 
 A damaged ledger line (for example half a line written when the disk was full) refuses every grant
 update and names the line. A person then opens `grants.jsonl`, checks whether that line's action actually
-happened, and removes or repairs the line. An agent with terminal access under the same OS account can edit the ledger
+happened, and removes or repairs the line. If it happened, or you cannot tell, do not let the grant go back to
+`approved`: repair the line, or wait until the grant has expired before you remove it. An agent with terminal access under the same OS account can edit the ledger
 or code. The module cannot protect against that.
