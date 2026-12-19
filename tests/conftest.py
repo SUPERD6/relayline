@@ -6,7 +6,6 @@ CCX_NO_LOCATE is set before any test, so the ccx processes the tests start inher
 Nor does a test write into the checkout's own .ccx/ (tests/_ccx_repo_outputs.py, issue #506)."""
 import os
 import shutil
-from pathlib import Path
 
 import pytest
 
@@ -40,10 +39,8 @@ def pytest_configure(config):
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item):
     marker = item.get_closest_marker("CCX_UI_BROWSER")
-    if marker and not os.environ.get("CCX_TEST_REQUIRE_UI_BROWSER"):
-        browser = os.environ.get("CCX_UI_BROWSER")
-        if not browser or not shutil.which(browser):
-            pytest.skip(marker.kwargs["reason"])
+    if marker and not os.environ.get("CCX_TEST_REQUIRE_UI_BROWSER") and not os.environ.get("CCX_UI_BROWSER"):
+        pytest.skip(marker.kwargs["reason"])          # set but wrong is not skipped: the test runs and fails
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -53,7 +50,7 @@ def pytest_runtest_call(item):
         browser = os.environ.get("CCX_UI_BROWSER")
         if not browser:
             pytest.fail("CCX_TEST_REQUIRE_UI_BROWSER is set but CCX_UI_BROWSER is missing")
-        if not Path(browser).is_file():
+        if not shutil.which(browser):                 # a path, or a command name on PATH
             pytest.fail(f"CCX_UI_BROWSER file is not there: {browser}")
 
 

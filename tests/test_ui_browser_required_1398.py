@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parent.parent
 MARK = "@pytest.mark.CCX_UI_BROWSER("
 
@@ -63,6 +65,28 @@ def test_a_wrong_path_without_the_switch_still_fails_as_before(tmp_path):
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", _browser_tests()[0]],
                        cwd=REPO, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
     assert r.returncode == 1 and "1 failed" in r.stdout, r.stdout + r.stderr
+
+
+def test_a_command_name_on_path_is_accepted_with_the_switch(monkeypatch):
+    import conftest
+    from types import SimpleNamespace
+    item = SimpleNamespace(get_closest_marker=lambda name: object())
+    monkeypatch.setenv("CCX_TEST_REQUIRE_UI_BROWSER", "1")
+    monkeypatch.setenv("CCX_UI_BROWSER", "git")             # any program on PATH: only the lookup is tested
+    conftest.pytest_runtest_call(item)
+
+
+def test_a_browser_that_exits_at_once_shows_what_it_said(tmp_path):
+    from test_ui_runs import HeadlessBrowser
+    if os.name == "nt":
+        fake = tmp_path / "fake.cmd"
+        fake.write_text("@echo no display here 1>&2\n@exit /b 7\n", encoding="utf-8")
+    else:
+        fake = tmp_path / "fake"
+        fake.write_text("#!/bin/sh\necho no display here >&2\nexit 7\n", encoding="utf-8")
+        fake.chmod(0o755)
+    with pytest.raises(AssertionError, match="did not start.*no display here"):
+        HeadlessBrowser(str(fake), tmp_path / "profile")
 
 
 def test_the_workflow_runs_them_with_a_browser_required():

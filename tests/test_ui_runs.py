@@ -805,8 +805,10 @@ class HeadlessBrowser:
         try:
             end = time.monotonic() + 15
             active = profile / "DevToolsActivePort"
-            while not active.exists() and time.monotonic() < end:
+            while not active.exists() and self.proc.poll() is None and time.monotonic() < end:
                 time.sleep(0.05)
+            if not active.exists():
+                raise AssertionError(f"the browser did not start (exit code {self.proc.poll()}): {self.err_tail()}")
             port = int(active.read_text(encoding="utf-8").splitlines()[0])
             opener = build_opener(ProxyHandler({}))
             with opener.open(Request(f"http://127.0.0.1:{port}/json/new?about:blank", method="PUT"), timeout=5) as resp:
@@ -826,13 +828,16 @@ class HeadlessBrowser:
             self.close()
             raise
 
+    def err_tail(self):
+        return self.err.read_text(encoding="utf-8", errors="replace")[-1500:]
+
     def read(self, n):
         data = b""
         while len(data) < n:
             try:
                 chunk = self.sock.recv(n - len(data))
             except OSError as exc:
-                raise AssertionError(f"CDP closed ({self.proc.poll()}): {self.err.read_text(encoding='utf-8', errors='replace')[-1500:]}") from exc
+                raise AssertionError(f"CDP closed ({self.proc.poll()}): {self.err_tail()}") from exc
             if not chunk:
                 raise EOFError("browser websocket closed")
             data += chunk
