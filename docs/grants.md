@@ -59,6 +59,10 @@ The server checks each request, including direct API calls and confirmations fro
 A refusal returns HTTP 403 and records `person_check_refused` in `ledger.jsonl` with the route, action kind,
 reason and time. A failed log write still leaves the action blocked.
 
+If the server cannot read or parse the settings, it still serves the ordinary home page and reports the mode
+as off in `GET /api/agent-friendly`. For writes it applies the desktop agent restrictions until it can read
+the settings again.
+
 Stop and handoff keep their two clicks. Budget buttons use `ccx q budget USD --lower-only`. Under the queue
 lock this can set the first limit or keep or lower the current one. A raise leaves the limit unchanged and
 returns `refused: raise` with the current budget and a nonzero exit code.

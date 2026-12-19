@@ -461,6 +461,11 @@ RUNS = {("verify",): "record", ("stop",): "record", ("q", "done"): "record", ("q
         ("handoff",): "record",       # U7: the switch-lead panel; writes a note in the project, starts nothing
         ("undo",): "record", ("q", "accept"): "long",
         ("resume",): "spend", ("run",): "spend", ("q", "resume"): "spend"}
+PERSON_KINDS: dict[tuple, str | None] = {
+    ("verify",): "verify", ("q", "done"): "accept", ("q", "accept"): "merge", ("undo",): "undo",
+    ("resume",): "spend", ("run",): "spend", ("q", "resume"): "spend",
+    ("stop",): None, ("handoff",): None, ("q", "budget"): None,
+}
 FILLS = ("{reason}", "{note}", "{usd}")          # filled in by the page's form, checked by the server (fill())
 REASONS = ("unfinished", "wrong", "overreach", "other")
 
@@ -492,10 +497,8 @@ def person_kind(argv: list[str]) -> str | None:
                 break
             if arg == "--mode=write" or (arg == "--mode" and argv[i + 1:i + 2] == ["write"]):
                 return "write_mode"
-    if RUNS.get(key) == "spend":
-        return "spend"
-    return {("verify",): "verify", ("q", "done"): "accept", ("q", "accept"): "merge",
-            ("undo",): "undo"}.get(key)
+    # New runnable commands require verification until explicitly classified.
+    return PERSON_KINDS.get(key, "spend") if key in RUNS else None
 
 
 def _btn(label: str, cmd, style: str = "", prose: bool = False) -> dict:
@@ -3323,7 +3326,9 @@ class UI:
                     if set(body) != {"enabled"} or not isinstance(body["enabled"], bool):
                         return self._send(400, b'{"error":"bad_request"}')
                     with ui.settings_lock:
-                        if not body["enabled"] and ui.agent_settings()["enabled"]:
+                        if ui._read_agent_mode():
+                            if body["enabled"]:
+                                return self._send(200, json.dumps(body).encode())
                             return self._send(403, b'{"error":"off_from_terminal",'
                                                    b'"copy":"ccx config set ui.agent_friendly off"}')
                         set_setting(ui.p, "ui.agent_friendly", "on" if body["enabled"] else "off")
@@ -3389,10 +3394,22 @@ class UI:
             raise LookupError("that button is no longer there, or only shows a command: reload")
         return group[i]
 
+    def _read_agent_mode(self) -> bool:
+        """Fresh read for writes. Only navigation may treat a read error as off."""
+        with self.settings_lock:
+            section = load_config(self.p).get("ui", {})
+        enabled = section.get("agent_friendly", False) if isinstance(section, dict) else None
+        if not isinstance(enabled, bool):
+            raise ValueError("ui.agent_friendly must be true or false")
+        return enabled
+
     def _person_gate(self, route: str, kind: str | None, *, copy: str | None = None,
                      argv: list[str] | None = None, given: dict | None = None) -> bool:
         """Read the mode at each step. Return it for budget buttons, refuse verified writes before previews."""
-        enabled = self.agent_settings()["enabled"]
+        try:
+            enabled = self._read_agent_mode()
+        except (OSError, ValueError, TypeError, AttributeError):
+            enabled = True
         if not enabled or kind is None:
             return enabled
         why = personcheck.status()["why"]

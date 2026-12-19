@@ -13,6 +13,8 @@ import copy
 import json
 import os
 import sys
+import tempfile
+import time
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -644,6 +646,28 @@ def _toml_value(v) -> str:
     return json.dumps(str(v), ensure_ascii=False)
 
 
+def _write_settings(path: Path, text: str) -> None:
+    """Readers in other processes must see either the old settings or the complete new file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="", dir=path.parent,
+                                      prefix=path.name + ".", delete=False)
+    try:
+        with tmp:
+            tmp.write(text)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        for attempt in range(11):
+            try:
+                os.replace(tmp.name, path)
+                return
+            except PermissionError:  # Windows readers can briefly prevent replacement.
+                if os.name != "nt" or attempt == 10:
+                    raise
+                time.sleep(0.05)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
 def set_setting(p: Paths, key: str, raw: str) -> dict:
     if key not in SETTINGS:
         raise ValueError(f"unknown setting {key!r}; known: {', '.join(SETTINGS)}")
@@ -669,8 +693,7 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
     for s, vals in cur.items():
         lines.append(f"\n[{s}]")
         lines += [f"{k} = {_toml_value(v)}" for k, v in vals.items()]
-    p.settings.parent.mkdir(parents=True, exist_ok=True)
-    p.settings.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_settings(p.settings, "\n".join(lines) + "\n")
     return {key: val}
 
 

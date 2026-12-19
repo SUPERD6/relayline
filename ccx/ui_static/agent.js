@@ -184,9 +184,9 @@
     const box = add(panel, "div");
     function update() {
       box.replaceChildren();
-      const cwd = folder(), text = input.value;
+      const cwd = folder()?.replaceAll("\\", "/"), text = input.value;
       if (!cwd || !text.trim()) return;
-      if ([cwd, text].some(s => /["“”„$!`%\p{Cc}\p{Zl}\p{Zp}]|\\$/u.test(s)) || text === "-") {
+      if ([cwd, text].some(s => /["“”„$!`%\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s)) || text === "-") {
         add(box, "p", t("af_manual"));
         return;
       }
