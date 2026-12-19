@@ -151,7 +151,7 @@ def cmd_q(a) -> int:
         info = plain_l0(p, load_config(p), root)
         approved = a.grant is not None or a.approved
         if a.grant is not None or (info and a.approved):
-            op = dispatch_op(a, root, project=(info or {}).get("project"))
+            op = dispatch_op(a, root)
             refusal = dispatch_grant(p, a, op)
             if refusal:
                 _out(refusal)

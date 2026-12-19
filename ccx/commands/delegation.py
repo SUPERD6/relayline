@@ -491,6 +491,11 @@ def dispatch_grant(p, a, op: dict, proposal: str | None = None) -> dict | None:
         why = f"Dispatch grant refused: {code}"
         if isinstance(exc, grants.Refused) and "line" in exc.info:
             why += f" at line {exc.info['line']}"
+        try:
+            ledger.append_event(p, {"type": "grant_refused", "grant": gid, "refused": code,
+                                    "command": op["payload"].get("command"), "ts": time.time()})
+        except OSError:
+            why += " (could not record the refusal in the run ledger)"
         return {"delegated": False, "grant": {"id": gid, "refused": code}, "why": why}
     return None
 
@@ -623,11 +628,20 @@ def _cmd_run(a) -> int:
         _bg_refused(p, a, caller, str(e), next_step=NOT_LISTED_NEXT)
         raise
     route["mode"] = mode
+    # Validate the command before admission consumes a one-use grant.
+    fork = None
+    if kw is not None:
+        if a.fork:
+            if kw["to"] != "claude" or caller != "claude" or not os.environ.get("CLAUDE_CODE_SESSION_ID"):
+                raise ValueError("--fork works only from a Claude Code lead to a Claude sub-agent (a session can "
+                                 "only be copied within the same tool); other directions get the context via the brief")
+            fork = os.environ["CLAUDE_CODE_SESSION_ID"]
+        subagents = "off" if a.no_subagents else subagents_spec(a.subagents)
     # Tier pre-authorisation and a tier's "self" plan are not a person's yes.
     person_proposal = a.proposal if not preauth and not tier_self else None
     approved = bool(a.approved or person_proposal)
     if kw is not None and not dry_run and (a.grant is not None or (auto and approved)):
-        project = proj["name"] if proj else (auto or {}).get("project")
+        project = proj["name"] if proj else None
         op = dispatch_op(a, Path(a.cwd or os.getcwd()), project=project, executor=kw["to"],
                          mode=mode["mode"], brief=text)
         refusal = dispatch_grant(p, a, op, person_proposal)
@@ -671,19 +685,13 @@ def _cmd_run(a) -> int:
         if stop:
             _out(stop)
             return 0
-    if a.bg and not dry_run:                     # a dry run with --bg stays in the foreground, as before
+    if a.bg:
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
                               base=_bg_base_preview(a))
     lead = lead_session_id(caller)
     cwd = Path(a.cwd or os.getcwd())
     if role and not a.brief_file:
         text = roles.brief(p, cwd, role, text, cfg, check=a.check or "")
-    fork = None
-    if a.fork:
-        if kw["to"] != "claude" or caller != "claude" or not os.environ.get("CLAUDE_CODE_SESSION_ID"):
-            raise ValueError("--fork works only from a Claude Code lead to a Claude sub-agent (a session can "
-                             "only be copied within the same tool); other directions get the context via the brief")
-        fork = os.environ["CLAUDE_CODE_SESSION_ID"]
     if a.seat:
         prev = None if (a.new or a.fork or a.worktree) else find_seat(p, a.seat, cwd, kw["to"])
     else:
@@ -706,7 +714,7 @@ def _cmd_run(a) -> int:
                   allow_subagents=not a.no_subagents, check=a.check, review=a.review, risk=a.risk,
                   namecheck=getattr(a, "namecheck", None),
                   brief_warnings=brief_warnings,
-                  subagents="off" if a.no_subagents else subagents_spec(a.subagents), budget_usd=a.budget,
+                  subagents=subagents, budget_usd=a.budget,
                   max_usd=max_usd(a, cfg), parallel=True if a.parallel else None, share_context=a.context,
                   user_words_file=str(Path(a.user_words_file).resolve()) if a.user_words_file else None,
                   progress=not os.environ.get("CCX_RUN_ID"), given=given, **kw)    # not the detached child of --bg

@@ -23,15 +23,27 @@ Keep using `--approved` or, on `run`, a `--proposal` the person accepted. At an 
 dispatch records the source and immediately consumes a new 15-minute grant. Without a gate these options
 create no grant. A tier's automatic decision does not count as a person's yes.
 
-Pass `--grant ID` to use an existing grant once, even without a gate. It must match the project, executor
-and command. For `run` that includes the working directory, mode, brief hash, requested model, effort, tier
-and check. A queue grant binds one batch command and its queue root, not a snapshot of individual items.
-An unmatched grant remains available to its own command.
+Pass `--grant ID` to use an existing grant once, even without a gate. Only the Python API currently issues
+stand-alone grants. No command does so yet. Dashboard issuance is planned.
 
-On refusal, check `delegated: false` and `grant.refused` in the JSON (exit code 0). Nothing is dispatched
-and there is no fallback to `--approved` or `--proposal`. With `--bg` the parent only checks an explicit ID.
-The child checks again and consumes the grant. `run --dry-run` leaves grants untouched. A `done` receipt
-for dispatch means permission was used. Check the run record for the task outcome.
+The grant must match the project, executor and command. Only an explicit `--project` binds a catalog name.
+Otherwise the project is the canonical working directory or queue root, independent of the autonomy level.
+`run` also binds the mode, brief hash, requested model, effort, tier and check. A queue grant covers one batch
+command at that root. It does not freeze individual items.
+
+A foreground grant refusal returns `delegated: false` and `grant.refused` in JSON (exit 0). Nothing is dispatched
+and there is no fallback to `--approved` or `--proposal`. Each refusal adds a `grant_refused` event to the hub's
+run ledger (`ledger.jsonl`) with the ID if available, reason, command and time. A mismatch leaves `grants.jsonl`
+unchanged, so the original command can still use the grant.
+
+With `--bg` the parent only preflights an explicit ID. The child checks again and consumes the grant.
+If the `run` child refuses it, `ccx show <run_id>` shows a refused run record and `run --bg --wait N` exits 2
+when it receives that record. The parent has no `grant.refused` field in this case. For a queue child, see the
+batch log. `run --dry-run` leaves grants untouched.
+
+Admission spends the grant. A later model check, proposal claim, busy session or busy queue runner can still
+stop dispatch. The grant stays used even if no agent starts. Check the run or batch outcome before requesting
+another grant. A later change will move consumption inside the action's own lock.
 
 ## One attempt per ID
 
