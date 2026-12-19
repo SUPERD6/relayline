@@ -452,18 +452,20 @@ def _l0_around(p, inside: list[Path], seen: set[str]) -> dict | None:
     default level is no such setting (level_for gets an empty config here): the project inside may have been given a
     level of its own."""
     from .. import autonomy, projects
+
+    def key(x) -> str:
+        return os.path.normcase(os.path.normpath(x))
     around: dict[str, Path] = {}
     for d in dict.fromkeys(d for c in inside for d in c.parents):
         # a linked worktree: its main checkout too
         for x in [d, *(_git_tops(d) if os.path.isfile(d / ".git") else [])]:
-            around.setdefault(os.path.normcase(str(x)), x)
-    around.pop(os.path.normcase(str(Path.home().resolve())), None)      # ~/.ccx is ccx's own settings, not a project
+            around.setdefault(key(x), x)
     for k, d in around.items():
         info = autonomy.level_for({"name": None, "path": str(d)}, p, {}) if k not in seen else {}
         if info.get("level") == "L0":
             return info
     for e in projects.load(p).get("projects") or []:
-        if any(os.path.normcase(str(x)) in around for x in [e["path"], *(e.get("also_at") or [])]):
+        if any(key(x) in around for x in [e["path"], *(e.get("also_at") or [])]):
             info = autonomy.level_for({"name": e["name"], "path": None}, p, {})
             if info["level"] == "L0":
                 return info

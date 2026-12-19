@@ -147,6 +147,12 @@ def test_l0_in_the_main_checkout_of_an_outer_worktree_holds(tmp_path, outer):
     ask_first(tmp_path, env, inner, *RUN, "--mode", "read")
 
 
+def test_l0_of_a_home_folder_that_is_a_project_holds(tmp_path, outer):
+    env = {**run_env(tmp_path), "HOME": str(outer), "USERPROFILE": str(outer)}
+    l0(outer)
+    ask_first(tmp_path, env, repo(outer / "inner"), *RUN, "--mode", "read")
+
+
 def test_l0_of_an_outer_folder_that_only_the_catalog_knows_holds(tmp_path, monkeypatch):
     from ccx import autonomy, projects
     from ccx.commands.delegation import plain_l0
@@ -179,5 +185,8 @@ def test_a_level_given_to_the_inner_project_holds_under_a_default_of_l0(tmp_path
     (outer / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
     assert "autonomy.toml" in plain_l0(p, load_config(p), inner)["source"]
     (outer / ".ccx" / "autonomy.toml").unlink()
+    (outer / "sub").mkdir()
+    projects.save(p, {"projects": [{"name": "outer", "path": str(outer / "sub" / ".."), "aliases": []},
+                                   {"name": "inner", "path": str(inner), "aliases": []}]})
     autonomy.set_level(p, "L0", "outer")
     assert plain_l0(p, load_config(p), inner)["project"] == "outer"
