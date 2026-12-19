@@ -89,9 +89,9 @@ def _print(text: str) -> int:
     return 0
 
 
-def build_parser(full: bool = False) -> argparse.ArgumentParser:
+def build_parser(full: bool = False, *, parser_class=argparse.ArgumentParser) -> argparse.ArgumentParser:
     """The parser; its help lists the person's commands, or every group with full (`ccx -h --all`)."""
-    ap = argparse.ArgumentParser(prog="ccx", usage="ccx [-h] [--version] <command> ...",
+    ap = parser_class(prog="ccx", usage="ccx [-h] [--version] <command> ...",
                                  description=textwrap.fill(DESCRIPTION, _width()),
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=f"ccx {__version__}")

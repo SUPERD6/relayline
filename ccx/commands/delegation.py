@@ -487,16 +487,7 @@ def dispatch_grant(p, a, op: dict, proposal: str | None = None) -> dict | None:
             guard.record(gid, "flag:--approved" if a.approved else f"proposal:{proposal}")
         guard.consume(gid, expect=op)
     except (grants.Refused, OSError) as exc:
-        code = exc.code if isinstance(exc, grants.Refused) else "ledger_io"
-        why = f"Dispatch grant refused: {code}"
-        if isinstance(exc, grants.Refused) and "line" in exc.info:
-            why += f" at line {exc.info['line']}"
-        try:
-            ledger.append_event(p, {"type": "grant_refused", "grant": gid, "refused": code,
-                                    "command": op["payload"].get("command"), "ts": time.time()})
-        except OSError:
-            why += " (could not record the refusal in the run ledger)"
-        return {"delegated": False, "grant": {"id": gid, "refused": code}, "why": why}
+        return {"delegated": False, **grants.refusal(p, gid, op["payload"].get("command"), exc, dispatch=True)}
     return None
 
 
@@ -1016,6 +1007,9 @@ def cmd_task(a) -> int:
 
 
 def cmd_verify(a) -> int:
+    if a.grant is not None:
+        from ..grant_actions import run_action
+        return run_action(paths(), a)
     result = _cmd_verify(a)
     if a.list and not a.sample and not a.sweep:
         return result
@@ -2074,6 +2068,7 @@ def register(sub) -> None:
     se.set_defaults(fn=cmd_send)
     v = sub.add_parser("verify", help="record your verdict on a run (calibrates routing and splitting)")
     v.add_argument("run_id", nargs="?")
+    v.add_argument("--grant", metavar="ID", help="one-use verified grant for verify RUN --ok 0|1")
     v.add_argument("--ok", type=int, choices=[0, 1], help="your verdict: 1 = right, 0 = wrong (on a run that reported partial, 1 accepts "
                                                            "the work but does not count it as done right)")
     v.add_argument("--note", default="", help="why (kept with the verdict)")
