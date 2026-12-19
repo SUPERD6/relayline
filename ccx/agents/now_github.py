@@ -31,6 +31,23 @@ class _GitOptions(dict):
         super().__setitem__(key, value)
 
 
+def _config_lines(lines):
+    for line in lines:
+        # In Git indentation does not continue an option, but a trailing backslash can.
+        line = line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.endswith("\\"):
+            raise ValueError("continued Git configuration")
+        if re.match(r"(?i)\[remote\b", line):
+            # A missed origin would turn an unrelated remote into the sole candidate.
+            match = re.fullmatch(r'(?i)\[remote\s+"([^"\\]+)"\]\s*(?:[#;].*)?', line)
+            if not match:
+                raise ValueError("unsupported remote section")
+            line = f'[remote "{match[1]}"]'
+        yield line
+
+
 def _repo(root):
     # No git subprocess, config includes, hub board/intake repo or GH_REPO fallback.
     # Select the fetch URL only (a pushurl or a commented URL can point elsewhere).
@@ -53,9 +70,8 @@ def _repo(root):
             return None
     try:
         with (gitdir / "config").open(encoding="utf-8-sig") as f:
-            # In Git extra indentation does not continue the previous option.
-            cfg.read_file(line.lstrip() for line in f)
-    except OSError:
+            cfg.read_file(_config_lines(f))
+    except (OSError, ValueError):
         return None
     remotes = [s for s in cfg.sections() if s.startswith('remote "')]
     origin = 'remote "origin"'
@@ -63,7 +79,11 @@ def _repo(root):
         if len(remotes) != 1:
             return None
         origin = remotes[0]
-    url = (cfg[origin].get("url") or "").strip('"')
+    url = cfg[origin].get("url") or ""
+    if url.startswith('"') and url.endswith('"'):
+        url = url[1:-1]
+    if '"' in url or "\\" in url:
+        return None
     if not re.match(r"(?i)^(?:https?://|ssh://|git://|git@github\.com:)", url):
         return None
     key = projects._remote_key(url)
