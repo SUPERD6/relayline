@@ -10,7 +10,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from . import desk_seen, notify_desktop, oslock, quota, runners, ui, workbench, workspace
+from . import desk_seen, ledger, notify_desktop, oslock, quota, runners, ui, workbench, workspace
 from .config import Paths, load_config, notify_settings
 from .relay_state import atomic_json
 
@@ -131,8 +131,6 @@ class Watcher:
         try:
             state = json.loads(raw.decode("utf-8"))
             seen = state.get("seen") if isinstance(state, dict) else None
-            if isinstance(seen, list) and all(isinstance(k, str) for k in seen):
-                state["seen"] = seen = dict.fromkeys(seen, time.time())  # list written by an earlier build
             if (not isinstance(seen, dict) or not all(isinstance(k, str) and _stamp(t) for k, t in seen.items())
                     or not isinstance(state.get("pending"), dict)
                     or not all(isinstance(k, str) and k in LABELS for k in state["pending"].values())
@@ -142,7 +140,12 @@ class Watcher:
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             # Keep the damaged file for a look and start over from a baseline: nothing old is replayed.
             kept = self.state_file.with_name(f"{self.state_file.name}.broken-{time.time_ns()}")
-            os.replace(self.state_file, kept)
+            try:
+                ledger.replace(self.state_file, kept)   # waits up to 3 s for a program holding it open
+            except PermissionError:
+                print(f"ccx notify: state file {self.state_file} is unreadable and another program holds it open; "
+                      "close that program and start ccx notify again", file=sys.stderr, flush=True)
+                raise SystemExit(3) from None
             print(f"ccx notify: state file was unreadable ({type(exc).__name__}), kept as {kept}; "
                   "starting again from the current events without replaying them", file=sys.stderr, flush=True)
             raise FileNotFoundError from None

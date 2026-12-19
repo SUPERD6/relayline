@@ -215,7 +215,7 @@ hook_file = ""
 全屏或 `hold_programs` 里的程序在前台时先暂存。退出或等满 `hold_seconds` 秒后，合成一行发出。
 Windows 填可执行文件名，macOS 填进程名，X11 填 WM_CLASS。Windows 用隐藏的 PowerShell 子进程发静默通知，
 RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell 注册的程序标识下。macOS 走通知中心，检测全屏可能需要辅助功能权限。Linux 需要 `notify-send`
-及支持静音提示的桌面，本地 X11 通过 `xprop` 检测全屏。Wayland 或无边框窗口可能漏判。各平台实际弹窗尚未验收。
+及支持静音提示的桌面，本地 X11 通过 `xprop` 检测全屏。Wayland 或无边框窗口可能漏判。Windows 11 上已真机发过一条（进了通知历史、静音）；「`ccx notify` 常驻时一个真子 agent 做完」这一整条，以及 macOS、Linux 的弹窗还没验。
 
 `ccx notify --once` 只扫描一次。`<hub>/ccx/notify/` 按机器分开保存锁、运行时的进程号和启动标记，
 以及重启后仍有效的事件摘要哈希和待发类别。已不在任何扫描里的事件哈希，七天后删掉。

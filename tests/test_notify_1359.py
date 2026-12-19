@@ -278,6 +278,30 @@ def test_damaged_state_is_kept_aside_and_rebaselined(watch, capsys, content):
     assert out == ["Work finished"]
 
 
+
+def test_damaged_state_held_open_says_so_and_stops(watch, capsys, monkeypatch):
+    from ccx import ledger, notify
+    w, root, out = watch
+    w.state_file.write_bytes(b"{not json")
+
+    def held(src, dst):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(ledger, "replace", held)
+    with pytest.raises(SystemExit) as stop:
+        notify.Watcher(w.p, w.settings, out.append)
+    assert stop.value.code == 3
+    assert "another program holds it open" in capsys.readouterr().err
+    assert w.state_file.read_bytes() == b"{not json"       # left as it was
+
+
+def test_failure_hint_quotes_the_script_path(monkeypatch, tmp_path):
+    from ccx import notify_desktop
+    monkeypatch.setattr(notify_desktop.sys, "platform", "win32")
+    monkeypatch.setattr(notify_desktop, "_script", lambda: tmp_path / "O'Brien" / "notify.ps1")
+    hint = notify_desktop.failure_hint()
+    assert "O''Brien" in hint and "on PATH" in hint and "System32" not in hint
+
 def _enable(p):
     p.user_tiers.write_text("[notify]\nenabled = true\n", encoding="utf-8")
 

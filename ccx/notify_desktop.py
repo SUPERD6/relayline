@@ -41,8 +41,8 @@ def failure_hint() -> str:
     """Likely reasons a send is refused on this platform. Fixed text plus the packaged script path, no data."""
     if sys.platform == "win32":
         return ("Possible causes: an execution policy set by Group Policy does not allow scripts; the script is "
-                f"marked as downloaded (unpacked from a ZIP), run Unblock-File -LiteralPath '{_script()}'; or "
-                "powershell.exe cannot be found in System32.")
+                f"marked as downloaded (unpacked from a ZIP), run Unblock-File -LiteralPath "
+                f"'{str(_script()).replace(chr(39), chr(39) * 2)}'; or powershell.exe is not found on PATH.")
     if sys.platform == "darwin":
         return "Possible causes: /usr/bin/osascript is missing, or notifications are turned off for Script Editor."
     return "Possible causes: notify-send is not installed, or there is no desktop session (DBUS) for this user."

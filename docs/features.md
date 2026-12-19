@@ -315,7 +315,7 @@ Windows uses a hidden PowerShell child for silent toasts (RemoteSigned for that 
 the app ID Windows registers for Windows PowerShell. macOS uses
 Notification Center and may require Accessibility permission for full-screen detection. Linux needs
 `notify-send` and a desktop that honors the silence hint. Detection needs `xprop` on local X11 and
-may miss Wayland or borderless windows. Desktop delivery remains unverified on real systems.
+may miss Wayland or borderless windows. On Windows 11 one send was checked on a real machine (it reached the notification history, silent); a full run (a real sub-agent finishing while `ccx notify` watches) and macOS/Linux delivery are not verified yet.
 
 `ccx notify --once` scans once. Under `<hub>/ccx/notify/` each machine has its own lock, PID and process
 start marker while running, plus event hashes and pending counts by category across restarts. Hashes of
