@@ -20,7 +20,7 @@ from ccx import queue as wq
 from ccx.config import Paths
 from test_ccx import Env
 from test_ui import put_run
-from test_ui_agent_mode_1356 import BROWSER, agent_words, server  # noqa: F401 - reuse the live HTTP fixture
+from test_ui_agent_mode_1356 import agent_words, server  # noqa: F401 - reuse the live HTTP fixture
 from test_ui_board import post
 from test_ui_conv import machine_six
 from test_ui_runs import HeadlessBrowser, request
@@ -270,7 +270,7 @@ def test_page_strings_and_script():
     assert "/api/person-check" in js and "af_not_you" in js and "person_check_unavailable" in js
 
 
-@pytest.mark.skipif(not BROWSER, reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 @pytest.mark.parametrize("lang", ["zh", "en"])
 def test_copy_only_in_browser(server, tmp_path, lang, monkeypatch):
     root = tmp_path / "project"
@@ -302,7 +302,7 @@ def test_copy_only_in_browser(server, tmp_path, lang, monkeypatch):
                 protected.extend(b for b in actions + item["ctl"] if b.get("person"))
     assert {b["person"] for b in protected} == {kind for kind in KINDS.values() if kind}
 
-    browser = HeadlessBrowser(BROWSER, tmp_path / "profile")
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
     try:
         browser.call("Page.navigate", {"url": server.url})
         browser.wait_for("!!document.querySelector('#progress p') && !!document.querySelector('#tasks button')")
@@ -516,11 +516,11 @@ def test_only_windows_shaped_folders_are_converted():
     assert converted == {"D:\\work\\p", "D:/work/p", "\\\\srv\\share\\p"}
 
 
-@pytest.mark.skipif(not BROWSER, reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_copy_draft_folders_in_browser(server, tmp_path):
     js = ui._static("agent.js").decode().replace("\r\n", "\n")
     source = re.search(r"\n  function copyDraft\(.*?\n  }\n", js, re.S)[0]
-    browser = HeadlessBrowser(BROWSER, tmp_path / "profile")
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
     try:
         browser.call("Page.navigate", {"url": server.url})
         browser.wait_for("document.readyState === 'complete'")
