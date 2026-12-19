@@ -61,11 +61,45 @@ def test_auto_select_added_and_modified_at_merge_base(repo):
     write(repo, "tests/sub dir/test_added.py",
           "import subject, pytest\n@pytest.mark.parametrize('n', [2, 3])\ndef test_new(n): assert subject.value * n > n\n")
     write(repo, "tests/helper.py", "raise RuntimeError\n")
-    result = check(repo)
+    # The modified case keeps its original node ID, so check it in strict mode.
+    result = check(repo, "--all-cases")
     assert result.returncode == 0, result.stdout
     base = git(repo, "rev-parse", "--short", "HEAD^")
     head = git(repo, "rev-parse", "--short", "HEAD")
     assert result.stdout.strip() == f"fail-first: 3/3 new tests fail on {base} and pass on {head}"
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_add_one_case_to_existing_file(repo, strict):
+    path = "tests/test_old.py"
+    original = "import subject\ndef test_old(): pass\ndef test_other(): pass\n"
+    # Commit just the original tests, leaving the subject change for the branch.
+    write(repo, path, original)
+    git(repo, "commit", "-qm", "two existing cases", "--", path)
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    write(repo, path, original + "def test_new(): assert subject.value == 2\n")
+    result = check(repo, "--all-cases") if strict else check(repo)
+    if strict:
+        assert result.returncode == 1, result.stdout
+        assert "1/3" in result.stdout
+        assert "already passed on base: tests/test_old.py::test_old" in result.stdout
+        assert "already passed on base: tests/test_old.py::test_other" in result.stdout
+        assert "existing tests not counted" not in result.stdout
+    else:
+        assert result.returncode == 0, result.stdout
+        assert "1/1" in result.stdout
+        assert result.stdout.splitlines()[1:] == ["existing tests not counted: 2"]
+
+
+def test_unimportable_original_has_no_existing_cases(repo):
+    path = "tests/test_old.py"
+    write(repo, path, "import unavailable_module_1371\ndef test_old(): pass\n")
+    git(repo, "commit", "-qm", "unimportable test", "--", path)
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    write(repo, path, "import subject\ndef test_old(): assert subject.value == 2\n")
+    result = check(repo)
+    assert result.returncode == 0, result.stdout
+    assert "1/1" in result.stdout and "existing tests not counted" not in result.stdout
 
 
 def test_explicit_file_reports_existing_pass_head_failure_and_skip(repo):

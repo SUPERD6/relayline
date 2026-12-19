@@ -17,8 +17,16 @@ _cases: dict[str, str] = {}
 _collection: dict[str, str] = {}
 
 
-def pytest_collection_finish(session):
-    _cases.update((item.nodeid, "not run") for item in session.items)
+def pytest_collection_modifyitems(config, items):
+    # Deselect old cases in both runs so their outcomes cannot affect pytest's exit code.
+    saved = Path(os.environ["FAIL_FIRST_REPORT"]).with_name("existing.json")
+    existing = set(json.loads(saved.read_text(encoding="utf-8"))) if saved.exists() else set()
+    excluded = [item for item in items if item.nodeid in existing]
+    if excluded:
+        _cases.update((item.nodeid, "existing") for item in excluded)
+        items[:] = [item for item in items if item.nodeid not in existing]
+        config.hook.pytest_deselected(items=excluded)
+    _cases.update((item.nodeid, "not run") for item in items)
 
 
 def pytest_exception_interact(call, report):
@@ -79,16 +87,19 @@ def select(root: Path, base: str, names: list[str]) -> list[Path]:
     return list(dict.fromkeys(selected))
 
 
-def run_tests(root: Path, files: list[Path], scratch: Path) -> tuple[dict, dict, int]:
+def run_tests(root: Path, files: list[Path], scratch: Path, *, collect_only=False) -> tuple[dict, dict, int]:
     report = scratch / "results.json"
     # Only the reporter goes on PYTHONPATH. The caller's checkout (including
     # its ccx package) must not supply missing modules to the detached tree.
     env = dict(os.environ, PYTHONPATH=str(scratch), FAIL_FIRST_REPORT=str(report),
                PYTEST_ADDOPTS="", PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
+    # Don't leave bytecode for the original files when replacing them in the same second.
+    args = [sys.executable, "-B", "-X", "utf8", "-m", "pytest", "-p", "_fail_first_report", "-p", "no:cacheprovider",
+            "-q", "--rootdir=.", "--continue-on-collection-errors", "-o", "addopts="]
+    if collect_only:
+        args.append("--collect-only")
     result = subprocess.run(
-        [sys.executable, "-X", "utf8", "-m", "pytest", "-p", "_fail_first_report", "-p", "no:cacheprovider",
-         "-q", "--rootdir=.", "--continue-on-collection-errors", "-o", "addopts=", "--",
-         *(file.as_posix() for file in files)],
+        [*args, "--", *(file.as_posix() for file in files)],
         cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
     )
     if result.returncode not in (0, 1, 5) or not report.is_file():
@@ -109,6 +120,8 @@ def compare(base, head, before, after, files) -> int:
     for file in files:
         if file.as_posix() not in seen and file.as_posix() not in head_errors:
             problems.append(f"no tests collected: {file.as_posix()}")
+    existing = {node for node in nodes if old.get(node) == "existing" or new.get(node) == "existing"}
+    nodes -= existing
     incomplete = bool(problems)
     good = 0
     for node in sorted(nodes):
@@ -122,12 +135,14 @@ def compare(base, head, before, after, files) -> int:
         if current != "passed":
             problems.append(f"{current} on head: {node}")
     note = f" (import error on base: {', '.join(sorted(imports))})" if imports else ""
-    if not problems and (base_code, head_code) != (1, 0):
+    if nodes and not problems and (base_code, head_code) != (1, 0):
         problems.append(f"unexpected pytest exit codes: base {base_code}, head {head_code}")
         incomplete = True
     if incomplete:
         note += " (incomplete)"
     print(f"fail-first: {good}/{len(nodes)} new tests fail on {base} and pass on {head}{note}")
+    if existing:
+        print(f"existing tests not counted: {len(existing)}")
     for problem in problems:
         print(problem)
     return 1 if problems or not nodes else 0
@@ -138,7 +153,8 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="origin/main", help="local revision (default: origin/main)")
-    parser.add_argument("tests", nargs="*", help="test files (default: added or changed on this branch)")
+    parser.add_argument("--all-cases", action="store_true", help="also require cases already present at the merge base")
+    parser.add_argument("tests", nargs="*", help="test files (default: committed additions or changes on this branch)")
     args = parser.parse_args()
     root = canonical(git(Path.cwd(), "rev-parse", "--show-toplevel"))
     ref = git(root, "rev-parse", "--verify", "--end-of-options", args.base + "^{commit}")
@@ -153,6 +169,11 @@ def main() -> int:
         tree = scratch / "base"
         try:
             git(root, "worktree", "add", "--detach", str(tree), base)
+            if not args.all_cases:
+                originals = [file for file in files if canonical(tree / file) == tree / file and (tree / file).is_file()]
+                if originals:
+                    cases, _, _ = run_tests(tree, originals, scratch, collect_only=True)
+                    (scratch / "existing.json").write_text(json.dumps(list(cases)), encoding="utf-8")
             for file in files:
                 dest = tree / file
                 if canonical(dest) != dest:

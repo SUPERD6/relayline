@@ -128,12 +128,17 @@ title and the commit messages first; its log names the place.
 If the `website` run on main fails, start a new run (push, or `gh workflow run website`) instead of using Re-run failed
 jobs: the same run then holds two `github-pages` artifacts and `deploy-pages` stops with "Multiple artifacts named".
 
-Run `python scripts/fail_first.py [--base origin/main] [TESTS...]` from the repository root and paste the first
-line into the PR. With no files specified, it selects test files added or changed between the merge base and
-`HEAD`. It runs those files in a temporary detached worktree at the merge base, then in your current checkout
-(`-dirty` marks local changes). It never fetches. Exit 0 means every selected case failed on the base and passed
-here. A file that fails to import on the base counts for all its cases and is named on the first line.
-Check the lines below for cases that already passed, failed here or did not run.
+Run `python scripts/fail_first.py [--base origin/main] [--all-cases] [TESTS...]` from the repository root and paste
+the first line into the PR. By default it selects only test files with committed additions or changes between the
+merge base and `HEAD`. Name uncommitted files explicitly. The script never fetches. It runs the current files in a
+temporary detached worktree at the merge base, then in your checkout (`-dirty` marks local changes).
+
+The script excludes cases whose pytest node IDs already existed at the merge base. Use `--all-cases` to check
+every case, including edits that keep the same ID. Exit 0 means every counted case failed on the base and passed
+here. A file that fails to import on the base counts as a failure for each case and is named on the first line.
+A setup error on the base, such as a missing fixture introduced by the PR, is reported as a problem and cannot
+prove a test failed. Check the following lines for cases that already passed, failed here or did not run.
+This script targets this repository. It replaces `PYTHONPATH` and disables third-party pytest plugin autoload.
 
 Describe what changed and why, how you tested it, and anything you could not test. The template asks for exactly
 that. By contributing you agree that your work is released under the [MIT license](LICENSE) and that you follow the
