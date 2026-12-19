@@ -1788,6 +1788,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 before_tree = _seen_tree(cwd, timeout=HANDOFF_TIMEOUT)
         if vendor_change:
             _write_record(run_dir, record)      # `to` is the vendor taking over, also if ccx dies as it starts
+            if (run_dir / "final.lock").exists():       # --abandon during the checks above: that write was left out
+                return _closed_by_another(p, run_id, run_dir)
         t0 = time.time()
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "cli": cli, "tier": spec.get("tier"),

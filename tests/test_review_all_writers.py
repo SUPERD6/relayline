@@ -262,6 +262,36 @@ def test_taking_over_vendor_is_on_record_before_it_starts(tmp_path, monkeypatch)
     assert seen[1] == ("claude", ["claude"])
 
 
+def test_run_closed_during_the_handoff_starts_no_other_vendor(tmp_path, monkeypatch):
+    """`ccx stop --abandon` while ccx prepares the next vendor."""
+    for key, value in GIT_ENV.items():
+        monkeypatch.setenv(key, value)
+    repo = work_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    _local_agents(tmp_path, monkeypatch, FAKE_STATUS_CODEX="quota_after_work", FAKE_WRITE_CODEX="part.py=y = 1\n")
+    real, seen = delegate.execute, []
+
+    def execute(cli, *args, **kwargs):
+        seen.append(cli)
+        return real(cli, *args, **kwargs)
+
+    def closes(cwd, timeout):
+        run_dir, = [d for d in paths().runs.iterdir() if d.is_dir()]
+        assert ledger.claim_final(run_dir, "stop")
+        rec = ledger.load_run(paths(), run_dir.name)
+        ledger.write_record(run_dir, {**rec, "state": "interrupted", "kind": "abandoned", "ok": False})
+        return False
+
+    monkeypatch.setattr(delegate, "execute", execute)
+    monkeypatch.setattr(delegate, "handoff_visible", closes)
+    delegate.run(Request(to="codex", brief="add part.py", cwd=repo, caller="user", escalate=False, review="off"),
+                 paths())
+    assert seen == ["codex"]
+    run_dir, = [d for d in paths().runs.iterdir() if d.is_dir()]
+    rec = ledger.load_run(paths(), run_dir.name)
+    assert rec["state"] == "interrupted" and [a["agent"] for a in rec["attempts"]] == ["codex"]
+
+
 @pytest.mark.parametrize("resumed_from", [None, 5, "gone"])
 def test_a_continued_run_without_its_own_snapshot(tmp_path, resumed_from):
     """Nothing to review from: nothing is said about the writers. A damaged link never raises."""
