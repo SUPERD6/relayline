@@ -35,3 +35,9 @@ SOFTWARE.
 | Worker reports carry both task and dispatch IDs; a result settles only against its own dispatch, so a stale retry cannot complete the wrong one | [docs/site/content/docs/cli/orchestration.mdx](https://github.com/stablyai/orca/blob/6cbfdd4/docs/site/content/docs/cli/orchestration.mdx), [src/cli/orchestration/workers/orchestration-worker-settlement.ts](https://github.com/stablyai/orca/blob/6cbfdd4/src/cli/orchestration/workers/orchestration-worker-settlement.ts) | ccx/prompts.py, ccx/delegate.py, ccx/verdicts.py, ccx/commands/workqueue.py | idea only |
 | Dispatch circuit breaker: stop dispatching after 3 failures (the constant 3; ccx also fences manual retries) | [src/main/runtime/orchestration/db/dispatch-context/dispatch-circuit-breaker.ts](https://github.com/stablyai/orca/blob/6cbfdd4/src/main/runtime/orchestration/db/dispatch-context/dispatch-circuit-breaker.ts) | config/tiers.toml, ccx/queue.py, ccx/commands/workqueue.py | copied constant, ccx logic |
 | The first answer is kept. Repeating it succeeds and a different answer fails with `answer_conflict`. | [docs/site/content/docs/cli/orchestration.mdx](https://github.com/stablyai/orca/blob/6cbfdd4/docs/site/content/docs/cli/orchestration.mdx) | ccx/decisions.py | copied rule, ccx logic |
+
+## agent-board (MIT)
+
+| what was borrowed | agent-board file | ccx file | copied or idea only |
+| --- | --- | --- | --- |
+| Run the same tests at the merge base and on the branch to show that they detect the change | `scripts/fail-first.mjs` | `scripts/fail_first.py` | idea only, no code copied |

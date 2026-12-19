@@ -67,4 +67,9 @@ PR 只跑两格（Windows 3.11，测试文件分成两半同时跑，见 `script
 
 main 上的 `website` 运行失败时，新开一个运行（push，或 `gh workflow run website`），不要用 Re-run failed jobs：同一个运行里会有两份 `github-pages` 产物，`deploy-pages` 会报 "Multiple artifacts named"。
 
+在仓库根目录运行 `python scripts/fail_first.py [--base origin/main] [TESTS...]`，把首行结果贴到 PR 里。
+不指定文件时，脚本选取从共同祖先到 `HEAD` 新增或修改的测试文件，先在共同祖先的临时独立工作树里跑，再在当前工作区跑（有本地改动时标记 `-dirty`）。脚本不会拉取远端内容。
+只有每个用例都在基线失败、在当前工作区通过时，退出码才为 0。基线上无法导入的测试文件会在首行标出，其中所有用例都算基线失败。
+后续各行会列出基线已通过、当前失败或没跑到的用例。
+
 写明改了什么、为什么改、怎么测的，以及没能测到的部分——PR 模板问的就是这些。提交贡献即表示你同意以 [MIT 许可](LICENSE) 发布你的工作，并遵守[行为准则](CODE_OF_CONDUCT.md)。
