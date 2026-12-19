@@ -25,6 +25,37 @@ fn hit(data: &[u8]) -> bool {
     .any(|needle| memmem::find(data, needle).is_some())
 }
 
+/// The reserved bits of a compressed block's sequence modes (RFC 8878,
+/// 3.1.1.3.2.1.1) are zero. ruzstd does not look; zstd refuses the file.
+fn reserved_bits_clear(block: &[u8]) -> Option<bool> {
+    let first = *block.first()? as usize;
+    let format = (first >> 2) & 3;
+    let field = |bytes: usize| {
+        let head = block.get(..bytes)?;
+        Some(head.iter().rev().fold(0, |n, &b| n << 8 | b as usize))
+    };
+    let literals = if first & 3 < 2 {
+        let (bytes, shift) = [(1, 3), (2, 4), (1, 3), (3, 4)][format];
+        bytes
+            + if first & 3 == 1 {
+                1
+            } else {
+                field(bytes)? >> shift
+            }
+    } else {
+        let (bytes, bits) = [(3, 10), (3, 10), (4, 14), (5, 18)][format];
+        bytes + (field(bytes)? >> (4 + bits) & ((1 << bits) - 1))
+    };
+    let sequences = block.get(literals..)?;
+    let modes = match *sequences.first()? {
+        0 => return Some(true),
+        1..=127 => 1,
+        128..=254 => 2,
+        255 => 3,
+    };
+    Some(sequences.get(modes)? & 3 == 0)
+}
+
 struct Lines {
     limits: Limits,
     start: Instant,
@@ -127,10 +158,27 @@ impl Lines {
             .init(header.as_slice().chain(&mut *src))
             .map_err(|_| "frame_header")?;
         let mut size = 0u64;
+        let mut block = Vec::new();
         while !decoder.is_finished() {
             self.check_time()?;
+            let mut head = [0; 3];
+            src.read_exact(&mut head).map_err(|_| "truncated")?;
+            let bits = u32::from_le_bytes([head[0], head[1], head[2], 0]);
+            let kind = (bits >> 1) & 3;
+            let len = if kind == 1 { 1 } else { (bits >> 3) as usize };
+            if len > 128 << 10 {
+                return Err("block");
+            }
+            block.resize(len, 0);
+            src.read_exact(&mut block).map_err(|_| "truncated")?;
+            if kind == 2 && reserved_bits_clear(&block) != Some(true) {
+                return Err("block");
+            }
             decoder
-                .decode_blocks(&mut *src, BlockDecodingStrategy::UptoBlocks(1))
+                .decode_blocks(
+                    head.chain(&block[..]).chain(&mut *src), // src: the checksum after the last block
+                    BlockDecodingStrategy::UptoBlocks(1),
+                )
                 .map_err(|_| "block")?;
             while decoder.can_collect() > 0 {
                 self.check_time()?;
@@ -205,11 +253,11 @@ mod tests {
 
     #[test]
     fn incomplete_skip_large_window_and_timeout_defer() {
-        for bytes in [
-            b"\x50\x2a\x4d\x18\x08\0\0\0x".as_slice(),
-            b"\x28\xb5\x2f\xfd\x00\x78\x01\0\0",
+        for (bytes, why) in [
+            (b"\x50\x2a\x4d\x18\x08\0\0\0x".as_slice(), "truncated"),
+            (b"\x28\xb5\x2f\xfd\x00\x78\x01\0\0", "frame_header"),
         ] {
-            assert!(Lines::new(LIMITS).decode(bytes).is_err());
+            assert_eq!(Lines::new(LIMITS).decode(bytes).err(), Some(why));
         }
         let limits = Limits {
             timeout: Duration::ZERO,

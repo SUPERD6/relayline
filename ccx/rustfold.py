@@ -178,7 +178,8 @@ def read(argv: list[str], files: list[Path]) -> Iterator[dict | None]:
         for i in range(len(files)):
             yield _record(get(), i)
         end = get()
-        if type(end.get("done")) is int and end == {"done": len(files)}:
+        # POSIX: not reaped here, so that end_tree can still end the group (a child left behind); Windows has the job
+        if os.name == "nt" and type(end.get("done")) is int and end == {"done": len(files)}:
             proc.wait(timeout=max(0, min(2, deadline - time.monotonic())))
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired):
         return

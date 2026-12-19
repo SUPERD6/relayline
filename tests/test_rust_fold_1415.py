@@ -248,9 +248,15 @@ def test_damage_is_left_to_the_other_routes(exe, tmp_path):
 
 
 def test_damaged_files_are_equal_or_deferred_against_a_real_decoder(exe, route, tmp_path):  # noqa: F811
-    """One to three bytes of a real compressed session changed, cut or added, read by the program and by the route
-    ccx uses today. Whatever the program answers is what that route makes of the same file."""
+    """A real compressed session with every single bit flipped in turn, and with one to three bytes changed, cut or
+    added, read by the program and by the route ccx uses today. Whatever the program answers is what that route makes
+    of the same file."""
     rng, files = random.Random(1422), []
+    for bit in range(len(FIXTURE) * 8):
+        data = bytearray(FIXTURE)
+        data[bit >> 3] ^= 1 << (bit & 7)
+        files.append(tmp_path / f"rollout-bit-{bit}.jsonl.zst")
+        files[-1].write_bytes(data)
     for n in range(300):
         data = bytearray(FIXTURE * rng.choice((1, 1, 2)))
         for _ in range(rng.randint(1, 3)):
@@ -410,15 +416,21 @@ def test_a_node_that_is_not_there_is_still_reported(exe, tmp_path, monkeypatch):
     assert (got[good]["status"], got[empty]["why"]) == ("ok", "no_decoder")
 
 
-@pytest.mark.skipif(os.name == "nt", reason="a process group is POSIX")
-def test_a_child_left_behind_is_ended(tmp_path, monkeypatch):
-    """The program exits at once; its child holds the output open and keeps writing."""
+@pytest.mark.parametrize("answers", [False, True])
+def test_a_child_left_behind_is_ended(tmp_path, monkeypatch, answers):
+    """The program exits, at once or after a complete reply; its child holds the output open and keeps writing."""
     from ccx import rustfold
     beat, prog = tmp_path / "beat", tmp_path / "prog.py"
     child = f"import time\nwhile True: open({str(beat)!r}, 'a').write('x'); time.sleep(0.05)"
-    prog.write_text(f"import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', {child!r}])", encoding="utf-8")
-    monkeypatch.setattr(rustfold, "TOTAL_S", 3)
-    assert list(rustfold.read([sys.executable, str(prog)], [tmp_path / "x"])) == []
+    reply = [{"hello": "ccx-rollouts", "protocol": 1, "version": "0"}, {"i": 0, "status": "defer", "why": "test"},
+             {"done": 1}]
+    prog.write_text(f"""import os, subprocess, sys, time
+subprocess.Popen([sys.executable, '-c', {child!r}])
+while not os.path.exists({str(beat)!r}): time.sleep(0.02)
+if {answers}: print({chr(10).join(map(json.dumps, reply))!r}, flush=True)
+""", encoding="utf-8")
+    monkeypatch.setattr(rustfold, "TOTAL_S", 10)
+    assert list(rustfold.read([sys.executable, str(prog)], [tmp_path / "x"])) == ([None] if answers else [])
     size = beat.stat().st_size
     time.sleep(0.5)
     assert beat.stat().st_size == size > 0
