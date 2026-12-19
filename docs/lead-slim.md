@@ -38,11 +38,14 @@ In managed snapshot mode the Claude/Codex (and other lead) memory block becomes 
 agent-delegate skill, and the command for loading context on demand. The help and context commands in that block
 use the actual Python / ccx executable path, so discovery works without ccx on PATH. The snapshot import / inline
 snapshot and `slim_small` guidance are omitted. SessionStart (including the Claude plugin) runs the unchanged
-`ccx mem delta` command, which prints nothing in managed snapshot mode, avoiding duplicate entry lines.
+`ccx mem delta` command, which omits the entry lines in managed snapshot mode to avoid duplicates.
 Only external snapshot mode prints the two-line entry at SessionStart; both commands expand to the same actual
 Python / ccx path used in managed blocks. UserPromptSubmit (`ccx turn`) suppresses memory notes, handoffs,
 unfinished tasks, board messages, shared-context deltas and advice, but **retains short background completion
 notices**. Legacy `ccx lead --hint` prints nothing. Hidden context remains unread.
+
+If you also enable `lead.now_inject` (experimental, off by default), slim startup still adds a short
+`ccx now` card with counts by group. The turn hook still reports changes for that session.
 
 Quiet startup maintenance still runs: probable verdicts and ability updates, session archiving, project catalog
 refresh and benchmark refresh retain their existing guards and failure isolation. `--peek` and sub-agent startup

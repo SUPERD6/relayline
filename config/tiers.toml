@@ -219,6 +219,7 @@ read = { T1 = 4.0, T2 = 6.0, T3 = 8.0 }      # reading edits nothing: one band c
 slim_small = false        # experimental: skip routing call/brief for clearly small tasks; see docs/lead-slim.md
 route_map = false         # experimental: split rule v0 in the lead's context (do it yourself; no proven cells yet); see docs/lead-slim.md
 slim_context = false      # experimental: minimal lead context, details on demand; see docs/lead-slim.md
+now_inject = false        # experimental: offline ccx now at session start, changes on each turn
 claude = "opus"
 codex = "gpt-6.1-sol"
 model_by_task = false     # 按任务选主导模型（默认关）：ccx 新开/推荐一个新的主对话时按难度选，见 [lead_by_task]

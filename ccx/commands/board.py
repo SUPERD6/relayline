@@ -313,6 +313,12 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
             raise                  # (lead.slim_small / route_map, off by default) counts: it is shown too
         print(f"ccx turn: a step failed, showing the rest ({type(e).__name__})", file=sys.stderr)
         hooktimeout.note(e)
+    if lead and os.environ.get("CCX_ROLE") != "subagent":
+        from .. import now_hook
+        p = paths()
+        if now_hook.enabled(p):
+            hints(parts, agent)
+            now_hook.append(parts, p, agent, data)
     return "\n\n".join(x for x in parts if x)
 
 

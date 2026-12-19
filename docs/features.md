@@ -191,6 +191,16 @@ cache, including the wait before retrying a failed request.
 with their group and evidence (board messages have no run evidence). No model or read receipts.
 Tested offline with synthetic projects and a fake `gh`; the two `gh pr list` queries were also run read-only against a real repository with gh 2.106.1 (2026-12-19).
 
+`ccx config set lead.now_inject true` enables experimental hook summaries (off by default, untested in a real desktop app).
+`ccx mem delta` adds up to 1,200 characters at session start, or just group counts with `lead.slim_context`.
+`ccx turn` adds up to 300 characters of changes since that session's last card. It adds nothing when the session ID
+is missing or nothing changed. Both hooks omit the reader's own session when the hook knows its id, and use only cached GitHub data.
+The card runs after startup maintenance within the hook's time limit (2 seconds by default). Use `ccx now --all`
+for omitted items. Periodic startup maintenance removes reader files in the hub's `ccx/now-readers/` older than
+7 days and temporary writes older than one hour.
+For tools without a start hook, `ccx sync --only memory --apply` updates the managed block to suggest running `ccx now` at startup.
+After `ccx config set lead.now_inject false`, the next applied memory sync removes that line.
+
 A damaged record in the shared hub can mark every project's card incomplete, while a custom `CHECKPOINT_ROOT`
 or a subfolder's `.ccx/queue` can hide checkpoint tasks without warning.
 Only the `ccx.py` and `bin/` launchers suppress `__pycache__` writes for `now`.
