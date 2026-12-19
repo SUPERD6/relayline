@@ -155,7 +155,6 @@ def test_parts_are_separate():
 
 
 # Opt-in like the other browser smokes (tests/test_ui_runs.py); CI runs them in the ui-browser job.
-BROWSER = os.environ.get("CCX_UI_BROWSER")
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
@@ -182,7 +181,7 @@ def test_buttons_and_receipts_in_browser(server, tmp_path, lang, monkeypatch):
     monkeypatch.setattr(ui, "execute_chat", fake_chat)
     monkeypatch.setattr(ui, "execute", lambda *a, **kw: {"ok": True, "exit": 0})
     other = lambda raw: table["af_err_other"].replace("{raw}", raw)
-    browser = HeadlessBrowser(BROWSER, tmp_path / "profile")
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
     try:
         browser.call("Page.navigate", {"url": server.url})
         browser.wait_for("!!document.querySelector('#progress p') && !!document.querySelector('#tasks button')")
@@ -285,7 +284,7 @@ def test_one_broken_part_in_browser(server, tmp_path, lang, monkeypatch):
     config.set_setting(server.p, "ui.agent_friendly", "on")
     table = agent_words()[lang]
     parts = ("decisions", "tasks", "reviews", "budget", "progress")
-    browser = HeadlessBrowser(BROWSER, tmp_path / "profile")
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
     try:
         browser.call("Page.navigate", {"url": server.url})
         browser.wait_for("!!document.querySelector('#tasks article')")

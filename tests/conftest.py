@@ -40,7 +40,8 @@ def pytest_configure(config):
 def pytest_runtest_setup(item):
     marker = item.get_closest_marker("CCX_UI_BROWSER")
     if marker and not os.environ.get("CCX_TEST_REQUIRE_UI_BROWSER") and not os.environ.get("CCX_UI_BROWSER"):
-        pytest.skip(marker.kwargs["reason"])          # set but wrong is not skipped: the test runs and fails
+        # set but wrong is not skipped: the test runs and fails
+        pytest.skip(marker.kwargs.get("reason", "set CCX_UI_BROWSER to a Chromium executable"))
 
 
 @pytest.hookimpl(tryfirst=True)

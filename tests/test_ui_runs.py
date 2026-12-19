@@ -815,18 +815,21 @@ class HeadlessBrowser:
                 page = json.load(resp)
             url = urlsplit(page["webSocketDebuggerUrl"])
             self.sock = socket.create_connection(("127.0.0.1", port), timeout=15)
-            key = base64.b64encode(os.urandom(16)).decode()
-            handshake = (f"GET {url.path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
-                         f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
-            self.sock.sendall(handshake.encode())
-            head = b""
-            while not head.endswith(b"\r\n\r\n"):
-                head += self.sock.recv(1)
-            assert head.startswith(b"HTTP/1.1 101 "), head
+            self.shake_hands(url.path, port)
             self.ident = 0
         except BaseException:
             self.close()
             raise
+
+    def shake_hands(self, path, port):
+        key = base64.b64encode(os.urandom(16)).decode()
+        handshake = (f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
+                     f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+        self.sock.sendall(handshake.encode())
+        head = b""
+        while not head.endswith(b"\r\n\r\n"):
+            head += self.read(1)          # raises when the browser closes the connection half-way
+        assert head.startswith(b"HTTP/1.1 101 "), head
 
     def err_tail(self):
         return self.err.read_text(encoding="utf-8", errors="replace")[-1500:]

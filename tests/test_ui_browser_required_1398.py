@@ -16,19 +16,22 @@ A_BROWSER_TEST = "tests/test_ui_runs.py::test_headless_run_pages_board_and_two_c
 
 def _jobs():
     wf = (REPO / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
+    wf = re.sub(r"(?m)^\s*#.*\n", "", wf)          # a line that is commented out does nothing
     return {j.split(":", 1)[0].strip(): j for j in re.split(r"\n  (?=[\w-]+:\n)", wf)}
 
 
-def test_every_file_that_starts_the_browser_uses_the_marker():
+def test_only_conftest_asks_whether_a_browser_is_configured():
     """The job collects tests/ by the marker, however it is written (decorator, class, pytestmark). What it cannot
-    see is a browser test without the marker, such as one with its own skipif: it would be skipped everywhere."""
+    see is a browser test that skips by itself when the variable is not set. So a test file only reads the path,
+    os.environ["CCX_UI_BROWSER"], which fails without one; asking whether it is set is left to conftest.py."""
     users = [f for f in sorted((REPO / "tests").rglob("test_*.py")) if f.name != Path(__file__).name
              and "HeadlessBrowser(" in f.read_text(encoding="utf-8")]
     assert len(users) >= 4
     for f in users:
         text = f.read_text(encoding="utf-8")
         assert "mark.CCX_UI_BROWSER" in text, f"{f.name}: mark its browser tests with CCX_UI_BROWSER"
-        assert not re.search(r"skipif\((?:[^()]|\([^()]*\))*BROWSER", text), f"{f.name}: use the marker, not skipif"
+        asks = re.search(r"""(?:get|getenv)\(\s*["']CCX_UI_BROWSER|["']CCX_UI_BROWSER["']\s+(?:not\s+)?in\b""", text)
+        assert not asks, f"{f.name}: use the marker and os.environ['CCX_UI_BROWSER'], not {asks.group(0)!r}"
 
 
 def test_required_and_missing_browser_fails_instead_of_skipping(tmp_path):
@@ -85,15 +88,40 @@ def test_a_browser_that_exits_at_once_shows_what_it_said(tmp_path):
     assert time.monotonic() - start < 30        # it does not sit out the 60 s it allows a slow start
 
 
+def test_a_connection_closed_during_the_handshake_ends_at_once():
+    import socket
+    from test_ui_runs import HeadlessBrowser
+    ours, theirs = socket.socketpair()
+    with ours, theirs:
+        theirs.sendall(b"HTTP/1.1 101 Switching")
+        theirs.shutdown(socket.SHUT_WR)
+        ours.settimeout(10)
+        b = HeadlessBrowser.__new__(HeadlessBrowser)
+        b.sock = ours
+        with pytest.raises(EOFError):
+            b.shake_hands("/devtools/page/1", 1)
+
+
+def test_the_marker_needs_no_reason(monkeypatch):
+    import conftest
+    from types import SimpleNamespace
+    monkeypatch.delenv("CCX_UI_BROWSER", raising=False)
+    monkeypatch.delenv("CCX_TEST_REQUIRE_UI_BROWSER", raising=False)
+    item = SimpleNamespace(get_closest_marker=lambda name: pytest.mark.CCX_UI_BROWSER.mark)
+    with pytest.raises(pytest.skip.Exception, match="CCX_UI_BROWSER"):
+        conftest.pytest_runtest_setup(item)
+
+
 def test_the_workflow_runs_them_with_a_browser_required():
     job = _jobs()["ui-browser"]
     assert "CCX_TEST_REQUIRE_UI_BROWSER" in job and "ubuntu" in job and "-m CCX_UI_BROWSER" in job
     assert "CCX_UI_BROWSER=" in job
-    assert re.search(r"-m pytest [^\n]*\btests -m CCX_UI_BROWSER", job)      # all of tests/, no list to forget
+    assert re.search(r"-m pytest [^\n]*\btests -m CCX_UI_BROWSER --maxfail=\d", job)   # all of tests/, no list to forget
+    assert "if skipped or len(cases) < 19:" in job          # a pass with fewer cases or a skip is a failure
 
 
 def test_ci_ok_waits_for_the_browser_job_and_needs_its_success():
     job = _jobs()["ci-ok"]
-    assert "if: always()" in job                # else a failed ui-browser would leave ci-ok skipped, which passes
+    assert re.search(r"^ +if: always\(\)", job, re.M)            # else a failed ui-browser would leave ci-ok skipped, which passes
     assert "ui-browser" in re.search(r"needs: \[(.*)\]", job).group(1)
     assert '[ "${{ needs.ui-browser.result }}" = success ]' in job
