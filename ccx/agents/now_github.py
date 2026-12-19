@@ -97,13 +97,14 @@ def _fetch(repo, now):
     opened, limited = _list_prs(repo, "open", OPEN_LIMIT)
     since = datetime.fromtimestamp(now - WEEK, timezone.utc).date()
     try:
-        merged, _ = _list_prs(repo, "merged", MERGED_LIMIT, "--search", f"merged:>={since}")
+        merged, capped = _list_prs(repo, "merged", MERGED_LIMIT, "--search", f"merged:>={since}")
     except FETCH_ERRORS:
         return {"pulls": opened, "limited": True}
     # A PR can merge between calls. Use its more recent state only once.
-    # The merged list is capped on purpose (newest 30, shown only in --all/--json): not incomplete.
+    # The merged list is capped on purpose (the 30 most recently created, shown only in --all/--json):
+    # not incomplete, but said in merged_capped so a reader knows older merges may be missing.
     pulls = {pr["number"]: pr for pr in opened + merged}
-    return {"pulls": list(pulls.values()), "limited": limited}
+    return {"pulls": list(pulls.values()), "limited": limited, "merged_capped": capped}
 
 
 def _references(items):
@@ -149,7 +150,7 @@ def collect(p, root, items, now, *, offline, refresh):
     try:
         repo = _repo(root)
         if not repo:
-            return [], "not applicable"
+            return [], "not applicable", False
         key = hashlib.sha256(repo.encode()).hexdigest()[:20]
         path = p.state / f"now-github-{key}.json"
         cached, fresh = {}, False
@@ -172,16 +173,16 @@ def collect(p, root, items, now, *, offline, refresh):
             except OSError:
                 pass  # a read-only hub need not hide a live result
         if "pulls" not in data:
-            return [], "unavailable"
+            return [], "unavailable", False
         if data.get("failed"):
             source = "stale"
-        elif data["limited"]:
+        elif data["limited"] and source != "stale":  # old data is said first
             source = "limited"
         references = list(_references(items))
         rows = [_row(pr, references) for pr in data["pulls"] if not pr["merged"] or pr["at"] >= now - WEEK]
-        return rows, source
+        return rows, source, data.get("merged_capped") is True
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError, configparser.Error):
-        return [], "unavailable"
+        return [], "unavailable", False
 
 
 def line(row, short):

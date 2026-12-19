@@ -17,6 +17,11 @@ if response == "error" or os.environ.get("FAKE_GH_FAIL_STATE") == state:
 if response == "timeout":
     time.sleep(60)
 if response.startswith("["):
-    rows = [r for r in json.loads(response) if state == "all" or r["state"].lower() == state]
+    rows = json.loads(response)
+    # FAKE_GH_RACE=N: PR N still looked open in the open call and had merged by the merged call.
+    race = os.environ.get("FAKE_GH_RACE")
+    if state == "open" and race:
+        rows = [{**r, "state": "OPEN", "mergedAt": None} if str(r["number"]) == race else r for r in rows]
+    rows = [r for r in rows if state == "all" or r["state"].lower() == state]
     response = json.dumps(rows[:limit])
 print(response)

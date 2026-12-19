@@ -221,7 +221,7 @@ def collect(p, cwd: Path, *, offline=False, refresh=False) -> dict:
     items = list(_work(entries))
     project = ui.shown_project(root)
     items.extend(_checkpoints(project, items, reader))
-    prs, github = now_github.collect(p, root, items, index["generated"], offline=offline, refresh=refresh)
+    prs, github, merged_capped = now_github.collect(p, root, items, index["generated"], offline=offline, refresh=refresh)
     items.extend(prs)
     sessions, missing = now_sessions.collect(cwd, root, index["generated"], reader.sub_sessions)
     items.extend(sessions)
@@ -230,7 +230,7 @@ def collect(p, cwd: Path, *, offline=False, refresh=False) -> dict:
     stamp = datetime.fromtimestamp(index["generated"], timezone.utc).isoformat(timespec="seconds")
     return {"project": index["projects"][0]["name"], "computed_at": stamp,
             "incomplete": index["incomplete"] + reader.bad + len(missing) + (github in now_github.INCOMPLETE),
-            "incomplete_sessions": missing, "github": github,
+            "incomplete_sessions": missing, "github": github, "github_merged_capped": merged_capped,
             "items": items, "notice": NOTICE}
 
 

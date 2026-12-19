@@ -600,7 +600,27 @@ def test_github_separate_limits_keep_open_prs(project, github):
     card = now(project, "--json")
     assert {r["number"] for r in card["items"] if not r["merged"]} == set(range(201, 208))
     assert sum(r["merged"] for r in card["items"]) == 30
-    assert card["github"] == "live" and card["incomplete"] == 0
+    assert card["github"] == "live" and card["incomplete"] == 0 and card["github_merged_capped"] is True
+
+
+def test_github_pr_merged_between_calls_shows_once(project, github, monkeypatch):
+    state, _ = github
+    state.write_text(json.dumps([_pr(5, state="MERGED", mergedAt=datetime.now(timezone.utc).isoformat())]),
+                     encoding="utf-8")
+    monkeypatch.setenv("FAKE_GH_RACE", "5")
+    rows = [r for r in now(project, "--json", "--all")["items"] if r["source"] == "github"]
+    assert [(r["number"], r["merged"]) for r in rows] == [(5, True)]
+
+
+def test_github_expired_limited_snapshot_offline_is_stale(project, github, monkeypatch):
+    state, _ = github
+    state.write_text(json.dumps([_pr(n) for n in range(1, 101)]), encoding="utf-8")
+    assert now(project, "--json")["github"] == "limited"
+    cache, = paths().state.glob("now-github-*.json")
+    old = time.time() - 360
+    os.utime(cache, (old, old))
+    card = now(project, "--json", "--offline")
+    assert card["github"] == "stale" and card["incomplete"] == 1
 
 
 def test_github_open_limit(project, github):
