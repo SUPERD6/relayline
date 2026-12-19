@@ -329,13 +329,16 @@ def open_question(item: dict) -> dict | None:
     return questions[-1] if questions and "answer" not in questions[-1] else None
 
 
-def update(root: Path, item_id: str, *, starting: bool = False, **fields) -> list[dict] | None:
+def update(root: Path, item_id: str, *, starting: bool = False, can_start=None, **fields) -> list[dict] | None:
     """At dispatch, recheck under the lock in case a question arrived after ready().
     Return the latest answers to send, or None if the start was refused."""
-    with _lock(root):
+    with _lock(root) as held:
         answers = None
         if starting:
-            item = load(root)["items"][item_id]
+            q = load(root)
+            if can_start and (item_id not in q["items"] or not can_start(q, q["items"][item_id]) or not held()):
+                return None
+            item = q["items"][item_id]
             if open_question(item):
                 return None
             answers = item.get("questions", [])
@@ -769,7 +772,7 @@ def view(q: dict, limit: int | None = None) -> dict:
     return {**q, "items": items}
 
 
-def propagate(root: Path, limit: int | None = None) -> dict:
+def propagate(root: Path, limit: int | None = None, *, allowed=None) -> dict:
     """A dependency that did not finish (failed, blocked, needs_write) can never release its dependents: mark them
     (and theirs) dep_blocked with the piece to fix in blocked_by, so a run ends with an answer instead of leaving
     them todo forever. Once the lead settles it (`ccx q done <id> --ok 1`), they go back to todo. One read and its
@@ -779,11 +782,15 @@ def propagate(root: Path, limit: int | None = None) -> dict:
         q = load(root)
         if limit is not None:
             for i in _at_limit(q, limit):
+                if allowed and not allowed(q["items"][i]):
+                    continue
                 _append(root, {"ev": "update", "id": i, "status": "failed"})
                 q["items"][i]["status"] = "failed"
         stuck = stuck_on(q)
         for i in q["order"]:
             it = q["items"][i]
+            if allowed and not allowed(it):
+                continue
             if it["status"] == "todo" and i in stuck:
                 _append(root, {"ev": "update", "id": i, "status": "dep_blocked", "blocked_by": stuck[i]})
                 out["dep_blocked"].append(i)

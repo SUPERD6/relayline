@@ -1,0 +1,189 @@
+"""Verified dispatch grants. Only admission, never the agent's work, runs as the grant executor."""
+from __future__ import annotations
+
+import hashlib
+import math
+from pathlib import Path
+
+from . import grants, ledger, project, queue as wq, workspace
+from .commands import workqueue
+from .config import load_config
+from .modes import resolve_mode
+
+COMMANDS = {"run", "resume", "q run", "q resume"}
+# Bind new options and new item fields unless explicitly exempted.
+_TRANSPORT = {"fn", "grant", "approved", "bg", "wait", "help_all", "_explicit"}
+_PROGRESS = {"updated", "status", "blocked_by"}
+
+
+def operation(p, a, files=None) -> dict:
+    """Snapshot parsed arguments before role defaults, routing or background bookkeeping change them."""
+    cmd = f"q {a.q_cmd}" if a.cmd == "q" else a.cmd
+    payload = {k: v for k, v in vars(a).items() if k not in _TRANSPORT}
+    if getattr(a, "role", None):
+        payload["explicit"] = sorted(a._explicit - {"--grant", "--approved", "--bg", "--wait"})
+    kind = "spend"
+    if a.cmd == "q":
+        root = workqueue._root(a)
+    else:
+        if files is None:
+            files = {}
+        for key in ("brief_file", "user_task_file", "user_words_file"):
+            if path := payload.get(key):
+                raw = Path(path).read_bytes()
+                text = raw.decode("utf-8-sig")
+                files[key] = text if key == "user_words_file" else text.replace("\r\n", "\n").replace("\r", "\n")
+                payload[key] = {"path": str(workspace.canonical(path)), "sha256": hashlib.sha256(raw).hexdigest()}
+        brief = files.get("brief_file", " ".join(a.brief) if a.brief != ["-"] else "")
+        if cmd == "resume":
+            rid = a.run_id
+            if not rid or Path(rid).name != rid or rid == "..":
+                raise ValueError("invalid run ID")
+            cwd = ledger.load_run(p, rid).get("cwd")
+            if not cwd:
+                raise ValueError("the run has no project folder")
+            root = workspace.worktree_repo(cwd) or project.find_root(Path(cwd)) or cwd
+        else:
+            if not brief.strip():
+                raise ValueError("--grant requires task text or --brief-file")
+            root = Path(a.cwd or ".")
+            if a.project:
+                from . import projects
+                root = Path(projects.resolve(projects.load(p), a.project)["path"])
+            if a.mode == "write":
+                kind = "write_mode"
+            mode = a.mode
+            if a.role and not mode:
+                from . import roles
+                mode = roles.get(p, root, a.role, load_config(p))["effective_defaults"].get("mode")
+            payload["effective_mode"] = resolve_mode(mode, brief)["mode"]
+    return dict(kind=kind, project=str(workspace.canonical(root)), executor=cmd, payload=payload)
+
+
+def fingerprint(item):
+    return grants.content_hash({}, {k: v for k, v in item.items() if k not in _PROGRESS})
+
+
+def target(p, op, *, live=False, prev=None):
+    args, cmd = op["payload"], op["executor"]
+    if cmd == "run":
+        return {"mode": args["effective_mode"]}
+    if cmd == "resume":
+        rec = ledger.load_run(p, args["run_id"])
+        if prev is not None and prev != rec:
+            return {"changed_during_resume": True}
+        return {**{k: rec.get(k) for k in ("run_id", "to", "mode", "cwd")}, "hash": grants.content_hash({}, rec)}
+
+    q = wq.load(Path(op["project"]))
+    limit = q["budget_usd"]
+    if type(limit) not in (int, float) or not math.isfinite(limit):
+        if live:
+            return {"missing_budget": True}
+        raise ValueError("set a total limit first with ccx q budget USD")
+    retry = args.get("retry")
+    states = {"todo", "dep_blocked"}
+    if cmd == "q resume":
+        states.add("doing")
+    pieces = {}
+    for i in q["order"]:
+        it = q["items"][i]
+        if retry is not None:
+            if i != wq.norm_id(retry, q["items"]):
+                continue
+        elif it["status"] not in states:
+            continue
+        pieces[i] = dict(title=it.get("title"), to=it.get("to") or "auto", status=it["status"],
+                         mode=workqueue._mode(it)["mode"], hash=grants.content_hash({}, it), work=fingerprint(it))
+    return dict(order=list(pieces), pieces=pieces, budget_usd=limit, spent_usd=wq.spent(q))
+
+
+class Admission:
+    def __init__(self, p, gid, op, files):
+        self.p, self.gid, self.op, self.files = p, gid, op, files
+
+    def check(self, *, peek=False, prev=None, held=None):
+        snapshot = {}
+
+        def read(op):
+            snapshot.update(target(self.p, op, live=True, prev=prev))
+            if held and not held():
+                raise grants.Refused("lock")
+            return snapshot
+
+        kind = grants.Kind(read, lambda payload: {"admitted": True})
+        guard = grants.Guard(grants.ledger_path(self.p), {self.op["kind"]: kind})
+        try:
+            if peek:
+                guard.peek(self.gid, expect=self.op)
+            else:
+                guard.consume(self.gid, expect=self.op)
+        except OSError as exc:
+            raise grants.Refused("ledger_io", detail=str(exc)) from exc
+        return snapshot
+
+    def start(self, req, prev, not_held):
+        if not_held:
+            raise grants.Refused("lock", detail=str(not_held))
+        if self.op["executor"] == "run":
+            if str(workspace.canonical(req.cwd)) != self.op["project"] or req.mode != self.op["payload"]["effective_mode"]:
+                raise grants.Refused("mismatch")
+            prev = None  # a warm session does not supply the new task's settings
+        self.check(prev=prev)
+
+    def batch(self, root):
+        if str(workspace.canonical(root)) != self.op["project"]:
+            raise grants.Refused("mismatch")
+        try:
+            with wq._lock(root) as held:
+                return Batch(self.check(held=held), self.op["payload"].get("retry"))
+        except (OSError, RuntimeError) as exc:
+            raise grants.Refused("lock", detail=str(exc)) from exc
+
+
+def prepare(p, a):
+    """Look up only the protocol here. Guard independently checks identity, strength and state at admission."""
+    path = grants.ledger_path(p)
+    try:
+        with grants.ledger_lock(path):
+            row = grants.read_rows(path).get(a.grant)
+    except OSError as exc:
+        raise grants.Refused("ledger_io", detail=str(exc)) from exc
+    if not row:
+        raise grants.Refused("no_such_grant")
+    if row["op"]["kind"] == "cli_dispatch" and a.cmd != "resume":
+        return None
+    files = {}
+    try:
+        op = operation(p, a, files)
+        if grants.content_hash(op, {}) != grants.content_hash(row["op"], {}):
+            raise grants.Refused("mismatch")
+    except (ValueError, OSError) as exc:
+        raise grants.Refused("invalid", detail=str(exc)) from exc
+    admission = Admission(p, a.grant, op, files)
+    # Proposal bookkeeping can itself record a yes before run() starts. Check first in that case too.
+    if a.bg or getattr(a, "proposal", None):
+        admission.check(peek=True)
+    return admission
+
+
+class Batch:
+    """The same approved work for both schedulers. Only recovery can set a new session to resume."""
+    def __init__(self, snapshot, retry):
+        self.pieces = snapshot["pieces"]
+        self.limit = snapshot["budget_usd"]
+        self.retry = retry
+
+    def recovered(self, item, progress):
+        # Trust only the fields q resume itself just wrote, never unrelated edits from a fresh read.
+        self.pieces[item["id"]]["work"] = fingerprint({**item, **progress})
+
+    def can_recover(self, item):
+        return item["status"] == "doing" and self.allows(item) and self.pieces[item["id"]]["status"] == "doing"
+
+    def allows(self, item):
+        pin = self.pieces.get(item["id"])
+        return pin is not None and pin["work"] == fingerprint(item)
+
+    def budget(self, q):
+        current = q["budget_usd"]
+        return self.limit if current is None else min(self.limit, current)

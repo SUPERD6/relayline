@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace as _copy_request
 from pathlib import Path
 
@@ -119,6 +120,8 @@ class Request:
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume
     queue_run: str | None = None    # runner that owns this piece, independent of its task or session
+    before_start: Callable | None = None  # after all admission checks, before reserving a run folder
+    user_words_text: str | None = None  # the exact file contents checked for this dispatch
 
 
 def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
@@ -1231,6 +1234,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     max_esc = max_escalations(req, cfg)
 
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
+    if req.before_start:
+        req.before_start(req, prev, not_held)
+        req.before_start = None
 
     # ledger.new_run_id makes the folder: two runs started in the same second never share one
     run_id = req.run_id or os.environ.pop("CCX_RUN_ID", None) or ledger.new_run_id(p)

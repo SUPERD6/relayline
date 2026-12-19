@@ -17,7 +17,7 @@ It also records the approval strength, source and deadline. The default lifetime
 
 Unknown kinds are refused. A recorded grant cannot be upgraded.
 
-## Dispatch (`ccx run`, `ccx q run`, `ccx q resume`)
+## Recorded dispatch (`ccx run`, `ccx q run`, `ccx q resume`)
 
 Keep using `--approved` or, on `run`, a `--proposal` the person accepted. At an autonomy gate, each such
 dispatch records the source and immediately consumes a new 15-minute grant. Without a gate these options
@@ -41,9 +41,32 @@ If the `run` child refuses it, `ccx show <run_id>` shows a refused run record an
 when it receives that record. The parent has no `grant.refused` field in this case. For a queue child, see the
 batch log. `run --dry-run` leaves grants untouched.
 
-Admission spends the grant. A later step can still stop dispatch, for example a model check, a proposal claim,
-a busy `--seat` session, a busy queue runner or `ccx stop`. The grant stays used even if no agent starts. Check the run or batch outcome before requesting
-another grant. A later change will move consumption inside the action's own lock.
+A `cli_dispatch` grant is spent at admission. A later model check, proposal claim, busy session or queue
+runner, or `ccx stop` can still stop the dispatch. Check the outcome before requesting another grant.
+
+## Verified dispatch (experimental)
+
+No command or dashboard button issues these grants yet. `run`, `resume RUN`, `q run` and `q resume` accept
+`--grant ID` as a verified yes at the autonomy gate. Only explicit `run --mode write` requires `write_mode`.
+The other cases require `spend`. The preview shows the effective mode, including inferred write access.
+
+The grant binds the project and parsed task options, including the requested agent and the contents of
+`--brief-file`, `--user-task-file` and `--user-words-file`. The worker uses the checked copy. Give `run`
+task text or a brief file. The preview never reads stdin. `resume` also binds the earlier run record and
+verdict. The choice made by `--to auto`, ccx settings and other project files are not frozen.
+
+With `--bg`, the parent only checks the grant. The child checks again and spends it. A refused child
+leaves a run record or batch log. For a single task, the stop, session and model checks precede admission.
+A mismatch leaves the grant usable for the original command. A changed target at admission invalidates it.
+The receipt confirms admission only. Check the run for its result.
+
+Set a total limit with `ccx q budget USD` first. One grant covers the ordered batch, including waiting
+pieces and, for `q resume`, interrupted work. `--retry` covers only the named piece. After taking the runner
+lock, ccx checks the full items, total spent and limit under the queue lock before spending the grant.
+It rechecks each piece under the same lock when marking it started. New pieces, including split children,
+and changed work, including new answers, need fresh approval. The result lists ready pieces held back
+in `needs_approval`. Each start uses the lower of the approved and current limits. Concurrent runs can
+overshoot the limit because their costs are recorded when they finish.
 
 ## Named actions (experimental)
 

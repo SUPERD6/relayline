@@ -12,7 +12,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, lanes, ledger, plan_check, printed, queue as wq, resources
+from .. import decisions, grants, lanes, ledger, plan_check, printed, queue as wq, resources
 from ..assessment import assess
 from ..verdicts import unverified_write
 from ..config import load_config, paths
@@ -137,13 +137,14 @@ def cmd_q(a) -> int:
         info = plain_l0(p, load_config(p), root)
         approved = a.grant is not None or a.approved
         if a.grant is not None or (info and a.approved):
-            op = dispatch_op(a, root)
-            refusal = dispatch_grant(p, a, op)
+            from ..grant_dispatch import prepare
+            try:
+                a.admission = prepare(p, a) if a.grant is not None else None
+                refusal = None if a.admission else dispatch_grant(p, a, dispatch_op(a, root))
+            except grants.Refused as exc:
+                refusal = _grant_refusal(p, a, exc)
             if refusal:
-                _out(refusal)
-                if os.environ.get(BG):
-                    _tell_lead(a, root, {"stopped": refusal["why"], "kind": "refused"})
-                return 0
+                return _refused_batch(a, root, refusal, os.environ.get(BG))
         if info:
             q = wq.load(root)
             ready = [{"id": x["id"], "title": x.get("title"), **({"to": x["to"]} if x.get("to") else {})}
@@ -156,6 +157,17 @@ def cmd_q(a) -> int:
                 _out(stop)
                 return 0
         return _run(a, root)
+    return 0
+
+
+def _grant_refusal(p, a, exc):
+    return {"delegated": False, **grants.refusal(p, a.grant, f"q {a.q_cmd}", exc, dispatch=True)}
+
+
+def _refused_batch(a, root, refusal, bg):
+    _out(refusal)
+    if bg:
+        _tell_lead(a, root, {"stopped": refusal["why"], "kind": "refused"})
     return 0
 
 
@@ -475,13 +487,16 @@ def _still_live(p, item: dict, live: str) -> bool:
     return receipt_matches(p, expected, {"task_id": item["id"], "dispatch_id": live}, live)
 
 
-def _write_back(p, root: Path, item_id: str, dispatch_id: str | None, **fields) -> bool:
+def _write_back(p, root: Path, item_id: str, dispatch_id: str | None, *, recovery=None, **fields) -> bool:
     """A newer dispatch may have taken over while the worker or recovery was reading the result."""
-    if dispatch_id is None:  # no launch yet, or recovery of a queue without live IDs
+    if dispatch_id is None and not recovery:  # no launch yet, or recovery of a queue without live IDs
         wq.update(root, item_id, **fields)
         return True
-    with wq._lock(root):
-        if not _still_live(p, wq.load(root)["items"][item_id], dispatch_id):
+    with wq._lock(root) as held:
+        item = wq.load(root)["items"][item_id]
+        if dispatch_id is not None and not _still_live(p, item, dispatch_id):
+            return False
+        if recovery and (not recovery.can_recover(item) or not held()):
             return False
         wq._append(root, {"ev": "update", "id": item_id, **fields})
         return True
@@ -627,9 +642,23 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             note.update(wq.preserve_branch(it))
         if it.get("why") == "stale_receipt":
             note["why"] = None
+        batch = (got or {}).get("batch")
+        if batch:
+            def can_start(q, current):
+                if not batch.allows(current) or current["status"] != it["status"]:
+                    return False
+                if stop := _budget_stop(q, batch):
+                    got["stop"] = stop
+                    return False
+                return True
+
+            note["can_start"] = can_start
         questions = wq.update(root, it["id"], starting=True, status="doing", agent=kw["to"], live=live, **note)
         if questions is None:
             _dropped_empty_run(p, live)
+            if batch:
+                reason = got["stop"]["stopped"] if got.get("stop") else "needs approval"
+                return {"id": it["id"], "skipped": reason}
             return {"id": it["id"], "status": it["status"], "skipped": "waiting for an answer"}
         published = True
         resume = it.get("run") if it.get("resume") else None
@@ -775,11 +804,16 @@ def _pressure(rec: dict | None) -> str | None:
     return (rec or {}).get("kind") if (rec or {}).get("kind") in PRESSURE_KINDS else None
 
 
-def _over_budget(root: Path) -> dict | None:
-    q = wq.load(root)
-    if q["budget_usd"] is not None and wq.spent(q) >= float(q["budget_usd"]):
-        return {"stopped": "budget reached", "spent_usd": wq.spent(q), "budget_usd": q["budget_usd"],
-                "ask": "raise it with `ccx q budget <usd>` if the rest is worth it"}
+def _over_budget(root: Path, batch=None) -> dict | None:
+    return _budget_stop(wq.load(root), batch)
+
+
+def _budget_stop(q, batch):
+    limit = batch.budget(q) if batch else q["budget_usd"]
+    if limit is not None and wq.spent(q) >= float(limit):
+        return {"stopped": "budget reached", "spent_usd": wq.spent(q), "budget_usd": limit,
+                "ask": "approve a new batch with a sufficient budget" if batch else
+                       "raise it with `ccx q budget <usd>` if the rest is worth it"}
     return None
 
 
@@ -856,10 +890,13 @@ def _note_queue_waits(report, q: dict, root: Path) -> None:
 
 def _ready(a, q: dict, gate: bool) -> list[dict]:
     """A manual override applies to one item in memory only, still subject to normal gates."""
+    batch = getattr(a, "approved_batch", None)
     if getattr(a, "retry", None) is None:
-        return wq.ready(q, gate)
+        return [it for it in wq.ready(q, gate) if not batch or batch.allows(it)]
     i = wq.norm_id(a.retry, q["items"])
     it = q["items"].get(i)
+    if batch and it and not batch.allows(it):
+        return []
     if it:
         decisions.require_answered(it)
     if not it or it["status"] != "failed" or it.get("verdict") is False:
@@ -889,10 +926,11 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
     st = {"git": None, "shared": shared if shared is not None else []}
     started: set[str] = set()
     hit: dict = {}
+    approved = getattr(a, "approved_batch", None)
     report = report or resources.Report("ccx q run")
     while True:
-        wq.propagate(root, wq.failure_limit(cfg))
-        stop = _queue_stop(a) or _over_budget(root)
+        wq.propagate(root, wq.failure_limit(cfg), allowed=approved and approved.allows)
+        stop = _queue_stop(a) or _over_budget(root, approved)
         if stop:
             return stop
         q = wq.judged(p, wq.load(root))
@@ -920,7 +958,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         tree = _place(root, [it["id"] for it in batch if _writer(it)], {}, st)
 
         def step(it, warm):
-            if not hit and (requested := _queue_stop(a) or _over_budget(root)):
+            if not hit and (requested := _queue_stop(a) or _over_budget(root, approved)):
                 hit.setdefault("stop", requested)
             if hit:
                 resources.release(p, claims.get(it["id"]))
@@ -930,7 +968,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
                     return {"id": it["id"], "skipped": hit["stop"].get("ask", "ccx stop")}, None
                 return {"id": it["id"], "skipped": "backpressure: a run hit a quota/auth limit or an environment "
                         "problem"}, None
-            got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None)}
+            got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None), "batch": approved}
             kw = {"worktree": True} if tree.get(it["id"]) else {}
             if getattr(a, "_user_force", False):
                 kw["user_force"] = True
@@ -962,6 +1000,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
     started: set[str] = set()           # an item is tried once per `q run` (one routing skipped stays todo)
     stop: dict | None = None
     first = True
+    approved = getattr(a, "approved_batch", None)
     report = report or resources.Report("ccx q run")
     with ThreadPoolExecutor(max_workers=max(1, width)) as ex:
         live: dict = {}                 # future -> (item, got, in a worktree)
@@ -969,8 +1008,8 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
             held: dict = {}             # #1259: item id -> the other folders' runs it waits for this round
             claims: dict[str, str | None] = {}
             if stop is None and (first or not a.once):
-                wq.propagate(root, wq.failure_limit(cfg))
-                stop = _queue_stop(a) or _over_budget(root)
+                wq.propagate(root, wq.failure_limit(cfg), allowed=approved and approved.allows)
+                stop = _queue_stop(a) or _over_budget(root, approved)
                 if stop is None:
                     running = [x[0] for x in live.values()]
                     new: list[dict] = []
@@ -998,7 +1037,8 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                                   {x[0]["id"]: x[2] for x in live.values() if _writer(x[0])}, st)
                     for it in new:
                         started.add(it["id"])
-                        got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None)}
+                        got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None),
+                                     "batch": approved}
                         wt = bool(tree.get(it["id"]))
                         kw = {"worktree": True} if wt else {}
                         if getattr(a, "_user_force", False):
@@ -1114,13 +1154,13 @@ def _busy(held: dict) -> dict:
 
 
 def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
-            shared: list | None = None, report=None) -> tuple[dict, int]:
+            shared: list | None = None, report=None, batch=None) -> tuple[dict, int]:
     """The summary `q run` prints and its exit code. A stop adds its fields (exit 2) unless it is backpressure and
     nothing is left open: then every item is closed and the summary only notes the limit (exit 0). New keys
     (dep_blocked, waiting, unmerged, unfinished, shared_folder, restored, backpressure) only when there is something
     to say. `unfinished` (#1070) lists failed or blocked pieces that left changes on a worktree branch; `unmerged`
     stays the done ones."""
-    wq.propagate(root)
+    wq.propagate(root, allowed=batch and batch.allows)
     q = wq.judged(paths(), wq.load(root))
     out = {"results": done, "open": [i for i in q["order"] if q["items"][i]["status"] not in wq.TERMINAL],
            "spent_usd": wq.spent(q), "tree": wq.tree(q)}
@@ -1192,6 +1232,19 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         # resumed = same session; fresh = started again; decide = needs you; finished = it had finished already
         out["restored"] = back
     actions = [f"answer: ccx q decide {question['id']} --answer <text>" for question in questions.values()]
+    if batch:
+        need = {r["id"] for r in done if r.get("skipped") == "needs approval"}
+        attempted = {r["id"] for r in done}
+        if batch.retry is None:
+            need.update(it["id"] for it in wq.ready(q, gate)
+                        if it["id"] not in attempted and not batch.allows(it))
+        else:
+            i = wq.norm_id(batch.retry, q["items"])
+            if i not in attempted and i in q["items"] and not batch.allows(q["items"][i]):
+                need.add(i)
+        if need:
+            out["needs_approval"] = [i for i in q["order"] if i in need]
+            actions.append("approve a new batch for " + ", ".join(out["needs_approval"]))
     if pending:
         actions.append("review the unverified work, then `ccx q accept " + " ".join(pending) + "`")
     if out.get("next"):
@@ -1224,7 +1277,11 @@ def _run(a, root: Path) -> int:
     crash: BaseException | None = None
     try:
         with queue_runner(paths(), a.queue_run) as a.stop_request:
+            if getattr(a, "admission", None):
+                a.approved_batch = a.admission.batch(root)
             out, code = _locked_run(a, root)
+    except grants.Refused as exc:
+        out, code = _grant_refusal(paths(), a, exc), 0
     except BaseException as e:
         crash = e
         raise
@@ -1232,6 +1289,8 @@ def _run(a, root: Path) -> int:
         _release(root)
         if bg and crash is not None:        # after the release: the lead may start the next batch at once
             _tell_lead(a, root, None, crash)
+    if out.get("grant"):
+        return _refused_batch(a, root, out, bg)
     try:
         (wq.qdir(root) / LAST).write_text(json.dumps(
             {"ended": time.time(), "code": code, "stopped": out.get("stopped"), "kind": out.get("kind"),
@@ -1252,11 +1311,12 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
     from ..recover import sweep
     sweep(p)                # runs whose ccx was killed (with the whole `q run`): interrupted, their spend in the ledger
     done: list[dict] = []
+    batch = getattr(a, "approved_batch", None)
     if a.q_cmd == "resume":
         # in progress when the machine stopped: continue the same session where there is one, else start again
         q = wq.load(root)
         for it in q["items"].values():
-            if it["status"] == "doing":
+            if it["status"] == "doing" and (not batch or batch.can_recover(it)):
                 runs = item_runs(p, root, it)
                 spent = _runs_cost(runs)                     # never reached the item: run() didn't return
                 cost = round(float(it.get("cost_usd") or 0) + spent, 6)
@@ -1269,7 +1329,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     where, sha = _tree_fields(last)
                     status, why = _settle(last)
                     fields = wq.outcome(it, status, cfg)
-                    if not _write_back(p, root, it["id"], it.get("live"), **fields, run=last["run_id"],
+                    if not _write_back(p, root, it["id"], it.get("live"), recovery=batch, **fields, run=last["run_id"],
                                        agent=last.get("to"), cost_usd=cost, live=None, resume=False,
                                        summary=str((last.get("result") or {}).get("summary") or "")[:300],
                                        **({"why": why} if why else {}), **where, **unk):
@@ -1285,8 +1345,9 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     continue
                 # the run it was in the middle of (a review's fix round included): its session goes on
                 run_id = last["run_id"] if last.get("session_id") else it.get("run")
-                _write_back(p, root, it["id"], it.get("live"), status="todo", resume=bool(run_id), run=run_id,
-                            cost_usd=cost, live=None, **unk)
+                progress = dict(status="todo", resume=bool(run_id), run=run_id, cost_usd=cost, live=None, **unk)
+                if _write_back(p, root, it["id"], it.get("live"), recovery=batch, **progress) and batch:
+                    batch.recovered(it, progress)
     width = int(a.max or cfg["defaults"].get("max_parallel", 3))
     if getattr(a, "retry", None) is not None:
         a.once = True
@@ -1301,7 +1362,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
             stop = _refill(a, root, caller, p, cfg, width, done, shared, report)
     finally:
         resources.drop_waiting(p)                  # the places held in the line end with this run
-    return _finish(root, done, stop, gate, shared, report)
+    return _finish(root, done, stop, gate, shared, report, batch)
 
 
 def register(sub) -> None:
