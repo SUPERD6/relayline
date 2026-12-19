@@ -721,3 +721,15 @@ file = "ccx/usage.py"
 code = '''('codex', f) not in memo'''
 kind = "own"
 why = "inside codex_events, Codex's own rollout reader (its memo key)"
+
+[[allow]]
+file = "ccx/notify.py"
+code = '''who not in ('claude', 'codex')'''
+kind = "own"
+why = "hook rows come only from the two tools whose hooks write hooks.jsonl (Claude Code and Codex); other writers are ignored"
+
+[[allow]]
+file = "ccx/notify.py"
+code = '''who == 'claude''''
+kind = "own"
+why = "Claude Code reports one permission prompt through two hooks (PermissionRequest and Notification); only its pair is folded"
