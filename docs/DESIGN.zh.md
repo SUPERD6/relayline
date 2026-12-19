@@ -74,6 +74,11 @@
      报给 `trial report`，所以主导文件被后面某一批漏掉的运行仍记 `unmeasured`。解码层交回的结果和请求的文件对不上（应当一个一个、按顺序）时，剩下的算没读。
    - 没完整读到的（`partial` 或 `fail`）仍计在 `codex_compressed_unread` 里；主导文件属于这种的运行，`trial report`
      记为 `unmeasured`。要解的超过 20 个文件或 200 MB 时在 stderr 说一声。
+   - 实验性 Rust 读取器（#1415）默认关闭。在 `rs/` 下运行 `cargo build --release --locked` 后，用 `ccx config set`
+     将 `usage.rust_reader_path` 设为可信的 `ccx-rollouts` 可执行文件的绝对路径，再将 `usage.rust_reader` 设为 `on`。
+     路径留空只找安装包内的程序，当前安装包还没附带它。仍需带 zstd 的 Node 22.15+ 或 Python 3.14+ 做后备。
+     Rust 遇到有歧义的 JSON 或时间、截断的帧、资源限制等会回 `defer`。Python 用原路线重读这些文件，回复出错或
+     中断时也会重读尚未确认的文件，缓存仍由 Python 按原格式写入。`CCX_ZSTD_DECODER=none` 同时关闭两种读取方式。
    - `iter_rollouts(paths, needles)` 对每个 `rollout-*.jsonl.zst` 按顺序交回一个结果，只含带 needle 的行；状态是 `ok`、
      `partial` 或 `fail`，并带原因码。它是生成器：调用方提前停下就关掉它，`finally` 会结束自己起的那棵 Node 进程树
      （`runners.kill_tree`）。

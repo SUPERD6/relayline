@@ -70,11 +70,12 @@ def test_workspace_rules():
 
 def test_ci_runs_every_check_on_three_systems():
     job = _job("rust")
-    assert "os: [ubuntu-latest, windows-latest, macos-latest]" in job
+    for os_name, python in (("ubuntu-latest", "3.14"), ("windows-latest", "3.11"), ("macos-latest", "3.13")):
+        assert f'- {{os: {os_name}, python: "{python}"}}' in job
     for need in (r"rustup toolchain install 1\.100\.1 .*--component rustfmt,clippy .*--override",
                  r"cargo fmt --all --check", r"cargo clippy --workspace --all-targets --locked -- -D warnings",
                  r"cargo test --workspace --locked", r"cargo build --workspace --release --locked",
-                 r"python -m pytest -q tests/test_rust_workspace_1415\.py"):
+                 r"python -m pytest -q tests/test_rust_workspace_1415\.py tests/test_rust_fold_1415\.py"):
         assert re.search(rf"^      - run: {need}$", job, re.M), need
     assert 'CCX_TEST_REQUIRE_CARGO: "1"' in job
     assert re.search(r"uses: EmbarkStudios/cargo-deny-action@[0-9a-f]{40} ", job) and 'rust-version: "1.100.1"' in job
@@ -131,7 +132,8 @@ def _plan(tmp_path, listing: list[str] | None, changed: int | None = None, event
 
 
 @pytest.mark.parametrize("listing, changed, rust, guard", [
-    (["docs/x.md\t", "ccx/usage.py\t"], None, "false", "false"),
+    (["docs/x.md\t", "ccx/usage_notes.py\t"], None, "false", "false"),
+    (["ccx/usage.py\t"], None, "true", "false"),                            # the rules the Rust reader repeats
     (["docs/x.md\t", "rs/Cargo.lock\t"], None, "true", "false"),
     (["old/lib.rs\trs/ccx-rollouts/src/lib.rs"], None, "true", "false"),      # moved away
     (["ccx/other.py\tccx/readguard.py"], None, "false", "true"),

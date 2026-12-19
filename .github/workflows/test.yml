@@ -56,7 +56,7 @@ jobs:
             if grep -E -q '^(ccx/readguard\.py|tests/test_readguard_[^/]*\.py|\.github/workflows/test\.yml)$' <<< "$files"; then
               echo "readguard=true" >> "$GITHUB_OUTPUT"
             fi
-            if ! grep -E -q '^(rs/.*|tests/test_rust_workspace_1415\.py|\.github/workflows/test\.yml)$' <<< "$files"; then
+            if ! grep -E -q '^(rs/.*|ccx/(rustfold|rolloutcache|zstdlines|usage)\.py|tests/test_(rust_|zstd_rollouts_)[^/]*\.py|\.github/workflows/test\.yml)$' <<< "$files"; then
               rust=false
             fi
             echo 'test={"include":[{"os":"windows-latest","python":"3.11","part":"1/2"},{"os":"windows-latest","python":"3.11","part":"2/2"},{"os":"ubuntu-latest","python":"3.13","part":"1/1"}]}' >> "$GITHUB_OUTPUT"
@@ -238,8 +238,11 @@ jobs:
     if: needs.plan.outputs.rust == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+      matrix:                               # another Python on each: the answers are compared with this Python's own
+        include:
+          - {os: ubuntu-latest, python: "3.14"}
+          - {os: windows-latest, python: "3.11"}
+          - {os: macos-latest, python: "3.13"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     permissions:
@@ -248,7 +251,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python }}
       # The checkout override also covers cargo subprocesses launched by pytest.
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy --no-self-update --override
       - run: cargo fmt --all --check
@@ -260,7 +263,7 @@ jobs:
       - run: cargo build --workspace --release --locked
         working-directory: rs
       - run: python -m pip install pytest
-      - run: python -m pytest -q tests/test_rust_workspace_1415.py
+      - run: python -m pytest -q tests/test_rust_workspace_1415.py tests/test_rust_fold_1415.py
         env:
           CCX_TEST_REQUIRE_CARGO: "1"
           PYTHONUTF8: "1"

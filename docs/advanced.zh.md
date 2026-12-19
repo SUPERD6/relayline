@@ -244,6 +244,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 |---|---|---|
 | `quota.routing`（`on`）、`quota.avoid_above`（0.8）、`quota.auto_refresh_min`（60）、`quota.probe_timeout`（15） | 优先还有余量的订阅；环境变量 `CCX_NO_QUOTA_PROBE=1` | 实验性（额度排序与重分配：只有假 CLI 和重放样本，没证明过真实重分配） |
 | `billing.mode`（`api`） | `subscription` 先显示额度单位；路由和美元上限不变 | 普通功能 |
+| `usage.rust_reader`（`off`）、`usage.rust_reader_path`（空） | 设为 `on` 时尝试用 Rust 读压缩的 Codex 会话。请填可信的 `ccx-rollouts` 绝对路径，留空只找将来随包附带的程序。仍需 Node 或 Python 3.14+ 做后备。 | 实验性 |
 | `report.publish_dir`（空） | 你私有仓库的本地克隆，给 `ccx report --publish` | 普通功能 |
 | `ui.lang`（未设） | `ccx ui` 和 ccx 写进对话的那些行用 `zh` 还是 `en` | 普通功能 |
 | `ui.agent_friendly`（`off`） | 给桌面 agent 用的固定布局 `ccx ui`（[功能](features.zh.md)） | 实验性（还没有真的桌面 agent 点过一遍） |

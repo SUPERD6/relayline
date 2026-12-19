@@ -374,7 +374,7 @@ def test_off_unless_the_person_switches_it_on(monkeypatch, tmp_path):
     """Off by default; on only with the setting and a program at a fixed absolute path. PATH and the current folder
     are never searched."""
     from ccx import rustfold
-    from ccx.config import load_config
+    from ccx.config import load_config, paths
     assert load_config()["usage"]["rust_reader"] == "off" and rustfold.program() is None
     name = "ccx-rollouts.exe" if os.name == "nt" else "ccx-rollouts"
     prog = tmp_path / name
@@ -382,7 +382,8 @@ def test_off_unless_the_person_switches_it_on(monkeypatch, tmp_path):
     prog.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
     monkeypatch.chdir(tmp_path)
-    cfg = Path(os.environ["CCX_CONFIG"])
+    cfg = paths().user_tiers                # <hub>/ccx/tiers.toml, the person's own settings
+    cfg.parent.mkdir(parents=True, exist_ok=True)
 
     def with_config(text):
         cfg.write_text(text, encoding="utf-8")

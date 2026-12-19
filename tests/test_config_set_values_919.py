@@ -165,6 +165,10 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "lead.model_by_task": on_off("lead.model_by_task"),
     "sessions.archive": choice("sessions.archive", "after_run, hours or off", "after_run", "hours", "off"),
     "sessions.auto_archive_hours": number("sessions.auto_archive_hours"),
+    "usage.rust_reader": choice("usage.rust_reader", "off or on", "off", "on"),
+    "usage.rust_reader_path": (
+        {"": "", str(Path(__file__).resolve()): str(Path(__file__).resolve())},
+        {v: "usage.rust_reader_path must be empty or an absolute path" for v in ("ccx-rollouts", "./reader", "~/bin")}),
     "report.publish_dir": text(),
     "board.github": text(),
     "intake.github": text(),

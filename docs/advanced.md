@@ -247,6 +247,7 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 |---|---|---|
 | `quota.routing` (`on`), `quota.avoid_above` (0.8), `quota.auto_refresh_min` (60), `quota.probe_timeout` (15) | prefer subscriptions with room; env `CCX_NO_QUOTA_PROBE=1` | Experimental (quota ordering and reassignment: fake CLIs and replayed samples only; no live reassignment proved) |
 | `billing.mode` (`api`) | `subscription` shows quota units first; routing and USD caps unchanged | Shipped |
+| `usage.rust_reader` (`off`), `usage.rust_reader_path` (empty) | `on` tries the Rust reader for compressed Codex sessions. Supply an absolute path to a trusted `ccx-rollouts` (empty selects the future packaged binary). Keep Node or Python 3.14+ as fallback. | Experimental |
 | `report.publish_dir` (empty) | local clone of your private repository for `ccx report --publish` | Shipped |
 | `ui.lang` (unset) | `zh` or `en` for `ccx ui` and the lines ccx writes into conversations | Shipped |
 | `ui.agent_friendly` (`off`) | a fixed-layout `ccx ui` for desktop agents ([features](features.md)) | Experimental (no real desktop agent has clicked through it yet) |

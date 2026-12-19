@@ -451,6 +451,11 @@ def _expire_days(key: str, val: int) -> None:
         raise ValueError(f"{key} must be a non-negative integer (0 = never expire)")
 
 
+def _reader_path(key: str, val: str) -> None:
+    if val and (not Path(val).is_absolute() or has_control_chars(val)):
+        raise ValueError(f"{key} must be empty or an absolute path")
+
+
 # Only these keys can be set with `ccx config set`: key -> (converter, help), or Setting(...) when the value is checked.
 # A new key is one entry here. Outside the code it also needs its default in config/tiers.toml, its line on
 # docs/advanced.md and .zh.md, and a row of example values in CASES of tests/test_config_set_values_919.py (that test
@@ -614,6 +619,9 @@ SETTINGS = {
                                      "final (default), only after auto_archive_hours, or never by itself",
                                 choices=("after_run", "hours", "off")),
     "sessions.auto_archive_hours": (float, "archive finished sub-agent sessions after N hours (0 = off)"),
+    "usage.rust_reader": Setting(str, "off | on: try the experimental Rust reader for compressed Codex sessions",
+                                 choices=("off", "on")),
+    "usage.rust_reader_path": Setting(str, "absolute path to ccx-rollouts (empty = packaged binary)", after=_reader_path),
     "report.publish_dir": (str, "local clone of your private usage repo; `ccx report --publish` commits there"),
     "board.github": (str, "owner/repo of a PRIVATE repository of yours: the board's fallback between computers "
                           "(empty = off, no network)"),
