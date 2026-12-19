@@ -90,7 +90,11 @@ def test_the_name_is_seen_however_the_sentence_is_written(tmp_path, gone, words)
     ("桌宠", "桌宠猫", "改一下桌宠猫"),
     ("old-name", "live-one", "fix old-name.md in live-one"),        # a file, not the project
     ("开发板", "live-one", "fix 开发板.py in live-one"),
+    ("old-name", "live-one", "fix old-name.\u00e9t\u00e9 in live-one"),
     ("C", "live-one", "fix C++ in live-one"),
+    ("C", "live-one", "fix C# in live-one"),
+    ("C", "live-one", "fix C:\\src\\main.py in live-one"),
+    ("改", "live-one", "改一下 live-one"),
     ("old", "live-one", "fix the old live-one"),        # a word the search leaves out
 ])
 def test_part_of_another_word_is_not_the_name(tmp_path, gone, live, words):
