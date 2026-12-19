@@ -804,22 +804,26 @@ def test_github_short_card_keeps_local_delivery(project, github):
     assert now(project, "--all").count("CI failing") == 30
 
 
-def test_github_only_gh_and_hub_cache(project, github, tmp_path, tmp_path_factory, monkeypatch):
-    state, log = github
-    state.write_text("[]", encoding="utf-8")
+@pytest.fixture
+def gh_audit_site(github, tmp_path_factory, monkeypatch):
     # Watch the card process, including transient writes. The fake itself records argv in log.
     # sitecustomize lives outside tmp_path: Python may cache its own bytecode there.
     site = tmp_path_factory.mktemp("gh-site")
     (site / "sitecustomize.py").write_text(
-        "import os, re, sys\n"
-        "sys.dont_write_bytecode = True\n"
+        "import os, re, subprocess, sys\n"
         "state = os.path.join(os.environ['CCX_HUB'], 'ccx')\n"
+        "gh = [sys.executable, os.environ['CCX_GH_BIN'], 'pr', 'list']\n"
         "def cache(path):\n"
         "    return os.path.dirname(path) == state and re.fullmatch(\n"
         "        r'now-github-[0-9a-f]+\\.json(\\.[0-9a-f]+\\.tmp)?', os.path.basename(path))\n"
         "def audit(event, args):\n"
-        "    if event == 'subprocess.Popen':\n"
-        "        if '--offline' not in sys.argv and os.environ['CCX_GH_BIN'] in args[1]: return\n"
+        "    if event in ('subprocess.Popen', 'os.posix_spawn'):\n"
+        "        # POSIX can report both events for one launch. Windows Popen reports a command line.\n"
+        "        exe, cmd = args[:2]\n"
+        "        if '--offline' not in sys.argv:\n"
+        "            if exe == sys.executable and cmd[:len(gh)] == gh: return\n"
+        "            if (os.name == 'nt' and event == 'subprocess.Popen' and exe is None\n"
+        "                    and isinstance(cmd, str) and cmd.startswith(subprocess.list2cmdline(gh) + ' ')): return\n"
         "    elif event == 'open':\n"
         "        if args[0] == os.devnull: return  # gh's stdin is subprocess.DEVNULL (O_RDWR)\n"
         "        if not args[2] & (os.O_CREAT | os.O_WRONLY | os.O_RDWR) or cache(args[0]): return\n"
@@ -828,13 +832,39 @@ def test_github_only_gh_and_hub_cache(project, github, tmp_path, tmp_path_factor
         "    elif event == 'os.rename':\n"
         "        if cache(args[0]) and cache(args[1]): return\n"
         "    elif event not in ('os.remove', 'os.rmdir', 'os.truncate', 'os.utime', 'os.chmod', 'os.system',\n"
-        "                        'os.posix_spawn', 'os.spawn', 'socket.connect'): return\n"
+        "                        'os.spawn', 'socket.connect'): return\n"
         "    print('unexpected side effect', event, args[0], file=sys.stderr)\n"
         "    raise PermissionError(event)\n"
         "if sys.argv[0].endswith('ccx.py'):\n"
+        "    sys.dont_write_bytecode = True\n"
         "    sys.addaudithook(audit)\n"
         "    print('audit active', file=sys.stderr)\n", encoding="utf-8", newline="")
     monkeypatch.setenv("PYTHONPATH", str(site))
+    return site / "sitecustomize.py"
+
+
+@pytest.mark.parametrize("event", ["os.posix_spawn", "subprocess.Popen"])
+def test_github_audit_process_events(gh_audit_site, monkeypatch, event):
+    import runpy
+
+    # Replay both POSIX events even on Windows, without installing a hook in pytest.
+    monkeypatch.setattr(sys, "argv", ["probe"])
+    audit = runpy.run_path(str(gh_audit_site))["audit"]
+    python, gh = sys.executable, os.environ["CCX_GH_BIN"]
+    argv = [python, gh, "pr", "list", "-R", "github.com/own/example"]
+    audit(event, (python, argv, {}))
+    for exe, cmd in [("other", argv), (python, [python, "other.py", gh]), (python, [python, "-c", gh]),
+                     (python, [python, gh, "pr", "edit"]), (None, subprocess.list2cmdline([python, "other.py", gh]))]:
+        with pytest.raises(PermissionError):
+            audit(event, (exe, cmd, {}))
+    sys.argv.append("--offline")
+    with pytest.raises(PermissionError):
+        audit(event, (python, argv, {}))
+
+
+def test_github_only_gh_and_hub_cache(project, github, tmp_path, gh_audit_site):
+    state, log = github
+    state.write_text("[]", encoding="utf-8")
     before = snapshot(tmp_path)
     assert now(project, "--offline", "--json", expected_stderr="audit active\n")["incomplete"] == 1
     assert snapshot(tmp_path) == before
