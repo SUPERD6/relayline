@@ -68,8 +68,10 @@ class ProjectPaths:
         return self.root / ".ccx" / "inbox"
 
 
-def find_root(start: Path | None = None) -> Path | None:
-    """Nearest folder with .ccx/context.md, stopping at the repo top (main worktree for worktrees)."""
+def find_root(start: Path | None = None, *, outer: bool = False) -> Path | None:
+    """Nearest folder with .ccx/context.md, stopping at the repo top (main worktree for worktrees): a repository that
+    lies inside another project is not that project (#1425). `outer`: go on past the top of a main checkout; only for
+    a limit the outer project sets, never for where to read or write."""
     cwd = (start or Path.cwd()).resolve()
     try:
         r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
@@ -84,9 +86,8 @@ def find_root(start: Path | None = None) -> Path | None:
     for d in candidates:
         if (d / ".ccx" / "context.md").exists():
             return d
-        if (d / ".git").exists() and not (common and d == common.parent):
-            # stop at the current repo top unless we are in a linked worktree (checked via common dir)
-            break
+        if (d / ".git").exists() and not (outer and common and d == common.parent):
+            break                   # the repo top; a linked worktree's main checkout is looked at below
     if common and (common.parent / ".ccx" / "context.md").exists():
         return common.parent
     return None

@@ -418,10 +418,19 @@ def _tops_from(text: str) -> list[Path]:
 def plain_l0(p, cfg, cwd) -> dict | None:
     """The autonomy info of a run that named no project and no --autonomy, when its level is L0; else None. The
     catalog entry is the first one found for the folder, its project root, its git top or its main checkout; the
-    .ccx/autonomy.toml of each of those counts, the strictest wins (a project file only ever lowers the level)."""
-    from .. import autonomy, project
+    .ccx/autonomy.toml of each of those counts, the strictest wins (a project file only ever lowers the level). A
+    project around this repository still counts, although its queue and memory are not used here (#1425)."""
+    from .. import project
     start = Path(cwd).resolve()                # an absolute path: a relative --cwd is never taken for a project name
-    found = project.find_root(start)
+    own, around = project.find_root(start), project.find_root(start, outer=True)
+    for found in [own] + ([around] if around != own else []):
+        if info := _l0_at(p, cfg, start, found):
+            return info
+    return None
+
+
+def _l0_at(p, cfg, start: Path, found: Path | None) -> dict | None:
+    from .. import autonomy
     cands, seen = [], set()
     for c in ([found] if found else []) + [start] + _git_tops(start):
         k = os.path.normcase(str(c))
