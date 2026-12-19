@@ -161,7 +161,17 @@ def _lock(root: Path, timeout: float = 10.0):
             token = token[:os.write(fd, token)]    # whose lock it is: a release removes only its own
         except OSError:
             token = b""                        # unmarked: ours only while it stays empty (a takeover marks it)
-        yield
+        start = time.monotonic()
+
+        def still_held() -> bool:
+            # A grant can wait on another lock. Never append on a stale or replaced queue lock.
+            try:
+                return bool(token and lock.read_bytes() == token and not _stale(lock, timeout)
+                            and time.monotonic() - start < timeout - 1)
+            except OSError:
+                return False
+
+        yield still_held
     finally:
         try:
             os.close(fd)
@@ -237,8 +247,16 @@ def _unlink(lock: Path, token: bytes | None = None, tries: int = 100) -> None:
 
 
 def _append(root: Path, ev: dict) -> None:
+    _append_many(root, [ev])
+
+
+def _append_many(root: Path, events, check=None) -> None:
+    """One write and sync while the caller owns the queue lock, even for a batch of verdicts."""
+    lines = "".join(json.dumps({**ev, "ts": time.time()}, ensure_ascii=False) + "\n" for ev in events)
     with open(_file(root), "a", encoding="utf-8") as f:
-        f.write(json.dumps({**ev, "ts": time.time()}, ensure_ascii=False) + "\n")
+        if check:
+            check()
+        f.write(lines)
         f.flush()
         os.fsync(f.fileno())
 
@@ -311,15 +329,27 @@ def open_question(item: dict) -> dict | None:
     return questions[-1] if questions and "answer" not in questions[-1] else None
 
 
-def update(root: Path, item_id: str, *, starting: bool = False, **fields) -> list[dict] | None:
+class StartRefused(Exception):
+    """A batch lost permission to start this item. No attempt was made."""
+
+
+def update(root: Path, item_id: str, *, starting: bool = False, can_start=None, **fields) -> list[dict] | None:
     """At dispatch, recheck under the lock in case a question arrived after ready().
     Return the latest answers to send, or None if the start was refused."""
-    with _lock(root):
+    with _lock(root) as held:
         answers = None
         if starting:
-            item = load(root)["items"][item_id]
+            q = load(root)
+            if can_start and item_id not in q["items"]:
+                raise StartRefused("piece no longer in the queue")
+            item = q["items"][item_id]
             if open_question(item):
                 return None
+            if can_start:
+                if not can_start(q, item):
+                    raise StartRefused("needs approval")
+                if not held():
+                    raise StartRefused("queue lock lost, run the batch again")
             answers = item.get("questions", [])
         _append(root, {"ev": "update", "id": item_id, **fields})
         return answers
@@ -333,15 +363,22 @@ class BudgetRaise(ValueError):
         self.current = current
 
 
+def current_budget(root: Path) -> float | None:
+    # load() tolerates unreadable files and damaged rows for display. Neither proves there is no limit.
+    try:
+        lines = _file(root).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        lines = []
+    try:
+        return from_events(root, (json.loads(line) for line in lines if line.strip()))["budget_usd"]
+    except (AttributeError, TypeError, KeyError) as exc:
+        raise ValueError("cannot read the queue budget") from exc
+
+
 def set_budget(root: Path, usd: float | None, lower_only: bool = False) -> None:
     with _lock(root):
         if lower_only:
-            # load() tolerates unreadable files and damaged rows for display. Neither proves there is no limit.
-            try:
-                lines = _file(root).read_text(encoding="utf-8").splitlines()
-            except FileNotFoundError:
-                lines = []
-            current = from_events(root, (json.loads(line) for line in lines if line.strip()))["budget_usd"]
+            current = current_budget(root)
             if usd is None or not math.isfinite(usd) or (current is not None and usd > current):
                 raise BudgetRaise(current)
         _append(root, {"ev": "meta", "budget_usd": usd})
@@ -357,7 +394,7 @@ def awaiting_merge(it: dict) -> bool:
                 and it["verified_run"] == it.get("run"))
 
 
-def record_run_verdict(record: dict) -> None:
+def record_run_verdict(record: dict, *, granted: bool = False) -> None:
     """Persist an explicit verify on the exact unverified piece, including later changes of verdict."""
     from .workspace import worktree_repo
 
@@ -369,6 +406,11 @@ def record_run_verdict(record: dict) -> None:
     for root in dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None)):
         if root is None or not _file(root).is_file():
             continue
+        from .accept import landed_head
+        if granted:
+            before = load(root)["items"].get(item_id, {})
+            head = (landed_head(root, before) if before.get("run") == rid and record["verdict"]["ok"]
+                    and before.get("worktree") and not before.get("merged") else None)
         with _lock(root):
             it = load(root)["items"].get(item_id, {})
             if it.get("run") != rid:
@@ -378,8 +420,9 @@ def record_run_verdict(record: dict) -> None:
             event = {"ev": "update", "id": item_id, "status": "done", "verified_run": rid,
                      "verdict": record["verdict"]["ok"]}
             if event["verdict"] and it.get("worktree") and not it.get("merged"):
-                from .accept import landed_head
-                if head := landed_head(root, it):
+                if not granted:
+                    head = landed_head(root, it)
+                if head and (not granted or it == before):
                     event["merged"] = head
             _append(root, event)
         close_parents(root)

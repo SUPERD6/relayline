@@ -875,12 +875,17 @@ class HeadlessBrowser:
         return result["result"].get("value")
 
     def wait_for(self, expression):
-        end = time.monotonic() + 12
+        """An error means "not yet": right after a load or reload, the elements the expression names do not exist."""
+        end, error = time.monotonic() + 12, None
         while time.monotonic() < end:
-            if self.evaluate(expression):
-                return
+            try:
+                if self.evaluate(expression):
+                    return
+                error = None
+            except AssertionError as exc:
+                error = exc
             time.sleep(0.05)
-        raise AssertionError(f"browser timed out: {expression}")
+        raise AssertionError(f"browser timed out: {expression}") from error
 
     def close(self):
         if self.sock:
@@ -892,6 +897,30 @@ class HeadlessBrowser:
             self.proc.kill()
             self.proc.wait(5)
         self.err_file.close()
+
+
+def test_browser_wait_outlives_a_page_that_is_still_loading(monkeypatch):
+    """No browser here: `evaluate` answers as Chrome does while a page loads, with a ReferenceError."""
+    browser = object.__new__(HeadlessBrowser)
+    loading = AssertionError("ReferenceError: receipt is not defined")
+    answers = iter([loading, False, loading, True])
+
+    def evaluate(expression):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    browser.evaluate = evaluate
+    browser.wait_for("receipt.textContent")
+    assert next(answers, None) is None
+    # One that never goes away still fails, with the browser's own error as the cause.
+    clock = iter([0, 1, 13])
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+    answers = iter([loading])
+    with pytest.raises(AssertionError, match="browser timed out: typo") as failed:
+        browser.wait_for("typo")
+    assert failed.value.__cause__ is loading
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable for headless smoke")
