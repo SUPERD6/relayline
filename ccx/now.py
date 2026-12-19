@@ -6,8 +6,7 @@ import runpy
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import printed, queue, ui, workbench
-from .assessment import assess
+from . import ledger, printed, queue, ui, workbench
 from .config import data_dir
 
 HEADINGS = {"waiting": "Waiting for you", "stuck": "Stuck or failed", "running": "Running",
@@ -54,9 +53,12 @@ class _Reader(ui.Reader):
                     try:
                         line = raw.decode("utf-8")
                         record = json.loads(line)
-                        if not isinstance(record, dict):
-                            raise ValueError
                     except (ValueError, RecursionError):
+                        if not raw.endswith(b"\n"):
+                            return  # an unfinished final line may still be arriving
+                        self.bad += 1
+                        continue
+                    if not isinstance(record, dict):
                         self.bad += 1
                         continue
                     yield line, record
@@ -82,8 +84,9 @@ class _Reader(ui.Reader):
     def load_queue(self, root):
         def events():
             for _, row in self._records(queue.qdir(root) / "queue.jsonl"):
-                if (row.get("ev") == "meta" or
-                        row.get("ev") in ("add", "update") and isinstance(row.get("id"), str) and "ts" in row):
+                item_event = row.get("ev") in ("add", "update") and isinstance(row.get("id"), str)
+                if ((item_event or row.get("ev") == "meta") and ledger._is_finite_num(row.get("ts"))
+                        and ("updated" not in row or ledger._is_finite_num(row["updated"]))):
                     yield row
                 else:
                     self.bad += 1
@@ -106,13 +109,27 @@ def _group(row, item):
 
 
 def _work(entries):
-    for entry in entries.values():
+    # A retry reuses the tag but binds a new run. Count unbound attempts even if
+    # the queue item is now closed. Linked checkouts have independent queues.
+    earlier = {(e.root, "q:" + e.row["queue_id"]): 0 for e in entries.values() if e.row["source"] == "queue"}
+    folded = set()
+    for key, entry in entries.items():
+        if entry.row["source"] == "run":
+            tag = (entry.root, str(entry.record.get("label") or ""))
+            if tag in earlier:
+                earlier[tag] += 1
+                folded.add(key)
+    for key, entry in entries.items():
+        if key in folded:
+            continue
         row, item, rec = entry.row, entry.item or {}, entry.record or {}
         group = _group(row, item)
         if not group:
             continue
         out = {k: row[k] for k in ("source", "status", "title", "worker", "run_id", "queue_id", "facts",
                                    "message_id", "thread", "at") if k in row}
+        if row["source"] == "queue" and (count := earlier[entry.root, "q:" + row["queue_id"]]):
+            out["facts"] = {**row["facts"], "earlier_attempts": count}
         if isinstance(rec.get("task"), str) and rec["task"]:
             out["task"] = rec["task"]
             out["step"] = rec.get("step")
@@ -172,7 +189,8 @@ def _checkpoints(root, items, reader):
             yield {"source": "checkpoint", "task": folder.name, "title": ui._short(plan["title"]),
                    "group": group, "status": state, "done": done, "total": len(steps),
                    "worker": current.get("agent") or plan.get("agent"),
-                   "next": current.get("reason") or current.get("title"), "facts": assess({"state": state})}
+                   "next": current.get("reason") or current.get("title"),
+                   "facts": {"state": state, "step": current.get("n")}}
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, SystemExit):
             reader.bad += 1
 
@@ -204,9 +222,11 @@ def _line(row):
         parts.append(f"{row['done']}/{row['total']} steps")
     if row.get("blocked_by"):
         parts.append("blocked by " + _short(", ".join(map(str, row["blocked_by"]))))
-    if facts := row.get("facts"):
+    if row["source"] != "checkpoint" and (facts := row.get("facts")):
         fields = ("execution", "delivery", "check", "review", "decision")
         parts.append(", ".join(f"{k} {_short(facts[k], 24)}" for k in fields) + ", version unknown")
+        if count := facts.get("earlier_attempts"):
+            parts.append(f"{count} earlier attempt{'s' if count != 1 else ''}")
     if row.get("next"):
         parts.append("next: " + _short(row["next"]))
     return " · ".join(parts)

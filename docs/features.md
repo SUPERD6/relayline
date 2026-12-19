@@ -164,6 +164,10 @@ the recorded run. The current version is unknown. An incomplete card counts unre
 with their group and evidence (board messages have no run evidence). No model, network or read receipts.
 Tested offline with synthetic projects.
 
+A damaged record in the shared hub can mark every project's card incomplete, while a custom `CHECKPOINT_ROOT`
+or a subfolder's `.ccx/queue` can hide checkpoint tasks without warning.
+Only the `ccx.py` and `bin/` launchers suppress `__pycache__` writes for `now`.
+
 ## See it live: `ccx ui`
 
 The home page's **Today** line keeps the weekly totals and adds recorded delegation spend in API-equivalent
