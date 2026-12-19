@@ -38,8 +38,12 @@ SOFTWARE.
 
 ## agent-board (MIT)
 
+Source: https://github.com/WenyuChiou/agent-board at commit a7d779e71cd2c526c2480936a9e8dd4106d86c3a. Ideas only; no code was copied.
+
 ```text
 MIT License
+
+Copyright (c) 2026 Wenyu Chiou
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
