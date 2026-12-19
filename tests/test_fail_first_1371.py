@@ -41,8 +41,9 @@ def repo(tmp_path):
     return root
 
 
-def check(repo, *args):
-    git(repo, "commit", "-qm", "change")
+def check(repo, *args, commit=True):
+    if commit:
+        git(repo, "commit", "-qm", "change")
     before = git(repo, "worktree", "list", "--porcelain")
     result = subprocess.run(
         [sys.executable, "-X", "utf8", str(SCRIPT), *args], cwd=repo,
@@ -89,6 +90,21 @@ def test_add_one_case_to_existing_file(repo, strict):
         assert result.returncode == 0, result.stdout
         assert "1/1" in result.stdout
         assert result.stdout.splitlines()[1:] == ["existing tests not counted: 2"]
+
+
+def test_only_existing_cases_say_how_to_check_them(repo):
+    path = "tests/test_old.py"
+    write(repo, path, "import subject\ndef test_old(): assert subject.value == 1\n")
+    git(repo, "commit", "-qm", "one existing case", "--", path)
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    write(repo, path, "import subject\ndef test_old(): assert subject.value == 2\n")
+    result = check(repo)
+    assert result.returncode == 1, result.stdout
+    assert "0/0" in result.stdout and "existing tests not counted: 1" in result.stdout
+    assert "--all-cases" in result.stdout
+    strict = check(repo, "--all-cases", commit=False)
+    assert strict.returncode == 0, strict.stdout
+    assert "1/1" in strict.stdout
 
 
 def test_unimportable_original_has_no_existing_cases(repo):

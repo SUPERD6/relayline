@@ -143,6 +143,8 @@ def compare(base, head, before, after, files) -> int:
     print(f"fail-first: {good}/{len(nodes)} new tests fail on {base} and pass on {head}{note}")
     if existing:
         print(f"existing tests not counted: {len(existing)}")
+        if not nodes:
+            print("only cases that already existed at the base were selected; rerun with --all-cases to check them")
     for problem in problems:
         print(problem)
     return 1 if problems or not nodes else 0

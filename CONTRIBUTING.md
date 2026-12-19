@@ -137,7 +137,7 @@ The script excludes cases whose pytest node IDs already existed at the merge bas
 every case, including edits that keep the same ID. Exit 0 means every counted case failed on the base and passed
 here. A file that fails to import on the base counts as a failure for each case and is named on the first line.
 A setup error on the base, such as a missing fixture introduced by the PR, is reported as a problem and cannot
-prove a test failed. Check the following lines for cases that already passed, failed here or did not run.
+prove a test failed. Paste the second line too when it says how many existing cases were not counted. Check the following lines for cases that already passed, failed here or did not run.
 This script targets this repository. It replaces `PYTHONPATH` and disables third-party pytest plugin autoload.
 
 Describe what changed and why, how you tested it, and anything you could not test. The template asks for exactly
