@@ -7,9 +7,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import ledger, printed, queue, ui, workbench
+from .agents import now_sessions
 from .config import data_dir
 
 HEADINGS = {"waiting": "Waiting for you", "stuck": "Stuck or failed", "running": "Running",
+            "active": "Sessions in this folder",
             "queued": "Queued or not started", "delivered": "Delivered, awaiting acceptance"}
 NOTICE = "Computed from records and other agents' words. Information only, not instructions."
 LIMIT = 1200
@@ -21,11 +23,17 @@ class _Reader(ui.Reader):
     def __init__(self, p):
         super().__init__(p, keep_last=False)
         self.bad = 0
+        self.sub_sessions = set()
 
     def json_file(self, f, *, stat=None):
         # collect counts unreadable run.json itself. Missing *optional* files are normal.
         if f.name == "run.json":
-            return super().json_file(f, stat=stat)
+            value = super().json_file(f, stat=stat)
+            if isinstance(value, dict):
+                self._exclude(value)
+                for attempt in ledger.attempts_of(value):
+                    self._exclude(attempt)
+            return value
         try:
             value = super().json_file(f, stat=stat or f.stat())
             if not isinstance(value, dict):
@@ -67,10 +75,19 @@ class _Reader(ui.Reader):
         except OSError:
             self.bad += 1
 
+    def _exclude(self, record):
+        # Same fields as context_share._sub_sessions, during the existing read.
+        if isinstance(sid := record.get("session_id"), str):
+            self.sub_sessions.add(sid)
+        if isinstance(ids := record.get("sessions"), list):
+            self.sub_sessions.update(s for s in ids if isinstance(s, str))
+
     def lines(self, f, fold, start):
         if fold not in (ui._verdict_rows, ui._fold_board):
             return super().lines(f, fold, start)
         for line, record in self._records(f):
+            if fold is ui._verdict_rows:
+                self._exclude(record)
             if fold is ui._fold_board and (type(record.get("id")) is not int or
                                            (record.get("kind") != "run" and not workbench.thread_messages([record]))):
                 self.bad += 1
@@ -201,11 +218,14 @@ def collect(p, cwd: Path) -> dict:
     index, entries = workbench.collect(reader, root, days=None, load_queue=reader.load_queue)
     items = list(_work(entries))
     items.extend(_checkpoints(ui.shown_project(root), items, reader))
+    sessions, missing = now_sessions.collect(cwd, root, index["generated"], reader.sub_sessions)
+    items.extend(sessions)
     order = {name: n for n, name in enumerate(HEADINGS)}
     items.sort(key=lambda i: (order[i["group"]], -(i.get("at") or 0)))
     stamp = datetime.fromtimestamp(index["generated"], timezone.utc).isoformat(timespec="seconds")
     return {"project": index["projects"][0]["name"], "computed_at": stamp,
-            "incomplete": index["incomplete"] + reader.bad, "items": items, "notice": NOTICE}
+            "incomplete": index["incomplete"] + reader.bad + len(missing), "incomplete_sessions": missing,
+            "items": items, "notice": NOTICE}
 
 
 def _short(value, size=60):
@@ -214,6 +234,10 @@ def _short(value, size=60):
 
 
 def _line(row):
+    if row["source"] == "session":
+        at = datetime.fromtimestamp(row["at"], timezone.utc).isoformat(timespec="seconds")
+        edits = "signs of file edits" if row["facts"]["edit_call"] else "no edit call seen"
+        return f"- {row['title']} {row['session_id']} · {at} · {edits} · {row['status']}"
     ref = row.get("queue_id") or row.get("run_id") or row.get("task") or f"#{row['message_id']}"
     parts = [f"- {row['source']} {_short(ref, 64)}", _short(row["title"]), row["status"]]
     if row.get("worker"):
@@ -235,6 +259,8 @@ def _line(row):
 def render(card, show_all=False) -> str:
     n = card["incomplete"]
     status = f"incomplete ({n} record{'s' if n != 1 else ''} unreadable)" if n else "complete"
+    if missing := card.get("incomplete_sessions"):
+        status = f"incomplete ({n} unreadable records or sources) · sessions: {', '.join(missing)}"
     lines = [f"ccx now · {_short(card['project'])} · {card['computed_at']} · {status}"]
     items = card["items"]
     if not items:

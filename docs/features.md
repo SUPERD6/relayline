@@ -160,6 +160,13 @@ running and queued work, then deliveries awaiting acceptance. It reads local run
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
 the recorded run. The current version is unknown. An incomplete card counts unreadable records.
 
+After **Running**, **Sessions in this folder** lists local main sessions in this directory or its project
+root whose files were written in the last 24 hours. It shows the tool, short ID, last write time and
+“not linked”, omitting ccx sub-runs and conversation text. “Signs of file edits” means an edit was
+attempted, even if it failed. JSON uses `source: "session"`, `group: "active"` and `facts.edit_call`.
+`incomplete_sessions` names tools with unreadable sessions, including compressed Codex or DeepSeek
+logs without Python's built-in zstd decoder. Other results remain visible.
+
 `ccx now --all` lists every item beyond the 1,200-character preview. `ccx now --json` returns all items
 with their group and evidence (board messages have no run evidence). No model, network or read receipts.
 Tested offline with synthetic projects.
