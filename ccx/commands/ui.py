@@ -101,7 +101,17 @@ def cmd_demo(a) -> int:
             print(f"ccx demo: kept {base}", file=sys.stderr, flush=True)
 
 
+def cmd_notify(a) -> int:
+    from .. import notify
+    return notify.run(paths(), once=a.once)
+
+
 def register(sub) -> None:
+    n = sub.add_parser("notify", help="experimental: silent local desktop notifications (off by default)",
+                       description="Watch local records until Ctrl+C. Set enabled = true under [notify] in "
+                       "<hub>/ccx/tiers.toml first. The first scan establishes a baseline.")
+    n.add_argument("--once", action="store_true", help="scan once and exit, keeping held events for next time")
+    n.set_defaults(fn=cmd_notify)
     u = sub.add_parser("ui", help="a live page on this machine: who works on what across projects, what waits "
                        "for you, quota, this month's spend; buttons run ccx commands after a second click")
     u.add_argument("--project", help="only this project folder (default: every project with recent runs)")

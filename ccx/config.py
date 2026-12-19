@@ -261,6 +261,24 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dic
     return cfg
 
 
+def notify_settings(cfg: dict) -> dict:
+    """Only the user's TOML can opt in. Never treat e.g. the string 'false' as enabled."""
+    opts = cfg.get("notify", {})
+    if not isinstance(opts, dict) or type(opts.get("enabled", False)) is not bool:
+        raise ValueError("notify.enabled must be true or false")
+    hold = opts.get("hold_seconds", 300)
+    programs = opts.get("hold_programs", [])
+    hook = opts.get("hook_file", "")
+    if type(hold) is not int or hold <= 0:
+        raise ValueError("notify.hold_seconds must be a positive integer")
+    if not isinstance(programs, list) or not all(isinstance(x, str) and x.strip() for x in programs):
+        raise ValueError("notify.hold_programs must be a list of program names")
+    if not isinstance(hook, str) or (hook and not Path(hook).expanduser().is_absolute()):
+        raise ValueError("notify.hook_file must be empty or an absolute path")
+    return dict(enabled=opts.get("enabled", False), hold_seconds=hold, hook_file=hook,
+                hold_programs={x.strip().casefold() for x in programs})
+
+
 def relay_enabled(cfg: dict) -> bool:
     """Experimental quota handoff is disabled unless explicitly enabled with a boolean."""
     enabled = (cfg.get("relay") or {}).get("enabled", False)
