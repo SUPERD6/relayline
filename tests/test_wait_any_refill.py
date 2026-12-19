@@ -14,6 +14,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_adapters  # noqa: E402
 from test_ccx import Env  # noqa: E402
+from test_queue_pipeline import checked_output  # noqa: E402
 from test_show_wait import _rec  # noqa: E402
 
 from ccx import queue as wq  # noqa: E402
@@ -394,7 +395,7 @@ class TestLiveRunId(unittest.TestCase):
 
 class TestQueueBackground(test_adapters.AdapterEnv):
     def test_q_run_bg_returns_at_once_and_finishes_detached(self):
-        a = self.j("q", "add", "x", "--brief", "do x", "--minutes", "5")
+        a = self.j("q", "add", "x", "--brief", "do x", "--minutes", "5", "--check", checked_output(self.env))
         out = self.j("q", "run", "--bg")
         self.assertEqual(out["state"], "started")
         self.assertTrue(out["log"].endswith(".log"))

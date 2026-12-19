@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from test_queue_accept import AcceptEnv
+from test_queue_pipeline import checked_output
 
 from ccx import queue as wq
 from ccx.config import Paths
@@ -29,9 +30,10 @@ class RejectEnv(AcceptEnv):
 
     def first_done_second_waiting(self, *first):
         """q1 ran (in the project folder), q2 depends on it and has not. -> (q1, q2, q1's run)"""
-        a = self.q("add", "first", "--brief", "do a", "--minutes", "5", *first)["id"]
+        check = () if "read" in first else ("--check", checked_output(self.env))
+        a = self.q("add", "first", "--brief", "do a", "--minutes", "5", *first, *check)["id"]
         self.q("run", "--once")
-        b = self.q("add", "second", "--brief", "do b", "--dep", a, "--minutes", "5")["id"]
+        b = self.q("add", "second", "--brief", "do b", "--dep", a, "--minutes", "5", *check)["id"]
         self.assertEqual(self.ready(), [b])
         return a, b, self.items()[a]["run"]
 
@@ -102,7 +104,10 @@ class TestRejectedRunHoldsTheQueue(RejectEnv):
 
     def test_a_piece_sharing_a_file_waits(self):
         plan = self.work / "plan.json"
-        plan.write_text(json.dumps({"pieces": [{"id": "a", "title": "first", "files": ["x.py"]}]}), encoding="utf-8")
+        checked_output(self.env)
+        # #1341 + #1339: a file check (a plan command would not run), so the first piece is done, not unverified
+        piece = {"id": "a", "title": "first", "files": ["x.py"], "check": {"file_exists": "output.json"}}
+        plan.write_text(json.dumps({"pieces": [piece]}), encoding="utf-8")
         self.q("add", "--plan", str(plan))
         self.q("run", "--once")
         plan.write_text(json.dumps({"pieces": [{"id": "b", "title": "second", "files": ["x.py"]}]}), encoding="utf-8")
@@ -338,7 +343,7 @@ class TestWhatItReads(RejectEnv):
     def test_a_piece_failed_by_q_done_is_not_looked_after(self):
         a, _, _ = self.first_done_second_waiting()
         self.q("done", a, "--ok", "0")
-        c = self.q("add", "other", "--brief", "do c", "--minutes", "5")["id"]
+        c = self.q("add", "other", "--brief", "do c", "--minutes", "5", "--check", checked_output(self.env))["id"]
         self.q("run", "--once")
         self.q("add", "after other", "--brief", "do d", "--dep", c, "--minutes", "5")
         self.watch(records=True)

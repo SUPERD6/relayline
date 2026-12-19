@@ -153,6 +153,8 @@ Other commands' options not in the tables above: `ccx q add` (`--brief --dep --p
 --state --include-evals --builtin --b --agent-id`), `route` and `propose` (`--lead --ctx-files --ctx-tokens --lead-ctx
 --turns-left --requests --needs --quota`). All are **Shipped** except `--quota` on `route` and `propose`, which is **Experimental** (quota ordering: fake CLIs and replayed samples only); read `ccx <command> -h`.
 
+A queued write piece that finishes with no evidence (no passed check, no passed independent review and no verdict of yours) is marked `unverified`, not `done` (#1339): what depends on it keeps waiting, and `q ls` and `q run` list it. Read its diff, then `ccx q accept <id>` accepts it (merging its branch when it ran in a worktree); a read piece and a piece whose check or review passed are `done` as before. **Experimental** (fake CLIs only).
+
 ## Config keys (`ccx config set <key> <value>`)
 
 Defaults are the shipped values in `config/tiers.toml`.

@@ -127,11 +127,15 @@ def _state(rec, item, facts, now, beat, conflict, undone):
             return "accepted", []
         if item.get("verdict") is False:
             return "rejected", []
+        if status == "unverified":
+            return "unverified", []
         if status in ("blocked", "dep_blocked", "failed", "needs_write"):
             return "blocked", []
         return ("stale" if status == "doing" else "queued" if status in ("todo", "split") else "history"), []
     if facts["execution"] == "running":
         return ("running" if beat and now - beat < ui.STALE_MIN * 60 else "stale"), []
+    if facts["decision"] == "accepted" and queue.awaiting_merge(item):
+        return "blocked", []  # the run passed, but q accept must still land the branch
     if facts["decision"] in ("accepted", "rejected"):
         return facts["decision"], []
     if rec.get("kind") in ("quota", "capacity", "over_budget", "max_usd") or rec.get("max_usd"):
@@ -148,6 +152,8 @@ def _state(rec, item, facts, now, beat, conflict, undone):
             or rec.get("kind") not in (None, "ok", "ok_self_checked")
             or _dict(rec.get("namecheck")).get("hits")):
         return "rework", ["reject"]
+    if item.get("status") == "unverified":
+        return "unverified", ["reject"] if item.get("worktree") else ["accept", "reject"]
     if item and (item.get("status") != "done" or item.get("worktree") and not item.get("merged")):
         return "blocked", ["reject"]  # do not release a dependency whose files are still on a branch
     if facts["check"] != "passed":
@@ -181,9 +187,12 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
         conflict = True
     if any(d.get("ok") is not None and type(d["ok"]) is not bool for d in (event, v)):
         conflict = True
-    if item and decisions and (item.get("verdict") is None
-                               or item.get("status") != ("done" if decisions[0]["ok"] else "failed")):
-        conflict = True
+    # A run rejected by verify stays done in the queue, held by judged() until corrected.
+    if item and decisions:
+        run_verdict = rid and item.get("verified_run") == rid and item.get("status") == "done"
+        expected = "done" if decisions[0]["ok"] or run_verdict else "failed"
+        if item.get("verdict") is None or item.get("status") != expected:
+            conflict = True
     verdict = decisions[0] if decisions else v or event
     facts = assess({**rec, "verdict": verdict})
     checkpoint = workbench_history.checkpoint(rec)

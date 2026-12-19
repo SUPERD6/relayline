@@ -7,6 +7,7 @@ import sys
 import time
 
 from test_ccx import ROOT, Env
+from test_queue_pipeline import checked_output
 from test_stop import StopEnv, wait_for
 
 from ccx import ledger, recover
@@ -225,9 +226,10 @@ class TestSweep(RecoverEnv):
 
 
 class TestKilledQueue(RecoverEnv):
-    def kill_q_run(self):
+    def kill_q_run(self, *args):
         """`ccx q run` with one piece, its whole process tree killed mid-run (r2 group 9, 4-I)."""
-        it = json.loads(self.ccx("q", "add", "x", "--brief", "implement x", "--to", "codex", "--minutes", "5").stdout)
+        it = json.loads(self.ccx("q", "add", "x", "--brief", "implement x", "--to", "codex", "--minutes", "5",
+                                 *args).stdout)
         proc = subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "q", "run", "--from", "claude"], cwd=self.work,
                                 env={**self.env, "FAKE_STATUS": "hang", "FAKE_HANG_S": "60"},
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **group_flags())
@@ -248,7 +250,7 @@ class TestKilledQueue(RecoverEnv):
         return it, rec
 
     def test_resume_closes_the_killed_run_and_counts_its_spend(self):
-        it, rec = self.kill_q_run()
+        it, rec = self.kill_q_run("--check", checked_output(self.env))
         self.assertEqual(self.record(rec["run_id"])["state"], "running")
         r = self.ccx("q", "resume", "--from", "claude", env={"FAKE_STATUS": "done"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

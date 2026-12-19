@@ -4,7 +4,7 @@ Stored in <project>/.ccx/queue/queue.jsonl as append-only events (add / update),
 agent (or the next lead) sees the same state. Each item: id, parent, title, brief, deps, kind, minutes, mode,
 check, to/model (optional pins), status, run (last ccx run id), owner agent, cost, summary, depth.
 
-status: todo -> doing -> done | failed | blocked | needs_write | split (waits for its children) ; review is set by
+status: todo -> doing -> done | unverified | failed | blocked | needs_write | split (waits for its children) ; review is set by
 the lead's verdict through `ccx q done`. A run that reports status partial leaves its item blocked with
 why "partial" (not done). Ready = todo with every dependency done (and accepted by the lead when the
 dependency's work is in a worktree, or under `q run --gate`). A todo item whose dependency did not finish (failed,
@@ -28,7 +28,7 @@ from pathlib import Path
 
 MAX_DEPTH = 3
 SPLIT = "SPLIT"
-TERMINAL = ("done", "failed")
+TERMINAL = ("done", "failed", "unverified")  # execution ended; only accepted() can release dependencies
 QUESTION_STATES = ("todo", "dep_blocked", "failed")
 
 
@@ -324,12 +324,50 @@ def spent(q: dict) -> float:
     return round(sum(float(it.get("cost_usd") or 0) for it in q["items"].values()), 6)
 
 
+def awaiting_merge(it: dict) -> bool:
+    """A verdict on an unverified write confirms the run, not the presence of its files in the project."""
+    return bool(it.get("status") == "done" and it.get("worktree") and not it.get("merged") and it.get("verified_run")
+                and it["verified_run"] == it.get("run"))
+
+
+def record_run_verdict(record: dict) -> None:
+    """Persist an explicit verify on the exact unverified piece, including later changes of verdict."""
+    from .workspace import worktree_repo
+
+    label, cwd, rid = record.get("label") or "", record.get("cwd"), record.get("run_id")
+    if not isinstance(label, str) or not label.startswith("q:") or not cwd or not rid:
+        return
+    item_id = label[2:]
+    repo = worktree_repo(cwd)
+    for root in dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None)):
+        if root is None or not _file(root).is_file():
+            continue
+        with _lock(root):
+            it = load(root)["items"].get(item_id, {})
+            if it.get("run") != rid:
+                continue
+            if it["status"] != "unverified" and not (it["status"] == "done" and it.get("verified_run") == rid):
+                return
+            event = {"ev": "update", "id": item_id, "status": "done", "verified_run": rid,
+                     "verdict": record["verdict"]["ok"]}
+            if event["verdict"] and it.get("worktree") and not it.get("merged"):
+                from .accept import landed_head
+                if head := landed_head(root, it):
+                    event["merged"] = head
+            _append(root, event)
+        close_parents(root)
+        propagate(root)
+        return
+
+
 def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:
     """Does a finished item release the items that wait on it? Done, and, when its work sits in a worktree (not in
     the project folder, so a dependent started now would not see it) or under `q run --gate`, also accepted by
     the lead (`ccx q done <id> --ok 1`, after merging that worktree's branch). A split item (q given) releases
     them when every part does: its parts' work may sit in worktrees too."""
-    if it.get("status") != "done" or it.get("rejected"):
+    if it.get("status") != "done" or it.get("rejected") or awaiting_merge(it):
+        return False
+    if it.get("verified_run") and it["verified_run"] == it.get("run") and it.get("verdict") is False and not it.get("latest_run"):
         return False
     kids = children(q, it["id"]) if q else []
     if kids:
@@ -363,7 +401,7 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
         o = q["items"][j]
         st = o["status"]
         if overlaps(it, o):
-            if (st == "doing" or (st == "done" and not accepted(o, gate, q)) or (before and st == "todo")
+            if (st in ("doing", "unverified") or (st == "done" and not accepted(o, gate, q)) or (before and st == "todo")
                     or (st == "blocked" and o.get("why") == "partial")):
                 out.append(j)
         elif (st == "doing" or (before and st == "todo")) and shared_uses(it, o, q.get("root")):
@@ -550,7 +588,7 @@ def outcome(it: dict, status: str, cfg: dict) -> dict:
     if status == "failed":
         failures = it.get("failures", 0) + 1
         return {"failures": failures, "status": "failed" if failures >= failure_limit(cfg) else "todo"}
-    return {"status": status, **({"failures": 0} if status == "done" else {})}
+    return {"status": status, **({"failures": 0} if status in ("done", "unverified") else {})}  # #1339: it ran to the end
 
 
 def ready(q: dict, gate: bool = False) -> list[dict]:
@@ -570,10 +608,10 @@ def waiting(q: dict, gate: bool = False) -> list[dict]:
     for i in q["order"]:
         it = items[i]
         deps = [items.get(d, {}) for d in it.get("deps", [])]
-        if it["status"] != "todo" or not all(d.get("status") == "done" for d in deps):
+        if it["status"] != "todo" or not all(d.get("status") in ("done", "unverified") for d in deps):
             continue
         on = [x for d in deps for x in _unaccepted(d, gate, q)]
-        on += [items[j] for j in held_by(q, it, gate) if items[j]["status"] in ("done", "blocked")]
+        on += [items[j] for j in held_by(q, it, gate) if items[j]["status"] in ("done", "blocked", "unverified")]
         on += [items[j] for j in rejected_behind(q, i)]
         if not on:
             continue
@@ -596,7 +634,8 @@ def unmerged(q: dict) -> list[dict]:
     `ccx q done <id> --ok 1`), so a branch nothing waits on is not forgotten."""
     items = q["items"]
     return [{"id": i, "branch": items[i].get("branch"), "worktree": items[i]["worktree"]} for i in q["order"]
-            if items[i]["status"] == "done" and items[i].get("worktree") and items[i].get("verdict") is not True]
+            if items[i]["status"] == "done" and items[i].get("worktree")
+            and (items[i].get("verdict") is not True or awaiting_merge(items[i]))]
 
 
 def _branch(it: dict) -> dict:
@@ -890,7 +929,7 @@ def tree(q: dict) -> list[str]:
             who += f"  (fix {', '.join(it['blocked_by'])} first)"
         elif it.get("rejected"):
             who += "  (judged wrong: see `ccx q ls`)"
-        elif it["status"] == "done" and it.get("worktree") and it.get("verdict") is not True:
+        elif it["status"] == "done" and it.get("worktree") and (it.get("verdict") is not True or awaiting_merge(it)):
             who += f"  (unmerged: {it.get('branch') or it['worktree']})"
         lines.append(f"{'  ' * depth}{it['id']} {it['status']:<11} {it['title']}{deps}{who}")
         for k in children(q, i):
@@ -905,11 +944,15 @@ def unfinished_line(root: Path) -> str:
     """For the session-start hook: one line when this project's queue has open work, else ''."""
     q = load(root)
     open_ = [it for it in q["items"].values() if it["status"] not in TERMINAL + ("split",)]
-    if not open_:
+    pending = [i for i in q["order"] if q["items"][i]["status"] == "unverified"]
+    if not open_ and not pending:
         return ""
     from .config import paths
     from .lang import say
     go = ready(q)
     if go and _maybe_rejected(paths(), q):        # #1224; a session start reads no more than that when nothing was
         go = ready(judged(paths(), q))
-    return say("hint_queue", n=len(open_), r=len(go))
+    hint = say("hint_queue", n=len(open_), r=len(go)) if open_ else ""
+    if pending:
+        hint = (hint + " " + say("hint_queue_unverified", n=len(pending), ids=" ".join(pending))).strip()
+    return hint
