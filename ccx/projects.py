@@ -733,19 +733,18 @@ APPROVAL = re.compile(r"审批|批准|授权|同意后|冻结|签字|approv|auth
 
 def _said_at(name: str, sentence: str) -> list[tuple[int, int]]:
     """Where `name` stands in the sentence as a whole word. Chinese has no spaces, so a Chinese character beside it
-    ends the word; a letter, digit, "_", "-", "+" or ".ext" does not. Nothing for a name `where` never searches for
-    ("old", "the")."""
+    ends the word; a letter, digit, "_", "-" or "+" does not, and "name.ext" is a file. Inside a path it counts: that
+    may be the folder that is gone. Nothing for a name that is only a filler word ("old", "the")."""
     text, want = (" ".join(x.casefold().split()) for x in (sentence, name))
 
     def joins(a: str, b: str) -> bool:
         return all((ch.isalnum() or ch in "_-+") and not CJK.match(ch * 2) for ch in (a, b))
-    out, i = [], text.find(want) if _terms(want) else -1
+    out, i = [], -1 if not want or want in STOP_EN or want in STOP_ZH else text.find(want)
     while i >= 0:
         j = i + len(want)
         before, after = text[:i].rstrip("."), text[j:]
-        if after[:1] == "." and after[1:2].isalnum():
-            after = after[1:]
-        if not (before and joins(before[-1], want[0])) and not (after and joins(want[-1], after[0])):
+        file = re.match(r"\.[a-z0-9]", after)
+        if not file and not (before and joins(before[-1], want[0])) and not (after and joins(want[-1], after[0])):
             out.append((i, j))
         i = text.find(want, i + 1)
     return out

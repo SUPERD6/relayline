@@ -73,6 +73,9 @@ def test_the_refusal_gives_the_folder_that_is_gone(tmp_path):
     ("项目管理", "改一下项目管理"),                        # a filler word is part of the name
     ("桌宠v2", "改一下桌宠v2"),                           # both scripts in one name
     ("caf\u00e9", "fix the caf\u00e9 project"),
+    ("X", "fix X project in live-one"),                 # too short for the search, still a name
+    ("C++", "fix C++ in live-one"),
+    ("old-name", "fix src/old-name/index.py in live-one"),          # may be the folder that is gone
     ("old-name", "fix old-name in live-one"),           # both names are said: the person says which, on purpose
 ])
 def test_the_name_is_seen_however_the_sentence_is_written(tmp_path, gone, words):
@@ -86,11 +89,20 @@ def test_the_name_is_seen_however_the_sentence_is_written(tmp_path, gone, words)
     ("app", "live-app", "fix live-app"),                # only part of the live project's own name
     ("桌宠", "桌宠猫", "改一下桌宠猫"),
     ("old-name", "live-one", "fix old-name.md in live-one"),        # a file, not the project
+    ("开发板", "live-one", "fix 开发板.py in live-one"),
+    ("C", "live-one", "fix C++ in live-one"),
     ("old", "live-one", "fix the old live-one"),        # a word the search leaves out
 ])
 def test_part_of_another_word_is_not_the_name(tmp_path, gone, live, words):
     root, cat = _catalog_with_gone_name(tmp_path, gone, live)
     assert projects.resolve(cat, words)["path"] == str(root / live)
+
+
+def test_a_name_inside_a_longer_one_counts_only_where_it_stands_alone(tmp_path):
+    root, cat = _catalog_with_gone_name(tmp_path, "Widget", "Old Widget")
+    assert projects.resolve(cat, "fix Old Widget")["path"] == str(root / "Old Widget")
+    with pytest.raises(ValueError, match="is gone"):
+        projects.resolve(cat, "fix Old Widget and Widget")
 
 
 def test_the_refusal_names_every_project_that_has_the_alias(tmp_path):
