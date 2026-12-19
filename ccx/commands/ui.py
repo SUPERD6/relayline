@@ -101,6 +101,11 @@ def cmd_demo(a) -> int:
             print(f"ccx demo: kept {base}", file=sys.stderr, flush=True)
 
 
+def cmd_notify(a) -> int:
+    from .. import notify
+    return notify.run(paths(), once=a.once)
+
+
 def cmd_now(a) -> int:
     import json
     from .. import now
@@ -113,6 +118,11 @@ def cmd_now(a) -> int:
 
 
 def register(sub) -> None:
+    n = sub.add_parser("notify", help="experimental: silent local desktop notifications (off by default)",
+                       description="Watch local records until Ctrl+C. Set enabled = true under [notify] in "
+                       "<hub>/ccx/tiers.toml first. The first scan establishes a baseline.")
+    n.add_argument("--once", action="store_true", help="scan once and exit, keeping held events for next time")
+    n.set_defaults(fn=cmd_notify)
     n = sub.add_parser("now", help="experimental: show open work in this project, read-only")
     n.add_argument("--all", action="store_true", help="show every item without the short card's length limit")
     n.add_argument("--json", action="store_true", help="print all items as JSON")

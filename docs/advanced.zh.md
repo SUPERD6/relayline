@@ -246,6 +246,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `billing.mode`（`api`） | `subscription` 先显示额度单位；路由和美元上限不变 | 普通功能 |
 | `report.publish_dir`（空） | 你私有仓库的本地克隆，给 `ccx report --publish` | 普通功能 |
 | `ui.lang`（未设） | `ccx ui` 和 ccx 写进对话的那些行用 `zh` 还是 `en` | 普通功能 |
+| `ui.agent_friendly`（`off`） | 给桌面 agent 用的固定布局 `ccx ui`（[功能](features.zh.md)） | 实验性（还没有真的桌面 agent 点过一遍） |
 | 环境变量 `CCX_NO_BENCH_REFRESH=1` | 开局不做每周一次的公开基准刷新 | 普通功能 |
 | 环境变量 `CCX_ZSTD_DECODER=none` | 当作这台机器没有 zstd 压缩的 Codex 会话的解码器（其他取值都按自动）：`ccx report`、`ccx stats --summary`、`ccx lead` 列表和 `ccx trial report` 这时只把它们计为没读，也不用缓存（#904）。`ccx doctor` 会显示将要用的解码器（用 Node 时会试起一次，不读任何会话文件，Node 读不了 zstd 时会说明） | 实验性的关闭办法（解码器目前只有工程检查和假 CLI 跑过） |
 
