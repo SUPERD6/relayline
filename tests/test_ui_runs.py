@@ -803,28 +803,36 @@ class HeadlessBrowser:
             f"--user-data-dir={profile}", "about:blank"], stdout=subprocess.DEVNULL, stderr=self.err_file, **flags)
         self.sock = None
         try:
-            end = time.monotonic() + 15
+            end = time.monotonic() + 60       # a cold start on a CI runner can take more than 15 s
             active = profile / "DevToolsActivePort"
-            while not active.exists() and time.monotonic() < end:
+            while not active.exists() and self.proc.poll() is None and time.monotonic() < end:
                 time.sleep(0.05)
+            if not active.exists():
+                raise AssertionError(f"the browser did not start (exit code {self.proc.poll()}): {self.err_tail()}")
             port = int(active.read_text(encoding="utf-8").splitlines()[0])
             opener = build_opener(ProxyHandler({}))
             with opener.open(Request(f"http://127.0.0.1:{port}/json/new?about:blank", method="PUT"), timeout=5) as resp:
                 page = json.load(resp)
             url = urlsplit(page["webSocketDebuggerUrl"])
             self.sock = socket.create_connection(("127.0.0.1", port), timeout=15)
-            key = base64.b64encode(os.urandom(16)).decode()
-            handshake = (f"GET {url.path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
-                         f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
-            self.sock.sendall(handshake.encode())
-            head = b""
-            while not head.endswith(b"\r\n\r\n"):
-                head += self.sock.recv(1)
-            assert head.startswith(b"HTTP/1.1 101 "), head
+            self.shake_hands(url.path, port)
             self.ident = 0
         except BaseException:
             self.close()
             raise
+
+    def shake_hands(self, path, port):
+        key = base64.b64encode(os.urandom(16)).decode()
+        handshake = (f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
+                     f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+        self.sock.sendall(handshake.encode())
+        head = b""
+        while not head.endswith(b"\r\n\r\n"):
+            head += self.read(1)          # raises when the browser closes the connection half-way
+        assert head.startswith(b"HTTP/1.1 101 "), head
+
+    def err_tail(self):
+        return self.err.read_text(encoding="utf-8", errors="replace")[-1500:]
 
     def read(self, n):
         data = b""
@@ -832,7 +840,7 @@ class HeadlessBrowser:
             try:
                 chunk = self.sock.recv(n - len(data))
             except OSError as exc:
-                raise AssertionError(f"CDP closed ({self.proc.poll()}): {self.err.read_text(encoding='utf-8', errors='replace')[-1500:]}") from exc
+                raise AssertionError(f"CDP closed ({self.proc.poll()}): {self.err_tail()}") from exc
             if not chunk:
                 raise EOFError("browser websocket closed")
             data += chunk
@@ -885,7 +893,7 @@ class HeadlessBrowser:
         self.err_file.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER to a Chromium executable for headless smoke")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable for headless smoke")
 def test_headless_run_pages_board_and_two_click_demo_composer(tmp_path, monkeypatch):
     from ccx import demo
     base = tmp_path / "browser-demo"
@@ -922,7 +930,7 @@ def test_headless_run_pages_board_and_two_click_demo_composer(tmp_path, monkeypa
         t.join(5)
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for the project-switch regression")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for the project-switch regression")
 def test_headless_project_switch_discards_preview_and_notes_and_route_are_visible(server, monkeypatch, tmp_path):
     srv, p, root = server
     srv.project = None
@@ -972,7 +980,7 @@ def test_headless_project_switch_discards_preview_and_notes_and_route_are_visibl
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for the role draft edit regression")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for the role draft edit regression")
 @pytest.mark.parametrize("command,op", [("ccx say --to codex hello", "say"), ("ccx show run-one", "show")])
 def test_headless_editing_role_draft_restores_command_preview(server, tmp_path, command, op):
     srv, p, root = server
@@ -1002,7 +1010,7 @@ def test_headless_editing_role_draft_restores_command_preview(server, tmp_path, 
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for manual role commands")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for manual role commands")
 @pytest.mark.parametrize("task", ["hello", "123"])
 def test_headless_manual_role_command_uses_command_preview(server, tmp_path, task):
     srv, p, root = server
@@ -1026,7 +1034,7 @@ def test_headless_manual_role_command_uses_command_preview(server, tmp_path, tas
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for multiline role drafts")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for multiline role drafts")
 @pytest.mark.parametrize("action", ["edit", "project"])
 def test_headless_multiline_role_wrapper_survives_edits_and_project_switch(server, tmp_path, action):
     srv, p, root = server
@@ -1064,7 +1072,7 @@ def test_headless_multiline_role_wrapper_survives_edits_and_project_switch(serve
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for quota placeholder states")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for quota placeholder states")
 @pytest.mark.parametrize("phase", ["loading", "error"])
 def test_headless_quota_placeholders_keep_vendors_without_unknown_advice(server, monkeypatch, tmp_path, phase):
     srv, p, _ = server
@@ -1090,7 +1098,7 @@ def test_headless_quota_placeholders_keep_vendors_without_unknown_advice(server,
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for daily quota presentation")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for daily quota presentation")
 def test_headless_daily_quota_localization_and_global_detail_link(server, monkeypatch, tmp_path):
     srv, p, root = server
     put_run(p.hub, "run-one", root, attempts=[], quota_units=1.234567, ts=time.time())
@@ -1117,7 +1125,7 @@ def test_headless_daily_quota_localization_and_global_detail_link(server, monkey
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for the daily role regression")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for the daily role regression")
 def test_headless_daily_role_multiline_mode_switch_and_budget_status(server, tmp_path):
     srv, p, root = server
     srv.demo = True
