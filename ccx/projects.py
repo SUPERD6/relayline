@@ -732,24 +732,27 @@ APPROVAL = re.compile(r"审批|批准|授权|同意后|冻结|签字|approv|auth
 
 
 def _said_at(name: str, sentence: str) -> list[tuple[int, int]]:
-    """Where `name` stands in the sentence as a whole word. Chinese has no spaces, so a Chinese character beside it
-    ends the word; a letter, digit or one of "_-+#" does not, "name.ext" is a file and "c:\\" a drive. Inside a path it
-    counts: that may be the folder that is gone. Nothing for a filler word ("old", "the") or one Chinese character,
-    which is a word in most sentences."""
+    """Where `name` stands in the sentence. In doubt it counts, also inside a path (that may be the folder that is
+    gone): a needless refusal asks for the exact name, a miss starts work in the wrong project. It does not count
+    - as part of a longer word: a letter, digit, "_", "-" or "+" beside it. Chinese has no spaces, so a Chinese
+      character beside it ends the word, except for a name that is itself a Chinese verb ("改" in "改一下");
+    - as a file ("name.ext"), and a one-letter name as a language or a drive ("C#", "C:\\");
+    - when the name is only a filler word ("old", "the")."""
     text, want = (" ".join(x.casefold().split()) for x in (sentence, name))
+    if not want or want in STOP_EN or want in STOP_ZH:
+        return []
 
     def cjk(ch: str) -> bool:
         return bool(CJK.fullmatch(ch * 2))
 
     def joins(a: str, b: str) -> bool:
-        return all((ch.isalnum() or ch in "_-+#") and not cjk(ch) for ch in (a, b))
-    skip = not want or want in STOP_EN or want in STOP_ZH or (len(want) == 1 and cjk(want))
-    out, i = [], -1 if skip else text.find(want)
+        return all((ch.isalnum() or ch in "_-+") and (want in tuple(VERB_ZH) or not cjk(ch)) for ch in (a, b))
+    out, i = [], text.find(want)
     while i >= 0:
         j = i + len(want)
         before, after = text[:i].rstrip("."), text[j:]
-        other = (after[:1] == "." and after[1:2].isalnum() and not cjk(after[1])            # a file
-                 or len(want) == 1 and re.match(r":[\\/]", after))                           # a drive
+        other = (after[:1] == "." and after[1:2].isalnum() and not cjk(after[1])
+                 or len(want) == 1 and re.match(r"#|:[\\/]", after))
         if not other and not (before and joins(before[-1], want[0])) and not (after and joins(want[-1], after[0])):
             out.append((i, j))
         i = text.find(want, i + 1)
