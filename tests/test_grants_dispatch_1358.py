@@ -332,7 +332,7 @@ class TestRunAndResume(DispatchEnv):
     def test_words_after_an_option_are_the_same_brief(self):
         """op_for reads a command exactly as ccx does: words left over after an option join the brief."""
         a = self.op(["run", "--to", "codex", "--mode", "read", *self.here, "inspect", "alpha"])
-        b = self.op(["run", "inspect", "--to", "codex", "--mode", "read", *self.here, "alpha"])
+        b = self.op(["run", "inspect", "--to", "codex", *self.here, "--mode", "read", "alpha"])
         self.assertEqual(a, b)
         with self.assertRaises(ValueError):
             self.op(["run", "--to", "codex", *self.here])                  # no text: never waits on stdin
