@@ -697,6 +697,32 @@ def test_github_does_not_skip_indented_non_github_fetch_url(project, github):
     assert not log.exists()
 
 
+@pytest.mark.parametrize("first, newline", [
+    ('url = https://github.com/owner/repo\\\n-fork.git', "\n"),
+    ('UrL = "https://github.com/owner/repo\\\n-fork.git"', "\r\n"),
+])
+def test_github_skips_continued_remote_url(project, github, first, newline):
+    state, log = github
+    state.write_text(json.dumps([_pr(3)]), encoding="utf-8")
+    (project / ".git/config").write_text(
+        f'[remote "origin"]\n{first}\nurl = git@github.com:owner/repo-fork.git\n',
+        encoding="utf-8", newline=newline)
+    card = now(project, "--json")
+    assert card["github"] == "not applicable" and not card["items"]
+    assert not log.exists()
+
+
+def test_github_mixed_case_section_does_not_fall_back_to_upstream(project, github):
+    state, log = github
+    state.write_text("[]", encoding="utf-8")
+    (project / ".git/config").write_text(
+        '[ReMoTe "origin"]\n  URL = "https://github.com/owner/repo-fork.git"\n'
+        '[remote "upstream"]\n  url = https://github.com/other/project.git\n', encoding="utf-8")
+    assert now(project, "--json")["github"] == "live"
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [a[a.index("-R") + 1] for a in calls] == ["github.com/owner/repo-fork"] * 2
+
+
 def test_github_groups_links_and_scope(project, github):
     state, log = github
     _run(paths(), project, "receipt", label="Same title #12")
