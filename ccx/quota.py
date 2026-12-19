@@ -48,20 +48,22 @@ class _Source:
     bad_lines: int = 0
     unreadable: bool = False
 
+    def report(self, rows) -> dict:
+        state = "ok" if rows else "empty"
+        if self.unreadable:
+            state = "partial" if rows else "unreadable"
+        return {"state": state, "bad_lines": self.bad_lines}
 
-def _readings(p, agent: str, *, write_cache: bool = True, sources: dict | None = None) -> list[dict]:
+
+def _readings(p, agent: str, *, write_cache: bool = True) -> list[dict]:
     cache, key = _READINGS.get(), (p.state, agent)
     if cache is not None and key in cache:
-        rows, source = cache[key]
-    else:
-        source = _Source()
-        rows = (codex_readings(p=p, write_cache=write_cache, _source=source) if agent == "codex" else
-                claude_readings(p, _source=source) if agent == "claude" else [])
-        if cache is not None:
-            cache[key] = rows, source
-    if sources is not None:
-        state = "unreadable" if source.unreadable else "ok" if rows else "empty"
-        sources[agent] = {"state": state, "bad_lines": source.bad_lines}
+        return cache[key][0]
+    source = _Source()
+    rows = (codex_readings(p=p, write_cache=write_cache, _source=source) if agent == "codex" else
+            claude_readings(p, _source=source) if agent == "claude" else [])
+    if cache is not None:
+        cache[key] = rows, source
     return rows
 
 
@@ -153,7 +155,7 @@ def claude_readings(p, days: float = 8, *, _source: _Source | None = None) -> li
 
     try:
         with _file(p).open(encoding="utf-8", errors="surrogateescape") as lines:
-            bad = collect_lines(lines, collect)
+            bad = collect_lines((line for line in lines if line.strip()), collect)
     except FileNotFoundError:
         return []
     except OSError:
@@ -245,21 +247,20 @@ def codex_readings(days: float = 8, p=None, home: Path | None = None, now: float
     from .config import codex_home
     now = now or time.time()
     files = []
-    from .usage import CODEX_DIRS, codex_rollouts
+    from .usage import CODEX_DIRS, _scan_path, codex_rollouts
     source = _source or _Source()
     skipped = []
     home = Path(home) if home else codex_home()
     rollouts = codex_rollouts(home, skipped=skipped)
-    if not rollouts:
-        # usage.walk reports skipped subdirectories only. Check for an unreadable root, too.
-        for name in CODEX_DIRS:
-            try:
-                with os.scandir(home / name):
-                    pass
-            except FileNotFoundError:
-                continue
-            except OSError:
-                source.unreadable = True
+    # usage.walk reports skipped subdirectories only. Either root can fail independently.
+    for name in CODEX_DIRS:
+        try:
+            with os.scandir(_scan_path(home / name)):
+                pass
+        except FileNotFoundError:
+            continue
+        except OSError:
+            source.unreadable = True
     for f in rollouts:
         try:
             st = f.stat()
@@ -312,7 +313,7 @@ def codex_readings(days: float = 8, p=None, home: Path | None = None, now: float
             cf.write_text(json.dumps(new_cache), encoding="utf-8")
         except OSError:
             pass
-    return [] if source.unreadable else [r for r in out if r["ts"] >= now - days * 86400]
+    return [r for r in out if r["ts"] >= now - days * 86400]
 
 
 def pace(readings: list[dict], now: float | None = None) -> dict:
@@ -360,15 +361,19 @@ def pace(readings: list[dict], now: float | None = None) -> dict:
     return out
 
 
+@reading_scope()
 def pressure(p, given: dict | None = None, *, write_cache: bool = True) -> dict:
     """agent -> projected share of its tightest window by its reset (what the total cost prices quota with).
     Explicit values (--quota claude=0.8) win; else Codex from its logs and Claude from kept readings.
-    sources describes the disk readings only. Codex counts bad quota lines in the sampled ranges."""
+    sources describes the disk readings only. Bad lines include invalid UTF-8. Codex counts only
+    quota lines in the sampled ranges, retaining usable readings even when some files are unreadable."""
     from .agents import quota_readers
     q = dict(given or {})
     detail, sources = {}, {}
     for agent in quota_readers():           # every tool whose quota ccx reads (adapter `quota_readable`, #1199)
-        readings = _readings(p, agent, write_cache=write_cache, sources=sources)
+        readings = _readings(p, agent, write_cache=write_cache)
+        _, source = _READINGS.get().get((p.state, agent), (None, _Source()))
+        sources[agent] = source.report(readings)
         if not readings:
             continue
         pc = pace(readings)
@@ -689,10 +694,16 @@ def summary(p) -> str:
     parts = []
     for ag in refresh_order():
         wins = pr["pace"].get(ag) or {}
+        state = pr["sources"][ag]["state"]
+        if state == "unreadable":
+            parts.append(f"{ag}: quota could not be read")
+            continue
         if not wins and not find_bin(ag):
             continue                           # not installed and never read: not this machine's (#1199)
         desc = ", ".join(f"{win} {w['used']:.0%}" if w.get("used") is not None else f"{win} Unknown"
                          for win, w in wins.items()) or "Unknown"
+        if state == "partial":
+            desc += " (partial read)"
         age = pr["freshness"].get(ag)
         parts.append(f"{ag}: {desc}" + (f" ({age:g} min old)" if age is not None else ""))
     return "; ".join(parts)
