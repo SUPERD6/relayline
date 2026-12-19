@@ -648,12 +648,12 @@ class TestSecondReview(GrantEnv):
     def test_a_merge_that_could_not_be_written_down_says_where_it_is(self):
         argv = self.argv("accept")
         gid = self.issue(argv)
-        with mock.patch("ccx.verdicts.verify_locked", side_effect=OSError("disk full")), \
-                self.assertRaises(Exception) as failed:                    # the ccx entry point prints it, exit 1
-            cli.main([*argv, "--grant", gid])
+        with mock.patch("ccx.verdicts.verify_locked", side_effect=OSError("disk full")):
+            code, out = self.in_process(argv, gid)
+        self.assertEqual(code, 3, out)
         self.assertEqual(self.row(gid)["state"], "unknown")
         self.assertIn("accept.txt", git(self.work, "ls-tree", "--name-only", "HEAD").split())
-        said = str(failed.exception)
+        said = out["error"]
         for word in ("disk full", "merged into work", git(self.work, "rev-parse", "HEAD")[:12], "grant was used"):
             self.assertIn(word, said)
 

@@ -60,12 +60,16 @@ option they work as before. A grant for dispatch or a recorded yes cannot author
 | `ccx q budget USD` | `budget_up` | Current limit, including whether one exists | Queue |
 
 One grant covers the exact list of named pieces. A merge preflights the entire list before spending it.
+With `--grant`, accept a piece worked on in the project folder (no separate worktree) on its own.
+Including it in a batch blocks the whole batch before the grant is spent.
 If the target changed, even a failed preflight permanently invalidates the grant. An unchanged target that
 cannot land yet leaves the grant available until expiry. Before committing each piece, ccx checks its
 branch and contents, including any files under `.ccx/` that Git would commit. It rereads the queue item
 and runs before landing and again before recording acceptance. A new rejection stands. The piece is
 refused before landing or its merge is rolled back after the joint check. Dependents are skipped.
 Rollback still counts as an attempt. Undo checks its snapshot, file lists and contents again before writing.
+If Git doesn't ignore `.ccx/`, undo includes those files in the project contents. Changes to them
+by another session invalidate the grant.
 
 Git and previews run outside the grant ledger and queue locks. Merge and undo hold the merge lock.
 `q done` reads working trees before locking the queue, recording a missing tree or non-Git folder explicitly.

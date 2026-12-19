@@ -1092,7 +1092,7 @@ def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | 
     if rc != 0:
         return None, f"git add -A failed: {msg[-300:] or f'exit {rc}, no output'}"
     if approved is not None and _git(wt, "write-tree") != (0, approved["tree"]):
-        return None, "the worktree changed during staging, nothing committed"
+        return None, "the worktree changed during staging. Changes are staged, nothing committed"
     rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", message)
     if rc != 0:
         return None, msg[-300:] or f"git commit failed (exit {rc}, no output)"

@@ -585,6 +585,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             from .grants import Refused
             raise Refused("changed", detail="the approved merge destination or piece list changed")
     out: dict = {"accepted": [], "refused": []}
+    if pinned is not None and len(asked) > 1 and any(i in items and not items[i].get("worktree") for i in asked):
+        why = "with --grant, accept project-folder pieces one at a time, without other pieces"
+        return {"into": target, "plan": [], "refused": [{"id": i, "why": why} for i in asked]}, 2
     # #1229: an accept cut off between its merge and its records; a dry run beside a running accept does not look
     top = _top(root)
     cut, cleared, elsewhere = (None, None, None) if busy else unfinished.look(p, root, top, items, ref,
@@ -696,8 +699,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             continue
         pin = pinned["pieces"][i] if pinned is not None else None
         if pin is not None:
-            # A previous piece in this batch can have advanced the project tree, never the next source branch.
-            why = merge_change(p, root, it, pin, check_source=bool(it.get("worktree")) or tip == pinned["tip"])
+            why = merge_change(p, root, it, pin, check_source=True)
             if why:
                 out["refused"].append({"id": i, "why": why})
                 not_landed.add(i)
@@ -1088,7 +1090,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         if not same and pin["dirty"]:
             same = autonomy._git(wt, "rev-list", "--parents", "-n1", sha) == (0, f"{sha} {pin['head']}")
         if not same or not autonomy.committed_matches(wt, sha, pin["tree"]):
-            return refused("the commit or its contents changed after approval")
+            kept = f"; commit {sha[:12]} remains on the piece's branch {branch}" if sha != pin["head"] else ""
+            return refused(f"the commit or its contents changed after approval{kept}")
     new = autonomy._git(root, "merge-base", "--is-ancestor", sha, tip)[0] != 0    # False: target had it before
     if cut and new:          # #1229: its worktree has more since the cut-off merge: nothing new lands on top of that
         return refused(unfinished.settle_first(_top(root), cut, it["id"]))
@@ -1179,7 +1182,13 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         note = f"ccx q accept: merged {branch} into {target} at {at[:12]}"
         if chk:
             note += f"; joint check passed: {cmd}"
-        why = _record_accept(p, root, it, pin, note, merged=at)
+        try:
+            why = _record_accept(p, root, it, pin, note, merged=at)
+        except Exception as exc:
+            if pin is None:
+                raise
+            raise RuntimeError(f"{it['id']} merged into {target} at {at[:12]}, but recording acceptance failed: "
+                               f"{exc}. The grant was used. Check the branch, verdict and queue before retrying.") from exc
         if why:
             event["error"] = why
     if moved or why:
