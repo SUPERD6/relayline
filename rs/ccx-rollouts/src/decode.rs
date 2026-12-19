@@ -28,11 +28,11 @@ fn hit(data: &[u8]) -> bool {
 /// The reserved bits of a compressed block's sequence modes (RFC 8878,
 /// 3.1.1.3.2.1.1) are zero. ruzstd does not look; zstd refuses the file.
 fn reserved_bits_clear(block: &[u8]) -> Option<bool> {
-    let first = *block.first()? as usize;
-    let format = (first >> 2) & 3;
-    let field = |bytes: usize| {
-        let head = block.get(..bytes)?;
-        Some(head.iter().rev().fold(0, |n, &b| n << 8 | b as usize))
+    let first = *block.first()?;
+    let format = usize::from((first >> 2) & 3);
+    let field = |bytes: u64| {
+        let head = block.get(..bytes as usize)?;
+        Some(head.iter().rev().fold(0, |n, &b| n << 8 | u64::from(b))) // up to 5 bytes
     };
     let literals = if first & 3 < 2 {
         let (bytes, shift) = [(1, 3), (2, 4), (1, 3), (3, 4)][format];
@@ -46,7 +46,7 @@ fn reserved_bits_clear(block: &[u8]) -> Option<bool> {
         let (bytes, bits) = [(3, 10), (3, 10), (4, 14), (5, 18)][format];
         bytes + (field(bytes)? >> (4 + bits) & ((1 << bits) - 1))
     };
-    let sequences = block.get(literals..)?;
+    let sequences = block.get(usize::try_from(literals).ok()?..)?;
     let modes = match *sequences.first()? {
         0 => return Some(true),
         1..=127 => 1,
@@ -240,6 +240,17 @@ mod tests {
         frame.extend_from_slice(&((s.len() << 3) | 1).to_le_bytes()[..3]);
         frame.extend_from_slice(s);
         frame
+    }
+
+    #[test]
+    fn reserved_bits_after_a_five_byte_literals_header() {
+        let mut block = vec![0x5e, 0xbb, 0x4b, 0xe3, 0x17]; // 24461 bytes of literals follow
+        block.resize(5 + 24461, 0);
+        block.extend([1, 0xfc]);
+        assert_eq!(reserved_bits_clear(&block), Some(true));
+        *block.last_mut().unwrap() = 2;
+        assert_eq!(reserved_bits_clear(&block), Some(false));
+        assert_eq!(reserved_bits_clear(&block[..9]), None);
     }
 
     #[test]
