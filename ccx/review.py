@@ -577,6 +577,13 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
 REVIEW_B = 3.0           # a review reads one diff against one brief: routed like an easy read-only task
 
 
+def implementation_agent(req: Request, record: dict) -> str:
+    """Use the final attempt's agent, as in delegate.compact, even after a vendor switch."""
+    from .ledger import attempts_of
+    last = (attempts_of(record) or [{}])[-1]
+    return last.get("agent") or record.get("agent") or record.get("to") or req.provider or req.to
+
+
 def reviewers(cfg: dict, worker: str, installed, p=None, cheapest: bool = False,
               unlisted: list | None = None) -> list[tuple[str, str, str]]:
     """(agent, model, effort) candidates for reviewing `worker`'s work, best first: models of another vendor (I3),
@@ -940,6 +947,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     """F1: maybe have another vendor's cheap model review this write run's diff; sets record["review"]. When the
     change edited pre-existing tests, record["edited_tests"] (and record["review"]["edited_tests"] when a review
     is recorded) lists them. `cancel` (a threading.Event, set when ccx's check failed meanwhile): start no reviewer."""
+    from .agents import same_vendor
     from .delegate import Request, run
     from .runners import find_bin
     import sys
@@ -1016,16 +1024,15 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         return
     # a weak-evidence review is the routine one (most write runs): only the other vendors' cheapest rung
     unlisted: list[str] = []
-    cands = rv.reviewers(cfg, req.provider or req.to, find_bin, None if weak else p, cheapest=weak, unlisted=unlisted)
+    worker = implementation_agent(req, record)
+    cands = rv.reviewers(cfg, worker, find_bin, None if weak else p, cheapest=weak, unlisted=unlisted)
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel)
         return
-    same_vendor_fallback = False
-    if not cands and review_tests.mode(rc) != "tests":     # #1315: nobody from another vendor: a fresh session of the same one
+    if not cands:     # #1315: nobody from another vendor: a fresh session of the same one
         from . import ledger
         used = ([a.get("model") for a in ledger.attempts_of(record) if a.get("model")] or [req.model])[-1]
-        cands = same_vendor_reviewers(cfg, req.provider or req.to, find_bin, worker_model=used)
-        same_vendor_fallback = bool(cands)
+        cands = same_vendor_reviewers(cfg, worker, find_bin, worker_model=used)
     if not cands:
         record["review"] = {"verdict": "not-run", "reason": why, "error": (
             "no reviewer from another vendor installed" if not unlisted else
@@ -1078,13 +1085,14 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             break
     repro_note, adopted = None, None
     first_by = tried[-1]                  # whose verdict this is unless a confirming review is adopted
+    reviewer = rev.get("agent") or agent
     if repro_mode != "off" and v["verdict"] == "issues" and rv.without_repro(v):
         repro_note = {"mode": repro_mode, "without_repro": len(rv.without_repro(v))}
         if repro_mode == "confirm" and len(rv.without_repro(v)) == len(rv._musts(v)):
             # every [must] lacks a repro: the next stronger reviewer settles them once (not after a downgrade)
             # a stronger reviewer: one of [review] also (the costlier fall-backs), never one already asked
             also = {str(x) for x in (rc.get("also") or [])}
-            more = [c for c in rv.reviewers(cfg, req.provider or req.to, find_bin, p)
+            more = [c for c in rv.reviewers(cfg, worker, find_bin, p)
                     if f"{c[0]}:{c[1]}:{c[2]}" not in tried and f"{c[0]}:{c[1]}:{c[2]}" in also]
             if more and not (cancel is not None and cancel.is_set()):
                 agent, model, effort = more[0]
@@ -1103,12 +1111,13 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                   confirm_verdict=cv["verdict"])
                 if cv["verdict"] in ("issues", "pass"):
                     v = cv
+                    reviewer = crev.get("agent") or agent
                     adopted = (f"{agent}:{model}:{effort}", crev["run_id"])
         v = rv.downgrade(v)               # whatever still has no repro does not start a fix round
         repro_note["downgraded"] = v.get("downgraded", 0)
     record["review"] = {**v, "reason": why, "by": first_by, "run_id": rev["run_id"], "usd": round(usd, 4),
                         **({"usd_unknown": unknown} if unknown and req.max_usd is not None else {})}
-    if same_vendor_fallback:
+    if same_vendor(reviewer, worker, cfg):
         record["review"].update(independent=False, same_vendor=True, note=SAME_VENDOR_NOTE + (
             f"; the reviewers of another vendor ({', '.join(dict.fromkeys(unlisted))}) are outside "
             "security.allowed_models" if unlisted else ""))

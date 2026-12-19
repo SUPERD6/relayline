@@ -158,12 +158,10 @@ def test_parts_are_separate():
     assert 'fetch("/agent-strings.json"' in words_load and "This page's text could not be loaded" in words_load
 
 
-# Opt-in like the other browser smokes (tests/test_ui_runs.py): a cold Chrome start on a CI runner can exceed the
-# helper's 15 s wait, so the browser is never picked up from PATH.
-BROWSER = os.environ.get("CCX_UI_BROWSER")
+# Opt-in like the other browser smokes (tests/test_ui_runs.py); CI runs them in the ui-browser job.
 
 
-@pytest.mark.skipif(not BROWSER, reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 @pytest.mark.parametrize("lang", ["zh", "en"])
 def test_buttons_and_receipts_in_browser(server, tmp_path, lang, monkeypatch):
     # Simulate PR 4 with a working person check. The terminal-only switch remains enforced.
@@ -190,7 +188,7 @@ def test_buttons_and_receipts_in_browser(server, tmp_path, lang, monkeypatch):
     monkeypatch.setattr(ui, "execute_chat", fake_chat)
     monkeypatch.setattr(ui, "execute", lambda *a, **kw: {"ok": True, "exit": 0})
     other = lambda raw: table["af_err_other"].replace("{raw}", raw)
-    browser = HeadlessBrowser(BROWSER, tmp_path / "profile")
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
     try:
         browser.call("Page.navigate", {"url": server.url})
         browser.wait_for("!!document.querySelector('#progress p') && !!document.querySelector('#tasks button')")
@@ -292,7 +290,7 @@ def test_buttons_and_receipts_in_browser(server, tmp_path, lang, monkeypatch):
         browser.close()
 
 
-@pytest.mark.skipif(not BROWSER, reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 @pytest.mark.parametrize("lang", ["zh", "en"])
 def test_one_broken_part_in_browser(server, tmp_path, lang, monkeypatch):
     root = tmp_path / "project"
@@ -304,7 +302,7 @@ def test_one_broken_part_in_browser(server, tmp_path, lang, monkeypatch):
     config.set_setting(server.p, "ui.agent_friendly", "on")
     table = agent_words()[lang]
     parts = ("decisions", "tasks", "reviews", "budget", "progress")
-    browser = HeadlessBrowser(BROWSER, tmp_path / "profile")
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
     try:
         browser.call("Page.navigate", {"url": server.url})
         browser.wait_for("!!document.querySelector('#tasks article')")
