@@ -101,6 +101,18 @@ mechanism; the content stays on their own machine.
    - What is not read in full (`partial` or `fail`) is still counted in `codex_compressed_unread`, and `trial report`
      leaves a run whose lead file is one of them `unmeasured`. More than 20 files or 200 MB to decode is announced on
      stderr.
+   - The experimental Rust reader (#1415) is off by default. Build with `cargo build --release --locked` in `rs/`,
+     set `usage.rust_reader_path` to the absolute path of the trusted `ccx-rollouts` executable and set
+     `usage.rust_reader` to `on` with `ccx config set`. An empty path selects only the packaged binary, which is
+     not shipped yet. Keep Node 22.15+ with zstd or Python 3.14+ available. The Rust program
+     answers only for a file it read in full; for the rest (damaged, over a limit, ambiguous JSON or time) it says
+     `defer`, and Python uses that fallback, which also names the damage. So it does for any remaining files after an
+     invalid or interrupted reply, and for relative paths. Python writes the same cache. With a Node that does not
+     start, intact files are still read by the Rust program. `CCX_ZSTD_DECODER=none` disables both readers.
+     Known limit: its zstd library (ruzstd) checks a little less than zstd itself, for one that a single Huffman
+     stream ends exactly where it should. Codex writes no checksum, so a damaged file that zstd refuses can, rarely,
+     be read: 1 of 25,736 copies with one flipped bit. (zstd itself reads about a third of such copies of a file
+     without a checksum, also with wrong content.) Intact files are not affected.
    - `iter_rollouts(paths, needles)` hands back one result per `rollout-*.jsonl.zst`, in order, holding only the lines
      that contain a needle; each status is `ok`, `partial` or `fail` with a reason. It is a generator: a caller that
      stops early closes it, and the `finally` ends the Node process tree it started (`runners.kill_tree`).

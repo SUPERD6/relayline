@@ -2,6 +2,11 @@
 # Experimental: capture + explicit cross-vendor continuation. No automatic takeover.
 enabled = false
 
+[usage]
+# Experimental compressed Codex reader. Keep Node or Python 3.14 as fallback.
+rust_reader = "off"  # off | on
+rust_reader_path = ""  # absolute path to ccx-rollouts, empty for the packaged binary
+
 [notify]
 # Experimental local desktop notifications. Override in the hub's ccx/tiers.toml.
 enabled = false

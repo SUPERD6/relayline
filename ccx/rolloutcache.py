@@ -15,6 +15,7 @@ import os
 import sys
 import time
 import uuid
+from itertools import islice
 from pathlib import Path
 from typing import Iterator
 
@@ -160,6 +161,40 @@ def _say(text: str) -> None:
         print(f"ccx: {text}", file=sys.stderr, flush=True)
 
 
+def _legacy(files: list[Path]) -> Iterator[tuple[Path, dict]]:
+    with contextlib.closing(zstdlines.iter_rollouts(files, NEEDLES)) as results:
+        for res in results:
+            yield res.path, _fold(res)
+
+
+def _records(files: list[Path]) -> Iterator[tuple[Path, dict]]:
+    """Stream the trusted prefix. After a defer, collect one batch so interleaved
+    deferrals don't each start another Node. A broken protocol ends the iterator."""
+    from . import rustfold
+    argv = rustfold.program()
+    pos = 0
+    # a relative path: the Node route starts in the home folder, so it stays with that route
+    if argv and zstdlines.decoder_available() != "none" and all(f.is_absolute() for f in files):
+        batch = zstdlines.Limits().batch
+        with contextlib.closing(rustfold.read(argv, files)) as answers:
+            for rec in answers:
+                if rec is not None:
+                    yield files[pos], rec
+                    pos += 1
+                    continue
+                group = [None, *islice(answers, batch - 1)]
+                missing = [files[i] for i, item in enumerate(group, pos) if item is None]
+                with contextlib.closing(_legacy(missing)) as old:
+                    for item in group:
+                        pair = next(old, None) if item is None else (files[pos], item)
+                        if pair is None:
+                            return
+                        yield pair
+                        pos += 1
+    if pos < len(files):
+        yield from _legacy(files[pos:] if pos else files)
+
+
 def read(root: Path, files: list[Path], cache: Path) -> Iterator[tuple[Path, dict]]:
     """(file, record) for every file, remembered ones first. A record is {status, why, events, quota}; status "ok"
     means the file was read in full, "partial" that what is in it may be missing something, "fail" that nothing was
@@ -201,13 +236,13 @@ def read(root: Path, files: list[Path], cache: Path) -> Iterator[tuple[Path, dic
     loud = total > NOTICE_FILES or sum(m[3] for _, m, _, _ in todo) > NOTICE_BYTES
     batch = zstdlines.Limits().batch
     done, said = 0, False
-    with contextlib.closing(zstdlines.iter_rollouts([t[0] for t in todo], NEEDLES)) as results:
-        for res in results:
-            if done == total or res.path != todo[done][0]:
+    with contextlib.closing(_records([t[0] for t in todo])) as results:
+        for path, rec in results:
+            if done == total or path != todo[done][0]:
                 break                        # not one result a file, in order: what is left counts as not read
             f, mkey, key, file = todo[done]
             done += 1
-            if res.why == "no_decoder":
+            if rec["why"] == "no_decoder":
                 _unusable = not _decoded     # nothing ever came out of it: not a passing trouble
             else:
                 _decoded = True
@@ -215,7 +250,6 @@ def read(root: Path, files: list[Path], cache: Path) -> Iterator[tuple[Path, dic
                     said = True
                     _say(f"reading {total} compressed Codex session file(s): slow the first time, "
                          "the results are cached")
-            rec = _fold(res)
             if file is not None:
                 _save(file, key, rec)        # one by one: an interrupted command keeps what it has decoded
             _memo[mkey] = rec

@@ -466,15 +466,18 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
         return out, quota
     from .config import paths
     files = [p for _, p in _in_window(found, since, exclude)]
+    left = []
     for f, rec in rolloutcache.read(root, files, paths().state / "codex-zst-usage"):
         _add_folded(out, quota, rec["events"], rec["quota"], since, exclude)
         if rec["status"] != "ok":
             if unread is not None:
                 unread.append(f.name)
-            # a Node too old leaves things as they are without a decoder; once anything compressed was read, a file
-            # left out makes the numbers partial (a later batch's Node can fail where the first one worked)
-            if skipped is not None and (rec["why"] != "no_decoder" or rolloutcache.anything_read()):
-                skipped.append((f, "compressed session file not read in full"))
+            left.append((f, rec["why"]))
+    # a Node too old leaves things as they are without a decoder; once anything compressed was read, before or after
+    # it (a later batch's Node, the Rust reader), a file left out makes the numbers partial
+    if skipped is not None:
+        partial = rolloutcache.anything_read()
+        skipped += [(f, "compressed session file not read in full") for f, why in left if partial or why != "no_decoder"]
     return out, quota
 
 
