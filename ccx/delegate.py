@@ -49,7 +49,7 @@ from .prompts import (READ_GIT_NOTE, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, 
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
 from .assessment import assess, positive_self_report, review_status
 from .merge import REVIEW_LINE
-from .review import review_run as _review  # noqa: F401
+from .review import implementation_agents, review_run as _review  # noqa: F401
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
 from .workspace import (_git, bash_form, chain_snapshot, commit_state, diffstat, make_worktree, mark_run_end,  # noqa: F401
@@ -1492,6 +1492,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             snap = None
         if snap:
             (run_dir / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
+        # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
+        if prev and ((snap or {}).get("chain_from") or (req.review_round and not snap)):
+            record["prior_writers"] = list(implementation_agents(req, prev))
     if req.task and req.step:
         learn.checkpoint(p, cwd, "start", req.task, str(req.step), "--agent", plan[0]["agent"])
 
@@ -1765,6 +1768,16 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["dispatch_id"] = f"{run_id}.{len(record['attempts']) + 1}"
             record.pop("receipt", None)  # the previous attempt's missing echo stays on that attempt
         inv.receipt = {"task_id": task_id, "dispatch_id": record["dispatch_id"]}
+        # At hand-off, a tree back at the review base carries no earlier contributions. Otherwise compare
+        # the next attempt with what it actually inherited, including new files. Unknown counts as written.
+        before_tree = None
+        if req.mode == "write" and any(not agents.same_vendor(to, w, cfg) for w in implementation_agents(req, record)):
+            if _left_unchanged(p, record) is True:
+                record.pop("prior_writers", None)
+                for attempt in record["attempts"]:
+                    attempt["contributed"] = False
+            else:
+                before_tree = _seen_tree(cwd)
         t0 = time.time()
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "cli": cli, "tier": spec.get("tier"),
@@ -1899,6 +1912,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **({"usage_partial": True} if partial else {}),
             **({"permission_denials": oc.permission_denials} if oc.permission_denials is not None else {}),
             **({"codex_total": codex_total} if codex_total else {})})
+        if req.mode == "write" and (not oc.started_at or (before_tree and _seen_tree(cwd) == before_tree)):
+            record["attempts"][-1]["contributed"] = False
         if capacity_signal:
             record["attempts"][-1]["capacity_stop"] = capacity_signal
         if req.pinned:
