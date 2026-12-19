@@ -307,6 +307,9 @@ dsh    = { model = "deepseek-v4-pro", effort = "max" }
 
 # 权限：read = 只读分析；write = 可以改文件。
 [security]
+# Experimental Windows 11 Hello check. Keep off until you try it locally. Prompt only after the person clicks.
+# 实验性的 Windows 11 本人验证。本人在这台电脑试过再开启，只在本人点击后弹窗。
+hello_verifier = false
 # A sub-agent starts without the other vendors' login variables on a fixed list (ccx/childenv.py): a provider run
 # (deepseek, kimi, ...) without anyone's, then its own env table on top; a native Claude / Codex / dsh / Gemini one
 # keeps its own vendor's. Names only are recorded (run.json env_withheld). A security fix, on by default (#907, #909);
