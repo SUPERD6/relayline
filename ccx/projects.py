@@ -563,6 +563,12 @@ def _hits(cat: dict, raw: str) -> list[dict]:
 def find(cat: dict, name: str) -> dict | None:
     """The entry whose name, alias or path is exactly `name` (case-insensitive); None if none or several. A folder
     that is gone loses to one that is there; a project whose folder is gone is still found when nothing else is."""
+    entry, _ = _lookup(cat, name)
+    return entry
+
+
+def _lookup(cat: dict, name: str) -> tuple[dict | None, str | None]:
+    """Return the exact match and any reason to refuse a fuzzy fallback."""
     raw = name.strip()
     hits = _hits(fold(cat), raw)
     if hits:
@@ -572,10 +578,12 @@ def find(cat: dict, name: str) -> dict | None:
             gone = [e for e in fold(cat.get("_raw", cat), live=False).get("projects") or []
                     if e["name"].casefold() == want and not _is_dir(e["path"])]
             if gone:
-                return None
+                holders = ", ".join(h["name"] for h in hits)
+                return None, (f"the folder of the project named exactly {gone[0]['name']!r} is gone. "
+                              f"That name is also an alias for {holders}. Give the intended project name or path.")
     else:
         hits = _hits(fold(cat.get("_raw", cat), live=False), raw)
-    return hits[0] if len(hits) == 1 else None
+    return (hits[0] if len(hits) == 1 else None), None
 
 
 def brief_row(e: dict) -> dict:
@@ -725,7 +733,9 @@ APPROVAL = re.compile(r"审批|批准|授权|同意后|冻结|签字|approv|auth
 def resolve(cat: dict, words: str) -> dict:
     """The one project `words` names (a name, an alias, a path or a sentence); ValueError listing the candidates
     when there is none or more than one."""
-    e = find(cat, words)
+    e, refusal = _lookup(cat, words)
+    if refusal:
+        raise ValueError(f"--project {words!r}: {refusal}")
     if e:
         return e
     r = where(cat, words)
