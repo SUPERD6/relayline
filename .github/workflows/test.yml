@@ -44,9 +44,14 @@ jobs:
           echo "readguard=false" >> "$GITHUB_OUTPUT"
           rust=true
           if [ "${{ github.event_name }}" = pull_request ]; then
-            # A workflow change selects both jobs, so a failed listing runs both too.
-            files=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --paginate --jq '.[].filename') \
-              || files=.github/workflows/test.yml
+            # One line per changed file: its name, a tab, its old name (a file moved away counts too). A workflow change
+            # selects both jobs, so a listing that failed or is not complete (GitHub stops at 3000) runs both.
+            files=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --paginate --jq '.[] | "\(.filename)\t\(.previous_filename // "")"') \
+              || files=
+            if [ -z "$files" ] || [ "$(wc -l <<< "$files")" -ne "${{ github.event.pull_request.changed_files }}" ]; then
+              files=.github/workflows/test.yml
+            fi
+            files=$(tr '\t' '\n' <<< "$files")
             if grep -E -q '^(ccx/readguard\.py|tests/test_readguard_[^/]*\.py|\.github/workflows/test\.yml)$' <<< "$files"; then
               echo "readguard=true" >> "$GITHUB_OUTPUT"
             fi
