@@ -44,7 +44,7 @@ packages = ["ccx", "ccx.commands", "ccx.agents", "ccx.data", "ccx.ui_static", "c
 package-dir = { "ccx" = "ccx", "ccx.commands" = "ccx/commands", "ccx.agents" = "ccx/agents", "ccx._config" = "config", "ccx._skills" = "skills", "ccx._hubseed" = "hub-seed" }
 
 [tool.setuptools.package-data]
-"ccx" = ["ui_static/*", "data/*.json"]
+"ccx" = ["ui_static/*", "data/*.json", "notify.ps1"]
 "ccx._config" = ["*.toml", "*.json"]
 "ccx._skills" = ["**/*.md", "**/*.py", "**/*.toml", "**/*.json"]
 "ccx.data" = ["*.json"]
