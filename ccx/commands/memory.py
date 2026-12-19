@@ -373,13 +373,12 @@ def cmd_mem(a) -> int:
             hints(slim, a.as_)             # saved before the notice is marked shown, as on the full path
             if not a.peek:
                 takeover.commit(p)
+                from ..startup_maintenance import maintain
+                maintain(p)
             if hook is not None:
                 now_hook.append(slim, p, a.as_, hook, start=True, slim=True, peek=a.peek)
             if any(slim):
                 print(hook_text("\n\n".join(x for x in slim if x), a.as_))
-            if not a.peek:
-                from ..startup_maintenance import maintain
-                maintain(p)
             return 0          # don't consume cursors or mark unseen context as read
         from .. import project
         root = project.find_root()
@@ -471,15 +470,15 @@ def cmd_mem(a) -> int:
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "presets")
         hints(parts, a.as_)
+        if not a.peek:
+            from ..startup_maintenance import maintain
+            maintain(p)
         if hook is not None:
             now_hook.append(parts, p, a.as_, hook, start=True, peek=a.peek)
         out = "\n\n".join(x for x in parts if x)
         hints(parts, a.as_)
         if out:
             print(hook_text(out, a.as_))
-        if not a.peek:
-            from ..startup_maintenance import maintain
-            maintain(p)
     elif a.mem_cmd == "show":
         print(p.memory_index.read_text(encoding="utf-8") if p.memory_index.exists() else "(empty)")
         es = memory.readable(memory.entries(p))

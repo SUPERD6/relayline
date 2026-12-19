@@ -214,7 +214,7 @@ def _checkpoints(root, items, reader):
             reader.bad += 1
 
 
-def collect(p, cwd: Path, *, offline=False, refresh=False) -> dict:
+def collect(p, cwd: Path, *, offline=False, refresh=False, exclude_session=None) -> dict:
     root = ui.project_root(str(cwd))
     reader = _Reader(p)
     index, entries = workbench.collect(reader, root, days=None, load_queue=reader.load_queue)
@@ -223,7 +223,8 @@ def collect(p, cwd: Path, *, offline=False, refresh=False) -> dict:
     items.extend(_checkpoints(project, items, reader))
     prs, github, merged_capped = now_github.collect(p, root, items, index["generated"], offline=offline, refresh=refresh)
     items.extend(prs)
-    sessions, missing = now_sessions.collect(cwd, root, index["generated"], reader.sub_sessions)
+    sessions, missing = now_sessions.collect(cwd, root, index["generated"], reader.sub_sessions,
+                                             exclude_session=exclude_session)
     items.extend(sessions)
     order = {name: n for n, name in enumerate(HEADINGS)}
     items.sort(key=lambda i: (order[i["group"]], -(i.get("at") or 0)))

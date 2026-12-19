@@ -189,7 +189,7 @@ def _short_ids(found):
     return labels
 
 
-def collect(cwd: Path, root: Path, now: float, excluded: set[str]):
+def collect(cwd: Path, root: Path, now: float, excluded: set[str], *, exclude_session: tuple[str, str] | None = None):
     folders = takeover.scope(cwd)
     if not folders:
         return [], []
@@ -203,9 +203,11 @@ def collect(cwd: Path, root: Path, now: float, excluded: set[str]):
     for worker in leads():
         try:
             files, read = READERS[worker]
+            # Exclude the hook reader by full id before computing unique display prefixes.
+            skip = excluded | {exclude_session[1]} if exclude_session and worker == exclude_session[0] else excluded
             for path in files(folders):
                 try:
-                    if result := _read_one(path, read, folders, excluded, now):
+                    if result := _read_one(path, read, folders, skip, now):
                         sid, at, edit = result
                         old = found.get((worker, sid))
                         if not old or old[0] < at:

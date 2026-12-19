@@ -185,6 +185,7 @@ Defaults are the shipped values in `config/tiers.toml`.
 | `lead.claude` (`opus`), `lead.codex` (`gpt-6.1-sol`) | the lead's model, for savings estimates | Shipped |
 | `lead.model_by_task` (`false`) | choose a new lead conversation's model from difficulty (`[lead_by_task]`) | Measured, not recommended (Unknown: n=10 per arm, one round) |
 | `lead.slim_small`, `lead.slim_context`, `lead.route_map` (`false`) | slim lead-side flow ([lead-slim](lead-slim.md)) | Experimental |
+| `lead.now_inject` (`false`) | Offline `ccx now` summary at startup and changes each turn ([features](features.md)) | Experimental |
 
 ### Review and acceptance
 

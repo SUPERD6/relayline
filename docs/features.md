@@ -193,9 +193,13 @@ Tested offline with synthetic projects and a fake `gh`; the two `gh pr list` que
 
 `ccx config set lead.now_inject true` enables experimental hook summaries (off by default, untested in a real desktop app).
 `ccx mem delta` adds up to 1,200 characters at session start, or just group counts with `lead.slim_context`.
-`ccx turn` adds up to 300 characters of changes since that session's last card and stays quiet when nothing changed.
-Both use only cached GitHub data and share the hook's time limit (2 seconds by default). Reader state stays in the hub.
+`ccx turn` adds up to 300 characters of changes since that session's last card. It adds nothing when the session ID
+is missing or nothing changed. Both hooks omit the reader's own session and use only cached GitHub data.
+The card runs after startup maintenance within the hook's time limit (2 seconds by default). Use `ccx now --all`
+for omitted items. Periodic startup maintenance removes reader files in the hub's `ccx/now-readers/` older than
+7 days and temporary writes older than one hour.
 For tools without a start hook, `ccx sync --only memory --apply` updates the managed block to suggest running `ccx now` at startup.
+After `ccx config set lead.now_inject false`, the next applied memory sync removes that line.
 
 A damaged record in the shared hub can mark every project's card incomplete, while a custom `CHECKPOINT_ROOT`
 or a subfolder's `.ccx/queue` can hide checkpoint tasks without warning.

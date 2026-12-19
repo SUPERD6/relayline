@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import time
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -15,8 +16,7 @@ from .config import lead_name, load_config
 def enabled(p):
     try:
         return (load_config(p).get("lead") or {}).get("now_inject") is True
-    except Exception as e:
-        hooktimeout.note(e, "now setting")
+    except (OSError, ValueError, TypeError, AttributeError):
         return False
 
 
@@ -36,7 +36,7 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def _cursor(p, agent, data, cwd):
+def _reader(p, agent, data, cwd):
     from . import agents, ui
     agent = lead_name(agent)
     sid = data.get("session_id") or os.environ.get("CCX_LEAD_SESSION")
@@ -44,8 +44,13 @@ def _cursor(p, agent, data, cwd):
         sid = next((os.environ[k] for k in agents.get(agent).session_env if os.environ.get(k)), None)
     if isinstance(sid, str) and sid.strip():
         key = _digest([agent, sid, str(ui.project_root(str(cwd)))])
-        return p.state / "now-readers" / (key + ".json")
-    return None  # never share an anonymous cursor across sessions
+        return (agent, sid), p.state / "now-readers" / (key + ".json")
+    return None, None  # never share an anonymous cursor across sessions
+
+
+def _safe_text(text):
+    """Neutralize markup and invisible formatting in every field of the injected card, preserving its length."""
+    return "".join(" " if unicodedata.category(c) == "Cf" else c for c in text.replace("<", "‹"))
 
 
 def _read(path):
@@ -123,13 +128,13 @@ def _render(card, rows, removed, start, slim):
     total = len(rows) + len(removed)
     if not total and start:
         lines.append("No open work found.")
-    limit, command = (LIMIT, "ccx now --all") if start else (300, "ccx now")
+    limit = LIMIT if start else 300
     for i in range(total):
         line = _line(rows[i]) if i < len(rows) else f"{_short(removed[i - len(rows)], 80)} no longer listed"
         left = total - i - 1
-        tail = [f"{left} more · {command}"] if left else []
+        tail = [f"{left} more · ccx now --all"] if left else []
         if len("\n".join([*lines, line, *tail, NOTICE])) >= limit:  # include print's final newline
-            lines.append(f"{left + 1} more · {command}")
+            lines.append(f"{left + 1} more · ccx now --all")
             break
         lines.append(line)
     return "\n".join([*lines, NOTICE])
@@ -141,17 +146,17 @@ def append(parts, p, agent, data, *, start=False, slim=False, peek=False):
         from . import now
         from .relay_state import atomic_json
         cwd = Path(data.get("cwd") or Path.cwd())
-        path = _cursor(p, agent, data, cwd)
+        reader, path = _reader(p, agent, data, cwd)
         if not start and not path:
             return
         old = _read(path) if path and not start else {}
-        card = now.collect(p, cwd, offline=True)
+        card = now.collect(p, cwd, offline=True, exclude_session=reader)
         hookbudget.check()
         items = [r for r in card["items"] if r["group"] != "merged"]
         current, changed, removed = _changes(items, old.get("items", {}))
         state = {"items": current, "incomplete": card["incomplete"], "github": card["github"]}
         if start or changed or removed or (old and state != old):
-            parts.append(_render(card, changed, removed, start, slim))
+            parts.append(_safe_text(_render(card, changed, removed, start, slim)))
             hookbudget.hints(parts, agent)
         if path and not peek and state != old:
             atomic_json(path, state, until=time.monotonic())
