@@ -153,6 +153,21 @@ candidate summaries; the pick, ladder and other fields remain unchanged. Roles a
 combined with this evidence later. The authenticated, read-only `/api/ability?vendor=codex&task=fix` endpoint
 provides the same data for UI work; this change adds no page or frontend controls.
 
+## Open work in this project: `ccx now` (experimental)
+
+Run `ccx now` inside a project for a short, read-only card. It puts questions for you first, then stuck,
+running and queued work, then deliveries awaiting acceptance. It reads local runs, the queue, board and
+unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
+the recorded run. The current version is unknown. An incomplete card counts unreadable records.
+
+`ccx now --all` lists every item beyond the 1,200-character preview. `ccx now --json` returns all items
+with their group and evidence (board messages have no run evidence). No model, network or read receipts.
+Tested offline with synthetic projects.
+
+A damaged record in the shared hub can mark every project's card incomplete, while a custom `CHECKPOINT_ROOT`
+or a subfolder's `.ccx/queue` can hide checkpoint tasks without warning.
+Only the `ccx.py` and `bin/` launchers suppress `__pycache__` writes for `now`.
+
 ## See it live: `ccx ui`
 
 The home page's **Today** line keeps the weekly totals and adds recorded delegation spend in API-equivalent

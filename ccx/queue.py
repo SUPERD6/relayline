@@ -244,16 +244,25 @@ def _append(root: Path, ev: dict) -> None:
 
 def load(root: Path) -> dict:
     """-> {"items": {id: item}, "order": [ids], "budget_usd": float|None, "meta": {...}}"""
-    items, order, meta = {}, [], {}
     try:
         lines = _file(root).read_text(encoding="utf-8").splitlines()
     except OSError:
         lines = []
+    return from_events(root, _events(lines))
+
+
+def _events(lines):
     for line in lines:
         try:
-            ev = json.loads(line)
+            yield json.loads(line)
         except ValueError:
             continue
+
+
+def from_events(root: Path, events) -> dict:
+    """Replay the queue, also used by readers that account for unreadable lines."""
+    items, order, meta = {}, [], {}
+    for ev in events:
         if ev.get("ev") == "add":
             it = {k: v for k, v in ev.items() if k not in ("ev", "ts")}
             it.setdefault("status", "todo")
