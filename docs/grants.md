@@ -60,8 +60,9 @@ a sub-session from the same lead conversation, folder and agent within the past 
 
 With `--bg`, the parent only checks the grant. The child checks again and spends it. A refused child
 leaves a run record or batch log. For a single task, the stop, session and model checks precede admission.
-A mismatch leaves the grant usable for the original command. A changed target invalidates it, also when the
-foreground check finds it. Another batch at work on the same pieces counts as a change.
+A mismatch leaves the grant usable for the original command. A changed target invalidates it. The `--bg` parent
+only refuses a changed target and leaves the grant as it was. Another batch at work on the same pieces counts as
+a change.
 The receipt confirms admission only. Check the run for its result.
 
 Set a total limit with `ccx q budget USD` first. An empty batch or exhausted budget blocks a draft.
