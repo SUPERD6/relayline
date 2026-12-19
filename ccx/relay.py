@@ -10,7 +10,7 @@ import subprocess
 import time
 import uuid
 
-from .config import load_config, relay_enabled
+from .config import load_config, paths, relay_enabled
 from . import allowlist, childenv, quota_signals, relay_state as state
 from .relay_lock import WorkspaceLock, known_writers
 from .runners import bin_argv, kill_tree, without_launcher_vars
@@ -242,6 +242,8 @@ def _child_env(target: str, argv: list[str], cfg: dict) -> tuple[dict, dict]:
 
 
 def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv, out) -> dict:
+    from .stop import dispatch_guard
+    dispatch_guard(paths())
     cfg = load_config()
     childenv.check(cfg)         # a bad switch or env_pass is refused before the packet is claimed
     writer_check = known_writers(cwd)

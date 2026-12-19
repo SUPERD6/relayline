@@ -407,10 +407,16 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      running delegations and queues. Its JSON groups evidence under `stopped` and `stop_unknown`.
      Any unconfirmed stop gives exit 2. Follow each `hint`. The `unreachable` list names what to stop
      yourself: threads and schedules in their apps, and sessions started outside ccx in their app or terminal.
-     Even after a restart or an unconfirmed stop, new dispatch (including resume, queue and batch) stays
-     blocked. You can still use `ccx show`, `ccx q ls`, `ccx ui` and `ccx stop`. To allow new dispatch,
-     confirm `ccx stop --lift` in a terminal or use `ccx stop --lift --yes`. A sub-agent cannot lift it.
-     Lifting does not restart any work.
+     Even after a restart or an unconfirmed stop, new dispatch (including resume, queue, batch, relay
+     launches, `ccx send` and live board pushes) stays blocked. You can still use `ccx show`, `ccx q ls`,
+     `ccx ui` and `ccx stop`. If a sub-agent calls `--all`, its own run and its ancestors stay alive so it
+     can return the results. They appear under `stop_unknown`. The lead should run `ccx stop --all` again
+     from outside that delegation.
+
+     The pause applies only to the current hub. It guards against mistakes. An agent deliberately trying
+     to bypass it can change its environment or use another hub. To allow new dispatch, confirm
+     `ccx stop --lift` in a terminal or use `ccx stop --lift --yes`. The web UI and processes identified
+     as sub-agents cannot lift the pause. Lifting does not restart any work.
    - `ccx stop <run_id>` asks the run to stop and tries to end its recorded sub-agent and process tree.
      It also stops active delegations the run started through ccx, reporting each under `children`.
      To stop one whole queue run, use the `q-...` ID in `ccx q ls --long` (`runner.run_id`).

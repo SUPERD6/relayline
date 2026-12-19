@@ -112,6 +112,8 @@ def push_codex(root: Path, e: dict, thread: str | None, wait: int) -> dict:
     if act["busy"]:
         return {"ok": False, "held": True, "thread": tid, "why": act["why"],
                 "next": "it is on the board; Codex sees it on its next turn"}
+    from ..stop import dispatch_guard
+    dispatch_guard(paths())
     from ..semantic_cli import direct_argv
     try:        # free text as an argument: never through a .cmd shim (cmd.exe would interpret it)
         argv = direct_argv([*bin_argv("codex"), "queue", "--thread", tid, "--message", pushed_text(e)])

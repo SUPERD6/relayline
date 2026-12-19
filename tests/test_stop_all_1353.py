@@ -44,7 +44,8 @@ class TestStopAll(StopEnv):
         agents = dict([self.agent(), self.agent()])
         out = self.stop_ok("--all")
         self.assertEqual(out["stop_unknown"], [])
-        self.assertEqual(len(out["unreachable"]), 3)
+        self.assertEqual(len(out["unreachable"]), 4)
+        self.assertTrue(any("relay --launch" in u for u in out["unreachable"]))
         self.assertCountEqual([r["run_id"] for r in out["stopped"]], agents)
         for row in out["stopped"]:
             self.assertTrue(row["stopped"] and row["closed_by"], row)
@@ -160,6 +161,88 @@ class TestStopAll(StopEnv):
 
     def test_queue_stop_skips_pending_piece(self):
         self.check_queue_stop(all_runs=False)
+
+    def test_lift_refuses_other_subagent_signals(self):
+        for signal in ({"CCX_ROLE": "subagent"}, {"CCX_PARENT_RUN": "20261218-000001-1353"}):
+            with self.subTest(signal=signal):
+                self.stop_ok("--all")
+                result = self.ccx("stop", "--lift", "--yes", env=signal)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("sub-agent", result.stdout)
+                self.assert_blocked()
+
+    def test_page_cannot_lift(self):
+        from ccx import ui
+        for args in (["--lift"], ["--lift", "--yes"], ["--yes", "--lift"], ["--li", "--yes"]):
+            self.assertIsNone(ui._op(["ccx", "stop", *args]))
+        self.assertEqual(ui._op(["ccx", "stop", "20261218-000001-1353"]), "record")
+
+    def test_send_and_board_push_refused(self):
+        self.stop_ok("--all")
+        self.assertEqual(self.ccx("send", "--list").returncode, 0)
+        for args in (("send", "--thread", "thread-123", "--force", "work"),
+                     ("say", "--to", "codex", "--now", "--codex-thread", "thread-123", "work")):
+            with self.subTest(args=args):
+                result = self.ccx(*args, env={"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "c1"})
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("ccx stop --lift", result.stdout)
+                self.assertEqual(self.calls(), [])
+
+    def test_stop_all_leaves_caller_and_ancestors_for_lead(self):
+        tiers = Paths(self.hub).user_tiers
+        tiers.parent.mkdir(parents=True, exist_ok=True)
+        tiers.write_text("[defaults]\nmax_depth = 2\n", encoding="utf-8", newline="")
+        parent, pid = self.agent()
+        caller, caller_pid = self.agent(CCX_DEPTH="1", CCX_PARENT_RUN=parent)
+        other, other_pid = self.agent()
+        try:
+            result = self.ccx("stop", "--all", env={"CCX_DEPTH": "2", "CCX_PARENT_RUN": caller})
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            out = json.loads(result.stdout)
+            self.assertEqual([r["run_id"] for r in out["stopped"]], [other])
+            self.assertFalse(runners.pid_alive(other_pid))
+            self.assertCountEqual([r["run_id"] for r in out["stop_unknown"]], [parent, caller])
+            for row in out["stop_unknown"]:
+                self.assertIn("lead", row["hint"])
+                self.assertFalse((self.run_dir(row["run_id"]) / "stop.request").exists())
+            self.assertTrue(runners.pid_alive(pid) and runners.pid_alive(caller_pid))
+            self.assert_blocked()
+        finally:
+            self.ccx("stop", "--all")
+
+    def test_grandchild_cannot_start_while_root_is_stopping(self):
+        tiers = Paths(self.hub).user_tiers
+        tiers.parent.mkdir(parents=True, exist_ok=True)
+        tiers.write_text("[defaults]\nmax_depth = 3\n", encoding="utf-8", newline="")
+        root, middle = "20261218-000001-1353", "20261218-000002-1353"
+        for rid, parent in ((root, None), (middle, root)):
+            folder = self.run_dir(rid)
+            folder.mkdir(parents=True)
+            ledger.write_record(folder, dict(run_id=rid, parent_run=parent, state="running"))
+        # The root has received its request but the middle run has not yet been stopped.
+        (self.run_dir(root) / "stop.request").touch()
+        self.env.update(CCX_PARENT_RUN=middle, CCX_DEPTH="2")
+        result = self.dispatch()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(root, result.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_failed_mark_stops_nothing(self):
+        rid, pid = self.agent()
+        self.ccx_entrypoint = self.work / "mark_failure.py"
+        self.ccx_entrypoint.write_text(
+            f"import sys, runpy\nsys.path.insert(0, {str(ROOT)!r})\nimport ccx.stop\n"
+            "def fail(*args): raise PermissionError('read-only state')\n"
+            "ccx.stop.atomic_json = fail\n"
+            f"runpy.run_path({str(ROOT / 'ccx.py')!r}, run_name='__main__')\n", encoding="utf-8", newline="")
+        try:
+            result = self.ccx("stop", "--all")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("mark not written, nothing was stopped", result.stdout)
+            self.assertTrue(runners.pid_alive(pid))
+            self.assertFalse((self.run_dir(rid) / "stop.request").exists())
+        finally:
+            self.ccx("stop", rid)
 
     def test_all_stops_queue_and_its_piece(self):
         self.check_queue_stop(all_runs=True)

@@ -37,6 +37,22 @@ class TestRelay(Env):
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         return json.loads(r.stdout)["packet"]
 
+    def test_stop_all_refuses_relay_launch_before_claiming_packet(self):
+        self.enable()
+        packet = self.capture()
+        args = ("relay", "continue", packet, "--to", "codex", "--budget-seconds", "30", "--old-stopped")
+        self.assertEqual(self.ccx("stop", "--all").returncode, 0)
+        self.assertEqual(self.ccx(*args).returncode, 0)
+        result = self.ccx(*args, "--launch")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ccx stop --lift", result.stdout)
+        self.assertFalse((self.work / "relay-fake-call.json").exists())
+        self.assertFalse((self.work / ".ccx" / "relay" / (packet + ".launch-lock")).exists())
+        self.assertEqual(self.ccx("stop", "--lift", "--yes").returncode, 0)
+        launched = self.ccx(*args, "--launch")
+        self.assertEqual(launched.returncode, 0, launched.stdout + launched.stderr)
+        self.assertTrue((self.work / "relay-fake-call.json").exists())
+
     def test_disabled_no_hook_or_capture(self):
         sync_hooks(Paths(self.hub), Plan(apply=True))
         data = json.loads((self.home_claude / "settings.json").read_text(encoding="utf-8"))

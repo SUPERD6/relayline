@@ -18,7 +18,7 @@ from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok,
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import find_bin
 from ..rungs import split_rung
-from ..stop import DispatchStopped
+from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import missing_test_paths
 from .common import (SIZE_SIGNALS, _brief, read_user_text, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
@@ -725,6 +725,7 @@ def cmd_send(a) -> int:
             _out({"ok": False, "held": True, "thread": a.thread, "why": act["why"],
                   "next": "send again when the conversation is idle, or add --force to send now"})
             return 2
+    dispatch_guard(paths())
     from ..semantic_cli import direct_argv
     try:        # free text as an argument: never through a .cmd shim (cmd.exe would interpret it)
         argv = direct_argv([*bin_argv("codex"), "queue", "--thread", a.thread, "--message", text])

@@ -42,18 +42,36 @@ def dispatch_mark(p: Paths) -> Path:
     return p.state / "dispatch-stopped.json"
 
 
-def dispatch_guard(p: Paths, parent: str | None) -> None:
+def _ancestors(p: Paths, parent: str | None):
+    """Follow dispatch ownership across queue runners as well as ordinary delegations."""
+    seen = set()
+    while isinstance(parent, str) and re.fullmatch(r"[\w-]+", parent) and parent not in seen:
+        seen.add(parent)
+        yield parent
+        path = (queue_request(p, parent).with_suffix(".json") if parent.startswith("q-")
+                else p.runs / parent / "run.json")
+        try:
+            rec = ledger.read_record(path)
+        except (OSError, ValueError, RecursionError):
+            return  # a finished queue, an older record, or an owner outside this hub
+        if not isinstance(rec, dict) or rec.get("run_id") != parent:
+            return
+        parent = rec.get("resumed_from") if rec.get("review_round") else rec.get("parent_run")
+
+
+def dispatch_guard(p: Paths, parent: str | None = None) -> None:
     if dispatch_mark(p).exists():
         raise DispatchStopped("Dispatch is paused in this hub. A person can run `ccx stop --lift` to allow it again.")
-    if parent and re.fullmatch(r"[\w-]+", parent):
-        request = (queue_request(p, parent) if parent.startswith("q-")
-                   else p.runs / parent / "stop.request")
+    for owner in _ancestors(p, parent or os.environ.get("CCX_PARENT_RUN")):
+        request = (queue_request(p, owner) if owner.startswith("q-")
+                   else p.runs / owner / "stop.request")
         if request.exists():
-            raise DispatchStopped(f"Parent {parent} was stopped. No new dispatch from this run.")
+            raise DispatchStopped(f"Parent {owner} was stopped. No new dispatch from this run.")
 
 
 def lift(p: Paths, yes: bool) -> dict:
-    if int(os.environ.get("CCX_DEPTH", "0") or 0) > 0:
+    if ("CCX_PARENT_RUN" in os.environ or os.environ.get("CCX_ROLE") == "subagent"
+            or int(os.environ.get("CCX_DEPTH", "0") or 0) > 0):
         raise ValueError("A sub-agent cannot lift a stop. Ask a person to run `ccx stop --lift`.")
     if not yes:
         if not sys.stdin.isatty():
@@ -328,6 +346,8 @@ def _queue_result(p: Paths, rec: dict, wait: float) -> dict:
 def _targets(p: Paths, root: str | None, results: list[dict]) -> tuple[list[str], dict]:
     """Index the hub by dispatch parent, including finished intermediates. Never follow a plain resume."""
     queues, running, children = {}, set(), {}
+    # A stop from inside a worker must live long enough to stop the others and return their evidence.
+    protected = set(_ancestors(p, os.environ.get("CCX_PARENT_RUN"))) if root is None else set()
     for folder, queue in ((p.state / "queue-runs", True), (p.runs, False)):
         if not folder.is_dir():
             continue
@@ -358,18 +378,22 @@ def _targets(p: Paths, root: str | None, results: list[dict]) -> tuple[list[str]
                         raise ValueError("invalid queue PID")
                     if root != rid and rec["host"] == socket.gethostname() and _exited(pid, rec.get("pid_start")):
                         continue  # a crashed runner may have left its registration behind
-                    if root in (None, rid):
+                    if root in (None, rid) and rid not in protected:
                         queue_request(p, rid).touch()
                     queues[rid] = rec
                 elif rec.get("state") == "running" or recover.left_running(rec, entry):
                     running.add(rid)
+                if rid in protected and (queue or rid in running):
+                    row = _unknown(rid, rec, "Left running to avoid terminating the caller of `ccx stop --all`.")
+                    row["hint"] = "Ask the lead to run `ccx stop --all` from outside this delegation."
+                    results.append(row)
             except FileNotFoundError:
                 continue  # runner finished between listing and reading
             except (OSError, ValueError, TypeError, KeyError, RecursionError) as e:
                 if root is None or rid == root:
                     results.append(_unknown(rid, {}, f"Cannot read run state: {e}"))
 
-    active = running | queues.keys()
+    active = (running | queues.keys()) - protected
     nested = {child for group in children.values() for child in group}
     selected = [root] if root else sorted((active | children.keys()) - nested)
     seen = set(selected)
@@ -408,14 +432,18 @@ def _stop_members(p: Paths, root: str | None, wait: float) -> list[dict]:
 
 
 def stop_all(p: Paths, wait: float) -> dict:
-    atomic_json(dispatch_mark(p), {"ts": time.time(), "host": socket.gethostname()})
+    try:
+        atomic_json(dispatch_mark(p), {"ts": time.time(), "host": socket.gethostname()})
+    except OSError as e:
+        raise RuntimeError(f"Dispatch mark not written, nothing was stopped: {e}") from e
     rows = _stop_members(p, None, wait)
     return {"dispatch_paused": True, "lift": "ccx stop --lift",
             "stopped": [r for r in rows if r["stopped"]],
             "stop_unknown": [r for r in rows if not r["stopped"]],
             "unreachable": ["Agent threads in apps: stop each thread in its app.",
                             "Scheduled tasks in apps: pause or disable them in the app's scheduler.",
-                            "Agent sessions ccx did not start: stop them in their original terminal or app."]}
+                            "Agent sessions ccx did not start: stop them in their original terminal or app.",
+                            "Agents started earlier with `ccx relay --launch`: they are not ccx runs; stop them in the terminal they run in."]}
 
 
 def stop_for_cli(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -> dict:
