@@ -207,6 +207,73 @@ def test_capacity_switch_counts_ignored_files(tmp_path, monkeypatch, ignored_wri
     assert all(a.get("contributed") is not False for a in rec["attempts"])
 
 
+@pytest.mark.parametrize("stopped", ["during the attempt", "after the attempt", "attempt not recorded"])
+def test_resume_after_an_interruption(tmp_path, monkeypatch, stopped):
+    """One vendor, ccx interrupted: `current` stays in the record. The other vendor's review still counts."""
+    for key, value in GIT_ENV.items():
+        monkeypatch.setenv(key, value)
+    repo = work_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    env = run_env(tmp_path)
+    env.update(PATH=_path_with_only_python_and_git(), FAKE_WRITE="a.py=x = 2\n", FAKE_REVIEW_BY="claude")
+    code, out = run_ccx(env, "run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "write",
+                        "--no-escalate", "--review", "off", "change x to 2 in a.py")
+    assert code == 0, out
+    p = paths()
+    rec = ledger.load_run(p, out["run_id"])
+    rec.update(state="interrupted", ok=False, current={"n": 0, "agent": "codex"})
+    if stopped == "during the attempt":
+        rec["attempts"][-1]["recovered"] = True
+    elif stopped == "attempt not recorded":
+        rec["current"]["n"] = len(rec["attempts"])
+    ledger.write_record(p.runs / rec["run_id"], rec)
+    code, out = run_ccx({**env, "FAKE_WRITE": "a.py=x = 3\n"}, "resume", "--review", "on", rec["run_id"], "set x to 3")
+    assert code == 0, out
+    rec = ledger.load_run(p, out["run_id"])
+    assert delegate.run_snapshot(p, rec)["chain_from"] == rec["resumed_from"]
+    assert rec["review"]["verdict"] == "pass" and rec["review"]["by"].startswith("claude")
+    assert rec["review"].get("independent") is (False if stopped == "attempt not recorded" else None)
+    if stopped == "attempt not recorded":
+        assert review.UNKNOWN_WRITERS_NOTE in str(autonomy.merge(p, rec["run_id"], L2))
+
+
+def test_vendor_about_to_start_when_interrupted_counts(tmp_path):
+    prev = {"run_id": "first", "to": "claude", "attempts": [{"agent": "codex"}], "current": {"n": 0, "agent": "codex"}}
+    rec = {}
+    review.inherit_writers(paths(), rec, prev, {"chain_from": "first"})
+    assert rec == {"prior_writers": ["claude", "codex"]}
+
+
+def test_taking_over_vendor_is_on_record_before_it_starts(tmp_path, monkeypatch):
+    for key, value in GIT_ENV.items():
+        monkeypatch.setenv(key, value)
+    repo = work_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    _local_agents(tmp_path, monkeypatch, FAKE_STATUS_CODEX="quota_after_work", FAKE_WRITE_CODEX="part.py=y = 1\n")
+    real, seen = delegate.execute, []
+
+    def execute(cli, *args, **kwargs):
+        seen.append((cli, [ledger.load_run(paths(), d.name)["to"] for d in paths().runs.iterdir() if d.is_dir()]))
+        return real(cli, *args, **kwargs)
+
+    monkeypatch.setattr(delegate, "execute", execute)
+    delegate.run(Request(to="codex", brief="add part.py", cwd=repo, caller="user", escalate=False, review="off"),
+                 paths())
+    assert seen[1] == ("claude", ["claude"])
+
+
+@pytest.mark.parametrize("resumed_from", [None, 5, "gone"])
+def test_a_continued_run_without_its_own_snapshot(tmp_path, resumed_from):
+    """Nothing to review from: nothing is said about the writers. A damaged link never raises."""
+    p = paths()
+    prev = {"run_id": "first", "to": "codex", "attempts": [{"agent": "codex"}], "resumed_from": resumed_from}
+    (p.runs / "first").mkdir(parents=True)
+    ledger.write_record(p.runs / "first", prev)
+    rec = {"run_id": "second", "resumed_from": "first"}
+    review.inherit_writers(p, rec, prev, None)
+    assert rec == {"run_id": "second", "resumed_from": "first"}
+
+
 def test_unknown_handoff_tree_keeps_both_writers(tmp_path, monkeypatch):
     for key, value in GIT_ENV.items():
         monkeypatch.setenv(key, value)
@@ -236,6 +303,27 @@ def test_dirty_submodule_keeps_the_writer(tmp_path, monkeypatch):
     git(repo, "commit", "-qm", "track nested project")
     assert workspace.handoff_visible(repo, 10)
     (nested / "a.py").write_text("x = 3\n", encoding="utf-8")
+    assert not workspace.handoff_visible(repo, 10)
+
+
+@pytest.mark.parametrize("what", ["nested repository", "untracked .ccx", "tracked .ccx"])
+def test_places_the_trees_leave_out_keep_the_writer(tmp_path, monkeypatch, what):
+    for key, value in GIT_ENV.items():
+        monkeypatch.setenv(key, value)
+    repo = work_repo(tmp_path)
+    (repo / ".ccx").mkdir(exist_ok=True)
+    (repo / ".ccx" / "note.md").write_text("x", encoding="utf-8")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "b.py").write_text("y = 1\n", encoding="utf-8")
+    assert workspace.handoff_visible(repo, 10) and workspace.handoff_visible(repo / "sub", 10)
+    if what == "nested repository":
+        work_repo(repo)
+    else:
+        (repo / "sub" / ".ccx").mkdir()
+        (repo / "sub" / ".ccx" / "c.py").write_text("z = 1\n", encoding="utf-8")
+        if what == "tracked .ccx":
+            git(repo, "add", "-f", "sub")
+            git(repo, "commit", "-qm", "track it")
     assert not workspace.handoff_visible(repo, 10)
 
 

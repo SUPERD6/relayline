@@ -436,7 +436,7 @@ HANDOFF_TIMEOUT = 10.0  # seconds per Git check when a different vendor takes ov
 def _seen_tree(cwd: Path, timeout: float | None = None) -> str | None:
     """#1054: full_tree, or None where it can't be read (git gone, the worktree deleted): never fails a run."""
     try:
-        return full_tree(cwd, timeout=timeout)
+        return full_tree(cwd) if timeout is None else full_tree(cwd, timeout=timeout)
     except Exception:  # noqa: BLE001
         return None
 
@@ -1496,8 +1496,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if snap:
             (run_dir / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
         # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
-        if prev and not cont and not req.side_message:
-            inherit_writers(p, record, prev, snap)
+        if prev and (not snap or not (cont or req.side_message)):
+            try:
+                inherit_writers(p, record, prev, snap)
+            except Exception:  # noqa: BLE001 — a damaged record never fails the run; nothing is claimed from it
+                record["writer_history_incomplete"] = True
     if req.task and req.step:
         learn.checkpoint(p, cwd, "start", req.task, str(req.step), "--agent", plan[0]["agent"])
 
@@ -1774,14 +1777,17 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # At hand-off, a tree back at the review base carries no earlier contributions. Otherwise compare
         # the next attempt with what it actually inherited, including new files. Unknown counts as written.
         before_tree = None
-        if (req.mode == "write" and any(not agents.same_vendor(to, w, cfg) for w in implementation_agents(req, record))
-                and handoff_visible(cwd, HANDOFF_TIMEOUT)):
+        vendor_change = req.mode == "write" and any(
+            not agents.same_vendor(to, w, cfg) for w in implementation_agents(req, record))
+        if vendor_change and handoff_visible(cwd, HANDOFF_TIMEOUT):
             if _left_unchanged(p, record, timeout=HANDOFF_TIMEOUT) is True:
                 record.pop("prior_writers", None)
                 for attempt in record["attempts"]:
                     attempt["contributed"] = False
             else:
                 before_tree = _seen_tree(cwd, timeout=HANDOFF_TIMEOUT)
+        if vendor_change:
+            _write_record(run_dir, record)      # `to` is the vendor taking over, also if ccx dies as it starts
         t0 = time.time()
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "cli": cli, "tier": spec.get("tier"),

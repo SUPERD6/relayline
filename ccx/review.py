@@ -585,12 +585,14 @@ def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> No
 
     if snap is not None and "chain_from" not in snap:
         return                          # fresh base, including a chain broken by an intervening edit
+    if snap is None and run_snapshot(p, record) is None:
+        return                          # no base at all (no git): there is no diff to review either
     root = (snap or {}).get("chain_from")
     seen = set()
     writers = []
     for _ in range(100):
         rid = prev.get("run_id")
-        if not _is_run_id(rid) or rid in seen or prev.get("current"):
+        if not _is_run_id(rid) or rid in seen:
             break
         seen.add(rid)
         # A link with no snapshot can inherit the first earlier one, even when named as the chain's start.
@@ -601,6 +603,10 @@ def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> No
         if not attempts or len(attempts) != len(prev["attempts"]):
             break
         names = [a.get("agent") for a in reversed(attempts) if a.get("contributed") is not False]
+        if cur := prev.get("current"):  # ccx was interrupted. The vendor due next is on record before it starts.
+            if not isinstance(cur, dict) or not isinstance(cur.get("n"), int) or len(attempts) <= cur["n"]:
+                break                   # the attempt in flight was never added
+            names.insert(0, prev.get("to"))
         if not all(isinstance(name, str) and name for name in names):
             break
         writers.extend(names)

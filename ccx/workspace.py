@@ -1514,7 +1514,7 @@ def run_snapshot(p: Paths, record: dict, depth: int = 5) -> dict | None:
             if not rec.get("resumed_from"):
                 return None
             rec = ledger.read_record(p.runs / rec["resumed_from"] / "run.json")
-        except (OSError, ValueError):
+        except (OSError, TypeError, ValueError):
             return None
     return None
 
@@ -1575,17 +1575,29 @@ def _unquote(name: str) -> str:
 
 
 def handoff_visible(cwd: Path, timeout: float) -> bool:
-    """Whether the trees being compared cover the hand-off. Neither records ignored files or dirty submodules.
-    Without a baseline for ignored files, their presence leaves the contribution uncertain."""
+    """Whether the trees being compared cover the hand-off. They record no ignored file, no `.ccx/` below the top
+    one, and nothing uncommitted inside a submodule or another repository. Without a baseline for those, their
+    presence leaves the contribution uncertain."""
+    def seen(entry: bytes) -> bool:
+        # v2: ignored entries start with "! ", tracked entries give the submodule state after the XY flags.
+        if entry.startswith(b"? "):
+            path = entry[2:]
+        elif entry.startswith(b"1 ") and entry[5:9] == b"N...":
+            path = entry.split(b" ", 8)[-1]
+        else:
+            return False
+        return not path.endswith(b"/") and b".ccx" not in path.split(b"/")[1:]     # "dir/": another repository
+
     try:
+        nested = _run_tree([exe_path("git"), "ls-files", "-z", "--", ":(top,glob)*/**/.ccx/**"], cwd=cwd,
+                           timeout=timeout, stdin=subprocess.DEVNULL, env=real_objects())
+        if nested.returncode != 0 or nested.stdout:
+            return False
         r = _run_tree([exe_path("git"), "--no-optional-locks", "status", "--porcelain=v2", "-z", "--no-renames",
                        "--ignored=matching", "--untracked-files=all", "--ignore-submodules=none",
                        "--", ":(top)**", ":(exclude,top).ccx"], cwd=cwd, timeout=timeout, stdin=subprocess.DEVNULL,
                       env=real_objects())
-        # v2: ignored entries start with "! ", tracked entries give the submodule state after the XY flags.
-        return r.returncode == 0 and not r.stderr and all(
-            entry.startswith(b"? ") or (entry.startswith(b"1 ") and entry[5:9] == b"N...")
-            for entry in r.stdout.split(b"\0") if entry)
+        return r.returncode == 0 and not r.stderr and all(seen(x) for x in r.stdout.split(b"\0") if x)
     except (OSError, subprocess.SubprocessError):
         return False
 
