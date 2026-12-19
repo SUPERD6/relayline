@@ -11,12 +11,17 @@ import platform
 import threading
 from unittest import mock
 
+import pytest
+
 from ccx import config, personcheck, ui
 from ccx import queue as wq
 from ccx.config import Paths
 from test_ccx import Env
 from test_ui import put_run
+from test_ui_agent_mode_1356 import BROWSER, agent_words, server  # noqa: F401 - reuse the live HTTP fixture
 from test_ui_board import post
+from test_ui_conv import machine_six
+from test_ui_runs import HeadlessBrowser, request
 
 KINDS = {
     ("ccx", "verify", "r1", "--ok", "1"): "verify",
@@ -261,3 +266,86 @@ def test_page_strings_and_script():
     assert "cannot prove" in words["en"]["af_not_you"]
     js = ui._static("agent.js").decode()
     assert "/api/person-check" in js and "af_not_you" in js and "person_check_unavailable" in js
+
+
+@pytest.mark.skipif(not BROWSER, reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_copy_only_in_browser(server, tmp_path, lang, monkeypatch):
+    root = tmp_path / "project"
+    (root / ".git").mkdir(parents=True)
+    put_run(server.p.hub, "one", root)
+    (server.p.runs / "one" / "undo.json").write_text("{}", encoding="utf-8")
+    put_run(server.p.hub, "write", root, kind="needs_write")
+    put_run(server.p.hub, "retry", root, kind="timeout")
+    put_run(server.p.hub, "queued", root)
+    wq.add(root, "Queue", "task")
+    wq.update(root, "q1", status="unverified", run="queued", worktree=True)
+    wq.set_budget(root, 10)
+    machine_six(root)
+    config.set_setting(server.p, "ui.lang", lang)
+    config.set_setting(server.p, "ui.agent_friendly", "on")
+    table = agent_words()[lang]
+    # Keep the real gate, handler, preview and nonce. Record every attempt to cross the process boundary.
+    execute = mock.Mock(return_value={"ok": True, "exit": 0})
+    chat = mock.Mock(side_effect=AssertionError("must not launch chat"))
+    monkeypatch.setattr(ui, "execute", execute)
+    monkeypatch.setattr(ui, "execute_chat", chat)
+    status, data = request(server, "/api/data")
+    assert status == 200
+    protected = []
+    for project in data["projects"]:
+        for task in project["tasks"]:
+            for item in [task, *ui._walk(task["pieces"])]:
+                actions = (item.get("act") or {}).get("buttons", [])
+                protected.extend(b for b in actions + item["ctl"] if b.get("person"))
+    assert {b["person"] for b in protected} == {kind for kind in KINDS.values() if kind}
+
+    browser = HeadlessBrowser(BROWSER, tmp_path / "profile")
+    try:
+        browser.call("Page.navigate", {"url": server.url})
+        browser.wait_for("!!document.querySelector('#progress p') && !!document.querySelector('#tasks button')")
+        evaluate = browser.evaluate
+        assert evaluate("document.documentElement.lang") == lang
+        # Each copy-only command carries its own warning. Only the budget still has a preview button.
+        copies = evaluate("""[...document.querySelectorAll('#decisions code, #tasks code')].map(el =>
+            [el.textContent, el.previousElementSibling.textContent])""")
+        for b in protected:
+            assert [b["cmd"], table["af_not_you"]] in copies
+        assert evaluate("document.querySelector('#preview button, #decisions button, #compose button') === null")
+        assert evaluate("document.querySelectorAll('#tasks button').length") == 1
+        for selector, commands in (("#draft", ["ccx run --to codex", "ccx run --to claude"]),
+                                   ("#decisions textarea", ["ccx reply"])):
+            evaluate(f"window.field = document.querySelector('{selector}'); true")
+            for text in ("Read the file", "$(unsafe)"):
+                evaluate(f"field.value = {json.dumps(text)}; field.dispatchEvent(new Event('input', {{bubbles:true}}))")
+                scope = "field.closest('article, #compose')"
+                assert evaluate(f"{scope}.querySelector('button') === null")
+                assert table["af_not_you"] in evaluate(f"{scope}.innerText")
+                drafts = evaluate(f"[...{scope}.querySelectorAll('pre')].map(el => el.textContent)")
+                if text == "$(unsafe)":
+                    assert not drafts and table["af_manual"] in evaluate(f"{scope}.innerText")
+                else:
+                    assert len(drafts) == len(commands)
+                    for cmd in commands:
+                        assert any(s.startswith(cmd) and str(root) in s and text in s for s in drafts)
+        execute.assert_not_called()
+        chat.assert_not_called()
+        evaluate("document.querySelector('#tasks input').value = '5'; document.querySelector('#tasks button').click()")
+        browser.wait_for("!!document.querySelector('#preview button') && !refresh.disabled")
+        assert evaluate("preview.querySelector('pre').textContent").endswith("--lower-only")
+        assert evaluate("preview.querySelector('button').textContent") == table["af_confirm"]
+        execute.assert_not_called()
+        evaluate("preview.querySelector('button').click()")
+        browser.wait_for("!refresh.disabled")
+        assert table["af_ran"] in evaluate("receipt.textContent")
+        evaluate("document.querySelector('#mode button').click()")
+        browser.wait_for("!refresh.disabled")
+        assert table["af_off_terminal"] in evaluate("receipt.textContent")
+        assert "ccx config set ui.agent_friendly off" in evaluate("receipt.textContent")
+        assert server.agent_settings()["enabled"] is True
+        assert evaluate("preview.querySelector('button') === null")
+        execute.assert_called_once_with(server.p, ["ccx", "q", "budget", "5.00", "--cwd", str(root), "--lower-only"],
+                                        background=False)
+        chat.assert_not_called()
+    finally:
+        browser.close()

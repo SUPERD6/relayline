@@ -26,6 +26,7 @@
   if (settings) document.body.classList.add("settings");
   let lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
   let step = 0, busy = false, action = 0;
+  let copyOnly = false;
   const t = (key, args = {}) => (words[lang][key] || words[lang].af_unknown)
     .replace(/\{(\w+)\}/g, (_, name) => args[name] ?? "");
   const short = text => {
@@ -46,6 +47,13 @@
     $("receipt").scrollTop = 0;
   }
   function failed(err) {
+    if (err.refusal) {
+      $("preview").replaceChildren();
+      add($("preview"), "p", err.message);
+      if (err.copy) add($("preview"), "pre", err.copy);
+      receipt([err.message, err.copy].filter(Boolean).join("\n"), true);
+      return;
+    }
     receipt(t("af_failed", {reason: err.message || t("af_error")}), true);
   }
   function unavailable(box) {
@@ -88,9 +96,13 @@
     }
     let res, data;
     try {
-      res = await fetch("/api/" + path, opts);
+      res = await fetch(path, opts);
       data = await res.json();
     } catch (_) { throw Error(t("af_error")); }
+    if (res.status === 403 && ["person_check_unavailable", "off_from_terminal"].includes(data.error)) {
+      const key = data.error === "off_from_terminal" ? "af_off_terminal" : "af_not_you";
+      throw Object.assign(Error(t(key)), {refusal: true, copy: data.copy});
+    }
     if (!res.ok || data.ok === false || data.delegated === false || data.error) {
       const reason = data.reason || data.error || data.err || data.out;
       throw Error(reason ? reasonText(reason) : t("af_error"));
@@ -135,7 +147,7 @@
   document.addEventListener("change", resetPreview);
 
   async function prepare(kind, body, label, note) {
-    const r = await api(kind + "/prepare", body);
+    const r = await api("/api/" + kind + "/prepare", body);
     const box = $("preview");
     box.replaceChildren();
     add(box, "strong", label);
@@ -157,13 +169,32 @@
     }
     const confirm = t(kind === "say" ? "af_send" : r.spends ? "af_spend" : "af_confirm");
     button(box, confirm, async () => {
-      const out = await api(kind + "/run", {nonce: r.nonce});
+      const out = await api("/api/" + kind + "/run", {nonce: r.nonce});
       if (out.executed === false) throw Error(t("act_demo"));
       if (!out.ok) throw Error(t("af_error"));
       return {started: out.started, action: t(out.started ? "af_launch" : kind === "say" ? "af_sent" : "af_ran"),
               id: out.run_id || out.posted?.id || out.action || out.pid};
     }, {keep: true}).className = "primary";
     return {action: t("af_ready")};
+  }
+
+  // A draft stays on the page. Do not interpolate shell expansions or ambiguous quotes into a command.
+  function copyDraft(panel, input, folder, commands, select) {
+    add(panel, "p", t("af_not_you"));
+    const box = add(panel, "div");
+    function update() {
+      box.replaceChildren();
+      const cwd = folder(), text = input.value;
+      if (!cwd || !text.trim()) return;
+      if ([cwd, text].some(s => /["“”„$!`%\p{Cc}\p{Zl}\p{Zp}]|\\$/u.test(s)) || text === "-") {
+        add(box, "p", t("af_manual"));
+        return;
+      }
+      for (const cmd of commands(' --cwd "' + cwd + '"')) add(box, "pre", cmd + ' -- "' + text + '"');
+    }
+    input.oninput = update;
+    if (select) select.onchange = update;
+    update();
   }
 
   function compose(data) {
@@ -180,6 +211,10 @@
       input.id = "draft";
       input.rows = 2;
       input.value = draft;
+      if (copyOnly) {
+        return copyDraft(panel, input, () => projects.find(p => p.id === select.value)?.path,
+          cwd => ["codex", "claude"].map(agent => "ccx run --to " + agent + " --mode read" + cwd), select);
+      }
       for (const agent of ["codex", "claude"]) {
         const label = t("af_" + agent);
         button(panel, label, () => {
@@ -195,8 +230,9 @@
   // `what` names the task or piece, so each button reads on its own and stays unique on the screen.
   function actions(card, group, where, prefix, what) {
     (group || []).forEach((b, index) => {
-      if (!b.run) {
+      if (!b.run || (copyOnly && b.person)) {
         add(card, "p", t("af_copy") + " · " + t(b.label));
+        if (copyOnly && b.person) add(card, "p", t("af_not_you"));
         add(card, "code", b.cmd);
         return;
       }
@@ -253,6 +289,11 @@
           add(row, "strong", [conv.name, msg.from, msg.id].join(" · "));
           add(row, "p", msg.text);
           const input = add(add(row, "label", t("af_answer", {id: msg.id})), "textarea");
+          if (copyOnly) {
+            if (Number.isSafeInteger(msg.id)) copyDraft(row, input, () => conv.path, cwd => ["ccx reply" + cwd + " " + msg.id]);
+            else add(row, "p", t("af_not_you"));
+            continue;
+          }
           const label = t("af_reply", {n: ++action, id: msg.id});
           button(row, label, () => prepare("say", {project: conv.id, thread: msg.key,
             reply_to: msg.id, text: input.value}, label), {preview: true});
@@ -342,7 +383,7 @@
   }
   async function load() {
     let data;
-    try { data = await api("data"); }
+    try { data = await api("/api/data"); }
     catch (err) {
       PARTS.forEach(id => unavailable($(id)));
       throw err;
@@ -354,7 +395,7 @@
     $("mode").replaceChildren();
     add($("mode"), "small", "ui.agent_friendly");
     button($("mode"), t(enabled ? "af_disable" : "af_enable"), async () => {
-      const result = await api("agent-friendly", {enabled: !enabled});
+      const result = await api("/api/agent-friendly", {enabled: !enabled});
       mode(result.enabled);
       return {action: t("af_saved")};
     });
@@ -371,10 +412,12 @@
       if (!settings) PARTS.forEach(id => unavailable($(id)));
       throw Error(t("no_token"));
     }
-    const cfg = await api("agent-friendly");
+    const cfg = await api("/api/agent-friendly");
     if (cfg.lang) lang = cfg.lang;
     words_();
-    const beat = () => api("alive" + (document.hidden ? "?hidden=1" : ""), {}).catch(() => {});
+    const check = await api("/api/person-check").catch(() => ({available: false}));
+    copyOnly = cfg.enabled && check.available !== true;
+    const beat = () => api("/api/alive" + (document.hidden ? "?hidden=1" : ""), {}).catch(() => {});
     beat();
     setInterval(beat, 10000);
     mode(cfg.enabled);

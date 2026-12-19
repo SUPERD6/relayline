@@ -5,6 +5,8 @@ same-origin commands can start work; ordinary data GETs stay read-only. Existing
 q done / budget / accept / resume, run --mode write for a needs_write run; RUNS). Such a button is two requests: /api/act/prepare
 names the button (never a command), the server answers the exact command and a one-time nonce, the page shows it
 and asks again, and /api/act/run with the nonce runs it once (execute: argv, no shell, no window).
+In desktop agent mode, actions requiring a person check are copy-only while verification is unavailable.
+Stop and handoff keep both clicks, and queue budget buttons can only set or lower a limit.
 
 Across projects: the runs of every project (as before), plus the queue of every project in the `ccx projects`
 catalog, its approval lines, and the catalog's other projects as one quiet list. This month: what sub-agents spent
@@ -85,7 +87,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
 
-from . import agents, board, leadview, printed, sessions
+from . import agents, board, leadview, ledger, personcheck, printed, sessions
 from . import queue as wq
 from .config import Paths, claude_home, codex_home, load_config
 from .ledger import is_eval
@@ -463,17 +465,37 @@ FILLS = ("{reason}", "{note}", "{usd}")          # filled in by the page's form,
 REASONS = ("unfinished", "wrong", "overreach", "other")
 
 
-def _op(argv: list[str]) -> str | None:
-    """'record' | 'long' | 'spend' for a ccx command a button may run, else None (shown to copy only)."""
+def _button_key(argv: list[str]) -> tuple[str, ...]:
+    """The command words used for both the button allowlist and person checks."""
     if not argv or argv[0] != "ccx":
-        return None
+        return ()
     words = [x for x in argv[1:] if not x.startswith("-")]
     # Only a person at the CLI may lift a pause. argparse accepts abbreviated long options too.
     if words[:1] == ["stop"] and any(arg in ("--l", "--li", "--lif", "--lift") for arg in argv):
-        return None
+        return ()
     if argv[1:3] == ["q", "--cwd"]:                  # ccx q --cwd ROOT resume
         words = ["q", *argv[4:5]]
-    return RUNS.get(tuple(words[:2])) or RUNS.get(tuple(words[:1]))
+    return tuple(words[:2] if words[:1] == ["q"] else words[:1])
+
+
+def _op(argv: list[str]) -> str | None:
+    """'record' | 'long' | 'spend' for a ccx command a button may run, else None (shown to copy only)."""
+    return RUNS.get(_button_key(argv))
+
+
+def person_kind(argv: list[str]) -> str | None:
+    """The verified grant kind for a button, independent of the current dashboard mode."""
+    key = _button_key(argv)
+    if key == ("run",):
+        for i, arg in enumerate(argv):
+            if arg == "--":
+                break
+            if arg == "--mode=write" or (arg == "--mode" and argv[i + 1:i + 2] == ["write"]):
+                return "write_mode"
+    if RUNS.get(key) == "spend":
+        return "spend"
+    return {("verify",): "verify", ("q", "done"): "accept", ("q", "accept"): "merge",
+            ("undo",): "undo"}.get(key)
 
 
 def _btn(label: str, cmd, style: str = "", prose: bool = False) -> dict:
@@ -486,7 +508,7 @@ def _btn(label: str, cmd, style: str = "", prose: bool = False) -> dict:
         return out
     op = _op(cmd)
     out = {"label": label, "cmd": " ".join(x if x in FILLS else _q(x) for x in cmd), "argv": cmd, "style": style,
-           "run": op is not None, "spends": op == "spend"}
+           "run": op is not None, "spends": op == "spend", "person": person_kind(cmd)}
     if op == "long":
         out["bg"] = True                             # runs in the background, spends nothing (q accept)
     return out
@@ -2978,6 +3000,13 @@ WORKBENCH_TYPES = {"workbench.html": "text/html; charset=utf-8", "workbench.js":
                    "workbench.css": "text/css; charset=utf-8"}
 
 
+class _PersonCheckRefused(Exception):
+    def __init__(self, kind: str, why: str, copy: str | None):
+        self.body = {"error": "person_check_unavailable", "kind": kind, "why": why}
+        if copy:
+            self.body["copy"] = copy
+
+
 class UI:
     """The running server. `serve()` blocks until the page has been gone for IDLE_S (or stop())."""
 
@@ -3002,7 +3031,7 @@ class UI:
         self.judged: dict[str, tuple] = {}        # run id -> (run record's mtime/size, judge())
         self.reader = Reader(p)
         self.lock = threading.Lock()
-        self.settings_lock = threading.Lock()      # #1356: the agent-mode switch, apart from self.lock
+        self.settings_lock = threading.RLock()     # check and change the switch together, apart from self.lock
         self.pending: dict[str, dict] = {}
         self.says: dict[str, dict] = {}            # I1: prepared replies, by nonce
         self.chats: dict[str, dict] = {}           # P2-11: separate 60-second nonce namespace
@@ -3074,6 +3103,8 @@ class UI:
                 if not self._token_ok():
                     return self._deny("token")
                 try:
+                    if path == "/api/person-check":
+                        return self._send(200, json.dumps(personcheck.status()).encode())
                     if ui.workbench:              # its own reads and one run's recorded diff (/api/judge/), no more
                         if path == "/api/workbench" or re.fullmatch(r"/api/workbench/[0-9a-f]{32}", path):
                             out = ui.desk.snapshot() if path == "/api/workbench" else ui.desk.detail(path.rsplit("/", 1)[1])
@@ -3148,6 +3179,12 @@ class UI:
                     return self._deny("host")
                 if not self._token_ok():
                     return self._deny("token")
+                try:
+                    return self._post()
+                except _PersonCheckRefused as e:
+                    return self._send(403, json.dumps(e.body).encode())
+
+            def _post(self):
                 if urlsplit(self.path).path == "/api/alive":
                     ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
                     return self._send(200, b'{"ok":true}')
@@ -3198,6 +3235,8 @@ class UI:
                     return self._deny("origin")
                 if not self.headers.get("Content-Type", "").startswith("application/json"):
                     return self._send(415, b'{"error":"json only"}')
+                if chat or say:
+                    ui._person_gate(urlsplit(self.path).path, "spend" if chat else "say")
                 try:
                     body = self._body(SAY_BODY_MAX if say or chat else 4000)
                     if chat:
@@ -3226,7 +3265,9 @@ class UI:
                 try:
                     body = self._body(SAY_BODY_MAX)
                 except (ValueError, TypeError):
+                    ui._person_gate(urlsplit(self.path).path, "accept")
                     return self._send(400, b'{"error":"bad_request"}')
+                ui._person_gate(urlsplit(self.path).path, "say" if body.get("action") == "reply" else "accept")
                 try:
                     out = ui.clerk.prepare(body) if step == "prepare" else ui.clerk.confirm(body)
                     code = 200
@@ -3282,6 +3323,9 @@ class UI:
                     if set(body) != {"enabled"} or not isinstance(body["enabled"], bool):
                         return self._send(400, b'{"error":"bad_request"}')
                     with ui.settings_lock:
+                        if not body["enabled"] and ui.agent_settings()["enabled"]:
+                            return self._send(403, b'{"error":"off_from_terminal",'
+                                                   b'"copy":"ccx config set ui.agent_friendly off"}')
                         set_setting(ui.p, "ui.agent_friendly", "on" if body["enabled"] else "off")
                     return self._send(200, json.dumps(body).encode())
                 except (OSError, ValueError, TypeError):
@@ -3295,6 +3339,10 @@ class UI:
                     return self._send(415, b'{"error":"json only"}')
                 try:
                     body = self._body(1000)
+                    if body.get("accept") is True:
+                        note = body.get("id")
+                        copy = f"ccx mem accept {note}" if type(note) is int and note > 0 else None
+                        ui._person_gate("/api/suggestion", "memory", copy=copy)
                     sid, accept = int(body["id"]), body["accept"]
                     if not isinstance(accept, bool):
                         raise ValueError("accept: true or false")
@@ -3341,9 +3389,32 @@ class UI:
             raise LookupError("that button is no longer there, or only shows a command: reload")
         return group[i]
 
+    def _person_gate(self, route: str, kind: str | None, *, copy: str | None = None,
+                     argv: list[str] | None = None, given: dict | None = None) -> bool:
+        """Read the mode at each step. Return it for budget buttons, refuse verified writes before previews."""
+        enabled = self.agent_settings()["enabled"]
+        if not enabled or kind is None:
+            return enabled
+        why = personcheck.status()["why"]
+        try:
+            ledger.append_event(self.p, {"type": "person_check_refused", "route": route, "kind": kind,
+                                         "why": why, "ts": time.time()})
+        except Exception:  # A failed audit write must never let the operation through.
+            _log_failure(route)
+        if argv is not None:
+            try:
+                args = fill(argv, given) if given is not None else argv
+                copy = " ".join(_q(x) for x in args)
+            except (AttributeError, ValueError, TypeError, OverflowError):
+                pass  # Invalid form values cannot yield a command. Still refuse the request.
+        raise _PersonCheckRefused(kind, why, copy)
+
     def prepare(self, want: dict) -> dict:
         b = self.find_button(want)
+        enabled = self._person_gate("/api/act/prepare", b["person"], argv=b["argv"], given=want.get("fill") or {})
         argv = fill(b["argv"], want.get("fill"))
+        if enabled and _button_key(argv) == ("q", "budget"):
+            argv.append("--lower-only")
         extra = {}
         if b.get("handoff"):                          # U7: from the current lead's session file when there is one
             argv, extra["transcript"] = handoff_argv(self.p, argv, b["handoff"]["by"])
@@ -3369,6 +3440,10 @@ class UI:
             job = self.pending.pop(nonce, None)       # once: a second run of the same nonce finds nothing
         if not job or job["until"] < time.time():
             raise LookupError("this confirmation has expired or was used: press the button again")
+        argv = job["argv"]
+        enabled = self._person_gate("/api/act/run", person_kind(argv), argv=argv)
+        if enabled and _button_key(argv) == ("q", "budget") and "--lower-only" not in argv:
+            argv.append("--lower-only")  # prepared before desktop agent mode was enabled
         if self.demo and job["spends"]:
             raise LookupError("demo data: a command that starts an agent is shown, not run")
         if job["argv"][1:2] == ["undo"]:              # again: a resume may have started since it was prepared

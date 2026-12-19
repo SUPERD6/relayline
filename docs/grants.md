@@ -2,7 +2,7 @@
 
 English · [中文](grants.zh.md)
 
-**Experimental.** `ccx run`, `ccx q run` and `ccx q resume` use grants. Dashboard buttons are unchanged.
+**Experimental.** `ccx run`, `ccx q run` and `ccx q resume` use grants. The dashboard does not issue grants yet.
 
 A grant binds one random ID to an action kind, project, executor, exact payload and the target seen in the
 preview (for example, the commit to merge). The guard builds the summary and a SHA-256 digest from that snapshot.
@@ -44,6 +44,28 @@ batch log. `run --dry-run` leaves grants untouched.
 Admission spends the grant. A later step can still stop dispatch, for example a model check, a proposal claim,
 a busy `--seat` session, a busy queue runner or `ccx stop`. The grant stays used even if no agent starts. Check the run or batch outcome before requesting
 another grant. A later change will move consumption inside the action's own lock.
+
+## Dashboard
+
+A desktop agent can click both preview and confirm. This cannot prove it is you. With `ui.agent_friendly` on,
+the dashboard blocks the following actions while the person check is unavailable. It shows a command to copy
+when it can identify the equivalent command. Review it in a terminal before running it.
+
+- Starting or resuming work, including chat, queue resume and granting write mode.
+- Verifying or undoing a run, accepting or returning work, and merging a queue item.
+- Replying on the board or workbench and accepting a suggested memory. Declining a suggestion still works.
+
+The server checks each request, including direct API calls and confirmations from an earlier preview.
+A refusal returns HTTP 403 and records `person_check_refused` in `ledger.jsonl` with the route, action kind,
+reason and time. A failed log write still leaves the action blocked.
+
+Stop and handoff keep their two clicks. Budget buttons use `ccx q budget USD --lower-only`. Under the queue
+lock this can set the first limit or keep or lower the current one. A raise leaves the limit unchanged and
+returns `refused: raise` with the current budget and a nonzero exit code.
+
+Only a terminal can turn the mode off with `ccx config set ui.agent_friendly off`. With it off, ordinary
+controls work as before. PR 4 will add the Windows Hello verifier. Copy-only remains the fallback whenever
+verification is unavailable.
 
 ## One attempt per ID
 

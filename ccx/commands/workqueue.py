@@ -86,7 +86,11 @@ def cmd_q(a) -> int:
                 pass
             _out(out)
     elif a.q_cmd == "budget":
-        wq.set_budget(root, a.usd)
+        try:
+            wq.set_budget(root, a.usd, lower_only=a.lower_only)
+        except wq.BudgetRaise as e:
+            _out({"refused": "raise", "budget_usd": e.current})
+            return 1
         _out({"budget_usd": a.usd})
     elif a.q_cmd == "done":
         q = wq.load(root)
@@ -1321,6 +1325,7 @@ def register(sub) -> None:
                             "one line per piece: id, state, agent, seconds, $)")
     bu = qs.add_parser("budget", help="stop `q run` when the queue has spent this much (API-equivalent USD)")
     bu.add_argument("usd", type=float)
+    bu.add_argument("--lower-only", action="store_true", help="set a limit or lower it, never raise an existing limit")
     dn = qs.add_parser("done", help="the lead's verdict on an item (also `ccx verify` on its run)")
     dn.add_argument("id", nargs="+", help="piece id(s), q1 or 1; several with --ok 1 need evidence for each")
     dn.add_argument("--ok", type=int, choices=[0, 1], required=True, help="1 = right, 0 = wrong")
