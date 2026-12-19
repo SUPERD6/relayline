@@ -796,14 +796,42 @@ _PREFIX = re.compile(r"^[\s*_`#>]*review\s*[:：]?\s*[*_`]*\s*(pass|issues)\b", 
 
 
 ISSUE_CHARS, ISSUE_FULL_CHARS, MAX_ISSUES = 300, 1500, 8   # the lead's short form; what a fix round is handed
-_TAG_SPLIT = re.compile(r"\n(?=[\s*_`>-]*\[(?:must|note)\])", re.I)
+_LEAD = r"[\s*_`>#•+-]*(?:\d+[.)][\s*_`]*)?"           # what a list or bold type puts before a tag: "- **[must]**"
+_TAG_SPLIT = re.compile(rf"\n(?={_LEAD}\[(?:must|note)\])", re.I)
+_TAG = re.compile(rf"^(?P<lead>{_LEAD})\[(?P<tag>must|note)\]", re.I)
+
+
+def _tagged(x: str) -> str:
+    """An item whose tag is written as a bullet, numbered or bold, with the tag first and bare; others as they are."""
+    m = _TAG.match(x)
+    if not m or not m["lead"].strip():
+        return x.lstrip() if m else x
+    marks = "".join(set(m["lead"]) & set("*_`"))             # the closing half of "**[must]**"
+    rest = x[m.end():]
+    return f"[{m['tag'].lower()}]" + (rest.lstrip(marks) if marks else rest)
+
+
+def _items(items: list[str], decided: bool) -> tuple[str | None, list[str]]:
+    """The listed items, one per tag, each tag first (#1392): so a [must] counts wherever its line starts. A
+    `REVIEW: ...` line among them is taken off; it gives the verdict only when the summary names none."""
+    hint, out = None, []
+    for x in items:
+        named, parts = _verdict_in_item([x])
+        if named is None and not _tagged(x).lower().startswith("[must]"):       # a [must] keeps its own lines
+            parts = [y.strip() for y in _TAG_SPLIT.split(x) if y.strip()]
+        parts = [_tagged(y) for y in parts]
+        if decided and named == "pass":                      # "REVIEW: pass — fine": a remark, not a problem
+            parts = [y if _TAG.match(y) else f"[note] {y}" for y in parts]
+        hint = hint or named
+        out += parts
+    return hint, out
 
 
 def _verdict_in_item(items: list[str]) -> tuple[str | None, list[str]]:
     """An answer whose `REVIEW: ...` line landed in open_questions instead of the summary (round 5, r5f:1: the first
     item began "REVIEW: issues" followed by a [must], and the review was read as unclear). Returns the verdict that
     line names (None: no item starts with one) and the items with that line taken off, an item holding several
-    tagged lines split into one per tag. Used only when the summary itself names no verdict."""
+    tagged lines split into one per tag."""
     hint, out = None, []
     for x in items:
         m = _PREFIX.match(x)
@@ -900,10 +928,7 @@ def verdict(result: dict | None) -> dict:
     s = (r.get("summary") or "").strip()
     m = _PREFIX.match(s)
     v = m.group(1).lower() if m else "unclear"
-    full = [str(x) for x in (r.get("open_questions") or [])]
-    hint = None
-    if v == "unclear":
-        hint, full = _verdict_in_item(full)
+    hint, full = _items([str(x) for x in (r.get("open_questions") or [])], decided=v != "unclear")
     full = ["[note]" + x.lstrip()[len("[must]"):] if _OUT_OF_SCOPE.match(x) else x for x in full]
     full = [x[:ISSUE_FULL_CHARS] for x in full]
     must_full = [x for x in full if x.lstrip().lower().startswith("[must]")]
@@ -922,8 +947,7 @@ def verdict(result: dict | None) -> dict:
         v, lenient = "pass", True                        # the only item was "REVIEW: pass"
     picked = must_full or full
     if v == "issues" and not must_full and len(non_notes) < len(full):
-        # A note cannot clear an untagged problem. A standalone REVIEW line is not a problem (#154).
-        picked = [x for x in non_notes if not _PREFIX.fullmatch(x.strip())]
+        picked = non_notes                               # a note cannot clear an untagged problem
         if not picked:
             v = "pass"
     picked = [] if v == "pass" else picked[:MAX_ISSUES]
