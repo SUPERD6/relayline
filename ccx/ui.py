@@ -2941,13 +2941,18 @@ def seed_run_visibility(p: Paths, run_ids: list[str] | None = None) -> None:
 
 
 # ------------------------------------------------------------------ the server
-def _static(name: str, *, classic: bool = False) -> bytes:
+def _static(name: str) -> bytes:
     raw = (STATIC / name).read_bytes()
-    if classic and name == "strings.json":
-        # Each agent-only key occupies its own line before the original keys. Keep the ordinary
-        # page and exports byte-identical, including the checkout's line endings and spacing.
-        raw = re.sub(rb'(?m)^    "af_[^\n]*\n', b'', raw)
     return _lead_strings(raw) if name == "strings.json" else raw
+
+
+def _agent_strings() -> bytes:
+    """The desktop agent view's table (#1356): the overview's strings plus agent-strings.json, which holds only its
+    own af_ keys, so strings.json and everything served from it stay exactly as they are."""
+    strings = json.loads(_static("strings.json"))
+    for lang, words in json.loads(_static("agent-strings.json")).items():
+        strings[lang].update(words)
+    return json.dumps(strings, ensure_ascii=False).encode("utf-8")
 
 
 def _lead_strings(raw: bytes) -> bytes:
@@ -2997,6 +3002,7 @@ class UI:
         self.judged: dict[str, tuple] = {}        # run id -> (run record's mtime/size, judge())
         self.reader = Reader(p)
         self.lock = threading.Lock()
+        self.settings_lock = threading.Lock()      # #1356: the agent-mode switch, apart from self.lock
         self.pending: dict[str, dict] = {}
         self.says: dict[str, dict] = {}            # I1: prepared replies, by nonce
         self.chats: dict[str, dict] = {}           # P2-11: separate 60-second nonce namespace
@@ -3056,13 +3062,13 @@ class UI:
                         return self._send(404, b'{"error":"not found"}')
                 if path == "/settings" or (path in ("/", "/index.html") and ui.agent_settings()["enabled"]):
                     return self._send(200, _static("agent.html"), TYPES["index.html"])
-                if path == "/agent-strings.json" or (path == "/strings.json" and ui.agent_settings()["enabled"]):
-                    return self._send(200, _static("strings.json"), TYPES["strings.json"])
+                if path == "/agent-strings.json":
+                    return self._send(200, _agent_strings(), TYPES["strings.json"])
                 name = {"/": "index.html"}.get(path, path.lstrip("/"))
                 if re.fullmatch(r"/runs(?:/[A-Za-z0-9_-]{1,64})?/?", path):
                     name = "index.html"
                 if name in TYPES:
-                    return self._send(200, _static(name, classic=True), TYPES[name])
+                    return self._send(200, _static(name), TYPES[name])
                 if not path.startswith("/api/"):
                     return self._send(404, b'{"error":"not found"}')
                 if not self._token_ok():
@@ -3275,7 +3281,7 @@ class UI:
                     body = self._body(128)
                     if set(body) != {"enabled"} or not isinstance(body["enabled"], bool):
                         return self._send(400, b'{"error":"bad_request"}')
-                    with ui.lock:
+                    with ui.settings_lock:
                         set_setting(ui.p, "ui.agent_friendly", "on" if body["enabled"] else "off")
                     return self._send(200, json.dumps(body).encode())
                 except (OSError, ValueError, TypeError):
@@ -3647,9 +3653,14 @@ class UI:
         return out
 
     def agent_settings(self) -> dict:
-        """Read the switch on navigation so a settings change never replaces an open page."""
-        with self.lock:
-            cfg = load_config(self.p)
+        """Read the switch on navigation so a settings change never replaces an open page. Not under self.lock,
+        which /api/data holds while it collects. A config file that cannot be read or parsed (TOMLDecodeError is a
+        ValueError) counts as off, so the ordinary home page still opens."""
+        try:
+            with self.settings_lock:
+                cfg = load_config(self.p)
+        except (OSError, ValueError):
+            return {"enabled": False, "lang": None}
         return {"enabled": (cfg.get("ui") or {}).get("agent_friendly") is True, "lang": ui_lang(cfg)}
 
     def beat(self, now: float | None = None, hidden: bool = False) -> None:
@@ -3705,7 +3716,7 @@ def export(p: Paths, out: Path, project: Path | None = None, days: float = 7) ->
     page = _static("index.html").decode("utf-8")
     css = _static("app.css").decode("utf-8")
     js = _static("app.js").decode("utf-8")
-    strings = _static("strings.json", classic=True).decode("utf-8")
+    strings = _static("strings.json").decode("utf-8")
 
     def inline_json(obj_text: str) -> str:      # nothing in the data can close the script element
         return obj_text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")

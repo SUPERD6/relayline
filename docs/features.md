@@ -22,7 +22,8 @@ In the middle, select a project, describe a read-only task and choose **Send thi
 The receipt stays in place until the next action. A step number identifies a preview, and a run ID
 identifies a launched command. Launch alone does not establish delegation or success.
 Choose **Refresh tasks and progress** at the bottom to update the cards and discard the preview.
-The page never moves tasks automatically. Runs at `/runs`, static exports and `--workbench` keep their own views.
+The page never moves tasks automatically. A part whose data cannot be read says so on its own; the other parts
+and the refresh button keep working. Runs at `/runs`, static exports and `--workbench` keep their own views.
 No desktop agent has been tested live. ccx does not read the screen or drive the keyboard or mouse.
 
 ## See delegated work
