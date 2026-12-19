@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 
-from .memory import loads_line, log_lines, read_log_text
+from .memory import collect_lines, loads_line, log_lines, read_log_text
 from .config import loads_deep_safe
 
 WINDOW_MIN = {"five_hour": 300, "seven_day": 10080}
@@ -41,14 +43,25 @@ def reading_scope():
             _READINGS.reset(token)
 
 
-def _readings(p, agent: str, *, write_cache: bool = True) -> list[dict]:
+@dataclass
+class _Source:
+    bad_lines: int = 0
+    unreadable: bool = False
+
+
+def _readings(p, agent: str, *, write_cache: bool = True, sources: dict | None = None) -> list[dict]:
     cache, key = _READINGS.get(), (p.state, agent)
     if cache is not None and key in cache:
-        return cache[key]
-    rows = (codex_readings(p=p, write_cache=write_cache) if agent == "codex" else claude_readings(p)
-            if agent == "claude" else [])    # each reads its own way; another tool has none kept here (#1199)
-    if cache is not None:
-        cache[key] = rows
+        rows, source = cache[key]
+    else:
+        source = _Source()
+        rows = (codex_readings(p=p, write_cache=write_cache, _source=source) if agent == "codex" else
+                claude_readings(p, _source=source) if agent == "claude" else [])
+        if cache is not None:
+            cache[key] = rows, source
+    if sources is not None:
+        state = "unreadable" if source.unreadable else "ok" if rows else "empty"
+        sources[agent] = {"state": state, "bad_lines": source.bad_lines}
     return rows
 
 
@@ -56,11 +69,24 @@ def _file(p) -> Path:
     return p.state / "quota.jsonl"
 
 
+def _finite(value) -> bool:
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:      # JSON integers can exceed the float range
+        return False
+
+
+def _valid_reading(r) -> bool:
+    return (isinstance(r, dict) and isinstance(r.get("window"), str)
+            and _finite(r.get("ts")) and _finite(r.get("used"))
+            and (r.get("resets_at") is None or _finite(r["resets_at"])))
+
+
 def _utilization(w) -> float | None:
-    """A window's utilization as a finite float, or None when it has no usable reading (missing, null, a boolean,
-    text that is not a number, a list, an object, inf, NaN, an integer too big for a float): that window is
-    skipped (#1115)."""
-    u = w.get("utilization") if isinstance(w, dict) else None
+    """A Claude window's utilization as a finite float, or None for a bad reading or reset (#1115, #1399)."""
+    if not isinstance(w, dict) or (w.get("resetsAt") is not None and not _finite(w["resetsAt"])):
+        return None
+    u = w.get("utilization")
     if u is None or isinstance(u, bool):
         return None
     try:
@@ -106,24 +132,36 @@ def save_claude(p, events: list[dict]) -> int:
                 fh.write(json.dumps(r) + "\n")
         cache = _READINGS.get()
         if cache is not None and (p.state, "claude") in cache:
-            cache[p.state, "claude"] = cache[p.state, "claude"] + out
+            rows, source = cache[p.state, "claude"]
+            if source.unreadable:
+                del cache[p.state, "claude"]
+            else:
+                cache[p.state, "claude"] = rows + out, source
     return len(out)
 
 
-def claude_readings(p, days: float = 8) -> list[dict]:
+def claude_readings(p, days: float = 8, *, _source: _Source | None = None) -> list[dict]:
     since = time.time() - days * 86400
-    try:
-        lines = log_lines(read_log_text(_file(p)))
-    except OSError:
-        return []
     out = []
-    for line in lines:
-        try:
-            r = loads_line(line)
-        except ValueError:
-            continue
-        if (r.get("ts") or 0) >= since:
+
+    def collect(r):
+        if not _valid_reading(r):
+            return False
+        if r["ts"] >= since:
             out.append(r)
+        return True
+
+    try:
+        with _file(p).open(encoding="utf-8", errors="surrogateescape") as lines:
+            bad = collect_lines(lines, collect)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        if _source is not None:
+            _source.unreadable = True
+        return []
+    if _source is not None:
+        _source.bad_lines = bad
     return out
 
 
@@ -133,12 +171,10 @@ MORE_FILES = 5             # ... and when none of them has a quota line, up to t
 SAMPLE_BYTES = 32 * 1024
 
 
-def _tail_readings(f: Path) -> list[dict]:
+def _sample_lines(f: Path):
     """Quota readings in the last TAIL_BYTES of one Codex session file, plus small pieces further back at twice the
     distance each time (128 KB, 256 KB, ... from the end, and the start): a session open for days keeps readings
     from every age, which the pace over RATE_HOURS needs. Only lines with rate_limits are parsed."""
-    from .usage import _ts
-    lines = []
     with open(f, "rb") as fh:
         fh.seek(0, 2)
         size = fh.tell()
@@ -149,32 +185,59 @@ def _tail_readings(f: Path) -> list[dict]:
             back *= 2
         if size > TAIL_BYTES:
             spots.append((0, SAMPLE_BYTES))
+        end = size
         for at, n in spots:
-            fh.seek(at)
-            part = log_lines(fh.read(n).decode("utf-8", errors="replace"))
-            lines += part[1:] if at else part        # a piece starts in the middle of a line
+            # Do not count a line twice where samples overlap, or count a cut line as damaged.
+            fh.seek(max(0, at - 1))
+            partial = at and fh.read(1) != b"\n"
+            chunk = fh.read(min(n, end - at))
+            if at + len(chunk) < size:
+                chunk = chunk[:chunk.rfind(b"\n") + 1]
+            end = at + (chunk.find(b"\n") + 1 if partial else 0)
+            part = log_lines(chunk.decode("utf-8", errors="surrogateescape"))
+            yield from (part[1:] if partial else part)
+
+
+def _tail_readings(f: Path, *, _source: _Source | None = None) -> list[dict]:
+    from .usage import _ts
     out = []
-    for line in lines:
-        if '"rate_limits"' not in line:
-            continue
+
+    def collect(e):
+        payload = e.get("payload") if isinstance(e, dict) else None
+        if not isinstance(payload, dict):
+            return False
+        rl = payload.get("rate_limits")
+        if rl is None:                     # token_count without a quota snapshot
+            return True
+        if not isinstance(rl, dict) or not isinstance(e.get("timestamp"), str):
+            return False
         try:
-            e = loads_deep_safe(line)
-        except ValueError:
-            continue
-        if not isinstance(e, dict):         # valid JSON but not an event (#1019)
-            continue
-        t = _ts(e.get("timestamp"))
-        rl = (e.get("payload") or {}).get("rate_limits") or {}
+            t = _ts(e["timestamp"])
+        except (OverflowError, OSError):
+            return False
+        if t is None:
+            return False
+        valid = True
         for win in ("primary", "secondary"):
-            w = rl.get(win) or {}
-            if t is not None and w.get("used_percent") is not None:
-                out.append({"ts": t, "agent": "codex", "window": win, "used": w["used_percent"] / 100,
-                            "resets_at": w.get("resets_at"), "window_minutes": w.get("window_minutes")})
+            w = rl.get(win)
+            if w is None:                  # this plan may have only one window
+                continue
+            if (not isinstance(w, dict) or not _finite(w.get("used_percent"))
+                    or (w.get("resets_at") is not None and not _finite(w["resets_at"]))):
+                valid = False
+                continue
+            out.append({"ts": t, "agent": "codex", "window": win, "used": w["used_percent"] / 100,
+                        "resets_at": w.get("resets_at"), "window_minutes": w.get("window_minutes")})
+        return valid
+
+    bad = collect_lines((line for line in _sample_lines(f) if '"rate_limits"' in line), collect)
+    if _source is not None:
+        _source.bad_lines = bad
     return out
 
 
 def codex_readings(days: float = 8, p=None, home: Path | None = None, now: float | None = None,
-                   *, write_cache: bool = True) -> list[dict]:
+                   *, write_cache: bool = True, _source: _Source | None = None) -> list[dict]:
     """Codex's quota readings, read only from the end of its newest session files (seconds -> milliseconds: a week
     of logs was read whole before, 9.65 of `ccx route`'s 10 s, PR #30). With a hub `p`, each file's readings are
     kept by (path, mtime, size) in <hub>/ccx/codex-quota-cache.json, so a later call re-reads only changed files.
@@ -182,14 +245,33 @@ def codex_readings(days: float = 8, p=None, home: Path | None = None, now: float
     from .config import codex_home
     now = now or time.time()
     files = []
-    from .usage import codex_rollouts
-    for f in codex_rollouts(home or codex_home()):
+    from .usage import CODEX_DIRS, codex_rollouts
+    source = _source or _Source()
+    skipped = []
+    home = Path(home) if home else codex_home()
+    rollouts = codex_rollouts(home, skipped=skipped)
+    if not rollouts:
+        # usage.walk reports skipped subdirectories only. Check for an unreadable root, too.
+        for name in CODEX_DIRS:
+            try:
+                with os.scandir(home / name):
+                    pass
+            except FileNotFoundError:
+                continue
+            except OSError:
+                source.unreadable = True
+    for f in rollouts:
         try:
             st = f.stat()
+        except FileNotFoundError:
+            continue
         except OSError:
+            source.unreadable = True
             continue
         if st.st_mtime >= now - days * 86400:
             files.append((st.st_mtime, st.st_size, f))
+    if any(reason != "files gone" for _, reason in skipped):
+        source.unreadable = True
     files.sort(reverse=True)
     cf = p.state / "codex-quota-cache.json" if p is not None else None
     try:
@@ -206,14 +288,23 @@ def codex_readings(days: float = 8, p=None, home: Path | None = None, now: float
                 break
             extra += 1                     # nothing recent says anything: look a little further back
         hit = cache.get(str(f))
-        if isinstance(hit, list) and len(hit) == 3 and hit[0] == mtime and hit[1] == size and isinstance(hit[2], list):
-            rs = hit[2]
+        # Re-read old cache entries once: they predate validation and have no damaged-line count.
+        if (isinstance(hit, list) and len(hit) == 4 and hit[0] == mtime and hit[1] == size
+                and isinstance(hit[2], list) and all(map(_valid_reading, hit[2]))
+                and type(hit[3]) is int and hit[3] >= 0):
+            rs, bad = hit[2:]
         else:
+            sample = _Source()
             try:
-                rs = _tail_readings(f)
-            except OSError:
+                rs = _tail_readings(f, _source=sample)
+            except FileNotFoundError:
                 continue
-        new_cache[str(f)] = [mtime, size, rs]
+            except OSError:
+                source.unreadable = True
+                continue
+            bad = sample.bad_lines
+        source.bad_lines += bad
+        new_cache[str(f)] = [mtime, size, rs, bad]
         out += rs
     if write_cache and cf and new_cache != cache:
         try:
@@ -221,13 +312,14 @@ def codex_readings(days: float = 8, p=None, home: Path | None = None, now: float
             cf.write_text(json.dumps(new_cache), encoding="utf-8")
         except OSError:
             pass
-    return [r for r in out if r["ts"] >= now - days * 86400]
+    return [] if source.unreadable else [r for r in out if r["ts"] >= now - days * 86400]
 
 
 def pace(readings: list[dict], now: float | None = None) -> dict:
     """window -> {used, projected, resets_at, hours_left, per_day, note}."""
     now = now or time.time()
     out = {}
+    readings = [r for r in readings if _valid_reading(r)]
     for win in sorted({r["window"] for r in readings}):
         rs = sorted((r for r in readings if r["window"] == win), key=lambda r: r["ts"])
         last = rs[-1]
@@ -248,11 +340,15 @@ def pace(readings: list[dict], now: float | None = None) -> dict:
         hours_left = max(0.0, (reset - now) / 3600) if reset else None
         recent = [r for r in cur if r["ts"] >= last["ts"] - RATE_HOURS * 3600]
         span = (last["ts"] - recent[0]["ts"]) / 3600 if recent else 0
+        try:
+            read_at = time.strftime("%Y-%m-%d %H:%M", time.localtime(last["ts"]))
+        except (OverflowError, OSError, ValueError):    # finite but outside the platform calendar
+            read_at = None
         row = {"used": round(last["used"], 3), "resets_at": reset,
                "hours_left": round(hours_left, 1) if hours_left is not None else None,
                "reading_age_min": round((now - last["ts"]) / 60),
                "freshness": freshness,
-               "read_at": time.strftime("%Y-%m-%d %H:%M", time.localtime(last["ts"]))}   # when the reading was taken
+               "read_at": read_at}
         if span >= MIN_SPAN_HOURS and hours_left is not None:
             per_h = max(0.0, (last["used"] - recent[0]["used"]) / span)
             row.update(per_day=round(per_h * 24, 3), projected=round(last["used"] + per_h * hours_left, 3))
@@ -266,12 +362,13 @@ def pace(readings: list[dict], now: float | None = None) -> dict:
 
 def pressure(p, given: dict | None = None, *, write_cache: bool = True) -> dict:
     """agent -> projected share of its tightest window by its reset (what the total cost prices quota with).
-    Explicit values (--quota claude=0.8) win; else Codex from its logs and Claude from kept readings."""
+    Explicit values (--quota claude=0.8) win; else Codex from its logs and Claude from kept readings.
+    sources describes the disk readings only. Codex counts bad quota lines in the sampled ranges."""
     from .agents import quota_readers
     q = dict(given or {})
-    detail = {}
+    detail, sources = {}, {}
     for agent in quota_readers():           # every tool whose quota ccx reads (adapter `quota_readable`, #1199)
-        readings = _readings(p, agent, write_cache=write_cache)
+        readings = _readings(p, agent, write_cache=write_cache, sources=sources)
         if not readings:
             continue
         pc = pace(readings)
@@ -279,7 +376,7 @@ def pressure(p, given: dict | None = None, *, write_cache: bool = True) -> dict:
             detail[agent] = pc
             if agent not in q and any(w.get("used") is not None for w in pc.values()):
                 q[agent] = max(w["projected"] for w in pc.values())
-    return {"quota": q, "pace": detail,
+    return {"quota": q, "pace": detail, "sources": sources,
             "freshness": {ag: min((w["freshness"] for w in detail.get(ag, {}).values()), default=None)
                           for ag in refresh_order()}}
 
