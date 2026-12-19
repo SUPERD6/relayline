@@ -151,7 +151,7 @@ def _dsh_pending(pend: Path) -> dict | None:
     except FileNotFoundError:
         return None
     except (OSError, ValueError, RecursionError) as e:
-        raise ValueError(f"could not read {pend}: {e}") from e
+        raise ValueError(f"could not read {pend}: {e} (left as it is: fix or move it, then try again)") from e
 
 
 def dsh_mark(sid: str, archived: bool) -> tuple[bool, str]:
@@ -199,7 +199,7 @@ def dsh_flush() -> str:
     except FileNotFoundError:
         return ""
     except OSError as e:
-        return f"could not read {pend}: {e}"
+        return f"could not read {pend}: {e} (left as it is: fix or move it, then try again)"
     if dsh_desktop_open():
         return ""
     try:

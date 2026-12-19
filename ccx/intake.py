@@ -52,7 +52,7 @@ def load(p) -> dict:
     except FileNotFoundError:
         st = {}
     except (OSError, ValueError, RecursionError) as e:
-        raise ValueError(f"could not read {f}: {e}") from e
+        raise ValueError(f"could not read {f}: {e} (left as it is: fix or move it, then try again)") from e
     st.setdefault("issues", {})
     st.setdefault("ignored", [])
     return st

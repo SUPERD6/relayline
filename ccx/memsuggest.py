@@ -72,7 +72,7 @@ def load(p: Paths, *, now: float | None = None) -> list[dict]:
     except FileNotFoundError:
         return []
     except (OSError, ValueError, RecursionError) as e:
-        raise ValueError(f"could not read {f}: {e}") from e
+        raise ValueError(f"could not read {f}: {e} (left as it is: fix or move it, then try again)") from e
     days = load_config(p).get("memory", {}).get("suggest_expire_days", 14)
     if type(days) is not int or days < 0:
         _warn_once("memory.suggest_expire_days must be a non-negative integer (0 = never expire); using default 14")

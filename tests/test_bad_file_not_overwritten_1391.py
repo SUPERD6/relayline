@@ -113,3 +113,4 @@ def test_failed_replacement_leaves_originals(tmp_path, queue, monkeypatch):
     ok, message = archive.dsh_mark("new", True)
     assert not ok and "replace failed" in message
     assert (suggestions.read_bytes(), pend.read_bytes()) == before
+    assert not list(suggestions.parent.glob("*.tmp")) and not list(pend.parent.glob("*.tmp"))
