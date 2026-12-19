@@ -418,8 +418,8 @@ def _tops_from(text: str) -> list[Path]:
 def plain_l0(p, cfg, cwd) -> dict | None:
     """The autonomy info of a run that named no project and no --autonomy, when its level is L0; else None. The
     catalog entry is the first one found for the folder, its project root, its git top or its main checkout; the
-    .ccx/autonomy.toml of each of those counts, the strictest wins (a project file only ever lowers the level). A
-    project around this one counts too, although its queue and memory are not used here (#1425)."""
+    .ccx/autonomy.toml of each of those counts, the strictest wins (a project file only ever lowers the level). An L0
+    set for a folder around this one counts too, although its queue and memory are not used here (#1425)."""
     from .. import autonomy, project
     start = Path(cwd).resolve()                # an absolute path: a relative --cwd is never taken for a project name
     found, tops = project.find_root(start), _git_tops(start)
@@ -429,29 +429,43 @@ def plain_l0(p, cfg, cwd) -> dict | None:
         if k not in seen:
             seen.add(k)
             cands.append(c)
-
-    def entry_of(c: Path) -> dict | None:
-        try:
-            return autonomy._entry(p, str(c))
-        except Exception:
-            return None
     entry = None
     for c in cands:
-        entry = entry_of(c)
+        try:
+            entry = autonomy._entry(p, str(c))
+        except Exception:
+            entry = None
         if entry:
             if entry.get("path") and os.path.normcase(str(entry["path"])) not in seen:
                 cands.append(Path(entry["path"]))      # found by another name or path (also_at): its own folder too
             break
     name = entry["name"] if entry else None
-    home = os.path.normcase(str(Path.home().resolve()))             # ~/.ccx is ccx's own settings, not a project
-    around = []
-    for d in dict.fromkeys(d for c in (start, *tops) for d in c.parents):
-        around += [d, *(_git_tops(d) if (d / ".git").is_file() else [])]       # a linked worktree: its main checkout
-    around = [d for d in dict.fromkeys(around) if os.path.normcase(str(d)) not in seen | {home}]
-    for c, n in [(c, name) for c in cands] + [(d, (entry_of(d) or {}).get("name")) for d in around]:
-        info = autonomy.level_for({"name": n, "path": str(c)}, p, cfg)
+    for c in cands:
+        info = autonomy.level_for({"name": name, "path": str(c)}, p, cfg)
         if info["level"] == "L0":
             return info
+    return _l0_around(p, cfg, [start, *tops], seen)
+
+
+def _l0_around(p, cfg, inside: list[Path], seen: set[str]) -> dict | None:
+    """The L0 that a folder around these sets itself, in its .ccx/autonomy.toml or as a project of the catalog. The
+    default level is no such setting: the project inside may have been given a level of its own."""
+    from .. import autonomy, projects
+    around: dict[str, Path] = {}
+    for d in dict.fromkeys(d for c in inside for d in c.parents):
+        # a linked worktree: its main checkout too
+        for x in [d, *(_git_tops(d) if os.path.isfile(d / ".git") else [])]:
+            around.setdefault(os.path.normcase(str(x)), x)
+    around.pop(os.path.normcase(str(Path.home().resolve())), None)      # ~/.ccx is ccx's own settings, not a project
+    for k, d in around.items():
+        info = autonomy.level_for({"name": None, "path": str(d)}, p, cfg) if k not in seen else {}
+        if info.get("level") == "L0" and info["source"] != "config":
+            return info
+    for e in projects.load(p).get("projects") or []:
+        if any(os.path.normcase(str(x)) in around for x in [e["path"], *(e.get("also_at") or [])]):
+            info = autonomy.level_for({"name": e["name"], "path": None}, p, cfg)
+            if info["level"] == "L0" and info["source"] != "config":
+                return info
     return None
 
 

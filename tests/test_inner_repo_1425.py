@@ -83,23 +83,6 @@ def test_a_git_dir_that_lies_elsewhere_and_a_bare_repository(tmp_path, outer):
     assert project.find_root(outer / "bare") is None
 
 
-def test_one_queue_for_the_checkout_whichever_subfolder_adds(tmp_path, outer):
-    env, inner = run_env(tmp_path), repo(outer / "inner")
-    (inner / "src").mkdir()
-    queue_one(env, inner / "src")
-    assert queue_files(inner) and not queue_files(inner / "src")
-
-
-def test_a_queue_started_in_a_subfolder_stays_in_use(tmp_path, outer):
-    env, inner = run_env(tmp_path), repo(outer / "inner")
-    old = inner / "old"
-    project.init(old)                                                   # as it was written before: in the subfolder
-    queue_one(env, old)
-    (old / ".ccx" / "context.md").unlink()
-    code, out = run_ccx(env, "q", "--cwd", str(old), "ls", "--long")
-    assert code == 0 and "rename foo" in json.dumps(out), out
-
-
 def test_git_before_2_31_prints_the_unknown_path_format_back(tmp_path, outer, monkeypatch):
     git(outer, "worktree", "add", "-q", str(tmp_path / "wt"))
     (outer / "src").mkdir()
@@ -154,13 +137,6 @@ def l0(d: Path):
     (d / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
 
 
-def test_l0_of_the_subfolder_a_queue_is_run_from_holds(tmp_path):
-    env, top = run_env(tmp_path), repo(tmp_path / "top")
-    l0(top / "src")
-    queue_one(env, top / "src")
-    q_asks_first(env, top / "src")
-
-
 def test_l0_in_the_main_checkout_of_an_outer_worktree_holds(tmp_path, outer):
     env = run_env(tmp_path)
     git(outer, "worktree", "add", "-q", str(tmp_path / "wt"))
@@ -185,3 +161,20 @@ def test_l0_of_an_outer_folder_that_only_the_catalog_knows_holds(tmp_path, monke
     assert plain_l0(p, load_config(p), inner) is None
     autonomy.set_level(p, "L0", "noted")
     assert plain_l0(p, load_config(p), inner)["project"] == "noted"
+
+
+def test_a_level_given_to_the_inner_project_holds_under_a_default_of_l0(tmp_path, outer, monkeypatch):
+    from ccx import autonomy, projects
+    from ccx.commands.delegation import plain_l0
+    from ccx.config import load_config, paths
+    for k, v in run_env(tmp_path).items():
+        monkeypatch.setenv(k, v)
+    p, inner = paths(), repo(outer / "inner")
+    projects.save(p, {"projects": [{"name": d.name, "path": str(d), "aliases": [], "kind": "folder"}
+                                   for d in (outer, inner)]})
+    autonomy.set_level(p, "L0")
+    assert plain_l0(p, load_config(p), inner)["level"] == "L0"
+    autonomy.set_level(p, "L2", "inner")
+    assert plain_l0(p, load_config(p), inner) is None
+    autonomy.set_level(p, "L0", "outer")
+    assert plain_l0(p, load_config(p), inner)["project"] == "outer"

@@ -32,11 +32,7 @@ def _root(a) -> Path:
     root = project.find_root(Path(a.cwd) if getattr(a, "cwd", None) else None)
     if root:
         return root
-    here = Path(getattr(a, "cwd", None) or os.getcwd())
-    if (here / ".ccx" / "queue").is_dir():
-        return here                     # a queue that was started in this folder stays in use
-    from .delegation import _git_tops
-    return next(iter(_git_tops(here)), here)    # one queue for the checkout, whichever subfolder a piece is added from
+    return Path(getattr(a, "cwd", None) or os.getcwd())
 
 
 def cmd_q(a) -> int:
@@ -152,8 +148,7 @@ def cmd_q(a) -> int:
             return 0
         from .delegation import dispatch_grant, dispatch_op, plain_l0
         from .. import autonomy
-        here = Path(a.cwd or os.getcwd())       # may be a subfolder of the queue's: the L0 of either holds
-        info = plain_l0(p, load_config(p), root) or (plain_l0(p, load_config(p), here) if here != root else None)
+        info = plain_l0(p, load_config(p), root)
         approved = a.grant is not None or a.approved
         if a.grant is not None or (info and a.approved):
             op = dispatch_op(a, root)
