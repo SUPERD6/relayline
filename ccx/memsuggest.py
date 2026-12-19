@@ -8,6 +8,7 @@ import difflib
 import json
 import re
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -63,10 +64,15 @@ def _file(p: Paths) -> Path:
 
 def load(p: Paths, *, now: float | None = None) -> list[dict]:
     """Compute expiry in memory only; add/decide persist it with their existing writes, retaining deduplication history."""
+    f = _file(p)
     try:
-        items = json.loads(_file(p).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        items = json.loads(f.read_text(encoding="utf-8"))
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise ValueError("expected a list of suggestions")
+    except FileNotFoundError:
         return []
+    except (OSError, ValueError, RecursionError) as e:
+        raise ValueError(f"could not read {f}: {e}") from e
     days = load_config(p).get("memory", {}).get("suggest_expire_days", 14)
     if type(days) is not int or days < 0:
         _warn_once("memory.suggest_expire_days must be a non-negative integer (0 = never expire); using default 14")
@@ -87,8 +93,15 @@ def load(p: Paths, *, now: float | None = None) -> list[dict]:
 
 
 def _save(p: Paths, items: list[dict]) -> None:
-    _file(p).parent.mkdir(parents=True, exist_ok=True)
-    _file(p).write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+    from .ledger import replace
+    f = _file(p)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_name(f"{f.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+        replace(tmp, f)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _norm(t: str) -> str:

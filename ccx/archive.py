@@ -138,6 +138,22 @@ def _dsh_files() -> tuple[Path, Path]:
     return f, f.with_name(f.name + ".ccx-pending.json")
 
 
+def _dsh_pending(pend: Path) -> dict | None:
+    try:
+        q = json.loads(pend.read_text(encoding="utf-8"))
+        if not isinstance(q, dict) or not any(k in q for k in ("add", "remove")):
+            raise ValueError("expected an archive queue")
+        for key in ("add", "remove"):
+            ids = q.get(key, [])
+            if not isinstance(ids, list) or not all(isinstance(sid, str) for sid in ids):
+                raise ValueError(f"expected a list of session ids for {key}")
+        return q
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError) as e:
+        raise ValueError(f"could not read {pend}: {e}") from e
+
+
 def dsh_mark(sid: str, archived: bool) -> tuple[bool, str]:
     """DeepSeek Harness has no archive command (0.2.1-rc.3). Its desktop app keeps the archived list in
     <DSH_HOME>/storages/workspace.json, global.archivedSessionIds (what its own archiveSession / unarchiveSession
@@ -149,38 +165,57 @@ def dsh_mark(sid: str, archived: bool) -> tuple[bool, str]:
     f, pend = _dsh_files()
     if not f.exists():
         return False, "no desktop workspace file (the desktop app was never opened here)"
-    if dsh_desktop_open():
-        try:
-            q = json.loads(pend.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+    desktop_open = dsh_desktop_open()
+    try:
+        q = _dsh_pending(pend)
+    except ValueError as e:
+        return False, str(e)
+    if desktop_open:
+        from .relay_state import atomic_json
+        if q is None:
             q = {"add": [], "remove": []}
         keep, drop = ("add", "remove") if archived else ("remove", "add")
         q[drop] = [x for x in q.get(drop, []) if x != sid]
         q[keep] = [*[x for x in q.get(keep, []) if x != sid], sid]
         try:
-            pend.write_text(json.dumps(q, indent=1), encoding="utf-8")
+            atomic_json(pend, q)
         except OSError as e:
             return False, f"could not queue it in {pend}: {e}"
         # closing its window is not enough: it stays in the tray, still running (seen 2026-10-25)
         return True, ("queued: the desktop app is running; written once it is quit (closing its window leaves it "
                       "in the tray: quit it there)")
-    dsh_flush()                            # anything still queued from when it was open goes in first
+    if q is not None:                      # anything still queued from when it was open goes in first
+        ok, msg = _apply_pending(pend, q)
+        if not ok:
+            return False, msg
     return _dsh_write({sid} if archived else set(), set() if archived else {sid})
 
 
 def dsh_flush() -> str:
     """Write what was queued while the desktop app was open, if it is closed now. Returns what happened."""
-    f, pend = _dsh_files()
-    if not pend.exists() or dsh_desktop_open():
+    _, pend = _dsh_files()
+    try:
+        pend.stat()  # Skip the desktop process check when there is no queue. Read only after that check.
+    except FileNotFoundError:
+        return ""
+    except OSError as e:
+        return f"could not read {pend}: {e}"
+    if dsh_desktop_open():
         return ""
     try:
-        q = json.loads(pend.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        q = {}
-    ok, msg = _dsh_write(set(q.get("add") or []), set(q.get("remove") or []))
+        q = _dsh_pending(pend)
+    except ValueError as e:
+        return str(e)
+    if q is None:
+        return ""
+    return _apply_pending(pend, q)[1]
+
+
+def _apply_pending(pend: Path, q: dict) -> tuple[bool, str]:
+    ok, msg = _dsh_write(set(q.get("add", [])), set(q.get("remove", [])))
     if ok:
         pend.unlink(missing_ok=True)
-    return msg
+    return ok, msg
 
 
 def _dsh_write(add: set[str], remove: set[str]) -> tuple[bool, str]:
