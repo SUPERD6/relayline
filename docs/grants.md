@@ -38,6 +38,11 @@ a fresh grant.
 ## Limits
 
 Once integrated with a trusted person check, verified actions can resist desktop agents clicking buttons,
-forged text approvals, stale previews and double clicks. The executor must recheck the target under its own
-lock immediately before acting. An agent with terminal access under the same OS account can edit the ledger
+forged text approvals, stale previews and double clicks. Call `consume(id)` while holding the action's own
+lock (merge lock, queue lock), so its target read is the recheck under that lock. Lifetimes are capped at
+one hour.
+
+A damaged ledger line (for example half a line written when the disk was full) refuses every grant
+update and names the line. A person then opens `grants.jsonl`, checks whether that line's action actually
+happened, and removes or repairs the line. An agent with terminal access under the same OS account can edit the ledger
 or code. The module cannot protect against that.

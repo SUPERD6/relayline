@@ -31,7 +31,8 @@ def reader(state_file: Path):
 
 
 def hello(answer):
-    """A fake verifier; in ccx its name is the guard's own constant, never something a caller passes."""
+    """A fake verifier with a fixed name. The guard records that name as the source; nothing in the module
+    stops in-process code from passing another verifier (outside the threat model, see docs/grants.md)."""
     def ask(summary):
         return answer(summary) if callable(answer) else answer
     ask.name = "hello:uvc(fake)"
@@ -477,3 +478,32 @@ def test_module_uses_the_standard_library_only():
         else:
             continue
         assert all(n in allowed for n in names), names
+
+
+def _drafted_row(w) -> dict:
+    gid = w.drafted()
+    return w.rows()[gid]
+
+
+def _line(row: dict) -> bytes:
+    return json.dumps(row).encode("utf-8")
+
+
+@pytest.mark.parametrize("make", [
+    lambda w: _line({"id": w.approved(), "state": "consuming", "hash": "forged"}),       # a later line changes a frozen field
+    lambda w: _line({"id": w.drafted(), "state": "approved", "source": "x"}),             # verified skips verifying
+    lambda w: _line({"id": w.drafted(strength="recorded"), "state": "approved"}),         # approved without a source
+    lambda w: _line({**_drafted_row(w), "id": "inf", "until_wall": float("inf")}),        # a deadline that never ends
+])
+def test_lines_breaking_the_structure_rules_refuse_everything(w, make):
+    line = make(w)
+    with open(w.ledger, "ab") as f:
+        f.write(line + b"\n")
+    refused("ledger_damaged", w.g.draft, **OP, strength="verified")
+    assert w.runs == 0
+
+
+@pytest.mark.parametrize("ttl", [0, -1, grants.MAX_TTL_S + 1, 1.5, True])
+def test_a_lifetime_outside_the_cap_is_refused(w, ttl):
+    refused("bad_ttl", w.g.draft, **OP, strength="verified", ttl_s=ttl)
+    assert not w.ledger.exists() or not w.rows()

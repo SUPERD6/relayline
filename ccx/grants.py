@@ -19,6 +19,7 @@ from . import oslock
 
 VERIFIED = "verified"
 DEFAULT_TTL_S = 120
+MAX_TTL_S = 3600          # no long-lived grants
 MAX_CLOCK_GAP_S = 5
 LOCK_WAIT_S = 2.0
 
@@ -42,8 +43,9 @@ class Clock:
 
 @dataclass
 class Kind:
-    """Trusted handlers for one action. The executor must recheck the target
-    under the action's own lock before making any change.
+    """Trusted handlers for one action. Call `consume()` while holding the action's own lock (merge lock,
+    queue lock): its `read_target` call is then the recheck under that lock. The executor receives only the
+    frozen payload, so the payload must carry everything the action needs (project included).
     """
     read_target: Callable[[dict], dict]
     execute: Callable[[dict], dict]
@@ -180,6 +182,8 @@ class Guard:
             raise Refused("unknown_kind")
         if strength not in STRENGTH:
             raise Refused("unknown_strength")
+        if type(ttl_s) is not int or not 0 < ttl_s <= MAX_TTL_S:
+            raise Refused("bad_ttl")
         # Snapshot mutable inputs before building the preview, hash and ledger entry.
         op = {"kind": kind, "project": project, "executor": executor,
               "payload": json.loads(json.dumps(payload, allow_nan=False))}
@@ -187,6 +191,8 @@ class Guard:
         gid = secrets.token_urlsafe(16)
         summary = " · ".join([kind, project, executor, json.dumps(op["payload"], ensure_ascii=False, sort_keys=True),
                               json.dumps(target, ensure_ascii=False, sort_keys=True)])
+        # until_mono is compared in other processes: time.monotonic() is system-wide since boot on Windows, Linux
+        # and macOS (its zero point is not specified by Python); after a reboot the clock gap refuses the grant.
         row = {"id": gid, "state": "drafted", "op": op, "target": target, "hash": content_hash(op, target),
                "strength": strength, "summary": summary,
                "until_wall": self.clock.wall() + ttl_s, "until_mono": self.clock.mono() + ttl_s}
