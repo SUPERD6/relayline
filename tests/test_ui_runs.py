@@ -885,7 +885,7 @@ class HeadlessBrowser:
         self.err_file.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER to a Chromium executable for headless smoke")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable for headless smoke")
 def test_headless_run_pages_board_and_two_click_demo_composer(tmp_path, monkeypatch):
     from ccx import demo
     base = tmp_path / "browser-demo"
@@ -922,7 +922,7 @@ def test_headless_run_pages_board_and_two_click_demo_composer(tmp_path, monkeypa
         t.join(5)
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for the project-switch regression")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for the project-switch regression")
 def test_headless_project_switch_discards_preview_and_notes_and_route_are_visible(server, monkeypatch, tmp_path):
     srv, p, root = server
     srv.project = None
@@ -972,7 +972,7 @@ def test_headless_project_switch_discards_preview_and_notes_and_route_are_visibl
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for the role draft edit regression")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for the role draft edit regression")
 @pytest.mark.parametrize("command,op", [("ccx say --to codex hello", "say"), ("ccx show run-one", "show")])
 def test_headless_editing_role_draft_restores_command_preview(server, tmp_path, command, op):
     srv, p, root = server
@@ -1002,7 +1002,7 @@ def test_headless_editing_role_draft_restores_command_preview(server, tmp_path, 
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for manual role commands")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for manual role commands")
 @pytest.mark.parametrize("task", ["hello", "123"])
 def test_headless_manual_role_command_uses_command_preview(server, tmp_path, task):
     srv, p, root = server
@@ -1026,7 +1026,7 @@ def test_headless_manual_role_command_uses_command_preview(server, tmp_path, tas
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for multiline role drafts")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for multiline role drafts")
 @pytest.mark.parametrize("action", ["edit", "project"])
 def test_headless_multiline_role_wrapper_survives_edits_and_project_switch(server, tmp_path, action):
     srv, p, root = server
@@ -1064,7 +1064,7 @@ def test_headless_multiline_role_wrapper_survives_edits_and_project_switch(serve
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for quota placeholder states")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for quota placeholder states")
 @pytest.mark.parametrize("phase", ["loading", "error"])
 def test_headless_quota_placeholders_keep_vendors_without_unknown_advice(server, monkeypatch, tmp_path, phase):
     srv, p, _ = server
@@ -1090,7 +1090,7 @@ def test_headless_quota_placeholders_keep_vendors_without_unknown_advice(server,
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for daily quota presentation")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for daily quota presentation")
 def test_headless_daily_quota_localization_and_global_detail_link(server, monkeypatch, tmp_path):
     srv, p, root = server
     put_run(p.hub, "run-one", root, attempts=[], quota_units=1.234567, ts=time.time())
@@ -1117,7 +1117,7 @@ def test_headless_daily_quota_localization_and_global_detail_link(server, monkey
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for the daily role regression")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for the daily role regression")
 def test_headless_daily_role_multiline_mode_switch_and_budget_status(server, tmp_path):
     srv, p, root = server
     srv.demo = True

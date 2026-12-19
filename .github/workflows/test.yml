@@ -125,6 +125,42 @@ jobs:
       - run: python -m pip install pytest
       - run: python -m pytest -q tests/test_zstd_rollouts_904.py tests/test_dsh_frames_994.py -rs
 
+  ui-browser:
+    # #1398: the regular matrix skips headless UI tests when no browser is configured.
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CCX_TEST_REQUIRE_UI_BROWSER: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Find Chrome or Chromium
+        shell: bash
+        run: |
+          browser=$(command -v google-chrome || command -v chromium || command -v chromium-browser) || {
+            echo "Chrome or Chromium not found on PATH" >&2
+            exit 1
+          }
+          echo "CCX_UI_BROWSER=$browser" >> "$GITHUB_ENV"
+          "$browser" --version
+      - run: python -m pip install pytest
+      - run: >-
+          python -m pytest -q -rs tests/test_ui_runs.py tests/test_roles.py tests/test_workbench.py
+          -m CCX_UI_BROWSER --junitxml=ui-browser.xml
+      - name: Check that every browser case ran
+        shell: python
+        run: |
+          import xml.etree.ElementTree as ET
+          cases = ET.parse("ui-browser.xml").findall(".//testcase")
+          skipped = [case.get("name") for case in cases if case.find("skipped") is not None]
+          if skipped or len(cases) < 15:
+              raise SystemExit(f"Expected at least 15 browser cases, got {len(cases)}, skipped {skipped}")
+          print(f"{len(cases)} passed, 0 skipped")
+
   package:
     # build the wheel, install it into a clean venv outside the source tree, run the installed ccx
     needs: plan
@@ -207,10 +243,10 @@ jobs:
     # cancelled; a skipped required check would count as passed. `readguard-exec` only runs when a pull request touches
     # the read guard, its tests or this file: then it must have succeeded, skipped (it did not run) does not block.
     if: always()
-    needs: [plan, test, zstd-node, package, walkthrough-linux, readguard-exec]
+    needs: [plan, test, zstd-node, ui-browser, package, walkthrough-linux, readguard-exec]
     runs-on: ubuntu-latest
     steps:
       - shell: bash
         run: |
-          echo "plan=${{ needs.plan.result }} test=${{ needs.test.result }} zstd-node=${{ needs.zstd-node.result }} package=${{ needs.package.result }} walkthrough-linux=${{ needs.walkthrough-linux.result }} readguard-exec=${{ needs.readguard-exec.result }}"
-          [ "${{ needs.plan.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && [ "${{ needs.zstd-node.result }}" = success ] && [ "${{ needs.package.result }}" = success ] && [ "${{ needs.walkthrough-linux.result }}" = success ] && { [ "${{ needs.readguard-exec.result }}" = success ] || [ "${{ needs.readguard-exec.result }}" = skipped ]; }
+          echo "plan=${{ needs.plan.result }} test=${{ needs.test.result }} zstd-node=${{ needs.zstd-node.result }} ui-browser=${{ needs.ui-browser.result }} package=${{ needs.package.result }} walkthrough-linux=${{ needs.walkthrough-linux.result }} readguard-exec=${{ needs.readguard-exec.result }}"
+          [ "${{ needs.plan.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && [ "${{ needs.zstd-node.result }}" = success ] && [ "${{ needs.ui-browser.result }}" = success ] && [ "${{ needs.package.result }}" = success ] && [ "${{ needs.walkthrough-linux.result }}" = success ] && { [ "${{ needs.readguard-exec.result }}" = success ] || [ "${{ needs.readguard-exec.result }}" = skipped ]; }
