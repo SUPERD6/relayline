@@ -907,24 +907,26 @@ def verdict(result: dict | None) -> dict:
     full = ["[note]" + x.lstrip()[len("[must]"):] if _OUT_OF_SCOPE.match(x) else x for x in full]
     full = [x[:ISSUE_FULL_CHARS] for x in full]
     must_full = [x for x in full if x.lstrip().lower().startswith("[must]")]
-    notes_full = [x for x in full if x not in must_full]
-    must = [x[:ISSUE_CHARS] for x in must_full]
-    notes = [x[:ISSUE_CHARS] for x in notes_full]
+    non_notes = [x for x in full if not x.lstrip().lower().startswith("[note]")]
     lenient = False
-    if v == "unclear" and full:
-        # no `REVIEW: ...` line (e.g. the summary written in another language, round 2 of the seven-cores A/B:
-        # haiku named the real bug as [must] and the run was left unfixed): the tagged items still say it
-        if must:
-            v, lenient = "issues", True
-        elif all(x.lstrip().lower().startswith("[note]") for x in notes):
+    if must_full:
+        # A tagged problem takes precedence even over an explicit REVIEW: pass (#1392).
+        lenient = v == "unclear"
+        v = "issues"
+    elif v == "unclear" and full:
+        if not non_notes:
             v, lenient = "pass", True
         elif hint == "issues":
             v, lenient = "issues", True                  # "REVIEW: issues" in an item, untagged problems after it
     elif v == "unclear" and hint == "pass":
         v, lenient = "pass", True                        # the only item was "REVIEW: pass"
-    if v == "issues" and not must and notes and any(x.lstrip().lower().startswith("[note]") for x in notes):
-        v = "pass"                    # only notes: nothing that makes the change wrong, so no fix round
-    picked = (must_full or ([] if v == "pass" else notes_full))[:MAX_ISSUES]
+    picked = must_full or full
+    if v == "issues" and not must_full and len(non_notes) < len(full):
+        # A note cannot clear an untagged problem. A standalone REVIEW line is not a problem (#154).
+        picked = [x for x in non_notes if not _PREFIX.fullmatch(x.strip())]
+        if not picked:
+            v = "pass"
+    picked = [] if v == "pass" else picked[:MAX_ISSUES]
     out = {"verdict": v, "issues": [x[:ISSUE_CHARS] for x in picked], "summary": s[:400]}
     if any(len(x) > ISSUE_CHARS for x in picked):
         out["issues_full"] = picked
@@ -932,8 +934,8 @@ def verdict(result: dict | None) -> dict:
         out["summary_full"] = s
     if lenient:
         out["format"] = "lenient"
-    if v == "pass" and notes:
-        out["notes"] = notes[:3]
+    if v == "pass" and full:
+        out["notes"] = [x[:ISSUE_CHARS] for x in full[:3]]
     # #1055: a reviewer that did not finish cannot certify, but the problems it already named still count.
     # Applied after lenient parsing: only [note] items can also imply a pass.
     if "status" in r:
