@@ -800,7 +800,7 @@ def add_split(root: Path, parent: dict, pieces: list[dict]) -> list[str]:
         left = Decimal(str(parent["budget_usd"])) - Decimal(str(parent.get("cost_usd") or 0))
         # Rounding every share up to six places could give the children more than the balance.
         per_part = max(Decimal(0), left) / max(1, len(pieces))
-        share = float(per_part.quantize(Decimal("0.000001"), rounding=ROUND_DOWN))
+        share = float(per_part.quantize(Decimal("0.000001"), rounding=ROUND_DOWN) if per_part.is_finite() else per_part)
     for p in pieces:
         deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
         it = add(root, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),

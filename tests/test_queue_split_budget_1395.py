@@ -2,6 +2,8 @@
 import json
 from unittest.mock import patch
 
+import pytest
+
 from ccx import queue as wq
 from ccx.commands import workqueue
 from ccx.config import Paths
@@ -44,3 +46,20 @@ def test_split_does_not_round_up_past_balance(tmp_path):
     parent = wq.add(tmp_path, "job", "inspect job", budget_usd=1)
     parts = split(tmp_path, parent, 0.2, count=3)
     assert sum(p["budget_usd"] for p in parts) <= 0.8
+
+
+@pytest.mark.parametrize("cost", [1, 1.5])
+def test_nothing_left_means_parts_do_not_start(tmp_path, cost):
+    parent = wq.add(tmp_path, "job", "inspect job", budget_usd=1)
+    parts = split(tmp_path, parent, cost)
+    assert [p["budget_usd"] for p in parts] == [0, 0]      # 0 is a spent budget, never "no limit"
+    with patch.object(workqueue, "resolve", return_value=({"to": "codex"}, {})), \
+            patch.object(workqueue, "run", side_effect=AssertionError("started")):
+        workqueue._one(parts[0], tmp_path, "claude", Paths(tmp_path / "hub"), {})
+    assert wq.load(tmp_path)["items"][parts[0]["id"]]["status"] == "blocked"
+
+
+@pytest.mark.parametrize("budget", [None, float("inf")])
+def test_no_limit_stays_no_limit(tmp_path, budget):
+    parent = wq.add(tmp_path, "job", "inspect job", budget_usd=budget)
+    assert [p.get("budget_usd") for p in split(tmp_path, parent, 0.4)] == [budget, budget]
