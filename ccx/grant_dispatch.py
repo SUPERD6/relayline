@@ -132,6 +132,8 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
                 raise ValueError("no ready pieces, check ccx q ls for dependencies and unanswered questions")
         if preview is not None:  # advisory only, not part of the target rechecked at admission
             preview["ready_count"] = ready
+            # `q resume` puts these back to todo and starts them first
+            preview["interrupted_count"] = sum(it["status"] == "doing" for it in pieces.values())
     return dict(order=list(pieces), pieces=pieces, budget_usd=limit, spent_usd=spent)
 
 

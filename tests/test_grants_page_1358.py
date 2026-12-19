@@ -562,8 +562,64 @@ def test_changed_inherited_check_stops_before_merge(page):
     pin = r["target"]
     with mock.patch.object(accept, "planned_check", return_value={"check": "changed"}):
         with pytest.raises(grants.Refused, match="changed"):
-            accept._accept(srv.p, config.load_config(srv.p), root, [item], False, None, True, False, None, pin)
+            accept._accept(srv.p, config.load_config(srv.p), root, [item], False, None, False, False, None, pin)
     assert not (root / "piece.txt").exists()
+
+
+def test_own_check_changed_after_the_preview_refuses_the_real_merge(page):
+    from ccx import plan_check
+    from test_queue_accept import AcceptEnv
+    srv, root, _ = page
+    env = AcceptEnv()
+    env.work, env.hub = root, srv.p.hub
+    env.repo()
+    item = env.piece("deliver", {"piece.txt": "done"})
+    r = preview(srv, ["ccx", "q", "accept", item, "--cwd", str(root)])
+    queue.update(root, item, check="python -V", check_from=plan_check.FLAG)
+    plan_check.mark_typed(srv.p, root, item, "python -V")
+    out = confirm(srv, r)[1]
+    gid, = rows(srv)
+    wait_until(lambda: rows(srv)[gid]["state"] != "approved")
+    assert (rows(srv)[gid]["state"], rows(srv)[gid]["why"]) == ("refused", "changed"), out
+    assert not (root / "piece.txt").exists()
+
+
+def test_preview_counts_interrupted_pieces(page):
+    srv, root, _ = page
+    queue.set_budget(root, 10)
+    queue.add(root, "alpha", "inspect alpha", mode="read", to="codex")
+    queue.update(root, "q1", status="doing")
+    r = preview(srv, ["ccx", "q", "--cwd", str(root), "resume"])
+    assert (r["ready_count"], r["interrupted_count"]) == (0, 1)
+    assert "0 ready, 1 interrupted start again first" in r["summary"]
+
+
+def test_merge_dialog_keeps_the_piece_and_reads_like_words(page):
+    from test_queue_accept import AcceptEnv
+    srv, root, _ = page
+    env = AcceptEnv()
+    env.work, env.hub = root, srv.p.hub
+    env.repo()
+    listed = env.piece("long " * 200, {"one.txt": "1"})
+    queue.update(root, listed, check={"file_exists": "one.txt"}, check_from=None)
+    unlisted = env.piece("second", {"two.txt": "2"})
+    queue.update(root, unlisted, check="surprise --now", check_from=None)
+    r = preview(srv, ["ccx", "q", "accept", listed, unlisted, "--cwd", str(root)])
+    text = r["summary"]
+    assert f"2 pieces: {listed}, {unlisted}" in text and "can write" not in text and "omitted" in text
+    assert f"{listed} check one.txt exists" in text and f"{unlisted} check NOT run" in text
+    assert r["target"]["pieces"][listed]["check"] != "one.txt exists"
+    assert "surprise" in r["target"]["pieces"][unlisted]["check_says"]
+
+
+def test_dialog_shows_no_flags_and_the_worktree_but_no_defaults():
+    op = {"project": "app", "executor": "run", "payload": {
+        "brief": ["task"], "role": "build", "effective_defaults": {"worktree": True}, "explicit": ["--no-worktree", "--role"],
+        "worktree": False, "files": 0, "tier": "auto", "subagents": "auto"}}
+    text = grant_actions._describe(op, {"mode": "write"})
+    assert "--no-worktree" in text and all(x not in text for x in ("--files", "--tier", "--subagents"))
+    op = {"project": "app", "executor": "resume", "payload": {"brief": ["task"], "run_id": "r1"}}
+    assert "works in" in grant_actions._describe(op, {"mode": "write", "cwd": "app/.ccx/wt/r1"})
 
 
 def test_verified_answer_followed_by_lock_failure_does_not_cool_down(page):

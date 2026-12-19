@@ -179,12 +179,13 @@
       add(box, "p", t("af_limit", {limit: target.budget_usd, spent: target.spent_usd}));
     }
     if (r.ready_count != null) add(box, "p", t("af_ready_count", {count: r.ready_count}));
+    if (r.interrupted_count) add(box, "p", t("af_interrupted", {count: r.interrupted_count}));
     if (target.branch) add(box, "p", [target.branch, target.tip].join(" · "));
     if (target.pieces) {
       const list = add(box, "ul");
       for (const id of target.order || Object.keys(target.pieces)) {
         const p = target.pieces[id];
-        const fields = [id, p.title, p.mode, p.to, p.branch, p.head, p.check].filter(Boolean);
+        const fields = [id, p.title, p.mode, p.to, p.branch, p.head, p.check_says || p.check].filter(Boolean);
         add(list, "li", fields.map(field => String(field).replaceAll("·", "•")).join(" · "));
       }
     }

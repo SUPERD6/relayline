@@ -84,7 +84,7 @@ option they work as before. A grant for dispatch or a recorded yes cannot author
 |---|---|---|---|
 | `ccx verify RUN --ok 0\|1` | `verify` | Run record including any verdict | Verdict |
 | `ccx q done ID… --ok 0\|1` | `accept` | Named items, runs being judged and working tree contents | Queue |
-| `ccx q accept ID…` | `merge` | Destination branch and commit, named items, runs, source commits and contents | Merge |
+| `ccx q accept ID…` | `merge` | Destination branch and commit, named items, runs, source commits and contents, each piece's own check | Merge |
 | `ccx undo RUN --apply` | `undo` | Undo snapshot, preview and project working tree | Merge |
 | `ccx q budget USD` | `budget_up` | Current limit, including whether one exists | Queue |
 

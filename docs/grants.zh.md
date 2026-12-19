@@ -75,7 +75,7 @@
 |---|---|---|---|
 | `ccx verify RUN --ok 0\|1` | `verify` | 运行记录，包括已有判断 | 判断锁 |
 | `ccx q done ID… --ok 0\|1` | `accept` | 点名的队列条目、要判断的运行和工作树内容 | 队列锁 |
-| `ccx q accept ID…` | `merge` | 目标分支和提交、点名的条目、运行、来源提交和工作树内容 | 合并锁 |
+| `ccx q accept ID…` | `merge` | 目标分支和提交、点名的条目、运行、来源提交和工作树内容、每块自带的检查 | 合并锁 |
 | `ccx undo RUN --apply` | `undo` | 撤销快照、预演结果和项目工作树 | 合并锁 |
 | `ccx q budget USD` | `budget_up` | 当前上限，包括是否已设置 | 队列锁 |
 

@@ -8,7 +8,8 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import accept, autonomy, grant_dispatch, grants, ledger, oslock, project, queue as wq, unfinished, verdicts, workspace
+from . import (accept, autonomy, grant_dispatch, grants, ledger, oslock, plan_check, project, queue as wq, unfinished,
+               verdicts, workspace)
 from .commands import workqueue
 from .commands.common import _out
 from .config import load_config
@@ -182,9 +183,13 @@ def _prepare(p, op, queue=None):
             cut, _, _ = unfinished.look(p, root, accept._top(root), raw, ref, clear=False)
             for i, item in items.items():
                 if item.get("worktree"):
-                    check = accept.planned_check(p, cfg, root, item, cut, None).get("check")
-                    if check:
-                        pieces[i]["check"] = check
+                    step = accept.planned_check(p, cfg, root, item, cut, None)
+                    if step.get("check"):
+                        pieces[i]["check"] = step["check"]
+                        if step.get("check_spec"):       # a file check runs as an encoded command nobody can read
+                            pieces[i]["check_says"] = plan_check.describe(step["check_spec"])
+                    elif why := step.get("check_not_run") or step.get("check_from"):
+                        pieces[i]["check_says"] = f"NOT run: {why}"
     return target
 
 
@@ -229,7 +234,7 @@ def merge_change(p, root, it, pin, *, check_source=False):
     return None
 
 
-def _describe(op, target, *, ready_count=None):
+def _describe(op, target, *, ready_count=None, interrupted_count=0):
     """Keep the action, scope and cost ahead of free text. The page shows the complete list."""
     cmd, project, args = op["executor"], op["project"], op["payload"]
     if len(project) > 90:
@@ -245,9 +250,12 @@ def _describe(op, target, *, ready_count=None):
         parts.append("protected branch allowed")
     pieces = target.get("pieces", {})
     if pieces:
-        parts.append(f"{len(pieces)} pieces")
+        ids = args.get("ids") or []          # named pieces stay readable when a long title does not fit
+        more = f" and {len(ids) - 12} more" if len(ids) > 12 else ""
+        parts.append(f"{len(pieces)} pieces" + (f": {', '.join(ids[:12])}{more}" if ids else ""))
         if ready_count is not None:
-            parts.append(f"{ready_count} ready")
+            parts.append(f"{ready_count} ready" + (f", {interrupted_count} interrupted start again first"
+                                                  if interrupted_count else ""))
         if "budget_usd" in target:
             parts.append(f"limit ${target['budget_usd']}, spent ${target['spent_usd']}")
     elif cmd in ("run", "resume"):
@@ -265,10 +273,16 @@ def _describe(op, target, *, ready_count=None):
     shown = {"cmd", "q_cmd", "cwd", "explicit", "run_id", "ok", "ids", "into_protected", "usd", "wrong",
              "piece", "mode", "effective_mode", "to", "budget", "max_usd", "brief", "brief_file"}
     priority = ("model", "effort", "tier", "review", "role", "reason", "note", "notes", "check", "effective_defaults")
-    options = [f"{i} check {it['check']}" for i, it in pieces.items() if it.get("check")]
+    # The page says why a check does not run. Here the fact alone must fit.
+    options = [f"{i} check NOT run" for i, it in pieces.items() if it.get("check_says") and not it.get("check")]
+    options += [f"{i} check {it.get('check_says') or it['check']}" for i, it in pieces.items() if it.get("check")]
+    if cmd == "resume" and target.get("cwd") and str(workspace.canonical(target["cwd"])) != op["project"]:
+        options.append(f"works in {target['cwd']}")          # a worktree of the project named above
+    options += [flag for flag in args.get("explicit") or [] if flag.startswith("--no-")]    # over a role's default
+    unset = {"files": 0, "tier": "auto", "subagents": "auto"}
     for key in dict.fromkeys((*priority, *args)):
         value = args.get(key)
-        if key in shown or value is None or value is False or value in ("", [], {}):
+        if key in shown or value is None or value is False or value in ("", [], {}) or unset.get(key) == value:
             continue
         if key == "notes":
             options.extend(f"--note {note}" for note in value)
@@ -287,7 +301,8 @@ def _describe(op, target, *, ready_count=None):
     writes = sum(pieces[i].get("mode") == "write" for i in order)
 
     def omitted(count):
-        return [f"{count} pieces omitted, {writes} can write"] if count else []
+        can = f", {writes} can write" if any("mode" in it for it in pieces.values()) else ""
+        return [f"{count} pieces omitted{can}"] if count else []
 
     skipped = 0
     for option in options:
@@ -320,7 +335,7 @@ def guard(p, *, preview=None) -> grants.Guard:
         preview = {}
 
     def describe_dispatch(op, target):
-        return _describe(op, target, ready_count=preview.get("ready_count"))
+        return _describe(op, target, **preview)
 
     kinds = {k: grants.Kind(read, describe=_describe) for k in KINDS.values()}
     kinds.update({k: grants.Kind(lambda op: grant_dispatch.target(p, op, preview=preview), describe=describe_dispatch)
