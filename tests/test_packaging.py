@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BLOB = "https://github.com/SUPERD6/relayline/blob/main/"
-RAW = "https://raw.githubusercontent.com/SUPERD6/relayline/main/"
+BLOB = "https://github.com/SUPERD6/relayo/blob/main/"
+RAW = "https://raw.githubusercontent.com/SUPERD6/relayo/main/"
 
 
 def link_targets(text: str) -> list[str]:
@@ -64,7 +64,7 @@ class TestPyPIPage(unittest.TestCase):
         with open(ROOT / "pyproject.toml", "rb") as f:
             project = tomllib.load(f)["project"]
         self.assertEqual((project["name"], project["scripts"]["ccx"], project["readme"]),
-                         ("relayline", "ccx.cli:main", "README.md"))
+                         ("relayo", "ccx.cli:main", "README.md"))
         self.assertEqual(project["license"], "MIT")
         self.assertTrue({"Homepage", "Repository", "Issues"} <= set(project["urls"]))
         py = {c.rsplit(" :: ", 1)[-1] for c in project["classifiers"] if c.startswith("Programming Language :: Python :: 3.")}

@@ -138,13 +138,13 @@ def _login_ok(agent: str) -> bool | None:
         return r.returncode == 0 and "not logged in" not in out.lower()
 
 
-PLUGIN_SOURCE = "SUPERD6/relayline"     # the repository is its own marketplace (.claude-plugin/marketplace.json)
+PLUGIN_SOURCE = "SUPERD6/relayo"     # the repository is its own marketplace (.claude-plugin/marketplace.json)
 # The install commands, checked against `claude plugin install --help` (Claude Code 2.1.316) and
 # `codex plugin add|marketplace add --help` (codex-cli 0.164.0 / 0.172.0). Needs the network; no login, no credentials.
 # This is the unpinned form (the repository's default branch): the fallback when the release tag is not there.
 PLUGIN_COMMANDS = {
-    "claude": [["plugin", "install", "relayline", "--marketplace", PLUGIN_SOURCE, "--json"]],
-    "codex": [["plugin", "marketplace", "add", PLUGIN_SOURCE], ["plugin", "add", "relayline@relayline"]],
+    "claude": [["plugin", "install", "relayo", "--marketplace", PLUGIN_SOURCE, "--json"]],
+    "codex": [["plugin", "marketplace", "add", PLUGIN_SOURCE], ["plugin", "add", "relayo@relayo"]],
 }
 # How each tool pins a marketplace to a git ref (checked for real, #686): Claude Code takes `owner/repo#ref` (or `@ref`)
 # in `marketplace add` and in `install --marketplace`; Codex takes `owner/repo@ref` (or `--ref`). Both record the ref.
@@ -205,12 +205,20 @@ def plugin_manual(agent: str, tag: str | None = None) -> list[str]:
     return [f"{agent} " + " ".join(c for c in cmd if c != "--json") for cmd in plugin_commands(agent, tag=tag)]
 
 
-def plugin_switch_manual(agent: str, tag: str) -> list[str]:
-    """Moving an installed plugin to another tag (checked 2026-11-30, #686): both tools refuse to add the relayline
+def plugin_switch_manual(agent: str, tag: str | None, old: str | None = None) -> list[str]:
+    """Moving an installed plugin to another tag (checked 2026-11-30, #686): both tools refuse to add the relayo
     marketplace again from another source, and `plugin update` stays on the pinned tag, so the marketplace is removed
     first. Claude Code: removing it also uninstalls the plugin (and its saved options and data), the install brings it
-    back, 2 commands. Codex: removal keeps the plugin enabled in config.toml, add + plugin add bring it back, 3."""
-    return [f"{agent} plugin marketplace remove relayline", *plugin_manual(agent, tag=tag)]
+    back, 2 commands. Codex: removal keeps the plugin enabled in config.toml, add + plugin add bring it back, 3.
+    `old`: the name it was installed under, when that is the one before the rename (#1384, relayline): its marketplace
+    goes, and in Codex its plugin entry too (`codex plugin remove`, codex-cli 0.177.3), since the new plugin has another
+    name and would leave the old one enabled. `tag` None: the unpinned commands."""
+    from .sync import PLUGIN
+    name = old or PLUGIN
+    first = [f"codex plugin remove {name}@{name}"] if agent == "codex" and name != PLUGIN else []
+    return [*first, f"{agent} plugin marketplace remove {name}",
+            *(plugin_manual(agent, tag=tag) if tag else [f"{agent} " + " ".join(c for c in cmd if c != "--json")
+                                                       for cmd in plugin_commands(agent, pinned=False)])]
 
 
 _RELEASE_REF = r"v\d+\.\d+\.\d+"
@@ -222,16 +230,24 @@ def plugin_pin_note(agent: str, pins: dict | None = None) -> str | None:
     Not pinned: it follows the default branch, how to pin it (optional)."""
     import re
     from . import __version__
-    from .sync import plugin_pins
+    from .sync import PLUGIN, plugin_pins
     pin = (plugin_pins() if pins is None else pins).get(agent)
     if not pin:
         return None
+    name = pin.get("name") or PLUGIN
     if pin.get("missing"):
-        return "\n".join([f"{agent}: the relayline plugin is enabled but its marketplace record is gone (a `{agent} "
-                           "plugin marketplace remove relayline` not followed by the add?), so it cannot be updated "
+        first = [f"codex plugin remove {name}@{name}"] if name != PLUGIN else []
+        return "\n".join([f"{agent}: the {name} plugin is enabled but its marketplace record is gone (a `{agent} "
+                           f"plugin marketplace remove {name}` not followed by the add?), so it cannot be updated "
                            "until the marketplace is added again. To finish, in order:",
-                           *[f"    {c}" for c in plugin_manual(agent)]])
+                           *[f"    {c}" for c in [*first, *plugin_manual(agent)]]])
     tag = release_tag()
+    if name != PLUGIN:
+        # installed before the rename (#1384): it keeps working from the old marketplace (GitHub redirects the old
+        # repository name), but updates come only under the new name
+        return "\n".join([f"{agent}: the plugin is installed under its old name {name}; the project is now {PLUGIN}. "
+                           f"To move it to {PLUGIN}, in order:",
+                           *[f"    {c}" for c in plugin_switch_manual(agent, tag, old=name)]])
     if not tag or pin.get("ref") == tag:
         return None
     ver = f" (version {pin['version']})" if pin.get("version") else ""
@@ -252,7 +268,7 @@ def plugin_pin_note(agent: str, pins: dict | None = None) -> str | None:
 
 
 def _install_plugin(agent: str) -> tuple[str, str]:
-    """-> (error, note). Install pinned to this version's tag; if that fails (no such tag on GitHub, or a relayline
+    """-> (error, note). Install pinned to this version's tag; if that fails (no such tag on GitHub, or a relayo
     marketplace added earlier without a tag, which both tools refuse to re-add from another source), run the unpinned
     commands once and say so in `note`. error is "" on success."""
     pinned, plain = plugin_commands(agent), plugin_commands(agent, pinned=False)
@@ -264,13 +280,13 @@ def _install_plugin(agent: str) -> tuple[str, str]:
         # the plugin installed, but the pinned marketplace add was refused: the marketplace stays as it was (whatever
         # it was: unpinned, or another tag). Only the fact is stated; a same-source repeat is not refused (checked).
         return "", (f"not pinned to {tag} (the pinned marketplace add was refused: {soft}); the marketplace is as it "
-                    f"was before. To pin it, remove it first ({agent} plugin marketplace remove relayline), then "
+                    f"was before. To pin it, remove it first ({agent} plugin marketplace remove relayo), then "
                     "run the commands above") if soft else ""
     err2, _ = _run_plugin_cmds(agent, plain)
     if err2:
         return err2, ""
-    return "", (f"not pinned to {tag} ({err}); installed from the default branch. To pin it, remove the relayline "
-                f"marketplace first ({agent} plugin marketplace remove relayline), then run the commands above")
+    return "", (f"not pinned to {tag} ({err}); installed from the default branch. To pin it, remove the relayo "
+                f"marketplace first ({agent} plugin marketplace remove relayo), then run the commands above")
 
 
 def _run_plugin_cmds(agent: str, cmds: list[list[str]]) -> tuple[str, str]:
@@ -303,7 +319,7 @@ def _run_plugin_cmds(agent: str, cmds: list[list[str]]) -> tuple[str, str]:
 
 
 def install_plugins(w: "Wizard", agents: list[str]) -> None:
-    """Optional, `--advanced` only: install the relayline plugin where `claude` / `codex` is on PATH. It goes over the
+    """Optional, `--advanced` only: install the relayo plugin where `claude` / `codex` is on PATH. It goes over the
     network (git clone from GitHub), so it is never part of the one-question path or --yes. Any failure only prints
     the command to run by hand; setup goes on (wiring with `ccx sync` needs nothing from the marketplace)."""
     from .sync import plugin_tools
@@ -311,7 +327,7 @@ def install_plugins(w: "Wizard", agents: list[str]) -> None:
     todo = [a for a in ("claude", "codex") if a in agents and a not in have]
     for a in ("claude", "codex"):
         if a in have:
-            w.say(f"  {a}: the relayline plugin is already enabled")
+            w.say(f"  {a}: the relayo plugin is already enabled")
             note = plugin_pin_note(a)
             if note:
                 w.say("  " + note.replace("\n", "\n  "))
@@ -319,7 +335,7 @@ def install_plugins(w: "Wizard", agents: list[str]) -> None:
         w.say(f"  the plugin will not be pinned to a tag: {why}")
     if not todo:
         return
-    w.say("  The relayline plugin (skills, and in Claude Code the hooks) can also come from the plugin marketplace:")
+    w.say("  The relayo plugin (skills, and in Claude Code the hooks) can also come from the plugin marketplace:")
     for a in todo:
         for line in plugin_manual(a):
             w.say(f"    {line}")

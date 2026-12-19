@@ -11,7 +11,7 @@ from . import memory
 from .config import Paths, claude_home, codex_home, load_config, worktree_location
 from .runners import bin_argv, find_bin
 from .runners import which as runners_which
-from .sync import BEGIN, PLUGIN, codex_hook_needs_call_operator, plugin_tools
+from .sync import BEGIN, OLD_PLUGIN, PLUGIN, PLUGIN_NAMES, codex_hook_needs_call_operator, plugin_names
 
 
 def _run(argv, timeout=20):
@@ -249,8 +249,19 @@ def codex_plugin(home) -> tuple[str, str] | None:
     return "info", detail
 
 
+def ccx_dist() -> str | None:
+    """The package this ccx was installed from: "relayo", "relayline" (an install made before the rename, #1384), or None
+    when there is none to tell (a plain source checkout). Nothing here raises."""
+    try:
+        from importlib import metadata
+        names = set(metadata.packages_distributions().get("ccx") or [])
+    except Exception:  # noqa: BLE001
+        return None
+    return PLUGIN if PLUGIN in names else OLD_PLUGIN if OLD_PLUGIN in names else None
+
+
 def plugin_copy_versions(homes=None) -> dict[str, str]:
-    """{path: version} of the ccx copies the relayline plugin put under the tools' plugin folders (#661): read from
+    """{path: version} of the ccx copies the relayo plugin (or, before the rename, relayline) put under the tools' plugin folders (#661): read from
     each copy's ccx/__init__.py, found through installed_plugins.json (installPath) or the plugin cache layout.
     Unreadable copies are left out; nothing here raises."""
     import re
@@ -262,7 +273,7 @@ def plugin_copy_versions(homes=None) -> dict[str, str]:
         try:
             data = json.loads((home / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))
             for k, v in ((data.get("plugins") or {}) if isinstance(data, dict) else {}).items():
-                if str(k).startswith("relayline"):
+                if any(str(k).startswith(n + "@") for n in PLUGIN_NAMES):
                     roots += [Path(e["installPath"]) for e in (v if isinstance(v, list) else [v])
                               if isinstance(e, dict) and e.get("installPath")]
         except (OSError, ValueError, AttributeError):
@@ -270,7 +281,7 @@ def plugin_copy_versions(homes=None) -> dict[str, str]:
         if not roots:       # no installPath on record: use the cache layout (old version folders can linger there)
             try:       # keep only the newest folder per marketplace, so a stale old version does not count
                 newest: dict[Path, Path] = {}
-                for c in (home / "plugins" / "cache").glob("*/relayline/*"):
+                for c in [c for n in PLUGIN_NAMES for c in (home / "plugins" / "cache").glob(f"*/{n}/*")]:
                     if c.parent not in newest or c.stat().st_mtime >= newest[c.parent].stat().st_mtime:
                         newest[c.parent] = c
                 roots += list(newest.values())
@@ -317,19 +328,19 @@ def plugin_update_hint(target: str, pins: dict | None = None, checkout: bool = F
     not a release tag (a branch) and no pin at all keep `plugin update`, as before."""
     pinned = {a: p for a, p in sorted((pins or {}).items()) if re.fullmatch(r"v\d+\.\d+\.\d+", str(p.get("ref") or ""))}
     if not pinned:
-        return "Update both together (`pipx upgrade relayline` and `claude plugin update relayline`)"
+        return "Update both together (`pipx upgrade relayo` and `claude plugin update relayo`)"
     from .setup import plugin_switch_manual, tag_problem
     why = tag_problem(target, checkout)
     if why:
-        return ("Update ccx with `pipx upgrade relayline`; " + "; ".join(
+        return ("Update ccx with `pipx upgrade relayo`; " + "; ".join(
             f"the {a} plugin is pinned to {p['ref']}" for a, p in pinned.items())
             + f", and this ccx does not match a release tag ({why}), so no tag to move the plugin to is suggested")
     tag = f"v{target}"
     parts = [f"the {a} plugin is pinned to {p['ref']}, so `{a} plugin update` stays there; to move it to {tag} run, in "
              "order: " + ", then ".join(f"`{c}`" for c in plugin_switch_manual(a, tag)) for a, p in pinned.items()]
     if "claude" in pins and "claude" not in pinned:
-        parts.append("for Claude Code: `claude plugin update relayline`")
-    return "Update both together: `pipx upgrade relayline`, then " + "; ".join(parts)
+        parts.append("for Claude Code: `claude plugin update relayo`")
+    return "Update both together: `pipx upgrade relayo`, then " + "; ".join(parts)
 
 
 def plugin_version_row(running: str, copies: dict[str, str], running_from: str = "",
@@ -370,7 +381,7 @@ def plugin_version_drift(running: str, copies: dict[str, str], running_from: str
 
 
 def plugin_ccx(tools: list[str], which=None) -> tuple[str, str]:
-    """The relayline plugin carries its own copy of ccx: its hooks and Claude Code's Bash tool run that one. A
+    """The relayo plugin carries its own copy of ccx: its hooks and Claude Code's Bash tool run that one. A
     terminal, Codex as the lead and `ccx setup` need ccx installed too; say so when it isn't (the copy the plugin
     puts on the Bash tool's PATH doesn't count)."""
     found = (which or runners_which)("ccx")
@@ -380,7 +391,7 @@ def plugin_ccx(tools: list[str], which=None) -> tuple[str, str]:
     if found and not inside:
         return "ok", f"{where}; ccx itself: {found}"
     return "WARN", (f"{where}, but ccx is not installed on its own: the plugin's hooks and skills run its bundled "
-                    "copy inside the tool only. For your terminal and Codex: `pipx install relayline`, "
+                    "copy inside the tool only. For your terminal and Codex: `pipx install relayo`, "
                     "then `ccx init`")
 
 
@@ -614,15 +625,16 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         has = "mem delta" in json.dumps(json.loads(sj.read_text(encoding="utf-8"))["hooks"]["SessionStart"])
     except Exception:  # noqa: BLE001
         has = False
-    plugged = plugin_tools()
+    names = plugin_names()
+    plugged = set(names)
     if "claude" in plugged:
         add("Claude SessionStart hook", "WARN" if has else "ok",
-            "in settings.json AND in the relayline plugin, so it runs twice: `ccx sync --apply` takes ccx's copy out"
-            if has else "from the relayline plugin")
+            "in settings.json AND in the relayo plugin, so it runs twice: `ccx sync --apply` takes ccx's copy out"
+            if has else "from the relayo plugin")
     else:
         add("Claude SessionStart hook", "ok" if has else _absent("claude"), str(sj))
     if plugged:
-        add("relayline plugin", *plugin_ccx(sorted(plugged)))
+        add("relayo plugin", *plugin_ccx(sorted(plugged)))
         from . import __version__ as running
         copies = plugin_copy_versions()
         from .sync import plugin_pins
@@ -631,6 +643,13 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         if pins.get("codex", {}).get("missing"):
             from .setup import plugin_pin_note
             add("plugin marketplace", "WARN", " ".join((plugin_pin_note("codex", pins) or "").split()))
+        for tool in sorted(t for t, n in names.items() if n == OLD_PLUGIN):
+            from .setup import plugin_pin_note       # installed before the rename (#1384): how to move it over
+            add(f"{tool} plugin name", "WARN", " ".join((plugin_pin_note(tool, pins) or
+                                                         f"installed under its old name {OLD_PLUGIN}").split()))
+    if ccx_dist() == OLD_PLUGIN:
+        add("package name", "WARN", f"this ccx was installed as the {OLD_PLUGIN} package; the project is now {PLUGIN}: "
+            f"`pipx uninstall {OLD_PLUGIN}`, then `pipx install {PLUGIN}` (the ccx command and your data stay)")
     if (cp := codex_plugin(claude_home())):
         add("codex-plugin-cc", *cp)
     ct = codex_home() / "config.toml"
@@ -657,7 +676,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     skill = "agent-delegate"
     for tool, d in (("claude", claude_home() / "skills"), ("codex", codex_home() / "skills")):
         if tool in plugged:
-            add(f"{tool} has {skill}", "ok", f"from the relayline plugin ({PLUGIN}:{skill})")
+            add(f"{tool} has {skill}", "ok", f"from the relayo plugin ({names.get(tool, PLUGIN)}:{skill})")
         else:
             add(f"{tool} has {skill}", "ok" if (d / skill / "SKILL.md").exists() else "missing", str(d))
 

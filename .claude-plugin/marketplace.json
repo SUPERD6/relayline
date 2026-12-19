@@ -1,12 +1,12 @@
 {
-  "name": "relayline",
-  "description": "relayline: Claude Code, Codex and DeepSeek as each other's lead or sub-agent (Gemini CLI: sub-agent adapter, not run for real).",
+  "name": "relayo",
+  "description": "relayo: Claude Code, Codex and DeepSeek as each other's lead or sub-agent (Gemini CLI: sub-agent adapter, not run for real).",
   "owner": { "name": "SUPERD6" },
   "plugins": [
     {
-      "name": "relayline",
+      "name": "relayo",
       "source": "./",
-      "description": "The five relayline skills (delegation, routing, splitting, checkpoints and the project manager) and ccx's start-of-session and per-turn hooks (ccx itself ships inside the plugin)."
+      "description": "The five relayo skills (delegation, routing, splitting, checkpoints and the project manager) and ccx's start-of-session and per-turn hooks (ccx itself ships inside the plugin)."
     }
   ]
 }
