@@ -3,6 +3,7 @@ outside: exit code, stdout, stderr, files written. These tests are about the har
 both sides are the same program, and must notice each kind of difference, also when a volatile field is involved."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import subprocess
 import sys
@@ -65,14 +66,17 @@ def test_every_command_is_classified():
     assert used == names, "every case belongs to at least one command"
 
 
-def test_same_program_shows_no_difference(tmp_path):
-    def one(c):
-        a = harness.run_case(CCX, c, tmp_path / c.name / "a")
-        b = harness.run_case(CCX, c, tmp_path / c.name / "b")
-        return c.name, [str(d) for d in harness.diff(a, b)], harness.check_expected(c, a)
+@pytest.fixture(scope="module")
+def twice(tmp_path_factory):
+    """Every case, run on two sides that are the same program."""
+    top = tmp_path_factory.mktemp("cases")
     with ThreadPoolExecutor(4) as ex:
-        bad = [(n, d, e) for n, d, e in ex.map(one, harness.CASES) if d or e]
-    assert bad == []
+        return list(ex.map(lambda c: (c, *(harness.run_case(CCX, c, top / c.name / side) for side in "ab")), harness.CASES))
+
+
+def test_same_program_shows_no_difference(twice):
+    bad = [(c.name, [str(d) for d in harness.diff(a, b)], harness.check_expected(c, a)) for c, a, b in twice]
+    assert [row for row in bad if row[1] or row[2]] == []
 
 
 @pytest.mark.parametrize("body, section", [
@@ -199,20 +203,26 @@ def test_an_expected_value_is_compared_whole(tmp_path):
     assert harness.check_expected(c, good)
 
 
-def test_a_change_that_did_not_happen_is_seen(tmp_path):
+def test_a_change_that_did_not_happen_is_seen(twice):
     """Outcome.before holds the files as they were before the command under test. A command that changes a file, and on
     both sides only says so, is wrong: the case's own expectation must notice. Exceptions are named, with a reason."""
-    def one(c):
-        out = harness.run_case(CCX, c, tmp_path / c.name, raw=True)
-        assert harness.check_expected(c, out) == [], c.name
-        if out.files == out.before:
-            return None
-        out.files = out.before
-        return None if harness.check_expected(c, out) else c.name
-    with ThreadPoolExecutor(4) as ex:
-        blind = {n for n in ex.map(one, harness.CASES) if n}
+    blind = {c.name for c, a, _ in twice if a.files != a.before
+             and not harness.check_expected(c, dataclasses.replace(a, files=a.before))}
     assert blind == set(harness.STATE_NOT_CHECKED)
     assert all(why.strip() for why in harness.STATE_NOT_CHECKED.values()) and len(blind) <= 6
+
+
+def test_an_answer_that_names_the_wrong_file_is_wrong(twice):
+    """The right file is there, but the answer points at another one."""
+    inbox, handoff = (next((c, a) for c, a, _ in twice if c.name == n) for n in ("inbox-stdin", "handoff"))
+    c, a = inbox
+    other = ".ccx/inbox/other-message.md"
+    said = json.loads(a.stdout) | {"saved": other}
+    assert harness.check_expected(c, dataclasses.replace(a, stdout=json.dumps(said), files=a.files | {"work/" + other: ""}))
+    c, a = handoff
+    said = json.loads(a.stdout)
+    said["handoff"] = said["latest"]
+    assert harness.check_expected(c, dataclasses.replace(a, stdout=json.dumps(said)))
 
 
 def _link(link: Path, target: Path) -> None:
@@ -245,17 +255,27 @@ def test_a_folder_name_outside_ascii_makes_no_difference(tmp_path):
         assert [str(d) for d in harness.diff(a, b)] == []
 
 
-def test_a_timeout_ends_the_whole_tree(tmp_path, monkeypatch):
-    """The child's own child holds the pipes and writes a file later: neither may outlive the timeout."""
-    late = tmp_path / "late.txt"
+@pytest.mark.parametrize("own_session", [False, True])
+def test_a_timeout_ends_the_whole_tree(tmp_path, monkeypatch, own_session):
+    """The child's own child holds the pipes and keeps writing, in a session of its own as ccx starts its agents."""
+    beat = tmp_path / "beat.txt"
     probe = tmp_path / "probe.py"
-    inner = f"import time; time.sleep(8); open({str(late)!r}, 'w').write('x')"
-    probe.write_text(f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', {inner!r}])\ntime.sleep(60)",
-                     encoding="utf-8")
-    monkeypatch.setattr(harness, "TIMEOUT", 3)
-    t = time.monotonic()
+    inner = f"import time\nwhile True: open({str(beat)!r}, 'a').write('x'); time.sleep(0.1)"
+    probe.write_text(f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', {inner!r}], "
+                     f"start_new_session={own_session})\ntime.sleep(600)", encoding="utf-8")
+    monkeypatch.setattr(harness, "TIMEOUT", 5)
     with pytest.raises(subprocess.TimeoutExpired):
         harness.run_case([sys.executable, str(probe)], case("mem-status"), tmp_path / "a")
-    assert time.monotonic() - t < 8
-    time.sleep(max(0, 11 - (time.monotonic() - t)))
-    assert not late.exists()
+    size = beat.stat().st_size              # it had started
+    time.sleep(1)
+    assert beat.stat().st_size == size
+
+
+def test_a_child_that_never_reads_its_input_is_ended_in_time(tmp_path, monkeypatch):
+    probe = tmp_path / "probe.py"
+    probe.write_text("import time; time.sleep(600)", encoding="utf-8")
+    monkeypatch.setattr(harness, "TIMEOUT", 1)
+    t = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        harness.run_case([sys.executable, str(probe)], harness.Case("big", (), "", stdin="x" * (4 << 20)), tmp_path / "a")
+    assert time.monotonic() - t < 30

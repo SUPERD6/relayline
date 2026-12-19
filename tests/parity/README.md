@@ -17,8 +17,8 @@ Omit `--case` to run all cases. Exit 0 means both sides agree and meet their exp
 Each side starts with a small environment allowlist, private homes and fake agent overrides.
 Use trusted executables only. This is process isolation by convention, not an OS sandbox.
 The cases use no network. Each invocation has a 30-second timeout. On timeout the harness ends
-its private Windows job (assigned before the child runs) or POSIX process group. A POSIX program
-that deliberately creates a new session can escape that group.
+the private Windows job it put the program in, or on POSIX every process that descends from it (also in another
+session). A POSIX process whose parent had already ended is not found.
 
 ## Coverage
 

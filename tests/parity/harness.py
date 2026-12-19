@@ -1,6 +1,7 @@
 """Black-box ccx comparisons. No import of either build, even during setup."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -175,6 +177,18 @@ def _snapshot(root: Path) -> Snapshot:
     return files
 
 
+def _descendants(top: int) -> list[int]:
+    children = {}
+    for row in subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, check=True,
+                              timeout=10).stdout.splitlines():
+        pid, parent = map(int, row.split())
+        children.setdefault(parent, []).append(pid)
+    found = [top]
+    for pid in found:
+        found += children.get(pid, [])
+    return found[1:]
+
+
 def _invoke(argv, cwd, env, stdin="", check=False):
     windows = os.name == "nt"
     flags = 0
@@ -183,8 +197,11 @@ def _invoke(argv, cwd, env, stdin="", check=False):
         k = ct.WinDLL("kernel32", use_last_error=True)
         k.CreateJobObjectW.restype = ct.c_void_p
         flags = subprocess.CREATE_NO_WINDOW | 0x4  # CREATE_SUSPENDED: no child can escape before assignment.
-    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, start_new_session=not windows, creationflags=flags)
+    with tempfile.TemporaryFile() as source:    # not a pipe: a child that never reads it must not outlast the timeout
+        source.write(stdin.encode())
+        source.seek(0)
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=source, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, start_new_session=not windows, creationflags=flags)
     job = None
     assigned = False
     try:
@@ -196,7 +213,7 @@ def _invoke(argv, cwd, env, stdin="", check=False):
                 raise ct.WinError(ct.get_last_error())
             if ct.WinDLL("ntdll").NtResumeProcess(handle):
                 raise OSError("could not resume child in its private job")
-        stdout, stderr = proc.communicate(stdin.encode(), timeout=TIMEOUT)
+        stdout, stderr = proc.communicate(timeout=TIMEOUT)
     except BaseException:
         if windows:
             if assigned:
@@ -204,10 +221,11 @@ def _invoke(argv, cwd, env, stdin="", check=False):
             else:
                 proc.kill()  # Still suspended, with no descendants.
         else:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            # ccx gives an agent a session of its own, so the process group is not the whole tree. Read the tree while
+            # the parents are alive; one whose parent had already ended is not found.
+            for pid in [*_descendants(proc.pid), proc.pid]:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
         proc.wait(timeout=5)
         raise
     finally:
@@ -623,11 +641,13 @@ def check_expected(case: Case, outcome: Outcome) -> list[str]:
         reply = _object(text)
         if not _matches(reply, case.stdout):
             errors.append(f"stdout: expected fields {case.stdout!r}")
-        if case.name == "inbox-stdin" and "work/" + str(reply.get("saved")) not in outcome.files:
-            errors.append("stdout: saved does not point to the inbox file")
+        if case.name == "inbox-stdin":
+            name = "work/" + str(reply.get("saved"))
+            if not fnmatchcase(name, case.file[0]) or not _file_matches(name, outcome.files.get(name), case.file[1]):
+                errors.append("stdout: saved does not point to the inbox file")
         if case.name == "handoff":
             rel = str(reply.get("handoff")).replace("\\", "/").split("/work/")[-1]
-            if "work/" + rel not in outcome.files or outcome.files["work/" + rel] != outcome.files.get("work/.ccx/handoff.md"):
+            if not rel.startswith(".ccx/handoffs/") or "work/" + rel not in outcome.files or outcome.files["work/" + rel] != outcome.files.get("work/.ccx/handoff.md"):
                 errors.append("stdout: handoff does not point to the saved history")
     elif case.stdout and case.stdout not in text.splitlines():
         errors.append(f"stdout missing line {case.stdout!r}")
