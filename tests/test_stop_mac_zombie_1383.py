@@ -1,7 +1,7 @@
 """#1383: on macOS a sub-agent that ended but was not yet reaped by its parent must count as exited for `ccx stop`.
 
 libproc only hands back the record of such a zombie when proc_pidinfo is asked for PROC_PIDTBSDINFO with a non-zero
-arg (XNU bsd/kern/proc_info.c, proc_pidinfo_internal: `if (arg) findzomb = 1`); with arg 0 it answers ESRCH, the same
+arg (XNU bsd/kern/proc_info.c, proc_pidinfo(): `if (arg) findzomb = 1`); with arg 0 it answers ESRCH, the same
 as for a process that cannot be read, and #1342's exit proof never came. The fake libproc below answers as XNU does.
 """
 import os
@@ -59,7 +59,8 @@ class TestMacExitProof(unittest.TestCase):
         self.assertFalse(self.exited_on_mac(SZOMB, says=4243)[0])
 
 
-@unittest.skipIf(os.name == "nt", "no zombies on Windows")
+@unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin",
+                     "a zombie is read on Linux and macOS only")
 class TestRealUnreapedChild(unittest.TestCase):
     def test_a_killed_child_not_yet_waited_for_has_exited(self):
         # The test process is the parent and does not wait: the child stays a zombie (Linux, macOS) until reaped below
