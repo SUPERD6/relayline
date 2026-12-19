@@ -41,3 +41,25 @@ def test_run_project_with_that_name_starts_nothing(tmp_path):
     assert r.returncode != 0, r.stdout + r.stderr
     assert "old-name" in r.stdout
     assert not (tmp_path / "calls.jsonl").exists()                  # the fake CLI was never called
+
+
+def test_a_sentence_with_that_name_is_refused_too(tmp_path):
+    root, cat = _catalog_with_gone_name(tmp_path)
+    for words in ("old-name please", "fix the OLD-NAME project"):
+        with pytest.raises(ValueError) as e:
+            projects.resolve(cat, words)
+        assert "old-name" in str(e.value) and "live-one" in str(e.value), words
+    assert projects.resolve(cat, "fix the live-one project")["path"] == str(root / "live-one")
+
+
+def test_a_sentence_with_an_alias_nobody_lost_still_resolves(tmp_path):
+    root, cat = _catalog_with_gone_name(tmp_path)
+    cat["projects"][0]["aliases"].append("nickname")
+    assert projects.resolve(cat, "fix the nickname project")["path"] == str(root / "live-one")
+
+
+def test_the_refusal_gives_the_folder_that_is_gone(tmp_path):
+    root, cat = _catalog_with_gone_name(tmp_path)
+    with pytest.raises(ValueError) as e:
+        projects.resolve(cat, "old-name")
+    assert str(tmp_path / "gone" / "old-name") in str(e.value)
