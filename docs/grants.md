@@ -41,8 +41,8 @@ If the `run` child refuses it, `ccx show <run_id>` shows a refused run record an
 when it receives that record. The parent has no `grant.refused` field in this case. For a queue child, see the
 batch log. `run --dry-run` leaves grants untouched.
 
-Admission spends the grant. A later model check, proposal claim, busy session or busy queue runner can still
-stop dispatch. The grant stays used even if no agent starts. Check the run or batch outcome before requesting
+Admission spends the grant. A later step can still stop dispatch, for example a model check, a proposal claim,
+a busy `--seat` session, a busy queue runner or `ccx stop`. The grant stays used even if no agent starts. Check the run or batch outcome before requesting
 another grant. A later change will move consumption inside the action's own lock.
 
 ## One attempt per ID
