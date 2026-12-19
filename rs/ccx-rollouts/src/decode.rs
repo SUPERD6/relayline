@@ -161,14 +161,16 @@ impl Lines {
         }
         src.read_exact(&mut header[4..5]).map_err(|_| "truncated")?;
         let descriptor = header[4];
-        // A frame in one segment has no window byte: its blocks are within its size, checked below.
-        let (header, max_block) = if descriptor & 0x20 == 0 {
+        // A frame in one segment has no window byte: its window is its size.
+        let (header, window) = if descriptor & 0x20 == 0 {
             src.read_exact(&mut header[5..]).map_err(|_| "truncated")?;
-            let base = 1usize << (10 + (header[5] >> 3).min(7));
-            let window = base + (base >> 3) * usize::from(header[5] & 7);
-            (&header[..], window.min(MAX_BLOCK))
+            let base = 1u64 << (10 + (header[5] >> 3));
+            (
+                &header[..],
+                Some(base + (base >> 3) * u64::from(header[5] & 7)),
+            )
         } else {
-            (&header[..5], MAX_BLOCK)
+            (&header[..5], None)
         };
         if descriptor & 0x08 != 0 {
             return Err("frame_header");
@@ -179,6 +181,8 @@ impl Lines {
         decoder
             .init(header.chain(&mut *src))
             .map_err(|_| "frame_header")?;
+        let window = window.unwrap_or(decoder.content_size());
+        let max_block = window.min(MAX_BLOCK as u64) as usize;
         let mut size = 0u64;
         let mut block = Vec::new();
         while !decoder.is_finished() {

@@ -294,7 +294,9 @@ def test_blocks_at_their_size_limit_are_equal_or_deferred(exe, route, tmp_path):
             large + literals(128 * k), large + block(0, 0, b"")]
     bad = [small + block(0, k + 1, b" " * (k + 1)), small + block(1, k + 1, b" "), small + literals(k + 1),
            large + block(1, 128 * k + 1, b" "), large + literals(128 * k + 1), large + literals(200_000),
-           large + block(3, 0, b""), large + block(3, 1, b" ")]                        # a reserved kind of block
+           large + block(3, 0, b""), large + block(3, 1, b" "),                        # a reserved kind of block
+           # in one segment the window is the content, one byte here; the block takes three to say it
+           bytes.fromhex("28b52ffd24011d00000861005b6e8ca9")]
     files = []
     for n, frame in enumerate(good + bad):
         files.append(tmp_path / f"rollout-{n}.jsonl.zst")
