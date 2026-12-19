@@ -822,6 +822,10 @@ Fail（做对 29 对 30），事后解读为未定。按配对看，三个都没
 不是刷新尝试距今多久。`projected_at_reset`（兼容原来的 `projected`）在有至少六小时历史后才按最近消耗
 速度外推；不足六小时时等于当前用量。
 
+`sources` 按每家写明这次读得怎样。`state`：`ok` 正常；`partial` 有些文件读不了，其余文件的读数照用；`empty` 读到了，但没有
+可用的读数；`unreadable` 全都读不了。`bad_lines` 是形状不对、被跳过的额度记录条数，所以 `empty` 且 `bad_lines` 大于 0 表示有记录、
+但没有一条能用；Codex 只统计读到的那几段文件。这时 `ccx doctor` 的额度行会写 `quota could not be read`，或加上 `(partial read)`。
+
 刷新对 Claude 发一次最小的 `claude -p` 请求（用分级表的 T1 模型，默认 haiku，low 强度），不带会话历史、工具或项目上下文，并传入
 $0.005 的 CLI 预算；Codex 优先免费重读磁盘，读数缺失、超过刷新间隔或窗口已经重置时，
 才从空临时目录发一次只读 `codex exec`，
