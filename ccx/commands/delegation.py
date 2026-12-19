@@ -444,9 +444,11 @@ def plain_l0(p, cfg, cwd) -> dict | None:
             break
     name = entry["name"] if entry else None
     home = os.path.normcase(str(Path.home().resolve()))             # ~/.ccx is ccx's own settings, not a project
-    around = [d for c in (start, *tops) for d in c.parents if os.path.normcase(str(d)) not in seen | {home}
-              and ((d / ".ccx").exists() or (d / ".git").exists())]
-    for c, n in [(c, name) for c in cands] + [(d, (entry_of(d) or {}).get("name")) for d in dict.fromkeys(around)]:
+    around = []
+    for d in dict.fromkeys(d for c in (start, *tops) for d in c.parents):
+        around += [d, *(_git_tops(d) if (d / ".git").is_file() else [])]       # a linked worktree: its main checkout
+    around = [d for d in dict.fromkeys(around) if os.path.normcase(str(d)) not in seen | {home}]
+    for c, n in [(c, name) for c in cands] + [(d, (entry_of(d) or {}).get("name")) for d in around]:
         info = autonomy.level_for({"name": n, "path": str(c)}, p, cfg)
         if info["level"] == "L0":
             return info

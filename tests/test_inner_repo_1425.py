@@ -88,10 +88,33 @@ def test_one_queue_for_the_checkout_whichever_subfolder_adds(tmp_path, outer):
     (inner / "src").mkdir()
     queue_one(env, inner / "src")
     assert queue_files(inner) and not queue_files(inner / "src")
-    old = inner / "old"                                                 # a queue started in a subfolder stays in use
-    (old / ".ccx" / "queue").mkdir(parents=True)
+
+
+def test_a_queue_started_in_a_subfolder_stays_in_use(tmp_path, outer):
+    env, inner = run_env(tmp_path), repo(outer / "inner")
+    old = inner / "old"
+    project.init(old)                                                   # as it was written before: in the subfolder
     queue_one(env, old)
-    assert "queue.jsonl" in queue_files(old)
+    (old / ".ccx" / "context.md").unlink()
+    code, out = run_ccx(env, "q", "--cwd", str(old), "ls", "--long")
+    assert code == 0 and "rename foo" in json.dumps(out), out
+
+
+def test_git_before_2_31_prints_the_unknown_path_format_back(tmp_path, outer, monkeypatch):
+    git(outer, "worktree", "add", "-q", str(tmp_path / "wt"))
+    (outer / "src").mkdir()
+    real = subprocess.run
+
+    def old_git(cmd, *a, **k):
+        fmt = "--path-format=absolute"
+        r = real([x for x in cmd if x != fmt], *a, **k)
+        if fmt in cmd:
+            r.stdout = f"{fmt}\n{r.stdout}"
+        return r
+    monkeypatch.setattr(subprocess, "run", old_git)
+    for d in (outer, outer / "src", tmp_path / "wt"):
+        assert project.find_root(d) == outer.resolve(), d
+        assert learn.cp_root(d).resolve() == outer.resolve(), d
 
 
 def ask_first(tmp_path, env, where: Path, *cmd):
@@ -119,3 +142,46 @@ def test_l0_at_the_top_of_the_outer_repository_holds_through_a_project_in_betwee
     code, out = run_ccx(env, "q", "--cwd", str(inner), "run")
     assert code == 0 and out["delegated"] is False and out["autonomy"]["level"] == "L0", out
     ask_first(tmp_path, env, inner, *RUN, "--mode", "read")
+
+
+def q_asks_first(env, where: Path):
+    code, out = run_ccx(env, "q", "--cwd", str(where), "run")
+    assert code == 0 and out["delegated"] is False and out["autonomy"]["level"] == "L0", out
+
+
+def l0(d: Path):
+    (d / ".ccx").mkdir(parents=True, exist_ok=True)
+    (d / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
+
+
+def test_l0_of_the_subfolder_a_queue_is_run_from_holds(tmp_path):
+    env, top = run_env(tmp_path), repo(tmp_path / "top")
+    l0(top / "src")
+    queue_one(env, top / "src")
+    q_asks_first(env, top / "src")
+
+
+def test_l0_in_the_main_checkout_of_an_outer_worktree_holds(tmp_path, outer):
+    env = run_env(tmp_path)
+    git(outer, "worktree", "add", "-q", str(tmp_path / "wt"))
+    l0(outer)
+    inner = repo(tmp_path / "wt" / "inner")
+    queue_one(env, inner)
+    q_asks_first(env, inner)
+    ask_first(tmp_path, env, inner, *RUN, "--mode", "read")
+
+
+def test_l0_of_an_outer_folder_that_only_the_catalog_knows_holds(tmp_path, monkeypatch):
+    from ccx import autonomy, projects
+    from ccx.commands.delegation import plain_l0
+    from ccx.config import load_config, paths
+    for k, v in run_env(tmp_path).items():
+        monkeypatch.setenv(k, v)
+    d = tmp_path / "noted"
+    inner = repo(d / "inner")
+    (d / "AGENTS.md").write_text("notes\n", encoding="utf-8")
+    p = paths()
+    projects.save(p, {"projects": [{"name": "noted", "path": str(d), "aliases": [], "kind": "folder"}]})
+    assert plain_l0(p, load_config(p), inner) is None
+    autonomy.set_level(p, "L0", "noted")
+    assert plain_l0(p, load_config(p), inner)["project"] == "noted"

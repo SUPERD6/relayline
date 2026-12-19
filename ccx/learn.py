@@ -736,7 +736,9 @@ def cp_root(cwd: Path) -> Path:
     def git(*args: str) -> str:
         r = subprocess.run([exe_path("git"), "rev-parse", *args], cwd=cwd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
-        return r.stdout.strip() if r.returncode == 0 else ""
+        # git before 2.31 prints the unknown --path-format back and answers relative to cwd
+        out = r.stdout.strip().splitlines() if r.returncode == 0 else []
+        return os.path.abspath(cwd / out[-1]) if out else ""
     common = git("--path-format=absolute", "--git-common-dir")
     if common and Path(common).name == ".git":
         return Path(common).parent

@@ -152,7 +152,8 @@ def cmd_q(a) -> int:
             return 0
         from .delegation import dispatch_grant, dispatch_op, plain_l0
         from .. import autonomy
-        info = plain_l0(p, load_config(p), root)
+        here = Path(a.cwd or os.getcwd())       # may be a subfolder of the queue's: the L0 of either holds
+        info = plain_l0(p, load_config(p), root) or (plain_l0(p, load_config(p), here) if here != root else None)
         approved = a.grant is not None or a.approved
         if a.grant is not None or (info and a.approved):
             op = dispatch_op(a, root)

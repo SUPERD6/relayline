@@ -12,6 +12,7 @@ OTHER agent added since its last look, so the project is never re-read from scra
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -76,7 +77,8 @@ def find_root(start: Path | None = None) -> Path | None:
         r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
                            cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            stdin=subprocess.DEVNULL, timeout=20)
-        dirs = [Path(x) for x in r.stdout.strip().splitlines()] if r.returncode == 0 else []
+        # git before 2.31 prints the unknown --path-format back and answers relative to cwd
+        dirs = [Path(os.path.abspath(cwd / x)) for x in r.stdout.strip().splitlines()[-2:]] if r.returncode == 0 else []
     except (OSError, subprocess.TimeoutExpired):
         dirs = []
     own, common = dirs if len(dirs) == 2 else (None, None)
