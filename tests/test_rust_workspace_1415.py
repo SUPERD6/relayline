@@ -89,6 +89,7 @@ def _bash() -> str:
         near = [p / "bin" / "bash.exe" for p in Path(git).resolve().parents] if git else []
         exe = next((str(p) for p in near if p.is_file()), None)
     if not exe:
+        assert not os.environ.get("CI"), "every CI runner has a bash"
         pytest.skip("no bash")
     return exe
 
@@ -118,8 +119,12 @@ def _plan(tmp_path, listing: list[str] | None, changed: int | None = None, event
                             "github.event.pull_request.number": "1",
                             "github.event.pull_request.changed_files": str(len(listing or ()) if changed is None
                                                                            else changed)})
+    assert "gh api " in script
     (tmp_path / "listing").write_text("".join(x + "\n" for x in listing or ()), encoding="utf-8", newline="\n")
-    gh = "gh() { " + ("return 1" if listing is None else "cat listing") + "; }\n"
+    # the stand-in answers only the query that asks for both names, one file a line
+    want = '.[] | [.filename, .previous_filename // ""] | @tsv'
+    gh = (f"gh() {{ [ \"$*\" = 'api repos/o/r/pulls/1/files --paginate --jq {want}' ] || {{ echo wrong query; exit 9; }}; "
+          + ("return 1" if listing is None else "cat listing") + "; }\n")
     (tmp_path / "out").write_text("", encoding="utf-8")
     assert _run(gh + script, tmp_path, GITHUB_OUTPUT="out") == 0
     return dict(x.split("=", 1) for x in (tmp_path / "out").read_text(encoding="utf-8").splitlines())
@@ -133,6 +138,8 @@ def _plan(tmp_path, listing: list[str] | None, changed: int | None = None, event
     (["docs/rs/x.md\t", "ccx/rs/x.py\tdocs/y.md"], None, "false", "false"),
     ([".github/workflows/test.yml\t"], None, "true", "true"),
     (["docs/x.md\t"], 3001, "true", "true"),                                # cut off
+    (["docs/a\\nb.md\t"], 2, "true", "true"),                                # an odd name does not make up for a lost one
+    (["docs/x.md\t"], "", "true", "true"),                                  # no number to compare with
     ([], 4, "true", "true"),
     ([], 0, "true", "true"),
     (None, 4, "true", "true"),
