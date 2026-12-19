@@ -208,6 +208,42 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
 
 上面的截图用的是 `ccx demo` 编好的数据（`python scripts/make_shots.py` 拍）；`python scripts/ui_demo.py` 仍可生成临时 hub、用模拟命令行跑真实的 ccx 运行，不含任何人的真实工作。
 
+## 静默桌面通知（`ccx notify`，实验性，默认关闭）
+
+把下面这段加到自己的 `<hub>/ccx/tiers.toml`，然后在终端运行 `ccx notify`。按 Ctrl+C 停止。
+要关闭功能，停止后改成 `enabled = false`。修改设置后重新启动才生效。
+
+```toml
+[notify]
+enabled = true
+hold_seconds = 300
+hold_programs = []
+hook_file = ""
+```
+
+首次扫描只记住已有事件。之后每 5 秒读取一次和 `ccx ui --changes` 相同的近期运行、看板和队列。
+子智能体做完、检查失败、有事等你拍板或额度快用完时，桌面只显示固定短句和数量。一轮扫描里新提醒超过两条时，合成一行计数。
+每 30 秒读取一次本地额度记录，用量达到 90% 时，每个额度窗口每轮提醒一次。
+进程不联网、不查询账号、不标记已读、不派活，也不打开收件箱附件。
+
+如果已经在记录 Claude Code 或 Codex 钩子摘要，把 `hook_file` 设为本地 UTF-8 JSONL 文件的绝对路径。
+留空时读 `<hub>/ccx/notify-hooks.jsonl`。每条记录占一个完整行，包含 `who`（`claude` 或 `codex`）、
+`session`（匿名会话标识）、`t`（Unix 秒，整数或小数）和 `event`（`PermissionRequest`、`Stop`、`StopFailure`
+或 `Notification`，最后一种还需 `kind` 为 `permission_prompt`、`elicitation_dialog` 或 `agent_needs_input`）。
+这个命令不会安装钩子。请省略正文，并跳过已有 ccx 运行记录的子会话，避免同一件事从两处上报。
+
+全屏或 `hold_programs` 里的程序在前台时先暂存。退出或等满 `hold_seconds` 秒后，合成一行发出。
+Windows 填可执行文件名，macOS 填进程名，X11 填 WM_CLASS。Windows 用隐藏的 PowerShell 子进程发静默通知，
+RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell 注册的程序标识下。macOS 走通知中心，检测全屏可能需要辅助功能权限。Linux 需要 `notify-send`
+及支持静音提示的桌面，本地 X11 通过 `xprop` 检测全屏。Wayland 或无边框窗口可能漏判。Windows 11 上已真机发过一条（进了通知历史、静音）；「`ccx notify` 常驻时一个真子 agent 做完」这一整条，以及 macOS、Linux 的弹窗还没验。
+
+`ccx notify --once` 只扫描一次。`<hub>/ccx/notify/` 按机器分开保存锁、运行时的进程号和启动标记，
+以及重启后仍有效的事件摘要哈希和待发类别。已不在任何扫描里的事件哈希，七天后删掉。
+这个记忆文件损坏时，会改名为 `state.json.broken-<数字>` 留档，打印完整路径，然后重新只记基线、不重放旧事件。
+系统明确拒绝时会重试，连续失败一次等待时间翻一倍（10 秒起，最长 5 分钟），第一次失败会打印可能原因
+（Windows 上：执行策略不允许脚本、脚本从 ZIP 解压后被标记为来自网络、或找不到 `powershell.exe`）。
+其他错误（如文件读不了）打印一行后继续下一轮；加 `--once` 时直接报错退出。为避免重复，交给系统时若崩溃或超时，可能漏掉一条。
+
 ## 它怎么工作（一个例子）
 
 你在 Claude Code 里说："把 `loader.py` 支持自定义分隔符，并补测试。"
