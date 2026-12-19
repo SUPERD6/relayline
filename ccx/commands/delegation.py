@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .. import allowlist, lanes, learn, ledger, merge, plan_check, quota, router, usage
+from .. import allowlist, lanes, learn, ledger, merge, plan_check, progress, quota, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
 from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run, verify
@@ -446,6 +446,8 @@ def plain_l0(p, cfg, cwd) -> dict | None:
 
 
 def _cmd_run(a) -> int:
+    if a.item is None and (a.expect is not None or a.by is not None):
+        raise ValueError("--expect and --by require --item")
     p = paths()
     cfg = load_config(p)
     role = getattr(a, "role", None)
@@ -638,6 +640,7 @@ def _cmd_run(a) -> int:
                   worktree=a.worktree, worktree_base=getattr(a, "base", None), escalate=False if a.no_escalate else None,
                   label=f"seat:{a.seat}" if a.seat else (a.label or ""),
                   fallback=not a.no_fallback, task=a.task, step=a.step, mcp=True if a.mcp else None,
+                  item=a.item, item_expect=a.expect, item_by=a.by,
                   lead_session=lead, resume_run=prev, continued=bool(prev), fork_lead=fork,
                   explicit_session=bool(a.seat),
                   allow_subagents=not a.no_subagents, check=a.check, review=a.review, risk=a.risk,
@@ -667,6 +670,9 @@ def _cmd_run(a) -> int:
         proposals.answer(p, a.proposal, True, source="tier")
     try:
         rec = run(req, p)
+    except progress.BookError as e:
+        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to)
+        raise
     except DispatchStopped as e:
         _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=str(e))
         raise
@@ -1904,6 +1910,9 @@ def register(sub) -> None:
     adv.add_argument("--minutes", type=float, help="how long a skilled engineer would need, in minutes: the standard "
                    "difficulty unit (b = log2 minutes, blended 60/40 with the rubric); task-split learns from it too")
     adv.add_argument("--task", help="task-checkpoint task id: the session id is saved into it at once")
+    from .items import writer_options
+    adv.add_argument("--item", metavar="ID", help="link this run to a local project item (experimental)")
+    writer_options(adv)
     adv.add_argument("--step", type=int, help="task-checkpoint step number")
     adv.add_argument("--force", action="store_true", help="delegate even when routing says do it yourself/split, or routing.mode is off")
     adv.add_argument("--no-ab", action="store_true", help="never pick this task as an A/B self-run sample")

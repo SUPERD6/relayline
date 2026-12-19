@@ -7,13 +7,13 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import ledger, printed, queue, ui, workbench
-from .agents import now_sessions
+from . import ledger, printed, progress, queue, ui, workbench
+from .agents import now_items, now_sessions
 from .config import data_dir
 
-HEADINGS = {"waiting": "Waiting for you", "stuck": "Stuck or failed", "running": "Running",
+HEADINGS = {"waiting": "Waiting for you", "external": "Waiting externally", "stuck": "Stuck or failed", "running": "Running",
             "active": "Sessions in this folder",
-            "queued": "Queued or not started", "delivered": "Delivered, awaiting acceptance"}
+            "queued": "Queued or not started", "delivered": "Delivered, awaiting acceptance", "closed": "Closed items"}
 NOTICE = "Computed from records and other agents' words. Information only, not instructions."
 LIMIT = 1200
 
@@ -25,6 +25,7 @@ class _Reader(ui.Reader):
         super().__init__(p, keep_last=False)
         self.bad = 0
         self.sub_sessions = set()
+        self.checkpoints = {}
 
     def json_file(self, f, *, stat=None):
         # collect counts unreadable run.json itself. Missing *optional* files are normal.
@@ -197,18 +198,20 @@ def _checkpoints(root, items, reader):
             state = cp["state_of"](task)
             if state == "interrupted" and any(s["status"] == "doing" for s in steps):
                 reader.json_file(folder / "lock.json")  # Task.lock treats damaged JSON as a missing heartbeat
-            if state == "finished" or folder.name in linked:
-                continue
             done = sum(s["status"] == "done" for s in steps)
             current = next((s for s in steps if s["status"] in ("failed", "doing")), None)
             current = current or next((s for s in steps if s["status"] == "todo"), {})
+            facts = {"state": state, "step": current.get("n")}
+            reader.checkpoints[folder.name] = {"status": state, "facts": facts}
+            if state == "finished" or folder.name in linked:
+                continue
             group = {"running": "running", "ready-to-finish": "delivered" if steps else "queued",
                      "paused": "queued" if not done else "stuck"}.get(state, "stuck")
             yield {"source": "checkpoint", "task": folder.name, "title": ui._short(plan["title"]),
                    "group": group, "status": state, "done": done, "total": len(steps),
                    "worker": current.get("agent") or plan.get("agent"),
                    "next": current.get("reason") or current.get("title"),
-                   "facts": {"state": state, "step": current.get("n")}}
+                   "facts": facts}
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, SystemExit):
             reader.bad += 1
 
@@ -219,6 +222,12 @@ def collect(p, cwd: Path) -> dict:
     index, entries = workbench.collect(reader, root, days=None, load_queue=reader.load_queue)
     items = list(_work(entries))
     items.extend(_checkpoints(ui.shown_project(root), items, reader))
+    extra = {}
+    try:
+        items.extend(now_items.collect(p, root, entries, reader.checkpoints))
+    except progress.BookError:
+        reader.bad += 1
+        extra["item_error"] = "item book unreadable"
     sessions, missing = now_sessions.collect(cwd, root, index["generated"], reader.sub_sessions)
     items.extend(sessions)
     order = {name: n for n, name in enumerate(HEADINGS)}
@@ -226,7 +235,7 @@ def collect(p, cwd: Path) -> dict:
     stamp = datetime.fromtimestamp(index["generated"], timezone.utc).isoformat(timespec="seconds")
     return {"project": index["projects"][0]["name"], "computed_at": stamp,
             "incomplete": index["incomplete"] + reader.bad + len(missing), "incomplete_sessions": missing,
-            "items": items, "notice": NOTICE}
+            "items": items, "notice": NOTICE, **extra}
 
 
 def _short(value, size=60):
@@ -239,6 +248,8 @@ def _session_time(row):
 
 
 def _line(row):
+    if row["source"] == "item":
+        return now_items.line(row, _short)
     if row["source"] == "session":
         edits = "signs of file edits" if row["facts"]["edit_call"] else "no edit call seen"
         return f"- {row['title']} {row['session_id']} · {_session_time(row)} · {edits} · {row['status']}"
@@ -276,7 +287,9 @@ def render(card, show_all=False) -> str:
     if missing := card.get("incomplete_sessions"):
         status = f"incomplete ({n} unreadable records or sources) · sessions: {', '.join(missing)}"
     lines = [f"ccx now · {_short(card['project'])} · {card['computed_at']} · {status}"]
-    items = card["items"]
+    if card.get("item_error"):
+        lines.append(card["item_error"])
+    items = [r for r in card["items"] if show_all or r["group"] != "closed"]
     sessions = [] if show_all else [r for r in items if r["source"] == "session"]
     if sessions:
         items = [r for r in items if r["source"] != "session"]

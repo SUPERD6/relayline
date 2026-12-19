@@ -119,6 +119,9 @@ class Request:
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume
     queue_run: str | None = None    # runner that owns this piece, independent of its task or session
+    item: str | None = None
+    item_expect: int | None = None
+    item_by: str | None = None
 
 
 def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
@@ -1233,7 +1236,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
 
     # ledger.new_run_id makes the folder: two runs started in the same second never share one
-    run_id = req.run_id or os.environ.pop("CCX_RUN_ID", None) or ledger.new_run_id(p)
+    run_id = req.run_id or os.environ.get("CCX_RUN_ID") or ledger.new_run_id(p)
+    if req.item is not None:
+        from . import progress
+        # Refuse a stale link before starting a worker or creating its worktree.
+        progress.change(p, req.cwd, "link", req.item, {"kind": "run", "ref": run_id},
+                        who=req.item_by or req.caller, expect=req.item_expect)
+    if not req.run_id:
+        os.environ.pop("CCX_RUN_ID", None)
     # A resume gets a new run folder, but the same task. A warm session takes a new task.
     queue_id = req.label[2:] if req.label and req.label.startswith("q:") else None
     previous_task = (prev_for_settings or {}).get("task_id") or (prev_for_settings or {}).get("run_id")
@@ -1387,6 +1397,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "run_id": run_id, "label": req.label, "to": plan[0]["agent"], "caller": req.caller,
         **({"parent_run": parent} if parent else {}),
         "task_id": task_id, "dispatch_id": run_id,
+        **({"item": req.item} if req.item is not None else {}),
         "requested_agent": requested["agent"], "requested_model": requested["model"],
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
         "caller_vendor": _vendor(req.caller, cfg),

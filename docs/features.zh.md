@@ -153,6 +153,39 @@ Codex 或 DeepSeek 日志），`incomplete_sessions` 会列出受影响的工具
 `.ccx/queue` 则可能让部分断点任务消失，且没有提示。
 只有通过 `ccx.py` 或 `bin/` 下的启动脚本运行 `now` 时，才会禁止写入 `__pycache__`。
 
+## 本地事项簿 `ccx item`（实验性）
+
+用事项补充无法从运行记录里推算的内容。标题、完成条件、状态、下一步、等待对象、明确关联的记录和修改历史保存在
+`<hub>/ccx/progress.sqlite3`。主目录与关联的 Git 工作树共用项目内编号，例如 `i1`。暂不支持认领和租约。
+检查、审查、队列状态和检查点进度仍从原始记录读取。
+
+```text
+ccx item add "导出" --done-when "样例已审查"
+ccx item list
+ccx item show i1
+ccx item next i1 "查看样例" --expect 1 --by editor
+ccx item status i1 waiting --waiting-for "供货方"
+ccx item link i1 --queue q1
+ccx item unlink i1 --queue q1
+ccx run --item i1 --mode read "检查导出结果"
+ccx progress dump
+```
+
+每次关联或解除关联选一个参数，支持 `--run R`、`--queue Q`、`--task T`、`--session S`、`--pr N`。
+`run --item` 在 `run.json` 中记录事项编号，在执行者启动前确认运行关联。
+每次修改都可用 `--by NAME` 指定修改人（默认是当前统筹），用 `--expect VERSION` 指定 list/show 读到的版本（新增用 0）。
+省略版本时，在同一事务中读取最新版本并修改。版本过期会拒绝修改并记入日志。写入失败或被拒绝会提示
+“not recorded”并以非零状态退出，重试前先重新读取事项。`progress dump` 按固定顺序导出整个 hub 的事项簿，
+每条记录一行 JSON，含被拒绝的修改。每天首次修改前通过 SQLite 备份到
+`<hub>/ccx/backups/progress-YYYYMMDD.sqlite3`，保留七份。升级表结构前也备份。
+
+`ccx now` 把 `open` 列在排队事项里，`active` 列在运行中，`waiting-for-you` 列在等你回答的问题里。
+`waiting` 单列，因为等待外部条件可能是正常流程。`done` 和 `cancelled` 可在 `item list --all`、
+`now --all` 和 `now --json` 中看到。只有已确认的关联才用于查证据。“claimed done, no evidence”表示
+没有任何一条明确关联的运行同时通过检查和独立审查。即使有，也只说明那次运行的情况。
+现状卡不会创建、备份或升级事项簿。没有事项簿时卡片照旧。遇到读锁冲突或无法读取时，卡片提示
+“item book unreadable”，计入不完整来源，其他内容照常显示。
+
 ## 实时看：`ccx ui`
 
 首页的**今天**一行保留本周汇总，增加派活记录的 API 等价费用（`[billing] mode = "subscription"` 时同时

@@ -178,6 +178,42 @@ A damaged record in the shared hub can mark every project's card incomplete, whi
 or a subfolder's `.ccx/queue` can hide checkpoint tasks without warning.
 Only the `ccx.py` and `bin/` launchers suppress `__pycache__` writes for `now`.
 
+## Local item book: `ccx item` (experimental)
+
+Use an item for what the records cannot tell you. It stores a title, completion criterion,
+status, next step, dependency, explicit links and edit history in `<hub>/ccx/progress.sqlite3`.
+The main folder and its linked worktrees share project-local IDs such as `i1`. No claims or leases.
+Checks, reviews, queue state and checkpoint progress stay in their original records.
+
+```text
+ccx item add "Export" --done-when "Sample reviewed"
+ccx item list
+ccx item show i1
+ccx item next i1 "Inspect sample" --expect 1 --by editor
+ccx item status i1 waiting --waiting-for "Supplier"
+ccx item link i1 --queue q1
+ccx item unlink i1 --queue q1
+ccx run --item i1 --mode read "Inspect the export"
+ccx progress dump
+```
+
+Use one of `--run R`, `--queue Q`, `--task T`, `--session S`, `--pr N` per link or unlink.
+`run --item` records the ID in `run.json` and confirms the run link before the worker starts.
+Each edit accepts `--by NAME` (default: lead) and `--expect VERSION` from list/show (0 for add).
+Without it the edit reads the latest version inside its transaction. A stale edit is refused and logged.
+Storage failures and refusals say “not recorded” and exit non-zero. Read the item again before retrying.
+`progress dump` exports the whole hub's book as ordered JSON Lines, including refused edits.
+SQLite snapshots precede the day's first edit (`<hub>/ccx/backups/progress-YYYYMMDD.sqlite3`, seven kept)
+and schema upgrades.
+
+`ccx now` groups `open` with queued work, `active` with running work, and `waiting-for-you` with questions.
+`waiting` has its own group because an external dependency need not be a failure.
+`done` and `cancelled` appear in `item list --all`, `now --all` and `now --json`.
+Only confirmed references bring in evidence. “claimed done, no evidence” means no single explicitly
+linked run has both a passed check and a passed independent review. This says nothing about the current tree.
+The card never creates, backs up or upgrades a book. An absent book adds nothing. An unreadable or
+locked book adds “item book unreadable” and counts as incomplete while the other sources still print.
+
 ## See it live: `ccx ui`
 
 The home page's **Today** line keeps the weekly totals and adds recorded delegation spend in API-equivalent

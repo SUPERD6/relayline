@@ -195,6 +195,21 @@ def test_no_transient_writes_network_or_processes(project, tmp_path, monkeypatch
     assert card["project"] == "Catalog name" and card["incomplete"] == 0
     assert sorted(r["source"] for r in card["items"]) == ["checkpoint", "message", "queue", "run"]
 
+    # SQLite's native file opens are invisible to the Python open audit event.
+    # Check its connect event as well, with no daily snapshot in place.
+    from ccx import progress
+    progress.change(p, project, "add", None, {"title": "Local", "done_when": ""}, who="user")
+    (p.state / "backups").rename(p.state / "saved")
+    with (tmp_path / "sitecustomize.py").open("a", encoding="utf-8", newline="") as f:
+        f.write("def db_audit(event, args):\n"
+                "    if event == 'sqlite3.connect':\n"
+                "        print('read-only' if str(args[0]).endswith('?mode=ro') else 'writable', file=sys.stderr)\n"
+                "sys.addaudithook(db_audit)\n")
+    before = snapshot(p.state)
+    card = now(project, "--json", expected_stderr="audit active\nread-only\n")
+    assert [r["title"] for r in card["items"] if r["source"] == "item"] == ["Local"]
+    assert snapshot(p.state) == before
+
 
 @pytest.mark.parametrize("source", ["ledger", "board"])
 def test_in_progress_line_is_not_corruption(project, source):
