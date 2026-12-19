@@ -16,7 +16,9 @@ Omit `--case` to run all cases. Exit 0 means both sides agree and meet their exp
 
 Each side starts with a small environment allowlist, private homes and fake agent overrides.
 Use trusted executables only. This is process isolation by convention, not an OS sandbox.
-The cases use no network. Each child started here has a 30-second timeout.
+The cases use no network. Each invocation has a 30-second timeout. On timeout the harness ends
+its private Windows job (assigned before the child runs) or POSIX process group. A POSIX program
+that deliberately creates a new session can escape that group.
 
 ## Coverage
 
@@ -29,17 +31,26 @@ The root parser has no row, so its probes are filed under `advanced`.
 
 - Add a `Case` in `harness.py` with a unique name, argv and an independent expectation. Use `stdin`,
   `seed(root)` for fixtures under the case root, or `prepare` for prerequisite commands on each build.
-  A setup run supplies `{run}`. For a refusal, set `safety=True` and check the refused action and state.
+  A setup run supplies `{run}`. For JSON, specify the fields and exact typed values. Lists match in
+  order, a singleton tuple asks for a member, and plain text matches a whole line.
+  A write needs a `file` expectation on a changed file (last record for JSONL). `Outcome.before`
+  is the snapshot after setup, just before the tested command. `STATE_NOT_CHECKED` is empty.
+  Refusals (`safety=True`) require unchanged files. Only `run-unapproved` expects a new, validated
+  Codex readiness cache because routing checks availability before the approval gate.
   Update the relevant coverage rows. Run the new case twice against the same build and change one output
   on purpose to verify the difference is reported.
 - Inspect `run_case(..., raw=True)` before adding a rule. Match just the generated field and valid format.
   Check that missing, malformed or differently typed values and changed surrounding text still differ.
   Preserve line order, whitespace, line endings and JSON spelling. The first differing offset is zero-based.
-- Rules cover the case root, ccx version banner, record timestamps, queue addition time, heartbeat,
-  durations, process IDs and start times. Run IDs and fake session UUIDs keep distinct aliases in ledger
-  order. Generated inbox and handoff dates change, as do the handoff header and its verified document hash.
-  The ability cache stamp includes mtimes, so only its 64-hex form is compared. Lock files stay in the
-  snapshot, with only the exact derived repository and session lock names mapped to aliases.
-- All files below the case root count, including Git files. Compare symlink targets without opening them.
+- Rules cover the case root (including JSON Unicode escapes), ccx version banner and heartbeat.
+  `_rules` selects fields by file, record shape and parent. For example, seconds in run attempts
+  and ledger measurements may change, while configured timeouts compare exactly. Process identities
+  belong to run records and final locks. Run IDs and fake session UUIDs keep distinct aliases in ledger
+  order. Inbox and handoff dates are bound to existing files, including handoff headers and verified
+  document hashes. Only the ability cache stamp for a known run is checked by 64-hex shape because
+  its inputs include mtimes. Lock files stay in the snapshot, with only the exact derived repository
+  and session lock names mapped to aliases.
+- All files below the case root count, including Git files. Symlinks and Windows junctions have typed
+  entries with the link target. The snapshot never descends into those targets.
   Non-UTF-8 or NUL-containing files (including SQLite databases) are compared byte for byte.
   Run `python -m pytest -q tests/test_parity_harness.py` for the harness checks.
