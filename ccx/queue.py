@@ -24,6 +24,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from decimal import Decimal, ROUND_DOWN
 from pathlib import Path
 
 MAX_DEPTH = 3
@@ -794,14 +795,17 @@ def add_split(root: Path, parent: dict, pieces: list[dict]) -> list[str]:
     takes the parent's check and where it came from (ccx/plan_check.py: a check typed as `ccx q add --check` runs as
     given, one from a plan runs only a listed command); with none, the parts have none (not verified)."""
     ids: list[str] = []
-    left = None
+    share = None
     if parent.get("budget_usd") is not None:       # each part gets an equal share of what the parent has left
-        left = max(0.0, float(parent["budget_usd"]) - float(parent.get("cost_usd") or 0)) / max(1, len(pieces))
+        left = Decimal(str(parent["budget_usd"])) - Decimal(str(parent.get("cost_usd") or 0))
+        # Rounding every share up to six places could give the children more than the balance.
+        per_part = max(Decimal(0), left) / max(1, len(pieces))
+        share = float(per_part.quantize(Decimal("0.000001"), rounding=ROUND_DOWN))
     for p in pieces:
         deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
         it = add(root, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                  check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"), to=parent.get("to"),
-                 budget_usd=round(left, 6) if left is not None else None)
+                 budget_usd=share)
         ids.append(it["id"])
     update(root, parent["id"], status="split", summary=f"split into {', '.join(ids)}")
     return ids

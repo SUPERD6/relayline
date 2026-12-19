@@ -656,7 +656,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if pieces and it.get("depth", 0) < wq.MAX_DEPTH:
             if not _write_back(p, root, it["id"], live, **fields):
                 return stale()
-            kids = wq.add_split(root, it, pieces)
+            kids = wq.add_split(root, {**it, "cost_usd": fields["cost_usd"]}, pieces)
             if origin == plan_check.FLAG:            # the parts take the typed check, noted for each (mark_typed)
                 for kid in kids:
                     plan_check.mark_typed(p, root, kid, it["check"])
