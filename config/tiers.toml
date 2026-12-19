@@ -2,6 +2,13 @@
 # Experimental: capture + explicit cross-vendor continuation. No automatic takeover.
 enabled = false
 
+[notify]
+# Experimental local desktop notifications. Override in the hub's ccx/tiers.toml.
+enabled = false
+hold_seconds = 300
+hold_programs = []
+hook_file = ""  # default: hub/ccx/notify-hooks.jsonl
+
 # ccx 分级配置：按任务难度选模型和推理强度。
 # 原则：能自己两三步做完的不派（T0）；派出去时用"能做好的最便宜一档"；
 # 失败或卡住才升一级（最多升 max_escalations 次）。
