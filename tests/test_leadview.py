@@ -289,18 +289,20 @@ class TestReceiptHonesty(Env):
         wrapper.write_text("import io, os, runpy, sys\nprompt = sys.stdin.read()\n"
                            "if '[ccx review' in prompt:\n"
                            "    os.environ['FAKE_STATUS_CODEX'] = 'done'\n"
-                           "    os.environ['FAKE_SUMMARY'] = 'REVIEW: pass'\n"
                            "sys.stdin = io.StringIO(prompt)\n"
                            f"sys.path.insert(0, {str(fake.parent)!r})\n"
                            f"runpy.run_path({str(fake)!r}, run_name='__main__')\n", encoding="utf-8", newline="")
         out = self.run_json("run", "--from", "user", "--to", "codex", "--tier", "T2", "--review", "on",
                             "--check", "python -c pass", "change x to 2",
                             env={"CCX_CODEX_BIN": str(wrapper), "FAKE_STATUS_CODEX": "quota",
-                                 "FAKE_WRITE": "a.py=x = 2\n", "FAKE_REVIEW": "issues,pass"})
+                                 "FAKE_WRITE": "a.py=x = 2\n", "FAKE_REVIEW": "issues,pass",
+                                 "FAKE_REVIEW_BY": "codex"})
         rec = self.record(out)
         parent = self.record({"run_id": out["fixed_after_review_of"]})
         self.assertEqual(parent["review"]["verdict"], "issues")
         self.assertEqual(out["review"]["verdict"], "pass")
+        for review in (parent["review"], rec["review"]):      # claude wrote both rounds: the other vendor reviews
+            self.assertTrue(review["by"].startswith("codex:"), review)
         self.assertEqual(rec["review_round"], 1)
         for key in ("requested_agent", "requested_model", "quota_fallback"):
             self.assertEqual(rec[key], parent[key])

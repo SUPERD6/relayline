@@ -12,7 +12,9 @@ from __future__ import annotations
 import copy
 import json
 import os
+import secrets
 import sys
+import time
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -662,6 +664,40 @@ def _toml_value(v) -> str:
     return json.dumps(str(v), ensure_ascii=False)
 
 
+def _write_settings(path: Path, text: str) -> None:
+    """Readers in other processes must see either the old settings or the complete new file."""
+    path = path.resolve()  # Replace the target, keeping a settings symlink intact.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = path.stat().st_mode & 0o777
+    except FileNotFoundError:
+        mode = None
+    # Let the OS apply the current umask to new settings without changing it for other threads.
+    tmp = path.with_name(f"{path.name}.{secrets.token_hex(12)}")
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666 if mode is None else 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+            stream.write(text)
+            stream.flush()
+            if mode is not None:
+                os.chmod(tmp, mode)
+            os.fsync(stream.fileno())
+        for attempt in range(11):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:  # Windows readers can briefly prevent replacement.
+                if os.name != "nt" or attempt == 10:
+                    raise
+                time.sleep(0.05)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except PermissionError:  # Windows cannot remove a temp file that inherited a read-only mode.
+            os.chmod(tmp, 0o600)
+            tmp.unlink(missing_ok=True)
+
+
 def set_setting(p: Paths, key: str, raw: str) -> dict:
     if key not in SETTINGS:
         raise ValueError(f"unknown setting {key!r}; known: {', '.join(SETTINGS)}")
@@ -687,8 +723,7 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
     for s, vals in cur.items():
         lines.append(f"\n[{s}]")
         lines += [f"{k} = {_toml_value(v)}" for k, v in vals.items()]
-    p.settings.parent.mkdir(parents=True, exist_ok=True)
-    p.settings.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_settings(p.settings, "\n".join(lines) + "\n")
     return {key: val}
 
 
