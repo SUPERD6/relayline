@@ -22,11 +22,20 @@ FETCH_ERRORS = (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyE
 FIELDS = "number,title,headRefName,isDraft,state,mergedAt,updatedAt,body,statusCheckRollup,reviewDecision"
 
 
+class _GitOptions(dict):
+    def __setitem__(self, key, value):
+        # Git fetches from the first URL. ConfigParser stores each occurrence as
+        # a list of lines before replacing it with the joined string.
+        if key == "url" and key in self and isinstance(value, list):
+            return
+        super().__setitem__(key, value)
+
+
 def _repo(root):
     # No git subprocess, config includes, hub board/intake repo or GH_REPO fallback.
     # Select the fetch URL only (a pushurl or a commented URL can point elsewhere).
     cfg = configparser.ConfigParser(interpolation=None, strict=False, allow_no_value=True, default_section="",
-                                    inline_comment_prefixes=("#", ";"))
+                                    inline_comment_prefixes=("#", ";"), dict_type=_GitOptions)
     gitdir = root / ".git"
     if gitdir.is_file():
         try:
@@ -42,7 +51,12 @@ def _repo(root):
                 gitdir = (gitdir / target).resolve(strict=True)
         except (OSError, ValueError, RuntimeError):
             return None
-    cfg.read(gitdir / "config", encoding="utf-8-sig")
+    try:
+        with (gitdir / "config").open(encoding="utf-8-sig") as f:
+            # In Git extra indentation does not continue the previous option.
+            cfg.read_file(line.lstrip() for line in f)
+    except OSError:
+        return None
     remotes = [s for s in cfg.sections() if s.startswith('remote "')]
     origin = 'remote "origin"'
     if origin not in remotes:
