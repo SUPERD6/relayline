@@ -133,6 +133,24 @@ def loads_line(line: str):
         raise json.JSONDecodeError("number too long", "", 0) from None
 
 
+def collect_lines(lines, collect) -> int:
+    """Pass each decoded log record to collect and return the number of damaged lines.
+
+    collect returns False for a bad shape, even if it kept usable parts of the record.
+    I/O errors propagate so the caller can distinguish a failed read from an empty log.
+    """
+    bad = 0
+    for line in lines:
+        try:
+            record = loads_line(line)
+        except ValueError:
+            bad += 1
+            continue
+        if not collect(record):
+            bad += 1
+    return bad
+
+
 @contextmanager
 def _lock(p: Paths, timeout: float = 10.0):
     p.state.mkdir(parents=True, exist_ok=True)

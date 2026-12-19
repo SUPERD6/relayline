@@ -1493,7 +1493,7 @@ def cmd_quota(a) -> int:
     if stops:
         extra["recent_quota_stops"] = stops       # H2: why each was taken for a quota stop
     _out({"projected_at_reset": pr["quota"], "quota_price_share_of_api": lam, "windows": pr["pace"],
-          "freshness": pr["freshness"], **extra})
+          "freshness": pr["freshness"], "sources": pr["sources"], **extra})
     return 0
 
 
