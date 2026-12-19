@@ -23,12 +23,14 @@ class El {
     Object.assign(this, {tagName:tag.toUpperCase(), kids:[], dataset:{}, style:{}, hidden:false, on:{}, up:null});
   }
   get childNodes() { return this.kids; }
-  get textContent() { return this.kids.map(k => k instanceof El ? k.textContent : String(k)).join(""); }
+  get textContent() { return this.kids.map(k => !(k instanceof El) ? String(k) : k.hidden ? "" : k.textContent).join(""); }
   set textContent(v) { this.kids = String(v) ? [String(v)] : []; }
   append(...k) { for (const x of k) { if (x instanceof El) x.up = this; this.kids.push(x); } }
   replaceChildren(...k) { this.kids = []; this.append(...k); }
   replaceWith(x) { x.up = this.up; this.up.kids[this.up.kids.indexOf(this)] = x; }
   addEventListener(n, f) { this.on[n] = f; }
+  setAttribute(n, v) { this[n] = v; }
+  focus() { document.activeElement = this; }
   *all() { yield this; for (const k of this.kids) if (k instanceof El) yield* k.all(); }
 }
 const area = new El("section"), box = new El("div"), body = new El("body"), html = new El("html");
@@ -76,7 +78,7 @@ sandbox.window = sandbox; vm.createContext(sandbox);
 page.answers["/strings.json"] = input.strings; page.answers["/api/alive"] = {ok:true};
 const load = name => vm.runInContext(input.files[name], sandbox);
 const text = () => box.textContent, count = p => asked.filter(x => x.path.startsWith(p)).length;
-const button = () => [...box.all()].find(x => x.tagName === "BUTTON");
+const button = () => [...box.all()].find(x => x.tagName === "BUTTON"), window = sandbox;
 const out = {};
 (async () => { STEPS; process.stdout.write(JSON.stringify(out)); })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -166,6 +168,40 @@ def test_a_panel_that_cannot_draw_keeps_its_last_picture():
     assert "42%" in out["text"] and "could not be drawn" in out["text"] and out["beats"] >= 3
 
 
+def test_what_cannot_be_drawn_neither_renews_the_age_nor_blocks_the_language():
+    out = run("""
+      page.answers["/api/panel/quota"] = () => good(rows(0.42)); load("shell"); load("quota"); await pass(1000);
+      page.answers["/api/panel/quota"] = () => good({rows:null}); await pass(400000); out.text = text();
+      html.lang = "zh-CN"; watch[0](); out.zh = text();
+      page.answers["/api/panel/quota"] = () => good(rows(0.5)); await pass(300000); out.back = text();""")
+    assert "shown as of 6 min ago" in out["text"] and "42%" in out["text"]
+    assert "Codex · 7 天42%" in out["zh"] and "50%" in out["back"]
+
+
+def test_an_odd_time_in_the_answer_does_not_end_the_reading():
+    out = run("""
+      for (const odd of [{toString:null}, "x", true]) {
+        page.answers["/api/panel/quota"] = () => good(rows(0.42), {as_of:odd});
+        if (!window.CCX) { load("shell"); load("quota"); }
+        await pass(31000); out.odd = text();
+      }
+      page.answers["/api/panel/quota"] = () => good(rows(0.5)); await pass(31000); out.back = text();""")
+    assert "42%" in out["odd"] and "50%" in out["back"] and "updated just now" in out["back"]
+
+
+def test_the_retry_button_keeps_the_focus_and_only_failures_are_announced():
+    out = run("""
+      page.answers["/api/panel/quota"] = undefined; load("shell"); load("quota"); await pass(1000);
+      const b = button(); b.focus(); b.on.click(); await pass(70000);
+      out.same = button() === b && document.activeElement === b;
+      const said = [...box.all()].find(x => x.role === "status"); out.said = said.textContent;
+      page.answers["/api/panel/quota"] = () => good(rows(0.5)); b.on.click(); await pass(1000);
+      out.then = document.activeElement.textContent; out.quiet = said.textContent; out.hidden = b.hidden;
+      out.named = [...box.all()].some(x => x.id === box["aria-labelledby"]);""")
+    assert out["same"] and "ccx does not answer" in out["said"]
+    assert out["then"] == "Quota" and out["quiet"] == "" and out["hidden"] and out["named"]
+
+
 def test_only_a_shown_home_page_reads():
     out = run("""
       page.answers["/api/panel/quota"] = () => good(rows(0.42)); load("shell"); load("quota"); await pass(1000);
@@ -233,7 +269,12 @@ def test_in_a_browser_the_panel_shows_while_the_old_request_hangs(tmp_path, serv
         text = browser.evaluate(CELL + ".textContent")
         assert "Claude · 7 days" in text and "1 bad record skipped" in text and "Codex: no usable reading yet" in text
         assert browser.evaluate("document.getElementById('main').textContent") == "…"       # still waiting
-        assert server.last_beat
+        count = "performance.getEntriesByType('resource').filter(r => r.name.includes('/api/alive')).length"
+        browser.wait_for(count + " >= 1")
+        time.sleep(1)
+        first = browser.evaluate(count)
+        browser.wait_for(count + f" > {first}")             # the timer, while the old request still hangs
+        assert browser.evaluate(count) == first + 1         # and only one of the two scripts says it
     finally:
         browser.close()
         release.set()

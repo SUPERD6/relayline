@@ -44,30 +44,27 @@
     const s = t("panel_why_" + code);
     return s.startsWith("[") ? String(code) : s;
   }
+  function put(x, text) { if (x.textContent !== text) x.textContent = text; }      // the same words are not read out again
+  /* c.next is what just came, c.last what is on the screen: an answer that cannot be drawn never takes its place */
   function draw(c) {
-    c.title.textContent = t("panel_" + c.name);
-    if (c.last && c.impl && (c.fresh || c.lang !== LANG)) {
+    const want = c.next || (c.lang !== LANG ? c.last : null);
+    put(c.title, t("panel_" + c.name));
+    if (want && c.impl) {
       const body = el("div", "panel-body");
       try {
-        c.impl.render(body, c.last.data, help);
+        c.impl.render(body, want.data, help);
         c.body.replaceWith(body); c.body = body;
-        if (c.why === "draw") c.why = "";
+        c.last = want; c.lang = LANG;
       } catch (e) { c.why = "draw"; }
-      c.fresh = false; c.lang = LANG;
+      c.next = null;
     }
-    c.note.textContent = "";
-    if (!c.why && !c.last) c.note.append(t("panel_loading"));
-    if (c.why) {
-      c.note.append(t("panel_failed", {why: why(c.why)}) + " ");
-      const b = el("button", "btn", t("panel_retry"));
-      b.type = "button";
-      b.addEventListener("click", () => retry(c));
-      c.note.append(b);
-    }
-    if (c.last && c.last.as_of) {
-      c.note.append((c.why ? " " : "") + t(c.why || c.last.stale ? "panel_old" : "panel_as_of", {a: ago(c.last.as_of)}));
-    }
-    if (c.config) c.note.append(" " + t("panel_config_stale"));
+    const age = !c.last ? (c.why ? "" : t("panel_loading")) : c.last.as_of === null ? ""
+      : t(c.why || c.last.stale ? "panel_old" : "panel_as_of", {a: ago(c.last.as_of)});
+    put(c.said, c.why ? t("panel_failed", {why: why(c.why)}) : "");
+    put(c.button, t("panel_retry"));
+    put(c.age, age + (c.config ? " " + t("panel_config_stale") : ""));
+    if (!c.why && document.activeElement === c.button) c.title.focus();     // the button goes; the place stays
+    c.button.hidden = !c.why;
     c.note.className = "panel-note" + (c.why ? " fail" : "");
   }
 
@@ -91,15 +88,16 @@
         c.config = b.config_stale === true;
         const first = b.state === "loading" && !b.data;          // the first read is still going on
         c.why = b.ok || first ? "" : String(b.why_code || "read_error");
-        if (b.data && typeof b.data === "object") { c.last = {data: b.data, as_of: b.as_of, stale: !!b.stale}; c.fresh = true; }
+        if (b.data && typeof b.data === "object") {
+          c.next = {data: b.data, as_of: Number.isFinite(b.as_of) ? b.as_of : null, stale: !!b.stale};
+        }
         else if (first) next = LOADING_MS;
       }
     } catch (e) { c.why = e && e.name === "AbortError" ? "timeout" : "network"; }
-    c.fails = c.why ? c.fails + 1 : 0;
-    if (c.fails) next = Math.min(MOST_MS, EVERY_MS * 2 ** (c.fails - 1));
     c.busy = false;
     draw(c);
-    if (c.why === "draw") next = MOST_MS;
+    c.fails = c.why ? c.fails + 1 : 0;
+    if (c.fails) next = Math.min(MOST_MS, EVERY_MS * 2 ** (c.fails - 1));
     c.due = Date.now() + next;
     plan(c);
   }
@@ -120,7 +118,7 @@
   }
   function retry(c) {
     c.due = 0; c.fails = 0;
-    if (c.impl) { c.fresh = true; read(c); return; }
+    if (c.impl) { read(c); return; }
     c.why = "";
     const s = el("script");
     s.src = "/panels/" + c.name + ".js"; s.dataset.panel = c.name;
@@ -133,8 +131,15 @@
     if (cells.has(name)) return cells.get(name);
     const box = document.querySelector('#panels [data-panel="' + name + '"]');
     if (!box) return null;
-    const c = {name, box, title: el("h2"), body: el("div", "panel-body"), note: el("p", "panel-note"), impl: null, last: null,
-               why: "", fails: 0, due: 0, timer: 0, busy: false, fresh: false, lang: "", config: false};
+    const c = {name, box, title: el("h2"), body: el("div", "panel-body"), note: el("p", "panel-note"),
+               said: el("span"), button: el("button", "btn"), age: el("span"), impl: null, last: null, next: null,
+               why: "", fails: 0, due: 0, timer: 0, busy: false, lang: "", config: false};
+    c.title.id = "panel-" + name; c.title.tabIndex = -1;
+    box.setAttribute("role", "region"); box.setAttribute("aria-labelledby", c.title.id);
+    c.said.setAttribute("role", "status");                       // a failure is read out, the passing minutes are not
+    c.button.type = "button"; c.button.hidden = true;
+    c.button.addEventListener("click", () => retry(c));
+    c.note.append(c.said, c.button, c.age);
     box.replaceChildren(c.title, c.body, c.note);
     cells.set(name, c);
     return c;
@@ -161,7 +166,10 @@
     return call("/api/alive" + (document.hidden ? "?hidden=1" : ""), {method: "POST"})
       .then(r => { failing = r.status < 300 ? 0 : failing + 1; }, () => { failing++; });
   }
-  function beat() { alive().then(() => setTimeout(beat, failing > 6 ? 60000 : BEAT_MS)); }
+  function beat() {
+    alive().then(() => setTimeout(beat, failing > 6 ? 60000 : BEAT_MS));
+    for (const c of cells.values()) draw(c);                    // the age shown goes on between two reads
+  }
 
   function token() {
     const m = location.hash.match(/^#k=([A-Za-z0-9_-]+)(?:&|$)/);
@@ -180,6 +188,7 @@
   look();
   beat();
   addEventListener("hashchange", look);
+  addEventListener("focus", alive);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) alive(); look(); });
   /* the page's own script sets the language it settled on, also when the person changes it */
   new MutationObserver(() => {

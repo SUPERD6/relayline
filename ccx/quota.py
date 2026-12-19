@@ -80,7 +80,7 @@ def _finite(value) -> bool:
 
 def _valid_reading(r) -> bool:
     return (isinstance(r, dict) and isinstance(r.get("window"), str)
-            and _finite(r.get("ts")) and _finite(r.get("used"))
+            and _finite(r.get("ts")) and _finite(r.get("used")) and r["used"] >= 0
             and (r.get("resets_at") is None or _finite(r["resets_at"])))
 
 

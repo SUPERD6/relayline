@@ -155,13 +155,13 @@ def test_bad_samples_count_once_keep_good_windows_and_recover(server):
 
 
 def test_an_overdrawn_plan_and_a_window_of_another_name_are_readings(server):
-    rollout().write_text(line(130), encoding="utf-8")
+    rollout().write_text(line(130) + line(-5), encoding="utf-8")
     server.p.state.mkdir(exist_ok=True)
     (server.p.state / "quota.jsonl").write_text("".join(json.dumps({"ts": time.time(), "window": w, "used": u}) + "\n"
         for w, u in (("seven_day_other", 0.5), ("five_hour", 1.2), ("seven_day", -1))), encoding="utf-8")
     data = fetch(server)["data"]
     assert {(r["vendor"], r["window"], r["used"], r["skipped"]) for r in data["rows"]} == {
-        ("codex", "primary", 1.3, 0), ("claude", "seven_day_other", 0.5, 1), ("claude", "five_hour", 1.2, 1)}
+        ("codex", "primary", 1.3, 1), ("claude", "seven_day_other", 0.5, 1), ("claude", "five_hour", 1.2, 1)}
     assert [r["used"] for r in ui._codex_rates(ui.Reader(server.p))] == [1.3]      # the old view says the same
 
 
@@ -180,6 +180,8 @@ def test_lines_added_half_written_or_rewritten_count_once(server):
         out.write(whole[60:] + line("broken").encode())
     assert seen() == (0.2, 2)
     f.write_bytes(f.read_bytes().replace(b'"used_percent": 20', b'"used_percent": 90'))
+    later = time.time() + 5
+    os.utime(f, (later, later))                     # the same size: on a coarse clock only this tells them apart
     assert seen() == (0.9, 2)
 
 
@@ -364,6 +366,21 @@ def test_two_tabs_share_one_read_and_both_get_its_answer(monkeypatch):
     assert [a["ok"] for a in answers] == [True, True] and answers[0]["data"]["n"] == 1
 
 
+def test_a_poll_on_a_stuck_read_waits_only_what_is_left(monkeypatch):
+    from ccx import console
+    ctx, release = console.Context(config.paths()), threading.Event()
+    monkeypatch.setitem(console.REGISTRY, "fixture",
+                        SimpleNamespace(schema=1, collect=lambda c: release.wait(), state=lambda d: "ok"))
+    try:
+        console.run_panel("fixture", ctx, timeout=0)
+        ctx.slots["fixture", None, 7].started -= 60
+        before = time.monotonic()
+        assert console.run_panel("fixture", ctx, timeout=30)["why_code"] == "timeout"
+        assert time.monotonic() - before < 15
+    finally:
+        release.set()
+
+
 def test_hung_panel_cannot_keep_process_alive(tmp_path):
     script = tmp_path / "hang.py"
     script.write_text(
@@ -400,6 +417,10 @@ def test_export_browser_never_requests_a_script_or_api(tmp_path):
         browser.call("Page.navigate", {"url": out.as_uri()})
         browser.wait_for("document.getElementById('ccx-snapshot') && document.readyState === 'complete'")
         assert browser.evaluate("Array.from(document.scripts, s => s.src).filter(Boolean)") == []
+        said = "document.getElementById('panels').textContent"
+        one = browser.evaluate(said)
+        browser.evaluate("document.querySelector('[data-do=lang]').click()")
+        assert one and browser.evaluate(said) not in ("", one)        # the note follows the language
         assert browser.evaluate("attempts.concat(performance.getEntriesByType('resource').map(r => r.name))") == []
     finally:
         browser.close()

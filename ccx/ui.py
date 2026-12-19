@@ -1129,9 +1129,6 @@ def quota_view(rd: Reader, wait: bool = True, *, sources: dict | None = None) ->
                 source = quota._Source()
                 readings = quota.claude_readings(rd.p, **({} if sources is None else {"_source": source}))
                 if sources is not None:
-                    valid = [r for r in readings if r["used"] >= 0]
-                    source.bad_lines += len(readings) - len(valid)
-                    readings = valid
                     sources[agent] = source.report(readings)
             for win, w in (quota.pace(readings) if readings else {}).items():
                 out.append({"agent": agent, "window": win, **{k: w.get(k) for k in (
