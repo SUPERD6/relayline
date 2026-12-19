@@ -9,6 +9,7 @@ mode can be turned on from the page, but only turned off from a terminal. With t
 import json
 import os
 import platform
+import re
 import threading
 from unittest import mock
 
@@ -500,3 +501,40 @@ class TestSettingsWriteEdges(Env):
         config.set_setting(self.p, "ui.lang", "zh")
         self.assertTrue(self.p.settings.is_symlink())
         self.assertIn('lang = "zh"', real.read_text(encoding="utf-8"))
+
+
+# ---- review round 3 of #1389: which folders get forward slashes, and which are left for the person to write out
+
+FOLDERS = {"D:\\work\\p": "D:/work/p", "D:/work/p": "D:/work/p", "\\\\srv\\share\\p": "//srv/share/p",
+           "/tmp/p": "/tmp/p", "/tmp/a\\b": None, "a\\b": None, "/tmp/$(x)": None}
+
+
+def test_only_windows_shaped_folders_are_converted():
+    js = ui._static("agent.js").decode()
+    windows = re.compile(re.search(r"const cwd = /(.+)/\.test\(path\)", js)[1])
+    converted = {f for f in FOLDERS if windows.search(f)}
+    assert converted == {"D:\\work\\p", "D:/work/p", "\\\\srv\\share\\p"}
+
+
+@pytest.mark.skipif(not BROWSER, reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_copy_draft_folders_in_browser(server, tmp_path):
+    js = ui._static("agent.js").decode().replace("\r\n", "\n")
+    source = re.search(r"\n  function copyDraft\(.*?\n  }\n", js, re.S)[0]
+    browser = HeadlessBrowser(BROWSER, tmp_path / "profile")
+    try:
+        browser.call("Page.navigate", {"url": server.url})
+        browser.wait_for("document.readyState === 'complete'")
+        for folder, shown in FOLDERS.items():
+            got = browser.evaluate("""(() => {
+                const t = key => key;
+                const add = (parent, tag, text = "") => {
+                    const el = parent.appendChild(document.createElement(tag)); el.textContent = text; return el; };
+                %s
+                const panel = document.createElement("div"), input = document.createElement("textarea");
+                input.value = "hi";
+                copyDraft(panel, input, () => %s, cwd => ["ccx run" + cwd]);
+                return [...panel.querySelector("div").children].map(el => el.textContent);
+            })()""" % (source, json.dumps(folder)))
+            assert got == (["af_manual"] if shown is None else [f'ccx run --cwd "{shown}" -- "hi"']), folder
+    finally:
+        browser.close()

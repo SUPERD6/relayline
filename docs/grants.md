@@ -98,5 +98,6 @@ one hour.
 
 A damaged ledger line (for example half a line written when the disk was full) refuses every grant
 update and names the line. A person then opens `grants.jsonl`, checks whether that line's action actually
-happened, and removes or repairs the line. An agent with terminal access under the same OS account can edit the ledger
+happened, and removes or repairs the line. If it happened, or you cannot tell, do not let the grant go back to
+`approved`: repair the line, or wait until the grant has expired before you remove it. An agent with terminal access under the same OS account can edit the ledger
 or code. The module cannot protect against that.
