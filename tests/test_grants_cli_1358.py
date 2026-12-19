@@ -337,3 +337,91 @@ def test_help_names_grant(tmp_path):
         r = subprocess.run([sys.executable, str(repo / "ccx.py"), *args], capture_output=True, text=True,
                            encoding="utf-8", env=env)
         assert r.returncode == 0 and "--grant" in r.stdout, (args, r.stdout[-400:])
+
+
+# ---- review of #1378 ----
+
+def refusal_events():
+    from ccx import ledger
+    return [r for r in ledger.rows(paths()) if r.get("type") == "grant_refused"]
+
+
+def test_a_refusal_is_written_down_as_an_event(tmp_path):            # design section 6: the reason in a ledger
+    l0()
+    env, d = run_env(tmp_path), work(tmp_path)
+    gid = issue(op_of_run(tmp_path, env, d), project="/somewhere/else")
+    code, out = run_ccx(env, *RUN, "--grant", gid, "--cwd", str(d), TASK)
+    refused(out, "mismatch")
+    code, out = run_ccx(env, *RUN, "--grant", "no-such-grant", "--approved", "--cwd", str(d), TASK)
+    refused(out, "no_such_grant")
+    got = [(e.get("grant"), e.get("refused")) for e in refusal_events()]
+    assert (gid, "mismatch") in got and ("no-such-grant", "no_such_grant") in got, got
+    assert all(isinstance(e.get("ts"), (int, float)) for e in refusal_events())
+
+
+def test_the_op_of_a_registered_project_does_not_depend_on_its_level(tmp_path):
+    from test_projects import catalog
+    from ccx import autonomy
+    set_setting(paths(), "autonomy.level", "L2")
+    catalog(tmp_path)
+    d = tmp_path / "ws" / "group" / "desk-pet"
+    autonomy.set_level(paths(), "L0", "desk-pet")
+    env = run_env(tmp_path)
+    op = op_of_run(tmp_path, env, d)                         # at L0: a gate, a recorded grant
+    autonomy.set_level(paths(), "L2", "desk-pet")            # no gate now; the same command
+    gid = issue(op)
+    code, out = run_ccx(env, *RUN, "--grant", gid, "--cwd", str(d), TASK)
+    assert code == 0 and out.get("delegated") is not False and rows()[gid]["state"] == "done", out
+
+
+def test_a_grant_is_not_used_by_a_command_refused_before_it_starts(tmp_path):   # --fork from the wrong side
+    import subprocess
+    l0()
+    env, d = run_env(tmp_path), work(tmp_path)
+    op = op_of_run(tmp_path, env, d)
+    gid = issue(op, payload={**op["payload"], "fork": True})
+    repo = Path(__file__).resolve().parents[1]
+    r = subprocess.run([sys.executable, str(repo / "ccx.py"), *RUN, "--fork", "--grant", gid, "--cwd", str(d), TASK],
+                       capture_output=True, text=True, encoding="utf-8", env=env)
+    assert "--fork" in r.stdout + r.stderr, r.stdout + r.stderr
+    assert rows()[gid]["state"] == "approved" and len(calls(tmp_path)) == 1
+
+
+def wait_for(cond, seconds=90):
+    end = time.time() + seconds
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.5)
+    return cond()
+
+
+def test_q_run_bg_with_approved_uses_one_grant(tmp_path):
+    l0()
+    env, d = run_env(tmp_path), work(tmp_path)
+    queue_one(env, d)
+    code, out = run_ccx(env, "q", "run", "--max", "1", "--from", "claude", "--approved", "--bg", "--cwd", str(d))
+    assert code == 0, out
+    assert wait_for(lambda: len(calls(tmp_path)) == 1 and any(g["state"] == "done" for g in dispatch_rows().values()))
+    time.sleep(2)                                            # a second grant, if any, would show by now
+    got = list(dispatch_rows().values())
+    assert len(got) == 1 and got[0]["state"] == "done" and len(calls(tmp_path)) == 1, got
+
+
+def test_q_run_bg_with_a_grant_uses_it_once(tmp_path):
+    l0()
+    env, d = run_env(tmp_path), work(tmp_path)
+    queue_one(env, d)
+    code, out = run_ccx(env, "q", "run", "--max", "1", "--from", "claude", "--approved", "--cwd", str(d))
+    assert code == 0 and len(calls(tmp_path)) == 1, out
+    op = list(dispatch_rows().values())[0]["op"]
+    gid = issue(op)
+    queue_one(env, d, title="rename baz")
+    code, out = run_ccx(env, "q", "run", "--max", "1", "--from", "claude", "--grant", gid, "--bg", "--cwd", str(d))
+    assert code == 0, out
+    assert wait_for(lambda: rows()[gid]["state"] == "done" and len(calls(tmp_path)) == 2)
+    queue_one(env, d, title="rename qux")
+    code, out = run_ccx(env, "q", "run", "--max", "1", "--from", "claude", "--grant", gid, "--bg", "--cwd", str(d))
+    refused(out, "used")                                     # refused in the foreground, nothing started
+    time.sleep(2)
+    assert len(calls(tmp_path)) == 2
