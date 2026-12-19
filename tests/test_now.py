@@ -165,10 +165,9 @@ def test_empty_card(project, tmp_path):
     assert snapshot(tmp_path) == before
 
 
-def test_no_transient_writes_network_or_processes(project, tmp_path, monkeypatch):
+@pytest.fixture
+def audit_read_only(tmp_path, monkeypatch):
     # A directory snapshot alone would miss a temporary file created and immediately removed.
-    _run(paths(), project, "live", state="running", result=None)
-    task(project, "pause", "done", "todo")
     (tmp_path / "sitecustomize.py").write_text(
         "import os, sys\n"
         "def audit(event, args):\n"
@@ -176,12 +175,26 @@ def test_no_transient_writes_network_or_processes(project, tmp_path, monkeypatch
         "        print('audit active', file=sys.stderr)\n"
         "    write = event == 'open' and args[2] & (os.O_CREAT | os.O_WRONLY | os.O_RDWR)\n"
         "    if write or event in ('os.remove', 'os.mkdir', 'os.rename', 'os.rmdir', 'os.truncate',\n"
-        "                          'os.utime', 'os.chmod', 'subprocess.Popen', 'socket.connect'):\n"
+        "                          'os.utime', 'os.chmod', 'subprocess.Popen', 'socket.connect',\n"
+        "                          'os.system', 'os.posix_spawn', 'os.spawn'):\n"
         "        print('unexpected side effect', event, args[0], file=sys.stderr)\n"
         "        raise PermissionError(event)\n"
         "sys.addaudithook(audit)\n"
         "sys.audit('ccx.test.probe')\n", encoding="utf-8", newline="")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+
+
+def test_default_without_github_is_read_only(project, tmp_path, audit_read_only):
+    before = snapshot(tmp_path)
+    assert "No open work" in now(project, expected_stderr="audit active\n")
+    card = now(project, "--json", expected_stderr="audit active\n")
+    assert card["github"] == "not applicable" and card["incomplete"] == 0
+    assert snapshot(tmp_path) == before
+
+
+def test_no_transient_writes_network_or_processes(project, tmp_path, audit_read_only):
+    _run(paths(), project, "live", state="running", result=None)
+    task(project, "pause", "done", "todo")
     assert len(now(project, "--offline", "--json", expected_stderr="audit active\n")["items"]) == 2
     p = paths()
     queue.add(project, "Publish", "brief")
@@ -579,6 +592,58 @@ def _pr(number, **changes):
             "reviewDecision": "APPROVED", "body": "", **changes}
 
 
+def test_github_separate_limits_keep_open_prs(project, github):
+    state, _ = github
+    merged = datetime.now(timezone.utc).isoformat()
+    busy = [_pr(n, state="MERGED", mergedAt=merged) for n in range(1, 157)]
+    state.write_text(json.dumps(busy + [_pr(n) for n in range(201, 208)]), encoding="utf-8")
+    card = now(project, "--json")
+    assert {r["number"] for r in card["items"] if not r["merged"]} == set(range(201, 208))
+    assert sum(r["merged"] for r in card["items"]) == 30
+    assert card["github"] == "limited" and card["incomplete"] == 1
+    assert "1 record or source" in now(project)
+
+
+def test_github_open_limit(project, github):
+    state, _ = github
+    state.write_text(json.dumps([_pr(n) for n in range(1, 101)]), encoding="utf-8")
+    card = now(project, "--json")
+    assert card["github"] == "limited" and card["incomplete"] == 1 and len(card["items"]) == 100
+
+
+def test_github_merged_failure_keeps_live_open_prs(project, github, monkeypatch):
+    state, log = github
+    state.write_text(json.dumps([_pr(1)]), encoding="utf-8")
+    monkeypatch.setenv("FAKE_GH_FAIL_STATE", "merged")
+    for flags in [(), ("--offline",)]:
+        card = now(project, "--json", *flags)
+        assert card["github"] == "limited" and card["incomplete"] == 1
+        assert [r["number"] for r in card["items"]] == [1]
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+
+
+@pytest.mark.parametrize("common", [False, True])
+def test_github_gitfile_uses_own_config(project, github, tmp_path, common):
+    state, log = github
+    state.write_text(json.dumps([_pr(1)]), encoding="utf-8")
+    checkout = project / "child"
+    (checkout / "src").mkdir(parents=True)
+    gitdir = tmp_path / "separate" / "metadata"
+    gitdir.mkdir(parents=True)
+    (checkout / ".git").write_text("gitdir: ../../separate/metadata\n", encoding="utf-8")
+    if common:
+        (gitdir / "commondir").write_text("../shared\n", encoding="utf-8")
+        gitdir = tmp_path / "separate/shared"
+        gitdir.mkdir()
+    (gitdir / "config").write_text('[remote "origin"]\nurl = https://github.com/child/repo.git\n', encoding="utf-8")
+    assert now(checkout, "--json")["github"] == "live"
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert len(calls) == 2 and all(a[a.index("-R") + 1] == "github.com/child/repo" for a in calls)
+    (checkout / ".git").write_text("gitdir: ../missing\n", encoding="utf-8")
+    assert now(checkout, "--json")["github"] == "not applicable"
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+
+
 def test_github_groups_links_and_scope(project, github):
     state, log = github
     _run(paths(), project, "receipt", label="Same title #12")
@@ -602,7 +667,7 @@ def test_github_groups_links_and_scope(project, github):
     assert {n: (r["group"], r["status"], r["facts"]["ci"]) for n, r in rows.items()} == {
         1: ("delivered", "ready", "passing"), 2: ("running", "draft", "passing"),
         3: ("stuck", "ready", "failing"), 4: ("merged", "merged", "passing"),
-        5: ("running", "ready", "pending"), 8: ("running", "ready", "pending")}
+        5: ("running", "ready", "pending"), 8: ("delivered", "ready", "none")}
     assert rows[1]["run_id"] == rows[4]["run_id"] == rows[5]["run_id"] == "receipt"
     assert rows[3]["queue_id"] == "q1" and not rows[2]["links"] and not rows[8]["links"]
     assert rows[2]["facts"]["review"] == "REVIEW_REQUIRED" and rows[2]["branch"] == "feat/q10"
@@ -612,12 +677,14 @@ def test_github_groups_links_and_scope(project, github):
     short, detail = now(project), now(project, "--all")
     assert "PR #4" not in short and "PR #4" in detail
     assert "external, not linked" in detail and "private details" not in detail + json.dumps(card)
-    argv, = map(json.loads, log.read_text(encoding="utf-8").splitlines())
-    assert argv[:2] == ["pr", "list"] and argv[argv.index("-R") + 1] == "github.com/own/example"
-    assert argv[argv.index("--state") + 1] == "all"
-    assert "is:open OR merged:>=" in argv[argv.index("--search") + 1]
-    assert {"statusCheckRollup", "reviewDecision", "body"} <= set(argv[argv.index("--json") + 1].split(","))
-    assert "other/repo" not in str(argv) and "elsewhere" not in str(argv)
+    opened, merged = map(json.loads, log.read_text(encoding="utf-8").splitlines())
+    for argv, expected, limit in [(opened, "open", "100"), (merged, "merged", "30")]:
+        assert argv[:2] == ["pr", "list"] and argv[argv.index("-R") + 1] == "github.com/own/example"
+        assert argv[argv.index("--state") + 1] == expected and argv[argv.index("--limit") + 1] == limit
+        assert {"statusCheckRollup", "reviewDecision", "body"} <= set(argv[argv.index("--json") + 1].split(","))
+        assert "other/repo" not in str(argv) and "elsewhere" not in str(argv)
+    assert "--search" not in opened
+    assert re.fullmatch(r"merged:>=\d{4}-\d{2}-\d{2}", merged[merged.index("--search") + 1])
 
 
 def test_github_cache_offline_refresh_and_relink(project, github, tmp_path):
@@ -640,10 +707,10 @@ def test_github_cache_offline_refresh_and_relink(project, github, tmp_path):
     before = snapshot(tmp_path)
     assert "PR #2" in now(project, "--offline")
     assert before == snapshot(tmp_path)
-    assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 2 * 2  # initial lookup and forced refresh
     state.write_text("[]", encoding="utf-8")
     assert "PR #2" not in now(project)
-    assert len(log.read_text(encoding="utf-8").splitlines()) == 3
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 3 * 2  # expired cache
     (project / ".git/config").write_text('[remote "origin"]\nurl = https://github.com/own/another.git\n',
                                          encoding="utf-8")
     assert now(project, "--offline", "--json")["incomplete"] == 1
@@ -671,7 +738,11 @@ def test_github_last_snapshot_after_failure_and_corrupt_cache(project, github):
     state.write_text(json.dumps([_pr(9)]), encoding="utf-8")
     assert "PR #9" in now(project)
     state.write_text("error", encoding="utf-8")
-    assert "github unavailable" in now(project, "--refresh").lower()
+    refreshed = now(project, "--refresh", "--json")
+    assert refreshed["github"] == "stale" and refreshed["incomplete"] == 1
+    assert [r["number"] for r in refreshed["items"] if r["source"] == "github"] == [9]
+    backed_off = now(project)
+    assert "PR #9" in backed_off and "github stale" in backed_off.lower()
     offline = now(project, "--offline")
     assert "PR #9" in offline and "github stale" in offline.lower()
     cache, = paths().state.glob("now-github-*.json")
@@ -680,7 +751,24 @@ def test_github_last_snapshot_after_failure_and_corrupt_cache(project, github):
     cache.write_text(json.dumps(damaged), encoding="utf-8")
     card = now(project, "--json", "--offline")
     assert card["incomplete"] == 1 and [r["title"] for r in card["items"]] == ["Local"]
-    assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 3  # initial pair, then one failed open request
+
+
+def test_github_retry_after_backoff(project, github):
+    state, log = github
+    state.write_text(json.dumps([_pr(1)]), encoding="utf-8")
+    assert now(project, "--json")["github"] == "live"
+    state.write_text("error", encoding="utf-8")
+    assert now(project, "--refresh", "--json")["github"] == "stale"
+    cache, = paths().state.glob("now-github-*.json")
+    state.write_text(json.dumps([_pr(2)]), encoding="utf-8")
+    for age, status, number in [(240, "stale", 1), (360, "live", 2), (60, "cached", 2)]:
+        stamp = time.time() - age
+        os.utime(cache, (stamp, stamp))
+        card = now(project, "--json")
+        assert card["github"] == status and card["incomplete"] == int(status == "stale")
+        assert [r["number"] for r in card["items"]] == [number]
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 5
 
 
 def test_github_short_card_keeps_local_delivery(project, github):
@@ -731,7 +819,7 @@ def test_github_only_gh_and_hub_cache(project, github, tmp_path, monkeypatch):
     after = snapshot(tmp_path)
     assert {tmp_path / f for f in after if after[f] != before.get(f) or f not in before} == {paths().state, cache, log}
     assert before.items() <= after.items()
-    assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 2
 
 
 def test_github_ignores_unrelated_remotes_and_nested_project(project, github):

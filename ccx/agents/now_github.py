@@ -1,4 +1,4 @@
-"""One read of this project's GitHub PRs. Cache facts, never bodies or local links."""
+"""Read open and recently merged GitHub PRs separately. Cache facts, never bodies or local links."""
 from __future__ import annotations
 
 import configparser
@@ -14,7 +14,11 @@ from ..relay_state import atomic_json
 
 WEEK = 7 * 86400
 TTL = 300
-LIMIT = 100
+OPEN_LIMIT = 100
+MERGED_LIMIT = 30
+INCOMPLETE = {"limited", "unavailable", "stale"}
+FETCH_ERRORS = (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError,
+                RecursionError, OverflowError)
 FIELDS = "number,title,headRefName,isDraft,state,mergedAt,updatedAt,body,statusCheckRollup,reviewDecision"
 
 
@@ -23,7 +27,22 @@ def _repo(root):
     # Select the fetch URL only (a pushurl or a commented URL can point elsewhere).
     cfg = configparser.ConfigParser(interpolation=None, strict=False, allow_no_value=True, default_section="",
                                     inline_comment_prefixes=("#", ";"))
-    cfg.read(root / ".git/config", encoding="utf-8-sig")
+    gitdir = root / ".git"
+    if gitdir.is_file():
+        try:
+            prefix, _, target = gitdir.read_text(encoding="utf-8").strip().partition(":")
+            if prefix != "gitdir" or not target.strip():
+                return None
+            gitdir = (root / target.strip()).resolve(strict=True)
+            common = gitdir / "commondir"
+            if common.is_file():
+                target = common.read_text(encoding="utf-8").strip()
+                if not target:
+                    return None
+                gitdir = (gitdir / target).resolve(strict=True)
+        except (OSError, ValueError, RuntimeError):
+            return None
+    cfg.read(gitdir / "config", encoding="utf-8-sig")
     remotes = [s for s in cfg.sections() if s.startswith('remote "')]
     origin = 'remote "origin"'
     if origin not in remotes:
@@ -41,6 +60,8 @@ def _repo(root):
 
 def _ci(checks):
     # gh returns both CheckRun (status/conclusion) and StatusContext (state).
+    if checks == []:
+        return "none"
     results = {c.get("conclusion") or c.get("state") or c.get("status") for c in checks or []}
     if results & {"ERROR", "FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}:
         return "failing"
@@ -49,26 +70,39 @@ def _ci(checks):
     return "pending"
 
 
-def _fetch(repo, now):
-    since = datetime.fromtimestamp(now - WEEK, timezone.utc).date()
-    result = ghpriv.gh(["pr", "list", "-R", repo, "--state", "all", "--limit", str(LIMIT),
-                        "--search", f"(is:open OR merged:>={since})", "--json", FIELDS], timeout=4)
+def _list_prs(repo, state, limit, *filters):
+    result = ghpriv.gh(["pr", "list", "-R", repo, "--state", state, "--limit", str(limit),
+                        *filters, "--json", FIELDS], timeout=4)
     result.check_returncode()
     rows = json.loads(result.stdout)
     if not isinstance(rows, list):
         raise ValueError
     pulls = []
     for pr in rows:
-        if pr["state"] not in ("OPEN", "MERGED"):
+        if pr["state"] != state.upper():
             continue
         merged = pr["state"] == "MERGED"
         stamp = pr["mergedAt"] if merged else pr.get("updatedAt")
+        if type(pr["number"]) is not int or (merged and not stamp):
+            raise ValueError
         pulls.append({"number": pr["number"], "title": pr["title"], "branch": pr["headRefName"],
                       "draft": pr["isDraft"], "merged": merged,
                       "at": datetime.fromisoformat(stamp).timestamp() if stamp else None,
                       "ci": _ci(pr.get("statusCheckRollup")), "review": pr.get("reviewDecision") or None,
                       "refs": re.findall(r"(?i)\b(?:fixes|refs)\s+#([0-9]+)\b", pr.get("body") or "")})
-    return {"pulls": pulls, "limited": len(rows) >= LIMIT}
+    return pulls, len(rows) >= limit
+
+
+def _fetch(repo, now):
+    opened, limited = _list_prs(repo, "open", OPEN_LIMIT)
+    since = datetime.fromtimestamp(now - WEEK, timezone.utc).date()
+    try:
+        merged, capped = _list_prs(repo, "merged", MERGED_LIMIT, "--search", f"merged:>={since}")
+    except FETCH_ERRORS:
+        return {"pulls": opened, "limited": True}
+    # A PR can merge between calls. Use its more recent state only once.
+    pulls = {pr["number"]: pr for pr in opened + merged}
+    return {"pulls": list(pulls.values()), "limited": limited or capped}
 
 
 def _references(items):
@@ -91,7 +125,7 @@ def _links(pr, references):
 
 def _row(pr, references):
     # A damaged cache must not break sorting or inject text into the card.
-    if (type(pr["number"]) is not int or pr["ci"] not in ("passing", "pending", "failing")
+    if (type(pr["number"]) is not int or pr["ci"] not in ("passing", "pending", "failing", "none")
             or (pr["at"] is not None and not ledger._is_finite_num(pr["at"]))):
         raise ValueError
     links = list(_links(pr, references))
@@ -101,7 +135,7 @@ def _row(pr, references):
         group = "merged"
     elif pr["ci"] == "failing":
         group = "stuck"
-    elif pr["ci"] == "passing" and not pr["draft"]:
+    elif pr["ci"] in ("passing", "none") and not pr["draft"]:
         group = "delivered"
     return {"source": "github", "group": group, "at": pr["at"], "title": pr["title"], "number": pr["number"],
             "branch": pr["branch"], "draft": pr["draft"], "merged": pr["merged"],
@@ -129,20 +163,22 @@ def collect(p, root, items, now, *, offline, refresh):
             try:
                 data = _fetch(repo, now)
                 source = "live"
-            except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
-                # Back off after a failed request too. Keep the last snapshot for --offline.
+            except FETCH_ERRORS:
+                # The new mtime backs off retries without discarding the last good snapshot.
                 data = {**cached, "failed": True}
             try:
                 atomic_json(path, data, until=time.monotonic())
             except OSError:
                 pass  # a read-only hub need not hide a live result
+        if "pulls" not in data:
+            return [], "unavailable"
         if data.get("failed"):
-            if not offline:
-                return [], "unavailable"
             source = "stale"
+        elif data["limited"]:
+            source = "limited"
         references = list(_references(items))
         rows = [_row(pr, references) for pr in data["pulls"] if not pr["merged"] or pr["at"] >= now - WEEK]
-        return rows, "limited" if data["limited"] else source
+        return rows, source
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError, configparser.Error):
         return [], "unavailable"
 

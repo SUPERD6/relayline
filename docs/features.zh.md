@@ -146,11 +146,18 @@ builtin 的模型身份留空。这些数字测的是工作流（ccx2 含主导�
 和 `facts.edit_call` 表示。遇到读不了的会话（例如 Python 缺少内置 zstd 解码器，无法读取压缩的
 Codex 或 DeepSeek 日志），`incomplete_sessions` 会列出受影响的工具，其余结果照常显示。
 
-只有 GitHub 来源会联网。卡片只对本项目的 GitHub.com 远端 `origin`（或唯一远端）调用一次
-`gh pr list`，最多等 4 秒，列出未关闭的 PR、CI 和审查状态。`--all` 和 `--json` 还显示最近 7 天合并的 PR。
-只有 PR 正文的 `Fixes #N` 或 `Refs #N` 与本地事项提到的 issue 编号一致，或分支名含运行或队列编号，才会关联。
-`--offline` 只读 hub 缓存，过期也可用。`--refresh` 跳过 5 分钟缓存强制刷新。来源不可用或结果达到 100 条上限时，
-`incomplete` 增加 1，本地事项照常显示。
+只有 GitHub 来源会联网。卡片只查询本项目的 GitHub.com 远端 `origin`（或唯一远端）。`gh pr list` 先查最多
+100 个开放 PR，再查最近 7 天合并的最多 30 个 PR，每次最多等 4 秒。已合并的 PR 只在 `--all` 和 `--json` 中显示。
+开放 PR 中，CI 失败的归入“卡住或失败”。已就绪且 CI 通过或没有检查（`facts.ci: "none"`）的归入“已交付待验收”。
+其余草稿和仍在等检查结果的 PR 归入“进行中”。
+
+PR 正文的 `Fixes #N` 或 `Refs #N` 与本地事项提到的 issue 编号一致，或分支名含运行或队列编号，就会关联。
+例如 `release/q1-report` 会关联队列事项 `q1`。`external, not linked` 表示没有匹配到明确引用，标题相似也不会关联。
+
+JSON 顶层的 `github` 字段用 `live` 表示刚查询成功，`cached` 表示命中 hub 缓存，`not applicable` 表示没有识别到
+本项目的 GitHub 远端。另有三种状态会让 `incomplete` 增加 1。`limited` 表示任一查询达到上限或已合并列表查询失败，
+仍会显示已查到的开放 PR。`stale` 表示刷新失败时沿用旧快照，或离线时使用已过期的快照。`unavailable` 表示没有
+可显示的快照。`--offline` 只读缓存。`--refresh` 跳过 5 分钟缓存和失败后的等待时间，立即重查。
 
 短卡约 1200 字符，`ccx now --all` 列出全部事项，`ccx now --json` 输出全部事项、分组和证据（留言没有运行证据）。
 不调用模型、不标记已读。仅用虚构项目和模拟的 `gh` 做过离线测试。

@@ -221,7 +221,7 @@ def collect(p, cwd: Path, *, offline=False, refresh=False) -> dict:
     items = list(_work(entries))
     project = ui.shown_project(root)
     items.extend(_checkpoints(project, items, reader))
-    prs, github = now_github.collect(p, project, items, index["generated"], offline=offline, refresh=refresh)
+    prs, github = now_github.collect(p, root, items, index["generated"], offline=offline, refresh=refresh)
     items.extend(prs)
     sessions, missing = now_sessions.collect(cwd, root, index["generated"], reader.sub_sessions)
     items.extend(sessions)
@@ -229,7 +229,7 @@ def collect(p, cwd: Path, *, offline=False, refresh=False) -> dict:
     items.sort(key=lambda i: (order[i["group"]], -(i.get("at") or 0)))
     stamp = datetime.fromtimestamp(index["generated"], timezone.utc).isoformat(timespec="seconds")
     return {"project": index["projects"][0]["name"], "computed_at": stamp,
-            "incomplete": index["incomplete"] + reader.bad + len(missing) + (github in ("unavailable", "limited")),
+            "incomplete": index["incomplete"] + reader.bad + len(missing) + (github in now_github.INCOMPLETE),
             "incomplete_sessions": missing, "github": github,
             "items": items, "notice": NOTICE}
 
@@ -280,11 +280,13 @@ def _session_summary(sessions, *, details=False):
 def render(card, show_all=False) -> str:
     n = card["incomplete"]
     status = f"incomplete ({n} record{'s' if n != 1 else ''} unreadable)" if n else "complete"
-    if missing := card.get("incomplete_sessions"):
-        status = f"incomplete ({n} unreadable records or sources) · sessions: {', '.join(missing)}"
-    if card.get("github") in ("limited", "unavailable") and not missing:
-        status = f"incomplete ({n} records or sources)"
-    if card.get("github") in ("limited", "unavailable", "stale"):
+    missing = card.get("incomplete_sessions")
+    if card.get("github") in now_github.INCOMPLETE or missing:
+        unit = "record or source" if n == 1 else "records or sources"
+        status = f"incomplete ({n} {'unreadable ' if missing else ''}{unit})"
+    if missing:
+        status += f" · sessions: {', '.join(missing)}"
+    if card.get("github") in now_github.INCOMPLETE:
         status += f" · GitHub {card['github']}"
     lines = [f"ccx now · {_short(card['project'])} · {card['computed_at']} · {status}"]
     items = card["items"]
