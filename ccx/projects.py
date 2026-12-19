@@ -736,7 +736,7 @@ def _said_at(name: str, sentence: str) -> list[tuple[int, int]]:
     gone): a needless refusal asks for the exact name, a miss starts work in the wrong project. It does not count
     - as part of a longer word: a letter, digit, "_", "-" or "+" beside it. Chinese has no spaces, so a Chinese
       character beside it ends the word, except for a name that is itself a Chinese verb ("改" in "改一下");
-    - as a file ("name.ext"), and a one-letter name as a language or a drive ("C#", "C:\\");
+    - as a file ("name.ext"), and a one-letter name as a language or a drive ("C#", "C:\\"; "v#42" is an issue of v);
     - when the name is only a filler word ("old", "the")."""
     text, want = (" ".join(x.casefold().split()) for x in (sentence, name))
     if not want or want in STOP_EN or want in STOP_ZH:
@@ -752,7 +752,7 @@ def _said_at(name: str, sentence: str) -> list[tuple[int, int]]:
         j = i + len(want)
         before, after = text[:i].rstrip("."), text[j:]
         other = (after[:1] == "." and after[1:2].isalnum() and not cjk(after[1])
-                 or len(want) == 1 and re.match(r"#|:[\\/]", after))
+                 or len(want) == 1 and re.match(r"#(?!\d)|:[\\/]", after))
         if not other and not (before and joins(before[-1], want[0])) and not (after and joins(want[-1], after[0])):
             out.append((i, j))
         i = text.find(want, i + 1)

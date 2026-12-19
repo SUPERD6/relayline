@@ -77,6 +77,8 @@ def test_the_refusal_gives_the_folder_that_is_gone(tmp_path):
     ("C++", "fix C++ in live-one"),
     ("old-name", "fix owner/old-name#42 in live-one"),
     ("猫", "请修复『猫』项目，参考 live-one"),            # one Chinese character can be a name
+    ("v", "fix owner/v#42 using live-one as a reference"),
+    ("猫", "修复猫#42，参考 live-one"),
     ("猫", "修猫项目，参考 live-one"),
     ("改", "fix 改 in live-one"),
     ("old-name", "fix src/old-name/index.py in live-one"),          # may be the folder that is gone
