@@ -15,7 +15,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import autonomy, cli, grant_actions, grants, ledger
+from ccx import accept, autonomy, cli, grant_actions, grants, ledger, workspace
 from ccx import queue as wq
 from ccx.config import Paths
 from test_queue_accept import AcceptEnv, git
@@ -370,6 +370,227 @@ class TestOutcome(GrantEnv):
         self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)
         self.assertEqual(self.row(gid)["state"], "done")
         self.assertEqual(self.row(gid)["receipt"]["exit"], 2)
+
+
+class TestBatchMerge(GrantEnv):
+    """One grant for several pieces: each is looked at again right before it lands, and before it is called accepted."""
+    def two(self):
+        q1, q2 = self.piece("first", {"a.txt": "a\n"}), self.piece("second", {"b.txt": "b\n"})
+        cmd, _ = self.joint()
+        return q1, q2, ["q", "accept", q1, q2, "--check", cmd, "--cwd", str(self.work)]
+
+    def item(self, i):
+        return wq.load(self.work)["items"][i]
+
+    def landed(self):
+        return git(self.work, "ls-tree", "--name-only", "HEAD").split()
+
+    def during_check(self, argv, gid, act, at=1):
+        """Run it; `act` happens while the joint check of the `at`-th merge runs."""
+        real, seen = accept.run_check, []
+
+        def check(*a, **k):
+            seen.append(1)
+            if len(seen) == at:
+                act()
+            return real(*a, **k)
+        with mock.patch.object(accept, "run_check", check):
+            return self.in_process(argv, gid)
+
+    def test_both_land(self):
+        q1, q2, argv = self.two()
+        gid = self.issue(argv)
+        code, out = self.run_it(argv, gid)
+        self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q1, q2]), out)
+        self.assertEqual(self.row(gid)["state"], "done")
+
+    def test_a_later_piece_that_waits_on_the_first_lands_too(self):
+        q1 = self.piece("first", {"a.txt": "a\n"})
+        q2 = self.piece("second", {"b.txt": "b\n"}, deps=[q1])
+        cmd, _ = self.joint()
+        argv = ["q", "accept", q1, q2, "--check", cmd, "--cwd", str(self.work)]
+        code, out = self.run_it(argv, self.issue(argv))
+        self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q1, q2]), out)
+
+    def rejected_meanwhile(self, no):
+        q1, q2, argv = self.two()
+        run = self.item(q2)["run"]
+        code, out = self.during_check(argv, self.issue(argv), lambda: self.ccx(*no(q2, run)))
+        self.assertEqual((code, [x["id"] for x in out["accepted"]]), (2, [q1]), out)
+        self.assertFalse(ledger.load_run(self.p, run)["verdict"]["ok"])                 # the person's no stands
+        self.assertNotEqual(self.item(q2).get("verdict"), True)
+        self.assertFalse(self.item(q2).get("merged"))
+        self.assertNotIn("b.txt", self.landed())
+
+    def test_a_piece_rejected_while_an_earlier_one_is_checked(self):
+        self.rejected_meanwhile(lambda i, run: ["verify", run, "--ok", "0"])
+
+    def test_a_piece_failed_while_an_earlier_one_is_checked(self):
+        self.rejected_meanwhile(lambda i, run: ["q", "done", i, "--ok", "0", "--cwd", str(self.work)])
+
+    def test_a_piece_rejected_while_it_is_checked_itself(self):
+        q1 = self.piece("first", {"a.txt": "a\n"})
+        cmd, _ = self.joint()
+        argv = ["q", "accept", q1, "--check", cmd, "--cwd", str(self.work)]
+        run, head = self.item(q1)["run"], git(self.work, "rev-parse", "HEAD")
+        code, out = self.during_check(argv, self.issue(argv), lambda: self.ccx("verify", run, "--ok", "0"))
+        self.assertEqual((code, out.get("accepted")), (2, []), out)
+        self.assertFalse(ledger.load_run(self.p, run)["verdict"]["ok"])
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)                     # its merge was taken back
+
+    def test_unfinished_edits_are_not_committed_to_be_refused_after(self):
+        q1, q2, argv = self.two()
+        wt = Path(self.item(q2)["worktree"])
+        head = git(wt, "rev-parse", "HEAD")
+        code, out = self.during_check(
+            argv, self.issue(argv), lambda: (wt / "half.txt").write_text("half\n", encoding="utf-8"))
+        self.assertEqual((code, [x["id"] for x in out["accepted"]]), (2, [q1]), out)
+        self.assertEqual(git(wt, "rev-parse", "HEAD"), head)
+        self.assertIn("half.txt", git(wt, "status", "--porcelain"))
+
+    def test_edits_the_person_saw_uncommitted_land_as_without_a_grant(self):
+        q1 = self.piece("first", {"a.txt": "a\n"})
+        (Path(self.item(q1)["worktree"]) / "more.txt").write_text("more\n", encoding="utf-8")
+        argv = ["q", "accept", q1, "--cwd", str(self.work)]
+        plain = self.ccx(*argv, "--dry-run").returncode
+        gid = self.issue(argv)
+        code, out = self.run_it(argv, gid)
+        self.assertEqual(code, plain, out)
+        self.assertEqual("more.txt" in self.landed(), plain == 0)
+        self.assertEqual(self.row(gid)["state"], "done" if plain == 0 else "approved")
+
+    def test_ccx_files_git_does_not_ignore_never_waste_the_grant(self):
+        git(self.work, "rm", "-q", ".gitignore")
+        git(self.work, "commit", "-qm", "nothing ignored")
+        q1 = self.piece("first", {"a.txt": "a\n"})
+        wt = Path(self.item(q1)["worktree"])
+        (wt / ".ccx").mkdir(exist_ok=True)
+        (wt / ".ccx" / "note.txt").write_text("x\n", encoding="utf-8")
+        argv = ["q", "accept", q1, "--cwd", str(self.work)]
+        gid = self.issue(argv)
+        code, out = self.run_it(argv, gid)
+        self.assertEqual((self.row(gid)["state"], "a.txt" in self.landed()),
+                         ("done", True) if code == 0 else ("approved", False), out)
+
+
+class TestHonest(GrantEnv):
+    """What the answer says is what happened."""
+    def test_slow_reads_hold_no_lock_others_need(self):
+        real = workspace.full_tree
+        for name in ("done", "accept", "undo"):
+            with self.subTest(name):
+                argv = self.argv(name)
+                gid, seen = self.issue(argv), []
+
+                def slow(*a, **k):
+                    with grants.ledger_lock(grants.ledger_path(self.p)):       # refused while this process holds it
+                        pass
+                    with wq._lock(self.work, timeout=0.5):
+                        pass
+                    seen.append(1)
+                    return real(*a, **k)
+                with mock.patch.object(workspace, "full_tree", slow):
+                    code, out = self.in_process(argv, gid)
+                self.assertEqual(code, 0, out)
+                self.assertTrue(seen)
+
+    def test_done_but_not_written_down_is_said(self):
+        for name in ENTRY:
+            with self.subTest(name):
+                argv = self.argv(name)
+                gid, real = self.issue(argv), grants.append_row
+
+                def full(path, row):
+                    if row.get("state") == "done":
+                        raise OSError("disk full")
+                    real(path, row)
+                with mock.patch.object(grants, "append_row", full):
+                    code, out = self.in_process(argv, gid)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(out["grant"], {"id": gid, "state": "done_unrecorded"})
+
+    def test_the_queue_lock_lost_after_the_claim_is_not_called_unused(self):
+        for name in ("budget", "done"):
+            with self.subTest(name):
+                argv = self.argv(name)
+                gid, before, real = self.issue(argv), self.state(), grants.append_row
+
+                def taken_over(path, row):
+                    real(path, row)
+                    if row.get("state") == "consuming":
+                        for f in self.work.rglob("*.lock"):
+                            if "queue" in f.name:
+                                f.write_bytes(b"somebody else")
+                with mock.patch.object(grants, "append_row", taken_over):
+                    got = self.in_process(argv, gid)
+                for f in self.work.rglob("*.lock"):
+                    if f.read_bytes() == b"somebody else":
+                        f.unlink()
+                self.refused(got, gid, "outcome_unknown", before)
+                self.assertEqual(self.row(gid)["state"], "unknown")
+
+    def test_a_mistyped_run_is_named(self):
+        gid = self.issue(self.argv("verify"))
+        for argv in (["verify", "20260101-000000-none", "--ok", "1"], ["undo", "20260101-000000-none", "--apply"]):
+            with self.subTest(argv[0]):
+                code, out = self.run_it(argv, gid)
+                self.assertEqual((code, out["grant"]["refused"]), (2, "invalid"), out)
+                self.assertIn("20260101-000000-none", out["why"])
+                self.assertEqual(self.row(gid)["state"], "approved")
+
+    def test_a_target_that_moved_stays_refused_also_when_it_could_not_land_anyway(self):
+        argv = self.argv("accept")
+        gid, head = self.issue(argv), git(self.work, "rev-parse", "HEAD")
+        git(self.work, "checkout", "-q", "-B", "main")                       # protected, and not what was seen
+        self.refused(self.run_it(argv, gid), gid, "changed")
+        git(self.work, "checkout", "-q", "work")
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)
+        self.refused(self.run_it(argv, gid), gid, "not_approved")
+
+    def test_undo_leaves_an_edit_made_after_the_last_look(self):
+        argv = self.argv("undo")
+        gid, real = self.issue(argv), grants.append_row
+
+        def edit(path, row):
+            real(path, row)
+            if row.get("state") == "consuming":
+                (self.work / "shared.txt").write_text("my own edit\n", encoding="utf-8")
+        with mock.patch.object(grants, "append_row", edit), contextlib.suppress(Exception):
+            self.in_process(argv, gid)
+        self.assertEqual((self.work / "shared.txt").read_text(encoding="utf-8"), "my own edit\n")
+
+    def test_done_when_the_worktree_is_gone(self):
+        argv = self.argv("done")
+        git(self.work, "worktree", "remove", "--force", wq.load(self.work)["items"]["q1"]["worktree"])
+        gid = self.issue(argv)
+        self.assertEqual(self.run_it(argv, gid)[0], 0)
+        self.assertEqual(wq.load(self.work)["items"]["q1"]["status"], "done")
+
+    def test_a_merge_that_is_going_on_answers_busy(self):
+        argv = self.argv("accept")
+        gid, before = self.issue(argv), self.state()
+        with autonomy.landing(self.p, self.work, "another accept"):
+            r = self.ccx(*argv, "--grant", gid)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("busy", json.loads(r.stdout))
+        self.assertEqual((self.state(), self.row(gid)["state"]), (before, "approved"))
+        self.assertEqual(self.run_it(argv, gid)[0], 0)
+
+
+def test_reading_a_command_never_swaps_the_output_of_other_threads(capsys):
+    """The dashboard answers several requests at once: op_for must not redirect the process-wide streams."""
+    from ccx.config import paths
+    real, seen, streams = cli.parse, [], (sys.stdout, sys.stderr)
+
+    def parse(argv, *a, **k):
+        seen.append((sys.stdout, sys.stderr))
+        return real(argv, *a, **k)
+    with mock.patch.object(cli, "parse", parse):
+        for argv in (["nonsense"], ["q", "budget", "x"], ["verify", "--help"], ["--help", "--all"]):
+            with pytest.raises(ValueError):
+                grant_actions.op_for(paths(), ["ccx", *argv])
+    assert not seen or set(seen) == {streams}
+    assert capsys.readouterr() == ("", "")
 
 
 @pytest.mark.parametrize("argv", [["stop", "r1"], ["q", "run"], ["run", "task"], ["config", "ls"], ["nonsense"], []])
