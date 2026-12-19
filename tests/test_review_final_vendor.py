@@ -46,7 +46,8 @@ def _run(tmp_path, monkeypatch, start, mode, *, fallback=None, config=""):
 def test_review_candidates_exclude_final_vendor(tmp_path, monkeypatch, mode):
     rv, preview = _run(tmp_path, monkeypatch, "codex", mode, fallback="claude")
     assert rv["by"].startswith("codex:")
-    assert rv.get("independent") is not True
+    if mode == "read":                # no reviewer could run: never marked independent
+        assert rv["verdict"] == "not-run" and "independent" not in rv
     assert not preview["can_merge"]  # the other vendor is still out of quota
 
 
