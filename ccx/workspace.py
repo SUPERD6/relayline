@@ -2210,7 +2210,8 @@ def _undo_running_text(run_id: str, busy: str, own: bool) -> str:
             "stop it again then")
 
 
-def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None) -> dict:
+def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
+         authorize=None) -> dict:
     """See _undo. #1234: `apply` holds the merge lock of the run's project (autonomy.landing, which `ccx q accept` and
     `ccx autonomy merge --apply` hold) from its first look at the files to its last record: while an accept's joint
     check runs there, putting files back would change the tree it is checking. Turned away at once then (`busy`,
@@ -2226,16 +2227,21 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
             what = f"ccx undo {run_id} --apply"
             try:
                 with autonomy.landing(p, Path(repo), what) as not_locked:
+                    if authorize is not None:
+                        return authorize(not_locked, Path(repo))
                     out = _undo(p, run_id, apply, wrong, piece)
                     return {**out, "not_locked": not_locked} if not_locked else out
             except autonomy.Busy as e:
                 return {"run_id": run_id, "applied": False, "busy": str(e),
                         "refused": f"not applied, nothing was changed: {e}",
                         "next": f"`{what}` again once the other one has finished: it looks at everything anew"}
+    if authorize is not None:
+        raise ValueError("cannot lock the project without a valid undo snapshot")
     return _undo(p, run_id, apply, wrong, piece)
 
 
-def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None) -> dict:
+def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
+          expected_snapshot: str | None = None) -> dict:
     """Put back the files a write run changed. Dry run unless apply. New files are moved aside, not deleted.
     What appeared or changed after the run ended is left as it is and listed (`left_alone`, #833).
     Undoing is not a verdict by itself (people undo to try again, or to split the work); `wrong` says it was.
@@ -2257,6 +2263,10 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     if not f.exists():
         raise FileNotFoundError(f"run {run_id} has no undo snapshot (read-only run, worktree run, or not a git repo)")
     snap = json.loads(f.read_text(encoding="utf-8"))
+    if expected_snapshot is not None:
+        from .grants import content_hash
+        if content_hash({}, snap) != expected_snapshot:
+            raise ValueError("undo snapshot changed after approval")
     repo, base = Path(snap["repo"]), git_base(snap)
     # #1237: no commit at the start and no copy of the tracked files in the snapshot (an older ccx wrote it): there is
     # nothing git can put back from, and the word HEAD may name the run's own first commit by now

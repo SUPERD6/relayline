@@ -535,7 +535,7 @@ def _writer_here(p, q: dict, root: Path) -> str | None:
 
 
 def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, check: str | None = None,
-           dry_run: bool = False, into_protected: bool = False) -> tuple[dict, int]:
+           dry_run: bool = False, into_protected: bool = False, *, authorize=None) -> tuple[dict, int]:
     """-> (what `ccx q accept` prints, exit code: 0 when everything asked for landed (or nothing was there),
     2 when something was refused, conflicted, rolled back or stopped). A rollback that does not go through, or a
     joint check that leaves edits in tracked files, stops the batch: nothing more is merged on top.
@@ -548,6 +548,10 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
     what = "ccx q accept " + ("--all-ready" if all_ready else " ".join(ids))
     try:
         with autonomy.landing(p, top, what) as not_locked:
+            if authorize is not None:
+                def attempt(preview, pinned=None):
+                    return _accept(p, cfg, root, ids, all_ready, check, preview, into_protected, None, pinned)
+                return authorize(not_locked, attempt)
             out, code = _accept(p, cfg, root, ids, all_ready, check, False, into_protected, None)
             return ({**out, "not_locked": not_locked} if not_locked else out), code
     except autonomy.Busy as e:
@@ -564,7 +568,7 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
 
 
 def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: str | None, dry_run: bool,
-            into_protected: bool, busy: str | None) -> tuple[dict, int]:
+            into_protected: bool, busy: str | None, pinned: dict | None = None) -> tuple[dict, int]:
     q = wq.judged(p, wq.load(root))
     items = q["items"]
     target, ref, tip = _confirmed(root)                   # #1112: before anything is judged against it
@@ -573,6 +577,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         asked = [i for i in q["order"] if i in asked]
     else:
         asked = list(dict.fromkeys(wq.norm_id(x, items) for x in ids))
+    if pinned is not None:
+        from .grant_actions import check_merge_inputs
+        check_merge_inputs(p, root, items, asked, ref, tip, pinned)
     out: dict = {"accepted": [], "refused": []}
     # #1229: an accept cut off between its merge and its records; a dry run beside a running accept does not look
     top = _top(root)
@@ -692,12 +699,14 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             try:
                 verify(p, it.get("latest_run") or it["run"], True, "ccx q accept: manually accepted in the project folder")
             except Exception:  # As for a landed branch, the manual decision still belongs in the queue.
-                pass
+                if pinned is not None:
+                    raise
             wq.update(root, i, status="done", verdict=True)
             out["accepted"].append({"id": i, "run": it["run"], "check": chk})
             continue
         again = cut if cut and cut["id"] == i else None
-        row = _land(p, root, it, step, target, ref, tip, autonomy.settings(cfg)["protected"], timeout, again)
+        pin = pinned["pieces"][i] if pinned is not None else None
+        row = _land(p, root, it, step, target, ref, tip, autonomy.settings(cfg)["protected"], timeout, again, pin)
         # #1229: its outcome is recorded. The record of a cut-off accept of it goes only once that merge is settled
         kept = unfinished.settle(p, root, top, again, wq.load(root)["items"]) if again else unfinished.drop(
             p, top, ref)
@@ -1010,7 +1019,7 @@ def _take_out(root: Path, target: str, tip: str, mixed: set[str]) -> str:
 
 
 def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, patterns: list[str],
-          timeout: int, cut: dict | None = None) -> dict:
+          timeout: int, cut: dict | None = None, pin: dict | None = None) -> dict:
     """Merge one piece into `target`, confirmed at `tip`; run the joint check; take the merge back when it fails or when
     the project changed under us (#1112); record the outcome. Never raises on git. `halt` in the answer: why nothing
     more may be landed in this batch. #1229: right before the merge, unfinished.begin notes it (the caller drops the
@@ -1019,6 +1028,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     failure takes it back to where it was before when it is still the tip (unfinished.on_tip)."""
     run_id, branch, wt = it.get("run"), step["branch"], Path(it["worktree"])
     row: dict = {"id": it["id"], "run": run_id}
+    if pin is not None and (branch != pin["branch"] or autonomy._git(wt, "rev-parse", "HEAD") != (0, pin["head"])):
+        return {**row, "key": "refused", "why": "the approved branch moved before landing"}
     sha, err = autonomy.commit_sha(wt, f"ccx run {run_id}: q:{it['id']}", ident=True)
     event = {"type": "q_accept", "id": it["id"], "run_id": run_id, "repo": str(root), "into": target,
              "branch": branch}
@@ -1037,6 +1048,13 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     def refused(why: str) -> dict:
         ledger.append_event(p, {**event, "result": "refused", "error": why})
         return {**row, "key": "refused", "why": f"{why}; this piece was not merged"}
+    if pin is not None:
+        # An uncommitted preview may produce one new child, with precisely the approved content.
+        same = sha == pin["head"]
+        if not same and pin["dirty"]:
+            same = autonomy._git(wt, "rev-list", "--parents", "-n1", sha) == (0, f"{sha} {pin['head']}")
+        if not same or not autonomy.committed_matches(wt, sha, pin["tree"]):
+            return refused("the commit or its contents changed after approval")
     new = autonomy._git(root, "merge-base", "--is-ancestor", sha, tip)[0] != 0    # False: target had it before
     if cut and new:          # #1229: its worktree has more since the cut-off merge: nothing new lands on top of that
         return refused(unfinished.settle_first(_top(root), cut, it["id"]))
@@ -1173,7 +1191,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         try:
             verify(p, it.get("latest_run") or run_id, True, note)
         except Exception:  # noqa: BLE001   the merge stands; a verdict that could not be written is not a reason
-            pass
+            if pin is not None:
+                raise
     wq.update(Path(root), it["id"], status="done", verdict=True, merged=head)
     brief = {"cmd": cmd, "passed": True, "seconds": chk["seconds"]} if chk else None
     rowl = {**event, "result": "merged", "head": head, "check": brief}

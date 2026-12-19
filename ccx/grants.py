@@ -48,7 +48,7 @@ class Kind:
     frozen payload, so the payload must carry everything the action needs (project included).
     """
     read_target: Callable[[dict], dict]
-    execute: Callable[[dict], dict]
+    execute: Callable[[dict], dict] | None = None  # preview-only until a command supplies its executor
 
 
 class Paths(Protocol):
@@ -272,6 +272,8 @@ class Guard:
         with self._locked() as rows:
             row = self._get(rows, gid)
             kind = self._check(row, expect, readonly=False)
+            if kind.execute is None:
+                raise Refused("no_executor")
             append_row(self.ledger_path, {"id": gid, "state": "consuming", "pid": os.getpid()})
 
         try:
@@ -290,6 +292,24 @@ class Guard:
         except (OSError, Refused, TypeError, ValueError, RecursionError):
             return {"id": gid, "state": "done_unrecorded", "receipt": receipt}
         return {"id": gid, "state": "done", "receipt": receipt}
+
+
+def refusal(p: Paths, gid: str | None, command: str, exc: Exception, *, dispatch=False) -> dict:
+    """Best effort audit. A failed log write must never turn a refusal into permission."""
+    from . import ledger
+    code = exc.code if isinstance(exc, Refused) else "ledger_io"
+    why = ("Dispatch grant" if dispatch else "--grant") + f" refused: {code}"
+    if isinstance(exc, Refused):
+        if "line" in exc.info:
+            why += f" at line {exc.info['line']}"
+        if exc.info.get("detail"):
+            why += f" ({exc.info['detail']})"
+    try:
+        ledger.append_event(p, {"type": "grant_refused", "grant": gid, "refused": code,
+                                "command": command, "ts": time.time()})
+    except OSError:
+        why += " (could not record the refusal in the run ledger)"
+    return {"grant": {"id": gid, "refused": code}, "why": why}
 
 
 def cli_guard(p: Paths) -> Guard:
