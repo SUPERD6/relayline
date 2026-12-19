@@ -401,6 +401,13 @@ def test_damaged_or_foreign_lines_refuse_everything(w, bad):
     assert w.runs == 0
 
 
+def test_a_last_line_without_its_newline_is_damage(w):
+    gid = w.approved()
+    w.ledger.write_bytes(w.ledger.read_bytes().rstrip(b"\n"))      # whole JSON, but the write never finished
+    refused("ledger_damaged", w.g.consume, gid)
+    assert w.runs == 0
+
+
 def test_same_id_drafted_twice_is_damage(w):
     gid = w.approved()
     first = next(line for line in w.ledger.read_text(encoding="utf-8").splitlines() if '"drafted"' in line)
