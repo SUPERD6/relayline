@@ -17,6 +17,21 @@ It also records the approval strength, source and deadline. The default lifetime
 
 Unknown kinds are refused. A recorded grant cannot be upgraded.
 
+## Person check (Windows Hello)
+
+**Experimental, off by default.** No grant flow or dashboard button calls this verifier yet. The prompt has
+not been tried on a real machine yet. Set `hello_verifier = true` under `[security]` only after testing it locally.
+
+1. Run `python -m ccx.hello check` to see the switch and system availability separately. It never prompts.
+2. If available, run `python -m ccx.hello try` yourself. It asks once, records nothing and approves no grant.
+   PIN, fingerprint and face all count. The person accepted face recognition even though it shows presence
+   more clearly than intent. Future dashboard prompts should follow an explicit click.
+
+Desktop verification requires Windows 11 build 22000 or later. The verifier tries to bring its own window to the
+foreground so the prompt does not open behind other windows. Starting the call proves nothing. Only a completed
+`Verified` result counts. The PowerShell script is fixed and receives the summary as data on stdin. A malformed,
+extra, mismatched or late reply fails.
+
 ## Command line
 
 Keep using `--approved` or, on `run`, a `--proposal` the person accepted. At an autonomy gate, each such
