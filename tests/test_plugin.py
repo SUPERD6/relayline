@@ -30,7 +30,7 @@ class TestManifests(unittest.TestCase):
         self.assertEqual({claude["version"], codex["version"], version}, {ccx.__version__})
         market = js(ROOT / ".claude-plugin" / "marketplace.json")
         [entry] = market["plugins"]
-        self.assertEqual((market["name"], entry["name"], entry["source"]), ("relayline", claude["name"], "./"))
+        self.assertEqual((market["name"], entry["name"], entry["source"]), ("relayo", claude["name"], "./"))
         self.assertEqual(codex["name"], claude["name"])
         self.assertNotIn("hooks", codex)            # Codex's hooks stay with `ccx sync`
         self.assertFalse((ROOT / "hooks" / "hooks.json").exists())   # Codex would find that one by default
@@ -62,10 +62,10 @@ class TestSyncWithPlugin(Env):
     def enable_plugin(self):
         sj = self.home_claude / "settings.json"
         data = js(sj)
-        data["enabledPlugins"] = {"relayline@relayline": True}
+        data["enabledPlugins"] = {"relayo@relayo": True}
         sj.write_text(json.dumps(data), encoding="utf-8")
         ct = self.home_codex / "config.toml"
-        ct.write_text(ct.read_text(encoding="utf-8") + '\n[plugins."relayline@relayline"]\nenabled = true\n',
+        ct.write_text(ct.read_text(encoding="utf-8") + '\n[plugins."relayo@relayo"]\nenabled = true\n',
                       encoding="utf-8")
 
     def test_plugin_takes_the_claude_hooks_and_bundled_skills(self):
@@ -80,21 +80,21 @@ class TestSyncWithPlugin(Env):
         self.enable_plugin()
         self.assertEqual(plugin_tools(), {"claude", "codex"})
         plan = sync_all(p, apply=True, parts=["skills", "hooks"])
-        self.assertTrue(any("the relayline plugin runs them" in a for a in plan.actions), plan.actions)
+        self.assertTrue(any("the relayo plugin runs them" in a for a in plan.actions), plan.actions)
         self.assertEqual(js(self.home_claude / "settings.json"),
-                         {"language": "zh", "enabledPlugins": {"relayline@relayline": True}})
+                         {"language": "zh", "enabledPlugins": {"relayo@relayo": True}})
         for home in (self.home_claude, self.home_codex):
             self.assertFalse((home / "skills" / "agent-delegate").exists())
         self.assertIn("ccx:begin hooks", (self.home_codex / "config.toml").read_text(encoding="utf-8"))
 
         plan = sync_all(p, apply=True, parts=["skills", "hooks"])           # nothing comes back
-        self.assertIn("(skip) Claude hooks: the relayline plugin runs them", plan.actions)
+        self.assertIn("(skip) Claude hooks: the relayo plugin runs them", plan.actions)
         self.assertNotIn("hooks", js(self.home_claude / "settings.json"))
         self.assertFalse((self.home_claude / "skills" / "agent-delegate").exists())
 
     def test_disabled_plugin_changes_nothing(self):
         (self.home_claude / "settings.json").write_text(
-            json.dumps({"enabledPlugins": {"relayline@relayline": False}}), encoding="utf-8")
+            json.dumps({"enabledPlugins": {"relayo@relayo": False}}), encoding="utf-8")
         self.assertEqual(plugin_tools(), set())
         sync_all(Paths(self.hub), apply=True, parts=["hooks"])
         self.assertIn("mem delta", (self.home_claude / "settings.json").read_text(encoding="utf-8"))
@@ -102,7 +102,7 @@ class TestSyncWithPlugin(Env):
 
 class TestDoctorPluginRow(Env):
     def test_ccx_installed_on_its_own_or_not(self):
-        inside = str(self.home_claude / "plugins" / "cache" / "relayline" / "bin" / "ccx")
+        inside = str(self.home_claude / "plugins" / "cache" / "relayo" / "bin" / "ccx")
         self.assertEqual(plugin_ccx(["claude"], which=lambda _: None)[0], "WARN")
         self.assertEqual(plugin_ccx(["claude"], which=lambda _: inside)[0], "WARN")
         state, detail = plugin_ccx(["claude"], which=lambda _: "/usr/local/bin/ccx")
@@ -112,7 +112,7 @@ class TestDoctorPluginRow(Env):
 
 class TestPluginVersionDrift(Env):
     def make_copy(self, home, version):
-        root = home / "plugins" / "cache" / "relayline" / "relayline" / version
+        root = home / "plugins" / "cache" / "relayo" / "relayo" / version
         (root / "ccx").mkdir(parents=True)
         (root / "ccx" / "__init__.py").write_text(f'__version__ = "{version}"' + chr(10), encoding="utf-8")
         return root
@@ -125,7 +125,7 @@ class TestPluginVersionDrift(Env):
     def test_installed_plugins_json_install_path(self):
         root = self.make_copy(self.home_claude, "0.6.0")
         (self.home_claude / "plugins" / "installed_plugins.json").write_text(
-            json.dumps({"plugins": {"relayline@relayline": [{"installPath": str(root)}]}}), encoding="utf-8")
+            json.dumps({"plugins": {"relayo@relayo": [{"installPath": str(root)}]}}), encoding="utf-8")
         self.assertEqual(set(plugin_copy_versions([self.home_claude]).values()), {"0.6.0"})
 
     def test_different_versions_warn_same_do_not(self):
@@ -151,8 +151,25 @@ class TestPluginVersionDrift(Env):
         self.make_copy(self.home_claude, "0.6.0")
         new = self.make_copy(self.home_claude, "0.7.0")
         (self.home_claude / "plugins" / "installed_plugins.json").write_text(
-            json.dumps({"plugins": {"relayline@relayline": [{"installPath": str(new)}]}}), encoding="utf-8")
+            json.dumps({"plugins": {"relayo@relayo": [{"installPath": str(new)}]}}), encoding="utf-8")
         self.assertEqual(set(plugin_copy_versions([self.home_claude]).values()), {"0.7.0"})
+
+    def test_copy_under_the_old_name_is_still_read(self):
+        # installed before the rename (#1384): the cache folder and the record are named relayline
+        root = self.home_claude / "plugins" / "cache" / "relayline" / "relayline" / "0.8.2"
+        (root / "ccx").mkdir(parents=True)
+        (root / "ccx" / "__init__.py").write_text('__version__ = "0.8.2"' + chr(10), encoding="utf-8")
+        self.assertEqual(plugin_copy_versions([self.home_claude]), {str(root.resolve()): "0.8.2"})
+        (self.home_claude / "plugins" / "installed_plugins.json").write_text(
+            json.dumps({"plugins": {"relayline@relayline": [{"installPath": str(root)}]}}), encoding="utf-8")
+        self.assertEqual(set(plugin_copy_versions([self.home_claude]).values()), {"0.8.2"})
+
+    def test_package_name_is_told_apart(self):
+        from unittest import mock
+        from ccx import doctor
+        for found, want in (({"ccx": ["relayo"]}, "relayo"), ({"ccx": ["relayline"]}, "relayline"), ({}, None)):
+            with mock.patch("importlib.metadata.packages_distributions", lambda f=found: f):
+                self.assertEqual(doctor.ccx_dist(), want, found)
 
     def test_plugin_copy_direction_compares_with_standalone(self):
         root = self.make_copy(self.home_claude, "0.7.0")
@@ -174,11 +191,11 @@ class TestPluginVersionDrift(Env):
         pins = {"claude": {"ref": "v0.8.2", "version": "0.8.2"}, "codex": {"ref": "v0.8.2", "version": None}}
         st, msg = plugin_version_row("0.8.3", copies, "/elsewhere/ccx/doctor.py", pins=pins, checkout=False)
         self.assertEqual(st, "WARN")
-        self.assertIn("claude plugin marketplace remove relayline", msg)
-        self.assertIn("claude plugin install relayline --marketplace SUPERD6/relayline#v0.8.3", msg)
-        self.assertIn("codex plugin marketplace add SUPERD6/relayline@v0.8.3", msg)
+        self.assertIn("claude plugin marketplace remove relayo", msg)
+        self.assertIn("claude plugin install relayo --marketplace SUPERD6/relayo#v0.8.3", msg)
+        self.assertIn("codex plugin marketplace add SUPERD6/relayo@v0.8.3", msg)
         self.assertIn("`claude plugin update` stays there", msg)
-        self.assertNotIn("claude plugin update relayline", msg)
+        self.assertNotIn("claude plugin update relayo", msg)
 
     def test_no_tag_to_move_to_when_this_ccx_has_no_release_tag(self):
         copies = {"/p/0.8.2": "0.8.2"}
@@ -195,14 +212,14 @@ class TestPluginVersionDrift(Env):
     def test_a_branch_ref_keeps_the_update_hint(self):
         msg = plugin_version_row("0.8.3", {"/p/0.8.2": "0.8.2"}, "/e/ccx/doctor.py", checkout=False,
                                  pins={"claude": {"ref": "main", "version": None}})[1]
-        self.assertIn("`claude plugin update relayline`", msg)
+        self.assertIn("`claude plugin update relayo`", msg)
         self.assertNotIn("marketplace remove", msg)
 
     def test_unpinned_or_unknown_plugin_keeps_the_update_hint(self):
         copies = {"/p/0.8.2": "0.8.2"}
         for pins in (None, {}, {"claude": {"ref": None, "version": "0.8.2"}}):
             msg = plugin_version_row("0.8.3", copies, "/elsewhere/ccx/doctor.py", pins=pins)[1]
-            self.assertIn("`claude plugin update relayline`", msg)
+            self.assertIn("`claude plugin update relayo`", msg)
             self.assertNotIn("marketplace remove", msg)
 
     def test_standalone_version_skips_plugin_copy_and_reads_version(self):
@@ -234,7 +251,7 @@ class TestPluginVersionDrift(Env):
 
     def test_doctor_row_warns_on_drift(self):
         sj = self.home_claude / "settings.json"
-        sj.write_text(json.dumps({"enabledPlugins": {"relayline@relayline": True}}), encoding="utf-8")
+        sj.write_text(json.dumps({"enabledPlugins": {"relayo@relayo": True}}), encoding="utf-8")
         self.make_copy(self.home_claude, "0.0.1")
         [row] = self.run_doctor()
         self.assertIn("WARN", row)
@@ -242,7 +259,7 @@ class TestPluginVersionDrift(Env):
 
     def test_doctor_row_ok_without_a_copy(self):
         sj = self.home_claude / "settings.json"
-        sj.write_text(json.dumps({"enabledPlugins": {"relayline@relayline": True}}), encoding="utf-8")
+        sj.write_text(json.dumps({"enabledPlugins": {"relayo@relayo": True}}), encoding="utf-8")
         [row] = self.run_doctor()
         self.assertNotIn("WARN", row)
 

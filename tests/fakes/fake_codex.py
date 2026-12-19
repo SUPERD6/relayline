@@ -50,9 +50,9 @@ if argv[:2] == ["plugin", "marketplace"]:
     # FAKE_PLUGIN=nopin: the tag is not on the remote, so a source pinned with `@vX.Y.Z` fails (the unpinned one works)
     if os.environ.get("FAKE_PLUGIN") == "nopin" and any("@v" in a for a in argv):
         print("error: pathspec 'v0.0.0' did not match any file(s) known to git", file=sys.stderr); sys.exit(1)
-    # FAKE_PLUGIN=exists: a relayline marketplace was added earlier without a tag; a pinned add is refused
+    # FAKE_PLUGIN=exists: a relayo marketplace was added earlier without a tag; a pinned add is refused
     if os.environ.get("FAKE_PLUGIN") == "exists" and any("@v" in a for a in argv):
-        print("Error: marketplace 'relayline' is already added from a different source", file=sys.stderr); sys.exit(1)
+        print("Error: marketplace 'relayo' is already added from a different source", file=sys.stderr); sys.exit(1)
     if os.environ.get("FAKE_PLUGIN") == "nopin":     # the marketplace exists only once an add worked
         from pathlib import Path
         (Path(os.environ["CODEX_HOME"]) / "marketplace-added").write_text("1", encoding="utf-8")
@@ -63,9 +63,9 @@ if argv[:2] == ["plugin", "add"]:
         print("Error: could not reach github.com", file=sys.stderr); sys.exit(1)
     from pathlib import Path
     if os.environ.get("FAKE_PLUGIN") == "nopin" and not (Path(os.environ["CODEX_HOME"]) / "marketplace-added").exists():
-        print("Error: marketplace 'relayline' not found", file=sys.stderr); sys.exit(1)
+        print("Error: marketplace 'relayo' not found", file=sys.stderr); sys.exit(1)
     (Path(os.environ["CODEX_HOME"]) / "config.toml").write_text(
-        '[plugins."relayline@relayline"]\nenabled = true\n', encoding="utf-8")
+        '[plugins."relayo@relayo"]\nenabled = true\n', encoding="utf-8")
     print("installed, enabled"); sys.exit(0)
 if argv[:1] == ["agents"]:
     print("thread-123  running  my desktop session"); sys.exit(0)
