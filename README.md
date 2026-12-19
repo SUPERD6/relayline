@@ -116,6 +116,11 @@ ccx run --to codex --brief-file task.md
 - `ccx stop <run>` stops a running delegation and its whole process tree, including an acceptance check that is
   running (recorded as no verdict, not as a failure; a review is not interrupted); `ccx resume <run>` continues it
   later (when the record has the agent's session).
+- `ccx stop --all` pauses new dispatch in the current hub before stopping delegations and queues. Check
+  `stop_unknown` for unconfirmed exits. The pause survives restarts until a person confirms `ccx stop --lift`.
+  Stopping a parent also stops its child runs. To stop a whole queue run, use `runner.run_id` from
+  `ccx q ls --long`. [These features](https://github.com/SUPERD6/relayline/blob/main/docs/features.md) have
+  been tested with fake CLIs only.
 - `ccx undo <run>` shows what it would put back from ccx's own snapshot of the folder; `--apply` puts it back (new
   files are moved aside, not deleted; in a git repository). Tracked files changed and files that appeared **since the
   run ended** are left as they are, listed under `left_alone`: in a shared folder they may be another session's. That

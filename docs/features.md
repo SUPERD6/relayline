@@ -403,7 +403,27 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    - A timeout or crash: `ccx resume <run_id>` continues (as does `ccx task resume` for a checkpointed task),
      keeping the run's label, acceptance check and review setting (`ccx resume` takes `--check` / `--review` to
      change them; `ccx task resume` always keeps them).
+   - `ccx stop --all` (experimental, fake CLIs only) first pauses dispatch in this hub, then stops
+     running delegations and queues. Its JSON groups evidence under `stopped` and `stop_unknown`.
+     Any unconfirmed stop gives exit 2. Follow each `hint`. The `unreachable` list covers four kinds of work
+     you must stop yourself. Stop threads and scheduled tasks in their apps, sessions started outside ccx in
+     their app or terminal, and agents already launched by `ccx relay continue <packet> --launch` in their terminal.
+     Even after a restart or an unconfirmed stop, new dispatch (including resume, queue, batch, relay
+     launches, `ccx send` and live board pushes) stays blocked. `ccx say --now` still posts once to the
+     board and exits 0 with `now.paused: true`. You can still use `ccx show`, `ccx q ls`,
+     `ccx ui` and `ccx stop`. If a sub-agent calls `--all`, its own run and its ancestors stay alive so it
+     can return the results. They appear under `stop_unknown`. The lead should run `ccx stop --all` again
+     from outside that delegation.
+
+     The pause applies only to the current hub. It guards against mistakes. An agent deliberately trying
+     to bypass it can change its environment or use another hub. To allow new dispatch, confirm
+     `ccx stop --lift` in a terminal or use `ccx stop --lift --yes`. The web UI and processes identified
+     as sub-agents cannot lift the pause. Lifting does not restart any work.
    - `ccx stop <run_id>` asks the run to stop and tries to end its recorded sub-agent and process tree.
+     It also stops active delegations the run started through ccx, reporting each under `children`.
+     To stop one whole queue run, use the `q-...` ID in `ccx q ls --long` (`runner.run_id`).
+     The runner stops taking new pieces. Each active piece has its own stop result. These links are
+     experimental and available for runs started with this version.
      With a live sub-agent, `stopped: true` (exit 0) requires proof of exit (#1340). If the local process has
      exited but ccx is still writing the record, the answer includes `process_exited: true` and `state: running`.
      Check `ccx show <run_id>` for the final record. With a shared hub and a sub-agent on another machine,

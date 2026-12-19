@@ -176,6 +176,7 @@ ccx run --from <you> --model <m> --effort <e> --minutes <n> "brief..."   # expli
 ccx run ... --bg --wait 540      # long work, one call (shell timeout 600000 ms): the result, or still running
 ccx show <run_id> --wait         # still running after that: wait again (again while it says running)
 ccx stop <run_id>                # stop a running delegation (its whole process tree); resume continues it
+ccx stop --all                   # pause this hub and stop all runs and queues; only a person may use ccx stop --lift
 ccx run ... --task <id> --step <n>   # session id saved into task-checkpoint at once
 ccx run ... --mode read          # analysis only (without --mode, ccx infers read/write from the brief; follow it)
 ccx run ... --check "CMD"        # acceptance command: the sub-agent runs it, ccx runs it again (failure = failure)

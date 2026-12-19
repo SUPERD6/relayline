@@ -468,6 +468,9 @@ def _op(argv: list[str]) -> str | None:
     if not argv or argv[0] != "ccx":
         return None
     words = [x for x in argv[1:] if not x.startswith("-")]
+    # Only a person at the CLI may lift a pause. argparse accepts abbreviated long options too.
+    if words[:1] == ["stop"] and any(arg in ("--l", "--li", "--lif", "--lift") for arg in argv):
+        return None
     if argv[1:3] == ["q", "--cwd"]:                  # ccx q --cwd ROOT resume
         words = ["q", *argv[4:5]]
     return RUNS.get(tuple(words[:2])) or RUNS.get(tuple(words[:1]))
