@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -146,3 +147,115 @@ def test_command_line(tmp_path):
     assert ok.returncode == 0, ok.stdout + ok.stderr
     bad = go(changed(tmp_path, "code = 7"))
     assert bad.returncode == 1 and "mem-add" in bad.stdout and "exit" in bad.stdout
+
+
+# ---------------------------------------------------------------------------- found by the review of #1419
+def _out(stdout="", files=None, code=0):
+    return harness.Outcome(exit=code, stdout=stdout, stderr="", files=files or {})
+
+
+def test_a_configured_number_of_seconds_is_not_a_measured_one():
+    """Only what ccx measured may differ: where a duration stands counts, not just what the key is called."""
+    for name in ("seconds", "startup_seconds", "check_seconds"):
+        a, b = (_out(json.dumps({"timeout": {name: n}}) + "\n") for n in (5, 999))
+        assert harness.diff(a, b), name
+        a, b = (_out(files={"hub/ccx/settings.json": json.dumps({"timeout": {name: n}})}) for n in (5, 999))
+        assert harness.diff(a, b), name
+
+
+def test_a_generated_date_must_name_the_file_that_was_written():
+    """The day may differ between the sides, but on each side the answer must point at the file that is there."""
+    def o(day, said):
+        return _out(json.dumps({"file": f"<x>/.ccx/inbox/{said}-message.md"}) + "\n",
+                    {f"work/.ccx/inbox/{day}-message.md": "text\n"})
+    assert harness.diff(o("2026-12-19", "2026-12-19"), o("2026-12-20", "2026-12-20")) == []
+    assert harness.diff(o("2026-12-19", "2026-12-19"), o("2026-12-19", "2026-12-20"))
+
+    def h(stamp, said):
+        return _out(f".ccx/handoffs/{said}-claude-to-codex.md\n",
+                    {f"work/.ccx/handoffs/{stamp}-claude-to-codex.md": "text\n"})
+    assert harness.diff(h("2026-12-19T101112", "2026-12-19T101112"), h("2026-12-20T101112", "2026-12-20T101112")) == []
+    assert harness.diff(h("2026-12-19T101112", "2026-12-19T101112"), h("2026-12-19T101112", "2026-12-19T101113"))
+
+
+@pytest.mark.parametrize("name", [c.name for c in harness.CASES if c.safety] if harness else [])
+def test_a_refusal_that_acted_anyway_is_wrong(tmp_path, name):
+    """Saying no and doing it all the same: a new file in the project, or a changed one in the hub."""
+    c = case(name)
+    assert harness.check_expected(c, harness.run_case(CCX, c, tmp_path / "ok")) == []
+    for n, body in enumerate(("Path('a.py').write_text('example')",
+                              "[f.write_bytes(f.read_bytes() + b' ') for f in Path(os.environ['CCX_HUB']).rglob('*') "
+                              "if f.is_file()] or Path(os.environ['CCX_HUB'], 'extra.json').write_text('{}')")):
+        got = harness.run_case(changed(tmp_path, f"if {list(c.args)!r} == sys.argv[1:]: {body}"), c, tmp_path / str(n))
+        assert harness.check_expected(c, got), body
+
+
+def test_an_expected_value_is_compared_whole(tmp_path):
+    """1.259 is not 1.25."""
+    c = case("q-budget")
+    good = harness.run_case(CCX, c, tmp_path / "a", raw=True)
+    assert harness.check_expected(c, good) == []
+    good.stdout = good.stdout.replace("1.25", "1.259")
+    assert harness.check_expected(c, good)
+
+
+def test_a_change_that_did_not_happen_is_seen(tmp_path):
+    """Outcome.before holds the files as they were before the command under test. A command that changes a file, and on
+    both sides only says so, is wrong: the case's own expectation must notice. Exceptions are named, with a reason."""
+    def one(c):
+        out = harness.run_case(CCX, c, tmp_path / c.name, raw=True)
+        assert harness.check_expected(c, out) == [], c.name
+        if out.files == out.before:
+            return None
+        out.files = out.before
+        return None if harness.check_expected(c, out) else c.name
+    with ThreadPoolExecutor(4) as ex:
+        blind = {n for n in ex.map(one, harness.CASES) if n}
+    assert blind == set(harness.STATE_NOT_CHECKED)
+    assert all(why.strip() for why in harness.STATE_NOT_CHECKED.values()) and len(blind) <= 6
+
+
+def _link(link: Path, target: Path) -> None:
+    """A link to a folder that needs no rights: a junction on Windows."""
+    if sys.platform == "win32":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_links_are_compared_and_never_followed(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private.txt").write_text("not for the report", encoding="utf-8")
+    probe = tmp_path / "probe.py"
+    probe.write_text("print('parity note')", encoding="utf-8")
+    c = harness.Case("link", (), "", seed=lambda root: _link(root / "work" / "away", outside))
+    got = harness.run_case([sys.executable, str(probe)], c, tmp_path / "a", raw=True)
+    assert not any("private.txt" in k or (isinstance(v, str) and "not for the report" in v) for k, v in got.files.items())
+    entry = next(v for k, v in got.files.items() if k.startswith("work/away"))
+    f = harness.Case("file", (), "", seed=lambda root: (root / "work" / "away").write_text(str(entry), encoding="utf-8"))
+    same_text = harness.run_case([sys.executable, str(probe)], f, tmp_path / "b", raw=True)
+    assert harness.diff(got, same_text), "a file that holds the text of a link is not a link"
+
+
+def test_a_folder_name_outside_ascii_makes_no_difference(tmp_path):
+    for name in ("undo", "run"):
+        a = harness.run_case(CCX, case(name), tmp_path / "\u4e2d\u6587 a" / name)
+        b = harness.run_case(CCX, case(name), tmp_path / "b" / name)
+        assert [str(d) for d in harness.diff(a, b)] == []
+
+
+def test_a_timeout_ends_the_whole_tree(tmp_path, monkeypatch):
+    """The child's own child holds the pipes and writes a file later: neither may outlive the timeout."""
+    late = tmp_path / "late.txt"
+    probe = tmp_path / "probe.py"
+    inner = f"import time; time.sleep(8); open({str(late)!r}, 'w').write('x')"
+    probe.write_text(f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', {inner!r}])\ntime.sleep(60)",
+                     encoding="utf-8")
+    monkeypatch.setattr(harness, "TIMEOUT", 3)
+    t = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        harness.run_case([sys.executable, str(probe)], case("mem-status"), tmp_path / "a")
+    assert time.monotonic() - t < 8
+    time.sleep(max(0, 11 - (time.monotonic() - t)))
+    assert not late.exists()
