@@ -109,6 +109,10 @@ mechanism; the content stays on their own machine.
      `defer`, and Python uses that fallback, which also names the damage. So it does for any remaining files after an
      invalid or interrupted reply, and for relative paths. Python writes the same cache. With a Node that does not
      start, intact files are still read by the Rust program. `CCX_ZSTD_DECODER=none` disables both readers.
+     Known limit: its zstd library (ruzstd) checks a little less than zstd itself, for one that a single Huffman
+     stream ends exactly where it should. Codex writes no checksum, so a damaged file that zstd refuses can, rarely,
+     be read: 1 of 25,736 copies with one flipped bit. (zstd itself reads about a third of such copies of a file
+     without a checksum, also with wrong content.) Intact files are not affected.
    - `iter_rollouts(paths, needles)` hands back one result per `rollout-*.jsonl.zst`, in order, holding only the lines
      that contain a needle; each status is `ok`, `partial` or `fail` with a reason. It is a generator: a caller that
      stops early closes it, and the `finally` ends the Node process tree it started (`runners.kill_tree`).

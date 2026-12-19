@@ -80,6 +80,9 @@
      Rust 只对完整读通的文件给结果；其余（损坏、超限、JSON 或时间有歧义）回 `defer`，由 Python 用原路线重读并给出
      原因。回复出错或中断时尚未确认的文件、相对路径也走原路线。缓存仍由 Python 按原格式写入。Node 启动不了时，
      完好的文件仍能由 Rust 读出。`CCX_ZSTD_DECODER=none` 同时关闭两种读取方式。
+     已知限制：它用的 zstd 库（ruzstd）比 zstd 本身少查几处，例如单条 Huffman 流是否正好在该结束的地方结束。
+     Codex 写的文件不带校验和，所以 zstd 会拒绝的损坏文件偶尔会被它读出来：翻转一位的 25,736 个副本里有 1 个。
+     （没有校验和时，zstd 自己也会读出约三分之一这样的副本，内容同样可能是错的。）完好的文件不受影响。
    - `iter_rollouts(paths, needles)` 对每个 `rollout-*.jsonl.zst` 按顺序交回一个结果，只含带 needle 的行；状态是 `ok`、
      `partial` 或 `fail`，并带原因码。它是生成器：调用方提前停下就关掉它，`finally` 会结束自己起的那棵 Node 进程树
      （`runners.kill_tree`）。

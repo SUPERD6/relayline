@@ -282,6 +282,30 @@ def test_damaged_files_are_equal_or_deferred_against_a_real_decoder(exe, route, 
     assert wrong == []
 
 
+def test_blocks_at_their_size_limit_are_equal_or_deferred(exe, route, tmp_path):  # noqa: F811
+    """A block may unpack to 128 KB, or to the window if that is smaller. zstd refuses more; ruzstd does not look."""
+    def block(kind, n, body):
+        return (1 | kind << 1 | n << 3).to_bytes(3, "little") + body
+
+    def literals(n):                        # a compressed block: one space n times, no sequences
+        return block(2, 5, bytes([1 | 3 << 2 | (n & 15) << 4, n >> 4 & 255, n >> 12]) + b" \0")
+    k, small, large = 1024, b"\x28\xb5\x2f\xfd\0\0", b"\x28\xb5\x2f\xfd\0\x58"           # windows of 1 KB and 2 MB
+    good = [small + block(0, k, b" " * k), small + block(1, k, b" "), small + literals(k), large + block(1, 128 * k, b" "),
+            large + literals(128 * k), large + block(0, 0, b"")]
+    bad = [small + block(0, k + 1, b" " * (k + 1)), small + block(1, k + 1, b" "), small + literals(k + 1),
+           large + block(1, 128 * k + 1, b" "), large + literals(128 * k + 1), large + literals(200_000),
+           large + block(3, 0, b""), large + block(3, 1, b" ")]                        # a reserved kind of block
+    files = []
+    for n, frame in enumerate(good + bad):
+        files.append(tmp_path / f"rollout-{n}.jsonl.zst")
+        files[-1].write_bytes(FIXTURE + frame)
+    old = [rolloutcache._fold(r) for r in zstdlines.iter_rollouts(files, rolloutcache.NEEDLES, decoder=route)]
+    new = ask(exe, files)
+    assert [r["status"] for r in old] == ["ok"] * len(good) + ["fail"] * len(bad)
+    assert [r["status"] for r in new] == ["ok"] * len(good) + ["defer"] * len(bad)
+    assert [exact(r) for r in new[:len(good)]] == [exact(r) for r in old[:len(good)]]
+
+
 def test_limits_are_kept(exe, tmp_path):
     """An over-long line without a needle in its first 4 KB is skipped, as zstdlines does; one with a needle there, and
     too much to keep, are left to the other routes."""
@@ -414,6 +438,22 @@ def test_a_node_that_is_not_there_is_still_reported(exe, tmp_path, monkeypatch):
     empty.write_bytes(b"")
     got = dict(rolloutcache._records([good, empty]))
     assert (got[good]["status"], got[empty]["why"]) == ("ok", "no_decoder")
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_a_file_left_out_is_said_wherever_it_stands(tmp_path, monkeypatch, order):
+    """With anything read, a file no decoder could read makes the numbers partial, also when it came first."""
+    day = tmp_path / "home" / "sessions" / "2026" / "01" / "01"
+    day.mkdir(parents=True)
+    for n in (0, 1):
+        (day / f"rollout-2026-01-01T00-00-0{n}-{SID}.jsonl.zst").write_bytes(FIXTURE)
+    answers = [{"status": "ok", "why": "", "events": [], "quota": []}, rolloutcache._fail("no_decoder")]
+    monkeypatch.setattr(zstdlines, "decoder_available", lambda: "node")
+    monkeypatch.setattr(rolloutcache, "_records", lambda files: ((f, answers[i]) for f, i in zip(files, order)))
+    rolloutcache.forget()
+    skipped, unread = [], []
+    usage.codex_events(0, set(), home=tmp_path / "home", skipped=skipped, unread=unread, compressed=True)
+    assert len(unread) == 1 and [Path(f).name for f, _ in skipped] == unread
 
 
 @pytest.mark.parametrize("answers", [False, True])

@@ -6,13 +6,14 @@ use crate::{
     folder::{Folder, Rows},
 };
 use memchr::{memchr, memmem};
-use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
+use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder, errors::FrameDecoderError};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::time::Instant;
 
 const HEAD: usize = 4096;
 const MAX_WINDOW: u64 = 16 << 20;
+const MAX_BLOCK: usize = 128 << 10;
 const MAX_LINE_BUFFER: usize = 8 << 20;
 
 fn hit(data: &[u8]) -> bool {
@@ -54,6 +55,18 @@ fn reserved_bits_clear(block: &[u8]) -> Option<bool> {
         255 => 3,
     };
     Some(sequences.get(modes)? & 3 == 0)
+}
+
+/// Decodes one block, not the last of its frame. zstd refuses a block that
+/// unpacks to more than `max` bytes; ruzstd does not look and has no length to
+/// ask for, but UptoBytes stops only if this one block gave that many. If it
+/// gave fewer, ruzstd wants the next block header, and the input has ended.
+/// The header of this block was checked by the caller.
+fn decode_block(decoder: &mut FrameDecoder, block: impl Read, max: usize) -> Checked<()> {
+    match decoder.decode_blocks(block, BlockDecodingStrategy::UptoBytes(max + 1)) {
+        Err(FrameDecoderError::FailedToReadBlockHeader(_)) => Ok(()),
+        _ => Err("block"),
+    }
 }
 
 struct Lines {
@@ -128,7 +141,7 @@ impl Lines {
     }
 
     fn frame(&mut self, src: &mut impl Read, buf: &mut [u8]) -> Checked<()> {
-        let mut header = [0; 5];
+        let mut header = [0; 6];
         src.read_exact(&mut header[..4]).map_err(|_| "truncated")?;
         let magic = u32::from_le_bytes(header[..4].try_into().unwrap());
         if (0x184d2a50..=0x184d2a5f).contains(&magic) {
@@ -146,8 +159,17 @@ impl Lines {
         if magic != 0xfd2fb528 {
             return Err("corrupt");
         }
-        src.read_exact(&mut header[4..]).map_err(|_| "truncated")?;
+        src.read_exact(&mut header[4..5]).map_err(|_| "truncated")?;
         let descriptor = header[4];
+        // A frame in one segment has no window byte: its blocks are within its size, checked below.
+        let (header, max_block) = if descriptor & 0x20 == 0 {
+            src.read_exact(&mut header[5..]).map_err(|_| "truncated")?;
+            let base = 1usize << (10 + (header[5] >> 3).min(7));
+            let window = base + (base >> 3) * usize::from(header[5] & 7);
+            (&header[..], window.min(MAX_BLOCK))
+        } else {
+            (&header[..5], MAX_BLOCK)
+        };
         if descriptor & 0x08 != 0 {
             return Err("frame_header");
         }
@@ -155,7 +177,7 @@ impl Lines {
         let mut decoder = FrameDecoder::new();
         decoder.set_max_window_size(MAX_WINDOW);
         decoder
-            .init(header.as_slice().chain(&mut *src))
+            .init(header.chain(&mut *src))
             .map_err(|_| "frame_header")?;
         let mut size = 0u64;
         let mut block = Vec::new();
@@ -165,21 +187,28 @@ impl Lines {
             src.read_exact(&mut head).map_err(|_| "truncated")?;
             let bits = u32::from_le_bytes([head[0], head[1], head[2], 0]);
             let kind = (bits >> 1) & 3;
-            let len = if kind == 1 { 1 } else { (bits >> 3) as usize };
-            if len > 128 << 10 {
-                return Err("block");
+            let last = bits & 1 == 1;
+            let len = (bits >> 3) as usize;
+            if kind == 3 || len > max_block {
+                return Err("block"); // decode_block relies on a valid header
             }
+            let len = if kind == 1 { 1 } else { len };
             block.resize(len, 0);
             src.read_exact(&mut block).map_err(|_| "truncated")?;
             if kind == 2 && reserved_bits_clear(&block) != Some(true) {
                 return Err("block");
             }
-            decoder
-                .decode_blocks(
-                    head.chain(&block[..]).chain(&mut *src), // src: the checksum after the last block
-                    BlockDecodingStrategy::UptoBlocks(1),
-                )
-                .map_err(|_| "block")?;
+            head[0] &= !1;
+            decode_block(&mut decoder, head.chain(&block[..]), max_block)?;
+            if last {
+                // An empty last block in its place, then the checksum.
+                decoder
+                    .decode_blocks(
+                        [1, 0, 0].as_slice().chain(&mut *src),
+                        BlockDecodingStrategy::UptoBlocks(1),
+                    )
+                    .map_err(|_| "block")?;
+            }
             while decoder.can_collect() > 0 {
                 self.check_time()?;
                 let n = decoder.read(buf).map_err(|_| "block")?;
