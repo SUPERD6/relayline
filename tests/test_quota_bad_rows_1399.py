@@ -58,6 +58,11 @@ class TestClaudeRecords(Base):
                 pc = quota.pace(rows, now=self.now)                        # must not raise
                 self.assertAlmostEqual(pc["five_hour"]["used"], 0.4)
 
+    def test_pace_itself_skips_a_bad_row(self):
+        """The web panel gives pace() rows that claude_readings never saw."""
+        rows = [json.loads(good(self.now - 60, 0.4, self.reset)), json.loads(self.BAD["a string reset time"])]
+        self.assertAlmostEqual(quota.pace(rows, now=self.now)["five_hour"]["used"], 0.4)
+
     def test_pressure_counts_the_bad_lines_and_still_reads_the_window(self):
         self.write([good(self.now - 1800, 0.2, self.reset), *self.BAD.values(), good(self.now - 60, 0.4, self.reset)])
         out = quota.pressure(self.p, write_cache=False)
@@ -141,6 +146,14 @@ class TestCodexLines(Base):
             out = self.pressure(home)
         self.assertNotIn("codex", out["quota"])
         self.assertEqual(out["sources"]["codex"]["state"], "unreadable")
+
+    def test_a_locked_file_is_read_again_once_it_is_free(self):
+        home = self.sessions()
+        with mock.patch.dict("os.environ", {"CODEX_HOME": str(home)}):
+            with self.locked("locked"):
+                self.assertEqual(quota.pressure(self.p)["sources"]["codex"]["state"], "partial")
+            self.assertEqual(quota.pressure(self.p)["sources"]["codex"]["state"], "ok")     # not kept in the cache
+            self.assertEqual(len(quota.codex_readings(p=self.p, home=home, now=self.now)), 2)
 
     def test_bad_lines_are_counted_the_same_with_and_without_the_cache(self):
         home = self.sessions()

@@ -1366,6 +1366,12 @@ that reset since its reading has `used: null` and `projected_at_reset: null`. `f
 the refresh attempt. `projected_at_reset` (also `projected`) extrapolates the recent pace only after six hours
 of history; before then it equals current use.
 
+`sources` says, per agent, how the read went. `state`: `ok`; `partial` (some files could not be read, the readings
+from the others are used); `empty` (read, but no usable reading); `unreadable` (nothing could be read). `bad_lines`
+counts the quota records of the wrong shape that were skipped, so `empty` with `bad_lines` above 0 means there were
+records but none was usable; for Codex only the parts of the files that are read count. The quota line of
+`ccx doctor` then says `quota could not be read` or adds `(partial read)`.
+
 Refresh sends one history-free, tool-free `claude -p` request on your T1 Claude model (haiku by default) at low
 effort, with a $0.005 CLI budget; Codex reads disk for free, and when its readings are missing, stale or already
 reset sends one read-only `codex exec` on your T1 Codex model (gpt-6-luna by default) at low effort
