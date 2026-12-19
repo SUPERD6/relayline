@@ -222,6 +222,9 @@ def queue_ended(p, cfg: dict, out: dict | None, lead: str | None, session: str |
     todo += [str(out[k]) for k in ("ask", "settle") if out.get(k)]
     if out.get("next"):
         todo.append("next: " + str(out["next"]))
+    elif ids.get("unverified"):
+        # A wait on the run shows the worker's report, not the queue's pending verdict.
+        todo.append("review the work, then `ccx q accept " + " ".join(dict.fromkeys(ids["unverified"])) + "`")
     rec = {"ts": time.time(), "via": "waiter"}
     if not (todo or out.get("open")) and any(_waited_on(p, str(r["run"])) for r in out.get("results") or [] if r.get("run")):
         try:

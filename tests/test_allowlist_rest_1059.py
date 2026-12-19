@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import test_relay  # noqa: E402
 from test_ccx import Env  # noqa: E402
+from test_queue_pipeline import checked_output  # noqa: E402
 from test_allowlist_enforce_1059 import Base  # noqa: E402
 from test_pipeline_run_917 import Base as PipelineBase  # noqa: E402
 
@@ -304,7 +305,8 @@ class TestPicksAmongTheListed(Base):
     def test_a_listed_pick_in_the_queue_is_made_among_the_listed(self):
         self.allow(f"codex:{SOL}")                      # codex's default pick, luna, is out; sol is listed and priced
         (self.work / "a.txt").write_text("fix a", encoding="utf-8")
-        item = self.j("q", "add", "fix a", "--brief", "a.txt", "--minutes", "5", "--to", "codex")
+        item = self.j("q", "add", "fix a", "--brief", "a.txt", "--minutes", "5", "--to", "codex",
+                      "--check", checked_output(self.env))
         out = self.j("q", "run", "--max", "1", "--from", "claude")
         self.assertEqual(out["results"][0]["status"], "done", out)
         self.assertEqual(self.models("codex"), [SOL])

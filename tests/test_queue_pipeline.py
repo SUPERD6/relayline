@@ -10,6 +10,12 @@ NEW_FILE = 'python -c "import uuid; open(uuid.uuid4().hex + \'.txt\', \'w\').wri
 FAIL = 'python -c "import sys; sys.exit(1)"'
 
 
+def checked_output(env):
+    """Give sequential fake writers an output to check before releasing dependent pieces."""
+    env["FAKE_WRITE"] = 'output.json={"ok":true}'
+    return "python -m json.tool output.json"
+
+
 class QEnv(AdapterEnv):
     def q(self, *args, env=None, code=0):
         return self.j("q", *args, env=env, code=code)
@@ -35,10 +41,15 @@ class QEnv(AdapterEnv):
 class TestPlan(QEnv):
     def test_task_split_pieces_with_a_forward_dependency(self):
         # "wire" names "disk", which comes later in the file: it used to be dropped, so wire ran first
+        checked_output(self.env)
+        check = {"file_exists": "output.json"}   # #1341: a plan check runs only as a file check or a listed command;
+        #                                          #1339: a write piece needs one to release what waits on it
         out = self.plan({"pieces": [
-            {"id": "wire", "title": "wire it in", "minutes": 5, "depends_on": ["disk"], "files": ["loader.py"]},
-            {"id": "api", "title": "define the api", "minutes": 5, "files": ["cache/api.py"]},
-            {"id": "disk", "title": "disk backend", "minutes": 5, "depends_on": ["api"], "files": ["cache/disk.py"]}]})
+            {"id": "wire", "title": "wire it in", "minutes": 5, "depends_on": ["disk"], "files": ["loader.py"],
+             "check": check},
+            {"id": "api", "title": "define the api", "minutes": 5, "files": ["cache/api.py"], "check": check},
+            {"id": "disk", "title": "disk backend", "minutes": 5, "depends_on": ["api"], "files": ["cache/disk.py"],
+             "check": check}]})
         ids = out["ids"]
         self.assertEqual(out["added"], [ids["wire"], ids["api"], ids["disk"]])      # plan order
         items = self.items()
@@ -152,7 +163,8 @@ class TestWorktrees(QEnv):
 
     def test_outside_git_writers_share_the_folder(self):
         for i in range(2):
-            self.q("add", f"w{i}", "--brief", f"write piece {i}", "--minutes", "5", "--mode", "write")
+            self.q("add", f"w{i}", "--brief", f"write piece {i} WRITE[w{i}.json=true]", "--minutes", "5",
+                   "--mode", "write", "--check", f"python -m json.tool w{i}.json")
         out = self.q("run")
         self.assertTrue(all(r["status"] == "done" and "worktree" not in r for r in out["results"]))
 

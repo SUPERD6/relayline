@@ -82,7 +82,8 @@ class TestQueuePlan(QEnv):
 
     def test_the_checks_of_a_split_are_not_run(self):
         # the parent has no check: its parts have none either (not verified), whatever the split said
-        rows = self.split()
+        # (#1339: read parts, so a part with no check is done and the second part runs; a write part would wait)
+        rows = self.split("--mode", "read")
         self.assertFalse(self.made.exists())
         items = self.items()
         for row in rows:

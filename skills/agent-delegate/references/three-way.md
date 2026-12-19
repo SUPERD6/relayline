@@ -27,8 +27,8 @@ Split it once, then let the queue carry it: `ccx q add` each piece (`--dep` for 
 `--minutes` for size; or `ccx q add --plan plan.json` with task-split's plan), `ccx q run` routes and runs every
 ready piece in parallel, again and again until nothing is ready. Nothing ready is not always finished: read the
 output. Pieces under `waiting` wait for you: parallel writers in a clean git checkout each work in a worktree, so
-land each listed piece (also those under `unmerged`) with `ccx q accept <id>`, after `ccx verify <run_id> --ok 1`
-when there is no check or review evidence (not `q done --ok 1`: it releases what waits before the merge) (merge in
+land each listed piece (also those under `unmerged`) with `ccx q accept <id>`; a piece shown `unverified` (no check
+or review evidence) is accepted by naming it there after you read its diff (#1339) (merge in
 dependency order, joint
 check after each merge, rollback when it fails), then `ccx q run` again; a piece that ran in this checkout is
 accepted with `ccx q done <id> --ok 1`.

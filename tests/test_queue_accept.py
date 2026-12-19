@@ -8,7 +8,7 @@ from pathlib import Path
 from ccx import queue as wq
 from ccx.config import Paths
 from ccx.workspace import make_worktree
-from test_queue_pipeline import NEW_FILE, QEnv
+from test_queue_pipeline import NEW_FILE, QEnv, checked_output
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
 
@@ -751,8 +751,9 @@ class TestPipelineEndToEnd(AcceptEnv):
 
 class TestLsAndDone(QEnv):
     def test_compact_ls_for_two_pieces(self):
-        a = self.q("add", "look at the parser module", "--brief", "x", "--minutes", "5")
-        self.q("add", "and its tests", "--brief", "y", "--minutes", "5", "--dep", a["id"])
+        check = checked_output(self.env)
+        a = self.q("add", "look at the parser module", "--brief", "x", "--minutes", "5", "--check", check)
+        self.q("add", "and its tests", "--brief", "y", "--minutes", "5", "--dep", a["id"], "--check", check)
         self.q("run")
         r = self.ccx("q", "ls")
         self.assertEqual(r.returncode, 0, r.stderr)
