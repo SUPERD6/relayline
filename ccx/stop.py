@@ -239,7 +239,9 @@ def _exited(pid: int, start: str | None) -> bool:
         import ctypes
         import struct
         raw = ctypes.create_string_buffer(136)
-        n = runners._mac_lib().proc_pidinfo(pid, 3, 0, raw, len(raw))
+        # #1383: arg 1 also finds a zombie (XNU proc_pidinfo_internal: PROC_PIDTBSDINFO with arg != 0 sets findzomb).
+        # With 0, an ended child its parent has not reaped answers ESRCH, so its exit was never proven
+        n = runners._mac_lib().proc_pidinfo(pid, 3, 1, raw, len(raw))
         return n == len(raw) and struct.unpack_from("=I4xI", raw.raw, 4) == (5, pid)
     return runners.unreaped(pid)
 
