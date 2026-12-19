@@ -42,7 +42,7 @@ The root parser has no row, so its probes are filed under `advanced`.
 - Inspect `run_case(..., raw=True)` before adding a rule. Match just the generated field and valid format.
   Check that missing, malformed or differently typed values and changed surrounding text still differ.
   Preserve line order, whitespace, line endings and JSON spelling. The first differing offset is zero-based.
-- Rules cover the case root (including JSON Unicode escapes), ccx version banner and heartbeat.
+- Rules cover the case root (in JSON only where it is escaped as JSON needs; text that is no JSON gets other marks), ccx version banner and heartbeat.
   `_rules` selects fields by file, record shape and parent. For example, seconds in run attempts
   and ledger measurements may change, while configured timeouts compare exactly. Process identities
   belong to run records and final locks. Run IDs and fake session UUIDs keep distinct aliases in ledger
@@ -50,7 +50,8 @@ The root parser has no row, so its probes are filed under `advanced`.
   document hashes. Only the ability cache stamp for a known run is checked by 64-hex shape because
   its inputs include mtimes. Lock files stay in the snapshot, with only the exact derived repository
   and session lock names mapped to aliases.
-- All files below the case root count, including Git files. Symlinks and Windows junctions have typed
+- All files below the case root count, including Git files. So do folders, also empty ones, and the type and
+  permissions of every entry (`Outcome.tree`; on Windows only the read-only flag). Symlinks and Windows junctions have typed
   entries with the link target. The snapshot never descends into those targets.
   Non-UTF-8 or NUL-containing files (including SQLite databases) are compared byte for byte.
   Run `python -m pytest -q tests/test_parity_harness.py` for the harness checks.

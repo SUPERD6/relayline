@@ -257,7 +257,37 @@ def test_a_folder_name_outside_ascii_makes_no_difference(tmp_path):
         assert [str(d) for d in harness.diff(a, b)] == []
 
 
-@pytest.mark.parametrize("own_session, ps", [(False, True), (True, True), (False, False)])
+def test_a_path_written_wrongly_in_json_is_seen(tmp_path):
+    """The folder is replaced in both answers, so an answer that forgot to escape it must not become a right one."""
+    root = tmp_path / "back\\slash" if sys.platform != "win32" else tmp_path / "temp"
+    probe = tmp_path / "probe.py"
+    c = harness.Case("path", (), "")
+    for n, (good, bad) in enumerate((("json.dumps({'at': p})", "'{\"at\": \"' + p + '\"}'"),
+                                     ("json.dumps({'at': p})", "json.dumps({'at': json.dumps(p)[1:-1]})"),
+                                     ("'at ' + p", "'at ' + json.dumps(p)[1:-1]"))):
+        got = []
+        for side, text in enumerate((good, good, bad)):
+            probe.write_text(f"import json, os\np = os.path.dirname(os.environ['HOME'])\nprint({text})", encoding="utf-8")
+            got.append(harness.run_case([sys.executable, "-X", "utf8", str(probe)], c, root / f"{n}{side}"))
+        assert harness.diff(got[0], got[1]) == []
+        assert "<root" in got[0].stdout and harness.diff(got[0], got[2]), text
+
+
+@pytest.mark.parametrize("body", ["os.mkdir('empty')", "os.chmod('a.txt', 0o444)"])
+def test_folders_and_permissions_count(tmp_path, body):
+    probe = tmp_path / "probe.py"
+    c = harness.Case("refusal", (), "", safety=True, seed=lambda root: (root / "work" / "a.txt").write_text("x"))
+    got = []
+    for side, text in enumerate(("pass", "pass", body)):
+        probe.write_text(f"import os\n{text}", encoding="utf-8")
+        got.append(harness.run_case([sys.executable, str(probe)], c, tmp_path / str(side)))
+        (tmp_path / str(side) / "work" / "a.txt").chmod(0o666)                  # so that it can be deleted
+    assert harness.diff(got[0], got[1]) == [] and harness.check_expected(c, got[0]) == []
+    assert harness.diff(got[0], got[2]) and harness.check_expected(c, got[2])
+
+
+@pytest.mark.parametrize("own_session, ps", [(False, True), (True, True), (False, False), pytest.param(
+    True, False, marks=pytest.mark.skipif(sys.platform == "darwin", reason="found through ps there"))])
 def test_a_timeout_ends_the_whole_tree(tmp_path, monkeypatch, own_session, ps):
     """The child's own child holds the pipes and keeps writing, in a session of its own as ccx starts its agents."""
     beat = tmp_path / "beat.txt"
@@ -266,8 +296,8 @@ def test_a_timeout_ends_the_whole_tree(tmp_path, monkeypatch, own_session, ps):
     probe.write_text(f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', {inner!r}], "
                      f"start_new_session={own_session})\ntime.sleep(600)", encoding="utf-8")
     monkeypatch.setattr(harness, "TIMEOUT", 5)
-    if not ps:                              # without a usable `ps` the process group is still ended
-        monkeypatch.setattr(harness, "_descendants", lambda top: [])
+    if not ps:                              # Windows has its job and Linux /proc; elsewhere the process group is left
+        monkeypatch.setattr(harness, "PS", ["no-such-program"])
     with pytest.raises(subprocess.TimeoutExpired):
         harness.run_case([sys.executable, str(probe)], case("mem-status"), tmp_path / "a")
     size = beat.stat().st_size              # it had started
@@ -275,9 +305,9 @@ def test_a_timeout_ends_the_whole_tree(tmp_path, monkeypatch, own_session, ps):
     assert beat.stat().st_size == size
 
 
-def test_no_usable_ps_is_not_an_error(tmp_path, monkeypatch):
-    monkeypatch.setenv("PATH", str(tmp_path))
-    assert harness._descendants(os.getpid()) == []
+def test_no_usable_ps_is_not_an_error(monkeypatch):
+    monkeypatch.setattr(harness, "PS", ["no-such-program"])
+    assert harness._descendants(-5) == []
 
 
 def test_a_child_that_never_reads_its_input_is_ended_in_time(tmp_path, monkeypatch):

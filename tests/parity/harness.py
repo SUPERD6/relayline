@@ -21,6 +21,7 @@ from pathlib import Path
 
 FAKES = Path(__file__).resolve().parents[1] / "fakes"
 TIMEOUT = 30
+PS = ["ps", "-A", "-o", "pid=", "-o", "ppid="]
 RUN = ("run", "--from", "claude", "--to", "codex", "--tier", "T2",
        "--no-escalate", "--no-fallback", "--no-ab", "--review", "off")
 READ = (*RUN, "--mode", "read", "Inspect the example")
@@ -152,6 +153,20 @@ class Outcome:
     stderr: str
     files: Snapshot
     before: Snapshot | None = None
+    tree: dict[str, int] | None = None      # every entry, also folders, with its type and permissions
+    tree_before: dict[str, int] | None = None
+
+
+def _tree(root: Path) -> dict[str, int]:
+    found = {}
+    pending = [root]
+    while pending:
+        for path in pending.pop().iterdir():
+            info = path.lstat()
+            found[path.relative_to(root).as_posix()] = info.st_mode
+            if stat.S_ISDIR(info.st_mode) and not getattr(info, "st_reparse_tag", 0):
+                pending.append(path)
+    return found
 
 
 def _snapshot(root: Path) -> Snapshot:
@@ -179,14 +194,18 @@ def _snapshot(root: Path) -> Snapshot:
 
 def _descendants(top: int) -> list[int]:
     children = {}
-    try:
-        rows = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True, check=True,
-                              timeout=10).stdout.splitlines()
-        for row in rows:
-            pid, parent = map(int, row.split())
-            children.setdefault(parent, []).append(pid)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return []                           # no usable ps: the process group is still ended
+    if sys.platform.startswith("linux"):    # a small container may have no ps
+        for path in Path("/proc").glob("[0-9]*/stat"):
+            with contextlib.suppress(OSError):              # ended meanwhile
+                parent = int(path.read_text(errors="replace").rpartition(")")[2].split()[1])
+                children.setdefault(parent, []).append(int(path.parent.name))
+    else:
+        try:
+            for row in subprocess.run(PS, capture_output=True, text=True, check=True, timeout=10).stdout.splitlines():
+                pid, parent = map(int, row.split())
+                children.setdefault(parent, []).append(pid)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return []                       # no usable ps: the process group is still ended
     found = [top]
     for pid in found:
         found += children.get(pid, [])
@@ -310,10 +329,10 @@ def run_case(exe: list[str], case: Case, workdir: Path, raw=False) -> Outcome:
                 raise ValueError(f"setup {args} returned invalid run_id: {rid!r}")
     if "{run}" in case.args and not rid:
         raise ValueError("missing setup run")
-    before = _snapshot(root)
+    before, tree_before = _snapshot(root), _tree(root)
     result = _invoke([*command, *(rid if a == "{run}" else a for a in case.args)], cwd, env, case.stdin)
     out = Outcome(result.returncode, result.stdout.decode(errors="surrogateescape"),
-                  result.stderr.decode(errors="surrogateescape"), _snapshot(root), before)
+                  result.stderr.decode(errors="surrogateescape"), _snapshot(root), before, _tree(root), tree_before)
     return out if raw else _normalise(out, root)
 
 
@@ -474,7 +493,15 @@ class _Normalised(Outcome):
 def _literal(text: str) -> str:
     # A program printing a marker literally (e.g. a string "<epoch>" for a number) must still differ.
     return re.sub(r"<+(?=(?:epoch|seconds|pid|local|utc|utc-ms|added|ms|start|run-\d+|session-\d+|handoff-\d+|"
-                  r"date-\d+|version|cache-stamp|heartbeat|handoff-sha|root|work)>)", lambda m: "<" + m[0], text)
+                  r"date-\d+|version|cache-stamp|heartbeat|handoff-sha|root|root-text|root-json-text|work)>)", lambda m: "<" + m[0], text)
+
+
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
 
 
 def _normalise(out: Outcome, root: Path | None = None) -> Outcome:
@@ -483,10 +510,10 @@ def _normalise(out: Outcome, root: Path | None = None) -> Outcome:
     ids = _identities(out)
     paths = _dated_paths(out.files)
     locks = {}
-    roots = set()
+    raw = escaped = set()
     if root:
-        roots = {str(root), root.as_posix()}
-        roots |= {json.dumps(path, ensure_ascii=ascii_only)[1:-1] for path in roots for ascii_only in (True, False)}
+        raw = {str(root), root.as_posix()}
+        escaped = {json.dumps(path, ensure_ascii=ascii_only)[1:-1] for path in raw for ascii_only in (True, False)}
         key = os.path.normcase(str(root / "work"))
         digest = hashlib.sha256(key.encode()).hexdigest()[:16]
         locks[f"hub/ccx/land-{digest}.lock"] = "hub/ccx/land-<work>.lock"
@@ -495,9 +522,21 @@ def _normalise(out: Outcome, root: Path | None = None) -> Outcome:
             digest = hashlib.sha256(value.encode()).hexdigest()[:24]
             locks[f"hub/ccx/session-locks/{digest}.lock"] = f"hub/ccx/session-locks/{alias}.lock"
 
-    def references(text):
-        for prefix in sorted(roots, key=len, reverse=True):
-            text = text.replace(prefix, "<root>")
+    def roots(text, valid):
+        # How the folder is written counts too: in JSON only the escaped way is right, and text that is no JSON gets
+        # other marks, so that a wrongly escaped answer does not turn into the right one here.
+        marks = dict.fromkeys(escaped, "<root>") if valid else (
+            dict.fromkeys(escaped, "<root-json-text>") | dict.fromkeys(raw, "<root-text>"))
+        for prefix in sorted(marks, key=len, reverse=True):
+            text = text.replace(prefix, marks[prefix])
+        return text
+
+    def references(text, original=None):
+        was = text if original is None else original    # the marks put in before this are no JSON
+        if _is_json(was):
+            text = roots(text, True)
+        else:
+            text = "\n".join(roots(line, _is_json(w)) for line, w in zip(text.split("\n"), was.split("\n"), strict=True))
         for value, alias in ids.items():
             text = text.replace(value, alias)
         for rel, alias in paths.items():
@@ -511,6 +550,7 @@ def _normalise(out: Outcome, root: Path | None = None) -> Outcome:
             return text
         if isinstance(text, Link):
             return Link(text.tag, references(_literal(text.target)))
+        original = text
         text = _literal(text)
         if name == "stdout":
             text = VERSION.sub("ccx <version>", text)
@@ -537,19 +577,24 @@ def _normalise(out: Outcome, root: Path | None = None) -> Outcome:
 
                 text = re.sub(rf"(?m)^(<!-- ccx:handoff from=claude to=codex ts=|# Handoff claude -> codex \()"
                               rf"({LOCAL})(?= -->|\))", header, text)
-        return references(text)
+        return references(text, original)
 
-    def snapshot(entries):
+    def snapshot(entries, value=content):
+        if entries is None:
+            return None
         files = {}
         for name, data in entries.items():
             key = locks.get(name, references(_literal(name)))
             if key in files:
                 raise ValueError(f"normalised filename collision at {key!r}")
-            files[key] = content(name, data)
+            files[key] = value(name, data)
         return files
 
+    def mode(name, bits):
+        return bits
+
     return _Normalised(out.exit, content("stdout", out.stdout), content("stderr", out.stderr), snapshot(out.files),
-                       snapshot(out.before) if out.before is not None else None)
+                       snapshot(out.before), snapshot(out.tree, mode), snapshot(out.tree_before, mode))
 
 
 @dataclass(frozen=True)
@@ -585,6 +630,11 @@ def diff(a: Outcome, b: Outcome) -> list[Difference]:
         else:
             continue
         changes.append(Difference("files", f"{name}: {detail}"))
+    left, right = a.tree or {}, b.tree or {}
+    for name in sorted(left.keys() | right.keys()):
+        if left.get(name) != right.get(name) and (name in a.files) == (name in b.files):    # else said above
+            modes = " != ".join("missing" if m is None else stat.filemode(m) for m in (left.get(name), right.get(name)))
+            changes.append(Difference("files", f"{name}: {modes}"))
     return changes
 
 
@@ -653,7 +703,7 @@ def check_expected(case: Case, outcome: Outcome) -> list[str]:
                 errors.append("stdout: saved does not point to the inbox file")
         if case.name == "handoff":
             top, _, rel = str(reply.get("handoff")).replace("\\", "/").rpartition("/work/")
-            if isinstance(outcome, _Normalised) and top != "<root>" or not rel.startswith(".ccx/handoffs/") or "work/" + rel not in outcome.files or outcome.files["work/" + rel] != outcome.files.get("work/.ccx/handoff.md"):
+            if isinstance(outcome, _Normalised) and top not in ("<root>", "<root-text>") or not rel.startswith(".ccx/handoffs/") or "work/" + rel not in outcome.files or outcome.files["work/" + rel] != outcome.files.get("work/.ccx/handoff.md"):
                 errors.append("stdout: handoff does not point to the saved history")
     elif case.stdout and case.stdout not in text.splitlines():
         errors.append(f"stdout missing line {case.stdout!r}")
@@ -669,8 +719,14 @@ def check_expected(case: Case, outcome: Outcome) -> list[str]:
         errors.append("files: undo left a.py in place")
     if case.safety:
         after = outcome.files.copy()
-        if case.readiness_cache and READY not in before and not _readiness(after.pop(READY, None)):
-            errors.append(f"files: expected only the Codex availability record in {READY}")
-        if after != outcome.before:
+        tree = (outcome.tree or {}).copy()
+        if case.readiness_cache and READY not in before:
+            tree.pop(READY, None)
+            folder = READY.rpartition("/")[0]
+            if folder not in (outcome.tree_before or {}):
+                tree.pop(folder, None)      # made for the record
+            if not _readiness(after.pop(READY, None)):
+                errors.append(f"files: expected only the Codex availability record in {READY}")
+        if after != outcome.before or tree != (outcome.tree_before or {}):
             errors.append("files: state changed despite refusal")
     return errors
