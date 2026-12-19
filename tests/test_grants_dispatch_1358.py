@@ -629,13 +629,21 @@ class TestRunAndResume(DispatchEnv):
         folder = self.p.runs / rid
         ledger.write_record(folder, {**self.rec(rid), "session_id": None})
         argv = ["resume", rid, "now inspect beta"]
-        gid, real = self.issue(argv), grant_dispatch.Admission.start
+        gid, brief = self.issue(argv), folder / "brief.md"
+        original, prepare, start = brief.read_bytes(), grant_dispatch.prepare, grant_dispatch.Admission.start
 
-        def after(*args):
-            real(*args)
-            (folder / "brief.md").write_text("changed on disk", encoding="utf-8")
+        def prepared(*args, **kw):
+            admission = prepare(*args, **kw)
+            brief.write_text("changed on disk", encoding="utf-8")
+            return admission
 
-        self.in_process(argv, gid, mock.patch.object(grant_dispatch.Admission, "start", after))
+        def back_for_the_check(*args):
+            self.assertEqual(brief.read_text(encoding="utf-8"), "changed on disk")
+            brief.write_bytes(original)
+            return start(*args)
+
+        with mock.patch.object(grant_dispatch, "prepare", prepared):
+            self.in_process(argv, gid, mock.patch.object(grant_dispatch.Admission, "start", back_for_the_check))
         self.assertEqual(self.row(gid)["state"], "done")
         prompt = self.calls()[-1]["prompt"]
         self.assertIn("inspect alpha", prompt)

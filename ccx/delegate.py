@@ -970,7 +970,7 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
         return
     try:
         # first_plan writes into the route, which a resume shares with the run's record
-        route = {"route": dict(req.route)} if req.route else {}
+        route = {"route": dict(req.route)} if req.route is not None else {}
         first_plan(_copy_request(req, **route), p, cfg, max_escalations(req, cfg))
     except ModelNotAllowed:
         raise
