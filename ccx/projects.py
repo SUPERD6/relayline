@@ -579,7 +579,8 @@ def _lookup(cat: dict, name: str) -> tuple[dict | None, str | None]:
                     if e["name"].casefold() == want and not _is_dir(e["path"])]
             if gone:
                 holders = ", ".join(h["name"] for h in hits)
-                return None, (f"the folder of the project named exactly {gone[0]['name']!r} is gone. "
+                return None, (f"the folder of the project named exactly {gone[0]['name']!r} is gone "
+                              f"({gone[0]['path']}). "
                               f"That name is also an alias for {holders}. Give the intended project name or path.")
     else:
         hits = _hits(fold(cat.get("_raw", cat), live=False), raw)
@@ -740,7 +741,27 @@ def resolve(cat: dict, words: str) -> dict:
         return e
     r = where(cat, words)
     if r["pick"]:
-        return find(cat, r["pick"]) or {}
+        picked = find(cat, r["pick"]) or {}
+        sentence = " ".join(words.casefold().split())
+
+        def mentions(name: str) -> bool:
+            # Search terms split multi-word names and drop words such as "old".
+            phrase = " ".join(name.casefold().split())
+            if " " not in phrase:
+                return phrase in r["terms"]
+            return re.search(r"(?<![\w-])" + re.escape(phrase) + r"(?![\w-])", sentence) is not None
+
+        # A full name such as "Old Widget" takes precedence over "Widget" inside it.
+        names = [r["pick"], *(picked.get("aliases") or [])]
+        matches = [name for name in names if mentions(name)]
+        for alias in matches:
+            if alias == r["pick"] or any(alias.casefold() in other.casefold() and len(other) > len(alias)
+                                         for other in matches):
+                continue
+            _, refusal = _lookup(cat, alias)
+            if refusal:
+                raise ValueError(f"--project {words!r}: {refusal}")
+        return picked
     names = ", ".join(f"{c['name']} ({c['confidence']})" for c in r["candidates"])
     raise ValueError(f"--project {words!r} does not name one project: "
                      + (f"candidates {names}; give the name" if names else "nothing in the catalog fits; "
