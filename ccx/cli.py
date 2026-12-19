@@ -20,7 +20,7 @@ DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand
 # board in `ccx ui`). Advanced: the work queue, the hub, several projects, installing and wiring.
 GROUPS = (
     ("Everyday", ("setup", "doctor", "run", "ask", "resume", "stop", "undo", "verify", "show", "ui", "mem",
-                  "handoff", "demo")),
+                  "handoff", "now", "demo")),
     ("Memory and context", ("ctx", "project", "fresh", "inbox", "skills")),
     ("Accounting and reports", ("stats", "report", "quota", "lead")),
     ("Between agents", ("peek", "board", "say", "reply")),

@@ -1,4 +1,4 @@
-"""ccx ui — the live page and manager's board on this machine (ccx/ui.py), or a static snapshot of it (--export);
+"""ccx now — a read-only project card; ccx ui — the live page and manager's board or a static snapshot (--export);
 ccx demo (or ccx ui --demo) — the same page on a throwaway hub of made-up data (ccx/demo.py)."""
 from __future__ import annotations
 
@@ -106,12 +106,27 @@ def cmd_notify(a) -> int:
     return notify.run(paths(), once=a.once)
 
 
+def cmd_now(a) -> int:
+    import json
+    from .. import now
+    card = now.collect(paths(), Path.cwd())
+    if a.json:
+        print(json.dumps(card, indent=2))  # escape even a lone surrogate in an agent's text
+    else:
+        print(now.render(card, a.all))
+    return 0
+
+
 def register(sub) -> None:
     n = sub.add_parser("notify", help="experimental: silent local desktop notifications (off by default)",
                        description="Watch local records until Ctrl+C. Set enabled = true under [notify] in "
                        "<hub>/ccx/tiers.toml first. The first scan establishes a baseline.")
     n.add_argument("--once", action="store_true", help="scan once and exit, keeping held events for next time")
     n.set_defaults(fn=cmd_notify)
+    n = sub.add_parser("now", help="experimental: show open work in this project, read-only")
+    n.add_argument("--all", action="store_true", help="show every item without the short card's length limit")
+    n.add_argument("--json", action="store_true", help="print all items as JSON")
+    n.set_defaults(fn=cmd_now)
     u = sub.add_parser("ui", help="a live page on this machine: who works on what across projects, what waits "
                        "for you, quota, this month's spend; buttons run ccx commands after a second click")
     u.add_argument("--project", help="only this project folder (default: every project with recent runs)")
