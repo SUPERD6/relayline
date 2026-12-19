@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -20,7 +21,7 @@ from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import exe_path, find_bin
 from ..rungs import split_rung
 from ..stop import DispatchStopped, dispatch_guard
-from ..workspace import missing_test_paths
+from ..workspace import canonical, missing_test_paths
 from .common import (SIZE_SIGNALS, _brief, read_user_text, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
@@ -445,6 +446,60 @@ def plain_l0(p, cfg, cwd) -> dict | None:
     return None
 
 
+GRANT_HELP = "one-use grant ID from a person check or a recorded yes; never falls back to --approved"
+
+
+def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | None = None,
+                mode: str | None = None, brief: str | None = None) -> dict:
+    """Stable command identity, independent of approval flags, background handling and routing estimates."""
+    cwd = str(canonical(root))
+    if brief is None:
+        executor = f"q {a.q_cmd}"
+        payload = {"command": executor, "root": cwd}
+        options = ("caller", "max", "once", "lanes", "gate", "force", "retry", "reason")
+    else:
+        payload = {"command": "run", "cwd": cwd, "mode": mode,
+                   "brief_sha256": hashlib.sha256(brief.encode("utf-8")).hexdigest()}
+        for key in ("user_words_file", "user_task_file"):
+            if path := getattr(a, key, None):
+                payload[key] = str(canonical(path))
+        options = ("caller", "model", "effort", "tier", "check", "provider", "role", "review", "worktree", "base",
+                   "budget", "max_usd", "no_escalate", "no_fallback", "no_subagents", "subagents", "parallel",
+                   "mcp", "context", "seat", "new", "fork", "force", "autonomy", "task", "step", "risk", "namecheck")
+    payload.update({key: getattr(a, key, None) for key in options})
+    return {"kind": "cli_dispatch", "project": project or cwd, "executor": executor, "payload": payload}
+
+
+def dispatch_grant(p, a, op: dict, proposal: str | None = None) -> dict | None:
+    """An explicit ID takes precedence. Only the dispatching process records or spends a yes."""
+    from .. import grants
+    guard = grants.cli_guard(p)
+    gid = a.grant
+    try:
+        if gid is None and not (a.approved or proposal):
+            raise grants.Refused("not_approved")
+        if a.bg:  # detach strips --bg, so the child checks again and consumes.
+            if gid is not None:
+                guard.peek(gid, expect=op)
+            return None
+        if gid is None:
+            gid = guard.draft(**op, strength="recorded", ttl_s=900)["id"]
+            guard.record(gid, "flag:--approved" if a.approved else f"proposal:{proposal}")
+        guard.consume(gid, expect=op)
+    except (grants.Refused, OSError) as exc:
+        code = exc.code if isinstance(exc, grants.Refused) else "ledger_io"
+        why = f"Dispatch grant refused: {code}"
+        if isinstance(exc, grants.Refused) and "line" in exc.info:
+            why += f" at line {exc.info['line']}"
+        try:
+            ledger.append_event(p, {"type": "grant_refused", "grant": gid, "refused": code,
+                                    "command": op["payload"].get("command"), "ts": time.time()})
+        except OSError:
+            why += " (could not record the refusal in the run ledger)"
+        return {"delegated": False, "grant": {"id": gid, "refused": code}, "why": why}
+    return None
+
+
 def _cmd_run(a) -> int:
     p = paths()
     cfg = load_config(p)
@@ -521,7 +576,7 @@ def _cmd_run(a) -> int:
             return 0
     if a.effort and not a.model and not a.provider and not role:
         print(EFFORT_ALONE_NOTE, file=sys.stderr, flush=True)
-    if a.bg and not auto:
+    if a.bg and not auto and a.grant is None:
         if a.proposal:
             # refuse a used-up, smaller or lapsed pre-authorisation here, before detaching: the detached child's
             # refusal would leave `ccx show <id> --wait` waiting (it checks again, and records a refusal, below)
@@ -556,7 +611,10 @@ def _cmd_run(a) -> int:
             spec["tier_preauth"] = True          # the tier decided who does it: no random A/B self-run, no trial
         else:
             # a proposal the picked tier planned "self" was never offered: sending it out is the lead's own call
-            tier_self = proposals.tier_decided(proposals.get(p, a.proposal) or {})
+            proposal = proposals.get(p, a.proposal)
+            if not proposal and not dry_run:
+                raise ValueError(f"no proposal {a.proposal!r} (`ccx propose` prints its id)")
+            tier_self = proposals.tier_decided(proposal or {})
     mode = apply_mode(spec)                      # before routing: start-up cost depends on read/write
     try:
         if role:
@@ -570,12 +628,34 @@ def _cmd_run(a) -> int:
         _bg_refused(p, a, caller, str(e), next_step=NOT_LISTED_NEXT)
         raise
     route["mode"] = mode
+    # Validate the command before admission consumes a one-use grant.
+    fork = None
+    if kw is not None:
+        if a.fork:
+            if kw["to"] != "claude" or caller != "claude" or not os.environ.get("CLAUDE_CODE_SESSION_ID"):
+                raise ValueError("--fork works only from a Claude Code lead to a Claude sub-agent (a session can "
+                                 "only be copied within the same tool); other directions get the context via the brief")
+            fork = os.environ["CLAUDE_CODE_SESSION_ID"]
+        subagents = "off" if a.no_subagents else subagents_spec(a.subagents)
+    # Tier pre-authorisation and a tier's "self" plan are not a person's yes.
+    person_proposal = a.proposal if not preauth and not tier_self else None
+    approved = bool(a.approved or person_proposal)
+    if kw is not None and not dry_run and (a.grant is not None or (auto and approved)):
+        project = proj["name"] if proj else None
+        op = dispatch_op(a, Path(a.cwd or os.getcwd()), project=project, executor=kw["to"],
+                         mode=mode["mode"], brief=text)
+        refusal = dispatch_grant(p, a, op, person_proposal)
+        if refusal:
+            _bg_refused(p, a, caller, refusal["why"], next_step="check the grant and command before retrying")
+            _out(refusal)
+            return 0
+        approved = True
     if a.proposal and not dry_run:
         if preauth:
             # the run row keeps the proposal's tier and planned mode, with this run's own band and estimate. Its
             # answer (source "tier") is written only when the run really starts, below
             route["policy"] = preauth
-        else:
+        elif not a.bg:
             # the person said yes to an offer (H12, written here as before); a tier-planned "self" sent out anyway
             # is the lead's (source "lead": not a yes in proposals.stats)
             proposals.answer(p, a.proposal, True, source="lead" if tier_self else "person")
@@ -601,26 +681,17 @@ def _cmd_run(a) -> int:
                 **{k: route[k] for k in ("rung", "p", "expected_usd") if route.get(k) is not None},
                 **({"check": a.check} if a.check else {}), **({"budget_usd": a.budget} if a.budget else {}),
                 **({"project": proj["name"]} if proj else {})}
-        # a yes to an offer is the person's approval; a tier pre-authorisation, or a proposal the tier planned self
-        # (never offered), is not (L0/L1 still ask)
-        stop = autonomy.gate(auto, mode["mode"], bool(a.approved or (a.proposal and not preauth and not tier_self)),
-                             plan)
+        stop = autonomy.gate(auto, mode["mode"], approved, plan)
         if stop:
             _out(stop)
             return 0
-        if a.bg:
-            return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
-                                  base=_bg_base_preview(a))
+    if a.bg:
+        return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
+                              base=_bg_base_preview(a))
     lead = lead_session_id(caller)
     cwd = Path(a.cwd or os.getcwd())
     if role and not a.brief_file:
         text = roles.brief(p, cwd, role, text, cfg, check=a.check or "")
-    fork = None
-    if a.fork:
-        if kw["to"] != "claude" or caller != "claude" or not os.environ.get("CLAUDE_CODE_SESSION_ID"):
-            raise ValueError("--fork works only from a Claude Code lead to a Claude sub-agent (a session can "
-                             "only be copied within the same tool); other directions get the context via the brief")
-        fork = os.environ["CLAUDE_CODE_SESSION_ID"]
     if a.seat:
         prev = None if (a.new or a.fork or a.worktree) else find_seat(p, a.seat, cwd, kw["to"])
     else:
@@ -643,7 +714,7 @@ def _cmd_run(a) -> int:
                   allow_subagents=not a.no_subagents, check=a.check, review=a.review, risk=a.risk,
                   namecheck=getattr(a, "namecheck", None),
                   brief_warnings=brief_warnings,
-                  subagents="off" if a.no_subagents else subagents_spec(a.subagents), budget_usd=a.budget,
+                  subagents=subagents, budget_usd=a.budget,
                   max_usd=max_usd(a, cfg), parallel=True if a.parallel else None, share_context=a.context,
                   user_words_file=str(Path(a.user_words_file).resolve()) if a.user_words_file else None,
                   progress=not os.environ.get("CCX_RUN_ID"), given=given, **kw)    # not the detached child of --bg
@@ -1897,6 +1968,7 @@ def register(sub) -> None:
                    "project's, `ccx autonomy`): L0 proposes only, L1 stops before edits, L2 may merge a small branch")
     adv.add_argument("--approved", action="store_true", help="the person said yes to this dispatch (passes an "
                    "L0/L1 stop; never a spending cap, approval rules or a merge into a protected branch)")
+    adv.add_argument("--grant", metavar="ID", help=GRANT_HELP)
     _routing_args(r, into=adv)
     r.add_argument("--model", help="explicit model (skips routing), e.g. gpt-6.1-sol or sonnet")
     r.add_argument("--effort", help="explicit reasoning effort with --model or --provider (alone it is "
