@@ -1,4 +1,4 @@
-"""Experimental one-use grants. No entry point uses this module yet.
+"""Experimental one-use grants for command-line dispatch.
 
 Each update reads the shared ledger under an OS lock. Verification and execution
 run outside that lock, after recording who has claimed the grant.
@@ -164,17 +164,18 @@ class Guard:
             raise Refused("no_such_grant")
         return rows[gid]
 
-    def _refuse(self, gid: str, code: str, **info):
-        append_row(self.ledger_path, {"id": gid, "state": "refused", "why": code, **info})
+    def _refuse(self, gid: str, code: str, *, readonly: bool = False, **info):
+        if not readonly:
+            append_row(self.ledger_path, {"id": gid, "state": "refused", "why": code, **info})
         raise Refused(code, **info)
 
-    def _expiry(self, row: dict) -> None:
+    def _expiry(self, row: dict, *, readonly: bool = False) -> None:
         wall_left = row["until_wall"] - self.clock.wall()
         mono_left = row["until_mono"] - self.clock.mono()
         if wall_left <= 0 or mono_left <= 0:
-            self._refuse(row["id"], "expired")
+            self._refuse(row["id"], "expired", readonly=readonly)
         if abs(wall_left - mono_left) > MAX_CLOCK_GAP_S:
-            self._refuse(row["id"], "clock_jump")
+            self._refuse(row["id"], "clock_jump", readonly=readonly)
 
     def draft(self, *, kind: str, project: str, executor: str, payload: dict, strength: str,
               ttl_s: int = DEFAULT_TTL_S) -> dict:
@@ -188,7 +189,7 @@ class Guard:
         op = {"kind": kind, "project": project, "executor": executor,
               "payload": json.loads(json.dumps(payload, allow_nan=False))}
         target = json.loads(json.dumps(self.kinds[kind].read_target(op), allow_nan=False))
-        gid = secrets.token_urlsafe(16)
+        gid = "g" + secrets.token_urlsafe(16)  # A leading '-' would look like a CLI option.
         summary = " · ".join([kind, project, executor, json.dumps(op["payload"], ensure_ascii=False, sort_keys=True),
                               json.dumps(target, ensure_ascii=False, sort_keys=True)])
         # until_mono is compared in other processes: time.monotonic() is system-wide since boot on Windows, Linux
@@ -239,29 +240,42 @@ class Guard:
             append_row(self.ledger_path, {"id": gid, "state": "approved", "source": "recorded:" + citation})
         return {"id": gid, "state": "approved"}
 
-    def consume(self, gid: str) -> dict:
+    def _check(self, row: dict, expect: dict | None, *, readonly: bool) -> Kind:
+        """Check under the ledger lock. A different command never spends or invalidates the grant."""
+        op = row["op"]
+        # Compare canonical JSON so that, for example, true and 1 are distinct.
+        if expect is not None and content_hash(op, {}) != content_hash(expect, {}):
+            raise Refused("mismatch")
+        if row["state"] in ("consuming", "done", "unknown"):
+            raise Refused("used", state=row["state"], receipt=row.get("receipt"))
+        if row["state"] != "approved":
+            raise Refused("not_approved", state=row["state"])
+        if op["kind"] not in NEEDS or op["kind"] not in self.kinds:
+            raise Refused("unknown_kind")
+        if STRENGTH[row["strength"]] < STRENGTH[NEEDS[op["kind"]]]:
+            self._refuse(row["id"], "too_weak", readonly=readonly)
+        self._expiry(row, readonly=readonly)
+        kind = self.kinds[op["kind"]]
+        live = kind.read_target(op)
+        if content_hash(op, live) != row["hash"]:
+            self._refuse(row["id"], "changed", live=live, readonly=readonly)
+        self._expiry(row, readonly=readonly)  # A slow read can outlast the preview.
+        return kind
+
+    def peek(self, gid: str, expect: dict | None = None) -> None:
+        """Preflight only. The dispatching process must still consume under its own lock."""
+        with self._locked() as rows:
+            self._check(self._get(rows, gid), expect, readonly=True)
+
+    def consume(self, gid: str, expect: dict | None = None) -> dict:
         """Claim a grant durably before invoking its registered executor at most once."""
         with self._locked() as rows:
             row = self._get(rows, gid)
-            if row["state"] in ("consuming", "done", "unknown"):
-                raise Refused("used", state=row["state"], receipt=row.get("receipt"))
-            if row["state"] != "approved":
-                raise Refused("not_approved", state=row["state"])
-            op = row["op"]
-            if op["kind"] not in NEEDS or op["kind"] not in self.kinds:
-                raise Refused("unknown_kind")
-            if STRENGTH[row["strength"]] < STRENGTH[NEEDS[op["kind"]]]:
-                self._refuse(gid, "too_weak")
-            self._expiry(row)
-            kind = self.kinds[op["kind"]]
-            live = kind.read_target(op)
-            if content_hash(op, live) != row["hash"]:
-                self._refuse(gid, "changed", live=live)
-            self._expiry(row)  # A slow read can outlast the preview.
+            kind = self._check(row, expect, readonly=False)
             append_row(self.ledger_path, {"id": gid, "state": "consuming", "pid": os.getpid()})
 
         try:
-            receipt = kind.execute(op["payload"])
+            receipt = kind.execute(row["op"]["payload"])
         except Exception as exc:
             try:
                 with self._locked():
@@ -276,3 +290,9 @@ class Guard:
         except (OSError, Refused, TypeError, ValueError, RecursionError):
             return {"id": gid, "state": "done_unrecorded", "receipt": receipt}
         return {"id": gid, "state": "done", "receipt": receipt}
+
+
+def cli_guard(p: Paths) -> Guard:
+    """The command is fully bound in the op. The receipt covers admission, not task completion."""
+    dispatch = Kind(read_target=lambda op: {}, execute=lambda payload: {"admitted": True})
+    return Guard(ledger_path(p), {"cli_dispatch": dispatch})
