@@ -183,6 +183,9 @@ def review_status(record: object) -> str:
     verdict = review.get("verdict")
     if verdict in ("fail", "issues"):
         return "issues"
+    # Older records can pair a pass with outstanding findings (#1392). Notes are stored separately.
+    if verdict == "pass" and (review.get("issues") or review.get("issues_full")):
+        return "issues"
     if verdict in ("skipped", "not-run"):
         return verdict
     if (verdict != "pass" or review.get("error") or review.get("downgraded")
