@@ -444,12 +444,13 @@ def plain_l0(p, cfg, cwd) -> dict | None:
         info = autonomy.level_for({"name": name, "path": str(c)}, p, cfg)
         if info["level"] == "L0":
             return info
-    return _l0_around(p, cfg, [start, *tops], seen)
+    return _l0_around(p, [start, *tops], seen)
 
 
-def _l0_around(p, cfg, inside: list[Path], seen: set[str]) -> dict | None:
+def _l0_around(p, inside: list[Path], seen: set[str]) -> dict | None:
     """The L0 that a folder around these sets itself, in its .ccx/autonomy.toml or as a project of the catalog. The
-    default level is no such setting: the project inside may have been given a level of its own."""
+    default level is no such setting (level_for gets an empty config here): the project inside may have been given a
+    level of its own."""
     from .. import autonomy, projects
     around: dict[str, Path] = {}
     for d in dict.fromkeys(d for c in inside for d in c.parents):
@@ -458,13 +459,13 @@ def _l0_around(p, cfg, inside: list[Path], seen: set[str]) -> dict | None:
             around.setdefault(os.path.normcase(str(x)), x)
     around.pop(os.path.normcase(str(Path.home().resolve())), None)      # ~/.ccx is ccx's own settings, not a project
     for k, d in around.items():
-        info = autonomy.level_for({"name": None, "path": str(d)}, p, cfg) if k not in seen else {}
-        if info.get("level") == "L0" and info["source"] != "config":
+        info = autonomy.level_for({"name": None, "path": str(d)}, p, {}) if k not in seen else {}
+        if info.get("level") == "L0":
             return info
     for e in projects.load(p).get("projects") or []:
         if any(os.path.normcase(str(x)) in around for x in [e["path"], *(e.get("also_at") or [])]):
-            info = autonomy.level_for({"name": e["name"], "path": None}, p, cfg)
-            if info["level"] == "L0" and info["source"] != "config":
+            info = autonomy.level_for({"name": e["name"], "path": None}, p, {})
+            if info["level"] == "L0":
                 return info
     return None
 

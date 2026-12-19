@@ -176,5 +176,8 @@ def test_a_level_given_to_the_inner_project_holds_under_a_default_of_l0(tmp_path
     assert plain_l0(p, load_config(p), inner)["level"] == "L0"
     autonomy.set_level(p, "L2", "inner")
     assert plain_l0(p, load_config(p), inner) is None
+    (outer / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
+    assert "autonomy.toml" in plain_l0(p, load_config(p), inner)["source"]
+    (outer / ".ccx" / "autonomy.toml").unlink()
     autonomy.set_level(p, "L0", "outer")
     assert plain_l0(p, load_config(p), inner)["project"] == "outer"
