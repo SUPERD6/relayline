@@ -166,9 +166,11 @@ def test_empty_card(project, tmp_path):
 
 
 @pytest.fixture
-def audit_read_only(tmp_path, monkeypatch):
+def audit_read_only(tmp_path_factory, monkeypatch):
     # A directory snapshot alone would miss a temporary file created and immediately removed.
-    (tmp_path / "sitecustomize.py").write_text(
+    # Outside tmp_path: Python may cache this module's own bytecode, which is not ccx writing.
+    site = tmp_path_factory.mktemp("audit-site")
+    (site / "sitecustomize.py").write_text(
         "import os, sys\n"
         "def audit(event, args):\n"
         "    if event == 'ccx.test.probe':\n"
@@ -181,7 +183,7 @@ def audit_read_only(tmp_path, monkeypatch):
         "        raise PermissionError(event)\n"
         "sys.addaudithook(audit)\n"
         "sys.audit('ccx.test.probe')\n", encoding="utf-8", newline="")
-    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("PYTHONPATH", str(site))
 
 
 def test_default_without_github_is_read_only(project, tmp_path, audit_read_only):
@@ -802,11 +804,13 @@ def test_github_short_card_keeps_local_delivery(project, github):
     assert now(project, "--all").count("CI failing") == 30
 
 
-def test_github_only_gh_and_hub_cache(project, github, tmp_path, monkeypatch):
+def test_github_only_gh_and_hub_cache(project, github, tmp_path, tmp_path_factory, monkeypatch):
     state, log = github
     state.write_text("[]", encoding="utf-8")
     # Watch the card process, including transient writes. The fake itself records argv in log.
-    (tmp_path / "sitecustomize.py").write_text(
+    # sitecustomize lives outside tmp_path: Python may cache its own bytecode there.
+    site = tmp_path_factory.mktemp("gh-site")
+    (site / "sitecustomize.py").write_text(
         "import os, re, sys\n"
         "sys.dont_write_bytecode = True\n"
         "state = os.path.join(os.environ['CCX_HUB'], 'ccx')\n"
@@ -830,7 +834,7 @@ def test_github_only_gh_and_hub_cache(project, github, tmp_path, monkeypatch):
         "if sys.argv[0].endswith('ccx.py'):\n"
         "    sys.addaudithook(audit)\n"
         "    print('audit active', file=sys.stderr)\n", encoding="utf-8", newline="")
-    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("PYTHONPATH", str(site))
     before = snapshot(tmp_path)
     assert now(project, "--offline", "--json", expected_stderr="audit active\n")["incomplete"] == 1
     assert snapshot(tmp_path) == before
