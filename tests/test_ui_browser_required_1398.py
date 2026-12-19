@@ -8,21 +8,31 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-BROWSER_FILES = ("tests/test_ui_runs.py", "tests/test_roles.py", "tests/test_workbench.py")
+MARK = "@pytest.mark.CCX_UI_BROWSER("
 
 
 def _browser_tests():
-    """Node ids of the tests that need CCX_UI_BROWSER, found in the files (so a new one is not forgotten)."""
+    """Node ids of the tests marked as needing a browser, in every test file (so a new file is not forgotten)."""
     out = []
-    for rel in BROWSER_FILES:
-        text = (REPO / rel).read_text(encoding="utf-8")
-        for m in re.finditer(r"CCX_UI_BROWSER.*\n(?:@.*\n)*def (test_\w+)", text):
-            out.append(f"{rel}::{m.group(1)}")
+    for f in sorted((REPO / "tests").rglob("test_*.py")):
+        if f.name == Path(__file__).name:
+            continue
+        text = f.read_text(encoding="utf-8")
+        for m in re.finditer(r"^" + re.escape(MARK) + r".*\n(?:@.*\n)*def (test_\w+)", text, re.M):
+            out.append(f"{f.relative_to(REPO).as_posix()}::{m.group(1)}")
     return out
 
 
-def test_the_browser_tests_are_found():
-    assert len(_browser_tests()) == 11          # 15 cases with their parameters
+def _jobs():
+    wf = (REPO / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
+    return {j.split(":", 1)[0].strip(): j for j in re.split(r"\n  (?=[\w-]+:\n)", wf)}
+
+
+def test_the_browser_tests_are_found_and_all_use_the_marker():
+    assert len(_browser_tests()) >= 11          # 15 cases with their parameters
+    old = [f.name for f in sorted((REPO / "tests").rglob("test_*.py")) if f.name != Path(__file__).name
+           and re.search(r"skipif\(.*CCX_UI_BROWSER", f.read_text(encoding="utf-8"))]
+    assert not old, f"use {MARK}reason=...) instead of skipif, or the ui-browser job does not run it: {old}"
 
 
 def test_required_and_missing_browser_fails_instead_of_skipping(tmp_path):
@@ -47,12 +57,27 @@ def test_required_and_a_browser_path_that_is_not_there_fails(tmp_path):
     assert "CCX_UI_BROWSER" in r.stdout and "not there" in r.stdout     # says what is wrong, not a crash
 
 
+def test_a_wrong_path_without_the_switch_still_fails_as_before(tmp_path):
+    env = {k: v for k, v in os.environ.items() if k != "CCX_TEST_REQUIRE_UI_BROWSER"}
+    env.update(CCX_UI_BROWSER=str(tmp_path / "no-such-chrome"), PYTHONUTF8="1")
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", _browser_tests()[0]],
+                       cwd=REPO, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert r.returncode == 1 and "1 failed" in r.stdout, r.stdout + r.stderr
+
+
 def test_the_workflow_runs_them_with_a_browser_required():
-    wf = (REPO / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
-    jobs = re.split(r"\n  (?=[\w-]+:\n)", wf)
-    job = [j for j in jobs if "CCX_TEST_REQUIRE_UI_BROWSER" in j]
-    assert len(job) == 1, "one job sets CCX_TEST_REQUIRE_UI_BROWSER"
-    job = job[0]
-    assert "ubuntu" in job and "CCX_UI_BROWSER" in job.replace("CCX_TEST_REQUIRE_UI_BROWSER", "")
-    for rel in BROWSER_FILES:
-        assert rel in job, rel
+    job = _jobs()["ui-browser"]
+    assert "CCX_TEST_REQUIRE_UI_BROWSER" in job and "ubuntu" in job and "-m CCX_UI_BROWSER" in job
+    assert "CCX_UI_BROWSER=" in job
+    command = next(line for line in job.replace(">-\n", " ").splitlines() if "-m pytest" in line)
+    named = re.findall(r"tests/\w+\.py", command)
+    if named:                                   # files named one by one: every file with such a test is there
+        assert {t.split("::")[0] for t in _browser_tests()} <= set(named)
+    else:
+        assert re.search(r"\btests\b", command)
+
+
+def test_ci_ok_waits_for_the_browser_job_and_needs_its_success():
+    job = _jobs()["ci-ok"]
+    assert "ui-browser" in re.search(r"needs: \[(.*)\]", job).group(1)
+    assert '[ "${{ needs.ui-browser.result }}" = success ]' in job
