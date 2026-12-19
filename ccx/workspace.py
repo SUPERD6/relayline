@@ -993,9 +993,10 @@ def _check_doubt(cmd: str, cwd: Path) -> dict:
     return {"weak": f"{g['wrong']}/{g['judged']} passed but judged wrong", "note": ledger.WEAK_CHECK_NOTE}
 
 
-def _git(cwd: Path, *args: str) -> tuple[int, str]:
-    r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       stdin=subprocess.DEVNULL, env=real_objects())
+def _git(cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]:
+    run = subprocess.run if timeout is None else _run_tree
+    r = run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
     return r.returncode, r.stdout.strip()
 
 
@@ -1277,13 +1278,14 @@ def _record_name(raw: bytes) -> str:
     return _cquote(raw) if len(name) >= 2 and name[0] == name[-1] == '"' else name
 
 
-def _untracked_record(repo: Path) -> tuple[int, list[str]]:
+def _untracked_record(repo: Path, timeout: float | None = None) -> tuple[int, list[str]]:
     """(git's exit code, the untracked files that are not ignored, as `_record_name` writes them). Read with `-z`
     as bytes: no whitespace trimmed off the first name, no name cut at a character `splitlines` takes for a line end
     (U+2028, U+0085), and the same list whatever `core.quotepath` is set to. An old snapshot wrote the C-quoted
     form of every non-ASCII name; compare through `_known`, which reads both."""
-    r = subprocess.run([exe_path("git"), "ls-files", "-z", "--others", "--exclude-standard"], cwd=repo,
-                       capture_output=True, stdin=subprocess.DEVNULL, env=real_objects())
+    run = subprocess.run if timeout is None else _run_tree
+    r = run([exe_path("git"), "ls-files", "-z", "--others", "--exclude-standard"], cwd=repo,
+            capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
     return r.returncode, [_record_name(x) for x in r.stdout.split(b"\0") if x]
 
 
@@ -1572,7 +1574,23 @@ def _unquote(name: str) -> str:
     return name
 
 
-def unchanged(snap: dict | None, since: float | None = None) -> bool | None:
+def handoff_visible(cwd: Path, timeout: float) -> bool:
+    """Whether the trees being compared cover the hand-off. Neither records ignored files or dirty submodules.
+    Without a baseline for ignored files, their presence leaves the contribution uncertain."""
+    try:
+        r = _run_tree([exe_path("git"), "--no-optional-locks", "status", "--porcelain=v2", "-z", "--no-renames",
+                       "--ignored=matching", "--untracked-files=all", "--ignore-submodules=none",
+                       "--", ":(top)**", ":(exclude,top).ccx"], cwd=cwd, timeout=timeout, stdin=subprocess.DEVNULL,
+                      env=real_objects())
+        # v2: ignored entries start with "! ", tracked entries give the submodule state after the XY flags.
+        return r.returncode == 0 and not r.stderr and all(
+            entry.startswith(b"? ") or (entry.startswith(b"1 ") and entry[5:9] == b"N...")
+            for entry in r.stdout.split(b"\0") if entry)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def unchanged(snap: dict | None, since: float | None = None, *, timeout: float | None = None) -> bool | None:
     """Did a write run leave the tree exactly as its undo snapshot found it? True only when HEAD is the same (a
     commit of the builder's own is a change), no tracked file differs from the snapshot's base, no untracked file is
     new or gone, and no untracked file that was already there was written after `since` (the run's start; git keeps
@@ -1582,18 +1600,19 @@ def unchanged(snap: dict | None, since: float | None = None) -> bool | None:
         return None
     try:
         repo = Path(snap["repo"])
-        rc, head = _git(repo, "rev-parse", "HEAD")
+        rc, head = _git(repo, "rev-parse", "HEAD", timeout=timeout)
         if rc != 0:
             return None
         if snap.get("head") and head != snap["head"]:
             return False
-        r = subprocess.run([exe_path("git"), "diff", "--quiet", snap["base"], "--", ".", ":(exclude).ccx"], cwd=repo,
-                           capture_output=True, stdin=subprocess.DEVNULL, env=real_objects())
+        run = subprocess.run if timeout is None else _run_tree
+        r = run([exe_path("git"), "diff", "--quiet", snap["base"], "--", ".", ":(exclude).ccx"], cwd=repo,
+                capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
         if r.returncode == 1:
             return False
         if r.returncode != 0:
             return None
-        rc, others = _untracked_record(repo)
+        rc, others = _untracked_record(repo, timeout=timeout)
         if rc != 0:
             return None
         # real names on both sides (#980): a snapshot written by an older ccx holds non-ASCII names C-quoted
@@ -1606,7 +1625,7 @@ def unchanged(snap: dict | None, since: float | None = None) -> bool | None:
         for n in now:
             if since is not None and (repo / n).stat().st_mtime > since:
                 return False
-    except (OSError, KeyError, TypeError, ValueError):
+    except (OSError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired):
         return None
     return True
 

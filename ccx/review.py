@@ -577,6 +577,43 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
 REVIEW_B = 3.0           # a review reads one diff against one brief: routed like an easy read-only task
 
 
+def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> None:
+    """Collect the attempts covered by the review base, including links predating prior_writers."""
+    from .autonomy import _is_run_id, _resumed
+    from .ledger import attempts_of
+    from .workspace import run_snapshot
+
+    if snap is not None and "chain_from" not in snap:
+        return                          # fresh base, including a chain broken by an intervening edit
+    root = (snap or {}).get("chain_from")
+    seen = set()
+    writers = []
+    for _ in range(100):
+        rid = prev.get("run_id")
+        if not _is_run_id(rid) or rid in seen or prev.get("current"):
+            break
+        seen.add(rid)
+        # A link with no snapshot can inherit the first earlier one, even when named as the chain's start.
+        if root is None or (rid == root and prev.get("resumed_from")):
+            inherited = run_snapshot(p, prev, depth=1)
+            root = inherited.get("chain_from", rid) if isinstance(inherited, dict) else None
+        attempts = attempts_of(prev)
+        if not attempts or len(attempts) != len(prev["attempts"]):
+            break
+        names = [a.get("agent") for a in reversed(attempts) if a.get("contributed") is not False]
+        if not all(isinstance(name, str) and name for name in names):
+            break
+        writers.extend(names)
+        record["prior_writers"] = list(dict.fromkeys(writers))
+        if rid == root:
+            return
+        parent = prev.get("resumed_from")
+        prev, why = _resumed(p, rid, parent)
+        if why or not prev or prev.get("run_id") != parent:
+            break
+    record["writer_history_incomplete"] = True
+
+
 def implementation_agents(req: Request, record: dict) -> tuple[str, ...]:
     """Writers of the reviewed change, latest first. Unknown contributions (including old attempts) count."""
     from .ledger import attempts_of
@@ -661,6 +698,8 @@ def same_vendor_reviewers(cfg: dict, worker: str, installed, unlisted: list | No
     return out
 
 
+UNKNOWN_WRITERS_NOTE = ("not counted as an independent review: the records of the runs this one continues do not "
+                        "show every sub-agent that wrote part of the reviewed change")
 SAME_VENDOR_NOTE = ("reviewed by a fresh read-only session of the same vendor as the sub-agent: not an independent "
                     "(cross-vendor) review; look at the change yourself if it matters")
 
@@ -1137,6 +1176,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         record["review"].update(independent=False, same_vendor=True, note=note + (
             f"; the reviewers of another vendor ({', '.join(dict.fromkeys(unlisted))}) are outside "
             "security.allowed_models" if unlisted else ""))
+    elif record.get("writer_history_incomplete"):
+        record["review"].update(independent=False, note=UNKNOWN_WRITERS_NOTE)
     if selfc:
         record["review"]["self_checked"] = True       # told to hold the code against the task text (P0-8)
     if repro_note:
