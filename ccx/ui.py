@@ -1075,6 +1075,7 @@ def _codex_rates(rd: Reader, days: float = 8) -> list[dict]:
     source = _Source()
     root, now = codex_home() / "sessions", time.time()
     since = now - days * 86400
+    active = set()
     out = []
     dates = {time.strftime("%Y/%m/%d", time.localtime(now - k * 86400)) for k in range(int(days) + 2)}
     for date in sorted(dates, reverse=True):
@@ -1087,7 +1088,9 @@ def _codex_rates(rd: Reader, days: float = 8) -> list[dict]:
                     try:
                         if entry.stat().st_mtime < since:
                             continue
-                        sample = rd.lines(Path(entry.path), _fold_rate, {"rows": [], "bad": 0}, strict=True)
+                        path = Path(entry.path)
+                        sample = rd.lines(path, _fold_rate, {"rows": [], "bad": 0}, strict=True)
+                        active.add(path)
                     except FileNotFoundError:      # archived while we looked
                         continue
                     except OSError:
@@ -1099,6 +1102,10 @@ def _codex_rates(rd: Reader, days: float = 8) -> list[dict]:
             continue
         except OSError:
             source.unreadable = True
+    # Quota scans own only these cursors. The same reader may follow live activity in the same files.
+    for key in list(rd._tail):
+        if key[1] == _fold_rate.__name__ and key[0] not in active:
+            rd._tail.pop(key, None)
     rd.codex_source = source.report(out)
     return out
 
@@ -1131,7 +1138,7 @@ def quota_view(rd: Reader, wait: bool = True, *, sources: dict | None = None) ->
                 if sources is not None:
                     sources[agent] = source.report(readings)
             for win, w in (quota.pace(readings) if readings else {}).items():
-                out.append({"agent": agent, "window": win, **{k: w.get(k) for k in (
+                out.append({"agent": agent, "window": quota.window_name(win), **{k: w.get(k) for k in (
                     "used", "projected", "projected_at_reset", "resets_at", "hours_left", "reading_age_min",
                     "freshness", "note")},
                     "read_at": max(r["ts"] for r in readings if r["window"] == win),
@@ -3163,12 +3170,12 @@ class UI:
                         out = console.run_panel(panel, ui.panels)
                         return self._send(200, json.dumps(out, allow_nan=False).encode())
                     if path == "/api/data":
-                        with ui.lock, display_snapshot(ui.p, ui.reader.config.read(ui.p)):
+                        with ui.lock, display_snapshot(ui.p, ui.reader.config.read(ui.p)[0]):
                             data = collect(ui.p, ui.project, ui.days, ui.reader, quota_wait=False)
                             ui.remember_boards(data)
                         return self._send(200, json.dumps(data, ensure_ascii=False, default=list).encode("utf-8"))
                     if path == "/api/quota":
-                        with ui.lock, display_snapshot(ui.p, ui.reader.config.read(ui.p)):
+                        with ui.lock, display_snapshot(ui.p, ui.reader.config.read(ui.p)[0]):
                             out = {"quota": quota_view(ui.reader, wait=False)}
                         return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
                     if path == "/api/runs" or path.startswith("/api/runs/"):

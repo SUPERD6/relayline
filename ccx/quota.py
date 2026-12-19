@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -76,6 +77,16 @@ def _finite(value) -> bool:
         return type(value) in (int, float) and math.isfinite(value)
     except OverflowError:      # JSON integers can exceed the float range
         return False
+
+
+def window_name(name):
+    """Keep only displayable window identifiers. A path or free text is not a label."""
+    return name if name is not None and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name) else None
+
+
+def window_minutes(value):
+    """A damaged duration must not invalidate a usable quota or leak NaN/Infinity into JSON."""
+    return value if _finite(value) and value > 0 else None
 
 
 def _valid_reading(r) -> bool:
@@ -150,6 +161,8 @@ def claude_readings(p, days: float = 8, *, _source: _Source | None = None) -> li
         if not _valid_reading(r):
             return False
         if r["ts"] >= since:
+            if "window_minutes" in r:
+                r["window_minutes"] = window_minutes(r["window_minutes"])
             out.append(r)
         return True
 
@@ -230,7 +243,7 @@ def _codex_sample(e, out: list, *, token_only=False) -> bool:
             valid = False
             continue
         out.append({"ts": t, "agent": "codex", "window": win, "used": w["used_percent"] / 100,
-                    "resets_at": w.get("resets_at"), "window_minutes": w.get("window_minutes")})
+                    "resets_at": w.get("resets_at"), "window_minutes": window_minutes(w.get("window_minutes"))})
     return valid
 
 

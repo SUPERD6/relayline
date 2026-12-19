@@ -28,6 +28,7 @@ class El {
   append(...k) { for (const x of k) { if (x instanceof El) x.up = this; this.kids.push(x); } }
   replaceChildren(...k) { this.kids = []; this.append(...k); }
   replaceWith(x) { x.up = this.up; this.up.kids[this.up.kids.indexOf(this)] = x; }
+  remove() { if (this.up) this.up.kids = this.up.kids.filter(x => x !== this); }
   addEventListener(n, f) { this.on[n] = f; }
   setAttribute(n, v) { this[n] = v; }
   focus() { document.activeElement = this; }
@@ -61,12 +62,13 @@ function fetch(path, opts = {}) {
       opts.signal?.addEventListener("abort", () => no(Object.assign(new Error("x"), {name:"AbortError"}))); return;
     }
     if (v === undefined) { no(new Error("down")); return; }
-    ok({ok:true, status:200, json:async () => JSON.parse(JSON.stringify(v))});
+    const status = page.status || 200;
+    ok({ok:status === 200, status, json:async () => JSON.parse(JSON.stringify(v))});
   });
 }
 const document = {documentElement:html, body, hidden:false, createElement:t => new El(t),
   getElementById:id => id === "panels" ? area : null, addEventListener:(n, f) => { on[n] = f; },
-  querySelectorAll:() => [box], querySelector:q => q.includes('"quota"') ? box : null};
+  querySelectorAll:() => [box], querySelector:q => q.startsWith('#panels') && q.includes('"quota"') ? box : null};
 const location = {hash:"#k=tok", pathname:"/"}, store = {"ccx-lang":"en"};
 class FakeDate extends Date { static now() { return now; } }
 const sandbox = {document, location, navigator:{language:"en"}, fetch, AbortController, Promise, console,
@@ -134,6 +136,87 @@ def test_failures_are_asked_about_less_and_less_often():
     assert out["gaps"][:5] == [30, 60, 120, 240, 300] and set(out["gaps"][5:]) == {300}
 
 
+def test_http_errors_older_snapshots_and_invalid_data_never_replace_a_reading():
+    out = run("""
+      const path = "/api/panel/quota"; page.answers[path] = good(rows(.42));
+      load("shell"); load("quota"); await pass(1000);
+      out.bad = [];
+      for (const [status, reply] of [
+        [500, good(rows(.97))], [200, good(rows(.21), {as_of:now / 1000 - 7200})],
+        [200, good(rows(.97), {schema:99})], [200, good(rows(.97), {state:"read_error", ok:false})],
+        [200, good({rows:[], sources:{codex:"ok"}})], [200, good(rows("wrong"))],
+        [200, good(rows(.97), {as_of:"x"})], [200, good(rows(.97), {state:"unknown"})],
+        [200, good({rows:[{...row, used:.97, window:"/fake/private"}], sources:{codex:"ok"}})]
+      ]) {
+        page.status=status; page.answers[path]=reply; button().on.click(); await pass(1000); out.bad.push(text());
+      }
+      page.answers[path]=good(rows(.78)); button().on.click(); await pass(1000); out.fixed=text();""")
+    for bad in out["bad"]:
+        assert "42%" in bad and "Retry" in bad and "private" not in bad, bad
+    assert "78%" in out["fixed"] and "Retry" not in out["fixed"]
+
+
+def test_untrusted_error_codes_are_not_status_text():
+    out = run("""
+      page.answers["/api/panel/quota"] = good(null, {ok:false, state:"read_error", why_code:"/fake/private"});
+      load("shell"); load("quota"); await pass(1000); out.en = text();
+      html.lang = "zh-CN"; watch[0](); out.zh = text();""")
+    assert "private" not in str(out) and "Retry" in out["en"] and "重试" in out["zh"]
+
+
+def test_reused_snapshot_keeps_the_values_but_reports_new_source_health():
+    out = run("""
+      const path="/api/panel/quota", initial=good(rows(.42));
+      page.answers[path]=initial; load("shell"); load("quota"); await pass(1000);
+      page.answers[path]={...initial, state:"read_error", ok:false, why_code:"read_error", stale:true,
+        data:{...rows(.97), sources:{codex:"unreadable"}}};
+      await pass(30000); out.stale=text();
+      page.answers[path]=good(rows(null),{state:"unknown"}); button().on.click(); await pass(1000); out.now=text();""")
+    assert "42%" in out["stale"] and "97%" not in out["stale"] and "could not be read" in out["stale"]
+    assert "42%" not in out["now"] and "no reading" in out["now"] and "Retry" not in out["now"]
+
+
+def test_first_read_eventually_reports_a_timeout_and_slows_down():
+    out = run("""
+      const path = "/api/panel/quota";
+      page.answers[path] = good(null, {ok:false, state:"loading", why_code:"timeout", as_of:null});
+      load("shell"); load("quota"); await pass(600000); out.busy=text(); out.reads=count(path);
+      page.answers[path]=good(rows(.37)); button().on.click(); await pass(1000); out.back=text();""")
+    assert "reading takes too long" in out["busy"] and "Retry" in out["busy"] and out["reads"] < 20
+    assert "37%" in out["back"] and "Retry" not in out["back"]
+
+
+def test_unanswered_panel_script_has_a_deadline_and_retries_release_scripts():
+    out = run("""
+      load("shell"); await pass(15000); out.busy=text();
+      for(let i=0;i<20;i++) {
+        button().on.click(); const s=body.kids.at(-1); on.error({target:s});
+      }
+      out.left=body.kids.length; page.answers["/api/panel/quota"]=good(rows(.31));
+      button().on.click(); load("quota"); await pass(1000); out.back=text();""")
+    assert "script did not load" in out["busy"] and "Retry" in out["busy"] and out["left"] == 0
+    assert "31%" in out["back"] and "Retry" not in out["back"]
+
+
+def test_panel_may_arrive_before_the_nonblocking_shell():
+    out = run("""
+      page.answers["/api/panel/quota"]=good(rows(.31)); store["ccx-lang"]="zh";
+      load("quota"); load("shell"); await pass(1000); out.text=text(); out.lang=html.lang;""")
+    assert "31%" in out["text"] and out["lang"] == "zh-CN"
+
+
+def test_source_and_config_warnings_reach_status_in_both_languages():
+    out = run("""
+      page.answers["/api/panel/quota"]=good({rows:[{...row, vendor:"claude", window:"constructor",
+        used:.31, minutes:null}], sources:{claude:"partial"}}, {config_stale:true});
+      load("shell"); load("quota"); await pass(1000);
+      const spoken = () => [...box.all()].filter(x => x.role === "status").map(x=>x.textContent).join(" ");
+      out.en=spoken(); out.text=text(); html.lang="zh-CN"; watch[0](); out.zh=spoken();""")
+    assert "constructor" in out["text"] and "function " not in out["text"]
+    assert "config file cannot be read" in out["en"] and "some files could not be read" in out["en"]
+    assert "配置文件读不了" in out["zh"] and "有些文件读不了" in out["zh"]
+
+
 def test_old_data_and_a_broken_config_are_said():
     out = run("""
       const old = {stale:true, as_of:now / 1000 - 7200, config_stale:true};
@@ -163,14 +246,16 @@ def test_a_panel_script_that_is_missing_takes_only_its_cell_and_can_be_retried()
 def test_a_panel_that_cannot_draw_keeps_its_last_picture():
     out = run("""
       page.answers["/api/panel/quota"] = () => good(rows(0.42)); load("shell"); load("quota"); await pass(1000);
-      page.answers["/api/panel/quota"] = () => good({rows:null}); await pass(31000); out.text = text();
+      const create = document.createElement;
+      document.createElement = tag => { if(tag==="i") throw Error("broken renderer"); return create(tag); };
+      page.answers["/api/panel/quota"] = () => good(rows(.97)); await pass(31000); out.text = text();
       out.beats = count("/api/alive");""")
     assert "42%" in out["text"] and "could not be drawn" in out["text"] and out["beats"] >= 3
 
 
 def test_what_cannot_be_drawn_neither_renews_the_age_nor_blocks_the_language():
     out = run("""
-      const read = {rows:[{...row, used:0.42, read_at:now / 1000 - 120}], sources:{}};
+      const read = {rows:[{...row, used:0.42, read_at:now / 1000 - 120}], sources:{codex:"ok"}};
       page.answers["/api/panel/quota"] = () => good(read); load("shell"); load("quota"); await pass(1000);
       page.answers["/api/panel/quota"] = () => good({rows:null}); await pass(400000); out.text = text();
       html.lang = "zh-CN"; watch[0](); out.zh = text();
@@ -181,12 +266,13 @@ def test_what_cannot_be_drawn_neither_renews_the_age_nor_blocks_the_language():
 
 def test_an_odd_time_in_the_answer_does_not_end_the_reading():
     out = run("""
+      page.answers["/api/panel/quota"] = () => good(rows(.42));
+      load("shell"); load("quota"); await pass(1000);
       for (const odd of [{toString:null}, "x", true]) {
-        page.answers["/api/panel/quota"] = () => good(rows(0.42), {as_of:odd});
-        if (!window.CCX) { load("shell"); load("quota"); }
-        await pass(31000); out.odd = text();
+        page.answers["/api/panel/quota"] = () => good(rows(0.89), {as_of:odd});
+        button().on.click(); await pass(1000); out.odd = text();
       }
-      page.answers["/api/panel/quota"] = () => good(rows(0.5)); await pass(31000); out.back = text();""")
+      page.answers["/api/panel/quota"] = () => good(rows(0.5)); button().on.click(); await pass(1000); out.back = text();""")
     assert "42%" in out["odd"] and "50%" in out["back"] and "updated just now" in out["back"]
 
 
@@ -264,6 +350,29 @@ def open_page(tmp_path, srv, hash_=""):
 
 
 CELL = "document.querySelector('#panels [data-panel=quota]')"
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="check the main page when shell.js is stalled")
+def test_main_page_loads_and_heartbeat_continues_while_shell_is_stuck(tmp_path, server, monkeypatch):
+    real, release = ui._static, threading.Event()
+
+    def delayed(name):
+        if name == "panels/shell.js":
+            release.wait(45)
+        return real(name)
+
+    monkeypatch.setattr(ui, "_static", delayed)
+    browser = open_page(tmp_path, server)
+    try:
+        browser.wait_for("!!document.querySelector('#main .ui-chat')")
+        browser.wait_for(CELL + ".textContent.includes('script did not load')")
+        browser.wait_for("beats.length > 0")
+        release.set()
+        browser.wait_for(CELL + ".textContent.includes('no usable reading yet')")
+        assert server.last_beat
+    finally:
+        release.set()
+        browser.close()
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")

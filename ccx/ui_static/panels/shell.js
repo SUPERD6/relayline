@@ -1,10 +1,11 @@
 /* The panel area of `ccx ui` (#1423). It starts, reads and sends the page's heartbeat by itself, so a slow or broken
    /api/data leaves it alone. Each panel is a file /panels/<name>.js that calls
-   CCX.panels.register("<name>", {mount, render}); one that is missing or fails takes only its own cell with it.
+   CCX.panels.register("<name>", {schema, valid, render}); one that is missing or fails takes only its own cell with it.
    render(body, data, help) draws into an empty element; help = {t, when, name}. */
 (function () {
   "use strict";
-  const BEAT_MS = 10000, EVERY_MS = 30000, LOADING_MS = 2000, GIVE_UP_MS = 10000, MOST_MS = 300000;
+  if (window.CCX?.panels) return;       // a delayed script may finish after a retry
+  const BEAT_MS = 10000, EVERY_MS = 30000, LOADING_MS = 2000, GIVE_UP_MS = 10000, MOST_MS = 300000, SCRIPT_MS = 5000;
   /* only what must be said when strings.json itself cannot be read */
   const FEW = {
     zh: {panel_failed: "这一块暂时读不到：{why}", panel_retry: "重试", panel_loading: "读取中…",
@@ -40,10 +41,7 @@
   }
 
   /* ---------- drawing: what was shown stays, with its age; only the line under it says what went wrong ---------- */
-  function why(code) {
-    const s = t("panel_why_" + code);
-    return s.startsWith("[") ? String(code) : s;
-  }
+  const reasons = ["timeout", "read_error", "bad_shape", "config"];
   function put(x, text) { if (x.textContent !== text) x.textContent = text; }      // the same words are not read out again
   /* c.next is what just came, c.last what is on the screen: an answer that cannot be drawn never takes its place */
   function draw(c) {
@@ -61,7 +59,10 @@
     }
     const age = !c.last ? (c.why ? "" : t("panel_loading")) : c.last.as_of === null ? ""
       : t(c.why || c.last.stale ? "panel_old" : "panel_as_of", {a: ago(c.last.as_of)});
-    put(c.said, c.why ? t("panel_failed", {why: why(c.why)}) : "");
+    put(c.said, c.why ? t("panel_failed", {why: t("panel_why_" + c.why)}) : "");
+    const warnings = c.last && c.impl.warnings ? c.impl.warnings(c.last.data, help) : [];
+    if (c.config) warnings.push(t("panel_config_stale"));
+    put(c.warnings, warnings.join(" "));
     put(c.button, t("panel_retry"));
     put(c.age, age + (c.config ? " " + t("panel_config_stale") : ""));
     if (!c.why && document.activeElement === c.button) c.title.focus();     // the button goes; the place stays
@@ -77,23 +78,43 @@
       .then(async r => { const body = await r.json().catch(() => null); return {status: r.status, body}; })
       .finally(() => clearTimeout(timer));
   }
+  function accept(c, b) {
+    if (!b || b.panel !== c.name || b.schema !== c.impl.schema || typeof b.ok !== "boolean" ||
+        (b.config_stale !== undefined && typeof b.config_stale !== "boolean")) return "bad_shape";
+    if (!b.ok && b.state === "loading" && b.data === null && b.as_of === null && b.why_code === "timeout") {
+      return !c.last && Date.now() < c.deadline ? "loading" : "timeout";
+    }
+    if (b.ok ? !["ok", "unknown"].includes(b.state) : b.state !== "read_error") return "bad_shape";
+    const reason = b.ok ? "" : reasons.includes(b.why_code) ? b.why_code : "read_error";
+    if (!b.ok && b.data == null) return reason;
+    if (!c.impl.valid(b.data, b.state, b.stale) || typeof b.stale !== "boolean") return "bad_shape";
+    if (!b.ok && !b.stale) {
+      // A first unreadable source may still explain which files are unavailable, but has no usable value.
+      if (!c.last && b.as_of === null) c.next = b;
+      c.config = b.config_stale === true;
+      return reason;
+    }
+    if (!Number.isFinite(b.as_of) || b.as_of <= 0 ||
+        (c.last && c.last.as_of !== null && b.as_of < c.last.as_of)) return "bad_shape";
+    if (c.last && (!b.ok || b.stale)) {
+      // Reused rows cannot replace what is on screen. Source health can change while the snapshot stays put.
+      if (b.as_of === c.last.as_of && c.impl.retained) {
+        c.next = {...c.last, stale:true, data:c.impl.retained(c.last.data, b.data)};
+      }
+    } else c.next = b;
+    c.config = b.config_stale === true;
+    return reason;
+  }
   async function read(c) {
     if (c.busy) return;
     c.busy = true;
     clearTimeout(c.timer);
+    if (!c.deadline) c.deadline = Date.now() + GIVE_UP_MS;
     let next = EVERY_MS;
     try {
-      const got = await call("/api/panel/" + encodeURIComponent(c.name)), b = got.body;
-      if (!b || typeof b !== "object" || b.panel !== c.name) c.why = "bad_shape";
-      else {
-        c.config = b.config_stale === true;
-        const first = b.state === "loading" && !b.data;          // the first read is still going on
-        c.why = b.ok || first ? "" : String(b.why_code || "read_error");
-        if (b.data && typeof b.data === "object") {
-          c.next = {data: b.data, as_of: Number.isFinite(b.as_of) ? b.as_of : null, stale: !!b.stale};
-        }
-        else if (first) next = LOADING_MS;
-      }
+      const got = await call("/api/panel/" + encodeURIComponent(c.name));
+      c.why = got.status === 200 ? accept(c, got.body) : "network";
+      if (c.why === "loading") { c.why = ""; next = LOADING_MS; }
     } catch (e) { c.why = e && e.name === "AbortError" ? "timeout" : "network"; }
     c.busy = false;
     draw(c);
@@ -118,36 +139,50 @@
     for (const c of cells.values()) plan(c);
   }
   function retry(c) {
-    c.due = 0; c.fails = 0;
+    c.due = 0; c.fails = 0; c.deadline = 0;
     if (c.impl) { read(c); return; }
     c.why = "";
     const s = el("script");
     s.src = "/panels/" + c.name + ".js"; s.dataset.panel = c.name;
+    watchScript(c, s);
     document.body.append(s);
     draw(c);
   }
 
   /* ---------- the panels ---------- */
+  function watchScript(c, script) {
+    clearTimeout(c.watchdog);
+    c.script = script;
+    c.watchdog = setTimeout(() => {
+      if (c.impl) return;
+      c.script?.remove();
+      c.why = "script"; draw(c);
+    }, SCRIPT_MS);
+  }
   function cell(name) {
     if (cells.has(name)) return cells.get(name);
     const box = document.querySelector('#panels [data-panel="' + name + '"]');
     if (!box) return null;
     const c = {name, box, title: el("h2"), body: el("div", "panel-body"), note: el("p", "panel-note"),
-               said: el("span"), button: el("button", "btn"), age: el("span"), impl: null, last: null, next: null,
+               said: el("span"), warnings: el("span", "sr-only"), button: el("button", "btn"), age: el("span"),
+               impl: null, last: null, next: null,
                why: "", fails: 0, due: 0, timer: 0, busy: false, lang: "", minute: 0, config: false};
     c.title.id = "panel-" + name; c.title.tabIndex = -1;
     box.setAttribute("role", "region"); box.setAttribute("aria-labelledby", c.title.id);
     c.said.setAttribute("role", "status");                       // a failure is read out, the passing minutes are not
+    c.warnings.setAttribute("role", "status");
     c.button.type = "button"; c.button.hidden = true;
     c.button.addEventListener("click", () => retry(c));
-    c.note.append(c.said, c.button, c.age);
+    c.note.append(c.said, c.button, c.age, c.warnings);
     box.replaceChildren(c.title, c.body, c.note);
     cells.set(name, c);
+    watchScript(c, document.querySelector('script[data-panel="' + name + '"]'));
     return c;
   }
   function register(name, impl) {
     const c = cell(name);
     if (!c || c.impl) return;
+    clearTimeout(c.watchdog);
     try { if (impl.mount) impl.mount(c.box, help); } catch (e) { c.why = "draw"; draw(c); return; }
     c.impl = impl; c.why = "";
     draw(c); plan(c);
@@ -156,7 +191,11 @@
   function script(ev) {
     const name = ev.target && ev.target.tagName === "SCRIPT" && ev.target.dataset.panel;
     const c = name && cell(name);
-    if (c && !c.impl) { c.why = c.why || "script"; draw(c); }
+    if (c && !c.impl && (!c.script || c.script === ev.target)) {
+      clearTimeout(c.watchdog);
+      ev.target.remove();
+      c.why = c.why || "script"; draw(c);
+    }
   }
   document.addEventListener("error", script, true);
   document.addEventListener("load", script, true);
@@ -184,8 +223,12 @@
       : (navigator.language || "en").toLowerCase().startsWith("zh") ? "zh" : "en";
   }
   window.CCX = {panels: {register}};
-  TOKEN = token(); LANG = language();
+  TOKEN = token();
+  LANG = document.documentElement.lang ? (document.documentElement.lang.startsWith("zh") ? "zh" : "en") : language();
+  document.documentElement.lang = LANG === "zh" ? "zh-CN" : "en";
   for (const box of document.querySelectorAll("#panels [data-panel]")) draw(cell(box.dataset.panel));
+  for (const [name, impl] of window.ccxPendingPanels || []) register(name, impl);
+  delete window.ccxPendingPanels;
   look();
   beat();
   addEventListener("hashchange", look);

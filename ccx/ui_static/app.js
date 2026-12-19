@@ -1645,7 +1645,27 @@
   /* "still open"; hidden=1 from a background tab, whose timers the browser wakes about once a minute: the server then
      waits several minutes instead of one before it decides the page is gone */
   /* panels/shell.js says it when it is there (#1423): it does not wait for this file or for /api/data */
-  function alive() { if (!SNAP && TOKEN && !window.CCX) api("/api/alive" + (document.hidden ? "?hidden=1" : ""), {method: "POST"}).catch(() => {}); }
+  const SHELL_WAIT_MS = 5000;
+  let fallback = false;
+  function alive() { if (fallback && !SNAP && TOKEN && !window.CCX) api("/api/alive" + (document.hidden ? "?hidden=1" : ""), {method: "POST"}).catch(() => {}); }
+  function missingShell() {
+    if (window.CCX || !TOKEN || SNAP) return;
+    if (!fallback) { fallback = true; beat(); }
+    const script = document.querySelector("script[data-panel-shell]"), box = document.querySelector("#panels [data-panel]");
+    if (!script || !box) return;
+    const note = document.createElement("span"), retry = document.createElement("button");
+    note.setAttribute("role", "status");
+    note.textContent = t("panel_failed", {why: t("panel_why_script")});
+    retry.className = "btn"; retry.textContent = t("panel_retry");
+    retry.addEventListener("click", () => {
+      retry.disabled = true;
+      const next = document.createElement("script");
+      next.dataset.panelShell = ""; next.src = script.src;
+      script.replaceWith(next);
+      setTimeout(missingShell, SHELL_WAIT_MS);
+    });
+    box.replaceChildren(note, retry);
+  }
   function beat() {
     if (!OFFLINE || Date.now() - lastOk < 60000) alive();
     setTimeout(beat, ((D && D.beat_s) || 10) * 1000);
@@ -1673,12 +1693,12 @@
       try { TOKEN = sessionStorage.getItem("ccx-token") || ""; } catch (e) { TOKEN = ""; }
     }
     if (/^\/runs(?:\/|$)/.test(location.pathname)) history.replaceState(null, "", "/#" + location.pathname);
+    if (TOKEN && !window.CCX) setTimeout(missingShell, SHELL_WAIT_MS);
     try { STR = await (await fetch("/strings.json", {cache: "no-store"})).json(); } catch (e) { /* keys show */ }
     LANG = chooseLang();
+    document.documentElement.lang = LANG === "zh" ? "zh-CN" : "en";
     if (!TOKEN) { $("main").innerHTML = `<h1>ccx ui</h1><p class="lead">${t("no_token")}</p>`; return; }
-    alive();
     await poll();
-    setTimeout(beat, ((D && D.beat_s) || 10) * 1000);
   }
   start();
 })();

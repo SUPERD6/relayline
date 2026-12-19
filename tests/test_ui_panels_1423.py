@@ -165,6 +165,79 @@ def test_an_overdrawn_plan_and_a_window_of_another_name_are_readings(server):
     assert [r["used"] for r in ui._codex_rates(ui.Reader(server.p))] == [1.3]      # the old view says the same
 
 
+def test_panel_window_identifiers_cannot_expose_paths(server):
+    names = ["seven_day_extra-2", "constructor", "a" * 64, "/fake/tom/config.json", r"D:\secret\file", "a" * 65]
+    server.p.state.mkdir(exist_ok=True)
+    (server.p.state / "quota.jsonl").write_text("".join(
+        json.dumps({"ts": time.time(), "window": w, "used": i / 10}) + "\n" for i, w in enumerate(names)),
+        encoding="utf-8")
+    result = fetch(server)
+    assert result["ok"] and "secret" not in json.dumps(result) and "fake" not in json.dumps(result)
+    windows = {r["used"]: r["window"] for r in result["data"]["rows"] if r["vendor"] == "claude"}
+    assert windows == {i / 10: w if i < 3 else None for i, w in enumerate(names)}
+
+
+@pytest.mark.parametrize("source", ["codex", "claude"])
+def test_non_finite_minutes_do_not_break_the_legacy_api_or_export(server, tmp_path, source):
+    if source == "codex":
+        rollout().write_text(line(42).replace('"window_minutes": 300', '"window_minutes": 1e309'), encoding="utf-8")
+    else:
+        server.p.state.mkdir(exist_ok=True)
+        (server.p.state / "quota.jsonl").write_text(
+            '{"ts": %s, "window":"five_hour", "used":0.42, "window_minutes":1e309}\n' % time.time(), encoding="utf-8")
+    assert any(r["used"] == 0.42 and r["minutes"] is None for r in fetch(server)["data"]["rows"])
+    snapshot = ui.export(server.p, tmp_path / "snapshot.html").read_text(encoding="utf-8")
+    raw = snapshot.split('id="ccx-snapshot">', 1)[1].split("</script>", 1)[0]
+    payloads = [raw]
+    for path in ("/api/quota", "/api/data"):
+        for _ in range(100):
+            raw = get(server, path, server.token)[2]
+            if any(r["used"] == 0.42 for r in json.loads(raw)["quota"]):
+                break
+            time.sleep(0.01)
+        payloads.append(raw)
+    for raw in payloads:
+        rows = json.loads(raw, parse_constant=lambda token: pytest.fail(token))["quota"]
+        assert any(r["agent"] == source and r["used"] == 0.42 and r["minutes"] is None for r in rows)
+
+
+def test_expired_quota_files_release_only_their_own_cursors():
+    reader = ui.Reader(config.paths())
+    f = rollout()
+    f.write_text(line(42), encoding="utf-8")
+    assert ui._codex_rates(reader)
+    reader.lines(f, lambda n, _: n + 1, 0)
+    assert len(reader._tail) == 2
+    old = time.time() - 10 * 86400
+    os.utime(f, (old, old))
+    assert ui._codex_rates(reader) == []
+    assert list(reader._tail) == [(f, "<lambda>")]
+
+
+def test_config_fallback_is_bound_to_the_read_that_used_it(monkeypatch):
+    from ccx import console
+    ctx = console.Context(config.paths())
+    ctx.p.state.mkdir(exist_ok=True)
+    ctx.p.settings.write_text("[broken", encoding="utf-8")
+    entered, release = threading.Event(), threading.Event()
+
+    def hold(c):
+        entered.set()
+        release.wait(10)
+        return {}
+
+    monkeypatch.setitem(console.REGISTRY, "blocked", SimpleNamespace(schema=1, collect=hold, state=lambda _: "ok"))
+    try:
+        console.run_panel("blocked", ctx, timeout=0)
+        assert entered.wait(10)
+        ctx.p.settings.write_text("", encoding="utf-8")
+        assert not console.run_panel("quota", ctx)["config_stale"]
+    finally:
+        release.set()
+    slot = ctx.slots["blocked", None, 7]
+    assert slot.done.wait(10) and slot.last["config_stale"]
+
+
 def test_lines_added_half_written_or_rewritten_count_once(server):
     def seen():
         row = next(r for r in fetch(server)["data"]["rows"] if r["vendor"] == "codex")

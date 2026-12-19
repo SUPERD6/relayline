@@ -1,9 +1,8 @@
 """Quota schema 1. Only numbers, vendors and window names leave this module."""
 from ... import agents
-from ...quota import _finite
+from ...quota import _finite, window_minutes, window_name
 
 schema = 1
-NAME_MAX = 64
 
 
 def collect(ctx):
@@ -19,10 +18,9 @@ def collect(ctx):
         if row.get("loading"):
             return {"loading": True}
         vendor = row["agent"]
-        minutes = row.get("minutes")
-        rows.append({"vendor": vendor, "window": row["window"] and row["window"][:NAME_MAX], "used": row["used"],
+        rows.append({"vendor": vendor, "window": window_name(row["window"]), "used": row["used"],
                      "resets_at": row["resets_at"], "read_at": row["read_at"],
-                     "minutes": minutes if _finite(minutes) and minutes > 0 else None,
+                     "minutes": window_minutes(row.get("minutes")),
                      "skipped": sources[vendor]["bad_lines"]})
     return {"rows": rows, "sources": {k: v["state"] for k, v in sources.items()}}
 
@@ -37,7 +35,7 @@ def state(data):
         raise ValueError
     for r in rows:
         if (set(r) != {"vendor", "window", "used", "resets_at", "read_at", "minutes", "skipped"}
-                or not isinstance(r["window"], str | None)
+                or window_name(r["window"]) != r["window"]
                 or any(r[k] is not None and not _finite(r[k]) for k in ("used", "read_at", "resets_at", "minutes"))
                 or (r["used"] is not None and r["used"] < 0)
                 or type(r["skipped"]) is not int or r["skipped"] < 0):

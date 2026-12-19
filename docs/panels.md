@@ -7,6 +7,16 @@ The overview and `/runs/<id>` load `/panels/shell.js` and the registered scripts
 serves neither these scripts nor the panel API. The single HTML file from `ccx ui --export` omits live
 panels and makes no requests.
 
+The two panel scripts load asynchronously in either order. After five seconds without a script the
+page offers Retry. If the shell itself is late, the main page keeps sending heartbeats until it takes over.
+For an initial `loading` response, the panel polls every two seconds for up to ten seconds. Continued
+waiting then shows a timeout and Retry. Automatic retries back off from 30 seconds to five minutes.
+
+Only an HTTP 200 response with the expected panel, schema, state and valid rows can update a reading.
+An older timestamp or an error leaves the displayed numbers and their original time intact. A retained
+snapshot may still report a newly unreadable source. Unknown error codes get a generic explanation.
+The status region announces source failures and fallback settings without announcing each change of age.
+
 ## GET /api/panel/quota
 
 Send the page's `X-CCX-Token` to the same loopback host and port. A bad Host or a missing or wrong
@@ -37,8 +47,11 @@ The next poll can retry a failed read. A stuck worker cannot keep the process al
 ## Quota data, schema 1
 
 `data.rows` has one row per window or a placeholder with a null window. `vendor` is `codex` or `claude`.
-Codex reports `primary` and `secondary`. Claude reports `five_hour`, `seven_day` and any other window it names, as is. `minutes` is the
-window length when known. `used` is a fraction: 1 is all of it, more means overdrawn. `read_at` and `resets_at` are Unix seconds.
+Codex reports `primary` and `secondary`. Claude reports `five_hour`, `seven_day` and other window identifiers.
+Identifiers start with an ASCII letter or digit and contain up to 64 letters, digits, underscores or hyphens.
+An invalid label becomes null without dropping its reading. `minutes` is the window length when known.
+Invalid durations become null in both live views and the offline export. `used` is a fraction.
+1 is all of it, more means overdrawn. `read_at` and `resets_at` are Unix seconds.
 An unknown number is null. `skipped` counts damaged records per vendor across the scanned files.
 It repeats on each window, so count it once per vendor.
 
