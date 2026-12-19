@@ -5,6 +5,7 @@ later (a new piece, a split, an answer, an edited brief, a raised limit) needs a
 fake agents; the person check is a fake with a fixed name: no Windows Hello, no credential."""
 import contextlib
 import io
+import itertools
 import json
 import os
 import sys
@@ -68,6 +69,15 @@ class DispatchEnv(QEnv):
         self.assertTrue(out["why"])
         last = [r for r in ledger.rows(self.p) if r.get("type") == "grant_refused"][-1]
         self.assertEqual((last["grant"], last["refused"]), (gid, why))
+
+    def in_process(self, argv, gid, patch):
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, self.env), contextlib.redirect_stdout(buf), patch:
+            cli.main([argv[0], "--grant", gid, *argv[1:]])
+        return json.loads(buf.getvalue())
+
+    def newest(self):
+        return max((self.rec(d.name) for d in self.p.runs.iterdir()), key=lambda r: r["ts"])
 
     def meanwhile(self, argv, gid, act, env=None):
         """Run the batch in this process; `act` happens right after its first agent has ended."""
@@ -243,10 +253,10 @@ class TestWhileItRuns(DispatchEnv):
         self.assertEqual(len(self.calls()), 1)
 
     def test_question_or_lost_lock_at_start_needs_no_approval(self):
-        for reason in ("waiting for an answer", "queue lock"):
-            with self.subTest(reason):
+        for reason, lanes in itertools.product(("waiting for an answer", "queue lock"), ((), ("--lanes", "1"))):
+            with self.subTest(reason, lanes=lanes):
                 i = self.add(reason)
-                argv = self.batch()
+                argv = self.batch(*lanes)
                 gid, real = self.issue(argv), wq.update
 
                 def late(root, item_id, *, starting=False, **fields):
@@ -268,7 +278,8 @@ class TestWhileItRuns(DispatchEnv):
                     self.assertIn("again", skipped)
                 self.assertFalse(out.get("needs_approval"), out)
                 self.assertEqual(wq.load(self.work)["items"][i]["status"], "todo")
-                self.assertEqual(self.calls(), [])
+                self.assertEqual((self.calls(), list(self.p.runs.glob("*"))), ([], []))
+                wq.update(self.work, i, status="done")                      # out of the way for the next round
 
     def test_a_piece_added_meanwhile_waits_for_a_new_yes(self):
         for lanes in ((), ("--lanes", "1")):
@@ -472,6 +483,22 @@ class TestRunAndResume(DispatchEnv):
         self.refused(self.run_it(argv, gid), gid, "mismatch")
         self.assertEqual(self.row(gid)["state"], "approved")
 
+    def test_uses_checked_role_defaults_after_prepare(self):
+        path = self.work / ".ccx" / "roles.toml"
+        path.parent.mkdir(exist_ok=True)
+        config = '[roles]\nbuild = "codex:gpt-6.1-sol:low"\n[roles.defaults.build]\nmode = "read"\n'
+        path.write_text(config, encoding="utf-8")
+        argv = ["run", *LEAD, "--role", "build", "--review", "off", *self.here, "inspect alpha"]
+        gid, real = self.issue(argv), grant_dispatch.prepare
+
+        def after(*args):
+            admission = real(*args)
+            path.write_text(config.replace('"read"', '"write"'), encoding="utf-8")
+            return admission
+
+        self.in_process(argv, gid, mock.patch.object(grant_dispatch, "prepare", after))
+        self.assertEqual((self.row(gid)["state"], self.newest()["mode"]), ("done", "read"))
+
     def test_uses_checked_files_after_prepare(self):
         from ccx.config import set_setting
         set_setting(self.p, "review.contract_diag", "on")
@@ -596,6 +623,35 @@ class TestRunAndResume(DispatchEnv):
         (folder / "brief.md").write_text("changed on disk", encoding="utf-8")
         self.refused(self.run_it(argv, gid), gid, "changed")
         self.assertEqual(len(self.calls()), 1)
+
+    def test_resume_without_session_sends_the_checked_brief(self):
+        rid = self.finished()
+        folder = self.p.runs / rid
+        ledger.write_record(folder, {**self.rec(rid), "session_id": None})
+        argv = ["resume", rid, "now inspect beta"]
+        gid, real = self.issue(argv), grant_dispatch.Admission.start
+
+        def after(*args):
+            real(*args)
+            (folder / "brief.md").write_text("changed on disk", encoding="utf-8")
+
+        self.in_process(argv, gid, mock.patch.object(grant_dispatch.Admission, "start", after))
+        self.assertEqual(self.row(gid)["state"], "done")
+        prompt = self.calls()[-1]["prompt"]
+        self.assertIn("inspect alpha", prompt)
+        self.assertIn("inspect beta", prompt)
+        self.assertNotIn("changed on disk", prompt)
+
+    def test_resume_with_a_stricter_start_is_not_a_change(self):
+        """The plan made before the grant is spent writes its reasons into the route. Not into the run's record."""
+        from ccx.config import set_setting
+        rid = self.finished()
+        set_setting(self.p, "routing.strict_escalate", "on")
+        argv = ["resume", rid, "inspect beta: f(x) must return an int and must raise ValueError on None"]
+        gid = self.issue(argv)
+        self.assertIsNot(self.run_it(argv, gid).get("delegated"), False)
+        self.assertEqual((self.row(gid)["state"], self.asked("beta")), ("done", 1))
+        self.assertIn("strict_escalate", self.newest()["route"])            # the case this test is about
 
     def test_parent_passes_child_refused_show_returns_with_original_owner(self):
         rid = self.finished()

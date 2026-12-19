@@ -969,7 +969,9 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
     if not req.before_start and allowlist.predicate(cfg) is None:
         return
     try:
-        first_plan(_copy_request(req), p, cfg, max_escalations(req, cfg))
+        # first_plan writes into the route, which a resume shares with the run's record
+        route = {"route": dict(req.route)} if req.route else {}
+        first_plan(_copy_request(req, **route), p, cfg, max_escalations(req, cfg))
     except ModelNotAllowed:
         raise
     except ValueError:
