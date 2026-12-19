@@ -329,15 +329,27 @@ def open_question(item: dict) -> dict | None:
     return questions[-1] if questions and "answer" not in questions[-1] else None
 
 
-def update(root: Path, item_id: str, *, starting: bool = False, **fields) -> list[dict] | None:
+class StartRefused(Exception):
+    """A batch lost permission to start this item. No attempt was made."""
+
+
+def update(root: Path, item_id: str, *, starting: bool = False, can_start=None, **fields) -> list[dict] | None:
     """At dispatch, recheck under the lock in case a question arrived after ready().
     Return the latest answers to send, or None if the start was refused."""
-    with _lock(root):
+    with _lock(root) as held:
         answers = None
         if starting:
-            item = load(root)["items"][item_id]
+            q = load(root)
+            if can_start and item_id not in q["items"]:
+                raise StartRefused("piece no longer in the queue")
+            item = q["items"][item_id]
             if open_question(item):
                 return None
+            if can_start:
+                if not can_start(q, item):
+                    raise StartRefused("needs approval")
+                if not held():
+                    raise StartRefused("queue lock lost, run the batch again")
             answers = item.get("questions", [])
         _append(root, {"ev": "update", "id": item_id, **fields})
         return answers

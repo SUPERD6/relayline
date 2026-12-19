@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace as _copy_request
 from pathlib import Path
 
@@ -119,6 +120,9 @@ class Request:
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume
     queue_run: str | None = None    # runner that owns this piece, independent of its task or session
+    before_start: Callable | None = None  # after all admission checks, before reserving a run folder
+    user_words_text: str | None = None  # the exact file contents checked for this dispatch
+    restart_task: str | None = None  # original brief checked for a granted resume without a session
 
 
 def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
@@ -958,18 +962,19 @@ def _stopped_by_list(record: dict, item: dict) -> None:
 
 def check_listed(req: Request, p: Paths, cfg: dict) -> None:
     """security.allowed_models (#1059): raise ModelNotAllowed when the first rung of `req` is not in the list, in the
-    words run() would use; return at once when no list limits anything. The same first_plan as run() and
-    `ccx run --dry-run`, on a copy (it sets fields on its request); any other refusal is left to the real call. For
+    words run() would use. Before spending a grant, check the whole first plan even without a list and propagate
+    every refusal. Otherwise leave other refusals to the real call. Use a copy as first_plan sets fields. For
     a caller that has to know before it claims, writes or starts something: a pre-authorised proposal, a way's steps,
     a batch, a discussion."""
-    if allowlist.predicate(cfg) is None:
+    if not req.before_start and allowlist.predicate(cfg) is None:
         return
     try:
         first_plan(_copy_request(req), p, cfg, max_escalations(req, cfg))
     except ModelNotAllowed:
         raise
     except ValueError:
-        pass
+        if req.before_start:
+            raise
 
 
 def rung_why(req: Request, plan: list[dict], requested: dict, cheap: bool,
@@ -1080,7 +1085,7 @@ def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
     return None
 
 
-def _restart_brief(p: Paths, prev: dict, words: str) -> str:
+def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) -> str:
     """#1215: what a new session is sent in place of a run that never had one: the task as first given, a note that the
     earlier run ended before it had a session, and the words of this resume (left out when they already hold the task,
     as a queue's resume brief does). Raises NothingToResume, before anything is prepared, when another run already
@@ -1091,7 +1096,8 @@ def _restart_brief(p: Paths, prev: dict, words: str) -> str:
         raise NothingToResume(
             f"run {rid} never had a session, and run {again} already started its task anew in a new session: continue "
             f"that one instead, `ccx resume {again} \"...\"` (starting it anew once more would do the work twice)")
-    task = _task_text(p, prev)
+    if task is None:
+        task = _task_text(p, prev)
     if task is None:
         raise NothingToResume(
             f"run {rid} ended before its sub-agent had a session (it was cut off, or it failed before that), so there "
@@ -1174,7 +1180,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     # #1215: the run to go on with was cut off before its sub-agent began a session: there is nothing to continue, so a
     # new session gets the task as first given (its brief.md) with these words; without that text, refuse
     restart = bool(prev and not cont and not prev.get("session_id"))
-    restart_brief = _restart_brief(p, prev, req.brief) if restart else None
+    restart_brief = _restart_brief(p, prev, req.brief, req.restart_task) if restart else None
     if cont:
         req.to = prev["to"]
         req.cwd = Path(prev["cwd"])
@@ -1231,6 +1237,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     max_esc = max_escalations(req, cfg)
 
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
+    if req.before_start:
+        req.before_start(req, prev, not_held)
+        req.before_start = None
 
     # ledger.new_run_id makes the folder: two runs started in the same second never share one
     run_id = req.run_id or os.environ.pop("CCX_RUN_ID", None) or ledger.new_run_id(p)
