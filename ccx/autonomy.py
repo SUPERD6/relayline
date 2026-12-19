@@ -1071,7 +1071,7 @@ def _ident(repo: Path) -> list[str]:
     return [] if rc == 0 and email else ["-c", "user.name=ccx", "-c", "user.email=ccx@localhost"]
 
 
-def commit_sha(wt: Path, message: str, ident: bool = False) -> tuple[str | None, str | None]:
+def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | None = None) -> tuple[str | None, str | None]:
     """Commit whatever the worktree still has uncommitted (a piece's work is normally committed already) and say
     which commit that leaves it on. -> (sha of the worktree's HEAD, None), or (None, why it could not: never empty).
     #1077: the untracked files are listed with --untracked-files=all, so `status.showUntrackedFiles=no` cannot hide a
@@ -1084,11 +1084,15 @@ def commit_sha(wt: Path, message: str, ident: bool = False) -> tuple[str | None,
     rc, wdirty = _git(wt, "status", "--porcelain", "--untracked-files=all")
     if rc != 0:
         return None, f"cannot read the worktree's status: {wdirty[-300:] or 'no output'}"
+    if approved is not None and (pre != approved["head"] or bool(wdirty) != approved["dirty"]):
+        return None, "the approved worktree changed before staging"
     if not wdirty:
         return pre, None
     rc, msg = _git(wt, "add", "-A")
     if rc != 0:
         return None, f"git add -A failed: {msg[-300:] or f'exit {rc}, no output'}"
+    if approved is not None and _git(wt, "write-tree") != (0, approved["tree"]):
+        return None, "the worktree changed during staging. Changes are staged, nothing committed"
     rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", message)
     if rc != 0:
         return None, msg[-300:] or f"git commit failed (exit {rc}, no output)"

@@ -36,6 +36,9 @@ def _root(a) -> Path:
 
 
 def cmd_q(a) -> int:
+    if a.q_cmd in ("budget", "done", "accept") and a.grant is not None:
+        from ..grant_actions import run_action
+        return run_action(paths(), a)
     root = _root(a)
     if a.q_cmd == "add":
         if a.plan:
@@ -102,29 +105,8 @@ def cmd_q(a) -> int:
             it = q["items"][i]
             if it.get("run"):
                 verify(paths(), it.get("latest_run") or it["run"], bool(a.ok), notes[i])
-            settled = {"why": None} if it.get("why") else {}     # your verdict settles why it was stuck (#1053)
-            if it["status"] == "unverified" and a.ok:
-                settled["verified_run"] = it.get("run")
-            if a.ok and it.get("worktree") and not it.get("merged"):
-                from ..accept import branch_landed, landed_head
-                if it["status"] == "unverified" or wq.awaiting_merge(it):
-                    head = landed_head(root, it)
-                    if head:
-                        settled["merged"] = head
-                    else:
-                        loose.append(i)
-                elif not branch_landed(root, it):
-                    loose.append(i)
-            wq.update(root, i, status="done" if a.ok else "failed", verdict=bool(a.ok), **settled)
-        out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
-        if loose:   # recorded as asked; but their work is still only on their branches
-            out["not_merged"] = {"ids": loose, "next": "their branches are not in the checked-out branch: "
-                                 "land them with `ccx q accept " + " ".join(loose) + "`"}
-        out["closed_parents"] = wq.close_parents(root)
-        moved = wq.propagate(root)
-        out.update({k: v for k, v in moved.items() if v})
-        from ..ability import after_verdict
-        after_verdict(paths())
+            wq.update(root, i, **settlement(root, it, bool(a.ok), loose))
+        out = finish_done(root, ids, loose)
         _out(out)
     elif a.q_cmd == "accept":
         if not a.ids and not a.all_ready:
@@ -175,6 +157,37 @@ def cmd_q(a) -> int:
                 return 0
         return _run(a, root)
     return 0
+
+
+def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
+    i = it["id"]
+    settled = {"why": None} if it.get("why") else {}     # your verdict settles why it was stuck (#1053)
+    if it["status"] == "unverified" and ok:
+        settled["verified_run"] = it.get("run")
+    if ok and it.get("worktree") and not it.get("merged"):
+        from ..accept import branch_landed, landed_head
+        if it["status"] == "unverified" or wq.awaiting_merge(it):
+            head = landed_head(root, it)
+            if head:
+                settled["merged"] = head
+            else:
+                loose.append(i)
+        elif not branch_landed(root, it):
+            loose.append(i)
+    return {"status": "done" if ok else "failed", "verdict": ok, **settled}
+
+
+def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
+    out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
+    if loose:   # recorded as asked; but their work is still only on their branches
+        out["not_merged"] = {"ids": loose, "next": "their branches are not in the checked-out branch: "
+                             "land them with `ccx q accept " + " ".join(loose) + "`"}
+    out["closed_parents"] = wq.close_parents(root)
+    moved = wq.propagate(root)
+    out.update({k: v for k, v in moved.items() if v})
+    from ..ability import after_verdict
+    after_verdict(paths())
+    return out
 
 
 def _note_for(note: str, i: str, items: dict) -> bool:
@@ -1336,6 +1349,8 @@ def register(sub) -> None:
            "merge each branch in dependency order, run the joint check "
            "after each merge, roll that merge back if it fails (never pushes)")
     ac = qs.add_parser("accept", help=hlp, description=hlp)
+    for action in (bu, dn, ac):
+        action.add_argument("--grant", metavar="ID", help="one-use verified grant for this exact action")
     ac.add_argument("ids", nargs="*", help="piece ids (q1 or 1)")
     ac.add_argument("--all-ready", action="store_true", help="every finished piece still on a worktree branch")
     ac.add_argument("--check", metavar="CMD", help="the joint check run on the merged tree after each merge "
