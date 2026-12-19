@@ -31,7 +31,7 @@ def _jobs():
 
 
 def test_the_browser_tests_are_found_and_all_use_the_marker():
-    assert len(_browser_tests()) >= 11          # 15 cases with their parameters
+    assert len(_browser_tests()) >= 13          # 19 cases with their parameters
     old = [f.name for f in sorted((REPO / "tests").rglob("test_*.py")) if f.name != Path(__file__).name
            and re.search(r"skipif\(.*CCX_UI_BROWSER", f.read_text(encoding="utf-8"))]
     assert not old, f"use {MARK}reason=...) instead of skipif, or the ui-browser job does not run it: {old}"
@@ -93,7 +93,7 @@ def test_the_workflow_runs_them_with_a_browser_required():
     job = _jobs()["ui-browser"]
     assert "CCX_TEST_REQUIRE_UI_BROWSER" in job and "ubuntu" in job and "-m CCX_UI_BROWSER" in job
     assert "CCX_UI_BROWSER=" in job
-    command = next(line for line in job.replace(">-\n", " ").splitlines() if "-m pytest" in line)
+    command = job[job.index("-m pytest -q"):job.index("-m CCX_UI_BROWSER")]
     named = re.findall(r"tests/\w+\.py", command)
     if named:                                   # files named one by one: every file with such a test is there
         assert {t.split("::")[0] for t in _browser_tests()} <= set(named)

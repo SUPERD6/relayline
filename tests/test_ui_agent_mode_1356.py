@@ -154,12 +154,11 @@ def test_parts_are_separate():
     assert 'fetch("/agent-strings.json"' in words_load and "This page's text could not be loaded" in words_load
 
 
-# Opt-in like the other browser smokes (tests/test_ui_runs.py): a cold Chrome start on a CI runner can exceed the
-# helper's 15 s wait, so the browser is never picked up from PATH.
+# Opt-in like the other browser smokes (tests/test_ui_runs.py); CI runs them in the ui-browser job.
 BROWSER = os.environ.get("CCX_UI_BROWSER")
 
 
-@pytest.mark.skipif(not BROWSER, reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 @pytest.mark.parametrize("lang", ["zh", "en"])
 def test_buttons_and_receipts_in_browser(server, tmp_path, lang, monkeypatch):
     root = tmp_path / "project"
@@ -274,7 +273,7 @@ def test_buttons_and_receipts_in_browser(server, tmp_path, lang, monkeypatch):
         browser.close()
 
 
-@pytest.mark.skipif(not BROWSER, reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 @pytest.mark.parametrize("lang", ["zh", "en"])
 def test_one_broken_part_in_browser(server, tmp_path, lang, monkeypatch):
     root = tmp_path / "project"

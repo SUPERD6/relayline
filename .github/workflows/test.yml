@@ -150,15 +150,15 @@ jobs:
       - run: python -m pip install pytest
       - run: >-
           python -m pytest -q -rs tests/test_ui_runs.py tests/test_roles.py tests/test_workbench.py
-          -m CCX_UI_BROWSER --junitxml=ui-browser.xml
+          tests/test_ui_agent_mode_1356.py -m CCX_UI_BROWSER --junitxml=ui-browser.xml
       - name: Check that every browser case ran
         shell: python
         run: |
           import xml.etree.ElementTree as ET
           cases = ET.parse("ui-browser.xml").findall(".//testcase")
           skipped = [case.get("name") for case in cases if case.find("skipped") is not None]
-          if skipped or len(cases) < 15:
-              raise SystemExit(f"Expected at least 15 browser cases, got {len(cases)}, skipped {skipped}")
+          if skipped or len(cases) < 19:
+              raise SystemExit(f"Expected at least 19 browser cases, got {len(cases)}, skipped {skipped}")
           print(f"{len(cases)} passed, 0 skipped")
 
   package:

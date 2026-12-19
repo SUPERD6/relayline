@@ -34,7 +34,8 @@ A branch without a pull request runs nothing; start the full matrix by hand with
 
 The `ui-browser` job runs the headless UI tests on Ubuntu and fails on any skip. To run them locally, set
 `CCX_UI_BROWSER` to the Chrome or Chromium executable path and `CCX_TEST_REQUIRE_UI_BROWSER=1`, then run
-`python -m pytest -q -rs tests/test_ui_runs.py tests/test_roles.py tests/test_workbench.py -m CCX_UI_BROWSER`.
+`python -m pytest -q -rs tests/test_ui_runs.py tests/test_roles.py tests/test_workbench.py
+tests/test_ui_agent_mode_1356.py -m CCX_UI_BROWSER`.
 
 ## Rules
 

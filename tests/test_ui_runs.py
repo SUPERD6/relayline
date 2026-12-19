@@ -803,7 +803,7 @@ class HeadlessBrowser:
             f"--user-data-dir={profile}", "about:blank"], stdout=subprocess.DEVNULL, stderr=self.err_file, **flags)
         self.sock = None
         try:
-            end = time.monotonic() + 15
+            end = time.monotonic() + 60       # a cold start on a CI runner can take more than 15 s
             active = profile / "DevToolsActivePort"
             while not active.exists() and self.proc.poll() is None and time.monotonic() < end:
                 time.sleep(0.05)
