@@ -7,6 +7,7 @@ clicks. A budget button may still lower the limit, never raise it (checked in th
 mode can be turned on from the page, but only turned off from a terminal. With the switch off nothing changes.
 """
 import json
+import os
 import platform
 import threading
 from unittest import mock
@@ -443,3 +444,59 @@ def test_copy_draft_refuses_invisible_and_backslash_characters():
     js = ui._static("agent.js").decode()
     rule = next(line for line in js.splitlines() if "\\p{Cc}" in line)
     assert "\\p{Cf}" in rule and "\\\\" in rule and "\\\\$" not in rule
+
+
+# ---- review round 2 of #1389
+
+
+class TestSettingsWriteEdges(Env):
+    def setUp(self):
+        super().setUp()
+        self.p = Paths(self.hub)
+        config.set_setting(self.p, "ui.agent_friendly", "on")
+        self.before = self.p.settings.read_text(encoding="utf-8")
+
+    def leftovers(self):
+        return [x.name for x in self.p.settings.parent.iterdir() if x.name.startswith(self.p.settings.name + ".")]
+
+    def test_a_failed_replace_leaves_the_old_file_and_no_temp(self):
+        with mock.patch.object(config.os, "replace", side_effect=OSError("no")):
+            with self.assertRaises(OSError):
+                config.set_setting(self.p, "ui.lang", "zh")
+        self.assertEqual(self.p.settings.read_text(encoding="utf-8"), self.before)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_windows_retries_a_busy_file_then_gives_up(self):
+        import os
+        real, tries = os.replace, []
+        def busy_twice(src, dst):
+            tries.append(1)
+            if len(tries) <= 2:
+                raise PermissionError("in use")
+            return real(src, dst)
+        with mock.patch.object(config.os, "name", "nt"), mock.patch.object(config.time, "sleep"), \
+                mock.patch.object(config.os, "replace", side_effect=busy_twice):
+            config.set_setting(self.p, "ui.lang", "zh")
+        self.assertEqual(len(tries), 3)
+        self.assertEqual(config.load_config(self.p)["ui"]["lang"], "zh")
+        with mock.patch.object(config.os, "name", "nt"), mock.patch.object(config.time, "sleep"), \
+                mock.patch.object(config.os, "replace", side_effect=PermissionError("in use")):
+            with self.assertRaises(PermissionError):
+                config.set_setting(self.p, "ui.lang", "en")
+        self.assertEqual(config.load_config(self.p)["ui"]["lang"], "zh")
+        self.assertEqual(self.leftovers(), [])
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+    def test_the_file_mode_is_kept(self):
+        os.chmod(self.p.settings, 0o644)
+        config.set_setting(self.p, "ui.lang", "zh")
+        self.assertEqual(os.stat(self.p.settings).st_mode & 0o777, 0o644)
+
+    @pytest.mark.skipif(os.name == "nt", reason="file symlinks need privileges on Windows")
+    def test_a_linked_settings_file_stays_a_link(self):
+        real = self.p.settings.parent / "elsewhere.toml"
+        os.replace(self.p.settings, real)
+        os.symlink(real, self.p.settings)
+        config.set_setting(self.p, "ui.lang", "zh")
+        self.assertTrue(self.p.settings.is_symlink())
+        self.assertIn('lang = "zh"', real.read_text(encoding="utf-8"))
