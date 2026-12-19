@@ -12,12 +12,12 @@ from ccx.config import paths
 from test_projects import git_repo, run_env, run_raw
 
 
-def _catalog_with_gone_name(tmp_path):
+def _catalog_with_gone_name(tmp_path, gone="old-name", live="live-one"):
     root = tmp_path / "ws"
-    git_repo(root / "live-one", remote=None)
+    git_repo(root / live, remote=None)
     cat = projects.scan([str(root)])
-    cat["projects"][0]["aliases"].append("old-name")
-    cat["projects"].append(dict(cat["projects"][0], name="old-name", aliases=["old-name"],
+    cat["projects"][0]["aliases"].append(gone)
+    cat["projects"].append(dict(cat["projects"][0], name=gone, aliases=[gone],
                                 path=str(tmp_path / "gone" / "old-name")))
     return root, cat
 
@@ -63,3 +63,43 @@ def test_the_refusal_gives_the_folder_that_is_gone(tmp_path):
     with pytest.raises(ValueError) as e:
         projects.resolve(cat, "old-name")
     assert str(tmp_path / "gone" / "old-name") in str(e.value)
+
+
+@pytest.mark.parametrize("gone, words", [
+    ("Old Widget", "fix the old  widget please"),       # a name of two words
+    ("Old Widget", "改一下old widget项目"),               # Chinese right beside it
+    ("old-name", "改old-name项目"),
+    ("开发板", "开发板的问题"),                            # its first character is also a verb
+    ("项目管理", "改一下项目管理"),                        # a filler word is part of the name
+    ("桌宠v2", "改一下桌宠v2"),                           # both scripts in one name
+    ("caf\u00e9", "fix the caf\u00e9 project"),
+    ("old-name", "fix old-name in live-one"),           # both names are said: the person says which, on purpose
+])
+def test_the_name_is_seen_however_the_sentence_is_written(tmp_path, gone, words):
+    root, cat = _catalog_with_gone_name(tmp_path, gone)
+    assert projects.where(cat, words)["pick"] == "live-one"         # else it would be refused for another reason
+    with pytest.raises(ValueError, match="is gone"):
+        projects.resolve(cat, words)
+
+
+@pytest.mark.parametrize("gone, live, words", [
+    ("app", "live-app", "fix live-app"),                # only part of the live project's own name
+    ("桌宠", "桌宠猫", "改一下桌宠猫"),
+    ("old-name", "live-one", "fix old-name.md in live-one"),        # a file, not the project
+    ("old", "live-one", "fix the old live-one"),        # a word the search leaves out
+])
+def test_part_of_another_word_is_not_the_name(tmp_path, gone, live, words):
+    root, cat = _catalog_with_gone_name(tmp_path, gone, live)
+    assert projects.resolve(cat, words)["path"] == str(root / live)
+
+
+def test_the_refusal_names_every_project_that_has_the_alias(tmp_path):
+    root = tmp_path / "ws"
+    for n in ("live-one", "live-two"):
+        git_repo(root / n, remote=None)
+    cat = projects.scan([str(root)])
+    for e in cat["projects"]:
+        e["aliases"].append("old-name")
+    cat["projects"].append(dict(cat["projects"][0], name="old-name", aliases=[], path=str(tmp_path / "gone" / "x")))
+    with pytest.raises(ValueError, match="live-one.*live-two|live-two.*live-one"):
+        projects.resolve(cat, "old-name")

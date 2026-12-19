@@ -731,6 +731,26 @@ def where(cat: dict, text: str, limit: int = 5) -> dict:
 APPROVAL = re.compile(r"审批|批准|授权|同意后|冻结|签字|approv|authori[sz]|sign-?off|frozen|freeze", re.I)
 
 
+def _said_at(name: str, sentence: str) -> list[tuple[int, int]]:
+    """Where `name` stands in the sentence as a whole word. Chinese has no spaces, so a Chinese character beside it
+    ends the word; a letter, digit, "_", "-", "+" or ".ext" does not. Nothing for a name `where` never searches for
+    ("old", "the")."""
+    text, want = (" ".join(x.casefold().split()) for x in (sentence, name))
+
+    def joins(a: str, b: str) -> bool:
+        return all((ch.isalnum() or ch in "_-+") and not CJK.match(ch * 2) for ch in (a, b))
+    out, i = [], text.find(want) if _terms(want) else -1
+    while i >= 0:
+        j = i + len(want)
+        before, after = text[:i].rstrip("."), text[j:]
+        if after[:1] == "." and after[1:2].isalnum():
+            after = after[1:]
+        if not (before and joins(before[-1], want[0])) and not (after and joins(want[-1], after[0])):
+            out.append((i, j))
+        i = text.find(want, i + 1)
+    return out
+
+
 def resolve(cat: dict, words: str) -> dict:
     """The one project `words` names (a name, an alias, a path or a sentence); ValueError listing the candidates
     when there is none or more than one."""
@@ -742,23 +762,12 @@ def resolve(cat: dict, words: str) -> dict:
     r = where(cat, words)
     if r["pick"]:
         picked = find(cat, r["pick"]) or {}
-        sentence = " ".join(words.casefold().split())
-
-        def mentions(name: str) -> bool:
-            # Search terms split multi-word names and drop words such as "old".
-            phrase = " ".join(name.casefold().split())
-            if " " not in phrase:
-                return phrase in r["terms"]
-            return re.search(r"(?<![\w-])" + re.escape(phrase) + r"(?![\w-])", sentence) is not None
-
-        # A full name such as "Old Widget" takes precedence over "Widget" inside it.
-        names = [r["pick"], *(picked.get("aliases") or [])]
-        matches = [name for name in names if mentions(name)]
-        for alias in matches:
-            if alias == r["pick"] or any(alias.casefold() in other.casefold() and len(other) > len(alias)
-                                         for other in matches):
-                continue
-            _, refusal = _lookup(cat, alias)
+        said = {n: _said_at(n, words) for n in [r["pick"], *(picked.get("aliases") or [])]}
+        for alias, spots in said.items():
+            # "Widget" inside "Old Widget" is not said on its own; next to the project's real name it is, and is refused
+            alone = [(i, j) for i, j in spots if not any(x <= i and j <= y and y - x > j - i
+                                                         for other in said.values() for x, y in other)]
+            refusal = _lookup(cat, alias)[1] if alone else None
             if refusal:
                 raise ValueError(f"--project {words!r}: {refusal}")
         return picked
