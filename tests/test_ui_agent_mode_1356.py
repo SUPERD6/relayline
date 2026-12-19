@@ -139,8 +139,9 @@ def test_every_key_in_both_languages():
 
 def test_parts_are_separate():
     """Without a browser: the refresh button is in the page itself, and each part catches its own failure."""
-    html = ui._static("agent.html").decode()
-    js = ui._static("agent.js").decode()
+    # A Windows checkout may have CRLF line ends (no eol rule for ui_static); the patterns below assume LF.
+    html = ui._static("agent.html").decode().replace("\r\n", "\n")
+    js = ui._static("agent.js").decode().replace("\r\n", "\n")
     panel = re.search(r'<section id="progress-panel">(.*?)</section>', html, re.S).group(1)
     assert re.search(r'<button type="button" id="refresh" data-word="af_refresh">[^<]+</button>', panel)
     assert panel.index('id="refresh"') < panel.index('<div id="progress"></div>')
