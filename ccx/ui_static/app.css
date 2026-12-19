@@ -68,7 +68,7 @@ main{padding:18px 24px 48px;min-width:0}
 .panel h2{margin:0 0 2px}.panel-body{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:2px 24px}
 .panel-note{margin:10px 0 0;font-size:13px;color:var(--muted)}
 .panel-note.fail{color:var(--red);font-weight:400}.panel-note .btn{min-height:32px;padding:4px 10px;margin:0 8px;font-size:13px}
-.panel-note .btn[hidden]{display:none}.panel h2:focus{outline:none}
+.panel-note .btn[hidden]{display:none}.panel h2:focus:not(:focus-visible){outline:none}
 .banner{background:var(--redSoft);color:var(--red);border-radius:8px;padding:8px 12px;margin-bottom:12px;font-size:14px}
 .banner.snap{background:var(--soft);color:var(--muted)}
 .banner.demo{background:var(--amberSoft);color:var(--amber);font-weight:600}

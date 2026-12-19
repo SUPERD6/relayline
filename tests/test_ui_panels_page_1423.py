@@ -170,11 +170,12 @@ def test_a_panel_that_cannot_draw_keeps_its_last_picture():
 
 def test_what_cannot_be_drawn_neither_renews_the_age_nor_blocks_the_language():
     out = run("""
-      page.answers["/api/panel/quota"] = () => good(rows(0.42)); load("shell"); load("quota"); await pass(1000);
+      const read = {rows:[{...row, used:0.42, read_at:now / 1000 - 120}], sources:{}};
+      page.answers["/api/panel/quota"] = () => good(read); load("shell"); load("quota"); await pass(1000);
       page.answers["/api/panel/quota"] = () => good({rows:null}); await pass(400000); out.text = text();
       html.lang = "zh-CN"; watch[0](); out.zh = text();
       page.answers["/api/panel/quota"] = () => good(rows(0.5)); await pass(300000); out.back = text();""")
-    assert "shown as of 6 min ago" in out["text"] and "42%" in out["text"]
+    assert "shown as of 6 min ago" in out["text"] and "42%" in out["text"] and "read 8 min ago" in out["text"]
     assert "Codex · 7 天42%" in out["zh"] and "50%" in out["back"]
 
 
@@ -197,9 +198,9 @@ def test_the_retry_button_keeps_the_focus_and_only_failures_are_announced():
       const said = [...box.all()].find(x => x.role === "status"); out.said = said.textContent;
       page.answers["/api/panel/quota"] = () => good(rows(0.5)); b.on.click(); await pass(1000);
       out.then = document.activeElement.textContent; out.quiet = said.textContent; out.hidden = b.hidden;
-      out.named = [...box.all()].some(x => x.id === box["aria-labelledby"]);""")
+      out.named = box.role === "region" && [...box.all()].find(x => x.id && x.id === box["aria-labelledby"])?.textContent;""")
     assert out["same"] and "ccx does not answer" in out["said"]
-    assert out["then"] == "Quota" and out["quiet"] == "" and out["hidden"] and out["named"]
+    assert out["then"] == "Quota" and out["quiet"] == "" and out["hidden"] and out["named"] == "Quota"
 
 
 def test_only_a_shown_home_page_reads():
@@ -249,6 +250,14 @@ def open_page(tmp_path, srv, hash_=""):
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
     browser.call("Page.enable")
     browser.call("Page.addScriptToEvaluateOnNewDocument", {"source": "localStorage.setItem('ccx-lang', 'en')"})
+    browser.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
+        window.beats = []; const real = window.fetch;
+        window.fetch = (url, opts) => {
+          if (String(url).includes('/api/alive')) {
+            beats.push((opts || {}).method + ' ' + (new Error().stack.includes('/app.js') ? 'app.js' : 'shell.js'));
+          }
+          return real(url, opts);
+        };"""})
     browser.call("Page.navigate", {"url": f"http://127.0.0.1:{srv.port}/#k={srv.token}{hash_}"})
     return browser
 
@@ -269,12 +278,12 @@ def test_in_a_browser_the_panel_shows_while_the_old_request_hangs(tmp_path, serv
         text = browser.evaluate(CELL + ".textContent")
         assert "Claude · 7 days" in text and "1 bad record skipped" in text and "Codex: no usable reading yet" in text
         assert browser.evaluate("document.getElementById('main').textContent") == "…"       # still waiting
-        count = "performance.getEntriesByType('resource').filter(r => r.name.includes('/api/alive')).length"
-        browser.wait_for(count + " >= 1")
-        time.sleep(1)
-        first = browser.evaluate(count)
-        browser.wait_for(count + f" > {first}")             # the timer, while the old request still hangs
-        assert browser.evaluate(count) == first + 1         # and only one of the two scripts says it
+        end = time.monotonic() + 45                         # the timer too, while the old request still hangs
+        while browser.evaluate("beats.length") < 2 and time.monotonic() < end:
+            time.sleep(0.2)
+        said = browser.evaluate("beats")
+        assert len(said) >= 2 and set(said) == {"POST shell.js"}        # app.js leaves it to the shell
+        assert server.last_beat
     finally:
         browser.close()
         release.set()

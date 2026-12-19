@@ -47,14 +47,15 @@
   function put(x, text) { if (x.textContent !== text) x.textContent = text; }      // the same words are not read out again
   /* c.next is what just came, c.last what is on the screen: an answer that cannot be drawn never takes its place */
   function draw(c) {
-    const want = c.next || (c.lang !== LANG ? c.last : null);
+    const minute = Math.floor(Date.now() / 60000);              // a panel may say "2 min ago" too: once a minute again
+    const want = c.next || (c.lang !== LANG || c.minute !== minute ? c.last : null);
     put(c.title, t("panel_" + c.name));
     if (want && c.impl) {
       const body = el("div", "panel-body");
       try {
         c.impl.render(body, want.data, help);
         c.body.replaceWith(body); c.body = body;
-        c.last = want; c.lang = LANG;
+        c.last = want; c.lang = LANG; c.minute = minute;
       } catch (e) { c.why = "draw"; }
       c.next = null;
     }
@@ -133,7 +134,7 @@
     if (!box) return null;
     const c = {name, box, title: el("h2"), body: el("div", "panel-body"), note: el("p", "panel-note"),
                said: el("span"), button: el("button", "btn"), age: el("span"), impl: null, last: null, next: null,
-               why: "", fails: 0, due: 0, timer: 0, busy: false, lang: "", config: false};
+               why: "", fails: 0, due: 0, timer: 0, busy: false, lang: "", minute: 0, config: false};
     c.title.id = "panel-" + name; c.title.tabIndex = -1;
     box.setAttribute("role", "region"); box.setAttribute("aria-labelledby", c.title.id);
     c.said.setAttribute("role", "status");                       // a failure is read out, the passing minutes are not
