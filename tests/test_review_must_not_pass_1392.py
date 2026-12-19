@@ -59,10 +59,29 @@ def test_must_only_in_the_summary_counts(summary):
     assert (result["verdict"], result["issues"]) == ("issues", ["[must] a.py:3 — bug"])
 
 
+def test_must_in_the_summary_keeps_the_listed_problems():
+    result = review.verdict({"summary": "REVIEW: issues\n[must] a.py:3 — bug",
+                             "open_questions": ["b.py:9 — returns None", "[note] style"]})
+    assert result["issues"] == ["[must] a.py:3 — bug", "b.py:9 — returns None"]
+
+
+@pytest.mark.parametrize("summary", ["REVIEW: pass\n[must] a.py:3 — bug", "REVIEW: issues\n[must] a.py:3 — bug"])
+def test_out_of_scope_item_does_not_hide_the_summary(summary):
+    result = review.verdict({"summary": summary, "open_questions": ["[must] (out of scope) no lock"]})
+    assert (result["verdict"], result["issues"]) == ("issues", ["[must] a.py:3 — bug"])
+
+
+def test_problem_above_tagged_notes_is_kept():
+    item = "a.py:3 — the loop skips the last row.\n\nNotes:\n- [note] naming"
+    result = review.verdict({"summary": "REVIEW: issues", "open_questions": [item]})
+    assert result["verdict"] == "issues" and "skips the last row" in result["issues"][0]
+
+
 @pytest.mark.parametrize("summary,items", [
     ("REVIEW: pass — no [must] items", []),
     ("REVIEW: pass\n[must] none", []),
     ("REVIEW: pass", ["[must] none", "[note] style"]),
+    ("REVIEW: pass — [must] from the first review is fixed", []),
 ])
 def test_saying_there_is_no_must_is_no_must(summary, items):
     assert review.verdict({"summary": summary, "open_questions": items})["verdict"] == "pass"
@@ -74,7 +93,7 @@ def test_must_keeps_its_own_lines_and_code_marks():
 
 
 @pytest.mark.parametrize("first", ["**REVIEW: issues**", "REVIEW: pass.", "**[note]** naming",
-                                   "[note] there are no [must] items", "Notes:\n- [note] a\n- [note] b"])
+                                   "[note] there are no [must] items"])
 def test_formatted_review_lines_and_notes_are_no_problem(first):
     result = review.verdict({"summary": "REVIEW: issues", "open_questions": [first, "[note] style"]})
     assert (result["verdict"], result["issues"]) == ("pass", [])

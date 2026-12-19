@@ -829,10 +829,8 @@ def _items(items: list[str]) -> tuple[str | None, list[str]]:
         elif named is None:                                  # a [must] keeps the notes written under it
             split = _MUST_SPLIT if _tagged(x).startswith("[must]") else _TAG_SPLIT
             parts = [y.strip() for y in split.split(x) if y.strip()]
-        if len(parts) > 1 and not _TAG.match(parts[0]) and parts[0].rstrip("*_ ").endswith((":", "：")):
-            parts = parts[1:]                                # a heading over tagged lines
         out += [y for y in map(_tagged, parts) if not _NO_MUST.match(y)]
-    return hint, out
+    return hint, ["[note]" + x[len("[must]"):] if _OUT_OF_SCOPE.match(x) else x for x in out]
 
 
 def _verdict_in_item(items: list[str]) -> tuple[str | None, list[str]]:
@@ -937,10 +935,12 @@ def verdict(result: dict | None) -> dict:
     m = _PREFIX.match(s)
     v = m.group(1).lower() if m else "unclear"
     hint, full = _items([str(x) for x in (r.get("open_questions") or [])])
-    if not any(x.startswith("[must]") for x in full):       # named in the summary only, the list left empty
-        full = [x for x in _items([s])[1] if x.startswith("[must]")] + full
-    full = ["[note]" + x.lstrip()[len("[must]"):] if _OUT_OF_SCOPE.match(x) else x for x in full]
-    full = [x[:ISSUE_FULL_CHARS] for x in full]
+    in_summary = []
+    if not any(x.startswith("[must]") for x in full):       # named in the summary only
+        # under a pass only a line of its own: "REVIEW: pass, [must] from round 1 is fixed" names no problem
+        lines = _TAG_SPLIT.split(s)[1:] if v == "pass" else [s]
+        in_summary = [x for x in _items(lines)[1] if x.startswith("[must]")]
+    full = [x[:ISSUE_FULL_CHARS] for x in in_summary + full]
     must_full = [x for x in full if x.lstrip().lower().startswith("[must]")]
     non_notes = [x for x in full if not x.lstrip().lower().startswith("[note]")]
     lenient = False
@@ -955,7 +955,7 @@ def verdict(result: dict | None) -> dict:
             v, lenient = "issues", True                  # "REVIEW: issues" in an item, untagged problems after it
     elif v == "unclear" and hint == "pass":
         v, lenient = "pass", True                        # the only item was "REVIEW: pass"
-    picked = must_full or full
+    picked = (must_full + non_notes[len(must_full):] if in_summary else must_full) or full
     if v == "issues" and not must_full and len(non_notes) < len(full):
         picked = non_notes                               # a note cannot clear an untagged problem
         if not picked:
