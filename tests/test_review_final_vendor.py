@@ -38,7 +38,7 @@ def _run(tmp_path, monkeypatch, start, mode, *, fallback=None, config=""):
         assert "quota_fallback" not in rec
     preview = autonomy.merge(p, out["run_id"], L2)
     assert not preview["merged"]
-    assert out["review"].get("independent") == rec["review"].get("independent")
+    assert (out["review"].get("independent") is False) == (rec["review"].get("independent") is False)
     return rec["review"], preview
 
 
@@ -81,5 +81,5 @@ def test_pinned_test_reviewer_must_differ_from_final_vendor(tmp_path, monkeypatc
 def test_cross_vendor_review_is_independent(tmp_path, monkeypatch, mode):
     rv, preview = _run(tmp_path, monkeypatch, "codex", mode)
     assert rv["by"].startswith("claude:") and rv["verdict"] == "pass"
-    assert rv.get("independent") is True
+    assert rv.get("independent", True) is True      # a plain review only records the exception, independent: false
     assert preview["can_merge"], preview

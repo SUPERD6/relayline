@@ -1121,8 +1121,6 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         record["review"].update(independent=False, same_vendor=True, note=SAME_VENDOR_NOTE + (
             f"; the reviewers of another vendor ({', '.join(dict.fromkeys(unlisted))}) are outside "
             "security.allowed_models" if unlisted else ""))
-    elif v["verdict"] != "not-run":
-        record["review"]["independent"] = True
     if selfc:
         record["review"]["self_checked"] = True       # told to hold the code against the task text (P0-8)
     if repro_note:
