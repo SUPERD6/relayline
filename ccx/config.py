@@ -622,6 +622,7 @@ SETTINGS = {
                               "(default true)"),
     "ui.lang": Setting(str, "zh | en: language of `ccx ui` and of the lines ccx writes into conversations (unset: the "
                             "page follows the browser, the lines stay English)", choices=("zh", "en")),
+    "ui.agent_friendly": (_bool, "on | off: experimental fixed-layout ccx ui for desktop agents (default off)"),
 }
 
 

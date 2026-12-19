@@ -2941,8 +2941,12 @@ def seed_run_visibility(p: Paths, run_ids: list[str] | None = None) -> None:
 
 
 # ------------------------------------------------------------------ the server
-def _static(name: str) -> bytes:
+def _static(name: str, *, classic: bool = False) -> bytes:
     raw = (STATIC / name).read_bytes()
+    if classic and name == "strings.json":
+        # Each agent-only key occupies its own line before the original keys. Keep the ordinary
+        # page and exports byte-identical, including the checkout's line endings and spacing.
+        raw = re.sub(rb'(?m)^    "af_[^\n]*\n', b'', raw)
     return _lead_strings(raw) if name == "strings.json" else raw
 
 
@@ -2962,7 +2966,8 @@ def _lead_strings(raw: bytes) -> bytes:
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 TYPES = {"index.html": "text/html; charset=utf-8", "app.js": "text/javascript; charset=utf-8",
-         "app.css": "text/css; charset=utf-8", "strings.json": "application/json; charset=utf-8"}
+         "app.css": "text/css; charset=utf-8", "strings.json": "application/json; charset=utf-8",
+         "agent.js": "text/javascript; charset=utf-8", "agent.css": "text/css; charset=utf-8"}
 # `ccx ui --workbench` (experimental) serves only these files, and the overview never serves them.
 WORKBENCH_TYPES = {"workbench.html": "text/html; charset=utf-8", "workbench.js": "text/javascript; charset=utf-8",
                    "workbench.css": "text/css; charset=utf-8"}
@@ -3049,11 +3054,15 @@ class UI:
                         return self._send(200, _static(name), WORKBENCH_TYPES[name])
                     if not path.startswith("/api/"):
                         return self._send(404, b'{"error":"not found"}')
+                if path == "/settings" or (path in ("/", "/index.html") and ui.agent_settings()["enabled"]):
+                    return self._send(200, _static("agent.html"), TYPES["index.html"])
+                if path == "/agent-strings.json" or (path == "/strings.json" and ui.agent_settings()["enabled"]):
+                    return self._send(200, _static("strings.json"), TYPES["strings.json"])
                 name = {"/": "index.html"}.get(path, path.lstrip("/"))
                 if re.fullmatch(r"/runs(?:/[A-Za-z0-9_-]{1,64})?/?", path):
                     name = "index.html"
                 if name in TYPES:
-                    return self._send(200, _static(name), TYPES[name])
+                    return self._send(200, _static(name, classic=True), TYPES[name])
                 if not path.startswith("/api/"):
                     return self._send(404, b'{"error":"not found"}')
                 if not self._token_ok():
@@ -3065,6 +3074,8 @@ class UI:
                             return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
                         if not re.fullmatch(r"/api/judge/[A-Za-z0-9_-]{1,64}", path):   # one run id, nothing else
                             return self._send(404, b'{"error":"not found"}')
+                    if path == "/api/agent-friendly":
+                        return self._send(200, json.dumps(ui.agent_settings()).encode())
                     if path == "/api/data":
                         with ui.lock:
                             data = collect(ui.p, ui.project, ui.days, ui.reader, quota_wait=False)
@@ -3140,6 +3151,8 @@ class UI:
                     step = {"/api/workbench/prepare": "prepare", "/api/workbench/confirm": "confirm"}.get(
                         urlsplit(self.path).path)
                     return self._desk(step) if step else self._send(403, b'{"error":"not_on_workbench"}')
+                if urlsplit(self.path).path == "/api/agent-friendly":
+                    return self._agent_setting()
                 if urlsplit(self.path).path == "/api/suggestion":
                     return self._suggestion()
                 if urlsplit(self.path).path in ("/api/act/prepare", "/api/act/run"):
@@ -3250,6 +3263,23 @@ class UI:
                 if self.headers.get("Origin", "") not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
                     return False
                 return self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
+
+            def _agent_setting(self):
+                """One boolean only, using the same settings writer as ccx config set."""
+                from .config import set_setting
+                if not self._same_origin():
+                    return self._deny("origin")
+                if self.headers.get_content_type() != "application/json":
+                    return self._send(415, b'{"error":"json only"}')
+                try:
+                    body = self._body(128)
+                    if set(body) != {"enabled"} or not isinstance(body["enabled"], bool):
+                        return self._send(400, b'{"error":"bad_request"}')
+                    with ui.lock:
+                        set_setting(ui.p, "ui.agent_friendly", "on" if body["enabled"] else "off")
+                    return self._send(200, json.dumps(body).encode())
+                except (OSError, ValueError, TypeError):
+                    return self._send(400, b'{"error":"af_save_error"}')
 
             def _suggestion(self):
                 """The person's yes or no on a suggested note (H5): {"id": N, "accept": true|false}."""
@@ -3616,6 +3646,12 @@ class UI:
             self.judged[run_id] = (key, out)
         return out
 
+    def agent_settings(self) -> dict:
+        """Read the switch on navigation so a settings change never replaces an open page."""
+        with self.lock:
+            cfg = load_config(self.p)
+        return {"enabled": (cfg.get("ui") or {}).get("agent_friendly") is True, "lang": ui_lang(cfg)}
+
     def beat(self, now: float | None = None, hidden: bool = False) -> None:
         """The page says it is still open; `hidden` when its tab is in the background (U3)."""
         self.last_beat = now or time.time()
@@ -3669,7 +3705,7 @@ def export(p: Paths, out: Path, project: Path | None = None, days: float = 7) ->
     page = _static("index.html").decode("utf-8")
     css = _static("app.css").decode("utf-8")
     js = _static("app.js").decode("utf-8")
-    strings = _static("strings.json").decode("utf-8")
+    strings = _static("strings.json", classic=True).decode("utf-8")
 
     def inline_json(obj_text: str) -> str:      # nothing in the data can close the script element
         return obj_text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
