@@ -97,12 +97,13 @@ def _fetch(repo, now):
     opened, limited = _list_prs(repo, "open", OPEN_LIMIT)
     since = datetime.fromtimestamp(now - WEEK, timezone.utc).date()
     try:
-        merged, capped = _list_prs(repo, "merged", MERGED_LIMIT, "--search", f"merged:>={since}")
+        merged, _ = _list_prs(repo, "merged", MERGED_LIMIT, "--search", f"merged:>={since}")
     except FETCH_ERRORS:
         return {"pulls": opened, "limited": True}
     # A PR can merge between calls. Use its more recent state only once.
+    # The merged list is capped on purpose (newest 30, shown only in --all/--json): not incomplete.
     pulls = {pr["number"]: pr for pr in opened + merged}
-    return {"pulls": list(pulls.values()), "limited": limited or capped}
+    return {"pulls": list(pulls.values()), "limited": limited}
 
 
 def _references(items):

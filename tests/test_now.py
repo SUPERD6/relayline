@@ -600,8 +600,7 @@ def test_github_separate_limits_keep_open_prs(project, github):
     card = now(project, "--json")
     assert {r["number"] for r in card["items"] if not r["merged"]} == set(range(201, 208))
     assert sum(r["merged"] for r in card["items"]) == 30
-    assert card["github"] == "limited" and card["incomplete"] == 1
-    assert "1 record or source" in now(project)
+    assert card["github"] == "live" and card["incomplete"] == 0
 
 
 def test_github_open_limit(project, github):
@@ -609,6 +608,7 @@ def test_github_open_limit(project, github):
     state.write_text(json.dumps([_pr(n) for n in range(1, 101)]), encoding="utf-8")
     card = now(project, "--json")
     assert card["github"] == "limited" and card["incomplete"] == 1 and len(card["items"]) == 100
+    assert "1 record or source" in now(project)
 
 
 def test_github_merged_failure_keeps_live_open_prs(project, github, monkeypatch):

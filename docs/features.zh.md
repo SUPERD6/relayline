@@ -155,7 +155,7 @@ PR 正文的 `Fixes #N` 或 `Refs #N` 与本地事项提到的 issue 编号一�
 例如 `release/q1-report` 会关联队列事项 `q1`。`external, not linked` 表示没有匹配到明确引用，标题相似也不会关联。
 
 JSON 顶层的 `github` 字段用 `live` 表示刚查询成功，`cached` 表示命中 hub 缓存，`not applicable` 表示没有识别到
-本项目的 GitHub 远端。另有三种状态会让 `incomplete` 增加 1。`limited` 表示任一查询达到上限或已合并列表查询失败，
+本项目的 GitHub 远端。另有三种状态会让 `incomplete` 增加 1。`limited` 表示开放 PR 达到 100 条上限或已合并列表查询失败（已合并列表本来只取最近 30 条，不算不完整），
 仍会显示已查到的开放 PR。`stale` 表示刷新失败时沿用旧快照，或离线时使用已过期的快照。`unavailable` 表示没有
 可显示的快照。`--offline` 只读缓存。`--refresh` 跳过 5 分钟缓存和失败后的等待时间，立即重查。
 

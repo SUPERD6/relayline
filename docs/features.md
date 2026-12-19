@@ -182,7 +182,7 @@ linked” means no explicit reference matched. Similar titles never count.
 
 The top-level JSON field `github` reports `live` for fresh results, `cached` for a hub cache hit, or
 `not applicable` when no GitHub remote can be identified. Three states add one to `incomplete`:
-`limited` when either limit is reached or the merged query fails (open PRs stay visible), `stale` when
+`limited` when the open-PR limit (100) is reached or the merged query fails (open PRs stay visible; the merged list is the newest 30 by design and does not count), `stale` when
 showing a previous snapshot after a failed refresh or an expired snapshot offline, and `unavailable`
 when no snapshot can be shown. `--offline` reads only the cache. `--refresh` bypasses the five-minute
 cache, including the wait before retrying a failed request.
