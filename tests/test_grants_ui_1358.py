@@ -327,7 +327,9 @@ def test_copy_only_in_browser(server, tmp_path, lang, monkeypatch):
                 else:
                     assert len(drafts) == len(commands)
                     for cmd in commands:
-                        assert any(s.startswith(cmd) and str(root) in s and text in s for s in drafts)
+                        # The project folder is written with forward slashes (every shell keeps them, ccx accepts them)
+                        assert any(s.startswith(cmd) and str(root).replace("\\", "/") in s and text in s for s in drafts)
+                        assert all("\\" not in s for s in drafts)
         execute.assert_not_called()
         chat.assert_not_called()
         evaluate("document.querySelector('#tasks input').value = '5'; document.querySelector('#tasks button').click()")
