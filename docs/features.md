@@ -8,6 +8,25 @@ Also experimental and off by default: [quota handoff and explicit cross-vendor c
 Receipts also report [pending Git steps](git-pending.md); optional parent-side conflict staging is experimental
 and off by default.
 
+## Desktop agent mode for `ccx ui` (experimental, off by default)
+
+Run `ccx config set ui.agent_friendly on`, then open or reload the live `ccx ui` home page.
+To switch in the browser, open the printed address first, then visit `/settings` on the same host and port
+in that tab. The agent view also has the setting at the bottom. Reopen the home page to apply a change.
+Use `ccx config set ui.agent_friendly off` to restore the ordinary overview. Set `ui.lang` to `zh` or `en`
+with `ccx config set`, or leave it unset to follow the browser.
+
+The top shows pending decisions, recent independent reviews and each capped queue's remaining budget.
+In the middle, select a project, describe a read-only task and choose **Send this task to Codex** or
+**Send this task to Claude**. Check the exact command in the inline preview before confirming.
+The receipt stays in place until the next action. A step number identifies a preview, and a run ID
+identifies a launched command. Launch alone does not establish delegation or success.
+Choose **Refresh tasks and progress** at the bottom to update the cards and discard the preview.
+The page never moves tasks automatically. A part whose data cannot be read says so on its own; the other parts
+and the refresh button keep working (malformed task pieces affect every part that reads them: tasks, decisions,
+reviews and progress). Runs at `/runs`, static exports and `--workbench` keep their own views.
+No desktop agent has been tested live. ccx does not read the screen or drive the keyboard or mouse.
+
 ## See delegated work
 
 `ccx ui` links to **Runs** (`/runs` or `/#/runs`). All saved runs, including live ones, have project/status/date
