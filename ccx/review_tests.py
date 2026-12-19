@@ -244,7 +244,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     from .agents import same_vendor
     from . import learn
     from .delegate import Request, run
-    from .review import fix_rounds
+    from .review import fix_rounds, implementation_agent
     run_agent = run_agent or run
     record["review_test_mode"] = "tests"
     from .review_task import inputs
@@ -261,7 +261,8 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     except ValueError as exc:
         out["unknown_reasons"] = [str(exc)]
         return
-    out.update(by=f"{agent}:{model}:{effort}", independent=not same_vendor(agent, req.provider or req.to, cfg))
+    worker = implementation_agent(req, record)
+    out.update(by=f"{agent}:{model}:{effort}", independent=not same_vendor(agent, worker, cfg))
     if not out["independent"]:
         out["unknown_reasons"] = ["same vendor: review does not count as independent"]
         return

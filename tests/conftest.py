@@ -5,6 +5,7 @@ other. No test finds a real agent CLI on its own either (e.g. a desktop app's bu
 CCX_NO_LOCATE is set before any test, so the ccx processes the tests start inherit it.
 Nor does a test write into the checkout's own .ccx/ (tests/_ccx_repo_outputs.py, issue #506)."""
 import os
+import shutil
 
 import pytest
 
@@ -29,6 +30,29 @@ try:    # the eval scripts copy this file alone into a task's repo (scripts/eval
 except ModuleNotFoundError as e:
     if e.name != "_ccx_repo_outputs":     # a broken helper must not switch the guard off unseen
         raise
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "CCX_UI_BROWSER(reason): needs a headless Chromium executable")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    marker = item.get_closest_marker("CCX_UI_BROWSER")
+    if marker and not os.environ.get("CCX_TEST_REQUIRE_UI_BROWSER") and not os.environ.get("CCX_UI_BROWSER"):
+        # set but wrong is not skipped: the test runs and fails
+        pytest.skip(marker.kwargs.get("reason", "set CCX_UI_BROWSER to a Chromium executable"))
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_call(item):
+    # Fail in the call phase so pytest reports a failed test, not a fixture setup error.
+    if os.environ.get("CCX_TEST_REQUIRE_UI_BROWSER") and item.get_closest_marker("CCX_UI_BROWSER"):
+        browser = os.environ.get("CCX_UI_BROWSER")
+        if not browser:
+            pytest.fail("CCX_TEST_REQUIRE_UI_BROWSER is set but CCX_UI_BROWSER is missing")
+        if not shutil.which(browser):                 # a path, or a command name on PATH
+            pytest.fail(f"CCX_UI_BROWSER file is not there: {browser}")
 
 
 @pytest.fixture(autouse=True)

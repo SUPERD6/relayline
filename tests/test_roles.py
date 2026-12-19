@@ -683,7 +683,7 @@ def test_roles_api_parses_each_configuration_document_once(server):
     assert read.call_args_list == [mock.call(canonical(root / '.ccx' / 'roles.toml'))]
 
 
-@pytest.mark.skipif(not os.environ.get('CCX_UI_BROWSER'), reason='set CCX_UI_BROWSER for role button browser smoke')
+@pytest.mark.CCX_UI_BROWSER(reason='set CCX_UI_BROWSER for role button browser smoke')
 def test_browser_role_buttons_prefill_preview_and_confirm(server, tmp_path):
     from test_ui_runs import HeadlessBrowser
     srv, p, root = server
@@ -712,7 +712,7 @@ def test_browser_role_buttons_prefill_preview_and_confirm(server, tmp_path):
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get('CCX_UI_BROWSER'), reason='set CCX_UI_BROWSER for project check preview smoke')
+@pytest.mark.CCX_UI_BROWSER(reason='set CCX_UI_BROWSER for project check preview smoke')
 def test_browser_project_check_notice_and_effective_defaults(server, tmp_path):
     from test_ui_runs import HeadlessBrowser
     srv, p, root = server

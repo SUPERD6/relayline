@@ -2404,7 +2404,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                 "; the runs undone with it are recorded as undone, not as wrong")
     foreign = (_undo_foreign(p, run_id, snap, repo, restore, new_files, piece, tuple(sorted(joined)))
                if not git_failed else None)
-    blocked = _blocked_parents(repo, restore)     # also when git_failed: the checkout below would still run
+    blocked = _blocked_parents(repo, restore)
     aside = _aside_blocked(repo, new_files, blocked)              # #900: moving them goes through their folders too
     if foreign and blocked:                       # so the warning does not say these are restored: nothing is
         foreign["deleted"] = [r for r in foreign["deleted"] if not _inside(r, blocked)]
@@ -2444,7 +2444,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                            f"{_names(ignored_then)}. The run changed a .gitignore, so they look new now; they were "
                            "probably there before the run, and undo cannot tell them from the run's own files (delete "
                            "or move them yourself if they are)")
-    odd = _copyable(repo, restore)[1]             # also when git_failed
+    odd = _copyable(repo, restore)[1]
     if odd:
         out["warning"] += (". There is something at these tracked paths that is neither a file nor a link, so it cannot "
                            f"be copied first and --apply does not put back: {_names(odd)}")
@@ -2484,8 +2484,13 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         del out["warning"]
         out["nothing_to_undo"] = ("this run left no changed or new files: there is nothing to undo"
                                   if not ignored_then else f"nothing to put back or move. {_ignored_left(ignored_then)}")
-    why = ([f"{_BLIND}. Look at `git status` and `git diff --cached`, and put files back by hand. To only record a "
-            f"verdict: `ccx verify {run_id} --ok 0`"] if blind else [])
+    why = []
+    if blind:
+        why.append(f"{_BLIND}. Look at `git status` and `git diff --cached`, and put files back by hand. To only record a "
+                   f"verdict: `ccx verify {run_id} --ok 0`")
+    elif git_failed:                              # #1390: as in the page's preview, never apply a partial list
+        why.append(f"{out['git_error']}. Run it again once git works here; if the base commit is gone, put files back by "
+                   f"hand. To only record a verdict: `ccx verify {run_id} --ok 0`")
     named = None if piece is None else printed.option("--piece", piece)      # shown inside JSON: no double quotes
     which = "" if piece is None else f" {named or '--piece <id>'}"
     again = f"`ccx undo {run_id} --apply{which}` again"
@@ -2504,7 +2509,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         return out
     if apply:
         backed_up: list[str] = []
-        copyable, odd = _copyable(repo, restore)      # also when git could not list the run's files
+        copyable, odd = _copyable(repo, restore)
         not_restored: list[str] = list(odd)
         # #833: a tracked file put back loses what is in it now, and nothing tells which of that is the run's own
         # work (another session may have written there during the run): every such file is copied first, next to
