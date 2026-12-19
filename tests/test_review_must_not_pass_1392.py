@@ -40,6 +40,11 @@ def test_notes_only_or_clean_pass(summary, items):
     "REVIEW: issues [must] a.py:3 — bug",
     "- **[must]** a.py:3 — bug",
     "1. `[must]` a.py:3 — bug",
+    "(1) [must] a.py:3 — bug",
+    "– [must] a.py:3 — bug",
+    "- [ ] [must] a.py:3 — bug",
+    "REVIEW: issues, **[must]** a.py:3 — bug",
+    "[must] (out of scope) no lock\n[must] a.py:3 — bug",
     "[note] style\n[must] a.py:3 — bug",
     "two things:\n- [must] a.py:3 — bug",
 ])
@@ -48,19 +53,38 @@ def test_must_counts_however_its_line_starts(summary, item):
     assert (result["verdict"], result["issues"]) == ("issues", ["[must] a.py:3 — bug"])
 
 
+@pytest.mark.parametrize("summary", ["REVIEW: pass\n[must] a.py:3 — bug", "REVIEW: issues [must] a.py:3 — bug"])
+def test_must_only_in_the_summary_counts(summary):
+    result = review.verdict({"summary": summary, "open_questions": []})
+    assert (result["verdict"], result["issues"]) == ("issues", ["[must] a.py:3 — bug"])
+
+
+@pytest.mark.parametrize("summary,items", [
+    ("REVIEW: pass — no [must] items", []),
+    ("REVIEW: pass\n[must] none", []),
+    ("REVIEW: pass", ["[must] none", "[note] style"]),
+])
+def test_saying_there_is_no_must_is_no_must(summary, items):
+    assert review.verdict({"summary": summary, "open_questions": items})["verdict"] == "pass"
+
+
 def test_must_keeps_its_own_lines_and_code_marks():
     must = "[must] `f` is wrong\n[note] seen with f(0)"
     assert review.verdict({"summary": "REVIEW: pass", "open_questions": [must]})["issues"] == [must]
 
 
-@pytest.mark.parametrize("first", ["**REVIEW: issues**", "REVIEW: pass.", "REVIEW: pass — fine", "**[note]** naming",
-                                   "[note] there are no [must] items"])
+@pytest.mark.parametrize("first", ["**REVIEW: issues**", "REVIEW: pass.", "**[note]** naming",
+                                   "[note] there are no [must] items", "Notes:\n- [note] a\n- [note] b"])
 def test_formatted_review_lines_and_notes_are_no_problem(first):
     result = review.verdict({"summary": "REVIEW: issues", "open_questions": [first, "[note] style"]})
     assert (result["verdict"], result["issues"]) == ("pass", [])
 
 
-def test_problem_after_the_review_line_is_kept():
-    result = review.verdict({"summary": "REVIEW: issues",
-                             "open_questions": ["REVIEW: issues — the loop is off by one", "[note] style"]})
-    assert (result["verdict"], result["issues"]) == ("issues", ["the loop is off by one"])
+@pytest.mark.parametrize("item,kept", [
+    ("REVIEW: issues — the loop is off by one", "the loop is off by one"),
+    ("REVIEW: pass on the API, but the loop is off by one", "REVIEW: pass on the API, but the loop is off by one"),
+    ("Review pass over the rows skips the last one", "Review pass over the rows skips the last one"),
+])
+def test_problem_on_the_review_line_is_kept(item, kept):
+    result = review.verdict({"summary": "REVIEW: issues", "open_questions": [item, "[note] style"]})
+    assert (result["verdict"], result["issues"]) == ("issues", [kept])
