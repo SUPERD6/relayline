@@ -128,7 +128,7 @@ class TestCodexLines(Base):
         return mock.patch.object(quota, "_tail_readings", read)
 
     def pressure(self, home):
-        with mock.patch.dict("os.environ", {"CODEX_HOME": str(home)}):
+        with mock.patch.dict("os.environ", {"CODEX_HOME": str(home), "CODEX_SQLITE_HOME": str(home)}):
             return quota.pressure(self.p, write_cache=False)
 
     def test_one_locked_session_file_does_not_lose_the_others(self):
@@ -149,7 +149,7 @@ class TestCodexLines(Base):
 
     def test_a_locked_file_is_read_again_once_it_is_free(self):
         home = self.sessions()
-        with mock.patch.dict("os.environ", {"CODEX_HOME": str(home)}):
+        with mock.patch.dict("os.environ", {"CODEX_HOME": str(home), "CODEX_SQLITE_HOME": str(home)}):
             with self.locked("locked"):
                 self.assertEqual(quota.pressure(self.p)["sources"]["codex"]["state"], "partial")
             self.assertEqual(quota.pressure(self.p)["sources"]["codex"]["state"], "ok")     # not kept in the cache
@@ -159,7 +159,7 @@ class TestCodexLines(Base):
         home = self.sessions()
         f = next(home.rglob("rollout-free.jsonl"))
         f.write_text(f.read_text(encoding="utf-8") + tc(self.now - 900, ["primary"]) + "\n", encoding="utf-8")
-        with mock.patch.dict("os.environ", {"CODEX_HOME": str(home)}):
+        with mock.patch.dict("os.environ", {"CODEX_HOME": str(home), "CODEX_SQLITE_HOME": str(home)}):
             first = quota.pressure(self.p)
             self.assertTrue((self.p.state / "codex-quota-cache.json").exists())
             second = quota.pressure(self.p)
