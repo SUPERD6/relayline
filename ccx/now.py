@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import runpy
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -233,11 +234,14 @@ def _short(value, size=60):
     return text if len(text) <= size else text[:size - 1] + "…"
 
 
+def _session_time(row):
+    return datetime.fromtimestamp(row["at"], timezone.utc).isoformat(timespec="seconds")
+
+
 def _line(row):
     if row["source"] == "session":
-        at = datetime.fromtimestamp(row["at"], timezone.utc).isoformat(timespec="seconds")
         edits = "signs of file edits" if row["facts"]["edit_call"] else "no edit call seen"
-        return f"- {row['title']} {row['session_id']} · {at} · {edits} · {row['status']}"
+        return f"- {row['title']} {row['session_id']} · {_session_time(row)} · {edits} · {row['status']}"
     ref = row.get("queue_id") or row.get("run_id") or row.get("task") or f"#{row['message_id']}"
     parts = [f"- {row['source']} {_short(ref, 64)}", _short(row["title"]), row["status"]]
     if row.get("worker"):
@@ -256,6 +260,16 @@ def _line(row):
     return " · ".join(parts)
 
 
+def _session_summary(sessions, *, details=False):
+    counts = Counter(row["worker"] for row in sessions)
+    tools = ", ".join(f"{worker} {counts[worker]}" for worker in sorted(counts))
+    activity = (", ".join(f"{r['session_id']} {_session_time(r)}" for r in sessions)
+                if details else _session_time(sessions[0]))
+    edits = sum(r["facts"]["edit_call"] for r in sessions)
+    signs = f"{edits} with signs of file edits" if edits else "no edit call seen"
+    return f"{HEADINGS['active']} · {tools} · newest {activity} · {signs} · not linked · ccx now --all"
+
+
 def render(card, show_all=False) -> str:
     n = card["incomplete"]
     status = f"incomplete ({n} record{'s' if n != 1 else ''} unreadable)" if n else "complete"
@@ -263,17 +277,33 @@ def render(card, show_all=False) -> str:
         status = f"incomplete ({n} unreadable records or sources) · sessions: {', '.join(missing)}"
     lines = [f"ccx now · {_short(card['project'])} · {card['computed_at']} · {status}"]
     items = card["items"]
-    if not items:
+    sessions = [] if show_all else [r for r in items if r["source"] == "session"]
+    if sessions:
+        items = [r for r in items if r["source"] != "session"]
+    if not items and not sessions:
         lines.append("No open work found.")
     group = None
     for i, row in enumerate(items):
-        more = f"{len(items) - i} more · ccx now --all"
+        more = f"{len(items) - i + len(sessions)} more · ccx now --all"
         extra = [] if row["group"] == group else [HEADINGS[row["group"]]]
         extra.append(_line(row))
-        tail = [more] if i + 1 < len(items) else []
+        tail = [more] if i + 1 < len(items) or sessions else []
         if not show_all and len("\n".join([*lines, *extra, *tail, NOTICE])) >= LIMIT:
-            lines.append(more)
-            break
+            return "\n".join([*lines, more, NOTICE])
         lines.extend(extra)
         group = row["group"]
+    if sessions:
+        # Spend space on work first. Keep the original in-line IDs and times for a
+        # small preview with no deliveries, only when everything fits on the card.
+        position = len(lines)
+        summary = _session_summary(sessions)
+        if len(sessions) <= 2 and group != "delivered":
+            detail = _session_summary(sessions, details=True)
+            if len("\n".join([*lines, detail, NOTICE])) < LIMIT:
+                summary = detail
+                if group == "queued":
+                    position = lines.index(HEADINGS["queued"])
+        if len("\n".join([*lines, summary, NOTICE])) >= LIMIT:
+            summary = f"{len(sessions)} more · ccx now --all"
+        lines.insert(position, summary)
     return "\n".join([*lines, NOTICE])
