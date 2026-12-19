@@ -23,7 +23,7 @@ harness = pytest.importorskip("parity.harness") if PARITY.exists() else None
 
 WRAPPER = '''
 import os, re, subprocess, sys
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 r = subprocess.run({ccx!r} + sys.argv[1:], stdin=sys.stdin.buffer, capture_output=True)
 out, err, code = r.stdout, r.stderr, r.returncode
 {body}
@@ -281,6 +281,16 @@ def test_a_path_quoted_as_json_in_plain_text_is_the_same_in_any_folder():
         out = harness.Outcome(0, f"path={json.dumps(str(root))}\n", "", {})
         got.append(harness._normalise(out, root))
     assert "<root-" in got[0].stdout and got[0].stdout == got[1].stdout
+
+
+def test_a_path_written_with_escapes_outside_a_string_is_another_path():
+    """Plain text and links: there \\u4e2d is six characters, not a letter."""
+    root = PurePosixPath("/tmp/\u4e2d\u6587")
+    for text in ("at {}/a.txt\n", 'the "name" of {}\n'):
+        right, wrong = (harness._normalise(harness.Outcome(0, text.format(p), "", {"work/l": harness.Link(1, p)}), root)
+                        for p in (str(root), json.dumps(str(root))[1:-1]))
+        assert "<root-text>" in right.stdout and right.files["work/l"].target == "<root-text>"
+        assert {d.section for d in harness.diff(right, wrong)} == {"stdout", "files"}
 
 
 @pytest.mark.parametrize("body", ["os.mkdir('empty')", "os.chmod('a.txt', 0o444)", pytest.param(

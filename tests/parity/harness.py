@@ -510,13 +510,9 @@ def _normalise(out: Outcome, root: Path | None = None) -> Outcome:
     ids = _identities(out)
     paths = _dated_paths(out.files)
     locks = {}
-    in_json, in_text = {}, {}               # how the folder may be written: its mark
-    for path in {str(root), root.as_posix()} if root else ():
-        plain = json.dumps(path, ensure_ascii=False)[1:-1]
-        for spelling in (plain, json.dumps(path)[1:-1]):
-            in_json[spelling] = "<root>"
-            in_text[spelling] = "<root-text>" if plain == path else "<root-json-text>"
-        in_text[path] = "<root-text>"
+    raw = {str(root), root.as_posix()} if root else set()
+    escaped = {json.dumps(path, ensure_ascii=ascii_only)[1:-1] for path in raw for ascii_only in (True, False)}
+    if root:
         key = os.path.normcase(str(root / "work"))
         digest = hashlib.sha256(key.encode()).hexdigest()[:16]
         locks[f"hub/ccx/land-{digest}.lock"] = "hub/ccx/land-<work>.lock"
@@ -528,10 +524,16 @@ def _normalise(out: Outcome, root: Path | None = None) -> Outcome:
     def roots(text, valid):
         # How the folder is written counts too: in JSON only the escaped way is right, and text that is no JSON gets
         # other marks, so that a wrongly escaped answer does not turn into the right one here.
-        marks = in_json if valid else in_text
-        for prefix in sorted(marks, key=len, reverse=True):
-            text = text.replace(prefix, marks[prefix])
-        return text
+        def put(part, spellings, mark):
+            for spelling in sorted(spellings, key=len, reverse=True):
+                part = part.replace(spelling, mark)
+            return part
+
+        if valid:
+            return put(text, escaped, "<root>")
+        # A JSON string inside plain text, e.g. path="...", may escape; anything else there is meant as it stands.
+        text = re.sub(r'"(?:[^"\\]|\\.)*"', lambda m: put(m[0], escaped, "<root-json-text>"), text)
+        return put(text, raw, "<root-text>")
 
     def references(text, original=None):
         was = text if original is None else original    # the marks put in before this are no JSON
