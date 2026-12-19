@@ -119,10 +119,11 @@ class TestArchiveFailure(ArchiveEnv):
 
     def test_dsh_failure_does_not_mark_success(self):
         self.candidate("run", "sid", agent="dsh")
-        self.go("archive", "--apply", code=0)             # no desktop app here: nothing to do, nothing recorded
-        assert not archive.archived_ids(self.p)
         workspace = Path(self.env["DSH_HOME"]) / "storages" / "workspace.json"
         workspace.parent.mkdir(parents=True)
+        workspace.write_text("{}", encoding="utf-8")
+        r = self.ccx("archive", "--apply")
+        assert r.returncode != 0 and not archive.archived_ids(self.p)
         workspace.write_text('{"global":{"archivedSessionIds":[]}}', encoding="utf-8")
         self.go("archive", "--apply", code=0)
         workspace.write_text("{}", encoding="utf-8")
@@ -220,7 +221,8 @@ class TestArchiveFailure(ArchiveEnv):
         result = self.go("archive", "--apply", code=0)
         assert not result["failed"] and not result["archived"]
         assert "not applicable" in result["sessions"][0]["action"]
-        assert not archive.archived_ids(self.p)
+        assert [e["sessions"] for e in self.archived()] == [[]]      # settled: not listed again
+        assert not self.go("archive", "--apply", code=0)["sessions"]
 
     def test_dsh_existing_unreadable_workspace_is_a_failure(self):
         self.candidate("run", "sid", agent="dsh")
@@ -251,6 +253,33 @@ class TestArchiveFailure(ArchiveEnv):
         self.go("archive", "--apply", code=0)
         saved = self.home_claude / "ccx-archive" / "project" / original.name
         assert saved.read_text(encoding="utf-8") == "continued\n"
+
+    def test_half_copied_transcript_is_not_taken_for_a_restore(self):
+        self.candidate("run", "sid", agent="claude")
+        original = self.home_claude / "projects" / "project" / "sid.jsonl"
+        original.parent.mkdir(parents=True)
+        original.write_text("the whole conversation\n", encoding="utf-8")
+        self.go("archive", "--apply", code=0)
+
+        def breaks_off(src, dst):
+            Path(dst).write_text("the wh", encoding="utf-8")
+            raise OSError("disk full")
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(archive.shutil, "move", breaks_off):
+            assert archive.restore(self.p, "run")["failed"]
+        self.go("archive", "--restore", "run", code=0)
+        assert original.read_text(encoding="utf-8") == "the whole conversation\n"
+
+    def test_continued_after_a_failed_unarchive_is_archived_again(self):
+        """unarchive also fails when the person already brought the session back in Codex."""
+        with mock.patch.dict(os.environ, {**self.env, "CCX_NO_AUTO_ARCHIVE": "0"}):
+            a = self.candidate("a", "shared")
+            assert archive.after_run(self.p, {**a, "verdict": {"ok": True}})
+            with mock.patch.dict(os.environ, {"FAIL_SESSION": "shared"}):
+                assert archive.bring_back(self.p, "shared")["failed"]
+            b = self.candidate("b", "shared")
+            assert archive.after_run(self.p, {**b, "verdict": {"ok": True}})
+        assert self.codex_calls("archive") == ["shared", "shared"]
+        assert archive.archived_ids(self.p) == {"a", "b"}
 
     def test_only_startup_failures_spend_the_three_tries(self):
         rec = self.candidate("run", "sid")

@@ -62,6 +62,7 @@ class _ArchiveState:
     def __init__(self, p: Paths):
         self.runs = {}
         self.sessions = {}
+        self.unsure = set()      # Codex sessions whose unarchive failed: it also fails when already brought back by hand
         for e in _entries(p):
             if not isinstance(e, dict) or not isinstance(e.get("run_id"), str):
                 continue
@@ -78,11 +79,15 @@ class _ArchiveState:
                 for agent, sid, _ in previous.get("sessions", []):
                     if (agent, sid) not in remaining:
                         self.sessions.pop((agent, sid), None)
+                        self.unsure.discard((agent, sid))
+                    elif agent == "codex":
+                        self.unsure.add((agent, sid))
                 if e.get("restored"):
                     continue
             else:
                 for agent, sid, original in sessions:
                     self.sessions[agent, sid] = (rid, original)
+                    self.unsure.discard((agent, sid))
             self.runs[rid] = {**e, "sessions": sessions}
 
     def active(self, entry: dict) -> list:
@@ -295,12 +300,18 @@ def _codex(verb: str, sid: str) -> tuple[bool, str]:
 
 
 def _move(src: Path, dst: Path) -> tuple[bool, str]:
+    new = not dst.exists()
     try:
         if not src.is_file():
             return False, f"no transcript at {src}"
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dst))
     except OSError as e:
+        try:     # a copy that broke off half-way must not pass for the transcript on the next try
+            if new and dst.stat().st_size < src.stat().st_size:
+                dst.unlink()
+        except OSError:
+            pass
         return False, str(e)
     return True, "ok"
 
@@ -310,7 +321,7 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
     rows, failed, archived = [], [], 0
     state = _ArchiveState(p)
     # Keep the original path for restore even when a retry skips a successful move.
-    handled = {key: (rid, True, original) for key, (rid, original) in state.sessions.items()}
+    handled = {key: (rid, True, original) for key, (rid, original) in state.sessions.items() if key not in state.unsure}
     busy = running_sessions(p)
     for run_id in dict.fromkeys(run_ids):
         try:
@@ -367,7 +378,7 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
             elif apply:
                 errors.append(sid)
                 failed.append(row)
-        if apply and (done or errors):
+        if apply:                                # also with nothing to archive: the run is settled, not listed again
             previous = state.runs.get(run_id, {})
             entry = {"run_id": run_id, "sessions": done}
             if why:
@@ -378,7 +389,7 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
                   and previous.get("why", "") == why):
                 continue                     # explicit retry of a run already archived the same way
             else:
-                archived += 1
+                archived += bool(done)
             _record(p, entry)
     return {"applied": apply, "runs": len(run_ids), "sessions": rows, "failed": failed, "archived": archived,
             "note": "" if apply else "dry run: add --apply"}
