@@ -158,7 +158,17 @@ provides the same data for UI work; this change adds no page or frontend control
 Run `ccx now` inside a project for a short, read-only card. It puts questions for you first, then stuck,
 running and queued work, then deliveries awaiting acceptance. It reads local runs, the queue, board and
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
-the recorded run. The current version is unknown. An incomplete card counts unreadable records.
+the recorded run. The current version is unknown. `incomplete` counts unreadable work records plus
+one per tool whose session list could not be read in full.
+
+**Sessions in this folder** covers local main sessions in this directory or its project root whose files
+were written in the last 24 hours. Cloud threads are not visible from this machine.
+The short card gives counts by tool and the newest activity on one line, prioritizing pending deliveries.
+With `--all`, the group follows **Running** and shows each tool, short ID, last write time and
+“not linked”, omitting ccx sub-runs and conversation text. “Signs of file edits” means an edit was
+attempted, even if it failed. JSON uses `source: "session"`, `group: "active"` and `facts.edit_call`.
+`incomplete_sessions` names tools with unreadable sessions, including compressed Codex or DeepSeek
+logs without Python's built-in zstd decoder. Other results remain visible.
 
 `ccx now --all` lists every item beyond the 1,200-character preview. `ccx now --json` returns all items
 with their group and evidence (board messages have no run evidence). No model, network or read receipts.

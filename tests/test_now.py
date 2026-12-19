@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -277,3 +277,283 @@ def test_limit_counts_whole_items_and_all_restores_them(project):
     omitted = int(re.search(r"(\d+) more", short)[1])
     assert "ccx now --all" in short and omitted + short.count("Long title") == 20
     assert now(project, "--all").count("Long title") == len(now(project, "--json")["items"]) == 20
+
+
+def _session_file(path, records, age=60):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8", newline="")
+    at = int(time.time()) - age
+    os.utime(path, (at, at))
+    return at
+
+
+def _codex(root, sid, *events, age=60, **meta):
+    # The directory dates the session's start, even if it was resumed today.
+    path = Path(os.environ["CODEX_HOME"]) / "sessions/2020/01/02" / f"rollout-{sid}.jsonl"
+    header = {"id": sid, "cwd": str(root), "originator": "codex_desktop", **meta}
+    return _session_file(path, [{"type": "session_meta", "payload": header}, *events], age)
+
+
+def _claude(root, sid, *events, ask="private-question", cwd=None):
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(root.resolve()))
+    path = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / slug / f"{sid}.jsonl"
+    return _session_file(path, [{"cwd": str(cwd or root), "type": "user", "message": {"content": ask}}, *events])
+
+
+def test_parallel_sessions_are_read_only_and_show_only_activity(project, tmp_path):
+    _run(paths(), project, "live", state="running", result=None)
+    queue.add(project, "Publish", "brief")
+    older = _codex(project, "first123-private", {"type": "event_msg", "payload": {
+        "type": "user_message", "message": "private-request apply_patch"}}, age=23 * 3600)
+    newer = _codex(project, "second45-private", {"type": "response_item", "payload": {
+        "type": "custom_tool_call", "name": "apply_patch", "input": "*** Add File: private-file"}},
+        {"type": "event_msg", "payload": {"type": "patch_apply_end", "success": False}})
+    _codex(project, "expired", age=25 * 3600)
+    _codex(tmp_path / "other" / project.name, "foreign")
+    before = snapshot(tmp_path)
+    card, text = now(project, "--json"), now(project)
+    assert snapshot(tmp_path) == before
+    assert card["incomplete"] == 0
+    assert [i["group"] for i in card["items"]] == ["running", "active", "active", "queued"]
+    rows = [i for i in card["items"] if i["source"] == "session"]
+    assert [(i["worker"], i["session_id"], i["at"], i["facts"]["edit_call"]) for i in rows] == [
+        ("codex", "second45", newer, True), ("codex", "first123", older, False)]
+    for row in rows:
+        assert row["status"] == "not linked" and row["run_id"] is row["queue_id"] is row["next"] is None
+        assert row["title"] and row["session_id"] in text
+        assert datetime.fromtimestamp(row["at"], timezone.utc).isoformat(timespec="seconds") in text
+    assert text.index("Running") < text.index("Sessions in this folder") < text.index("Queued")
+    assert "signs of file edits" in text and "not linked" in text
+    assert "private" not in text + json.dumps(card)
+    assert "changed files" not in (text + json.dumps(card)).lower()
+
+
+def test_session_failed_edit_and_exact_folder(project, tmp_path):
+    _claude(project, "personal-123", {"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "private-answer"},
+        {"type": "tool_use", "name": "Edit", "id": "t1", "input": {"file_path": "private-path"}}]}},
+        {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": "private-failure"}]}})
+    # The directory slug alone is lossy. Even in this bucket a different cwd must not match.
+    _claude(project, "foreign", cwd=tmp_path / "other" / project.name)
+    card, text = now(project, "--json"), now(project)
+    row, = card["items"]
+    assert row["worker"] == "claude" and row["session_id"] == "personal" and row["facts"]["edit_call"]
+    assert "private" not in text + json.dumps(card)
+    assert "signs of file edits" in text and "changed files" not in (text + json.dumps(card)).lower()
+
+
+def test_sessions_exclude_delegations_and_spawned_agents(project):
+    _run(paths(), project, "bound", session_id="booked", attempts=[{"session_id": "retry", "seconds": 1}])
+    ledger.append_event(paths(), {"sessions": ["ledger-only"]})
+    _codex(project, "ledger-only")
+    _codex(project, "booked")
+    _claude(project, "retry")
+    _codex(project, "headless", originator="codex_exec")
+    _codex(project, "child", source={"subagent": {"thread_spawn": {"parent_thread_id": "parent"}}})
+    _claude(project, "delegated", ask="[ccx sub-task] private-brief")
+    _claude(project, "main", {"type": "assistant", "isSidechain": True, "message": {"content": [
+        {"type": "tool_use", "name": "Write", "input": {"file_path": "private-path"}}]}})
+    rows = now(project, "--json")["items"]
+    assert [(r["source"], r.get("session_id")) for r in rows] == [("session", "main"), ("run", None)]
+    assert not rows[0]["facts"]["edit_call"]
+
+
+@pytest.mark.parametrize("failure", ["raises", "missing"])
+def test_unavailable_session_reader_keeps_other_sources(project, tmp_path, monkeypatch, failure):
+    _claude(project, "failed")
+    _codex(project, "working")
+    queue.add(project, "Publish", "brief")
+    # Inject the failure into the separate CLI process, not the pytest interpreter.
+    patch = ("del readers.READERS['claude']" if failure == "missing" else
+             "def broken(*args): raise RuntimeError('private-detail')\n"
+             "readers.READERS['claude'] = (readers.READERS['claude'][0], broken)")
+    (tmp_path / "sitecustomize.py").write_text(
+        "import sys\nsys.dont_write_bytecode = True\n"
+        f"sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})\n"
+        "from ccx.agents import now_sessions as readers\n" + patch + "\n", encoding="utf-8", newline="")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    card, text = now(project, "--json"), now(project)
+    assert card["incomplete"] == 1 and card["incomplete_sessions"] == ["claude"]
+    assert "incomplete" in text and "claude" in text and "private" not in text + json.dumps(card)
+    assert [(r["source"], r.get("session_id")) for r in card["items"]] == [("session", "working"), ("queue", None)]
+
+
+def test_session_bad_file_keeps_same_tool_neighbour(project):
+    _codex(project, "working")
+    path = Path(os.environ["CODEX_HOME"]) / "sessions/rollout-broken.jsonl"
+    path.write_bytes(b"{bad\n")
+    card = now(project, "--json")
+    assert card["incomplete_sessions"] == ["codex"]
+    assert [r["session_id"] for r in card["items"]] == ["working"]
+
+
+def test_sessions_stay_in_checkout_and_distinguish_close_start_times(project):
+    tree = _linked(project, "feature")
+    (tree / "src").mkdir()
+    _codex(project, "other")
+    _codex(tree, "019c0000-aaaa-7000-8000-000000000001")
+    _codex(tree / "src", "019c0000-aaaa-7000-8000-000000000002")
+    rows = now(tree, "--json")["items"]
+    ids = {r["session_id"] for r in rows}
+    assert len(rows) == len(ids) == 2 and "other" not in ids
+    assert all(len(sid) < 36 for sid in ids)
+
+
+def test_sessions_stop_at_nested_ccx_project(project):
+    nested = project / "nested"
+    (nested / "src").mkdir(parents=True)
+    queue.add(nested, "Publish", "brief")
+    _codex(project, "outer")
+    _codex(nested, "inner")
+    card = now(nested, "--json")
+    assert [r["session_id"] for r in card["items"] if r["source"] == "session"] == ["inner"]
+
+
+def test_dsh_session_decoder_unavailable_and_readable(project, tmp_path, monkeypatch):
+    import io
+    from ccx import now as command, zstdlines
+    slug = re.sub(r"[^A-Za-z0-9_]+", "-", str(project.resolve()))
+    folder = Path(os.environ["DSH_HOME"]) / "sessions" / slug
+    for sid, ask in [("main", "private-ask"), ("delegate", "[ccx sub-task] private-brief")]:
+        _session_file(folder / sid / "session.v4.jsonl.zstd", [
+            {"type": "session", "cwd": str(project), "id": sid},
+            {"type": "user/message", "data": {"content": [{"type": "text", "text": ask}]}},
+            {"type": "tool/call", "data": {"name": "edit", "arguments": "private-args"}}])
+    before = snapshot(tmp_path)
+    card = now(project, "--json")  # conftest disables the host's decoder
+    assert card["incomplete_sessions"] == ["dsh"] and not card["items"]
+    # Stand in for the stdlib decoder with an already decoded stream.
+    monkeypatch.delenv("CCX_ZSTD_DECODER")
+    monkeypatch.setattr(zstdlines, "_py_zstd", lambda: io)
+    card = command.collect(paths(), project)
+    row, = card["items"]
+    assert not card["incomplete"] and row["worker"] == "dsh" and row["session_id"] == "main"
+    assert row["facts"]["edit_call"] and "private" not in json.dumps(card)
+    assert snapshot(tmp_path) == before
+
+
+def test_session_written_during_collection(project, monkeypatch):
+    from ccx import now as command, workbench
+    at = _codex(project, "arrived")
+    original = workbench.collect
+    monkeypatch.setattr(workbench, "collect", lambda *args, **kw: original(*args, now=at - 1, **kw))
+    card = command.collect(paths(), project)
+    assert datetime.fromisoformat(card["computed_at"]).timestamp() < at
+    assert [row["session_id"] for row in card["items"]] == ["arrived"]
+
+
+def test_session_at_inside_worktree_root(project):
+    tree = project / ".ccx/worktrees/feature"
+    tree.mkdir(parents=True)
+    (tree / ".git").write_text("gitdir: ../../../.git/worktrees/feature\n", encoding="utf-8")
+    _codex(project, "main")
+    _codex(tree, "feature")
+    # Run at the checkout root itself. The usual now() helper runs one level down.
+    cli = Path(__file__).resolve().parents[1] / "ccx.py"
+    result = subprocess.run([sys.executable, str(cli), "now", "--json"], cwd=tree,
+                            capture_output=True, encoding="utf-8", timeout=30, check=True)
+    assert [r["session_id"] for r in json.loads(result.stdout)["items"]] == ["feature"]
+
+
+def test_claude_handoffs_are_main_sessions(project):
+    _claude(project, "task", ask="Task:\nContinue the review")
+    _claude(project, "handoff", ask="Background (from the session that started this one)")
+    _claude(project, "lead", ask="你是接任的主统筹")
+    _claude(project, "child", ask="[ccx note: Windows]\n[ccx sub-task] Task:\nReview")
+    assert {r["session_id"] for r in now(project, "--json")["items"]} == {"task", "handoff", "lead"}
+
+
+def _packed_codex(data):
+    path = Path(os.environ["CODEX_HOME"]) / "sessions/rollout-packed.jsonl.zst"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(data)
+
+
+def _packed_header(project):
+    meta = {"type": "session_meta", "payload": {"id": "partial", "cwd": str(project)}}
+    return (json.dumps(meta) + "\n").encode()
+
+
+def test_truncated_zstd_frame_preserves_session(project, monkeypatch):
+    zstd = pytest.importorskip("compression.zstd", reason="real zstd frames require stdlib compression.zstd (Python 3.14+)")
+    monkeypatch.delenv("CCX_ZSTD_DECODER")
+    _packed_codex(zstd.compress(_packed_header(project)) + zstd.compress(b'{"type":"event_msg"}\n')[:-3])
+    card = now(project, "--json")
+    assert not card["incomplete"] and [r["session_id"] for r in card["items"]] == ["partial"]
+
+
+def test_decoder_eof_keeps_complete_records(project, monkeypatch):
+    import io
+    from ccx import now as command, zstdlines
+
+    class Partial(io.BytesIO):
+        def __next__(self):
+            if line := self.readline():
+                return line
+            raise EOFError("unfinished final frame")
+
+    class Decoder:
+        @staticmethod
+        def open(path, mode):
+            return Partial(path.read_bytes())
+
+    monkeypatch.delenv("CCX_ZSTD_DECODER")
+    monkeypatch.setattr(zstdlines, "_py_zstd", lambda: Decoder)
+    _packed_codex(_packed_header(project))
+    card = command.collect(paths(), project)
+    assert not card["incomplete"] and [r["session_id"] for r in card["items"]] == ["partial"]
+
+
+def test_short_card_keeps_deliveries_ahead_of_sessions(project):
+    _run(paths(), project, "sent", label="Delivery to inspect")
+    for n in range(13):
+        _codex(project, f"parallel-{n}", age=600)
+    newest = _claude(project, "recent")
+    text = now(project)
+    assert text.index("Delivery to inspect") < text.index("Sessions in this folder")
+    summary, = [line for line in text.splitlines() if "Sessions in this folder" in line]
+    assert "codex 13" in summary and "claude 1" in summary
+    assert datetime.fromtimestamp(newest, timezone.utc).isoformat(timespec="seconds") in summary
+    assert "parallel" not in text and len(text) <= 1200
+    detail = now(project, "--all")
+    assert detail.index("Sessions in this folder") < detail.index("Delivery to inspect")
+    assert detail.count("not linked") == 14
+    assert len([r for r in now(project, "--json")["items"] if r["source"] == "session"]) == 14
+
+
+def test_colliding_session_ids_extend_ascii_prefix(project):
+    for sid in ("abcdefgh01-same", "abcdefgh02-same", "abcdefgh03-same"):
+        _codex(project, sid)
+    ids = {r["session_id"] for r in now(project, "--json")["items"]}
+    assert ids == {"abcdefgh01", "abcdefgh02", "abcdefgh03"}
+
+
+def test_dsh_late_quote_is_not_a_subrun(project, monkeypatch):
+    import io
+    from ccx import now as command, zstdlines
+    monkeypatch.delenv("CCX_ZSTD_DECODER")
+    monkeypatch.setattr(zstdlines, "_py_zstd", lambda: io)
+    slug = re.sub(r"[^A-Za-z0-9_]+", "-", str(project.resolve()))
+    path = Path(os.environ["DSH_HOME"]) / "sessions" / slug / "main/session.v4.jsonl.zstd"
+    _session_file(path, [{"type": "session", "cwd": str(project), "id": "main"},
+                         *[{"type": "assistant/message"} for _ in range(11)],
+                         {"type": "user/message", "data": {"content": [{"text": "[ccx sub-task] quoted"}]}}])
+    assert [r["session_id"] for r in command.collect(paths(), project)["items"]] == ["main"]
+
+
+def test_packed_codex_without_decoder_starts_no_process(project, tmp_path, monkeypatch):
+    _codex(project, "plain")
+    _packed_codex(b"not decoded")
+    (tmp_path / "sitecustomize.py").write_text(
+        "import sys\n"
+        "def audit(event, args):\n"
+        "    if event in ('subprocess.Popen', 'os.system', 'os.posix_spawn', 'os.spawn'):\n"
+        "        print('process attempted', event, file=sys.stderr)\n"
+        "        raise PermissionError(event)\n"
+        "sys.addaudithook(audit)\n"
+        "print('audit active', file=sys.stderr)\n", encoding="utf-8", newline="")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    card = now(project, "--json", expected_stderr="audit active\n")
+    assert card["incomplete"] == 1 and card["incomplete_sessions"] == ["codex"]
+    assert [r["session_id"] for r in card["items"]] == ["plain"]
