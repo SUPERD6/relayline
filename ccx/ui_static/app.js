@@ -1450,6 +1450,7 @@
     if (!D) return;
     LANG = chooseLang();
     document.documentElement.lang = LANG === "zh" ? "zh-CN" : "en";
+    if (SNAP && $("panels")) $("panels").innerHTML = `<p class="lead">${t("panel_not_in_export")}</p>`;
     const {r, s} = route();
     const key = r.join("/") + (r[0] === "tokens" ? location.hash.split("?")[1] || "" : "");
     const sameRoute = key === lastRoute;
@@ -1643,7 +1644,8 @@
   }
   /* "still open"; hidden=1 from a background tab, whose timers the browser wakes about once a minute: the server then
      waits several minutes instead of one before it decides the page is gone */
-  function alive() { if (!SNAP && TOKEN) api("/api/alive" + (document.hidden ? "?hidden=1" : ""), {method: "POST"}).catch(() => {}); }
+  /* panels/shell.js says it when it is there (#1423): it does not wait for this file or for /api/data */
+  function alive() { if (!SNAP && TOKEN && !window.CCX) api("/api/alive" + (document.hidden ? "?hidden=1" : ""), {method: "POST"}).catch(() => {}); }
   function beat() {
     if (!OFFLINE || Date.now() - lastOk < 60000) alive();
     setTimeout(beat, ((D && D.beat_s) || 10) * 1000);

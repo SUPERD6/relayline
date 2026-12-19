@@ -62,6 +62,13 @@ button{font:inherit}
 .tools button{flex:1;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 8px;font-size:13px;cursor:pointer}
 
 main{padding:18px 24px 48px;min-width:0}
+/* the panel area, above the page itself: it stays when the page is redrawn or cannot be read (#1423) */
+.app{grid-template-rows:auto 1fr}.side{grid-row:1 / span 2}
+#panels{grid-column:2;padding:18px 24px 0;min-width:0}#panels + main{grid-column:2}
+.panel h2{margin:0 0 2px}.panel-body{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:2px 24px}
+.panel-note{margin:10px 0 0;font-size:13px;color:var(--muted)}
+.panel-note.fail{color:var(--red);font-weight:400}.panel-note .btn{min-height:32px;padding:4px 10px;margin:0 8px;font-size:13px}
+.panel-note .btn[hidden]{display:none}.panel h2:focus:not(:focus-visible){outline:none}
 .banner{background:var(--redSoft);color:var(--red);border-radius:8px;padding:8px 12px;margin-bottom:12px;font-size:14px}
 .banner.snap{background:var(--soft);color:var(--muted)}
 .banner.demo{background:var(--amberSoft);color:var(--amber);font-weight:600}
@@ -237,6 +244,7 @@ details.hist summary{cursor:pointer;color:var(--muted);font-weight:650;font-size
 @media (max-width:720px){.app{grid-template-columns:minmax(0,1fr)}
 .side{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}
 .side .nav{max-height:38vh;overflow:auto}
+.app{grid-template-rows:none}.side{grid-row:auto}#panels,#panels + main{grid-column:1}#panels{padding:16px 16px 0}
 main{padding:16px !important}.grid{grid-template-columns:minmax(0,1fr) !important}}
 
 /* U5: read by screen readers, not shown */

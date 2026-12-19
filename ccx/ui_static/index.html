@@ -10,9 +10,12 @@
 <body>
 <div class="app">
   <aside class="side" id="side"></aside>
+  <section id="panels"><div class="card panel" data-panel="quota"></div></section>
   <main id="main"><p class="lead">…</p></main>
 </div>
 <div id="announce" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+<script src="/panels/shell.js"></script>
+<script async src="/panels/quota.js" data-panel="quota"></script>
 <script src="/app.js"></script>
 </body>
 </html>

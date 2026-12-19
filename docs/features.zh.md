@@ -181,7 +181,7 @@ Codex 或 DeepSeek 日志），`incomplete_sessions` 会列出受影响的工具
 尝试显示配额改派；原请求智能体取首个 attempt，实际智能体取最终 `to`，兼容已落盘的旧记录。
 `substituted_for` 本身不证明配额原因，跨厂家也一样：没有显式原因或配额证据时保留 `unknown`。
 原有状态筛选与预算、审查显示状态筛选均保留。
-页面从 `/api/data` 获取配额；只读且需要认证的 `GET /api/quota` 返回同一批缓存读数，首次扫描不阻塞请求。
+总览顶部的额度面板读 `GET /api/panel/quota`（见 [只读面板](panels.zh.md)），侧栏从 `/api/data` 获取配额；只读且需要认证的 `GET /api/quota` 返回同一批缓存读数，首次扫描不阻塞请求。
 字段包含用量、重置时间、`read_at`、`freshness`（分钟）、`stale`、`auto_refresh_min`、`unknown`、`loading`、
 `read_error`、`reader`、
 `refresh_command`，以及最近探针的 `error` /

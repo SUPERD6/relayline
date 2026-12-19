@@ -80,7 +80,7 @@ def _finite(value) -> bool:
 
 def _valid_reading(r) -> bool:
     return (isinstance(r, dict) and isinstance(r.get("window"), str)
-            and _finite(r.get("ts")) and _finite(r.get("used"))
+            and _finite(r.get("ts")) and _finite(r.get("used")) and r["used"] >= 0
             and (r.get("resets_at") is None or _finite(r["resets_at"])))
 
 
@@ -200,39 +200,44 @@ def _sample_lines(f: Path):
             yield from (part[1:] if partial else part)
 
 
-def _tail_readings(f: Path, *, _source: _Source | None = None) -> list[dict]:
+def _codex_sample(e, out: list, *, token_only=False) -> bool:
+    """Append usable windows, returning False once for a damaged record (also used by the UI)."""
     from .usage import _ts
+    payload = e.get("payload") if isinstance(e, dict) else None
+    if not isinstance(payload, dict):
+        return False
+    rl = payload.get("rate_limits")
+    if rl is None:                     # token_count without a quota snapshot
+        return True
+    if not isinstance(rl, dict) or not isinstance(e.get("timestamp"), str):
+        return False
+    if token_only and payload.get("type") != "token_count":
+        return True
+    try:
+        t = _ts(e["timestamp"])
+    except (OverflowError, OSError):
+        return False
+    if t is None:
+        return False
+    valid = True
+    for win in ("primary", "secondary"):
+        w = rl.get(win)
+        if w is None:                  # this plan may have only one window
+            continue
+        if (not isinstance(w, dict) or not _finite(w.get("used_percent"))
+                or w["used_percent"] < 0               # over 100 is real: the plan is overdrawn
+                or (w.get("resets_at") is not None and not _finite(w["resets_at"]))):
+            valid = False
+            continue
+        out.append({"ts": t, "agent": "codex", "window": win, "used": w["used_percent"] / 100,
+                    "resets_at": w.get("resets_at"), "window_minutes": w.get("window_minutes")})
+    return valid
+
+
+def _tail_readings(f: Path, *, _source: _Source | None = None) -> list[dict]:
     out = []
-
-    def collect(e):
-        payload = e.get("payload") if isinstance(e, dict) else None
-        if not isinstance(payload, dict):
-            return False
-        rl = payload.get("rate_limits")
-        if rl is None:                     # token_count without a quota snapshot
-            return True
-        if not isinstance(rl, dict) or not isinstance(e.get("timestamp"), str):
-            return False
-        try:
-            t = _ts(e["timestamp"])
-        except (OverflowError, OSError):
-            return False
-        if t is None:
-            return False
-        valid = True
-        for win in ("primary", "secondary"):
-            w = rl.get(win)
-            if w is None:                  # this plan may have only one window
-                continue
-            if (not isinstance(w, dict) or not _finite(w.get("used_percent"))
-                    or (w.get("resets_at") is not None and not _finite(w["resets_at"]))):
-                valid = False
-                continue
-            out.append({"ts": t, "agent": "codex", "window": win, "used": w["used_percent"] / 100,
-                        "resets_at": w.get("resets_at"), "window_minutes": w.get("window_minutes")})
-        return valid
-
-    bad = collect_lines((line for line in _sample_lines(f) if '"rate_limits"' in line), collect)
+    bad = collect_lines((line for line in _sample_lines(f) if '"rate_limits"' in line),
+                        lambda e: _codex_sample(e, out))
     if _source is not None:
         _source.bad_lines = bad
     return out
