@@ -170,9 +170,26 @@ attempted, even if it failed. JSON uses `source: "session"`, `group: "active"` a
 `incomplete_sessions` names tools with unreadable sessions, including compressed Codex or DeepSeek
 logs without Python's built-in zstd decoder. Other results remain visible.
 
-`ccx now --all` lists every item beyond the 1,200-character preview. `ccx now --json` returns all items
-with their group and evidence (board messages have no run evidence). No model, network or read receipts.
-Tested offline with synthetic projects.
+Only the GitHub source uses the network. For this project's GitHub.com origin (or sole remote),
+`gh pr list` fetches up to 100 open PRs, then up to 30 merged in the last seven days. Each call has a
+four-second timeout. Only `--all` and `--json` show merged PRs. Among open PRs, failing CI goes to
+**Stuck or failed**. Ready PRs with passing CI or no checks (`facts.ci: "none"`) go to **Delivered,
+awaiting acceptance**. Other drafts and PRs with pending checks go to **Running**.
+
+A PR links to local work when its body says `Fixes #N` or `Refs #N` for an issue the item names, or its
+branch contains a run or queue ID. Even `release/q1-report` links to queue item `q1`. “External, not
+linked” means no explicit reference matched. Similar titles never count.
+
+The top-level JSON field `github` reports `live` for fresh results, `cached` for a hub cache hit, or
+`not applicable` when no GitHub remote can be identified. Three states add one to `incomplete`:
+`limited` when the open-PR limit (100) is reached or the merged query fails (open PRs stay visible). The merged list is capped at 30 by design, the most recently created first (GitHub search has no sort by merge time); that does not count as incomplete, and `github_merged_capped: true` says older merges may be missing, `stale` when
+showing a previous snapshot after a failed refresh or an expired snapshot offline, and `unavailable`
+when no snapshot can be shown. `--offline` reads only the cache. `--refresh` bypasses the five-minute
+cache, including the wait before retrying a failed request.
+
+`ccx now --all` lists every item beyond the 1,200-character preview. `ccx now --json` returns all items (merged PRs within the cap above)
+with their group and evidence (board messages have no run evidence). No model or read receipts.
+Tested offline with synthetic projects and a fake `gh`; the two `gh pr list` queries were also run read-only against a real repository with gh 2.106.1 (2026-12-19).
 
 A damaged record in the shared hub can mark every project's card incomplete, while a custom `CHECKPOINT_ROOT`
 or a subfolder's `.ccx/queue` can hide checkpoint tasks without warning.

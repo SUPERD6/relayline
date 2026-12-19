@@ -109,7 +109,7 @@ def cmd_notify(a) -> int:
 def cmd_now(a) -> int:
     import json
     from .. import now
-    card = now.collect(paths(), Path.cwd())
+    card = now.collect(paths(), Path.cwd(), offline=a.offline, refresh=a.refresh)
     if a.json:
         print(json.dumps(card, indent=2))  # escape even a lone surrogate in an agent's text
     else:
@@ -126,6 +126,9 @@ def register(sub) -> None:
     n = sub.add_parser("now", help="experimental: show open work in this project, read-only")
     n.add_argument("--all", action="store_true", help="show every item without the short card's length limit")
     n.add_argument("--json", action="store_true", help="print all items as JSON")
+    network = n.add_mutually_exclusive_group()
+    network.add_argument("--offline", action="store_true", help="use only cached GitHub PRs, never start gh")
+    network.add_argument("--refresh", action="store_true", help="refresh GitHub PRs before the five-minute cache expires")
     n.set_defaults(fn=cmd_now)
     u = sub.add_parser("ui", help="a live page on this machine: who works on what across projects, what waits "
                        "for you, quota, this month's spend; buttons run ccx commands after a second click")
