@@ -403,6 +403,20 @@ class TestRunAndResume(DispatchEnv):
         self.refused(self.run_it(argv, gid), gid, "changed")
         self.assertEqual((self.asked("beta"), self.asked("gamma")), (0, 0))
 
+    def test_resume_a_run_whose_ccx_was_killed(self):
+        """What the Resume button is for. `ccx resume` closes that run first; the person saw it closed already."""
+        rid = self.finished()
+        f = self.p.runs / rid / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        f.write_text(json.dumps({**rec, "state": "running", "ccx_pid": 999999}), encoding="utf-8")
+        (self.p.runs / rid / "final.row").unlink(missing_ok=True)
+        rows = self.p.ledger.read_text(encoding="utf-8").splitlines(True)
+        self.p.ledger.write_text("".join(x for x in rows if rid not in x), encoding="utf-8")
+        argv = ["resume", rid, "now inspect beta"]
+        gid = self.issue(argv)
+        self.assertIsNot(self.run_it(argv, gid).get("delegated"), False)
+        self.assertEqual((json.loads(f.read_text(encoding="utf-8"))["state"], self.asked("beta")), ("interrupted", 1))
+
     def test_resume_turned_away_keeps_the_grant(self):
         rid = self.finished()
         argv = ["resume", rid, "now inspect beta"]

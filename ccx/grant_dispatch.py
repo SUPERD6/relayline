@@ -5,7 +5,7 @@ import hashlib
 import math
 from pathlib import Path
 
-from . import grants, ledger, project, queue as wq, workspace
+from . import grants, ledger, project, queue as wq, recover, workspace
 from .commands import workqueue
 from .config import load_config
 from .modes import resolve_mode
@@ -69,6 +69,8 @@ def target(p, op, *, live=False, prev=None):
     if cmd == "run":
         return {"mode": args["effective_mode"]}
     if cmd == "resume":
+        if not live:     # as `ccx resume` does first: a run whose ccx was killed is closed, which changes its record
+            recover.sweep(p)
         rec = ledger.load_run(p, args["run_id"])
         if prev is not None and prev != rec:
             return {"changed_during_resume": True}
