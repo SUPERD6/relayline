@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,7 @@ import secrets
 import subprocess
 import sys
 import time
+import unicodedata
 
 from .config import load_config
 from .grants import VERIFIED
@@ -36,6 +38,7 @@ try {
     ))
     Add-Type -CompilerParameters $compiler -TypeDefinition '
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -57,8 +60,20 @@ public static class Hello {
     [DllImport("user32.dll")]
     static extern bool SetForegroundWindow(IntPtr hwnd);
 
-    static string Wait<T>(IAsyncOperation<T> operation, bool pumpWindow) {
-        while (operation.Status == AsyncStatus.Started) {
+    // Charge PowerShell startup and compilation to the same budget, then use a monotonic clock.
+    static long Deadline(double waitSeconds) {
+        DateTime start = Process.GetCurrentProcess().StartTime.ToUniversalTime();
+        double elapsed = Math.Max(0, (DateTime.UtcNow - start).TotalSeconds);
+        return Stopwatch.GetTimestamp() + (long)((waitSeconds - elapsed) * Stopwatch.Frequency);
+    }
+
+    static string Wait<T>(IAsyncOperation<T> operation, bool pumpWindow, long deadline) {
+        while (true) {
+            if (Stopwatch.GetTimestamp() >= deadline) {
+                operation.Cancel();
+                throw new TimeoutException();
+            }
+            if (operation.Status != AsyncStatus.Started) break;
             if (pumpWindow) Application.DoEvents();
             Thread.Sleep(25);
         }
@@ -67,18 +82,31 @@ public static class Hello {
         return operation.GetResults().ToString();
     }
 
-    public static string Check() {
-        return Wait(UserConsentVerifier.CheckAvailabilityAsync(), false);
+    public static string Check(double waitSeconds) {
+        long deadline = Deadline(waitSeconds);
+        return Wait(UserConsentVerifier.CheckAvailabilityAsync(), false, deadline);
     }
 
-    public static string Verify(string message) {
+    // Windows SDK 10.0.26100.0, winrt/windows.security.credentials.ui.h
+    static readonly Guid ResultIID = new Guid("fd596ffd-2318-558f-9dbe-d21df43764a5");
+
+    static IUserConsentVerifierInterop Factory() {
         Guid interop = typeof(IUserConsentVerifierInterop).GUID;
         IUserConsentVerifierInterop factory;
         RoGetActivationFactory("Windows.Security.Credentials.UI.UserConsentVerifier", ref interop, out factory);
+        if (factory == null || typeof(IAsyncOperation<UserConsentVerificationResult>).GUID != ResultIID)
+            throw new InvalidOperationException("Unexpected Windows Hello interface");
+        return factory;
+    }
 
-        // IAsyncOperation<UserConsentVerificationResult>, Windows SDK windows.security.credentials.ui.h
-        // https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/winrt/windows.security.credentials.ui.h#L242-L243
-        Guid iid = new Guid("fd596ffd-2318-558f-9dbe-d21df43764a5");
+    public static void Compile() {
+        Factory();  // Exercise activation and IID only, without opening a window.
+    }
+
+    public static string Verify(string message, double waitSeconds) {
+        long deadline = Deadline(waitSeconds);
+        IUserConsentVerifierInterop factory = Factory();
+        Guid iid = ResultIID;
         using (Form owner = new Form()) {
             owner.Text = "ccx - Windows Hello";
             owner.StartPosition = FormStartPosition.CenterScreen;
@@ -89,16 +117,17 @@ public static class Hello {
             owner.Activate();
             SetForegroundWindow(owner.Handle);
             IAsyncOperation<UserConsentVerificationResult> operation;
+            if (Stopwatch.GetTimestamp() >= deadline) throw new TimeoutException();
             factory.RequestVerificationForWindowAsync(owner.Handle, message, ref iid, out operation);
-            return Wait(operation, true);
+            return Wait(operation, true, deadline);
         }
     }
 }
 '
     switch -CaseSensitive ($request.mode) {
-        'compile' { $word = 'Compiled' }
-        'check'   { $word = [Hello]::Check() }
-        'verify'  { $word = [Hello]::Verify($request.message) }
+        'compile' { [Hello]::Compile(); $word = 'Compiled' }
+        'check'   { $word = [Hello]::Check($request.wait_s) }
+        'verify'  { $word = [Hello]::Verify($request.message, $request.wait_s) }
         default   { throw 'Unknown mode' }
     }
     [Console]::WriteLine("ccx-hello $($request.nonce) $word")
@@ -119,7 +148,11 @@ def powershell_path() -> str:
 def run_script(mode: str, message: str, *, argv=None, timeout=60.0) -> str:
     """Send data only through stdin. Match one complete response, including its per-call nonce."""
     nonce = secrets.token_hex(16)
-    request = {"mode": mode, "nonce": nonce, "message": message}
+    # Leave time for WinRT to cancel the dialog before the outer process timeout.
+    wait_s = timeout - min(3.0, timeout / 2)
+    if not math.isfinite(timeout) or not 0 < wait_s < timeout:
+        return "error:timeout"
+    request = {"mode": mode, "nonce": nonce, "message": message, "wait_s": wait_s}
     encoded = base64.b64encode(SCRIPT.encode("utf-16-le")).decode("ascii")
     try:
         line = base64.b64encode(json.dumps(request, ensure_ascii=False).encode("utf-8")) + b"\n"
@@ -128,7 +161,9 @@ def run_script(mode: str, message: str, *, argv=None, timeout=60.0) -> str:
         start = time.monotonic()
         # run() kills and waits for its own child on timeout. Include process startup in the final deadline.
         # Pass the environment explicitly so Windows preserves empty values instead of unsetting them.
-        result = subprocess.run(cmd, input=line, capture_output=True, timeout=timeout, env=os.environ.copy())
+        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        result = subprocess.run(cmd, input=line, capture_output=True, timeout=timeout, env=os.environ.copy(),
+                                creationflags=flags)
     except subprocess.TimeoutExpired:
         return "error:timeout"
     except (OSError, ValueError) as exc:
@@ -150,6 +185,8 @@ class HelloVerifier:
 
     def __call__(self, summary: str) -> str:
         if not isinstance(summary, str) or not 0 < len(summary) <= MAX_SUMMARY:
+            return "error:summary"
+        if any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} for ch in summary):
             return "error:summary"
         word = run_script("verify", summary, argv=self.argv, timeout=self.timeout)
         if word == "Verified":

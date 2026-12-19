@@ -19,18 +19,23 @@ Unknown kinds are refused. A recorded grant cannot be upgraded.
 
 ## Person check (Windows Hello)
 
-**Experimental, off by default.** No grant flow or dashboard button calls this verifier yet. The prompt has
-not been tried on a real machine yet. Set `hello_verifier = true` under `[security]` only after testing it locally.
+**Experimental, off by default.** Desktop verification requires Windows 11 build 22000 or later. No grant flow
+or dashboard button calls this verifier yet. The prompt has not been tried on a real machine yet.
 
 1. Run `python -m ccx.hello check` to see the switch and system availability separately. It never prompts.
 2. If available, run `python -m ccx.hello try` yourself. It asks once, records nothing and approves no grant.
-   PIN, fingerprint and face all count. The person accepted face recognition even though it shows presence
-   more clearly than intent. Future dashboard prompts should follow an explicit click.
+3. A terminal launch can bring the prompt to the foreground. A background service such as the planned dashboard
+   usually cannot because of the [Windows foreground lock](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow).
+   Before setting `hello_verifier = true` under `[security]`, also test the prompt through the dashboard's launch path.
 
-Desktop verification requires Windows 11 build 22000 or later. The verifier tries to bring its own window to the
-foreground so the prompt does not open behind other windows. Starting the call proves nothing. Only a completed
-`Verified` result counts. The PowerShell script is fixed and receives the summary as data on stdin. A malformed,
-extra, mismatched or late reply fails.
+PIN, fingerprint and face all count as consent. The dashboard will prompt only after a click to avoid unsolicited
+prompts. A click cannot identify who clicked. A desktop AI could start the prompt and a glance could pass facial
+recognition. The maintainer accepts that a face match shows presence more clearly than intent.
+
+The fixed PowerShell script receives the summary as data on stdin. An empty summary, one over 512 characters or
+one containing hidden or control characters fails with `error:summary` before any prompt. Starting the call proves
+nothing. Only a completed `Verified` result counts. The script cancels a pending prompt at its deadline.
+Malformed, extra, mismatched or late replies fail.
 
 ## Command line
 
