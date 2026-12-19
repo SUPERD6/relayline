@@ -77,8 +77,9 @@
    - 实验性 Rust 读取器（#1415）默认关闭。在 `rs/` 下运行 `cargo build --release --locked` 后，用 `ccx config set`
      将 `usage.rust_reader_path` 设为可信的 `ccx-rollouts` 可执行文件的绝对路径，再将 `usage.rust_reader` 设为 `on`。
      路径留空只找安装包内的程序，当前安装包还没附带它。仍需带 zstd 的 Node 22.15+ 或 Python 3.14+ 做后备。
-     Rust 遇到有歧义的 JSON 或时间、截断的帧、资源限制等会回 `defer`。Python 用原路线重读这些文件，回复出错或
-     中断时也会重读尚未确认的文件，缓存仍由 Python 按原格式写入。`CCX_ZSTD_DECODER=none` 同时关闭两种读取方式。
+     Rust 只对完整读通的文件给结果；其余（损坏、超限、JSON 或时间有歧义）回 `defer`，由 Python 用原路线重读并给出
+     原因。回复出错或中断时尚未确认的文件、相对路径也走原路线。缓存仍由 Python 按原格式写入。Node 启动不了时，
+     完好的文件仍能由 Rust 读出。`CCX_ZSTD_DECODER=none` 同时关闭两种读取方式。
    - `iter_rollouts(paths, needles)` 对每个 `rollout-*.jsonl.zst` 按顺序交回一个结果，只含带 needle 的行；状态是 `ok`、
      `partial` 或 `fail`，并带原因码。它是生成器：调用方提前停下就关掉它，`finally` 会结束自己起的那棵 Node 进程树
      （`runners.kill_tree`）。

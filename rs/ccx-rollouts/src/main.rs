@@ -1,8 +1,9 @@
 //! fold v1: read one JSON object (v=1, files=[paths], optional threads,
 //! max_line, file_timeout_ms, out_limit). Write LF-delimited JSON: hello,
 //! one {i,status,why,events,quota} per file in order, then {done:count}.
-//! Only ok/partial/fail describe a cache record. defer asks the caller to
-//! use its normal decoder. Diagnostics never include input or paths.
+//! status is "ok" (read in full; events and quota are the cache record) or
+//! "defer": the caller uses its normal decoder, which also names the damage.
+//! Diagnostics never include input or paths.
 mod decode;
 mod folder;
 mod json;
@@ -15,12 +16,8 @@ use std::sync::mpsc::sync_channel;
 use std::thread;
 use std::time::Duration;
 
-#[derive(Debug)]
-enum Problem {
-    Fail(&'static str),
-    Defer(&'static str),
-}
-type Checked<T> = Result<T, Problem>;
+/// The error is why the file is deferred.
+type Checked<T> = Result<T, &'static str>;
 
 #[derive(Clone, Copy)]
 struct Limits {
@@ -97,7 +94,7 @@ fn fold(req: Request, mut out: impl Write) -> io::Result<()> {
             thread::Builder::new().spawn_scoped(scope, move || {
                 for path in paths {
                     let result = std::panic::catch_unwind(|| decode::file(path, req.limits))
-                        .unwrap_or(Err(Problem::Defer("decoder")));
+                        .unwrap_or(Err("decoder"));
                     if tx.send(result).is_err() {
                         break;
                     }
@@ -107,10 +104,8 @@ fn fold(req: Request, mut out: impl Write) -> io::Result<()> {
         for i in 0..n {
             let result = receivers[i % workers].recv().map_err(io::Error::other)?;
             let (status, why, rows) = match result {
-                Ok((rows, false)) => ("ok", "", rows),
-                Ok((rows, true)) => ("partial", "long_needle", rows),
-                Err(Problem::Fail(why)) => ("fail", why, folder::Rows::default()),
-                Err(Problem::Defer(why)) => ("defer", why, folder::Rows::default()),
+                Ok(rows) => ("ok", "", rows),
+                Err(why) => ("defer", why, folder::Rows::default()),
             };
             writeln!(
                 out,

@@ -19,8 +19,6 @@ SHIPPED = Path(__file__).resolve().parent / "_bin" / ("ccx-rollouts.exe" if os.n
 TOTAL_S = zstdlines.Limits().total_s
 _MAX_ROW = (8 << 20) + 4096          # Rust caps the two arrays together at 8 MiB
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_.:?-]{0,256}")
-_REASONS = {"ok": ("",), "partial": ("long_needle", "truncated"),
-            "fail": ("no_meta", "bad_record", "corrupt", "unreadable", "out_limit")}
 
 
 def _reader() -> tuple[bool, Path | None]:
@@ -86,11 +84,10 @@ def _record(row: dict, index: int) -> dict | None:
                 or row.get("events", []) != [] or row.get("quota", []) != []):
             raise ValueError("invalid defer")
         return None
-    if set(row) != {"status", "why", "events", "quota"} or why not in _REASONS[status]:
+    if set(row) != {"status", "why", "events", "quota"} or status != "ok" or why != "":
         raise ValueError("invalid status or fields")
     events, quota = row["events"], row["quota"]
     if (not isinstance(events, list) or not isinstance(quota, list)
-            or (status == "fail" and (events or quota))
             or not all(isinstance(x, list) for group in (events, quota) for x in group)
             or not _well_formed(row)
             or any(not e[1] or not e[3] or any(s is not None and not _IDENTIFIER.fullmatch(s) for s in e[1:4])
@@ -108,7 +105,7 @@ def read(argv: list[str], files: list[Path]) -> Iterator[dict | None]:
     if not argv or not Path(argv[0]).is_absolute():
         return
     limits = zstdlines.Limits()
-    request = json.dumps({"v": 1, "files": [str(p.absolute()) for p in files], "max_line": limits.max_line,
+    request = json.dumps({"v": 1, "files": [str(p) for p in files], "max_line": limits.max_line,
                           "file_timeout_ms": int(limits.file_s * 1000), "out_limit": limits.out_bytes}).encode("ascii")
     deadline = time.monotonic() + TOTAL_S
     try:
@@ -128,7 +125,7 @@ def read(argv: list[str], files: list[Path]) -> Iterator[dict | None]:
     def end_tree() -> None:
         if job:
             runners._tree_job_end(job)
-        if proc.poll() is None:
+        if proc.returncode is None:          # not reaped: the pid, and on POSIX its group, are still ours even if it exited
             runners.kill_tree(proc.pid)
             with contextlib.suppress(OSError):
                 proc.kill()

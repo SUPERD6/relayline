@@ -173,7 +173,8 @@ def _records(files: list[Path]) -> Iterator[tuple[Path, dict]]:
     from . import rustfold
     argv = rustfold.program()
     pos = 0
-    if argv and zstdlines.decoder_available() != "none":
+    # a relative path: the Node route starts in the home folder, so it stays with that route
+    if argv and zstdlines.decoder_available() != "none" and all(f.is_absolute() for f in files):
         batch = zstdlines.Limits().batch
         with contextlib.closing(rustfold.read(argv, files)) as answers:
             for rec in answers:

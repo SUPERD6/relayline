@@ -1,6 +1,8 @@
 """#1415 step 4: `ccx-rollouts fold` reads compressed Codex session files and adds up what ccx/rolloutcache.py keeps of
 them; ccx/rustfold.py runs it. Off by default. The rule the tests are about: for every file the Rust program either
 gives exactly the record the Python code gives, or says `defer`, and then the Python code reads that file as before.
+It answers only for a file it read in full ("ok"): the two older routes do not agree with each other on what to call a
+damaged or over-long file, so there is no one answer to match.
 A different answer is never acceptable; a defer only costs time.
 
 The files here are made up. The tests that need the program build it (see tests/test_rust_workspace_1415.py: skipped
@@ -19,7 +21,7 @@ import pytest
 
 from ccx import rolloutcache, usage, zstdlines
 from test_rust_workspace_1415 import cargo  # noqa: F401  (a fixture)
-from test_zstd_rollouts_904 import FIXTURE, PLAIN, raw_zstd
+from test_zstd_rollouts_904 import FIXTURE, PLAIN, raw_zstd, route  # noqa: F401  (route is a fixture)
 
 SID = "00000000-0000-4000-8000-000000000001"
 LIMITS = zstdlines.Limits()
@@ -186,6 +188,7 @@ def _compare(exe, files) -> dict[str, str]:
     """name -> "same" or the defer reason; a different record fails the test."""
     out = {}
     for (name, path, plain), got in zip(files, ask(exe, [p for _, p, _ in files])):
+        assert got["status"] in ("ok", "defer"), name
         if got["status"] == "defer":
             assert got["why"], name
             out[name] = got["why"]
@@ -198,7 +201,8 @@ def _compare(exe, files) -> dict[str, str]:
 # ------------------------------------------------------------------------------------------- the program's answers
 def test_ordinary_sessions_are_answered_and_equal(exe, tmp_path):
     got = _compare(exe, _files(tmp_path, ORDINARY))
-    assert {k: v for k, v in got.items() if v != "same"} == {}
+    # a session file without its first record holds no usage; what to call it is left to Python
+    assert {k: v for k, v in got.items() if v != "same"} == dict.fromkeys(("empty", "no meta", "nothing of interest"), "no_meta")
 
 
 def test_odd_sessions_are_equal_or_deferred(exe, tmp_path):
@@ -227,44 +231,63 @@ def test_the_answer_does_not_depend_on_the_number_of_threads(exe, tmp_path):
     assert ask(exe, paths, threads=1) == ask(exe, paths, threads=8)
 
 
-def test_damage_is_named_as_the_other_routes_name_it(exe, tmp_path):
-    """Cut, corrupt and missing files: the same status and reason as zstdlines gives. For a cut file the program may
-    defer, because how much of it a decoder still hands out differs between decoders."""
+def test_damage_is_left_to_the_other_routes(exe, tmp_path):
     def w(name, data):
         (tmp_path / name).write_bytes(data)
         return tmp_path / name
-    good = w("good.zst", FIXTURE)
-    rows = ask(exe, [w("text.zst", b"plain text, not zstd"), tmp_path / "missing.zst", w("tail.zst", FIXTURE + b"junk!"),
-                     good, w("two.zst", FIXTURE + FIXTURE), w("cut.zst", FIXTURE[:200])])
-    assert [(r["status"], r["why"]) for r in rows[:3]] == [("fail", "corrupt"), ("fail", "unreadable"),
-                                                           ("fail", "corrupt")]
-    assert exact(rows[3]) == exact(python_record(good, PLAIN))
-    assert exact(rows[4]) == exact(python_record(good, PLAIN + PLAIN))
-    assert rows[5]["status"] == "defer" or (rows[5]["status"], rows[5]["why"]) == ("partial", "truncated")
+    good, two = w("good.zst", FIXTURE), w("two.zst", FIXTURE + FIXTURE)
+    frame = bytes.fromhex("28b52ffd240319000061620a3a098675")                 # "ab\n" with its checksum
+    bad = [w("text.zst", b"plain text, not zstd"), tmp_path / "missing.zst", w("tail.zst", FIXTURE + b"junk!"),
+           w("cut.zst", FIXTURE[:200]), w("empty.zst", b""), tmp_path,
+           w("sum.zst", FIXTURE + frame[:-1] + bytes([frame[-1] ^ 255])),
+           w("size.zst", FIXTURE + bytes.fromhex("28b52ffd2001010000"))]      # says 1 byte, holds none
+    rows = ask(exe, [good, two, w("sum-ok.zst", FIXTURE + frame), *bad])
+    assert [r["status"] for r in rows] == ["ok"] * 3 + ["defer"] * len(bad)
+    assert exact(rows[0]) == exact(rows[2]) == exact(python_record(good, PLAIN))
+    assert exact(rows[1]) == exact(python_record(two, PLAIN + PLAIN))
 
 
-def test_a_wrong_checksum_is_corrupt(exe, tmp_path):
-    frame = bytearray(bytes.fromhex("28b52ffd240319000061620a3a098675"))      # "ab\n" with its checksum
-    ok, bad = tmp_path / "ok.zst", tmp_path / "bad.zst"
-    ok.write_bytes(frame)
-    frame[-1] ^= 255
-    bad.write_bytes(frame)
-    a, b = ask(exe, [ok, bad])
-    assert (a["status"], a["why"]) == ("fail", "no_meta") and (b["status"], b["why"]) == ("fail", "corrupt")
+def test_damaged_files_are_equal_or_deferred_against_a_real_decoder(exe, route, tmp_path):  # noqa: F811
+    """One to three bytes of a real compressed session changed, cut or added, read by the program and by the route
+    ccx uses today. Whatever the program answers is what that route makes of the same file."""
+    rng, files = random.Random(1422), []
+    for n in range(300):
+        data = bytearray(FIXTURE * rng.choice((1, 1, 2)))
+        for _ in range(rng.randint(1, 3)):
+            at = rng.choice((rng.randrange(len(data)), rng.randrange(min(12, len(data)))))
+            how = rng.randrange(4)
+            if how == 0:
+                data[at] = rng.randrange(256)
+            elif how == 1:
+                data[at] ^= 1 << rng.randrange(8)
+            elif how == 2:
+                del data[max(at, 1):]
+            else:
+                data[at:at] = rng.randbytes(rng.randint(1, 9))
+        files.append(tmp_path / f"rollout-{n:03}.jsonl.zst")
+        files[-1].write_bytes(data)
+    for name, data in (("size", FIXTURE + bytes.fromhex("28b52ffd2001010000")), ("good", FIXTURE)):
+        files.append(tmp_path / f"rollout-{name}.jsonl.zst")
+        files[-1].write_bytes(data)
+    old = [rolloutcache._fold(r) for r in zstdlines.iter_rollouts(files, rolloutcache.NEEDLES, decoder=route)]
+    new = ask(exe, files)
+    assert old[-1]["status"] == new[-1]["status"] == "ok"
+    wrong = [(f.name, n, o) for f, n, o in zip(files, new, old) if n["status"] != "defer" and exact(n) != exact(o)]
+    assert wrong == []
 
 
 def test_limits_are_kept(exe, tmp_path):
-    """An over-long line is judged by its first 4 KB (zstdlines.HEAD_BYTES); too much to keep is out_limit."""
-    def rows(text, **over):
+    """An over-long line without a needle in its first 4 KB is skipped, as zstdlines does; one with a needle there, and
+    too much to keep, are left to the other routes."""
+    def status(text, **over):
         p = tmp_path / "x.jsonl.zst"
         p.write_bytes(raw_zstd(text.encode()))
-        return ask(exe, [p], **over)[0]
+        return ask(exe, [p], **over)[0]["status"]
     base = meta() + "\n" + count(tok(4, 1, 1)) + "\n"
     late = base + json.dumps({"pad": "x" * 9000, "token_count": 1})
     early = base + json.dumps({"token_count": 1, "pad": "x" * 9000})
-    assert (rows(late, max_line=5000)["status"], rows(early, max_line=5000)["why"]) == ("ok", "long_needle")
-    assert rows(early, max_line=5000)["status"] == "partial"
-    assert (rows(base, out_limit=10)["status"], rows(base, out_limit=10)["why"]) == ("fail", "out_limit")
+    assert (status(late, max_line=5000), status(early, max_line=5000)) == ("ok", "defer")
+    assert (status(base), status(base, out_limit=10)) == ("ok", "defer")
 
 
 def test_wrong_requests_are_refused(exe):
@@ -301,6 +324,7 @@ for i, f in enumerate(req["files"]):
     if mode == "defer": say({{"i": i, "status": "defer", "why": "test"}}); continue
     row = {{"i": i, "status": "ok", "why": "", "events": [[1.5, "s", None, "from-rust", 1, 2, 3]], "quota": []}}
     if mode == "shape": row["events"] = [[1.5, 7]]
+    if mode == "verdict": row |= {{"status": "fail", "why": "corrupt", "events": []}}
     say(row)
 say({{"done": len(req["files"])}})
 '''
@@ -353,13 +377,51 @@ def test_without_a_usable_answer_every_file_is_read_the_old_way(fake, mode):
     assert models == ["from-python"] * 4 and old == fake.files
 
 
-@pytest.mark.parametrize("mode", ["dies", "garbage", "order", "shape"])
+@pytest.mark.parametrize("mode", ["dies", "garbage", "order", "shape", "verdict"])
 def test_what_is_wrong_is_read_again_the_old_way_and_nothing_is_lost(fake, mode):
     models, old = fake(mode)
     assert set(models) <= {"from-rust", "from-python"} and len(models) == 4
     assert models.count("from-python") == len(old) >= 1
     if mode in ("dies", "garbage"):
         assert models == ["from-rust"] + ["from-python"] * 3
+
+
+def test_relative_paths_are_read_the_old_way(tmp_path, monkeypatch):
+    """The Node route starts in the home folder, so a relative path means another file there."""
+    from ccx import rustfold
+    monkeypatch.setattr(rustfold, "program", lambda: [sys.executable])
+    monkeypatch.setattr(rustfold, "read", lambda *a: pytest.fail("the program was asked"))
+    monkeypatch.setattr(rolloutcache, "_legacy", lambda files: ((f, {"why": "old"}) for f in files))
+    monkeypatch.setattr(zstdlines, "decoder_available", lambda: "node")
+    files = [Path("rollout-0.jsonl.zst"), tmp_path / "rollout-1.jsonl.zst"]
+    assert [f for f, _ in rolloutcache._records(files)] == files
+
+
+def test_a_node_that_is_not_there_is_still_reported(exe, tmp_path, monkeypatch):
+    """CCX_NODE names a missing program: what the Rust reader cannot answer keeps the reason the person needs."""
+    from ccx import rustfold
+    monkeypatch.setenv("CCX_NODE", str(tmp_path / "no-such-node.exe"))
+    monkeypatch.setattr(zstdlines, "decoder_available", lambda: "node")
+    monkeypatch.setattr(rustfold, "program", lambda: [str(exe)])
+    good, empty = tmp_path / "good.jsonl.zst", tmp_path / "empty.jsonl.zst"
+    good.write_bytes(FIXTURE)
+    empty.write_bytes(b"")
+    got = dict(rolloutcache._records([good, empty]))
+    assert (got[good]["status"], got[empty]["why"]) == ("ok", "no_decoder")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a process group is POSIX")
+def test_a_child_left_behind_is_ended(tmp_path, monkeypatch):
+    """The program exits at once; its child holds the output open and keeps writing."""
+    from ccx import rustfold
+    beat, prog = tmp_path / "beat", tmp_path / "prog.py"
+    child = f"import time\nwhile True: open({str(beat)!r}, 'a').write('x'); time.sleep(0.05)"
+    prog.write_text(f"import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', {child!r}])", encoding="utf-8")
+    monkeypatch.setattr(rustfold, "TOTAL_S", 3)
+    assert list(rustfold.read([sys.executable, str(prog)], [tmp_path / "x"])) == []
+    size = beat.stat().st_size
+    time.sleep(0.5)
+    assert beat.stat().st_size == size > 0
 
 
 def test_a_program_that_hangs_is_ended_in_time(fake, monkeypatch):

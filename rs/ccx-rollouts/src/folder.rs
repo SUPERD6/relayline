@@ -1,9 +1,6 @@
 //! The subset of usage.RolloutFolder that does not need Python conversions.
+use crate::Checked;
 use crate::json::{self, Value};
-use crate::{
-    Checked,
-    Problem::{Defer, Fail},
-};
 use std::fmt::Write;
 
 // .get on a record, or on a nested field Python reads as (value or {}).
@@ -11,20 +8,20 @@ fn get<'a>(obj: &'a Value, key: &str) -> Checked<&'a Value> {
     match obj {
         Value::Object(map) => Ok(map.get(key).unwrap_or(&Value::Null)),
         v if v.empty() => Ok(&Value::Null),
-        _ => Err(Fail("bad_record")),
+        _ => Err("bad_record"),
     }
 }
 
 // Only short identifiers go on stdout. In particular, never substitute the
 // filename for a missing session id. These characters need no JSON escaping.
 fn identifier(v: &Value) -> Checked<String> {
-    let s = v.text().ok_or(Defer("identifier"))?;
+    let s = v.text().ok_or("identifier")?;
     if s.len() > 256
         || !s
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_.:-?".contains(&c))
     {
-        return Err(Defer("identifier"));
+        return Err("identifier");
     }
     Ok(format!("\"{s}\""))
 }
@@ -33,10 +30,7 @@ fn time(v: &Value) -> Checked<Option<f64>> {
     if v.empty() {
         return Ok(None);
     }
-    v.text()
-        .and_then(timestamp)
-        .map(Some)
-        .ok_or(Defer("timestamp"))
+    v.text().and_then(timestamp).map(Some).ok_or("timestamp")
 }
 
 // Extended ISO only, with an explicit zone. Compute a single integer count
@@ -133,7 +127,7 @@ fn tokens(v: &Value) -> Checked<Tokens> {
     {
         let n = get(v, k)?;
         if !n.empty() {
-            result[i] = n.integer().ok_or(Defer("conversion"))?;
+            result[i] = n.integer().ok_or("conversion")?;
         }
     }
     Ok(result)
@@ -143,7 +137,7 @@ fn number(v: &Value) -> Checked<&str> {
     match v {
         Value::Null => Ok("null"),
         Value::Number(n) => Ok(n),
-        _ => Err(Defer("quota")),
+        _ => Err("quota"),
     }
 }
 
@@ -179,9 +173,9 @@ impl Folder {
     }
 
     pub fn feed(&mut self, line: &str) -> Checked<()> {
-        let e = json::parse(line).ok_or(Defer("json"))?;
+        let e = json::parse(line).ok_or("json")?;
         if !matches!(e, Value::Object(_)) {
-            return Err(Fail("bad_record"));
+            return Err("bad_record");
         }
         let t = time(get(&e, "timestamp")?)?;
         let pl = get(&e, "payload")?;
@@ -192,7 +186,7 @@ impl Folder {
                     self.sid = Some(identifier(id)?);
                 }
                 if self.sid.is_none() {
-                    return Err(Defer("identifier"));
+                    return Err("identifier");
                 }
                 self.start = time(get(pl, "timestamp")?)?.filter(|&t| t != 0.0).or(t);
                 let source = get(pl, "source")?;
@@ -218,7 +212,7 @@ impl Folder {
         }
         // Bound the expanded record too: one long id could be repeated in every event.
         if self.rows.events.len() + self.rows.quota.len() > 8 << 20 {
-            return Err(Defer("record_size"));
+            return Err("record_size");
         }
         Ok(())
     }
@@ -255,9 +249,9 @@ impl Folder {
             }
             let mut cur = base;
             for i in 0..3 {
-                cur[i] = base[i].checked_add(lt[i]).ok_or(Defer("overflow"))?;
+                cur[i] = base[i].checked_add(lt[i]).ok_or("overflow")?;
                 if cur[i].unsigned_abs() >= 1 << 53 {
-                    return Err(Defer("overflow"));
+                    return Err("overflow");
                 }
             }
             cur
@@ -291,10 +285,10 @@ impl Folder {
 
     pub fn finish(self) -> Checked<Rows> {
         if self.sid.is_none() {
-            return Err(Fail("no_meta"));
+            return Err("no_meta");
         }
         if self.needs_filename {
-            return Err(Defer("identifier"));
+            return Err("identifier");
         }
         Ok(self.rows)
     }

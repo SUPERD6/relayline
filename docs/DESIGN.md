@@ -104,9 +104,11 @@ mechanism; the content stays on their own machine.
    - The experimental Rust reader (#1415) is off by default. Build with `cargo build --release --locked` in `rs/`,
      set `usage.rust_reader_path` to the absolute path of the trusted `ccx-rollouts` executable and set
      `usage.rust_reader` to `on` with `ccx config set`. An empty path selects only the packaged binary, which is
-     not shipped yet. Keep Node 22.15+ with zstd or Python 3.14+ available. Python writes the same cache and uses
-     that fallback for each `defer` (e.g. ambiguous JSON or time, a cut frame, a resource limit) and any remaining
-     files after an invalid or interrupted reply. `CCX_ZSTD_DECODER=none` disables both readers.
+     not shipped yet. Keep Node 22.15+ with zstd or Python 3.14+ available. The Rust program
+     answers only for a file it read in full; for the rest (damaged, over a limit, ambiguous JSON or time) it says
+     `defer`, and Python uses that fallback, which also names the damage. So it does for any remaining files after an
+     invalid or interrupted reply, and for relative paths. Python writes the same cache. With a Node that does not
+     start, intact files are still read by the Rust program. `CCX_ZSTD_DECODER=none` disables both readers.
    - `iter_rollouts(paths, needles)` hands back one result per `rollout-*.jsonl.zst`, in order, holding only the lines
      that contain a needle; each status is `ok`, `partial` or `fail` with a reason. It is a generator: a caller that
      stops early closes it, and the `finally` ends the Node process tree it started (`runners.kill_tree`).
