@@ -170,9 +170,16 @@ attempted, even if it failed. JSON uses `source: "session"`, `group: "active"` a
 `incomplete_sessions` names tools with unreadable sessions, including compressed Codex or DeepSeek
 logs without Python's built-in zstd decoder. Other results remain visible.
 
+Only the GitHub source uses the network. For this project's GitHub.com origin (or sole remote), one
+`gh pr list` call with a four-second timeout reads open PRs and their CI and review status. `--all` and
+`--json` also show PRs merged in the last seven days. Links require `Fixes #N` or `Refs #N` in the body
+matching a local issue reference, or a run or queue ID in the branch. `--offline` only reads the hub
+cache, even if stale. `--refresh` bypasses its five-minute lifetime. An unavailable source or a result
+at the 100-PR limit adds one to `incomplete` without hiding local work.
+
 `ccx now --all` lists every item beyond the 1,200-character preview. `ccx now --json` returns all items
-with their group and evidence (board messages have no run evidence). No model, network or read receipts.
-Tested offline with synthetic projects.
+with their group and evidence (board messages have no run evidence). No model or read receipts.
+Tested offline with synthetic projects and a fake `gh`.
 
 A damaged record in the shared hub can mark every project's card incomplete, while a custom `CHECKPOINT_ROOT`
 or a subfolder's `.ccx/queue` can hide checkpoint tasks without warning.
