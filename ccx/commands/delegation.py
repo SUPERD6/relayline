@@ -418,12 +418,13 @@ def _tops_from(text: str) -> list[Path]:
 def plain_l0(p, cfg, cwd) -> dict | None:
     """The autonomy info of a run that named no project and no --autonomy, when its level is L0; else None. The
     catalog entry is the first one found for the folder, its project root, its git top or its main checkout; the
-    .ccx/autonomy.toml of each of those counts, the strictest wins (a project file only ever lowers the level)."""
+    .ccx/autonomy.toml of each of those counts, the strictest wins (a project file only ever lowers the level). An L0
+    set for a folder around this one counts too, although its queue and memory are not used here (#1425)."""
     from .. import autonomy, project
     start = Path(cwd).resolve()                # an absolute path: a relative --cwd is never taken for a project name
-    found = project.find_root(start)
+    found, tops = project.find_root(start), _git_tops(start)
     cands, seen = [], set()
-    for c in ([found] if found else []) + [start] + _git_tops(start):
+    for c in ([found] if found else []) + [start] + tops:
         k = os.path.normcase(str(c))
         if k not in seen:
             seen.add(k)
@@ -443,6 +444,31 @@ def plain_l0(p, cfg, cwd) -> dict | None:
         info = autonomy.level_for({"name": name, "path": str(c)}, p, cfg)
         if info["level"] == "L0":
             return info
+    return _l0_around(p, [start, *tops], seen)
+
+
+def _l0_around(p, inside: list[Path], seen: set[str]) -> dict | None:
+    """The L0 that a folder around these sets itself, in its .ccx/autonomy.toml or as a project of the catalog. The
+    default level is no such setting (level_for gets an empty config here): the project inside may have been given a
+    level of its own."""
+    from .. import autonomy, projects
+
+    def key(x) -> str:
+        return os.path.normcase(os.path.normpath(x))
+    around: dict[str, Path] = {}
+    for d in dict.fromkeys(d for c in inside for d in c.parents):
+        # a linked worktree: its main checkout too
+        for x in [d, *(_git_tops(d) if os.path.isfile(d / ".git") else [])]:
+            around.setdefault(key(x), x)
+    for k, d in around.items():
+        info = autonomy.level_for({"name": None, "path": str(d)}, p, {}) if k not in seen else {}
+        if info.get("level") == "L0":
+            return info
+    for e in projects.load(p).get("projects") or []:
+        if any(key(x) in around for x in [e["path"], *(e.get("also_at") or [])]):
+            info = autonomy.level_for({"name": e["name"], "path": None}, p, {})
+            if info["level"] == "L0":
+                return info
     return None
 
 

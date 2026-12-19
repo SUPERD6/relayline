@@ -12,6 +12,7 @@ OTHER agent added since its last look, so the project is never re-read from scra
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -69,25 +70,26 @@ class ProjectPaths:
 
 
 def find_root(start: Path | None = None) -> Path | None:
-    """Nearest folder with .ccx/context.md, stopping at the repo top (main worktree for worktrees)."""
+    """Nearest folder with .ccx/context.md, stopping at the repo top (main worktree for worktrees): a repository that
+    lies inside another project is not that project (#1425)."""
     cwd = (start or Path.cwd()).resolve()
     try:
-        r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
-                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+        r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+                           cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            stdin=subprocess.DEVNULL, timeout=20)
-        common = Path(r.stdout.strip()) if r.returncode == 0 else None
+        # git before 2.31 prints the unknown --path-format back and answers relative to cwd
+        dirs = [Path(os.path.abspath(cwd / x)) for x in r.stdout.strip().splitlines()[-2:]] if r.returncode == 0 else []
     except (OSError, subprocess.TimeoutExpired):
-        common = None
-    candidates = [cwd, *cwd.parents]
-    if common and common.name == ".git":
-        candidates.append(common.parent)
-    for d in candidates:
+        dirs = []
+    own, common = dirs if len(dirs) == 2 else (None, None)
+    for d in (cwd, *cwd.parents):
         if (d / ".ccx" / "context.md").exists():
             return d
-        if (d / ".git").exists() and not (common and d == common.parent):
-            # stop at the current repo top unless we are in a linked worktree (checked via common dir)
+        if (d / ".git").exists() or d == common:        # the top of a checkout, or a bare repository
             break
-    if common and (common.parent / ".ccx" / "context.md").exists():
+    # Only a linked worktree looks at its main checkout. The folder beside a git dir that lies elsewhere
+    # (git init --separate-git-dir) is not the project.
+    if common and own != common and (common.parent / ".ccx" / "context.md").exists():
         return common.parent
     return None
 
