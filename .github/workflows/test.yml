@@ -149,8 +149,7 @@ jobs:
           "$browser" --version
       - run: python -m pip install pytest
       - run: >-
-          python -m pytest -q -rs tests/test_ui_runs.py tests/test_roles.py tests/test_workbench.py
-          tests/test_ui_agent_mode_1356.py -m CCX_UI_BROWSER --junitxml=ui-browser.xml
+          python -m pytest -q -rs tests -m CCX_UI_BROWSER --maxfail=3 --junitxml=ui-browser.xml
       - name: Check that every browser case ran
         shell: python
         run: |
