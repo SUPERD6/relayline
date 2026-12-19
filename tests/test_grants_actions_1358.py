@@ -577,6 +577,87 @@ class TestHonest(GrantEnv):
         self.assertEqual(self.run_it(argv, gid)[0], 0)
 
 
+class TestSecondReview(GrantEnv):
+    def in_folder(self, root, title):
+        """A finished, unverified piece whose run worked in the project folder itself."""
+        it = wq.add(root, title, title)
+        rid = f"20261030-1200{len(wq.load(root)['order']):02d}-{it['id']}"
+        d = self.p.runs / rid
+        d.mkdir(parents=True)
+        (d / "run.json").write_text(json.dumps({
+            "run_id": rid, "label": f"q:{it['id']}", "cwd": str(root), "mode": "write", "to": "codex", "ok": True,
+            "kind": "ok", "state": "finished", "result": {"status": "done", "summary": "x"}, "attempts": []}),
+            encoding="utf-8")
+        wq.update(root, it["id"], status="unverified", run=rid, agent="codex")
+        return it["id"]
+
+    def test_project_folder_pieces_are_accepted_one_at_a_time(self):
+        """Their content is the whole project folder, which the checks and merges of a batch change."""
+        q1, q2 = self.in_folder(self.work, "first"), self.in_folder(self.work, "second")
+        here = ("--cwd", str(self.work))
+        both = ["q", "accept", q1, q2, *here]
+        gid, before = self.issue(both), self.state()
+        code, out = self.run_it(both, gid)
+        self.assertEqual(code, 2, out)
+        self.assertIn("one at a time", json.dumps(out))
+        self.assertEqual((self.state(), self.row(gid)["state"]), (before, "approved"))
+        for i in (q1, q2):
+            argv = ["q", "accept", i, *here]
+            code, out = self.run_it(argv, self.issue(argv))
+            self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [i]), out)
+
+    def test_done_outside_git(self):
+        away = self.work.parent / "plain"
+        away.mkdir()
+        argv = ["q", "done", self.in_folder(away, "piece"), "--ok", "1", "--cwd", str(away)]
+        code, out = self.run_it(argv, self.issue(argv))
+        self.assertEqual((code, wq.load(away)["items"]["q1"]["status"]), (0, "done"), out)
+
+    def test_a_slow_tree_is_named_and_spends_nothing(self):
+        for name in ("done", "accept", "undo"):
+            with self.subTest(name):
+                argv = self.argv(name)
+                gid, before = self.issue(argv), self.state()
+                with mock.patch.object(workspace, "full_tree", return_value=None), \
+                        mock.patch.object(grant_actions, "TREE_TIMEOUT_S", 0):
+                    got = self.in_process(argv, gid)
+                self.refused(got, gid, "invalid", before)
+                self.assertIn("timed out", got[1]["why"])
+                self.assertEqual(self.row(gid)["state"], "approved")
+
+    def test_verify_when_only_the_grant_ledger_is_locked(self):
+        argv = self.argv("verify")
+        gid, before = self.issue(argv), self.state()
+        with mock.patch.object(grants, "ledger_lock", side_effect=grants.Refused("lock", why="busy")):
+            self.refused(self.in_process(argv, gid), gid, "lock", before)
+        self.assertEqual(self.row(gid)["state"], "approved")
+
+    def test_content_that_changed_while_staging_is_not_committed(self):
+        q1 = self.piece("first", {"a.txt": "a\n"})
+        wt = Path(wq.load(self.work)["items"][q1]["worktree"])
+        (wt / "more.txt").write_text("more\n", encoding="utf-8")
+        head = git(wt, "rev-parse", "HEAD")
+        for approved, why in (({"head": head, "dirty": True, "tree": "0" * 40}, "staged"),
+                              ({"head": head, "dirty": False, "tree": "0" * 40}, "changed")):
+            sha, err = autonomy.commit_sha(wt, "x", ident=True, approved=approved)
+            self.assertIsNone(sha)
+            self.assertIn(why, err)
+            self.assertEqual(git(wt, "rev-parse", "HEAD"), head)
+            git(wt, "reset", "-q")
+
+    def test_a_merge_that_could_not_be_written_down_says_where_it_is(self):
+        argv = self.argv("accept")
+        gid = self.issue(argv)
+        with mock.patch("ccx.verdicts.verify_locked", side_effect=OSError("disk full")), \
+                self.assertRaises(Exception) as failed:                    # the ccx entry point prints it, exit 1
+            cli.main([*argv, "--grant", gid])
+        self.assertEqual(self.row(gid)["state"], "unknown")
+        self.assertIn("accept.txt", git(self.work, "ls-tree", "--name-only", "HEAD").split())
+        said = str(failed.exception)
+        for word in ("disk full", "merged into work", git(self.work, "rev-parse", "HEAD")[:12], "grant was used"):
+            self.assertIn(word, said)
+
+
 def test_reading_a_command_never_swaps_the_output_of_other_threads(capsys):
     """The dashboard answers several requests at once: op_for must not redirect the process-wide streams."""
     from ccx.config import paths
