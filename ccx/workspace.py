@@ -1320,12 +1320,14 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
         pass
 
 
-def full_tree(cwd: Path, timeout: float | None = None, tracked_only: bool = False) -> str | None:
+def full_tree(cwd: Path, timeout: float | None = None, tracked_only: bool = False, *,
+              include_ccx: bool = False) -> str | None:
     """A git tree object of the working tree as it is now, new untracked files included, built in a throwaway index:
     the real index, the files and HEAD stay as they are. Left out: .gitignore'd files, and every `.ccx/` folder (an
     untracked one is absent, a tracked file there keeps its indexed version). None when git can't answer. Used by
     [review] fix_rereview = "focus" (end.json) and by the L2 merge's checked_tree (#1054); undo.json is never touched
     by it. `tracked_only`: the files the index has, as they are on disk now (no untracked file is added).
+    `include_ccx`: match the unrestricted git add -A used to commit a piece, even when .ccx/ isn't ignored.
 
     `timeout` (seconds, for all of its git calls together): each git then runs through _run_tree, so past it the
     whole process tree is ended (on Windows `git.exe` in Git's cmd folder is a launcher and the real git, with any
@@ -1376,7 +1378,9 @@ def full_tree(cwd: Path, timeout: float | None = None, tracked_only: bool = Fals
             return r.returncode, r.stdout.strip()
         # the glob alone: a literal ":(exclude).ccx" makes `git add` exit 1 when .ccx/ is ignored (#1054)
         # `add -u` takes no pathspec: one that matches nothing tracked (an empty index) is an error
-        add = ("-u",) if tracked_only else ("-A", "--", ".", ":(exclude,glob)**/.ccx/**")
+        add = ("-A",) if include_ccx else ("-A", "--", ".", ":(exclude,glob)**/.ccx/**")
+        if tracked_only:
+            add = ("-u",)
         if g("add", *add)[0] != 0:
             return None
         rc, tree = g("write-tree")
@@ -2241,7 +2245,7 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
 
 
 def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
-          expected_snapshot: str | None = None) -> dict:
+          expected_snapshot: str | None = None, check_plan=None, grant_preview: bool = False) -> dict:
     """Put back the files a write run changed. Dry run unless apply. New files are moved aside, not deleted.
     What appeared or changed after the run ended is left as it is and listed (`left_alone`, #833).
     Undoing is not a verdict by itself (people undo to try again, or to split the work); `wrong` says it was.
@@ -2264,9 +2268,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         raise FileNotFoundError(f"run {run_id} has no undo snapshot (read-only run, worktree run, or not a git repo)")
     snap = json.loads(f.read_text(encoding="utf-8"))
     if expected_snapshot is not None:
-        from .grants import content_hash
+        from .grants import Refused, content_hash
         if content_hash({}, snap) != expected_snapshot:
-            raise ValueError("undo snapshot changed after approval")
+            raise Refused("changed", detail="undo snapshot changed after approval")
     repo, base = Path(snap["repo"]), git_base(snap)
     # #1237: no commit at the start and no copy of the tracked files in the snapshot (an older ccx wrote it): there is
     # nothing git can put back from, and the word HEAD may name the run's own first commit by now
@@ -2447,6 +2451,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     if blocked or aside:
         out["warning"] += (f". {_in_the_way(blocked, aside)}; --apply refuses to run until you move it out of the "
                            "repository (for a link or junction, remove only the link, not what it points to)")
+    if check_plan is not None:
+        # The lists are final, but even the no-files --wrong path hasn't recorded a verdict yet.
+        check_plan(out)
     if blind:                                     # #1237: not a failure of git: this snapshot cannot be undone from
         out["git_error"] = (f"{_BLIND}; the lists above are not what --apply would do: it is refused")
     elif git_failed:
@@ -2492,7 +2499,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                    f"then run {again}")
     if blocked or aside:                           # #895, #900: the same, the other way round
         why.append(f"{_in_the_way(blocked, aside)}. {_way_out(again)}")
-    if apply and why:
+    if (apply or grant_preview) and why:
         out["refused"] = "not applied, nothing was changed: " + ". Also: ".join(why)
         return out
     if apply:

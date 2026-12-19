@@ -60,13 +60,27 @@ option they work as before. A grant for dispatch or a recorded yes cannot author
 | `ccx q budget USD` | `budget_up` | Current limit, including whether one exists | Queue |
 
 One grant covers the exact list of named pieces. A merge preflights the entire list before spending it.
-A failed joint check and rollback still count as an attempt. For `q done`, all queue verdicts are written
-under one lock. Run verdicts and parent and dependency updates follow after release.
+If the target changed, even a failed preflight permanently invalidates the grant. An unchanged target that
+cannot land yet leaves the grant available until expiry. Before committing each piece, ccx checks its
+branch and contents, including any files under `.ccx/` that Git would commit. It rereads the queue item
+and runs before landing and again before recording acceptance. A new rejection stands. The piece is
+refused before landing or its merge is rolled back after the joint check. Dependents are skipped.
+Rollback still counts as an attempt. Undo checks its snapshot, file lists and contents again before writing.
+
+Git and previews run outside the grant ledger and queue locks. Merge and undo hold the merge lock.
+`q done` reads working trees before locking the queue, recording a missing tree or non-Git folder explicitly.
+The queue lock cannot prevent a file edit between that read and the claim. Under the lock, ccx rechecks
+the items and runs and writes all queue verdicts together. Run verdicts and parent and dependency
+updates follow after release. Each working tree calculation has a 60-second timeout. A timeout during
+preflight leaves the grant unused.
 
 Do not combine `--grant` with `--all-ready`, `--dry-run`, `--sweep`, `--sample`, `--list`, `--dismiss`,
 `--builtin`, undo preview or `--lower-only`. A grant refusal returns `grant.id`, `grant.refused` and `why`
-(exit 2) and attempts to log `grant_refused`. An unavailable lock leaves the grant unused. A busy merge
-keeps its usual `busy` response. If execution raises an error, check the actual outcome before trying again.
+(exit 2) and attempts to log `grant_refused`. A missing run or undo snapshot gives `invalid`. A grant ledger
+read or write failure gives `ledger_io`. A `lock` refusal leaves the grant unused. A busy merge keeps its
+usual `busy` response. A refusal after the claim, including loss of the queue lock, gives `outcome_unknown`.
+If the action returned but its receipt could not be saved, `grant.state` is `done_unrecorded` and the action's
+exit code stands. In both cases the grant is spent. Check the actual outcome before trying again.
 
 ## Dashboard
 

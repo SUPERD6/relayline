@@ -382,7 +382,7 @@ def awaiting_merge(it: dict) -> bool:
                 and it["verified_run"] == it.get("run"))
 
 
-def record_run_verdict(record: dict) -> None:
+def record_run_verdict(record: dict, *, granted: bool = False) -> None:
     """Persist an explicit verify on the exact unverified piece, including later changes of verdict."""
     from .workspace import worktree_repo
 
@@ -394,6 +394,11 @@ def record_run_verdict(record: dict) -> None:
     for root in dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None)):
         if root is None or not _file(root).is_file():
             continue
+        from .accept import landed_head
+        if granted:
+            before = load(root)["items"].get(item_id, {})
+            head = (landed_head(root, before) if before.get("run") == rid and record["verdict"]["ok"]
+                    and before.get("worktree") and not before.get("merged") else None)
         with _lock(root):
             it = load(root)["items"].get(item_id, {})
             if it.get("run") != rid:
@@ -403,8 +408,9 @@ def record_run_verdict(record: dict) -> None:
             event = {"ev": "update", "id": item_id, "status": "done", "verified_run": rid,
                      "verdict": record["verdict"]["ok"]}
             if event["verdict"] and it.get("worktree") and not it.get("merged"):
-                from .accept import landed_head
-                if head := landed_head(root, it):
+                if not granted:
+                    head = landed_head(root, it)
+                if head and (not granted or it == before):
                     event["merged"] = head
             _append(root, event)
         close_parents(root)

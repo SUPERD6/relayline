@@ -241,7 +241,7 @@ class Guard:
         return {"id": gid, "state": "approved"}
 
     def _check(self, row: dict, expect: dict | None, *, readonly: bool) -> Kind:
-        """Check under the ledger lock. A different command never spends or invalidates the grant."""
+        """All writes require the ledger lock. A different command never spends or invalidates the grant."""
         op = row["op"]
         # Compare canonical JSON so that, for example, true and 1 are distinct.
         if expect is not None and content_hash(op, {}) != content_hash(expect, {}):
@@ -256,6 +256,8 @@ class Guard:
             self._refuse(row["id"], "too_weak", readonly=readonly)
         self._expiry(row, readonly=readonly)
         kind = self.kinds[op["kind"]]
+        if not readonly and kind.execute is None:
+            raise Refused("no_executor")
         live = kind.read_target(op)
         if content_hash(op, live) != row["hash"]:
             self._refuse(row["id"], "changed", live=live, readonly=readonly)
@@ -265,15 +267,24 @@ class Guard:
     def peek(self, gid: str, expect: dict | None = None) -> None:
         """Preflight only. The dispatching process must still consume under its own lock."""
         with self._locked() as rows:
-            self._check(self._get(rows, gid), expect, readonly=True)
+            row = self._get(rows, gid)
+            kind = self.kinds.get(row["op"]["kind"])
+            if kind and kind.execute is not None:
+                self._check(row, expect, readonly=True)
+                return
+        # Preview-only readers can run git. A peek never writes based on this snapshot.
+        self._check(row, expect, readonly=True)
+
+    def recheck(self, gid: str, expect: dict) -> None:
+        """A blocked action still invalidates a changed target, without claiming an unchanged one."""
+        with self._locked() as rows:
+            self._check(self._get(rows, gid), expect, readonly=False)
 
     def consume(self, gid: str, expect: dict | None = None) -> dict:
         """Claim a grant durably before invoking its registered executor at most once."""
         with self._locked() as rows:
             row = self._get(rows, gid)
             kind = self._check(row, expect, readonly=False)
-            if kind.execute is None:
-                raise Refused("no_executor")
             append_row(self.ledger_path, {"id": gid, "state": "consuming", "pid": os.getpid()})
 
         try:
