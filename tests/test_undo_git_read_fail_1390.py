@@ -34,7 +34,7 @@ def test_diff_failure_refuses_undo(env):
                             cwd=repo.parent, capture_output=True, stdin=subprocess.DEVNULL)
     assert result.returncode == 2, result.stdout + result.stderr
     out = json.loads(result.stdout)
-    assert out["refused"] and out["applied"] is False
+    assert "if the base commit is gone" in out["refused"] and out["applied"] is False
     assert "ls-files exit 0" in out["git_error"]
     assert state(repo, p) == before
 
@@ -53,6 +53,6 @@ def test_ls_files_failure_refuses_undo(env, monkeypatch, capsys):
     monkeypatch.setattr(workspace, "_git_z", fail_others)
     assert cli.main(["undo", FIRST, "--apply", "--wrong"]) == 2
     out = json.loads(capsys.readouterr().out)
-    assert out["refused"] and out["applied"] is False
+    assert "if the base commit is gone" in out["refused"] and out["applied"] is False
     assert "diff exit 0, ls-files exit 128" in out["git_error"]
     assert state(repo, p) == before

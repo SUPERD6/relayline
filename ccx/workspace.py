@@ -2472,7 +2472,8 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         why.append(f"{_BLIND}. Look at `git status` and `git diff --cached`, and put files back by hand. To only record a "
                    f"verdict: `ccx verify {run_id} --ok 0`")
     elif git_failed:                              # #1390: as in the page's preview, never apply a partial list
-        why.append(f"{out['git_error']}. Run it again once `git status` works in this repository")
+        why.append(f"{out['git_error']}. Run it again once git works here; if the base commit is gone, put files back by "
+                   f"hand. To only record a verdict: `ccx verify {run_id} --ok 0`")
     named = None if piece is None else printed.option("--piece", piece)      # shown inside JSON: no double quotes
     which = "" if piece is None else f" {named or '--piece <id>'}"
     again = f"`ccx undo {run_id} --apply{which}` again"
