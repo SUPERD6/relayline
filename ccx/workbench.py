@@ -369,11 +369,11 @@ def _bound_run(item):
     return item.get("live") if item.get("status") == "doing" else item.get("run")
 
 
-def collect(rd: ui.Reader, project: Path | None, days: float, now=None):
+def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *, load_queue=None):
     """Return a small public index plus private lookup entries. No writes, polling agents or CLI calls."""
     from .demo import is_demo
     now = time.time() if now is None else now
-    since = now - days * 86400
+    since = now - days * 86400 if days is not None else float("-inf")
     cfg, demo = rd.cfg(), is_demo(rd.p)
     scope = project.resolve() if project else None
     groups = {}
@@ -382,13 +382,24 @@ def collect(rd: ui.Reader, project: Path | None, days: float, now=None):
         if home not in groups:
             groups[home] = _group(home)
         return groups[home]
-    scratch = ui.scratch_roots(rd.p)
+    # An explicit, all-time project scan includes that project even in a temporary directory.
+    # tempfile.gettempdir() in scratch_roots can itself create a probe file.
+    scratch = [] if scope and days is None else ui.scratch_roots(rd.p)
     catalog = ui._catalog(rd)
     roots = {scope} if scope else {r for r in catalog if demo or not ui.is_scratch(r, scratch)}
+    if scope and days is None:
+        roots.add(group(scope))  # the main checkout can have a board or queue even without runs
     events = rd.lines(rd.p.ledger, ui._verdict_rows, {})
     runs, observed, locations = defaultdict(dict), {}, {}
     incomplete = 0
-    for d in rd.p.runs.iterdir() if rd.p.runs.is_dir() else ():
+    try:
+        folders = list(rd.p.runs.iterdir())
+    except FileNotFoundError:
+        folders = []
+    except OSError:
+        folders = []
+        incomplete += 1
+    for d in folders:
         try:
             f = d / "run.json"
             st = f.stat()
@@ -414,7 +425,8 @@ def collect(rd: ui.Reader, project: Path | None, days: float, now=None):
         rows = []
         qfile = queue.qdir(root) / "queue.jsonl"
         try:
-            items = queue.view(queue.load(root), queue.failure_limit(cfg))["items"] if qfile.is_file() else {}
+            load = load_queue or queue.load
+            items = queue.view(load(root), queue.failure_limit(cfg))["items"] if qfile.is_file() else {}
             linked = Counter(_bound_run(it) for it in items.values() if _bound_run(it))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             incomplete += 1
@@ -423,7 +435,7 @@ def collect(rd: ui.Reader, project: Path | None, days: float, now=None):
             rid = _bound_run(item)
             try:
                 rec = runs[root].get(rid)
-                if rid and not rec:
+                if rid and not rec and days is not None:  # outside the date window; all-time already read it once
                     found = _read_run(rd, rid, scratch, demo, locations)
                     if found and found[0] == root:
                         observed[rid] = found
