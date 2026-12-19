@@ -154,7 +154,9 @@ def test_parts_are_separate():
     assert 'fetch("/agent-strings.json"' in words_load and "This page's text could not be loaded" in words_load
 
 
-BROWSER = os.environ.get("CCX_UI_BROWSER") or shutil.which("chromium") or shutil.which("google-chrome")
+# Opt-in like the other browser smokes (tests/test_ui_runs.py): a cold Chrome start on a CI runner can exceed the
+# helper's 15 s wait, so the browser is never picked up from PATH.
+BROWSER = os.environ.get("CCX_UI_BROWSER")
 
 
 @pytest.mark.skipif(not BROWSER, reason="set CCX_UI_BROWSER to a Chromium executable")
