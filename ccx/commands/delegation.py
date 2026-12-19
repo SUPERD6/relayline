@@ -13,7 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .. import allowlist, lanes, learn, ledger, merge, plan_check, quota, router, usage
+from .. import allowlist, grants, lanes, learn, ledger, merge, plan_check, quota, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
 from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run, verify
@@ -362,7 +362,7 @@ def cmd_run(a) -> int:
     if rid:                                      # nobody reads its stdout: tell the lead, however it ends (wake.py)
         from ..wake import after_bg
         with after_bg(paths(), rid):
-            return _cmd_run(a)
+            return _with_grant(a, _cmd_run)
     if getattr(a, "dry_run", False):
         # no quota probe (it may run a CLI and write quota readings): the pick uses the readings already saved
         old = os.environ.get("CCX_NO_QUOTA_PROBE")
@@ -374,7 +374,7 @@ def cmd_run(a) -> int:
                 os.environ.pop("CCX_NO_QUOTA_PROBE", None)
             else:
                 os.environ["CCX_NO_QUOTA_PROBE"] = old
-    return _cmd_run(a)
+    return _with_grant(a, _cmd_run)
 
 
 def max_usd(a, cfg: dict) -> float | None:
@@ -446,7 +446,8 @@ def plain_l0(p, cfg, cwd) -> dict | None:
     return None
 
 
-GRANT_HELP = "one-use grant ID from a person check or a recorded yes; never falls back to --approved"
+GRANT_HELP = ("one-use verified dispatch grant or recorded cli_dispatch grant. "
+              "Never falls back to --approved")
 
 
 def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | None = None,
@@ -491,7 +492,50 @@ def dispatch_grant(p, a, op: dict, proposal: str | None = None) -> dict | None:
     return None
 
 
-def _cmd_run(a) -> int:
+def _with_grant(a, command) -> int:
+    if getattr(a, "grant", None) is None or dry_run_flag(a):
+        return command(a)
+    from ..grant_dispatch import prepare
+    p = paths()
+    try:
+        admission = prepare(p, a)
+        if admission:
+            a._grant_files = admission.files
+        return command(a, admission)
+    except grants.Refused as exc:
+        out = grants.refusal(p, a.grant, a.cmd, exc, dispatch=True)
+        _bg_grant_refused(p, a, out["why"])
+        _out({"delegated": False, **out})
+        return 0
+    except ValueError as exc:
+        # The parent already reserved a folder. A failed first plan must finish that record too.
+        if hasattr(a, "_grant_files"):
+            _bg_grant_refused(p, a, str(exc))
+        raise
+
+
+def _bg_grant_refused(p, a, error):
+    if not os.environ.get("CCX_RUN_ID"):
+        return
+    prev = {}
+    if a.cmd == "resume" and Path(a.run_id).name == a.run_id and a.run_id != "..":
+        try:
+            prev = ledger.load_run(p, a.run_id)
+        except (ValueError, OSError):
+            pass  # still leave a refusal if the previous record disappeared
+    _bg_refused(p, a, _caller(a.caller), error, cwd=prev.get("cwd"), to=prev.get("to"),
+                next_step="check the grant and command before retrying")
+
+
+def _user_task(a, default=None):
+    if not getattr(a, "user_task_file", None):
+        return default
+    if hasattr(a, "_grant_files"):
+        return a._grant_files["user_task_file"]
+    return read_user_text(a.user_task_file)
+
+
+def _cmd_run(a, admission=None) -> int:
     p = paths()
     cfg = load_config(p)
     role = getattr(a, "role", None)
@@ -508,6 +552,8 @@ def _cmd_run(a) -> int:
     if role:
         from .. import roles
         role_settings = roles.get(p, Path(a.cwd or os.getcwd()), role, cfg)
+        if admission:
+            role_settings["effective_defaults"] = admission.op["payload"]["effective_defaults"]
         roles.apply_defaults(a, role_settings)
         if role_settings.get("check_notice"):
             print(f"ccx: {role_settings['check_notice']}", file=sys.stderr, flush=True)
@@ -577,8 +623,7 @@ def _cmd_run(a) -> int:
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
                               base=_bg_base_preview(a))
     text = _brief(a)
-    user_task = (read_user_text(a.user_task_file)
-                 if getattr(a, "user_task_file", None) else text)
+    user_task = _user_task(a, text)
     caller = _caller(a.caller)
     spec = _run_spec(a, text)
     if person_named_to(caller, a.to, a.force) and not a.proposal and not (proj or a.autonomy):
@@ -630,8 +675,8 @@ def _cmd_run(a) -> int:
         subagents = "off" if a.no_subagents else subagents_spec(a.subagents)
     # Tier pre-authorisation and a tier's "self" plan are not a person's yes.
     person_proposal = a.proposal if not preauth and not tier_self else None
-    approved = bool(a.approved or person_proposal)
-    if kw is not None and not dry_run and (a.grant is not None or (auto and approved)):
+    approved = bool(admission or a.approved or person_proposal)
+    if not admission and kw is not None and not dry_run and (a.grant is not None or (auto and approved)):
         project = proj["name"] if proj else None
         op = dispatch_op(a, Path(a.cwd or os.getcwd()), project=project, executor=kw["to"],
                          mode=mode["mode"], brief=text)
@@ -708,6 +753,8 @@ def _cmd_run(a) -> int:
                   subagents=subagents, budget_usd=a.budget,
                   max_usd=max_usd(a, cfg), parallel=True if a.parallel else None, share_context=a.context,
                   user_words_file=str(Path(a.user_words_file).resolve()) if a.user_words_file else None,
+                  user_words_text=admission.files.get("user_words_file") if admission else None,
+                  before_start=admission.start if admission else None,
                   progress=not os.environ.get("CCX_RUN_ID"), given=given, **kw)    # not the detached child of --bg
     if dry_run:
         return _dry_run(p, cfg, req, route)
@@ -1181,7 +1228,7 @@ def _pipeline_resume(a, p) -> int:
 def cmd_resume(a) -> int:
     p = paths()
     from .. import pipeline_resume
-    if pipeline_resume.is_id(p, a.run_id):
+    if pipeline_resume.is_id(p, a.run_id) and getattr(a, "grant", None) is None:
         return _pipeline_resume(a, p)
     if getattr(a, "yes", False):        # never ignored: it would look as if something had been agreed to
         raise ValueError("--yes goes only with a pipeline id (w-..., from `ccx way --preset`); a run is resumed "
@@ -1190,11 +1237,11 @@ def cmd_resume(a) -> int:
     if rid:
         from ..wake import after_bg
         with after_bg(paths(), rid):
-            return _cmd_resume(a)
-    return _cmd_resume(a)
+            return _with_grant(a, _cmd_resume)
+    return _with_grant(a, _cmd_resume)
 
 
-def _cmd_resume(a) -> int:
+def _cmd_resume(a, admission=None) -> int:
     p = paths()
     from ..recover import sweep
     if getattr(a, "wait", None) is not None and not getattr(a, "bg", False):
@@ -1219,7 +1266,8 @@ def _cmd_resume(a) -> int:
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
                   not_agent=tuple(getattr(a, "not_agent", None) or ()),
-                  user_task=read_user_text(a.user_task_file) if getattr(a, "user_task_file", None) else None,
+                  user_task=_user_task(a), before_start=admission.start if admission else None,
+                  restart_task=admission.files.get("restart_task") if admission else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
                   lead_session=lead_session_id(_caller(a.caller)),     # #1092: none around -> run() keeps the earlier one
                   model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, check=a.check,
@@ -2103,6 +2151,7 @@ def register(sub) -> None:
                     "--yes and --max-usd are taken")
     rs.add_argument("brief", nargs="*")
     rs.add_argument("--brief-file")
+    rs.add_argument("--grant", metavar="ID", help="one-use verified spend grant for this run and follow-up")
     rs.add_argument("--user-task-file", help="UTF-8 original task for test review; otherwise keep the saved task")
     rs.add_argument("--bg", action="store_true", help="run detached, as ccx run --bg (needs the text or "
                     "--brief-file); wait for it with `ccx show <run_id> --wait`")

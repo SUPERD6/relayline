@@ -8,7 +8,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import accept, autonomy, grants, ledger, oslock, project, queue as wq, verdicts, workspace
+from . import accept, autonomy, grant_dispatch, grants, ledger, oslock, project, queue as wq, verdicts, workspace
 from .commands import workqueue
 from .commands.common import _out
 from .config import load_config
@@ -32,8 +32,10 @@ def op_for(p, argv) -> dict:
     from . import cli
     if not argv or argv[0] != "ccx" or not all(isinstance(word, str) for word in argv):
         raise ValueError("expected a ccx command")
-    # None of these actions takes a free-form brief or a developer alias requiring cli.parse.
-    return _operation(p, cli.build_parser(parser_class=_SilentParser).parse_args(argv[1:]))
+    a = cli.parse(argv[1:], parser_class=_SilentParser)
+    if _command(a) in grant_dispatch.COMMANDS:
+        return grant_dispatch.operation(p, a)
+    return _operation(p, a)
 
 
 def _command(a):
@@ -225,7 +227,9 @@ def guard(p) -> grants.Guard:
         prepared = _prepare(p, op)
         return prepared if "pieces" in prepared else _target(p, op, prepared)
 
-    return grants.Guard(grants.ledger_path(p), {k: grants.Kind(read) for k in KINDS.values()})
+    kinds = {k: grants.Kind(read) for k in KINDS.values()}
+    kinds.update({k: grants.Kind(lambda op: grant_dispatch.target(p, op)) for k in ("spend", "write_mode")})
+    return grants.Guard(grants.ledger_path(p), kinds)
 
 
 def _consume(p, gid, op, act, *, prepared=None, check=None, blocked=None):

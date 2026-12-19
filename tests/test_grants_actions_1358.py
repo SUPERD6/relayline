@@ -606,6 +606,16 @@ class TestSecondReview(GrantEnv):
             code, out = self.run_it(argv, self.issue(argv))
             self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [i]), out)
 
+    def test_a_folder_piece_beside_a_worktree_piece_refuses_the_batch(self):
+        q1, q2 = self.piece("first", {"a.txt": "a\n"}), self.in_folder(self.work, "second")
+        argv = ["q", "accept", q1, q2, "--cwd", str(self.work)]
+        gid, before = self.issue(argv), self.state()
+        code, out = self.run_it(argv, gid)
+        self.assertEqual(code, 2, out)
+        self.assertEqual({x["id"] for x in out["refused"]}, {q1, q2})
+        self.assertIn("one at a time", json.dumps(out))
+        self.assertEqual((self.state(), self.row(gid)["state"]), (before, "approved"))
+
     def test_done_outside_git(self):
         away = self.work.parent / "plain"
         away.mkdir()
@@ -645,6 +655,22 @@ class TestSecondReview(GrantEnv):
             self.assertEqual(git(wt, "rev-parse", "HEAD"), head)
             git(wt, "reset", "-q")
 
+    def test_a_commit_a_hook_rewrote_is_not_merged_and_is_named(self):
+        q1 = self.piece("first", {"a.txt": "a\n"})
+        wt = Path(wq.load(self.work)["items"][q1]["worktree"])
+        (wt / "more.txt").write_text("more\n", encoding="utf-8")
+        argv = ["q", "accept", q1, "--cwd", str(self.work)]
+        gid, head = self.issue(argv), git(self.work, "rev-parse", "HEAD")
+        hook = self.work / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\necho rewritten > more.txt\ngit add more.txt\n", encoding="utf-8", newline="\n")
+        hook.chmod(0o755)
+        _, out = self.run_it(argv, gid)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)
+        said = json.dumps(out)
+        self.assertIn("remains on the piece's branch", said)
+        self.assertIn(git(wt, "rev-parse", "HEAD")[:12], said)
+
     def test_a_merge_that_could_not_be_written_down_says_where_it_is(self):
         argv = self.argv("accept")
         gid = self.issue(argv)
@@ -674,7 +700,7 @@ def test_reading_a_command_never_swaps_the_output_of_other_threads(capsys):
     assert capsys.readouterr() == ("", "")
 
 
-@pytest.mark.parametrize("argv", [["stop", "r1"], ["q", "run"], ["run", "task"], ["config", "ls"], ["nonsense"], []])
+@pytest.mark.parametrize("argv", [["stop", "r1"], ["q", "ls"], ["review"], ["config", "ls"], ["nonsense"], []])
 def test_no_op_for_other_commands(argv):
     from ccx.config import paths
     with pytest.raises(ValueError):
