@@ -14,6 +14,8 @@
          panel_why_script: "its page script did not load", panel_why_network: "ccx does not answer"}};
   const KNOWN = {claude: "Claude", codex: "Codex", deepseek: "DeepSeek", dsh: "DeepSeek (dsh)", gemini: "Gemini"};
   const cells = new Map();
+  let requestFromPage = null;
+  function connected() { return !!TOKEN || !!requestFromPage; }
   let STR = {}, TOKEN = "", LANG = "en", failing = 0;
 
   function t(key, params) {
@@ -73,8 +75,10 @@
   /* ---------- reading ---------- */
   function call(path, opts) {
     const stop = new AbortController(), timer = setTimeout(() => stop.abort(), GIVE_UP_MS);
-    return fetch(path, Object.assign({headers: {"X-CCX-Token": TOKEN}, cache: "no-store", credentials: "omit",
-                                      signal: stop.signal}, opts || {}))
+    const pending = requestFromPage ? requestFromPage(path, stop.signal)
+      : fetch(path, {headers: {"X-CCX-Token": TOKEN}, cache: "no-store", credentials: "omit", redirect: "error",
+                     signal: stop.signal, ...opts});
+    return pending
       .then(async r => { const body = await r.json().catch(() => null); return {status: r.status, body}; })
       .finally(() => clearTimeout(timer));
   }
@@ -90,13 +94,13 @@
     if (!c.impl.valid(b.data, b.state, b.stale) || typeof b.stale !== "boolean") return "bad_shape";
     if (!b.ok && !b.stale) {
       // A first unreadable source may still explain which files are unavailable, but has no usable value.
-      if (!c.last && b.as_of === null) c.next = b;
+      if (c.last?.as_of == null && b.as_of === null) c.next = b;
       c.config = b.config_stale === true;
       return reason;
     }
     if (!Number.isFinite(b.as_of) || b.as_of <= 0 ||
         (c.last && c.last.as_of !== null && b.as_of < c.last.as_of)) return "bad_shape";
-    if (c.last && (!b.ok || b.stale)) {
+    if (c.last?.as_of != null && (!b.ok || b.stale)) {
       // Reused rows cannot replace what is on screen. Source health can change while the snapshot stays put.
       if (b.as_of === c.last.as_of && c.impl.retained) {
         c.next = {...c.last, stale:true, data:c.impl.retained(c.last.data, b.data)};
@@ -130,12 +134,12 @@
   }
   function plan(c) {
     clearTimeout(c.timer);
-    if (!c.impl || !TOKEN || document.hidden || !home()) return;
+    if (!c.impl || !connected() || document.hidden || !home()) return;
     c.timer = setTimeout(() => read(c), Math.max(0, c.due - Date.now()));
   }
   function look() {
     const area = document.getElementById("panels");
-    if (area) area.hidden = !home() || !TOKEN;
+    if (area) area.hidden = !home() || !connected();
     for (const c of cells.values()) plan(c);
   }
   function retry(c) {
@@ -202,7 +206,7 @@
 
   /* ---------- "still open": the server closes itself when no page says so ---------- */
   function alive() {
-    if (!TOKEN) return Promise.resolve();
+    if (!connected()) return Promise.resolve();
     return call("/api/alive" + (document.hidden ? "?hidden=1" : ""), {method: "POST"})
       .then(r => { failing = r.status < 300 ? 0 : failing + 1; }, () => { failing++; });
   }
@@ -222,7 +226,13 @@
     return saved === "zh" || saved === "en" ? saved
       : (navigator.language || "en").toLowerCase().startsWith("zh") ? "zh" : "en";
   }
-  window.CCX = {panels: {register}};
+  function connect(request) {
+    if (connected()) return;           // the shell already owns the heartbeat
+    requestFromPage = request;
+    look();
+    beat();
+  }
+  window.CCX = {panels: {register, connect, get ready() { return connected(); }}};
   TOKEN = token();
   LANG = document.documentElement.lang ? (document.documentElement.lang.startsWith("zh") ? "zh" : "en") : language();
   document.documentElement.lang = LANG === "zh" ? "zh-CN" : "en";
@@ -230,7 +240,7 @@
   for (const [name, impl] of window.ccxPendingPanels || []) register(name, impl);
   delete window.ccxPendingPanels;
   look();
-  beat();
+  if (connected()) beat();
   addEventListener("hashchange", look);
   addEventListener("focus", alive);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) alive(); look(); });

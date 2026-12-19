@@ -176,6 +176,21 @@ def test_reused_snapshot_keeps_the_values_but_reports_new_source_health():
     assert "42%" not in out["now"] and "no reading" in out["now"] and "Retry" not in out["now"]
 
 
+def test_repeated_failures_before_the_first_snapshot_show_the_current_source():
+    out = run("""
+      const path = "/api/panel/quota";
+      const failed = (codex, claude) => good({rows:["codex", "claude"].map(vendor =>
+        ({...row, vendor, window:null, used:null, minutes:null})), sources:{codex,claude}},
+        {ok:false, state:"read_error", why_code:"read_error", as_of:null});
+      page.answers[path]=failed("unreadable","empty"); load("shell"); load("quota"); await pass(1000);
+      out.first=text(); page.answers[path]=failed("empty","unreadable"); await pass(30000);
+      out.second=text(); html.lang="zh-CN"; watch[0](); out.zh=text();""")
+    assert "Codex: its quota files could not be read" in out["first"]
+    assert "Claude: its quota files could not be read" in out["second"]
+    assert "Codex: its quota files could not be read" not in out["second"]
+    assert "Claude：额度文件读不了" in out["zh"] and "Codex：额度文件读不了" not in out["zh"]
+
+
 def test_first_read_eventually_reports_a_timeout_and_slows_down():
     out = run("""
       const path = "/api/panel/quota";
@@ -332,9 +347,13 @@ def server():
     thread.join()
 
 
-def open_page(tmp_path, srv, hash_=""):
+def open_page(tmp_path, srv, hash_="", *, no_storage=False):
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
     browser.call("Page.enable")
+    if no_storage:
+        browser.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
+          Object.defineProperty(window, 'sessionStorage', {get() { throw new Error('blocked'); }});
+        """})
     browser.call("Page.addScriptToEvaluateOnNewDocument", {"source": "localStorage.setItem('ccx-lang', 'en')"})
     browser.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
         window.beats = []; const real = window.fetch;
@@ -352,6 +371,42 @@ def open_page(tmp_path, srv, hash_=""):
 CELL = "document.querySelector('#panels [data-panel=quota]')"
 
 
+@pytest.mark.CCX_UI_BROWSER(reason="the token must survive either script order without session storage")
+@pytest.mark.parametrize("delayed", ["app.js", "panels/shell.js"])
+def test_no_storage_keeps_panel_and_heartbeat_in_either_order(tmp_path, server, monkeypatch, delayed):
+    real, release = ui._static, threading.Event()
+
+    def serve(name):
+        if name == delayed:
+            release.wait(45)
+        return real(name)
+
+    monkeypatch.setattr(ui, "_static", serve)
+    browser = open_page(tmp_path, server, no_storage=True)
+    try:
+        main = "!!document.querySelector('#main .ui-chat') && !location.hash.includes('k=')"
+        panel = CELL + ".textContent.includes('no usable reading yet') && !document.getElementById('panels').hidden"
+        browser.wait_for(main if delayed == "panels/shell.js" else panel)
+        release.set()
+        browser.wait_for(main)
+        browser.wait_for("document.readyState === 'complete'")
+        browser.wait_for(panel)
+        assert browser.evaluate("!localStorage.getItem('ccx-token')")
+        browser.wait_for("beats.some(b => b.who.includes('shell.js'))")
+        # A successful panel read alone does not keep this page alive. A later heartbeat must arrive too.
+        if delayed == "panels/shell.js":
+            first = server.last_beat
+            end = time.monotonic() + 45
+            while (not first or server.last_beat == first) and time.monotonic() < end:
+                first = first or server.last_beat
+                time.sleep(0.2)
+            assert first and server.last_beat > first
+        assert server.last_beat
+    finally:
+        release.set()
+        browser.close()
+
+
 @pytest.mark.CCX_UI_BROWSER(reason="check the main page when shell.js is stalled")
 def test_main_page_loads_and_heartbeat_continues_while_shell_is_stuck(tmp_path, server, monkeypatch):
     real, release = ui._static, threading.Event()
@@ -367,6 +422,10 @@ def test_main_page_loads_and_heartbeat_continues_while_shell_is_stuck(tmp_path, 
         browser.wait_for("!!document.querySelector('#main .ui-chat')")
         browser.wait_for(CELL + ".textContent.includes('script did not load')")
         browser.wait_for("beats.length > 0")
+        browser.evaluate("location.hash='#/runs/detail'")
+        browser.wait_for("document.getElementById('panels').hidden")
+        browser.evaluate("location.hash='#/'")
+        browser.wait_for("!document.getElementById('panels').hidden")
         release.set()
         browser.wait_for(CELL + ".textContent.includes('no usable reading yet')")
         assert server.last_beat

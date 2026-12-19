@@ -9,6 +9,9 @@ panels and makes no requests.
 
 The two panel scripts load asynchronously in either order. After five seconds without a script the
 page offers Retry. If the shell itself is late, the main page keeps sending heartbeats until it takes over.
+When session storage is blocked, the main page can still handle the shell's heartbeat and read requests
+in memory. It removes the connection token from the address bar as usual. The Retry prompt appears
+only on pages that show panels.
 For an initial `loading` response, the panel polls every two seconds for up to ten seconds. Continued
 waiting then shows a timeout and Retry. Automatic retries back off from 30 seconds to five minutes.
 

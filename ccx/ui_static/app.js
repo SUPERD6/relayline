@@ -1647,10 +1647,30 @@
   /* panels/shell.js says it when it is there (#1423): it does not wait for this file or for /api/data */
   const SHELL_WAIT_MS = 5000;
   let fallback = false;
-  function alive() { if (fallback && !SNAP && TOKEN && !window.CCX) api("/api/alive" + (document.hidden ? "?hidden=1" : ""), {method: "POST"}).catch(() => {}); }
+  function shellReady() { return window.CCX?.panels?.ready; }
+  /* When session storage is blocked the shell may arrive after the URL was cleaned. Give it a
+     bounded request function, never the token. It cannot choose a write endpoint or follow redirects. */
+  async function panelRequest(path, signal) {
+    const heartbeat = path === "/api/alive" || path === "/api/alive?hidden=1";
+    if (!heartbeat && (typeof path !== "string" || !/^\/api\/panel\/[a-z][a-z0-9_-]*$/.test(path))) throw Error();
+    return fetch(path, {method: heartbeat ? "POST" : "GET", headers: {"X-CCX-Token": TOKEN},
+                        cache: "no-store", credentials: "omit", redirect: "error", signal});
+  }
+  function watchShell(script) {
+    script?.addEventListener("load", () => window.CCX?.panels?.connect(panelRequest), {once:true});
+    setTimeout(missingShell, SHELL_WAIT_MS);
+  }
+  function alive() { if (fallback && !SNAP && TOKEN && !shellReady()) api("/api/alive" + (document.hidden ? "?hidden=1" : ""), {method: "POST"}).catch(() => {}); }
+  function showFallback() {
+    if (!fallback || shellReady()) return;
+    const {r} = route();
+    $("panels").hidden = r.length > 0 && r[0] !== "map";
+  }
+  addEventListener("hashchange", showFallback);
   function missingShell() {
-    if (window.CCX || !TOKEN || SNAP) return;
+    if (shellReady() || !TOKEN || SNAP) return;
     if (!fallback) { fallback = true; beat(); }
+    showFallback();
     const script = document.querySelector("script[data-panel-shell]"), box = document.querySelector("#panels [data-panel]");
     if (!script || !box) return;
     const note = document.createElement("span"), retry = document.createElement("button");
@@ -1661,12 +1681,13 @@
       retry.disabled = true;
       const next = document.createElement("script");
       next.dataset.panelShell = ""; next.src = script.src;
+      watchShell(next);
       script.replaceWith(next);
-      setTimeout(missingShell, SHELL_WAIT_MS);
     });
     box.replaceChildren(note, retry);
   }
   function beat() {
+    if (shellReady()) return;
     if (!OFFLINE || Date.now() - lastOk < 60000) alive();
     setTimeout(beat, ((D && D.beat_s) || 10) * 1000);
   }
@@ -1693,7 +1714,7 @@
       try { TOKEN = sessionStorage.getItem("ccx-token") || ""; } catch (e) { TOKEN = ""; }
     }
     if (/^\/runs(?:\/|$)/.test(location.pathname)) history.replaceState(null, "", "/#" + location.pathname);
-    if (TOKEN && !window.CCX) setTimeout(missingShell, SHELL_WAIT_MS);
+    if (TOKEN && !shellReady()) watchShell(document.querySelector("script[data-panel-shell]"));
     try { STR = await (await fetch("/strings.json", {cache: "no-store"})).json(); } catch (e) { /* keys show */ }
     LANG = chooseLang();
     document.documentElement.lang = LANG === "zh" ? "zh-CN" : "en";
