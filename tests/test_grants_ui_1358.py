@@ -349,3 +349,95 @@ def test_copy_only_in_browser(server, tmp_path, lang, monkeypatch):
         chat.assert_not_called()
     finally:
         browser.close()
+
+
+# ---- review round 1 of #1389
+
+
+class TestReviewRound1(Server):
+    def test_every_runnable_button_is_classified(self):
+        self.assertEqual(set(ui.PERSON_KINDS), set(ui.RUNS))
+        for key, kind in ui.PERSON_KINDS.items():
+            self.assertTrue(kind is None or kind in ("verify", "accept", "merge", "undo", "spend"), key)
+        self.assertEqual({k for k, v in ui.PERSON_KINDS.items() if v is None},
+                         {("stop",), ("handoff",), ("q", "budget")})
+
+    def test_an_unclassified_runnable_button_needs_a_person(self):
+        with mock.patch.dict(ui.RUNS, {("brandnew",): "record"}):
+            self.assertEqual(ui.person_kind(["ccx", "brandnew", "x"]), "spend")
+
+    def test_budget_nonce_from_before_the_switch_runs_lower_only(self):
+        calls = []
+        fake = lambda p, argv, background: calls.append(argv) or {"exit": 0, "ok": True, "out": "{}"}
+        with self.offer(["ccx", "q", "budget", "{usd}", "--cwd", str(self.work)]), mock.patch.object(ui, "execute", fake):
+            code, prep = post(self.srv, "/api/act/prepare", {**WANT, "fill": {"usd": "5"}})
+            self.assertEqual(code, 200, prep)
+            self.assertNotIn("--lower-only", prep["cmd"])
+            self.agent_mode(True)
+            self.assertEqual(post(self.srv, "/api/act/run", {"nonce": prep["nonce"]})[0], 200)
+        self.assertEqual(calls[0][-1], "--lower-only")
+
+    def test_a_failed_refusal_record_still_refuses(self):
+        self.agent_mode(True)
+        with NEVER, self.offer(["ccx", "q", "accept", "q1"]), \
+                mock.patch.object(ui.ledger, "append_event", side_effect=OSError("disk full")):
+            code, out = post(self.srv, "/api/act/prepare", WANT)
+        self.assertEqual((code, out["error"]), (403, "person_check_unavailable"))
+
+    def test_a_broken_config_refuses_person_kinds(self):
+        """The gate fails closed: a settings file it cannot read counts as desktop-agent mode on."""
+        self.p.settings.parent.mkdir(parents=True, exist_ok=True)
+        self.p.settings.write_text("[ui\nagent_friendly = = on\n", encoding="utf-8")
+        with NEVER, self.offer(["ccx", "verify", "r1", "--ok", "1"]):
+            code, out = post(self.srv, "/api/act/prepare", WANT)
+        self.assertEqual((code, out["error"]), (403, "person_check_unavailable"))
+        calls = []
+        fake = lambda p, argv, background: calls.append(argv) or {"exit": 0, "ok": True, "out": "{}"}
+        with self.offer(["ccx", "stop", "r1"]), mock.patch.object(ui, "execute", fake):
+            code, prep = post(self.srv, "/api/act/prepare", WANT)
+            self.assertEqual(code, 200, prep)                         # stop is never gated
+
+    def test_turning_on_when_on_writes_nothing(self):
+        self.agent_mode(True)
+        with mock.patch.object(config, "set_setting", side_effect=AssertionError("no rewrite")):
+            self.assertEqual(post(self.srv, "/api/agent-friendly", {"enabled": True})[0], 200)
+
+
+class TestAtomicSettings(Env):
+    def test_settings_are_replaced_never_truncated(self):
+        import os
+        from pathlib import Path
+        p = Paths(self.hub)
+        config.set_setting(p, "ui.agent_friendly", "on")
+        seen = []
+        real = os.replace
+        def spy(src, dst):
+            seen.append(Path(dst).read_text(encoding="utf-8"))      # the old file is whole until the swap
+            return real(src, dst)
+        with mock.patch.object(config.os, "replace", side_effect=spy):
+            config.set_setting(p, "ui.lang", "zh")
+        self.assertEqual(len(seen), 1)
+        self.assertIn("agent_friendly = true", seen[0])
+        cfg = config.load_config(p)
+        self.assertIs(cfg["ui"]["agent_friendly"], True)
+        self.assertEqual(cfg["ui"]["lang"], "zh")
+        self.assertEqual([x.name for x in p.settings.parent.iterdir() if x.name.startswith(p.settings.name + ".")], [])
+
+
+class TestWorkbenchKinds(Server):
+    workbench = True
+
+    def test_reply_is_say_and_a_bad_body_is_refused_too(self):
+        self.agent_mode(True)
+        boom = mock.Mock(side_effect=AssertionError("must not reach the clerk"))
+        with mock.patch.object(self.srv.clerk, "prepare", boom), mock.patch.object(self.srv.clerk, "confirm", boom):
+            code, out = post(self.srv, "/api/workbench/prepare", {"action": "reply", "text": "hi"})
+            self.assertEqual((code, out.get("kind")), (403, "say"))
+            code, out = post(self.srv, "/api/workbench/prepare", [1, 2])
+            self.assertEqual((code, out.get("error")), (403, "person_check_unavailable"))
+
+
+def test_copy_draft_refuses_invisible_and_backslash_characters():
+    js = ui._static("agent.js").decode()
+    rule = next(line for line in js.splitlines() if "\\p{Cc}" in line)
+    assert "\\p{Cf}" in rule and "\\\\" in rule and "\\\\$" not in rule
