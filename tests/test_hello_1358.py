@@ -1,8 +1,10 @@
 """#1358 PR 4: the Windows Hello person check (route B of the grant design), ccx/hello.py.
 
 Every case runs a fake powershell (tests/fakes/fake_powershell.py). Nothing here shows a real Windows Hello prompt,
-registers a credential or installs anything. The one case that starts the real Windows PowerShell only compiles the
-fixed C# (mode "compile": no WinRT call, no prompt) and runs on Windows only."""
+registers a credential or installs anything. Two cases start the real Windows PowerShell, on Windows only, and
+neither prompts: the compile case (compiles the fixed C#, gets the WinRT activation factory and checks the IID,
+never calls RequestVerificationForWindowAsync) and the `python -m ccx.hello check` entry point (availability
+only, in a child process the fixture below cannot reach)."""
 from __future__ import annotations
 
 import base64
@@ -26,7 +28,8 @@ REAL_POWERSHELL_OK = {"test_fixed_script_compiles_on_windows"}
 
 @pytest.fixture(autouse=True)
 def no_real_powershell(request, monkeypatch):
-    """A regression that drops the fake argv must fail here, not show a real Windows Hello prompt."""
+    """A regression that drops the fake argv must fail here, not show a real Windows Hello prompt. It covers this
+    process only: the entry-point case runs `check` (no prompt) in a child process."""
     if request.node.originalname in REAL_POWERSHELL_OK:
         return
 
@@ -169,6 +172,12 @@ def test_script_gets_a_deadline_before_python_gives_up(ps):
     assert isinstance(wait, (int, float)) and 0 < wait < 60.0
 
 
+@pytest.mark.parametrize("timeout", [0, -1, 0.0, float("inf"), float("nan")])
+def test_unusable_timeout_fails_without_starting(ps, timeout):
+    assert verifier(ps, timeout=timeout)("x") != VERIFIED
+    assert ps.calls() == []
+
+
 def test_default_powershell_is_the_absolute_system_one(monkeypatch, tmp_path):
     monkeypatch.undo()  # the real function, not the autouse refusal; it only builds a path
     monkeypatch.setenv("SystemRoot", str(tmp_path / "Win"))
@@ -270,7 +279,7 @@ def test_guard_refuses_for_good_on_cancel(ps, tmp_path):
         g.consume(gid)
 
 
-# ---- the real PowerShell, compile only (no WinRT call, no prompt) ----
+# ---- the real PowerShell, compile mode (activation factory and IID, no prompt) ----
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell only")
 def test_fixed_script_compiles_on_windows():

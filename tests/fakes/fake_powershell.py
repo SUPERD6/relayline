@@ -1,7 +1,7 @@
 """A fake powershell.exe for tests/test_hello_1358.py: never shows a Windows Hello prompt.
 
 It reads the request the way the real fixed script does (one ASCII line on stdin: base64 of UTF-8 JSON with
-mode, nonce, message) and answers `ccx-hello <nonce> <word>`. FAKE_PS_ANSWER picks the word, FAKE_PS_HOW the
+mode, nonce, message, wait_s) and answers `ccx-hello <nonce> <word>`. FAKE_PS_ANSWER picks the word, FAKE_PS_HOW the
 shape of the answer, FAKE_PS_LOG (a file) records argv and the decoded request."""
 from __future__ import annotations
 
