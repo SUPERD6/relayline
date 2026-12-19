@@ -221,14 +221,59 @@ def merge_change(p, root, it, pin, *, check_source=False):
     return None
 
 
+def _describe(op, target):
+    """Keep the action, scope and cost ahead of free text. The page shows the complete list."""
+    cmd, project, args = op["executor"], op["project"], op["payload"]
+    if len(project) > 90:
+        project = f"{project[:30]}… ({len(project) - 90} characters omitted) …{project[-60:]}"
+    parts = [f"ccx {cmd}", project]
+    if "ok" in args:
+        parts.append("accept" if args["ok"] else "reject")
+    if "run_id" in args:
+        parts.append(args["run_id"])
+    if target.get("branch"):  # a merge: where it lands comes before the list of pieces
+        parts.append(f"into {target['branch']} {str(target.get('tip') or '')[:8]}".rstrip())
+    if args.get("into_protected"):
+        parts.append("protected branch allowed")
+    if "pieces" in target:
+        pieces = target["pieces"]
+        parts.append(f"{len(pieces)} pieces")
+        if "budget_usd" in target:
+            parts.append(f"limit ${target['budget_usd']}, spent ${target['spent_usd']}")
+        names = []
+        for i in target.get("order", pieces):
+            item = pieces[i]
+            label = " ".join(str(x) for x in (i, item.get("title"), item.get("mode"), item.get("to")) if x)
+            if len((" · ".join(parts + names + [label])).encode("utf-16-le")) > 900:
+                break
+            names.append(label)
+        parts.extend(names)
+        if len(names) < len(pieces):
+            parts.append(f"{len(pieces) - len(names)} pieces omitted")
+    elif cmd in ("run", "resume"):
+        parts.append(f"{target.get('mode')} / {target.get('to') or args.get('to') or 'auto'}")
+        if args.get("budget") is not None:
+            parts.append(f"budget ${args['budget']}")
+        if args.get("role"):
+            parts.append(args["role"] + " " + json.dumps(args["effective_defaults"], ensure_ascii=False, sort_keys=True))
+        parts.append(args["brief_file"]["path"] if args.get("brief_file") else " ".join(args["brief"]))
+    elif cmd == "q budget":
+        parts.append(f"limit ${args['usd']}")
+    elif cmd == "undo":
+        parts.append("restore files" + (f" of piece {args['piece']}" if args.get("piece") is not None else "")
+                     + (", mark the run wrong" if args.get("wrong") else ""))
+    return " · ".join(parts)
+
+
 def guard(p) -> grants.Guard:
     """Preview, approve or peek. Consuming needs the command's executor under its own lock."""
     def read(op):
         prepared = _prepare(p, op)
         return prepared if "pieces" in prepared else _target(p, op, prepared)
 
-    kinds = {k: grants.Kind(read) for k in KINDS.values()}
-    kinds.update({k: grants.Kind(lambda op: grant_dispatch.target(p, op)) for k in ("spend", "write_mode")})
+    kinds = {k: grants.Kind(read, describe=_describe) for k in KINDS.values()}
+    kinds.update({k: grants.Kind(lambda op: grant_dispatch.target(p, op), describe=_describe)
+                  for k in ("spend", "write_mode")})
     return grants.Guard(grants.ledger_path(p), kinds)
 
 

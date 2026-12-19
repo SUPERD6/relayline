@@ -26,7 +26,7 @@
   if (settings) document.body.classList.add("settings");
   let lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
   let step = 0, busy = false, action = 0;
-  let copyOnly = false;
+  let copyOnly = false, replyCopyOnly = false;
   const t = (key, args = {}) => (words[lang][key] || words[lang].af_unknown)
     .replace(/\{(\w+)\}/g, (_, name) => args[name] ?? "");
   const short = text => {
@@ -47,6 +47,7 @@
     $("receipt").scrollTop = 0;
   }
   function failed(err) {
+    if (err.unknown) return receipt(t("af_outcome_unknown"), true);
     if (err.refusal) {
       $("preview").replaceChildren();
       add($("preview"), "p", err.message);
@@ -76,6 +77,12 @@
     [/no longer (on the page|there|exists)|not on the board|not in this thread/, "af_err_gone"],
     [/^too many unconfirmed/, "af_err_busy"],
     [/^role configuration or template changed/, "af_err_changed"],
+    [/^changed$/, "af_changed"],
+    [/^verification_busy$/, "af_prompt_busy"],
+    [/^verification_cooldown$/, "af_cooldown"],
+    [/^(not_verified|verification_error)$/, "af_not_verified"],
+    [/^expired$/, "af_err_expired"],
+    [/^not_executed$/, "af_not_executed"],
     [/^select a project shown on the page/, "af_missing"],
     [/^an empty message$/, "af_err_empty"],
     [/^af_save_error$/, "af_save_error"],
@@ -101,10 +108,14 @@
     } catch (_) { throw Error(t("af_error")); }
     if (res.status === 403 && ["person_check_unavailable", "off_from_terminal"].includes(data.error)) {
       const key = data.error === "off_from_terminal" ? "af_off_terminal" : "af_not_you";
-      throw Object.assign(Error(t(key)), {refusal: true, copy: data.copy});
+      const message = data.why && !["not_windows", "old_windows", "not_built", "copy_only"].includes(data.why)
+        ? t("af_copy") + " · " + data.why : t(key);
+      throw Object.assign(Error(message), {refusal: true, copy: data.copy});
     }
     if (!res.ok || data.ok === false || data.delegated === false || data.error) {
       const reason = data.reason || data.error || data.err || data.out;
+      if (reason === "outcome_unknown") throw Object.assign(Error(reason), {unknown: true});
+      if (data.grant_state === "refused" && reason === "refused") throw Error(t("af_not_executed"));
       throw Error(reason ? reasonText(reason) : t("af_error"));
     }
     return data;
@@ -125,7 +136,7 @@
       try {
         if (!keep) resetPreview();
         const result = await work();
-        receipt(t(result.started ? "af_started" : "af_done", {
+        receipt(result.message || t(result.started ? "af_started" : "af_done", {
           action: result.action || label, id: result.id ?? id
         }));
       } catch (err) { failed(err); }
@@ -145,6 +156,28 @@
   }
   document.addEventListener("input", resetPreview);
   document.addEventListener("change", resetPreview);
+
+  function grantPreview(box, r) {
+    const target = r.target;
+    add(box, "strong", t("af_match", {hash: r.fingerprint}));
+    add(box, "p", r.summary);
+    add(box, "p", r.project);
+    if (!r.spends) add(box, "p", t("af_no_agent"));
+    if (target.mode) add(box, "p", t("af_mode", {mode: target.mode}));
+    if (r.effective_defaults) add(box, "p", t("af_defaults") + " " + JSON.stringify(r.effective_defaults));
+    if (target.budget_usd != null) {
+      add(box, "p", t("af_limit", {limit: target.budget_usd, spent: target.spent_usd}));
+    }
+    if (target.branch) add(box, "p", [target.branch, target.tip].join(" · "));
+    if (target.pieces) {
+      const list = add(box, "ul");
+      for (const id of target.order || Object.keys(target.pieces)) {
+        const p = target.pieces[id];
+        add(list, "li", [id, p.title, p.mode, p.to, p.branch, p.head].filter(Boolean).join(" · "));
+      }
+    }
+    add(box, "p", t("af_expires", {time: new Date(r.expires * 1000).toLocaleTimeString(lang)}));
+  }
 
   async function prepare(kind, body, label, note) {
     const r = await api("/api/" + kind + "/prepare", body);
@@ -167,14 +200,25 @@
       }
       if (r.undo.chain_from) add(box, "p", t("undo_chain", {r: r.undo.chain_from}));
     }
-    const confirm = t(kind === "say" ? "af_send" : r.spends ? "af_spend" : "af_confirm");
-    button(box, confirm, async () => {
-      const out = await api("/api/" + kind + "/run", {nonce: r.nonce});
+    if (r.fingerprint) grantPreview(box, r);
+    const confirm = t(r.fingerprint ? "af_verify" : kind === "say" ? "af_send" : r.spends ? "af_spend" : "af_confirm");
+    const submit = button(box, confirm, async () => {
+      if (r.fingerprint) receipt(t("af_wait_system") + " · #" + r.fingerprint);
+      let out;
+      try {
+        out = await api("/api/" + kind + "/run", {nonce: r.nonce});
+      } finally {
+        if (r.fingerprint) submit.remove();
+      }
       if (out.executed === false) throw Error(t("act_demo"));
       if (!out.ok) throw Error(t("af_error"));
+      if (out.started && out.confirmed === false) {
+        return {message: t("af_pending", {where: out.run_id ? "ccx show " + out.run_id : out.log})};
+      }
       return {started: out.started, action: t(out.started ? "af_launch" : kind === "say" ? "af_sent" : "af_ran"),
               id: out.run_id || out.posted?.id || out.action || out.pid};
-    }, {keep: true}).className = "primary";
+    }, {keep: true});
+    submit.className = "primary";
     return {action: t("af_ready")};
   }
 
@@ -291,7 +335,7 @@
           add(row, "strong", [conv.name, msg.from, msg.id].join(" · "));
           add(row, "p", msg.text);
           const input = add(add(row, "label", t("af_answer", {id: msg.id})), "textarea");
-          if (copyOnly) {
+          if (replyCopyOnly) {
             if (Number.isSafeInteger(msg.id)) copyDraft(row, input, () => conv.path, cwd => ["ccx reply" + cwd + " " + msg.id]);
             else add(row, "p", t("af_not_you"));
             continue;
@@ -419,6 +463,7 @@
     words_();
     const check = await api("/api/person-check").catch(() => ({available: false}));
     copyOnly = cfg.enabled && check.available !== true;
+    replyCopyOnly = copyOnly || check.reply_copy_only === true;
     const beat = () => api("/api/alive" + (document.hidden ? "?hidden=1" : ""), {}).catch(() => {});
     beat();
     setInterval(beat, 10000);

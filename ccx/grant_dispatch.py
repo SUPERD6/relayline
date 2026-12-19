@@ -123,6 +123,10 @@ def target(p, op, *, live=False, prev=None, files=None):
                          mode=workqueue._mode(it)["mode"], hash=grants.content_hash({}, it), work=fingerprint(it))
     if not live and not pieces:
         raise ValueError("no pieces in this batch, check ccx q ls or add work with ccx q add")
+    if not live and retry is None and not any(it["status"] == "doing" for it in pieces.values()):
+        view = wq.view(wq.judged(p, q), wq.failure_limit(load_config(p)))
+        if not wq.ready(view, args.get("gate", False)):
+            raise ValueError("no ready pieces, check ccx q ls for dependencies and unanswered questions")
     return dict(order=list(pieces), pieces=pieces, budget_usd=limit, spent_usd=spent)
 
 

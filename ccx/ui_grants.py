@@ -1,0 +1,97 @@
+"""Desktop agent mode: the server drafts and verifies, only a child command can consume."""
+from __future__ import annotations
+
+import threading
+import time
+
+from . import grants, ledger, personcheck
+
+START_WAIT_S = 3.0
+
+
+def _row(p, gid, wait=grants.LOCK_WAIT_S):
+    path = grants.ledger_path(p)
+    with grants.ledger_lock(path, wait):
+        return grants.read_rows(path)[gid]
+
+
+def draft(p, argv, ttl):
+    from . import grant_actions  # command registration itself imports ui
+    op = grant_actions.op_for(p, argv)
+    grant = grant_actions.guard(p).draft(**op, strength=grants.VERIFIED, ttl_s=ttl)
+    row = _row(p, grant["id"])
+    target = row["target"]
+    if "changed_during_preview" in target:
+        raise ValueError("content changed, preview again")
+    return grant["id"], {"summary": row["summary"], "fingerprint": row["hash"][:8],
+                         "expires": row["until_wall"], "project": op["project"], "target": target,
+                         "effective_defaults": op["payload"].get("effective_defaults")}
+
+
+class Prompts:
+    """Serialize only the system prompt, never the dashboard or the execution."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.retry_at = 0.0
+
+    def approve(self, p, gid):
+        from . import grant_actions
+        if not self.lock.acquire(blocking=False):
+            raise grants.Refused("verification_busy")
+        try:
+            if time.monotonic() < self.retry_at:
+                raise grants.Refused("verification_cooldown")
+            try:
+                verifier = personcheck.verifier()
+                if verifier is None:
+                    raise grants.Refused("person_check_unavailable")
+                grant_actions.guard(p).approve(gid, verifier)
+            except Exception:
+                self.retry_at = time.monotonic() + 10
+                raise
+        finally:
+            self.lock.release()
+
+
+def with_grant(argv, gid):
+    # The queue resume button spells it "q --cwd ROOT resume".
+    pos = 5 if argv[1:3] == ["q", "--cwd"] else 3 if argv[1] == "q" else 2
+    return [*argv[:pos], "--grant", gid, *argv[pos:]]
+
+
+def _refusal(p, gid):
+    # An argument mismatch refuses the command but leaves the grant approved.
+    try:
+        for event in reversed(ledger.rows(p)):
+            if event.get("type") == "grant_refused" and event.get("grant") == gid:
+                reason = event.get("refused")
+                return "changed" if reason == "mismatch" else reason or "not_executed"
+    except OSError:
+        pass
+    return None
+
+
+def result(p, gid, out):
+    """Process creation and exit 0 are not receipts. Do not wait for a background task to finish."""
+    started = bool(out.get("started"))
+    deadline = time.monotonic() + START_WAIT_S
+    while True:
+        try:
+            row = _row(p, gid, wait=.2 if started else grants.LOCK_WAIT_S)
+        except (OSError, KeyError, grants.Refused):
+            if not started:
+                return {**out, "ok": False, "reason": "outcome_unknown"}
+            row = {}
+        state = row.get("state")
+        if state == "done":
+            return {**out, "grant_state": state}
+        if state == "refused":          # the process came up, the action did not: a page must not say "started"
+            return {**out, "ok": False, "started": False, "grant_state": state, "reason": row.get("why") or "refused"}
+        if state == "unknown" or (not started and state == "consuming"):
+            return {**out, "ok": False, "grant_state": state, "reason": "outcome_unknown"}
+        if not started or time.monotonic() >= deadline:
+            reason = _refusal(p, gid) if state == "approved" else None
+            if reason or not started:
+                return {**out, "ok": False, "started": False, "grant_state": state, "reason": reason or "not_executed"}
+            return {**out, "grant_state": state, "confirmed": False, "pending": True}
+        time.sleep(.1)

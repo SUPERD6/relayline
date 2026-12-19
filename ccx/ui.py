@@ -87,7 +87,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
 
-from . import agents, board, leadview, ledger, personcheck, printed, sessions
+from . import agents, board, grants, leadview, ledger, personcheck, printed, sessions, ui_grants
 from . import queue as wq
 from .config import Paths, claude_home, codex_home, load_config
 from .ledger import is_eval
@@ -3035,6 +3035,7 @@ class UI:
         self.reader = Reader(p)
         self.lock = threading.Lock()
         self.settings_lock = threading.RLock()     # check and change the switch together, apart from self.lock
+        self.prompts = ui_grants.Prompts()
         self.pending: dict[str, dict] = {}
         self.says: dict[str, dict] = {}            # I1: prepared replies, by nonce
         self.chats: dict[str, dict] = {}           # P2-11: separate 60-second nonce namespace
@@ -3107,7 +3108,10 @@ class UI:
                     return self._deny("token")
                 try:
                     if path == "/api/person-check":
-                        return self._send(200, json.dumps(personcheck.status()).encode())
+                        status = personcheck.status()
+                        if status.get("available") is True:
+                            status = {**status, "reply_copy_only": ui._person_gate(path, "say", probe=True) == "copy"}
+                        return self._send(200, json.dumps(status).encode())
                     if ui.workbench:              # its own reads and one run's recorded diff (/api/judge/), no more
                         if path == "/api/workbench" or re.fullmatch(r"/api/workbench/[0-9a-f]{32}", path):
                             out = ui.desk.snapshot() if path == "/api/workbench" else ui.desk.detail(path.rsplit("/", 1)[1])
@@ -3239,7 +3243,7 @@ class UI:
                 if not self.headers.get("Content-Type", "").startswith("application/json"):
                     return self._send(415, b'{"error":"json only"}')
                 if chat or say:
-                    ui._person_gate(urlsplit(self.path).path, "spend" if chat else "say")
+                    ui._person_gate(urlsplit(self.path).path, "spend" if chat else "say", allow_grant=chat)
                 try:
                     body = self._body(SAY_BODY_MAX if say or chat else 4000)
                     if chat:
@@ -3250,6 +3254,8 @@ class UI:
                         out = ui.prepare(body)
                     else:
                         out = ui.run_prepared(str(body.get("nonce") or ""))
+                except grants.Refused as e:
+                    return self._send(403, json.dumps({"error": e.code}).encode())
                 except (LookupError, FileNotFoundError) as e:
                     return self._send(409, json.dumps({"error": str(e)[:300]}).encode())
                 except (ValueError, TypeError, KeyError) as e:
@@ -3404,15 +3410,21 @@ class UI:
         return enabled
 
     def _person_gate(self, route: str, kind: str | None, *, copy: str | None = None,
-                     argv: list[str] | None = None, given: dict | None = None) -> bool:
-        """Read the mode at each step. Return it for budget buttons, refuse verified writes before previews."""
+                     argv: list[str] | None = None, given: dict | None = None,
+                     allow_grant=False, probe=False) -> bool | str:
+        """Return the mode for ordinary actions, 'verify' only on routes backed by a grant consumer."""
         try:
             enabled = self._read_agent_mode()
         except (OSError, ValueError, TypeError, AttributeError):
             enabled = True
         if not enabled or kind is None:
             return enabled
-        why = personcheck.status()["why"]
+        if probe:
+            return "copy"
+        status = personcheck.status()
+        if allow_grant and status.get("available") is True:
+            return "verify"
+        why = "copy_only" if status.get("available") is True else status.get("why") or "unavailable"
         try:
             ledger.append_event(self.p, {"type": "person_check_refused", "route": route, "kind": kind,
                                          "why": why, "ts": time.time()})
@@ -3426,10 +3438,34 @@ class UI:
                 pass  # Invalid form values cannot yield a command. Still refuse the request.
         raise _PersonCheckRefused(kind, why, copy)
 
+    def _draft(self, argv, ttl):
+        try:
+            return ui_grants.draft(self.p, argv, ttl)
+        except (grants.Refused, OSError, ValueError, LookupError) as exc:
+            raise _PersonCheckRefused(person_kind(argv), str(exc), " ".join(_q(x) for x in argv)) from exc
+
+    def _confirmed(self, job, gate):
+        """A nonce from before a mode change cannot authorize a new kind of action."""
+        gid = job.get("gid")
+        if not gid:
+            return job["argv"]
+        if gate != "verify":
+            raise LookupError("mode changed: preview again")
+        try:
+            self.prompts.approve(self.p, gid)
+        except grants.Refused:
+            raise
+        except Exception as exc:
+            raise grants.Refused("verification_error") from exc
+        return ui_grants.with_grant(job["argv"], gid)
+
     def prepare(self, want: dict) -> dict:
         b = self.find_button(want)
-        enabled = self._person_gate("/api/act/prepare", b["person"], argv=b["argv"], given=want.get("fill") or {})
+        enabled = self._person_gate("/api/act/prepare", b["person"], argv=b["argv"], given=want.get("fill") or {},
+                                    allow_grant=True)
         argv = fill(b["argv"], want.get("fill"))
+        if enabled == "verify" and b["label"] in ("b_resume", "b_more_budget"):
+            argv.insert(3, "Continue the original task.")
         if enabled and _button_key(argv) == ("q", "budget"):
             argv.append("--lower-only")
         extra = {}
@@ -3442,6 +3478,10 @@ class UI:
         cmd = " ".join(_q(x) for x in argv)
         if self.demo and b["spends"]:                 # U6: a demo hub never starts an agent; the command is shown
             return {"nonce": None, "cmd": cmd, "spends": True, "demo": True, "ttl_s": 0}
+        gid = None
+        if enabled == "verify":
+            gid, details = self._draft(argv, ACT_TTL_S)
+            extra.update(details)
         nonce = secrets.token_urlsafe(18)
         now = time.time()
         with self.lock:
@@ -3449,7 +3489,7 @@ class UI:
             if len(self.pending) >= 20:
                 raise LookupError("too many unconfirmed actions: wait a minute")
             self.pending[nonce] = {"argv": argv, "spends": b["spends"], "bg": bool(b.get("bg")),
-                                   "until": now + ACT_TTL_S}
+                                   "until": extra.get("expires", now + ACT_TTL_S), "gid": gid}
         return {"nonce": nonce, "cmd": cmd, "spends": b["spends"], "ttl_s": ACT_TTL_S, **extra}
 
     def run_prepared(self, nonce: str) -> dict:
@@ -3458,14 +3498,17 @@ class UI:
         if not job or job["until"] < time.time():
             raise LookupError("this confirmation has expired or was used: press the button again")
         argv = job["argv"]
-        enabled = self._person_gate("/api/act/run", person_kind(argv), argv=argv)
+        enabled = self._person_gate("/api/act/run", person_kind(argv), argv=argv, allow_grant=bool(job.get("gid")))
         if enabled and _button_key(argv) == ("q", "budget") and "--lower-only" not in argv:
             argv.append("--lower-only")  # prepared before desktop agent mode was enabled
         if self.demo and job["spends"]:
             raise LookupError("demo data: a command that starts an agent is shown, not run")
         if job["argv"][1:2] == ["undo"]:              # again: a resume may have started since it was prepared
             undo_preview(self.p, job["argv"][2])
-        out = execute(self.p, job["argv"], background=job["spends"] or bool(job.get("bg")))
+        command = self._confirmed(job, enabled)
+        out = execute(self.p, command, background=job["spends"] or bool(job.get("bg")))
+        if job.get("gid"):
+            out = ui_grants.result(self.p, job["gid"], out)
         if job["argv"][1:2] == ["handoff"] and out.get("ok"):
             out["handoff"] = handoff_result(job["argv"], out.get("out") or "")
         return {**out, "cmd": " ".join(_q(x) for x in job["argv"])}
@@ -3496,19 +3539,33 @@ class UI:
         return roots[pid]
 
     def prepare_chat(self, want: dict) -> dict:
+        gate = self._person_gate("/api/chat/prepare", "spend", allow_grant=True)
         root = self.chat_root(str(want.get("project") or ""))
         if not root.is_dir():
             raise ValueError("the selected project no longer exists")
+        if gate == "verify" and "task" not in want:
+            # The review shorthand writes a brief file during parsing. Only plain tasks and run are in scope.
+            import shlex
+            text = str(want.get("text") or "").strip()
+            if text.startswith("ccx ") and shlex.split(text)[1:2] != ["run"]:
+                self._person_gate("/api/chat/prepare", "spend", copy=text)
         with self.lock:
             argv = (role_chat_argv(want, root, self.reader) if "task" in want else
                     chat_argv(want.get("text"), root, self.reader))
             role_preview = self.role_preview(root, argv)
+        gid, details = None, {}
+        if gate == "verify" and not self.demo:
+            if argv[1] != "run":
+                raise _PersonCheckRefused("spend", "copy_only", None)
+            gid, details = self._draft(argv, ACT_TTL_S)      # reading the preview and the system dialog both count
+        with self.lock:
             now = time.time()
             self.chats = {k: v for k, v in self.chats.items() if v["until"] > now}
             if len(self.chats) >= 20:
                 raise LookupError("too many unconfirmed commands")
             nonce = secrets.token_urlsafe(18)
-            self.chats[nonce] = {"argv": argv, "root": root, "until": now + CHAT_TTL_S,
+            self.chats[nonce] = {"argv": argv, "root": root, "until": details.get("expires", now + CHAT_TTL_S),
+                                 "gid": gid,
                                  **({"role_preview": role_preview} if role_preview else {})}
         hint = role_preview["mode_hint"] if role_preview else None
         # one entry stands for the repository and its worktrees: say which of them a command goes to (#1174)
@@ -3520,7 +3577,7 @@ class UI:
                 "estimate": "unknown" if argv[1] in ("run", "discuss") else 0, "ttl_s": CHAT_TTL_S,
                 **({"role": role_preview["role"], "brief": role_preview["brief"]} if role_preview else {}),
                 **({"mode_hint": hint} if hint else {}), **({"main_repo": root.name} if main else {}),
-                "demo": self.demo, "spends": argv[1] in ("run", "discuss")}
+                "demo": self.demo, "spends": argv[1] in ("run", "discuss"), **details}
 
     def role_preview(self, root: Path, argv: list[str]) -> dict | None:
         if argv[1] != "run" or "--role" not in argv:
@@ -3546,6 +3603,7 @@ class UI:
         if not job or job["until"] < time.time():
             raise LookupError("this confirmation has expired or was used: preview again")
         argv, root = job["argv"], job["root"]
+        gate = self._person_gate("/api/chat/run", "spend", allow_grant=bool(job.get("gid")))
         if job.get("role_preview") and self.role_preview(root, argv) != job["role_preview"]:
             raise LookupError("role configuration or template changed: preview again")
         op = argv[1]
@@ -3559,7 +3617,14 @@ class UI:
             ledger.append_event(self.p, {"type": "ui_command", "via": "ui", "ts": time.time(), "command": "say",
                                          "board_id": e["id"], "cwd": str(root)})
             return {"ok": True, "posted": e["id"], "href": f"/#/conv/{_pid(root)}"}
-        out = execute_chat(self.p, argv, root)
+        command = self._confirmed(job, gate)
+        if job.get("role_preview") and job.get("gid") and self.role_preview(root, argv) != job["role_preview"]:
+            raise LookupError("role configuration or template changed: preview again")
+        out = execute_chat(self.p, command, root)
+        if job.get("gid"):
+            out = ui_grants.result(self.p, job["gid"], out)
+            if out.get("grant_state") != "done":
+                return out
         if not out.get("ok"):
             return out
         board.post(root, "user", "all", f"UI {op}: {argv[-1]}", thread=f"ui:{out.get('action') or nonce}", via="ui")

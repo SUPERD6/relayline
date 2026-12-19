@@ -49,6 +49,17 @@ class Kind:
     """
     read_target: Callable[[dict], dict]
     execute: Callable[[dict], dict] | None = None  # preview-only until a command supplies its executor
+    describe: Callable[[dict, dict], str] | None = None
+
+
+def _dialog(text: str, fingerprint: str) -> str:
+    """Single line within the system dialog's 512 UTF-16 code units."""
+    text = "".join(c if c.isprintable() else " " for c in text)
+    suffix = " · #" + fingerprint[:8]
+    if len((text + suffix).encode("utf-16-le")) > 1024:
+        short = text.encode("utf-16-le")[:900].decode("utf-16-le", "ignore")
+        text = f"{short}… ({len(text) - len(short)} characters omitted)"
+    return text + suffix
 
 
 class Paths(Protocol):
@@ -190,11 +201,16 @@ class Guard:
               "payload": json.loads(json.dumps(payload, allow_nan=False))}
         target = json.loads(json.dumps(self.kinds[kind].read_target(op), allow_nan=False))
         gid = "g" + secrets.token_urlsafe(16)  # A leading '-' would look like a CLI option.
-        summary = " · ".join([kind, project, executor, json.dumps(op["payload"], ensure_ascii=False, sort_keys=True),
-                              json.dumps(target, ensure_ascii=False, sort_keys=True)])
+        fingerprint = content_hash(op, target)
+        describe = self.kinds[kind].describe
+        if describe:
+            summary = _dialog(describe(op, target), fingerprint)
+        else:
+            summary = " · ".join([kind, project, executor, json.dumps(op["payload"], ensure_ascii=False, sort_keys=True),
+                                  json.dumps(target, ensure_ascii=False, sort_keys=True)])
         # until_mono is compared in other processes: time.monotonic() is system-wide since boot on Windows, Linux
         # and macOS (its zero point is not specified by Python); after a reboot the clock gap refuses the grant.
-        row = {"id": gid, "state": "drafted", "op": op, "target": target, "hash": content_hash(op, target),
+        row = {"id": gid, "state": "drafted", "op": op, "target": target, "hash": fingerprint,
                "strength": strength, "summary": summary,
                "until_wall": self.clock.wall() + ttl_s, "until_mono": self.clock.mono() + ttl_s}
         with self._locked() as rows:
