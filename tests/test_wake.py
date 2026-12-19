@@ -254,6 +254,21 @@ class TestQueueWakes(Env):
         self.assertIn("ccx q accept q1", notice)
         self.assertNotIn("still open: q1", notice)
 
+    def test_background_notice_names_the_question_before_pending_acceptance(self):
+        self.env["FAKE_WRITE"] = "a.py=x = 2"
+        self.ccx("q", "add", "writer", "--mode", "write", "--to", "codex", env=self.LEAD)
+        self.ccx("q", "add", "reader", "--mode", "read", "--dep", "q1", env=self.LEAD)
+        held = self.ccx("q", "hold", "q2", "--question", "Which version?", env=self.LEAD)
+        question_id = json.loads(held.stdout)["id"]
+        result = self.ccx("q", "run", "--bg", env=self.LEAD)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.said()["via"], "hook")
+        notice = self.turn()
+        self.assertIn(f"ccx q decide {question_id} --answer", notice)
+        self.assertIn("ccx q accept q1", notice)
+        self.assertLess(notice.index("ccx q decide"), notice.index("ccx q accept"))
+        self.assertNotIn("Which version?", notice)
+
     def test_a_run_in_the_foreground_sends_nothing(self):
         self.ccx("q", "add", "first", "--brief", "explain a.py", "--mode", "read", "--minutes", "30", env=self.LEAD)
         self.ccx("q", "run", env=self.LEAD)
@@ -356,6 +371,11 @@ class TestQueueLine(unittest.TestCase):
         self.assertIn("settle these first", self.sent[0])
         self.assertIn("then `ccx q run` again", self.sent[0])
         self.assertLess(len(self.sent[0]), 2000)
+
+    def test_question_and_acceptance_survive_a_long_dependency_list(self):
+        actions = "answer: ccx q decide q2.1 --answer <text>; review the unverified work, then `ccx q accept q1`"
+        self.ended({"held": {"q2": {"id": "q2.1"}}, "next": actions, "settle": "fix " + "q3, " * 400})
+        self.assertIn(actions, self.sent[0])
 
     def test_nothing_ready_says_not_to_start_it_again_as_it_is(self):
         self.ended({"results": [], "open": ["q4"]})

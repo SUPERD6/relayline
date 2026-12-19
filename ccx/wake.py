@@ -221,7 +221,8 @@ def queue_ended(p, cfg: dict, out: dict | None, lead: str | None, session: str |
     todo = [f"stopped: {out['stopped']}" + (f" ({out['kind']})" if out.get("kind") else "")] if out.get("stopped") else []
     todo += [str(out[k]) for k in ("ask", "settle") if out.get(k)]
     if out.get("next"):
-        todo.append("next: " + str(out["next"]))
+        # Keep the question and acceptance commands ahead of a long list of blocked dependencies.
+        todo.insert(0 if out.get("held") else len(todo), "next: " + str(out["next"]))
     elif ids.get("unverified"):
         # A wait on the run shows the worker's report, not the queue's pending verdict.
         todo.append("review the work, then `ccx q accept " + " ".join(dict.fromkeys(ids["unverified"])) + "`")

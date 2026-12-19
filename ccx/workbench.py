@@ -232,7 +232,8 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
            "facts": facts}
     if pending := queue.open_question(item):
         # A new question is news even when the person has seen this piece before.
-        row.update(key=_digest(pid, "question", pending["id"]), status="asks", actions=[],
+        row.update(key=_digest(pid, "question", pending["id"]),
+                   status=status if status in ("conflict", "rework") else "asks", actions=[],
                    at=item.get("updated"), title=queue_decisions.describe(pending), held=pending)
     return Entry(root, row, rec, item, verdict=verdict, receipts=receipts, undo=undone, checkpoint=checkpoint, end=end,
                  after=_dict(undo.get("after")))

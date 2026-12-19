@@ -99,6 +99,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 不限制选项就省略 `--options`。`q ls`、`q run` 和 `ccx ui` 都能看到问题。用问题编号回答，例如
 `ccx q decide q1.1 --answer yes`。首次答案会保留，重复同一答案会成功，改答会报 `answer_conflict`。
 再运行 `ccx q run`，这块满足派发条件时，简报会带上问题和答案。
+问题未答时，连 `ccx q done q1 --ok 0` 也会被拒绝。先用 `q decide` 回答，再用 `q done` 判定。
 
 ### 维护（`ccx -h --all` 只列名字）
 

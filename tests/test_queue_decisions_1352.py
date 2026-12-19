@@ -99,6 +99,46 @@ class TestQueueDecisions(AdapterEnv):
         self.assertIn(f"ccx q decide {question_id} --answer", result.stdout + result.stderr)
         self.assertEqual(self.calls(), [])
 
+    def test_unverified_piece_needs_acceptance_instead_of_a_hold(self):
+        queue.update(self.work, self.piece, status="unverified")
+        result = self.ccx("q", "hold", self.piece, "--question", self.question)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"ccx q accept {self.piece}", result.stdout + result.stderr)
+        self.assertNotIn("held", self.j("q", "ls", "--long"))
+
+    def test_both_the_answer_and_upstream_acceptance_are_needed(self):
+        queue.update(self.work, self.piece, mode="write", to="codex")
+        first, second = [self.j("q", "add", title, "--dep", self.piece, "--mode", "read")["id"]
+                         for title in ("Read parser", "Read tests")]
+        q1, q2 = [self.j("q", "hold", i, "--question", "Which version?")["id"] for i in (first, second)]
+        out = self.j("q", "run", env={"FAKE_WRITE": "parser.py=x = 2"})
+        self.assertEqual(out["unverified"], [self.piece])
+        self.assertEqual([r["id"] for r in out["results"]], [self.piece])
+        self.assertTrue(out["next"].startswith(f"answer: ccx q decide {q1} --answer"), out["next"])
+        self.assertLess(out["next"].index(f"ccx q decide {q2} --answer"),
+                        out["next"].index(f"ccx q accept {self.piece}"))
+        self.assertEqual(self.j("q", "ls", "--long")["last_run"]["held"], out["held"])
+        self.assertIn(f"after {self.piece}; question {q1}: Which version?", self.ccx("q", "ls").stdout)
+        (self.work / ".ccx" / "context.md").touch()
+        start = self.ccx("mem", "delta", "--as", "claude", "--full", "--peek")
+        self.assertEqual(start.returncode, 0, start.stderr)
+        self.assertIn(f"ccx q decide {q1}", start.stdout)
+        self.assertIn(f"ccx q accept {self.piece}", start.stdout)
+        self.j("q", "decide", q1, "--answer", "v1")
+        self.assertEqual(self.j("q", "ls", "--long")["ready"], [])
+        self.j("q", "accept", self.piece)
+        self.assertEqual(self.j("q", "ls", "--long")["ready"], [first])
+        self.j("q", "decide", q2, "--answer", "v2")
+        self.assertEqual(self.j("q", "ls", "--long")["ready"], [first, second])
+
+    def test_question_on_failed_piece_keeps_conflict_and_session_hint(self):
+        queue.update(self.work, self.piece, status="failed", run="missing-run")
+        question_id = self.hold()
+        row, = self.j("ui", "--project", str(self.work), "--changes")["changes"]
+        self.assertEqual(row["status"], "conflict")
+        self.assertIn(question_id, row["title"])
+        self.assertIn(f"ccx q decide {question_id}", queue.unfinished_line(self.work))
+
     def test_only_first_answer_sticks(self):
         question_id = self.hold("--options", "yes,no")
         self.j("q", "decide", question_id, "--answer", "yes")

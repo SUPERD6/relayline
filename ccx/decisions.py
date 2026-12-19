@@ -18,6 +18,8 @@ def hold(root: Path, piece: str, question: str, options: str | None) -> dict:
         if i not in items:
             raise ValueError(f"no piece {i} in this queue")
         item = items[i]
+        if item["status"] == "unverified":
+            raise ValueError(f"{i} is unverified. Review the work, then `ccx q accept {i}`")
         if item["status"] not in queue.QUESTION_STATES:
             raise ValueError(f"{i} is {item['status']}, not waiting for dispatch")
         if pending := queue.open_question(item):
@@ -61,7 +63,7 @@ def held(q: dict) -> dict:
 
 def describe(question: dict) -> str:
     choices = f" ({', '.join(question['options'])})" if question["options"] else ""
-    return f"{question['id']} {question['question']}{choices}"
+    return f"{question['id']}: {question['question']}{choices}"
 
 
 def answers(questions: list[dict]) -> str:

@@ -253,7 +253,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             if said:
                 row += f" {said}"
         if pending := wq.open_question(it):
-            row += " waits on " + decisions.describe(pending)
+            row += "; question " + decisions.describe(pending)
         if i in previous:
             row += " earlier unfinished branches: " + ", ".join(previous[i])
         title = str(it.get("title") or "")
@@ -1059,7 +1059,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     q = wq.judged(paths(), wq.load(root))
     out = {"results": done, "open": [i for i in q["order"] if q["items"][i]["status"] not in wq.TERMINAL],
            "spent_usd": wq.spent(q), "tree": wq.tree(q)}
-    if questions := decisions.held(q):
+    questions = decisions.held(q)
+    if questions:
         out["held"] = questions
     pending = [i for i in q["order"] if q["items"][i]["status"] == "unverified"]
     if pending:
@@ -1125,9 +1126,13 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     if back:
         # resumed = same session; fresh = started again; decide = needs you; finished = it had finished already
         out["restored"] = back
+    actions = [f"answer: ccx q decide {question['id']} --answer <text>" for question in questions.values()]
     if pending:
-        action = "review the unverified work, then `ccx q accept " + " ".join(pending) + "`"
-        out["next"] = action + ("; " + out["next"] if out.get("next") else "")
+        actions.append("review the unverified work, then `ccx q accept " + " ".join(pending) + "`")
+    if out.get("next"):
+        actions.append(out["next"])
+    if actions:
+        out["next"] = "; ".join(actions)
     if stop and stop.get("stopped") == "backpressure" and not out["open"]:
         out["backpressure"] = {"kind": stop["kind"], "run": stop.get("run")}
         stop = None
@@ -1164,7 +1169,7 @@ def _run(a, root: Path) -> int:
         (wq.qdir(root) / LAST).write_text(json.dumps(
             {"ended": time.time(), "code": code, "stopped": out.get("stopped"), "kind": out.get("kind"),
              "open": out.get("open"), "ask": out.get("ask"),
-             **({"unverified": out["unverified"]} if out.get("unverified") else {})}, ensure_ascii=False), encoding="utf-8")
+             **{k: out[k] for k in ("held", "unverified") if out.get(k)}}, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
     _out(out)

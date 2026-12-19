@@ -101,6 +101,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 Omit `--options` for free text. `q ls`, `q run` and `ccx ui` show the question. Use its ID in
 `ccx q decide q1.1 --answer yes`. The first answer stays. A repeat succeeds and a change fails with
 `answer_conflict`. Run `ccx q run` again to send the question and answer when the piece is ready.
+While the question is open, even `ccx q done q1 --ok 0` is refused. Answer with `q decide` before using `q done`.
 
 ### Maintenance (`ccx -h --all` lists names only)
 

@@ -945,14 +945,17 @@ def unfinished_line(root: Path) -> str:
     q = load(root)
     open_ = [it for it in q["items"].values() if it["status"] not in TERMINAL + ("split",)]
     pending = [i for i in q["order"] if q["items"][i]["status"] == "unverified"]
-    if not open_ and not pending:
+    questions = [question["id"] for it in q["items"].values() if (question := open_question(it))]
+    if not open_ and not pending and not questions:
         return ""
     from .config import paths
     from .lang import say
     go = ready(q)
     if go and _maybe_rejected(paths(), q):        # #1224; a session start reads no more than that when nothing was
         go = ready(judged(paths(), q))
-    hint = say("hint_queue", n=len(open_), r=len(go)) if open_ else ""
+    hints = [say("hint_queue", n=len(open_), r=len(go))] if open_ else []
+    if questions:
+        hints.append(say("hint_queue_held", n=len(questions), first=questions[0]))
     if pending:
-        hint = (hint + " " + say("hint_queue_unverified", n=len(pending), ids=" ".join(pending))).strip()
-    return hint
+        hints.append(say("hint_queue_unverified", n=len(pending), ids=" ".join(pending)))
+    return " ".join(hints)
