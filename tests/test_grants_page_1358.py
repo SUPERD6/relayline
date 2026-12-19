@@ -13,11 +13,18 @@ from ccx import config, grant_actions, grants, ledger, personcheck, queue, ui, u
 from test_ccx import FAKES
 from test_ui import put_run
 from test_ui_agent_mode_1356 import agent_words, server  # noqa: F401
-from test_ui_board import post
+from test_ui_board import post as classic_post
 from test_ui_runs import HeadlessBrowser, daily_role, request
 
 VERIFY = ["ccx", "verify", "one", "--ok", "1"]
 FORGED = {"verified": True, "grant": "other", "argv": ["ccx", "verify", "one", "--ok", "0"]}
+
+
+def post(srv, path, body):
+    """Agent page transport. The classic client sends the same bodies without the preview capability."""
+    if path in ("/api/act/prepare", "/api/chat/prepare"):
+        path += "?grant_preview=1"
+    return classic_post(srv, path, body)
 
 
 class Check:
@@ -305,6 +312,271 @@ def test_unsupported_routes_stay_copy_only(page):
         desk.stop()
         thread.join(5)
     assert not check.calls and not rows(srv)
+
+
+def test_classic_page_copies_without_drafting(page):
+    srv, _, check = page
+    with mock.patch.object(srv, "find_button", return_value=ui._btn("b", VERIFY)):
+        for route, body, expected in (("act", FORGED, "ccx verify one"),
+                                      ("chat", {"text": "inspect alpha"}, "ccx run")):
+            code, out = classic_post(srv, f"/api/{route}/prepare", body)
+            assert code == 403 and out["error"] == "person_check_unavailable"
+            assert expected in out["copy"] and "nonce" not in out
+    assert not rows(srv) and not check.calls
+
+
+@pytest.mark.parametrize("kind", ["act", "chat"])
+def test_exception_after_verification_is_unknown(page, kind):
+    srv, _, check = page
+    r = preview(srv) if kind == "act" else post(srv, "/api/chat/prepare", {"text": "inspect alpha"})[1]
+    with mock.patch.object(ui, "execute_chat" if kind == "chat" else "execute", side_effect=OSError("log full")):
+        code, out = confirm(srv, r, kind)
+    assert len(check.calls) == 1 and not out["ok"] and out["reason"] == "outcome_unknown"
+
+
+def test_expired_preview_and_pre_prompt_errors_do_not_cool_down(page):
+    srv, _, check = page
+    r = preview(srv)
+    srv.pending[r["nonce"]]["until"] = time.time() - 1
+    assert confirm(srv, r)[0] == 409
+    for code in ("expired", "lock"):
+        r = preview(srv)
+        with mock.patch.object(grants.Guard, "approve", side_effect=grants.Refused(code)):
+            assert confirm(srv, r)[1]["error"] == code
+    with mock.patch.object(personcheck, "verifier", return_value=None):
+        assert confirm(srv, preview(srv))[0] == 403
+    assert not check.calls
+    assert confirm(srv, preview(srv))[1]["ok"] and len(check.calls) == 1
+
+
+def test_slow_chat_still_posts_and_probes_once_per_request(page, monkeypatch):
+    srv, root, _ = page
+    monkeypatch.setattr(ui_grants, "START_WAIT_S", 0)
+    with mock.patch.object(personcheck, "status", wraps=personcheck.status) as status:
+        r = post(srv, "/api/chat/prepare", {"text": "inspect alpha"})[1]
+        assert status.call_count == 1
+        with mock.patch.object(ui, "execute_chat", return_value={"started": True, "ok": True, "log": "out.log"}):
+            out = confirm(srv, r, "chat")[1]
+        assert status.call_count == 2 and out["confirmed"] is False
+        assert any("inspect alpha" in e["text"] for e in ui.board.entries(root))
+        assert post(srv, "/api/chat/prepare", {"text": "ccx discuss hi"})[0] == 403
+        assert status.call_count == 3
+
+
+@pytest.mark.parametrize("out,receipt,expected", [
+    ({"exit": 7, "ok": False, "out": "failure"}, {"exit": 0}, 7),
+    ({"exit": None, "ok": False}, {}, None),
+    ({"started": True, "ok": True}, {"exit": 3}, 3),
+])
+def test_done_with_command_error_is_still_executed(page, out, receipt, expected):
+    srv, _, _ = page
+    with mock.patch.object(ui_grants, "_row", return_value={"state": "done", "receipt": receipt}):
+        answer = ui_grants.result(srv.p, "gid", out)
+    assert answer["ok"] and answer["grant_state"] == "done" and answer["command_exit"] == expected
+
+
+def test_ready_count_only_in_preview(page):
+    srv, root, _ = page
+    queue.set_budget(root, 10)
+    queue.add(root, "alpha", "inspect alpha", mode="read", to="codex")
+    queue.add(root, "beta", "check beta", mode="write", to="codex", deps=["q1"])
+    r = preview(srv, ["ccx", "q", "--cwd", str(root), "resume"])
+    assert r["ready_count"] == 1 and "1 ready" in r["summary"]
+    gid, = rows(srv)
+    assert "ready_count" not in rows(srv)[gid]["target"]
+    with mock.patch.object(queue, "ready", side_effect=AssertionError("do not recalculate at admission")):
+        from ccx import grant_dispatch
+        assert grant_dispatch.target(srv.p, rows(srv)[gid]["op"], live=True) == r["target"]
+
+
+def test_dialog_options_separators_and_omissions(page):
+    srv, root, _ = page
+    r = preview(srv, ["ccx", "run", "--cwd", str(root), "--tier", "T1", "--model", "large",
+                      "--effort", "high", "--review", "off", "--budget", "6", "--", "inspect · trap"])
+    text = r["summary"]
+    for flag in ("--tier T1", "--model large", "--effort high", "--review off", "sub-agents", "$6"):
+        assert text.index(flag) < text.index("inspect"), text
+    assert "inspect · trap" not in text
+    op = {"executor": "q resume", "project": "a · b", "payload": {"future_option": "x" * 700}}
+    target = {"pieces": {f"q{i}": {"mode": "write" if i >= 57 else "read", "title": f"p{i} · trick"}
+                         for i in range(60)}}
+    summary = grants._dialog(grant_actions._describe(op, target), "abcdef0123")
+    assert "1 option" in summary and "page" in summary and "3 can write" in summary
+    assert "a · b" not in summary and " · trick" not in summary and len(summary) <= 512
+
+
+@pytest.mark.parametrize("cmd,args,expected", [
+    ("verify", dict(run_id="one", ok=False, reason="wrong", note="bad · note"), ["wrong", "bad", "note"]),
+    ("q done", dict(ids=["q1"], ok=True, notes=["read it"]), ["read it"]),
+    ("q accept", dict(ids=["q1"], check="pytest abc"), ["pytest abc"]),
+])
+def test_dialog_includes_record_and_check(cmd, args, expected):
+    op = {"executor": cmd, "project": "p", "payload": args}
+    target = {"pieces": {"q1": {"title": "My title"}}} if cmd.startswith("q ") else {}
+    text = grant_actions._describe(op, target)
+    assert all(word in text.split("My title")[0] for word in expected) and "bad · note" not in text
+
+
+@pytest.mark.parametrize("cmd", ["resume", "undo", "accept"])
+def test_other_real_children(page, cmd):
+    from test_grants_actions_1358 import GrantEnv
+    srv, root, check = page
+    # Use the same disposable repo, worktree and write-run helpers as the CLI grant tests.
+    env = GrantEnv()
+    env.work, env.hub, env.p, env.env = root, srv.p.hub, srv.p, dict(os.environ)
+    env.repo()
+    if cmd == "resume":
+        rid = env.written_run()
+        with mock.patch.object(srv, "find_button", return_value=ui._btn("b_resume", ["ccx", "resume", rid])):
+            code, r = post(srv, "/api/act/prepare", {})
+        assert code == 200 and "Continue the original task." in r["cmd"]
+    else:
+        r = preview(srv, ["ccx", *env.argv(cmd)])
+    gid, = rows(srv)
+    code, out = confirm(srv, r)
+    assert code == 200 and out["ok"], out
+    if cmd != "undo":
+        log = Path(out["log"])
+        marker = '"accepted"' if cmd == "accept" else '"run_id"'
+        wait_until(lambda: marker in log.read_text(encoding="utf-8"))
+    assert len(check.calls) == 1 and rows(srv)[gid]["state"] == "done"
+    if cmd == "undo":
+        assert (root / "shared.txt").read_text(encoding="utf-8").strip() == "base"
+    elif cmd == "accept":
+        assert (root / "accept.txt").is_file()
+    else:
+        assert "Continue the original task." in (root.parent / "calls").read_text(encoding="utf-8")
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_browser_receipts_and_unavailable_reason(page, tmp_path, lang):
+    srv, _, _ = page
+    config.set_setting(srv.p, "ui.lang", lang)
+    table = agent_words()[lang]
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "receipts")
+    try:
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#decisions button') && !refresh.disabled")
+        browser.evaluate("""window.realFetch = fetch;
+          window.fetch = (url, opts) => {
+            if (!url.endsWith('/act/run')) return realFetch(url, opts);
+            if (reply === 'drop') return Promise.reject(Error('disconnected'));
+            return Promise.resolve(new Response(reply === 'broken' ? '{' : JSON.stringify(reply),
+                {status: reply.error ? 403 : 200}));
+          }; true""")
+
+        def receipt(reply):
+            browser.evaluate("window.reply = " + json.dumps(reply))
+            browser.evaluate("document.querySelector('#decisions button').click()")
+            browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
+            browser.evaluate("preview.querySelector('button').click()")
+            browser.wait_for("!refresh.disabled && !preview.querySelector('button')")
+            return browser.evaluate("document.querySelector('#receipt').textContent")
+
+        for reply in ("drop", "broken", {}, {"ok": False, "reason": "outcome_unknown"}):
+            assert receipt(reply) == table["af_outcome_unknown"]
+        assert receipt({"ok": True, "started": True, "confirmed": False, "log": "run.log"}) == (
+            table["af_pending"].replace("{where}", "run.log"))
+        denied = receipt({"ok": False, "grant_state": "refused", "reason": "changed"})
+        assert table["af_changed"] in denied and table["af_refused"] in denied
+        warning = receipt({"ok": True, "grant_state": "done", "command_exit": 9, "started": True})
+        assert table["af_executed_exit"].replace("{exit}", "9") in warning
+        why = "hello:unexpected"
+        msg = receipt({"error": "person_check_unavailable", "why": why})
+        assert msg.startswith(table["af_not_you"]) and why in msg
+    finally:
+        browser.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_browser_classic_runs_page_only_copies(page, tmp_path):
+    srv, _, check = page
+    project = request(srv, "/api/data")[1]["projects"][0]
+    task = project["tasks"][0]
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "classic")
+    try:
+        browser.call("Page.navigate", {"url": srv.url.replace("/#", "/runs#")})
+        browser.wait_for("location.hash === '#/runs' && !!document.querySelector('.run-table')")
+        browser.evaluate("location.hash = '#/'")
+        browser.wait_for("!!document.querySelector('#chat-input')")
+        browser.evaluate("""const field = document.querySelector('#chat-input');
+          field.value = 'inspect alpha'; field.dispatchEvent(new Event('input', {bubbles:true}));
+          document.querySelector('[data-chat=preview]').click()""")
+        browser.wait_for("!!document.querySelector('.ui-chat [role=status]')")
+        assert "ccx run" in browser.evaluate("document.querySelector('.ui-chat [role=status]').innerText")
+        assert not browser.evaluate("!!document.querySelector('[data-chat=confirm]')")
+        browser.evaluate("location.hash = " + json.dumps(f"#/{project['id']}/{task['id']}"))
+        browser.wait_for("!!document.querySelector('[data-btn=a0]')")
+        browser.evaluate("document.querySelector('[data-btn=a0]').click()")
+        browser.wait_for("document.querySelector('[data-actbox]').innerText.includes('ccx verify one')")
+        assert not browser.evaluate("!!document.querySelector('[data-do=act-run]')")
+        assert not rows(srv) and not check.calls
+    finally:
+        browser.close()
+
+
+def test_omission_notice_survives_long_task():
+    args = {"brief": ["b" * 900], "model": "m" * 385, "future": "v" * 600}
+    op = {"project": "app", "executor": "run", "payload": args}
+    text = grants._dialog(grant_actions._describe(op, {"mode": "read"}), "01234567")
+    assert "omitted, see page" in text and text.endswith("#01234567")
+
+
+def test_approved_command_with_unserializable_response_is_unknown(page):
+    srv, _, _ = page
+    with mock.patch.object(ui, "execute", return_value={"ok": True, "out": object(), "exit": 0}):
+        code, out = confirm(srv, preview(srv))
+    assert code == 200 and out["reason"] == "outcome_unknown"
+
+
+def test_accept_preview_shows_the_inherited_joint_check(page):
+    from ccx import plan_check
+    from test_queue_accept import AcceptEnv
+    srv, root, _ = page
+    env = AcceptEnv()
+    env.work, env.hub = root, srv.p.hub
+    env.repo()
+    item = env.piece("deliver alpha", {"alpha.txt": "alpha"})
+    command = "python -V"
+    queue.update(root, item, check=command, check_from=plan_check.FLAG)
+    plan_check.mark_typed(srv.p, root, item, command)
+    r = preview(srv, ["ccx", "q", "accept", item, "--cwd", str(root)])
+    assert r["summary"].index(command) < r["summary"].index("deliver alpha")
+    assert r["target"]["pieces"][item]["check"] == command
+    out = confirm(srv, r)[1]
+    wait_until(lambda: '"accepted"' in Path(out["log"]).read_text(encoding="utf-8"))
+    assert next(iter(rows(srv).values()))["state"] == "done"
+
+
+def test_changed_inherited_check_stops_before_merge(page):
+    from ccx import accept
+    from test_queue_accept import AcceptEnv
+    srv, root, _ = page
+    env = AcceptEnv()
+    env.work, env.hub = root, srv.p.hub
+    env.repo()
+    item = env.piece("deliver", {"piece.txt": "done"})
+    argv = ["ccx", "q", "accept", item, "--cwd", str(root)]
+    r = preview(srv, argv)
+    pin = r["target"]
+    with mock.patch.object(accept, "planned_check", return_value={"check": "changed"}):
+        with pytest.raises(grants.Refused, match="changed"):
+            accept._accept(srv.p, config.load_config(srv.p), root, [item], False, None, True, False, None, pin)
+    assert not (root / "piece.txt").exists()
+
+
+def test_verified_answer_followed_by_lock_failure_does_not_cool_down(page):
+    srv, _, check = page
+    first, second = preview(srv), preview(srv)
+
+    def busy(gid, verifier):
+        assert verifier("pending") == grants.VERIFIED
+        raise grants.Refused("lock")
+
+    with mock.patch.object(grants.Guard, "approve", side_effect=busy):
+        assert confirm(srv, first)[1]["error"] == "lock"
+    assert confirm(srv, second)[1]["ok"] and len(check.calls) == 2
 
 
 def test_short_single_line_description(page):

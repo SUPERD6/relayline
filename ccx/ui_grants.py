@@ -18,12 +18,13 @@ def _row(p, gid, wait=grants.LOCK_WAIT_S):
 def draft(p, argv, ttl):
     from . import grant_actions  # command registration itself imports ui
     op = grant_actions.op_for(p, argv)
-    grant = grant_actions.guard(p).draft(**op, strength=grants.VERIFIED, ttl_s=ttl)
+    preview = {}
+    grant = grant_actions.guard(p, preview=preview).draft(**op, strength=grants.VERIFIED, ttl_s=ttl)
     row = _row(p, grant["id"])
     target = row["target"]
     if "changed_during_preview" in target:
         raise ValueError("content changed, preview again")
-    return grant["id"], {"summary": row["summary"], "fingerprint": row["hash"][:8],
+    return grant["id"], {**preview, "summary": row["summary"], "fingerprint": row["hash"][:8],
                          "expires": row["until_wall"], "project": op["project"], "target": target,
                          "effective_defaults": op["payload"].get("effective_defaults")}
 
@@ -41,14 +42,22 @@ class Prompts:
         try:
             if time.monotonic() < self.retry_at:
                 raise grants.Refused("verification_cooldown")
-            try:
-                verifier = personcheck.verifier()
-                if verifier is None:
-                    raise grants.Refused("person_check_unavailable")
-                grant_actions.guard(p).approve(gid, verifier)
-            except Exception:
-                self.retry_at = time.monotonic() + 10
-                raise
+            verifier = personcheck.verifier()
+            if verifier is None:
+                raise grants.Refused("person_check_unavailable")
+
+            def prompt(summary):
+                answer = None
+                try:
+                    answer = verifier(summary)
+                    return answer
+                finally:
+                    # A busy ledger or expired grant is not a failed system prompt.
+                    if not isinstance(answer, str) or answer != grants.VERIFIED:
+                        self.retry_at = time.monotonic() + 10
+
+            prompt.name = verifier.name
+            grant_actions.guard(p).approve(gid, prompt)
         finally:
             self.lock.release()
 
@@ -84,7 +93,13 @@ def result(p, gid, out):
             row = {}
         state = row.get("state")
         if state == "done":
-            return {**out, "grant_state": state}
+            result = {**out, "grant_state": state, "ok": True}
+            code = out.get("exit", 0)
+            if code == 0:
+                code = row.get("receipt", {}).get("exit", 0)
+            if code != 0:
+                result["command_exit"] = code
+            return result
         if state == "refused":          # the process came up, the action did not: a page must not say "started"
             return {**out, "ok": False, "started": False, "grant_state": state, "reason": row.get("why") or "refused"}
         if state == "unknown" or (not started and state == "consuming"):

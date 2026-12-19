@@ -656,13 +656,11 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             continue
         branch, why = piece_branch(p, items[i])
         if branch and not held:
-            # the piece's own check, when it came from a plan or a split, runs only a listed command (plan_check)
-            own, not_run, origin = plan_check.for_item(items[i], cfg, p, root)
             step = {"id": i, "run": items[i].get("run"), "branch": branch,
-                    **_check_of(cut if cut and cut["id"] == i else None, check, own, cfg, origin,
-                                items[i].get("check")), **_assessment(p, items[i])}
-            if not_run and not step.get("check") and not step.get("check_not_run"):
-                step["check_not_run"] = not_run
+                    **planned_check(p, cfg, root, items[i], cut, check), **_assessment(p, items[i])}
+            if pinned is not None and not check and step.get("check") != pinned["pieces"][i].get("check"):
+                from .grants import Refused
+                raise Refused("changed", detail=f"the inherited check for {i} changed")
             plan.append(step)
             continue
         lost.add(i)                 # its worktree left its branch since why_not looked: never merge a None branch
@@ -766,6 +764,15 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     bad = (out["refused"] or out.get("conflict") or out.get("rolled_back") or out.get("rollback_failed")
            or out.get("failed") or out.get("skipped") or out.get("dirty_after") or out.get("unfinished"))
     return _tidy(out), (2 if bad else 0)
+
+
+def planned_check(p, cfg, root, item, cut, given):
+    """Resolve the same worktree check for the grant preview and the merge, including interrupted accepts."""
+    own, not_run, origin = plan_check.for_item(item, cfg, p, root)
+    step = _check_of(cut if cut and cut["id"] == item["id"] else None, given, own, cfg, origin, item.get("check"))
+    if not_run and not step.get("check") and not step.get("check_not_run"):
+        step["check_not_run"] = not_run
+    return step
 
 
 def _check_of(cut: dict | None, given: str | None, own: str | None, cfg: dict, origin: str = plan_check.FLAG,

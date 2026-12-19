@@ -121,7 +121,10 @@ With a verifier, desktop agent mode previews protected buttons and chat `ccx run
 fingerprint in the system dialog, then verify. The child command spends the grant. A background launch only
 confirms startup. Check the run or log before retrying. Chat `discuss` and `say`, board replies, workbench
 decisions and replies, and memory approvals remain copy-only. **This build has no verifier, so all protected
-actions still fall back to copying.**
+actions still fall back to copying.** The classic page always offers copy-only commands in desktop agent mode.
+Each `ccx ui` server allows one prompt at a time, so two servers can show two prompts.
+The ready count is a preview, not a guarantee. `--budget` limits the agent's own sub-agents only.
+If confirmation is interrupted, check the result before retrying, even when the command reports an error.
 
 A desktop agent can click both preview and confirm. This cannot prove it is you. With `ui.agent_friendly` on,
 the dashboard blocks the following actions while the person check is unavailable. It shows a command to copy

@@ -66,7 +66,7 @@ def fingerprint(item):
     return grants.content_hash({}, {k: v for k, v in item.items() if k not in _PROGRESS})
 
 
-def target(p, op, *, live=False, prev=None, files=None):
+def target(p, op, *, live=False, prev=None, files=None, preview=None):
     args, cmd = op["payload"], op["executor"]
     if cmd == "run":
         return {"mode": args["effective_mode"]}
@@ -123,10 +123,15 @@ def target(p, op, *, live=False, prev=None, files=None):
                          mode=workqueue._mode(it)["mode"], hash=grants.content_hash({}, it), work=fingerprint(it))
     if not live and not pieces:
         raise ValueError("no pieces in this batch, check ccx q ls or add work with ccx q add")
-    if not live and retry is None and not any(it["status"] == "doing" for it in pieces.values()):
-        view = wq.view(wq.judged(p, q), wq.failure_limit(load_config(p)))
-        if not wq.ready(view, args.get("gate", False)):
-            raise ValueError("no ready pieces, check ccx q ls for dependencies and unanswered questions")
+    if not live:
+        ready = 1  # a specific retry already passed _check_retry
+        if retry is None:
+            view = wq.view(wq.judged(p, q), wq.failure_limit(load_config(p)))
+            ready = len(wq.ready(view, args.get("gate", False)))
+            if not ready and not any(it["status"] == "doing" for it in pieces.values()):
+                raise ValueError("no ready pieces, check ccx q ls for dependencies and unanswered questions")
+        if preview is not None:  # advisory only, not part of the target rechecked at admission
+            preview["ready_count"] = ready
     return dict(order=list(pieces), pieces=pieces, budget_usd=limit, spent_usd=spent)
 
 

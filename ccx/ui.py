@@ -83,6 +83,7 @@ import sys
 import threading
 import time
 import traceback
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
@@ -3242,25 +3243,39 @@ class UI:
                     return self._deny("origin")
                 if not self.headers.get("Content-Type", "").startswith("application/json"):
                     return self._send(415, b'{"error":"json only"}')
-                if chat or say:
-                    ui._person_gate(urlsplit(self.path).path, "spend" if chat else "say", allow_grant=chat)
+                # Display capability only. A run still requires the nonce and a fresh person check.
+                preview = parse_qs(urlsplit(self.path).query).get("grant_preview") == ["1"]
+                if say:
+                    ui._person_gate(urlsplit(self.path).path, "say")
                 try:
                     body = self._body(SAY_BODY_MAX if say or chat else 4000)
-                    if chat:
-                        out = ui.prepare_chat(body) if step == "prepare" else ui.run_chat(str(body.get("nonce") or ""))
+                    if chat and step == "run":
+                        gate = ui._person_gate("/api/chat/run", "spend", allow_grant=True)
+                        out = ui.run_chat(str(body.get("nonce") or ""), gate)
+                    elif chat:
+                        out = ui.prepare_chat(body, preview=preview)
                     elif say:
                         out = ui.prepare_say(body) if step == "prepare" else ui.run_say(str(body.get("nonce") or ""))
                     elif step == "prepare":
-                        out = ui.prepare(body)
+                        out = ui.prepare(body, preview=preview)
                     else:
                         out = ui.run_prepared(str(body.get("nonce") or ""))
                 except grants.Refused as e:
+                    if e.code == "outcome_unknown":
+                        return self._send(200, b'{"ok":false,"reason":"outcome_unknown"}')
                     return self._send(403, json.dumps({"error": e.code}).encode())
                 except (LookupError, FileNotFoundError) as e:
                     return self._send(409, json.dumps({"error": str(e)[:300]}).encode())
                 except (ValueError, TypeError, KeyError) as e:
                     return self._send(400, json.dumps({"error": str(e)[:300]}).encode())
-                return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
+                try:
+                    response = json.dumps(out, ensure_ascii=False).encode("utf-8")
+                except Exception:
+                    if step != "run" or "grant_state" not in out:
+                        raise
+                    _log_failure("encoding grant receipt")
+                    response = b'{"ok":false,"reason":"outcome_unknown"}'
+                return self._send(200, response)
 
             def _desk(self, step: str):
                 """The workbench's reply / verdict, two requests: prepare {key, revision, action, text, reason}
@@ -3425,6 +3440,9 @@ class UI:
         if allow_grant and status.get("available") is True:
             return "verify"
         why = "copy_only" if status.get("available") is True else status.get("why") or "unavailable"
+        self._refuse_person(route, kind, why, copy, argv, given)
+
+    def _refuse_person(self, route, kind, why, copy=None, argv=None, given=None):
         try:
             ledger.append_event(self.p, {"type": "person_check_refused", "route": route, "kind": kind,
                                          "why": why, "ts": time.time()})
@@ -3444,11 +3462,13 @@ class UI:
         except (grants.Refused, OSError, ValueError, LookupError) as exc:
             raise _PersonCheckRefused(person_kind(argv), str(exc), " ".join(_q(x) for x in argv)) from exc
 
+    @contextmanager
     def _confirmed(self, job, gate):
         """A nonce from before a mode change cannot authorize a new kind of action."""
         gid = job.get("gid")
         if not gid:
-            return job["argv"]
+            yield job["argv"]
+            return
         if gate != "verify":
             raise LookupError("mode changed: preview again")
         try:
@@ -3457,12 +3477,17 @@ class UI:
             raise
         except Exception as exc:
             raise grants.Refused("verification_error") from exc
-        return ui_grants.with_grant(job["argv"], gid)
+        try:
+            yield ui_grants.with_grant(job["argv"], gid)
+        except Exception as exc:
+            # The child may already have acted, even if all we lost was the audit write.
+            _log_failure("after person check")
+            raise grants.Refused("outcome_unknown") from exc
 
-    def prepare(self, want: dict) -> dict:
+    def prepare(self, want: dict, *, preview=False) -> dict:
         b = self.find_button(want)
         enabled = self._person_gate("/api/act/prepare", b["person"], argv=b["argv"], given=want.get("fill") or {},
-                                    allow_grant=True)
+                                    allow_grant=preview)
         argv = fill(b["argv"], want.get("fill"))
         if enabled == "verify" and b["label"] in ("b_resume", "b_more_budget"):
             argv.insert(3, "Continue the original task.")
@@ -3505,13 +3530,13 @@ class UI:
             raise LookupError("demo data: a command that starts an agent is shown, not run")
         if job["argv"][1:2] == ["undo"]:              # again: a resume may have started since it was prepared
             undo_preview(self.p, job["argv"][2])
-        command = self._confirmed(job, enabled)
-        out = execute(self.p, command, background=job["spends"] or bool(job.get("bg")))
-        if job.get("gid"):
-            out = ui_grants.result(self.p, job["gid"], out)
-        if job["argv"][1:2] == ["handoff"] and out.get("ok"):
-            out["handoff"] = handoff_result(job["argv"], out.get("out") or "")
-        return {**out, "cmd": " ".join(_q(x) for x in job["argv"])}
+        with self._confirmed(job, enabled) as command:
+            out = execute(self.p, command, background=job["spends"] or bool(job.get("bg")))
+            if job.get("gid"):
+                out = ui_grants.result(self.p, job["gid"], out)
+            if job["argv"][1:2] == ["handoff"] and out.get("ok"):
+                out["handoff"] = handoff_result(job["argv"], out.get("out") or "")
+            return {**out, "cmd": " ".join(_q(x) for x in job["argv"])}
 
     # ---------------------------------------------------------------- U2 / I1: the conversation and the reply
     def chat_root(self, pid: str) -> Path:
@@ -3538,17 +3563,34 @@ class UI:
             raise ValueError("select a project shown on the page")
         return roots[pid]
 
-    def prepare_chat(self, want: dict) -> dict:
-        gate = self._person_gate("/api/chat/prepare", "spend", allow_grant=True)
+    def prepare_chat(self, want: dict, *, preview=False) -> dict:
+        import shlex
+        try:
+            gate = self._person_gate("/api/chat/prepare", "spend", allow_grant=preview)
+        except _PersonCheckRefused as exc:
+            # The old page can only show a copy. Never run the review shorthand (it writes a file).
+            try:
+                root = self.chat_root(str(want.get("project") or ""))
+                text = str(want.get("text") or "").strip()
+                if "task" in want:
+                    argv = role_chat_argv(want, root, self.reader)
+                elif text.startswith("ccx ") and shlex.split(text)[1:2] != ["run"]:
+                    argv = None
+                else:
+                    argv = chat_argv(text, root, self.reader)
+                if argv:
+                    exc.body["copy"] = " ".join(_q(x) for x in argv)
+            except (OSError, ValueError, LookupError, TypeError):
+                pass
+            raise
         root = self.chat_root(str(want.get("project") or ""))
         if not root.is_dir():
             raise ValueError("the selected project no longer exists")
         if gate == "verify" and "task" not in want:
             # The review shorthand writes a brief file during parsing. Only plain tasks and run are in scope.
-            import shlex
             text = str(want.get("text") or "").strip()
             if text.startswith("ccx ") and shlex.split(text)[1:2] != ["run"]:
-                self._person_gate("/api/chat/prepare", "spend", copy=text)
+                self._refuse_person("/api/chat/prepare", "spend", "copy_only", copy=text)
         with self.lock:
             argv = (role_chat_argv(want, root, self.reader) if "task" in want else
                     chat_argv(want.get("text"), root, self.reader))
@@ -3596,14 +3638,15 @@ class UI:
             hint = {"mode": selected, "source": "explicit", "why": "--mode given", "evidence": ""}
         return {"role": role, "brief": text, "mode_hint": hint, "configuration": roles.table(self.p, root, cfg)}
 
-    def run_chat(self, nonce: str) -> dict:
+    def run_chat(self, nonce: str, gate) -> dict:
         from . import ledger
         with self.lock:
             job = self.chats.pop(nonce, None)
         if not job or job["until"] < time.time():
             raise LookupError("this confirmation has expired or was used: preview again")
         argv, root = job["argv"], job["root"]
-        gate = self._person_gate("/api/chat/run", "spend", allow_grant=bool(job.get("gid")))
+        if gate == "verify" and not job.get("gid"):
+            self._refuse_person("/api/chat/run", "spend", "copy_only", argv=argv)
         if job.get("role_preview") and self.role_preview(root, argv) != job["role_preview"]:
             raise LookupError("role configuration or template changed: preview again")
         op = argv[1]
@@ -3617,22 +3660,20 @@ class UI:
             ledger.append_event(self.p, {"type": "ui_command", "via": "ui", "ts": time.time(), "command": "say",
                                          "board_id": e["id"], "cwd": str(root)})
             return {"ok": True, "posted": e["id"], "href": f"/#/conv/{_pid(root)}"}
-        command = self._confirmed(job, gate)
-        if job.get("role_preview") and job.get("gid") and self.role_preview(root, argv) != job["role_preview"]:
-            raise LookupError("role configuration or template changed: preview again")
-        out = execute_chat(self.p, command, root)
-        if job.get("gid"):
-            out = ui_grants.result(self.p, job["gid"], out)
-            if out.get("grant_state") != "done":
+        with self._confirmed(job, gate) as command:
+            if job.get("role_preview") and job.get("gid") and self.role_preview(root, argv) != job["role_preview"]:
+                return {"ok": False, "reason": "changed"}
+            out = execute_chat(self.p, command, root)
+            if job.get("gid"):
+                out = ui_grants.result(self.p, job["gid"], out)
+            if not out.get("ok"):
                 return out
-        if not out.get("ok"):
+            board.post(root, "user", "all", f"UI {op}: {argv[-1]}", thread=f"ui:{out.get('action') or nonce}", via="ui")
+            if out.get("run_id"):
+                rec = {"run_id": out["run_id"], "caller": "user", "to": argv[argv.index("--to") + 1] if "--to" in argv else "auto",
+                       "label": argv[-1], "via": "ui"}
+                board.post_run(root, rec, "started", via="ui")
             return out
-        board.post(root, "user", "all", f"UI {op}: {argv[-1]}", thread=f"ui:{out.get('action') or nonce}", via="ui")
-        if out.get("run_id"):
-            rec = {"run_id": out["run_id"], "caller": "user", "to": argv[argv.index("--to") + 1] if "--to" in argv else "auto",
-                   "label": argv[-1], "via": "ui"}
-            board.post_run(root, rec, "started", via="ui")
-        return out
 
     def observe_runs(self) -> None:
         """While UI is open, append lifecycle transitions outside the read-only HTTP handlers."""

@@ -8,7 +8,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import accept, autonomy, grant_dispatch, grants, ledger, oslock, project, queue as wq, verdicts, workspace
+from . import accept, autonomy, grant_dispatch, grants, ledger, oslock, project, queue as wq, unfinished, verdicts, workspace
 from .commands import workqueue
 from .commands.common import _out
 from .config import load_config
@@ -177,6 +177,14 @@ def _prepare(p, op, queue=None):
     if merge:
         branch, ref, tip = accept._confirmed(root)
         target.update(branch=branch, ref=ref, tip=tip)
+        if not args.get("check"):
+            cfg = load_config(p)
+            cut, _, _ = unfinished.look(p, root, accept._top(root), raw, ref, clear=False)
+            for i, item in items.items():
+                if item.get("worktree"):
+                    check = accept.planned_check(p, cfg, root, item, cut, None).get("check")
+                    if check:
+                        pieces[i]["check"] = check
     return target
 
 
@@ -221,7 +229,7 @@ def merge_change(p, root, it, pin, *, check_source=False):
     return None
 
 
-def _describe(op, target):
+def _describe(op, target, *, ready_count=None):
     """Keep the action, scope and cost ahead of free text. The page shows the complete list."""
     cmd, project, args = op["executor"], op["project"], op["payload"]
     if len(project) > 90:
@@ -235,44 +243,87 @@ def _describe(op, target):
         parts.append(f"into {target['branch']} {str(target.get('tip') or '')[:8]}".rstrip())
     if args.get("into_protected"):
         parts.append("protected branch allowed")
-    if "pieces" in target:
-        pieces = target["pieces"]
+    pieces = target.get("pieces", {})
+    if pieces:
         parts.append(f"{len(pieces)} pieces")
+        if ready_count is not None:
+            parts.append(f"{ready_count} ready")
         if "budget_usd" in target:
             parts.append(f"limit ${target['budget_usd']}, spent ${target['spent_usd']}")
-        names = []
-        for i in target.get("order", pieces):
-            item = pieces[i]
-            label = " ".join(str(x) for x in (i, item.get("title"), item.get("mode"), item.get("to")) if x)
-            if len((" · ".join(parts + names + [label])).encode("utf-16-le")) > 900:
-                break
-            names.append(label)
-        parts.extend(names)
-        if len(names) < len(pieces):
-            parts.append(f"{len(pieces) - len(names)} pieces omitted")
     elif cmd in ("run", "resume"):
         parts.append(f"{target.get('mode')} / {target.get('to') or args.get('to') or 'auto'}")
+        if args.get("max_usd") is not None:
+            parts.append(f"--max-usd {args['max_usd']}")
         if args.get("budget") is not None:
-            parts.append(f"budget ${args['budget']}")
-        if args.get("role"):
-            parts.append(args["role"] + " " + json.dumps(args["effective_defaults"], ensure_ascii=False, sort_keys=True))
-        parts.append(args["brief_file"]["path"] if args.get("brief_file") else " ".join(args["brief"]))
+            parts.append(f"--budget ${args['budget']} for its own sub-agents only")
     elif cmd == "q budget":
         parts.append(f"limit ${args['usd']}")
     elif cmd == "undo":
         parts.append("restore files" + (f" of piece {args['piece']}" if args.get("piece") is not None else "")
                      + (", mark the run wrong" if args.get("wrong") else ""))
-    return " · ".join(parts)
+    # Skip only structural fields and values already shown. New options count even if they do not fit.
+    shown = {"cmd", "q_cmd", "cwd", "explicit", "run_id", "ok", "ids", "into_protected", "usd", "wrong",
+             "piece", "mode", "effective_mode", "to", "budget", "max_usd", "brief", "brief_file"}
+    priority = ("model", "effort", "tier", "review", "role", "reason", "note", "notes", "check", "effective_defaults")
+    options = [f"{i} check {it['check']}" for i, it in pieces.items() if it.get("check")]
+    for key in dict.fromkeys((*priority, *args)):
+        value = args.get(key)
+        if key in shown or value is None or value is False or value in ("", [], {}):
+            continue
+        if key == "notes":
+            options.extend(f"--note {note}" for note in value)
+            continue
+        flag = {"caller": "--from", "effective_defaults": "role defaults"}.get(key, "--" + key.replace("_", "-"))
+        if isinstance(value, (dict, list)):
+            value = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        options.append(flag if value is True else f"{flag} {value}")
+
+    def fits(extra):
+        # A long brief can make _dialog trim at 450 units. Keep omission notices before that point.
+        limit = 900 if cmd in ("run", "resume") else 996
+        return len(" · ".join(parts + extra).encode("utf-16-le")) <= limit
+
+    order = list(target.get("order", pieces))
+    writes = sum(pieces[i].get("mode") == "write" for i in order)
+
+    def omitted(count):
+        return [f"{count} pieces omitted, {writes} can write"] if count else []
+
+    skipped = 0
+    for option in options:
+        if fits([option, f"{len(options)} options omitted, see page", *omitted(len(order))]):
+            parts.append(option)
+        else:
+            skipped += 1
+    if skipped:
+        parts.append(f"{skipped} option{'s' if skipped != 1 else ''} omitted, see page")
+    for n, i in enumerate(order):
+        item = pieces[i]
+        label = " ".join(str(x) for x in (i, item.get("title"), item.get("mode"), item.get("to")) if x)
+        if not fits([label, *omitted(len(order) - n - 1)]):
+            parts.extend(omitted(len(order) - n))
+            break
+        parts.append(label)
+        writes -= item.get("mode") == "write"
+    if cmd in ("run", "resume"):
+        parts.append(args["brief_file"]["path"] if args.get("brief_file") else " ".join(args["brief"]))
+    return " · ".join(str(part).replace("·", "•") for part in parts)
 
 
-def guard(p) -> grants.Guard:
+def guard(p, *, preview=None) -> grants.Guard:
     """Preview, approve or peek. Consuming needs the command's executor under its own lock."""
     def read(op):
         prepared = _prepare(p, op)
         return prepared if "pieces" in prepared else _target(p, op, prepared)
 
+    if preview is None:
+        preview = {}
+
+    def describe_dispatch(op, target):
+        return _describe(op, target, ready_count=preview.get("ready_count"))
+
     kinds = {k: grants.Kind(read, describe=_describe) for k in KINDS.values()}
-    kinds.update({k: grants.Kind(lambda op: grant_dispatch.target(p, op), describe=_describe)
+    kinds.update({k: grants.Kind(lambda op: grant_dispatch.target(p, op, preview=preview), describe=describe_dispatch)
                   for k in ("spend", "write_mode")})
     return grants.Guard(grants.ledger_path(p), kinds)
 

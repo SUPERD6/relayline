@@ -27,6 +27,7 @@
   let lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
   let step = 0, busy = false, action = 0;
   let copyOnly = false, replyCopyOnly = false;
+  let unavailableWhy = "";
   const t = (key, args = {}) => (words[lang][key] || words[lang].af_unknown)
     .replace(/\{(\w+)\}/g, (_, name) => args[name] ?? "");
   const short = text => {
@@ -48,6 +49,7 @@
   }
   function failed(err) {
     if (err.unknown) return receipt(t("af_outcome_unknown"), true);
+    if (err.denied) return receipt(t("af_refused") + " " + err.message, true);
     if (err.refusal) {
       $("preview").replaceChildren();
       add($("preview"), "p", err.message);
@@ -93,7 +95,9 @@
     return t("af_err_other", {raw});
   }
 
-  async function api(path, body) {
+  const copyReason = why => [t("af_not_you"), why].filter(Boolean).join(" · ");
+
+  async function api(path, body, verifiedRun = false) {
     const headers = {"X-CCX-Token": token};
     const opts = {headers, cache: "no-store"};
     if (body) {
@@ -105,17 +109,23 @@
     try {
       res = await fetch(path, opts);
       data = await res.json();
-    } catch (_) { throw Error(t("af_error")); }
+      if (verifiedRun) {
+        const pending = data?.started === true && data.confirmed === false && (data.run_id || data.log);
+        const accepted = res.ok && data?.ok === true && (pending || data.grant_state === "done");
+        const refused = typeof data?.error === "string" || (data?.ok === false && typeof data.reason === "string");
+        if (res.status >= 500 || (!accepted && !refused)) throw Error("unknown");
+      }
+    } catch (_) { throw Object.assign(Error(t("af_error")), {unknown: verifiedRun}); }
     if (res.status === 403 && ["person_check_unavailable", "off_from_terminal"].includes(data.error)) {
-      const key = data.error === "off_from_terminal" ? "af_off_terminal" : "af_not_you";
-      const message = data.why && !["not_windows", "old_windows", "not_built", "copy_only"].includes(data.why)
-        ? t("af_copy") + " · " + data.why : t(key);
+      const message = data.error === "off_from_terminal" ? t("af_off_terminal") : copyReason(data.why);
       throw Object.assign(Error(message), {refusal: true, copy: data.copy});
     }
     if (!res.ok || data.ok === false || data.delegated === false || data.error) {
       const reason = data.reason || data.error || data.err || data.out;
       if (reason === "outcome_unknown") throw Object.assign(Error(reason), {unknown: true});
-      if (data.grant_state === "refused" && reason === "refused") throw Error(t("af_not_executed"));
+      if (data.grant_state === "refused" || (verifiedRun && reason === "changed")) {
+        throw Object.assign(Error(reason === "refused" ? t("af_not_executed") : reasonText(reason)), {denied: true});
+      }
       throw Error(reason ? reasonText(reason) : t("af_error"));
     }
     return data;
@@ -168,19 +178,21 @@
     if (target.budget_usd != null) {
       add(box, "p", t("af_limit", {limit: target.budget_usd, spent: target.spent_usd}));
     }
+    if (r.ready_count != null) add(box, "p", t("af_ready_count", {count: r.ready_count}));
     if (target.branch) add(box, "p", [target.branch, target.tip].join(" · "));
     if (target.pieces) {
       const list = add(box, "ul");
       for (const id of target.order || Object.keys(target.pieces)) {
         const p = target.pieces[id];
-        add(list, "li", [id, p.title, p.mode, p.to, p.branch, p.head].filter(Boolean).join(" · "));
+        const fields = [id, p.title, p.mode, p.to, p.branch, p.head, p.check].filter(Boolean);
+        add(list, "li", fields.map(field => String(field).replaceAll("·", "•")).join(" · "));
       }
     }
     add(box, "p", t("af_expires", {time: new Date(r.expires * 1000).toLocaleTimeString(lang)}));
   }
 
   async function prepare(kind, body, label, note) {
-    const r = await api("/api/" + kind + "/prepare", body);
+    const r = await api("/api/" + kind + "/prepare" + (kind === "say" ? "" : "?grant_preview=1"), body);
     const box = $("preview");
     box.replaceChildren();
     add(box, "strong", label);
@@ -206,12 +218,16 @@
       if (r.fingerprint) receipt(t("af_wait_system") + " · #" + r.fingerprint);
       let out;
       try {
-        out = await api("/api/" + kind + "/run", {nonce: r.nonce});
+        out = await api("/api/" + kind + "/run", {nonce: r.nonce}, !!r.fingerprint);
       } finally {
         if (r.fingerprint) submit.remove();
       }
       if (out.executed === false) throw Error(t("act_demo"));
       if (!out.ok) throw Error(t("af_error"));
+      if ("command_exit" in out) {
+        const message = out.command_exit == null ? t("af_executed_timeout") : t("af_executed_exit", {exit: out.command_exit});
+        return {message: [message, out.log || out.err || out.out].filter(Boolean).join("\n")};
+      }
       if (out.started && out.confirmed === false) {
         return {message: t("af_pending", {where: out.run_id ? "ccx show " + out.run_id : out.log})};
       }
@@ -223,8 +239,9 @@
   }
 
   // A draft stays on the page. Do not interpolate shell expansions or ambiguous quotes into a command.
-  function copyDraft(panel, input, folder, commands, select) {
+  function copyDraft(panel, input, folder, commands, select, why) {
     add(panel, "p", t("af_not_you"));
+    if (why) add(panel, "small", why);
     const box = add(panel, "div");
     function update() {
       box.replaceChildren();
@@ -259,7 +276,7 @@
       input.value = draft;
       if (copyOnly) {
         return copyDraft(panel, input, () => projects.find(p => p.id === select.value)?.path,
-          cwd => ["codex", "claude"].map(agent => "ccx run --to " + agent + " --mode read" + cwd), select);
+          cwd => ["codex", "claude"].map(agent => "ccx run --to " + agent + " --mode read" + cwd), select, unavailableWhy);
       }
       for (const agent of ["codex", "claude"]) {
         const label = t("af_" + agent);
@@ -280,6 +297,7 @@
         add(card, "p", t("af_copy") + " · " + t(b.label));
         if (copyOnly && b.person) add(card, "p", t("af_not_you"));
         add(card, "code", b.cmd);
+        if (copyOnly && b.person && unavailableWhy) add(card, "small", unavailableWhy);
         return;
       }
       const fields = {};
@@ -336,8 +354,9 @@
           add(row, "p", msg.text);
           const input = add(add(row, "label", t("af_answer", {id: msg.id})), "textarea");
           if (replyCopyOnly) {
-            if (Number.isSafeInteger(msg.id)) copyDraft(row, input, () => conv.path, cwd => ["ccx reply" + cwd + " " + msg.id]);
-            else add(row, "p", t("af_not_you"));
+            if (Number.isSafeInteger(msg.id)) copyDraft(row, input, () => conv.path,
+              cwd => ["ccx reply" + cwd + " " + msg.id], null, unavailableWhy);
+            else add(row, "p", copyReason(unavailableWhy));
             continue;
           }
           const label = t("af_reply", {n: ++action, id: msg.id});
@@ -463,6 +482,7 @@
     words_();
     const check = await api("/api/person-check").catch(() => ({available: false}));
     copyOnly = cfg.enabled && check.available !== true;
+    unavailableWhy = copyOnly ? check.why : "";
     replyCopyOnly = copyOnly || check.reply_copy_only === true;
     const beat = () => api("/api/alive" + (document.hidden ? "?hidden=1" : ""), {}).catch(() => {});
     beat();
