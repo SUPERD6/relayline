@@ -26,6 +26,10 @@ python -m pytest -q tests            # 每次提交前都必须全部通过
 
 `ui-browser` 在 Ubuntu 上跑无头浏览器界面测试，跳过任何一项都会失败。本地复现时，把 `CCX_UI_BROWSER` 设为 Chrome 或 Chromium 的可执行文件路径，设置 `CCX_TEST_REQUIRE_UI_BROWSER=1`，再运行 `python -m pytest -q -rs tests/test_ui_runs.py tests/test_roles.py tests/test_workbench.py -m CCX_UI_BROWSER`。
 
+全矩阵运行时，以及 PR 改到 `rs/`、`tests/test_rust_workspace_1415.py` 或 `.github/workflows/test.yml` 时，
+`rust` 任务用 Rust 1.100.1 在 Linux、Windows 和 macOS 上检查格式、运行 Clippy 和测试、构建发布版并验证命令行。
+Linux 还会运行 `cargo deny check`。使用 Python 包无需安装 Rust。
+
 ## 规则
 
 - **每个改动都带测试。** 修 bug 要附一个没有这个修复就会失败的测试。
