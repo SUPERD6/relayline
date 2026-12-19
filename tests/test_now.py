@@ -666,6 +666,26 @@ def test_github_gitfile_uses_own_config(project, github, tmp_path, common):
     assert len(log.read_text(encoding="utf-8").splitlines()) == 2
 
 
+def test_github_uses_first_fetch_url_for_cache_and_lookup(project, github):
+    state, log = github
+    state.write_text(json.dumps([_pr(1)]), encoding="utf-8")
+    assert now(project, "--json")["github"] == "live"  # warm the cache for own/example
+    (project / ".git/config").write_text(
+        '[remote "origin"]\n'
+        '    pushurl = https://github.com/other/push.git\n'
+        '    url = https://github.com/first/repo.git\n'
+        '    URL = git@github.com:own/example.git\n'
+        '    fetch = +refs/heads/*:refs/remotes/origin/*\n'
+        '    fetch = +refs/tags/*:refs/tags/*\n', encoding="utf-8")
+    offline = now(project, "--offline", "--json")
+    assert offline["github"] == "unavailable" and not offline["items"]
+    state.write_text(json.dumps([_pr(2)]), encoding="utf-8")
+    card = now(project, "--json")
+    assert card["github"] == "live" and [pr["number"] for pr in card["items"]] == [2]
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [a[a.index("-R") + 1] for a in calls] == ["github.com/own/example"] * 2 + ["github.com/first/repo"] * 2
+
+
 def test_github_groups_links_and_scope(project, github):
     state, log = github
     _run(paths(), project, "receipt", label="Same title #12")
