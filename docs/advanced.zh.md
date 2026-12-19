@@ -81,7 +81,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 
 | 命令 | 做什么 | 标签 |
 |---|---|---|
-| `q` | 项目的工作队列：`add`、`ls`、`tree`、`budget`、`done`、`accept`、`run`、`resume` | 普通功能；跑队列（`run`、`resume`、`accept`）实验性（只有假 CLI，没用真实智能体 CLI 跑过） |
+| `q` | 项目的工作队列：`add`、`hold`、`decide`、`ls`、`tree`、`budget`、`done`、`accept`、`run`、`resume` | 普通功能。队列问答和执行（`hold`、`decide`、`run`、`resume`、`accept`）为实验性功能，只用假 CLI 测过。 |
 | `init` | 创建共享 hub：`--hub`、`--snapshot`、`--external-sync`、`--force` | 普通功能 |
 | `projects` | 你的项目目录：`scan`（`--root`）、`show` | 普通功能 |
 | `where` | 一句话说的是哪个项目：`--limit` | 普通功能 |
@@ -94,6 +94,12 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `ability` | 按任务看模型证据和你的偏好：`show`、`rebuild`、`set 厂商.模型 任务 prefer\|avoid\|clear`、`--json`；只作参考 | 普通功能（偏好暂时不影响路由） |
 | `roles` | 可选的角色分配：`show`、`set`、`unset`、`--cwd`、`--project`、`--ability` | 实验性（只有假 CLI）；默认为空 |
 | `relay` | 额度接力：`capture` 和 `continue`（`capture`：`--hook`、`--source`、`--session-id`、`--goal`、`--progress`、`--next-step`、`--check`；`continue`：`--to`、`--budget-seconds`、`--old-stopped`、`--launch`、`--force-unconfirmed`、`--check`、`--use-packet-check`、`--check-timeout-seconds`；两者都有：`--cwd`、`--git-timeout-seconds`） | 实验性（需主动开启，不做透明接管；见 [relay](relay.zh.md)） |
+
+`ccx q hold q1 --question "保留旧解析器吗？" --options yes,no` 让这一块等到有人回答再派发。
+不限制选项就省略 `--options`。`q ls`、`q run` 和 `ccx ui` 都能看到问题。用问题编号回答，例如
+`ccx q decide q1.1 --answer yes`。首次答案会保留，重复同一答案会成功，改答会报 `answer_conflict`。
+再运行 `ccx q run`，这块满足派发条件时，简报会带上问题和答案。
+问题未答时，连 `ccx q done q1 --ok 0` 也会被拒绝。先用 `q decide` 回答，再用 `q done` 判定。
 
 ### 维护（`ccx -h --all` 只列名字）
 

@@ -29,6 +29,7 @@ from pathlib import Path
 MAX_DEPTH = 3
 SPLIT = "SPLIT"
 TERMINAL = ("done", "failed", "unverified")  # execution ended; only accepted() can release dependencies
+QUESTION_STATES = ("todo", "dep_blocked", "failed")
 
 
 def qdir(root: Path) -> Path:
@@ -292,9 +293,26 @@ def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, 
         return {**it, "status": "todo"}
 
 
-def update(root: Path, item_id: str, **fields) -> None:
+def open_question(item: dict) -> dict | None:
+    # Older queues may retain an unanswered question after the piece was settled.
+    if item.get("status") not in QUESTION_STATES:
+        return None
+    questions = item.get("questions")
+    return questions[-1] if questions and "answer" not in questions[-1] else None
+
+
+def update(root: Path, item_id: str, *, starting: bool = False, **fields) -> list[dict] | None:
+    """At dispatch, recheck under the lock in case a question arrived after ready().
+    Return the latest answers to send, or None if the start was refused."""
     with _lock(root):
+        answers = None
+        if starting:
+            item = load(root)["items"][item_id]
+            if open_question(item):
+                return None
+            answers = item.get("questions", [])
         _append(root, {"ev": "update", "id": item_id, **fields})
+        return answers
 
 
 def set_budget(root: Path, usd: float | None) -> None:
@@ -576,6 +594,7 @@ def outcome(it: dict, status: str, cfg: dict) -> dict:
 def ready(q: dict, gate: bool = False) -> list[dict]:
     items = q["items"]
     return [items[i] for i in q["order"] if items[i]["status"] == "todo"
+            and not open_question(items[i])
             and all(accepted(items.get(d, {}), gate, q) for d in items[i].get("deps", []))
             and not held_by(q, items[i], gate) and not rejected_behind(q, i)]
 
@@ -926,14 +945,17 @@ def unfinished_line(root: Path) -> str:
     q = load(root)
     open_ = [it for it in q["items"].values() if it["status"] not in TERMINAL + ("split",)]
     pending = [i for i in q["order"] if q["items"][i]["status"] == "unverified"]
-    if not open_ and not pending:
+    questions = [question["id"] for it in q["items"].values() if (question := open_question(it))]
+    if not open_ and not pending and not questions:
         return ""
     from .config import paths
     from .lang import say
     go = ready(q)
     if go and _maybe_rejected(paths(), q):        # #1224; a session start reads no more than that when nothing was
         go = ready(judged(paths(), q))
-    hint = say("hint_queue", n=len(open_), r=len(go)) if open_ else ""
+    hints = [say("hint_queue", n=len(open_), r=len(go))] if open_ else []
+    if questions:
+        hints.append(say("hint_queue_held", n=len(questions), first=questions[0]))
     if pending:
-        hint = (hint + " " + say("hint_queue_unverified", n=len(pending), ids=" ".join(pending))).strip()
-    return hint
+        hints.append(say("hint_queue_unverified", n=len(pending), ids=" ".join(pending)))
+    return " ".join(hints)

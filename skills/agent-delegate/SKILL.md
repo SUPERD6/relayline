@@ -137,6 +137,11 @@ sub-agent. The extra requests came from the habits below.
   share this checkout). `ccx q add "<title>" --brief "..." --check "..."`
   per piece (`--dep <id>` for an order), then `ccx q run --bg`. Your own pieces, shortest first, must not touch
   a queued piece's files (its undo snapshot and check would take in your edits).
+- If a piece needs the person's answer, use `ccx q hold q1 --question "Keep the old parser?" --options yes,no`
+  before dispatch. Omit `--options` for free text. `ccx q ls` shows the question ID. Record the person's answer
+  with `ccx q decide q1.1 --answer yes`, using that ID. The next `ccx q run` includes both lines in the brief.
+  Repeating the answer succeeds. A different answer fails with `answer_conflict`.
+  While the question is open, even `ccx q done q1 --ok 0` is refused. Use `q decide` before `q done`.
 - **Pipeline: hand off, don't wait.** Hand the independent pieces off together (above), then
   `ccx show <live ids> --any --wait` (the `live` ids are in `ccx q ls`, one line a piece) hands back each one as
   it finishes. A write without a passed check, review or your verdict shows `unverified`.

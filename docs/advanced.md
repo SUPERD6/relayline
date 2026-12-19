@@ -83,7 +83,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 
 | Command | What it is for | Label |
 |---|---|---|
-| `q` | the project's work queue: `add`, `ls`, `tree`, `budget`, `done`, `accept`, `run`, `resume` | Shipped; running the queue (`run`, `resume`, `accept`) Experimental (stand-ins only, not run with real agent CLIs) |
+| `q` | the project's work queue: `add`, `hold`, `decide`, `ls`, `tree`, `budget`, `done`, `accept`, `run`, `resume` | Shipped. Queue questions and execution (`hold`, `decide`, `run`, `resume`, `accept`) are experimental (fake CLIs only). |
 | `init` | create the shared hub: `--hub`, `--snapshot`, `--external-sync`, `--force` | Shipped |
 | `projects` | the catalog of your projects: `scan` (`--root`), `show` | Shipped |
 | `where` | which project a sentence is about: `--limit` | Shipped |
@@ -96,6 +96,12 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `ability` | task-specific model evidence and your preferences: `show`, `rebuild`, `set VENDOR.MODEL TASK prefer\|avoid\|clear`, `--json`; advisory only | Shipped (preferences do not steer routing yet) |
 | `roles` | opt-in role assignments: `show`, `set`, `unset`, `--cwd`, `--project`, `--ability` | Experimental (fake CLIs only); empty by default |
 | `relay` | quota handoff: `capture` and `continue` (`capture`: `--hook`, `--source`, `--session-id`, `--goal`, `--progress`, `--next-step`, `--check`; `continue`: `--to`, `--budget-seconds`, `--old-stopped`, `--launch`, `--force-unconfirmed`, `--check`, `--use-packet-check`, `--check-timeout-seconds`; both: `--cwd`, `--git-timeout-seconds`) | Experimental (opt-in, no transparent takeover; see [relay](relay.md)) |
+
+`ccx q hold q1 --question "Keep the old parser?" --options yes,no` pauses that piece until answered.
+Omit `--options` for free text. `q ls`, `q run` and `ccx ui` show the question. Use its ID in
+`ccx q decide q1.1 --answer yes`. The first answer stays. A repeat succeeds and a change fails with
+`answer_conflict`. Run `ccx q run` again to send the question and answer when the piece is ready.
+While the question is open, even `ccx q done q1 --ok 0` is refused. Answer with `q decide` before using `q done`.
 
 ### Maintenance (`ccx -h --all` lists names only)
 

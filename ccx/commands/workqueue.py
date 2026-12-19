@@ -12,7 +12,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import lanes, ledger, plan_check, printed, queue as wq, resources
+from .. import decisions, lanes, ledger, plan_check, printed, queue as wq, resources
 from ..assessment import assess
 from ..verdicts import unverified_write
 from ..config import load_config, paths
@@ -55,6 +55,10 @@ def cmd_q(a) -> int:
         if a.check:
             plan_check.mark_typed(paths(), root, it["id"], a.check)
         _out(it)
+    elif a.q_cmd == "hold":
+        _out(decisions.hold(root, a.id, a.question, a.options))
+    elif a.q_cmd == "decide":
+        _out(decisions.decide(root, a.id, a.answer))
     elif a.q_cmd in ("ls", "tree"):
         from ..recover import sweep
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
@@ -67,6 +71,8 @@ def cmd_q(a) -> int:
             gate = bool(getattr(a, "gate", False))
             out = {"items": [q["items"][i] for i in q["order"]], "ready": [x["id"] for x in wq.ready(q, gate)],
                    "spent_usd": wq.spent(q), "budget_usd": q["budget_usd"]}
+            if questions := decisions.held(q):
+                out["held"] = questions
             held = runner(root)
             if held:
                 out["runner"] = held                 # a `q run` (--bg or not) is working on it now
@@ -159,6 +165,8 @@ def done_notes(p, q: dict, ids: list[str], ok: bool, notes: list[str]) -> dict[s
     unknown = [i for i in ids if i not in items]
     if unknown:
         raise ValueError(f"no piece {', '.join(unknown)} in this queue (`ccx q ls` lists them)")
+    for i in ids:  # Check the whole batch before recording any verdict.
+        decisions.require_answered(items[i])
     if len(ids) == 1:
         return {ids[0]: " ".join(notes)}
     out, lacking = {}, []
@@ -246,6 +254,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             said = resources.words(p, root, q, it, wq)
             if said:
                 row += f" {said}"
+        if pending := wq.open_question(it):
+            row += "; question " + decisions.describe(pending)
         if i in previous:
             row += " earlier unfinished branches: " + ", ".join(previous[i])
         title = str(it.get("title") or "")
@@ -577,12 +587,15 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             note.update(wq.preserve_branch(it))
         if it.get("why") == "stale_receipt":
             note["why"] = None
-        wq.update(root, it["id"], status="doing", agent=kw["to"], live=live, **note)
+        questions = wq.update(root, it["id"], starting=True, status="doing", agent=kw["to"], live=live, **note)
+        if questions is None:
+            _dropped_empty_run(p, live)
+            return {"id": it["id"], "status": it["status"], "skipped": "waiting for an answer"}
         published = True
         resume = it.get("run") if it.get("resume") else None
         left = (max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))   # F11: the cap is what it has left
                 if it.get("budget_usd") is not None else None)
-        brief = (RESUME_NOTE + spec["brief"]) if resume else spec["brief"]
+        brief = (RESUME_NOTE if resume else "") + spec["brief"] + decisions.answers(questions)
         # a plan's or a split's check runs only listed commands; a typed one as typed (ccx/plan_check.py)
         check, not_run, origin = plan_check.for_item(it, cfg, p, root)
         rec = run(Request(brief=brief, mode=spec["mode"], mode_source=spec["mode_source"], run_id=live,
@@ -807,6 +820,8 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
         return wq.ready(q, gate)
     i = wq.norm_id(a.retry, q["items"])
     it = q["items"].get(i)
+    if it:
+        decisions.require_answered(it)
     if not it or it["status"] != "failed" or it.get("verdict") is False:
         raise ValueError(f"{i} is not a failed dispatch")
     if wq.children(q, i):
@@ -1067,6 +1082,9 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     q = wq.judged(paths(), wq.load(root))
     out = {"results": done, "open": [i for i in q["order"] if q["items"][i]["status"] not in wq.TERMINAL],
            "spent_usd": wq.spent(q), "tree": wq.tree(q)}
+    questions = decisions.held(q)
+    if questions:
+        out["held"] = questions
     pending = [i for i in q["order"] if q["items"][i]["status"] == "unverified"]
     if pending:
         out["unverified"] = pending
@@ -1131,9 +1149,13 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     if back:
         # resumed = same session; fresh = started again; decide = needs you; finished = it had finished already
         out["restored"] = back
+    actions = [f"answer: ccx q decide {question['id']} --answer <text>" for question in questions.values()]
     if pending:
-        action = "review the unverified work, then `ccx q accept " + " ".join(pending) + "`"
-        out["next"] = action + ("; " + out["next"] if out.get("next") else "")
+        actions.append("review the unverified work, then `ccx q accept " + " ".join(pending) + "`")
+    if out.get("next"):
+        actions.append(out["next"])
+    if actions:
+        out["next"] = "; ".join(actions)
     if stop and stop.get("stopped") == "backpressure" and not out["open"]:
         out["backpressure"] = {"kind": stop["kind"], "run": stop.get("run")}
         stop = None
@@ -1172,7 +1194,7 @@ def _run(a, root: Path) -> int:
         (wq.qdir(root) / LAST).write_text(json.dumps(
             {"ended": time.time(), "code": code, "stopped": out.get("stopped"), "kind": out.get("kind"),
              "open": out.get("open"), "ask": out.get("ask"),
-             **({"unverified": out["unverified"]} if out.get("unverified") else {})}, ensure_ascii=False), encoding="utf-8")
+             **{k: out[k] for k in ("held", "unverified") if out.get(k)}}, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
     _out(out)
@@ -1260,6 +1282,13 @@ def register(sub) -> None:
     ad.add_argument("--plan", help="plan JSON: {\"tasks\": [{id, title?, brief, deps?, check?, minutes?, mode?, kind?, "
                     "to?, files?}]} or task-split's {\"pieces\": [{id, title, depends_on?, files?}]}; a dependency may "
                     "name a later piece; an unknown id is an error")
+    hold = qs.add_parser("hold", help="wait for an answer before dispatching a piece")
+    hold.add_argument("id", help="piece id (q1 or 1)")
+    hold.add_argument("--question", required=True, help="one line for the person to answer")
+    hold.add_argument("--options", help="allowed answers, separated by commas")
+    decide = qs.add_parser("decide", help="answer a queue question (the first answer is kept)")
+    decide.add_argument("id", help="question id from q hold or q ls")
+    decide.add_argument("--answer", required=True, help="one line to include in the brief")
     for name, hlp in (("ls", "one line per piece (--long: items as JSON)"), ("tree", "items as a tree")):
         ls = qs.add_parser(name, help=hlp)
         if name == "ls":
