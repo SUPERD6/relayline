@@ -712,6 +712,7 @@ def cmd_send(a) -> int:
               "next": "ccx send --to codex --thread <thread> \"message\" (pick one whose cwd is your project)"})
         return 0
     text = " ".join(a.message) if a.message else sys.stdin.read()
+    dispatch_guard(paths())
     if not a.force:
         # don't cut in while the person is working in that conversation (OpenRig's typing guard)
         import time as _t
@@ -720,12 +721,12 @@ def cmd_send(a) -> int:
         while act["busy"] and waited < a.wait:
             _t.sleep(min(10, a.wait - waited))
             waited += 10
+            dispatch_guard(paths())  # a pause may have started while we waited
             act = thread_activity(a.thread)
         if act["busy"]:
             _out({"ok": False, "held": True, "thread": a.thread, "why": act["why"],
                   "next": "send again when the conversation is idle, or add --force to send now"})
             return 2
-    dispatch_guard(paths())
     from ..semantic_cli import direct_argv
     try:        # free text as an argument: never through a .cmd shim (cmd.exe would interpret it)
         argv = direct_argv([*bin_argv("codex"), "queue", "--thread", a.thread, "--message", text])

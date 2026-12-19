@@ -56,7 +56,7 @@ def _ancestors(p: Paths, parent: str | None):
             return  # a finished queue, an older record, or an owner outside this hub
         if not isinstance(rec, dict) or rec.get("run_id") != parent:
             return
-        parent = rec.get("resumed_from") if rec.get("review_round") else rec.get("parent_run")
+        parent = rec["resumed_from"] if rec.get("review_round") and rec.get("resumed_from") else rec.get("parent_run")
 
 
 def dispatch_guard(p: Paths, parent: str | None = None) -> None:

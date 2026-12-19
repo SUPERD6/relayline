@@ -405,10 +405,12 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      change them; `ccx task resume` always keeps them).
    - `ccx stop --all` (experimental, fake CLIs only) first pauses dispatch in this hub, then stops
      running delegations and queues. Its JSON groups evidence under `stopped` and `stop_unknown`.
-     Any unconfirmed stop gives exit 2. Follow each `hint`. The `unreachable` list names what to stop
-     yourself: threads and schedules in their apps, and sessions started outside ccx in their app or terminal.
+     Any unconfirmed stop gives exit 2. Follow each `hint`. The `unreachable` list covers four kinds of work
+     you must stop yourself. Stop threads and scheduled tasks in their apps, sessions started outside ccx in
+     their app or terminal, and agents already launched by `ccx relay continue <packet> --launch` in their terminal.
      Even after a restart or an unconfirmed stop, new dispatch (including resume, queue, batch, relay
-     launches, `ccx send` and live board pushes) stays blocked. You can still use `ccx show`, `ccx q ls`,
+     launches, `ccx send` and live board pushes) stays blocked. `ccx say --now` still posts once to the
+     board and exits 0 with `now.paused: true`. You can still use `ccx show`, `ccx q ls`,
      `ccx ui` and `ccx stop`. If a sub-agent calls `--all`, its own run and its ancestors stay alive so it
      can return the results. They appear under `stop_unknown`. The lead should run `ccx stop --all` again
      from outside that delegation.

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .. import board, hooktimeout, printed
 from ..config import load_config, paths
+from ..stop import DispatchStopped, dispatch_guard
 from .common import _caller, _out, hook_text, lead_session_id
 
 
@@ -94,6 +95,11 @@ def _codex_thread(root: Path, explicit: str | None) -> str:
                      "(`ccx send --list`)")
 
 
+def _paused_delivery(exc: DispatchStopped) -> dict:
+    return {"ok": False, "paused": True, "why": str(exc),
+            "next": "it is on the board; Codex sees it on its next turn"}
+
+
 def push_codex(root: Path, e: dict, thread: str | None, wait: int) -> dict:
     """Put the message into the project's live Codex conversation now (`codex queue`, as `ccx send` does), after
     waiting for the person to stop typing there."""
@@ -103,17 +109,20 @@ def push_codex(root: Path, e: dict, thread: str | None, wait: int) -> dict:
     from ..usage import thread_activity
     if not find_bin("codex"):
         raise FileNotFoundError("codex CLI not found")
-    tid = _codex_thread(root, thread)
-    waited, act = 0, thread_activity(tid)
-    while act["busy"] and waited < wait:
-        _t.sleep(min(10, wait - waited))
-        waited += 10
-        act = thread_activity(tid)
+    try:
+        dispatch_guard(paths())
+        tid = _codex_thread(root, thread)
+        waited, act = 0, thread_activity(tid)
+        while act["busy"] and waited < wait:
+            _t.sleep(min(10, wait - waited))
+            waited += 10
+            dispatch_guard(paths())  # a pause may have started while we waited
+            act = thread_activity(tid)
+    except DispatchStopped as exc:
+        return _paused_delivery(exc)
     if act["busy"]:
         return {"ok": False, "held": True, "thread": tid, "why": act["why"],
                 "next": "it is on the board; Codex sees it on its next turn"}
-    from ..stop import dispatch_guard
-    dispatch_guard(paths())
     from ..semantic_cli import direct_argv
     try:        # free text as an argument: never through a .cmd shim (cmd.exe would interpret it)
         argv = direct_argv([*bin_argv("codex"), "queue", "--thread", tid, "--message", pushed_text(e)])
@@ -159,7 +168,10 @@ def cmd_say(a) -> int:
         else:
             out["now"] = push_codex(root, e, a.codex_thread, a.wait)
     if a.resume:
-        out["resumed"] = resume_answer(root, e, a.resume)
+        try:
+            out["resumed"] = resume_answer(root, e, a.resume)
+        except DispatchStopped as exc:
+            out["resumed"] = _paused_delivery(exc)
     _out(out)
     return 0
 

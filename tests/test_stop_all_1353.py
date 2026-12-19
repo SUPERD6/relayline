@@ -180,13 +180,82 @@ class TestStopAll(StopEnv):
     def test_send_and_board_push_refused(self):
         self.stop_ok("--all")
         self.assertEqual(self.ccx("send", "--list").returncode, 0)
-        for args in (("send", "--thread", "thread-123", "--force", "work"),
-                     ("say", "--to", "codex", "--now", "--codex-thread", "thread-123", "work")):
+        # `say --now` keeps its post and exits 0 while paused: test_paused_board_push_keeps_the_post
+        for args in (("send", "--thread", "thread-123", "--force", "work"),):
             with self.subTest(args=args):
                 result = self.ccx(*args, env={"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "c1"})
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("ccx stop --lift", result.stdout)
                 self.assertEqual(self.calls(), [])
+
+    def test_paused_board_push_keeps_the_post(self):
+        from ccx import board
+
+        self.stop_ok("--all")
+        result = self.ccx("say", "--to", "codex", "--now", "work",
+                          env={"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "c1"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        out = json.loads(result.stdout)
+        self.assertTrue(out["ok"] and out["next"])
+        self.assertEqual(board.entries(self.work), [out["posted"]])
+        self.assertFalse(out["now"]["ok"])
+        self.assertTrue(out["now"]["paused"])
+        self.assertIn("ccx stop --lift", out["now"]["why"])
+        self.assertIn("on the board", out["now"]["next"])
+        self.assertEqual(self.calls(), [])
+
+    def test_paused_board_push_and_resume_keep_the_post(self):
+        from ccx import board
+
+        self.stop_ok("--all")
+        result = self.ccx("say", "--to", "codex", "--now", "--codex-thread", "thread-123",
+                          "--resume", "20261218-000001-1353", "work",
+                          env={"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "c1"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(board.entries(self.work), [out["posted"]])
+        self.assertTrue(out["now"]["paused"] and out["resumed"]["paused"])
+        self.assertEqual(self.calls(), [])
+
+    def test_paused_send_skips_busy_wait(self):
+        from ccx.usage import thread_activity
+
+        sessions = self.home_codex / "sessions"
+        sessions.mkdir(exist_ok=True)
+        event = {"type": "event_msg", "timestamp": "2026-12-18T12:00:00Z", "payload": {"type": "task_started"}}
+        (sessions / "rollout-thread-123.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8", newline="")
+        self.assertTrue(thread_activity("thread-123", home=self.home_codex)["busy"])
+        self.stop_ok("--all")
+        start = time.monotonic()
+        result = self.ccx("send", "--thread", "thread-123", "--wait", "30", "work")
+        self.assertLess(time.monotonic() - start, 12)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ccx stop --lift", result.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_guard_handles_cycles_and_damaged_parent(self):
+        from ccx.stop import DispatchStopped, dispatch_guard
+
+        p = Paths(self.hub)
+        for rid, parent in (("A", "B"), ("B", "A")):
+            self.run_dir(rid).mkdir(parents=True)
+            ledger.write_record(self.run_dir(rid), {"run_id": rid, "parent_run": parent})
+        dispatch_guard(p, "A")
+        (self.run_dir("A") / "run.json").write_text("{", encoding="utf-8", newline="")
+        dispatch_guard(p, "A")
+        (self.run_dir("A") / "stop.request").touch()
+        with self.assertRaises(DispatchStopped):
+            dispatch_guard(p, "A")
+
+    def test_guard_review_without_resume_uses_parent(self):
+        from ccx.stop import DispatchStopped, dispatch_guard
+
+        self.run_dir("A").mkdir(parents=True)
+        self.run_dir("B").mkdir()
+        ledger.write_record(self.run_dir("B"), {"run_id": "B", "review_round": 1, "parent_run": "A"})
+        (self.run_dir("A") / "stop.request").touch()
+        with self.assertRaises(DispatchStopped):
+            dispatch_guard(Paths(self.hub), "B")
 
     def test_stop_all_leaves_caller_and_ancestors_for_lead(self):
         tiers = Paths(self.hub).user_tiers
