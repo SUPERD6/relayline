@@ -49,10 +49,10 @@ from .prompts import (READ_GIT_NOTE, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, 
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
 from .assessment import assess, positive_self_report, review_status
 from .merge import REVIEW_LINE
-from .review import review_run as _review  # noqa: F401
+from .review import implementation_agents, inherit_writers, review_run as _review  # noqa: F401
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
-from .workspace import (_git, bash_form, chain_snapshot, commit_state, diffstat, make_worktree, mark_run_end,  # noqa: F401
+from .workspace import (_git, bash_form, chain_snapshot, commit_state, diffstat, handoff_visible, make_worktree, mark_run_end,  # noqa: F401
                         full_tree, run_check, run_snapshot, undo, undo_snapshot, worktree_repo, write_end_tree)
 
 AGENTS = DELEGATE_AGENTS
@@ -430,10 +430,13 @@ def _namecheck(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path) -> di
     return namecheck.as_check(nc, req.check) if nc and nc["mode"] == "fail" and nc["hits"] else None
 
 
-def _seen_tree(cwd: Path) -> str | None:
+HANDOFF_TIMEOUT = 10.0  # seconds per Git check when a different vendor takes over
+
+
+def _seen_tree(cwd: Path, timeout: float | None = None) -> str | None:
     """#1054: full_tree, or None where it can't be read (git gone, the worktree deleted): never fails a run."""
     try:
-        return full_tree(cwd)
+        return full_tree(cwd, timeout=timeout)
     except Exception:  # noqa: BLE001
         return None
 
@@ -1492,6 +1495,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             snap = None
         if snap:
             (run_dir / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
+        # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
+        if prev and not cont and not req.side_message:
+            inherit_writers(p, record, prev, snap)
     if req.task and req.step:
         learn.checkpoint(p, cwd, "start", req.task, str(req.step), "--agent", plan[0]["agent"])
 
@@ -1765,6 +1771,17 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["dispatch_id"] = f"{run_id}.{len(record['attempts']) + 1}"
             record.pop("receipt", None)  # the previous attempt's missing echo stays on that attempt
         inv.receipt = {"task_id": task_id, "dispatch_id": record["dispatch_id"]}
+        # At hand-off, a tree back at the review base carries no earlier contributions. Otherwise compare
+        # the next attempt with what it actually inherited, including new files. Unknown counts as written.
+        before_tree = None
+        if (req.mode == "write" and any(not agents.same_vendor(to, w, cfg) for w in implementation_agents(req, record))
+                and handoff_visible(cwd, HANDOFF_TIMEOUT)):
+            if _left_unchanged(p, record, timeout=HANDOFF_TIMEOUT) is True:
+                record.pop("prior_writers", None)
+                for attempt in record["attempts"]:
+                    attempt["contributed"] = False
+            else:
+                before_tree = _seen_tree(cwd, timeout=HANDOFF_TIMEOUT)
         t0 = time.time()
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "cli": cli, "tier": spec.get("tier"),
@@ -1899,6 +1916,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **({"usage_partial": True} if partial else {}),
             **({"permission_denials": oc.permission_denials} if oc.permission_denials is not None else {}),
             **({"codex_total": codex_total} if codex_total else {})})
+        if req.mode == "write" and (not oc.started_at or (
+                before_tree and _seen_tree(cwd, timeout=HANDOFF_TIMEOUT) == before_tree
+                and handoff_visible(cwd, HANDOFF_TIMEOUT))):
+            record["attempts"][-1]["contributed"] = False
         if capacity_signal:
             record["attempts"][-1]["capacity_stop"] = capacity_signal
         if req.pinned:
@@ -2680,7 +2701,7 @@ def no_answer(res: dict, task: str | None = None) -> bool:
     return s in NO_ANSWER_WORDS
 
 
-def _left_unchanged(p: Paths, record: dict) -> bool | None:
+def _left_unchanged(p: Paths, record: dict, *, timeout: float | None = None) -> bool | None:
     """workspace.unchanged for this run's snapshot (its own, or its chain's), counted from the start of the run
     that took it; None when it can't be told (no git, no snapshot): then nothing is claimed."""
     from .workspace import unchanged
@@ -2694,7 +2715,7 @@ def _left_unchanged(p: Paths, record: dict) -> bool | None:
                 since = ledger.load_run(p, snap["chain_from"]).get("ts") or since
             except (OSError, ValueError):
                 pass
-        return unchanged(snap, since)
+        return unchanged(snap, since, timeout=timeout)
     except Exception:  # noqa: BLE001 — a label only; never fails the run
         return None
 
@@ -2870,7 +2891,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         rv = record["review"]
         out["review"] = {k: rv[k] for k in ("verdict", "reason", "by", "issues", "notes", "usd", "error",
                                             "edited_tests", "downgraded", "skipped") if rv.get(k)}
-        if rv.get("same_vendor"):                     # #1315: a fresh session of the same vendor, not a cross-vendor review
+        if rv.get("independent") is False and rv.get("note"):     # #1315: not a cross-vendor review, and why
             out["review"].update(independent=False, note=rv.get("note"))
         if rv.get("verdict") == "not-run" and (rv.get("same_vendor")
                                                or rv.get("error") == "no reviewer from another vendor installed"):

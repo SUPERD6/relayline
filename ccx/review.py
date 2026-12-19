@@ -6,8 +6,8 @@ code lines, the sub-agent listed things it is unsure of (open_questions), or its
 actual diff, or the evidence is weak (H13, judged from the run itself: no acceptance command, a command that runs
 no tests, tests that never name a changed file or public function, or a command that let wrong work through before;
 at most `weak_daily` of these a day, on the other vendors' cheapest rung, or the same vendor's if there is no other). `on` reviews every write run
-with changes, `off` never. The same model reviewing its own work misses its own mistakes, so the reviewer is always
-another vendor ([review] by in tiers.toml); when only one vendor is installed, a fresh read-only session of the same
+with changes, `off` never. Independent reviewers must be from a different vendor than every writer of the change
+([review] by in tiers.toml); when none is available, a fresh read-only session of a writing
 vendor on its cheapest rung reviews instead and is marked independent: false (#1315). Issues go back to the same sub-session for one fix round, which is
 reviewed again; still failing -> kind review_failed, for the lead to decide."""
 from __future__ import annotations
@@ -577,22 +577,67 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
 REVIEW_B = 3.0           # a review reads one diff against one brief: routed like an easy read-only task
 
 
-def implementation_agent(req: Request, record: dict) -> str:
-    """Use the final attempt's agent, as in delegate.compact, even after a vendor switch."""
+def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> None:
+    """Collect the attempts covered by the review base, including links predating prior_writers."""
+    from .autonomy import _is_run_id, _resumed
     from .ledger import attempts_of
-    last = (attempts_of(record) or [{}])[-1]
-    return last.get("agent") or record.get("agent") or record.get("to") or req.provider or req.to
+    from .workspace import run_snapshot
+
+    if snap is not None and "chain_from" not in snap:
+        return                          # fresh base, including a chain broken by an intervening edit
+    root = (snap or {}).get("chain_from")
+    seen = set()
+    writers = []
+    for _ in range(100):
+        rid = prev.get("run_id")
+        if not _is_run_id(rid) or rid in seen or prev.get("current"):
+            break
+        seen.add(rid)
+        # A link with no snapshot can inherit the first earlier one, even when named as the chain's start.
+        if root is None or (rid == root and prev.get("resumed_from")):
+            inherited = run_snapshot(p, prev, depth=1)
+            root = inherited.get("chain_from", rid) if isinstance(inherited, dict) else None
+        attempts = attempts_of(prev)
+        if not attempts or len(attempts) != len(prev["attempts"]):
+            break
+        names = [a.get("agent") for a in reversed(attempts) if a.get("contributed") is not False]
+        if not all(isinstance(name, str) and name for name in names):
+            break
+        writers.extend(names)
+        record["prior_writers"] = list(dict.fromkeys(writers))
+        if rid == root:
+            return
+        parent = prev.get("resumed_from")
+        prev, why = _resumed(p, rid, parent)
+        if why or not prev or prev.get("run_id") != parent:
+            break
+    record["writer_history_incomplete"] = True
+
+
+def implementation_agents(req: Request, record: dict) -> tuple[str, ...]:
+    """Writers of the reviewed change, latest first. Unknown contributions (including old attempts) count."""
+    from .ledger import attempts_of
+    attempts = attempts_of(record)
+    default = record.get("agent") or record.get("to") or req.provider or req.to
+    writers = [a.get("agent") or default for a in reversed(attempts) if a.get("contributed") is not False]
+    writers.extend(record.get("prior_writers") or [])
+    return tuple(dict.fromkeys(writers)) or (default,)
+
+
+def writer_vendor(agent: str, writers: tuple[str, ...], cfg: dict) -> bool:
+    from .agents import same_vendor
+    return any(same_vendor(agent, writer, cfg) for writer in writers)
 
 
 def reviewers(cfg: dict, worker: str, installed, p=None, cheapest: bool = False,
-              unlisted: list | None = None) -> list[tuple[str, str, str]]:
+              unlisted: list | None = None, coauthors: tuple[str, ...] = ()) -> list[tuple[str, str, str]]:
     """(agent, model, effort) candidates for reviewing `worker`'s work, best first: models of another vendor (I3),
     never a cash provider. Order: what the person pinned in [review] by; then, per installed agent of another
     vendor, the rung routing finds cheapest for an easy read (I4: from data, not a fixed table); then
     [review] also. The next one is tried when a review can't finish (haiku ran out of structured-output retries
     twice in the 2026-10-24 trial). `cheapest`: only the pinned and T1 rungs, no routing pick and no [review] also.
     security.allowed_models (#1059) leaves out the candidates it does not allow; their names go to `unlisted`."""
-    from .agents import NAMES, get, others, same_vendor
+    from .agents import NAMES, get, others
     from .rungs import split_rung
     rc = cfg.get("review") or {}
     by = rc.get("by") or {}
@@ -615,8 +660,8 @@ def reviewers(cfg: dict, worker: str, installed, p=None, cheapest: bool = False,
     for rung in filter(None, rungs + ([] if cheapest else list(rc.get("also") or []))):
         agent, model, effort = split_rung(rung)
         cash = agent in NAMES and get(agent).pay_per_token and rung not in pinned   # real money: only if pinned
-        if (agent in NAMES and not cash and not same_vendor(agent, worker, cfg) and installed(agent)
-                and (agent, model, effort) not in out):
+        if (agent in NAMES and not cash and not writer_vendor(agent, (worker, *coauthors), cfg)
+                and installed(agent) and (agent, model, effort) not in out):
             if allow is not None and not allow(agent, model):
                 if unlisted is not None:
                     unlisted.append(f"{agent}:{model}")
@@ -653,6 +698,8 @@ def same_vendor_reviewers(cfg: dict, worker: str, installed, unlisted: list | No
     return out
 
 
+UNKNOWN_WRITERS_NOTE = ("not counted as an independent review: the records of the runs this one continues do not "
+                        "show every sub-agent that wrote part of the reviewed change")
 SAME_VENDOR_NOTE = ("reviewed by a fresh read-only session of the same vendor as the sub-agent: not an independent "
                     "(cross-vendor) review; look at the change yourself if it matters")
 
@@ -947,7 +994,6 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     """F1: maybe have another vendor's cheap model review this write run's diff; sets record["review"]. When the
     change edited pre-existing tests, record["edited_tests"] (and record["review"]["edited_tests"] when a review
     is recorded) lists them. `cancel` (a threading.Event, set when ccx's check failed meanwhile): start no reviewer."""
-    from .agents import same_vendor
     from .delegate import Request, run
     from .runners import find_bin
     import sys
@@ -1024,15 +1070,21 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         return
     # a weak-evidence review is the routine one (most write runs): only the other vendors' cheapest rung
     unlisted: list[str] = []
-    worker = implementation_agent(req, record)
-    cands = rv.reviewers(cfg, worker, find_bin, None if weak else p, cheapest=weak, unlisted=unlisted)
+    writers = implementation_agents(req, record)
+    worker = writers[0]
+    cands = rv.reviewers(cfg, worker, find_bin, None if weak else p, cheapest=weak, unlisted=unlisted,
+                         coauthors=writers[1:])
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel)
         return
     if not cands:     # #1315: nobody from another vendor: a fresh session of the same one
         from . import ledger
-        used = ([a.get("model") for a in ledger.attempts_of(record) if a.get("model")] or [req.model])[-1]
-        cands = same_vendor_reviewers(cfg, worker, find_bin, worker_model=used)
+        for writer in writers:
+            used = next((a["model"] for a in reversed(ledger.attempts_of(record))
+                         if a.get("model") and a.get("agent", worker) == writer), req.model)
+            cands = same_vendor_reviewers(cfg, writer, find_bin, worker_model=used)
+            if cands:
+                break
     if not cands:
         record["review"] = {"verdict": "not-run", "reason": why, "error": (
             "no reviewer from another vendor installed" if not unlisted else
@@ -1092,7 +1144,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             # every [must] lacks a repro: the next stronger reviewer settles them once (not after a downgrade)
             # a stronger reviewer: one of [review] also (the costlier fall-backs), never one already asked
             also = {str(x) for x in (rc.get("also") or [])}
-            more = [c for c in rv.reviewers(cfg, worker, find_bin, p)
+            more = [c for c in rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
                     if f"{c[0]}:{c[1]}:{c[2]}" not in tried and f"{c[0]}:{c[1]}:{c[2]}" in also]
             if more and not (cancel is not None and cancel.is_set()):
                 agent, model, effort = more[0]
@@ -1117,10 +1169,15 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         repro_note["downgraded"] = v.get("downgraded", 0)
     record["review"] = {**v, "reason": why, "by": first_by, "run_id": rev["run_id"], "usd": round(usd, 4),
                         **({"usd_unknown": unknown} if unknown and req.max_usd is not None else {})}
-    if same_vendor(reviewer, worker, cfg):
-        record["review"].update(independent=False, same_vendor=True, note=SAME_VENDOR_NOTE + (
+    if writer_vendor(reviewer, writers, cfg):
+        note = SAME_VENDOR_NOTE
+        if len(writers) > 1:
+            note += f"; writers of the reviewed change: {', '.join(writers)}"
+        record["review"].update(independent=False, same_vendor=True, note=note + (
             f"; the reviewers of another vendor ({', '.join(dict.fromkeys(unlisted))}) are outside "
             "security.allowed_models" if unlisted else ""))
+    elif record.get("writer_history_incomplete"):
+        record["review"].update(independent=False, note=UNKNOWN_WRITERS_NOTE)
     if selfc:
         record["review"]["self_checked"] = True       # told to hold the code against the task text (P0-8)
     if repro_note:

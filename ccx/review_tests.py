@@ -241,10 +241,9 @@ def execute(tree: Path, evidence: Path, task: str | tuple[str, ...], timeout: fl
 
 def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                candidates: list, why: str, cancel=None, run_agent=None) -> None:
-    from .agents import same_vendor
     from . import learn
     from .delegate import Request, run
-    from .review import fix_rounds, implementation_agent
+    from .review import UNKNOWN_WRITERS_NOTE, fix_rounds, implementation_agents, writer_vendor
     run_agent = run_agent or run
     record["review_test_mode"] = "tests"
     from .review_task import inputs
@@ -252,7 +251,10 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     out = unknown("no reviewer from another vendor installed", independent=False, usd=0.0, native_usd=0.0,
                   reviewer_calls=[], reason=why)
     record["review"] = out
+    writers = implementation_agents(req, record)
     if not candidates:
+        if len(writers) > 1:
+            out["unknown_reasons"] = ["no test reviewer available from a vendor independent of all writers"]
         return
     rc = cfg.get("review") or {}
     from .review_contract import before_change, reviewer
@@ -261,10 +263,12 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     except ValueError as exc:
         out["unknown_reasons"] = [str(exc)]
         return
-    worker = implementation_agent(req, record)
-    out.update(by=f"{agent}:{model}:{effort}", independent=not same_vendor(agent, worker, cfg))
+    out.update(by=f"{agent}:{model}:{effort}", independent=not writer_vendor(agent, writers, cfg))
     if not out["independent"]:
         out["unknown_reasons"] = ["same vendor: review does not count as independent"]
+        return
+    if record.get("writer_history_incomplete"):
+        out.update(independent=False, unknown_reasons=[UNKNOWN_WRITERS_NOTE])
         return
     if cancel is not None and cancel.is_set():
         out["unknown_reasons"] = ["review cancelled"]
