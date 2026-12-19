@@ -123,11 +123,7 @@ def cmd_q(a) -> int:
         _out(out)
         return code
     elif a.q_cmd in ("run", "resume"):
-        if getattr(a, "retry", None) is not None:
-            if not a.force or not (a.reason or "").strip() or len(a.reason.splitlines()) != 1:
-                raise ValueError("retry needs --force and --reason with one non-empty line")
-        elif getattr(a, "reason", None) is not None:
-            raise ValueError("--reason requires --retry ID")
+        _check_retry_options(getattr(a, "retry", None), a.force, getattr(a, "reason", None))
         from .delegation import _refused_off      # routing.mode=off (P0-9): nothing is delegated without --force
         p = paths()
         if _refused_off(p, load_config(p), a, f"ccx q {a.q_cmd}"):
@@ -645,20 +641,19 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         batch = (got or {}).get("batch")
         if batch:
             def can_start(q, current):
-                if not batch.allows(current) or current["status"] != it["status"]:
+                if current["status"] != it["status"]:
+                    raise wq.StartRefused("piece status changed, check ccx q ls")
+                if not batch.allows(current):
                     return False
                 if stop := _budget_stop(q, batch):
                     got["stop"] = stop
-                    return False
+                    raise wq.StartRefused(stop["stopped"])
                 return True
 
             note["can_start"] = can_start
         questions = wq.update(root, it["id"], starting=True, status="doing", agent=kw["to"], live=live, **note)
         if questions is None:
             _dropped_empty_run(p, live)
-            if batch:
-                reason = got["stop"]["stopped"] if got.get("stop") else "needs approval"
-                return {"id": it["id"], "skipped": reason}
             return {"id": it["id"], "status": it["status"], "skipped": "waiting for an answer"}
         published = True
         resume = it.get("run") if it.get("resume") else None
@@ -728,6 +723,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if resume:
             out["restored"] = restored(resume, rec)
         return out
+    except wq.StartRefused as e:
+        _dropped_empty_run(p, live)
+        return {"id": it["id"], "skipped": str(e)}
     except DispatchStopped as e:
         # No attempt was made. Leave the piece available without consuming a retry.
         _dropped_empty_run(p, live)
@@ -897,6 +895,20 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
     it = q["items"].get(i)
     if batch and it and not batch.allows(it):
         return []
+    _check_retry(q, i, gate)
+    return [{**it, "_retry_reason": a.reason.strip()}]
+
+
+def _check_retry_options(retry, force, reason) -> None:
+    if retry is not None:
+        if not force or not (reason or "").strip() or len(reason.splitlines()) != 1:
+            raise ValueError("retry needs --force and --reason with one non-empty line")
+    elif reason is not None:
+        raise ValueError("--reason requires --retry ID")
+
+
+def _check_retry(q: dict, i: str, gate: bool) -> None:
+    it = q["items"].get(i)
     if it:
         decisions.require_answered(it)
     if not it or it["status"] != "failed" or it.get("verdict") is False:
@@ -907,7 +919,6 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
     view = {**q, "items": {**q["items"], i: candidate}}
     if candidate not in wq.ready(view, gate):
         raise ValueError(f"{i} is not ready to retry")
-    return [{**it, "_retry_reason": a.reason.strip()}]
 
 
 def _queue_stop(a) -> dict | None:
@@ -929,7 +940,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
     approved = getattr(a, "approved_batch", None)
     report = report or resources.Report("ccx q run")
     while True:
-        wq.propagate(root, wq.failure_limit(cfg), allowed=approved and approved.allows)
+        wq.propagate(root, wq.failure_limit(cfg))
         stop = _queue_stop(a) or _over_budget(root, approved)
         if stop:
             return stop
@@ -1008,7 +1019,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
             held: dict = {}             # #1259: item id -> the other folders' runs it waits for this round
             claims: dict[str, str | None] = {}
             if stop is None and (first or not a.once):
-                wq.propagate(root, wq.failure_limit(cfg), allowed=approved and approved.allows)
+                wq.propagate(root, wq.failure_limit(cfg))
                 stop = _queue_stop(a) or _over_budget(root, approved)
                 if stop is None:
                     running = [x[0] for x in live.values()]
@@ -1160,7 +1171,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     (dep_blocked, waiting, unmerged, unfinished, shared_folder, restored, backpressure) only when there is something
     to say. `unfinished` (#1070) lists failed or blocked pieces that left changes on a worktree branch; `unmerged`
     stays the done ones."""
-    wq.propagate(root, allowed=batch and batch.allows)
+    wq.propagate(root)
     q = wq.judged(paths(), wq.load(root))
     out = {"results": done, "open": [i for i in q["order"] if q["items"][i]["status"] not in wq.TERMINAL],
            "spent_usd": wq.spent(q), "tree": wq.tree(q)}
@@ -1240,7 +1251,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
                         if it["id"] not in attempted and not batch.allows(it))
         else:
             i = wq.norm_id(batch.retry, q["items"])
-            if i not in attempted and i in q["items"] and not batch.allows(q["items"][i]):
+            if i not in attempted and i in q["items"] and i not in questions and not batch.allows(q["items"][i]):
                 need.add(i)
         if need:
             out["needs_approval"] = [i for i in q["order"] if i in need]

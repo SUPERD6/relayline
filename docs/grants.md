@@ -50,18 +50,22 @@ No command or dashboard button issues these grants yet. `run`, `resume RUN`, `q 
 `--grant ID` as a verified yes at the autonomy gate. Only explicit `run --mode write` requires `write_mode`.
 The other cases require `spend`. The preview shows the effective mode, including inferred write access.
 
-The grant binds the project and parsed task options, including the requested agent and the contents of
-`--brief-file`, `--user-task-file` and `--user-words-file`. The worker uses the checked copy. Give `run`
-task text or a brief file. The preview never reads stdin. `resume` also binds the earlier run record and
-verdict. The choice made by `--to auto`, ccx settings and other project files are not frozen.
+Give `run` and `resume` text or `--brief-file`. Neither reads stdin with a verified grant. Approval binds
+the project, parsed options, requested agent and effective role defaults. ccx uses the checked copies of
+`--brief-file`, `--user-task-file` and `--user-words-file`. `resume` also binds the earlier record and verdict,
+plus the original task text if no session started.
+
+Approval leaves the final `--to auto` choice, ccx settings and other project files open. `run` may reuse
+a sub-session from the same lead conversation, folder and agent within the past hour. Use `--new` to start fresh.
 
 With `--bg`, the parent only checks the grant. The child checks again and spends it. A refused child
 leaves a run record or batch log. For a single task, the stop, session and model checks precede admission.
 A mismatch leaves the grant usable for the original command. A changed target at admission invalidates it.
 The receipt confirms admission only. Check the run for its result.
 
-Set a total limit with `ccx q budget USD` first. One grant covers the ordered batch, including waiting
-pieces and, for `q resume`, interrupted work. `--retry` covers only the named piece. After taking the runner
+Set a total limit with `ccx q budget USD` first. An empty batch or exhausted budget blocks a draft.
+One grant covers the ordered batch, including waiting pieces and, for `q resume`, interrupted work.
+`--retry` covers only the named failed piece and requires it to be ready to retry. After taking the runner
 lock, ccx checks the full items, total spent and limit under the queue lock before spending the grant.
 It rechecks each piece under the same lock when marking it started. New pieces, including split children,
 and changed work, including new answers, need fresh approval. The result lists ready pieces held back

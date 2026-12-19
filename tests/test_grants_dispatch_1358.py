@@ -7,10 +7,12 @@ import contextlib
 import io
 import json
 import os
+import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
-from ccx import cli, grant_actions, grants, ledger
+from ccx import cli, decisions, grant_actions, grant_dispatch, grants, ledger
 from ccx import queue as wq
 from ccx.commands import workqueue
 from ccx.config import Paths
@@ -84,6 +86,46 @@ class DispatchEnv(QEnv):
 
 
 class TestBatch(DispatchEnv):
+    def test_other_queue_cannot_use_the_grant(self):
+        self.add("alpha")
+        argv = self.batch()
+        gid = self.issue(argv)
+        other = self.work.parent / "other"
+        other.mkdir()
+        wq.add(other, "alpha", "inspect alpha", to="codex", mode="read", minutes=5)
+        wq.set_budget(other, 10)
+        self.refused(self.run_it([*argv[:-1], str(other)], gid), gid, "mismatch")
+        self.assertEqual((self.row(gid)["state"], self.calls()), ("approved", []))
+
+    def test_no_draft_for_empty_or_spent_batch(self):
+        argv = self.batch()
+        with self.assertRaisesRegex(ValueError, "q add"):
+            self.issue(argv)
+        wq.update(self.work, self.add("alpha"), cost_usd=10)
+        with self.assertRaisesRegex(ValueError, "q budget"):
+            self.issue(argv)
+
+    def test_no_draft_for_impossible_retry(self):
+        i = self.add("alpha")
+        for name, item, fields, hint in (
+            ("missing", "q99", {}, "q ls"),
+            ("todo", i, {}, "q ls"),
+            ("rejected", i, {"status": "failed", "verdict": False}, "q ls"),
+            ("question", i, {"status": "failed", "verdict": None}, "q decide"),
+        ):
+            with self.subTest(name):
+                wq.update(self.work, i, **fields)
+                if name == "question":
+                    decisions.hold(self.work, i, "which?", None)
+                with self.assertRaisesRegex(ValueError, hint):
+                    self.issue(self.batch("--retry", item, "--force", "--reason", "again"))
+
+    def test_no_draft_without_required_retry_options(self):
+        i = self.add("alpha")
+        wq.update(self.work, i, status="failed")
+        with self.assertRaisesRegex(ValueError, "--force and --reason"):
+            self.issue(self.batch("--retry", i))
+
     def test_the_page_asks_for_the_same_kind(self):
         from ccx import ui
         self.add("alpha")
@@ -186,6 +228,48 @@ class TestBatch(DispatchEnv):
 
 class TestWhileItRuns(DispatchEnv):
     """Case 30: each piece is looked at again, under the queue lock, right before it starts."""
+    def test_changed_blocked_piece_is_unblocked_but_needs_approval(self):
+        first = self.add("alpha")
+        second = self.add("beta", deps=[first])
+        wq.update(self.work, second, status="dep_blocked", blocked_by=[first])
+        argv = self.batch()
+
+        def changed():
+            wq.update(self.work, second, status="dep_blocked", blocked_by=[first], brief="changed")
+
+        out = self.meanwhile(argv, self.issue(argv), changed)
+        self.assertEqual(wq.load(self.work)["items"][second]["status"], "todo")
+        self.assertEqual(out["needs_approval"], [second])
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_question_or_lost_lock_at_start_needs_no_approval(self):
+        for reason in ("waiting for an answer", "queue lock"):
+            with self.subTest(reason):
+                i = self.add(reason)
+                argv = self.batch()
+                gid, real = self.issue(argv), wq.update
+
+                def late(root, item_id, *, starting=False, **fields):
+                    if starting:
+                        if reason == "queue lock":
+                            with mock.patch.object(wq, "_lock", return_value=contextlib.nullcontext(lambda: False)):
+                                return real(root, item_id, starting=True, **fields)
+                        decisions.hold(root, item_id, "which?", None)
+                    return real(root, item_id, starting=starting, **fields)
+
+                buf = io.StringIO()
+                with mock.patch.dict(os.environ, self.env), mock.patch.object(wq, "update", late), \
+                        contextlib.redirect_stdout(buf):
+                    cli.main([*argv, "--grant", gid])
+                out = json.loads(buf.getvalue())
+                skipped = out["results"][0]["skipped"]
+                self.assertIn(reason, skipped)
+                if reason == "queue lock":
+                    self.assertIn("again", skipped)
+                self.assertFalse(out.get("needs_approval"), out)
+                self.assertEqual(wq.load(self.work)["items"][i]["status"], "todo")
+                self.assertEqual(self.calls(), [])
+
     def test_a_piece_added_meanwhile_waits_for_a_new_yes(self):
         for lanes in ((), ("--lanes", "1")):
             with self.subTest(lanes):
@@ -271,6 +355,18 @@ class TestWhileItRuns(DispatchEnv):
 
 
 class TestQResume(DispatchEnv):
+    def test_retry_releases_dependents_without_dispatching_them(self):
+        first = self.add("alpha")
+        second = self.add("beta", deps=[first])
+        wq.update(self.work, first, status="failed")
+        wq.propagate(self.work)
+        argv = self.batch("--retry", first, "--force", "--reason", "again")
+        out = self.run_it(argv, self.issue(argv))
+        self.assertEqual(out["results"][0]["status"], "done", out)
+        self.assertNotIn("dep_blocked", out)
+        self.assertEqual(wq.load(self.work)["items"][second]["status"], "todo")
+        self.assertEqual(self.asked("beta"), 0)
+
     def test_a_piece_left_in_progress_is_part_of_the_batch(self):
         one = self.add("alpha")
         self.ccx(*self.batch(), env={"FAKE_STATUS": "blocked"})
@@ -304,6 +400,108 @@ class TestQResume(DispatchEnv):
 class TestRunAndResume(DispatchEnv):
     def run_argv(self, *extra, text="inspect alpha"):
         return ["run", *LEAD, "--to", "codex", "--tier", "T1", "--review", "off", *extra, *self.here, text]
+
+    def test_concurrent_commands_share_one_grant(self):
+        argv = self.run_argv("--mode", "read")
+        gid = self.issue(argv)
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: self.run_it(argv, gid), range(2)))
+        self.assertEqual([r["grant"]["refused"] for r in results if r.get("delegated") is False], ["used"], results)
+        self.assertEqual((self.asked("alpha"), self.row(gid)["state"]), (1, "done"))
+
+    def test_reuse_fails_before_routing(self):
+        argv = self.run_argv("--mode", "read")
+        gid = self.issue(argv)
+        self.run_it(argv, gid)
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, self.env), contextlib.redirect_stdout(buf), \
+                mock.patch("ccx.commands.delegation.resolve", side_effect=AssertionError("routed")):
+            cli.main(["run", "--grant", gid, *argv[1:]])
+        self.refused(json.loads(buf.getvalue()), gid, "used")
+
+    def test_expired_fails_before_routing(self):
+        argv = self.run_argv("--mode", "read")
+        g = grant_actions.guard(self.p)
+        g.clock = grants.Clock(lambda: time.time() - 600, lambda: time.monotonic() - 600)
+        gid = g.draft(**self.op(argv), strength="verified")["id"]
+        g.approve(gid, Verifier())
+        with self.assertRaises(grants.Refused) as caught:
+            grant_dispatch.prepare(self.p, cli.parse(["run", "--grant", gid, *argv[1:]]))
+        self.assertEqual(caught.exception.code, "expired")
+
+    def test_bad_first_plan_keeps_grant_and_creates_no_folder(self):
+        argv = ["run", "--from", "codex", "--provider", "deepseek", "--mode", "read",
+                "--review", "off", *self.here, "inspect alpha"]
+        gid = self.issue(argv)
+        out = self.run_it(argv, gid)
+        self.assertIn("DEEPSEEK_API_KEY", out["error"])
+        self.assertEqual(self.row(gid)["state"], "approved")
+        self.assertEqual(list(self.p.runs.glob("*")), [])
+        self.assertEqual(self.calls(), [])
+
+    def test_background_plan_refusal_finishes_reserved_record(self):
+        argv = ["run", "--from", "codex", "--provider", "deepseek", "--mode", "read",
+                "--review", "off", *self.here, "inspect alpha"]
+        gid = self.issue(argv)
+        out = self.run_it(["run", "--bg", "--wait", "60", *argv[1:]], gid)
+        rec = self.rec(out["run_id"])
+        self.assertEqual((rec["state"], rec["kind"]), ("finished", "refused"))
+        self.assertIn("DEEPSEEK_API_KEY", rec["error"])
+        self.assertEqual((self.row(gid)["state"], self.calls()), ("approved", []))
+
+    def test_unlisted_model_keeps_grant(self):
+        from ccx.config import set_setting
+        set_setting(self.p, "security.allowed_models", "codex:only-this")
+        argv = self.run_argv("--mode", "read", "--model", "another")
+        gid = self.issue(argv)
+        out = self.run_it(argv, gid)
+        self.assertIn("security.allowed_models", json.dumps(out))
+        self.assertEqual((self.row(gid)["state"], self.calls()), ("approved", []))
+
+    def test_role_defaults_are_visible_and_bound_even_with_explicit_mode(self):
+        path = self.work / ".ccx" / "roles.toml"
+        path.parent.mkdir(exist_ok=True)
+        config = '[roles]\nbuild = "codex:gpt-6.1-sol:auto"\n[roles.defaults.build]\nworktree=true\n'
+        path.write_text(config, encoding="utf-8")
+        argv = self.run_argv("--role", "build", "--mode", "read")
+        gid = self.issue(argv)
+        row = self.row(gid)
+        self.assertTrue(row["op"]["payload"]["effective_defaults"]["worktree"])
+        self.assertIn('"worktree": true', row["summary"])
+        path.write_text(config.replace("true", "false"), encoding="utf-8")
+        self.refused(self.run_it(argv, gid), gid, "mismatch")
+        self.assertEqual(self.row(gid)["state"], "approved")
+
+    def test_uses_checked_files_after_prepare(self):
+        from ccx.config import set_setting
+        set_setting(self.p, "review.contract_diag", "on")
+        argv = self.run_argv("--mode", "read")[:-1]
+        files = {}
+        for name in ("brief", "user-task", "user-words"):
+            path = self.work / f"{name}.md"
+            files[path] = f"checked {name} content"
+            path.write_text(files[path], encoding="utf-8")
+            argv.extend([f"--{name}-file", str(path)])
+        gid, real = self.issue(argv), grant_dispatch.prepare
+
+        def after(*args):
+            admission = real(*args)
+            for path in files:
+                path.write_text("changed on disk", encoding="utf-8")
+            return admission
+
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, self.env), contextlib.redirect_stdout(buf), \
+                mock.patch.object(grant_dispatch, "prepare", after):
+            cli.main(["run", "--grant", gid, *argv[1:]])
+        prompt = self.calls()[0]["prompt"]
+        for name in ("brief", "user-words"):
+            with self.subTest(name):
+                self.assertIn(files[self.work / f"{name}.md"], prompt)
+        # user-task is the review input, not part of the prompt to the worker.
+        rec = self.rec(json.loads(buf.getvalue())["run_id"])
+        self.assertEqual(rec["user_task"], files[self.work / "user-task.md"])
+        self.assertNotIn("changed on disk", prompt)
 
     def test_run_kinds(self):
         from ccx import ui
@@ -383,6 +581,53 @@ class TestRunAndResume(DispatchEnv):
         out = json.loads(self.ccx(*self.run_argv("--mode", "read")).stdout)
         return out["run_id"]
 
+    def test_resume_requires_words_even_in_background(self):
+        rid = self.finished()
+        for extra in ([], ["--bg"], ["-", "--bg"]):
+            with self.subTest(extra), self.assertRaisesRegex(ValueError, "--brief-file"):
+                self.op(["resume", rid, *extra])
+
+    def test_resume_without_session_binds_original_brief(self):
+        rid = self.finished()
+        folder = self.p.runs / rid
+        ledger.write_record(folder, {**self.rec(rid), "session_id": None})
+        argv = ["resume", rid, "now inspect beta"]
+        gid = self.issue(argv)
+        (folder / "brief.md").write_text("changed on disk", encoding="utf-8")
+        self.refused(self.run_it(argv, gid), gid, "changed")
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_parent_passes_child_refused_show_returns_with_original_owner(self):
+        rid = self.finished()
+        original = self.rec(rid)
+        argv = ["resume", rid, "now inspect beta"]
+        gid = self.issue(argv)
+        args = ["resume", "--grant", gid, "--bg", *argv[1:]]
+        from ccx.commands import common
+        detach = common.detach
+        children = []
+
+        def change_then_detach(*a):
+            ledger.write_record(self.p.runs / rid, {**original, "verdict": False})
+            with contextlib.chdir(self.work.parent):
+                children.append(detach(*a))
+            return children[0]
+
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(sys, "argv", ["ccx", *args]), \
+                mock.patch.object(common, "detach", change_then_detach), contextlib.redirect_stdout(buf):
+            cli.main(args)
+        self.assertEqual(children[0].wait(timeout=60), 0)
+        child = json.loads(buf.getvalue())["run_id"]
+        rec = self.rec(child)
+        self.assertEqual((rec["state"], rec["kind"]), ("finished", "refused"))
+        start = time.monotonic()
+        show = json.loads(self.ccx("show", child, "--wait", "30").stdout)
+        self.assertEqual(show["status"], "refused", show)
+        self.assertLess(time.monotonic() - start, 25)
+        self.assertEqual((rec["cwd"], rec["to"]), (original["cwd"], original["to"]))
+        self.assertEqual(self.asked("beta"), 0)
+
     def test_resume_once(self):
         argv = ["resume", self.finished(), "now inspect beta"]
         gid = self.issue(argv)
@@ -424,9 +669,10 @@ class TestRunAndResume(DispatchEnv):
         from ccx.delegate import SessionBusy
         buf = io.StringIO()
         with mock.patch.dict(os.environ, self.env), contextlib.redirect_stdout(buf), \
-                mock.patch("ccx.delegate.refuse_if_busy", side_effect=SessionBusy("busy")), \
-                contextlib.suppress(Exception):
+                mock.patch("ccx.delegate.refuse_if_busy", side_effect=SessionBusy("busy")) as busy, \
+                contextlib.suppress(SessionBusy):
             cli.main(["resume", "--grant", gid, *argv[1:]])
+        busy.assert_called_once()
         self.assertEqual((self.row(gid)["state"], self.asked("beta")), ("approved", 0))
 
 

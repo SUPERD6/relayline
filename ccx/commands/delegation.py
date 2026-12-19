@@ -501,14 +501,30 @@ def _with_grant(a, command) -> int:
         admission = prepare(p, a)
         if admission:
             a._grant_files = admission.files
-            if not a.brief or a.brief == ["-"]:
-                a.brief = [""]  # no stdin on this path
         return command(a, admission)
     except grants.Refused as exc:
         out = grants.refusal(p, a.grant, a.cmd, exc, dispatch=True)
-        _bg_refused(p, a, _caller(a.caller), out["why"], next_step="check the grant and command before retrying")
+        _bg_grant_refused(p, a, out["why"])
         _out({"delegated": False, **out})
         return 0
+    except ValueError as exc:
+        # The parent already reserved a folder. A failed first plan must finish that record too.
+        if hasattr(a, "_grant_files"):
+            _bg_grant_refused(p, a, str(exc))
+        raise
+
+
+def _bg_grant_refused(p, a, error):
+    if not os.environ.get("CCX_RUN_ID"):
+        return
+    prev = {}
+    if a.cmd == "resume" and Path(a.run_id).name == a.run_id and a.run_id != "..":
+        try:
+            prev = ledger.load_run(p, a.run_id)
+        except (ValueError, OSError):
+            pass  # still leave a refusal if the previous record disappeared
+    _bg_refused(p, a, _caller(a.caller), error, cwd=prev.get("cwd"), to=prev.get("to"),
+                next_step="check the grant and command before retrying")
 
 
 def _user_task(a, default=None):
@@ -536,6 +552,8 @@ def _cmd_run(a, admission=None) -> int:
     if role:
         from .. import roles
         role_settings = roles.get(p, Path(a.cwd or os.getcwd()), role, cfg)
+        if admission:
+            role_settings["effective_defaults"] = admission.op["payload"]["effective_defaults"]
         roles.apply_defaults(a, role_settings)
         if role_settings.get("check_notice"):
             print(f"ccx: {role_settings['check_notice']}", file=sys.stderr, flush=True)
@@ -1249,6 +1267,7 @@ def _cmd_resume(a, admission=None) -> int:
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
                   not_agent=tuple(getattr(a, "not_agent", None) or ()),
                   user_task=_user_task(a), before_start=admission.start if admission else None,
+                  restart_task=admission.files.get("restart_task") if admission else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
                   lead_session=lead_session_id(_caller(a.caller)),     # #1092: none around -> run() keeps the earlier one
                   model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, check=a.check,

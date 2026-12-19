@@ -35,6 +35,8 @@ def operation(p, a, files=None) -> dict:
                 files[key] = text if key == "user_words_file" else text.replace("\r\n", "\n").replace("\r", "\n")
                 payload[key] = {"path": str(workspace.canonical(path)), "sha256": hashlib.sha256(raw).hexdigest()}
         brief = files.get("brief_file", " ".join(a.brief) if a.brief != ["-"] else "")
+        if not brief.strip():
+            raise ValueError("--grant requires task text or --brief-file")
         if cmd == "resume":
             rid = a.run_id
             if not rid or Path(rid).name != rid or rid == "..":
@@ -44,8 +46,6 @@ def operation(p, a, files=None) -> dict:
                 raise ValueError("the run has no project folder")
             root = workspace.worktree_repo(cwd) or project.find_root(Path(cwd)) or cwd
         else:
-            if not brief.strip():
-                raise ValueError("--grant requires task text or --brief-file")
             root = Path(a.cwd or ".")
             if a.project:
                 from . import projects
@@ -53,9 +53,11 @@ def operation(p, a, files=None) -> dict:
             if a.mode == "write":
                 kind = "write_mode"
             mode = a.mode
-            if a.role and not mode:
+            if a.role:
                 from . import roles
-                mode = roles.get(p, root, a.role, load_config(p))["effective_defaults"].get("mode")
+                defaults = roles.get(p, root, a.role, load_config(p))["effective_defaults"]
+                payload["effective_defaults"] = defaults
+                mode = mode or defaults.get("mode")
             payload["effective_mode"] = resolve_mode(mode, brief)["mode"]
     return dict(kind=kind, project=str(workspace.canonical(root)), executor=cmd, payload=payload)
 
@@ -64,7 +66,7 @@ def fingerprint(item):
     return grants.content_hash({}, {k: v for k, v in item.items() if k not in _PROGRESS})
 
 
-def target(p, op, *, live=False, prev=None):
+def target(p, op, *, live=False, prev=None, files=None):
     args, cmd = op["payload"], op["executor"]
     if cmd == "run":
         return {"mode": args["effective_mode"]}
@@ -74,7 +76,19 @@ def target(p, op, *, live=False, prev=None):
         rec = ledger.load_run(p, args["run_id"])
         if prev is not None and prev != rec:
             return {"changed_during_resume": True}
-        return {**{k: rec.get(k) for k in ("run_id", "to", "mode", "cwd")}, "hash": grants.content_hash({}, rec)}
+        result = {k: rec.get(k) for k in ("run_id", "to", "mode", "cwd")}
+        result["hash"] = grants.content_hash({}, rec)
+        if not rec.get("session_id"):
+            from .delegate import _task_text
+            task = _task_text(p, rec)
+            if not task:
+                if live:
+                    return {"missing_task": True}
+                raise ValueError("original brief unavailable, send the task again with ccx run")
+            result["brief_sha256"] = hashlib.sha256(task.encode("utf-8")).hexdigest()
+            if files is not None:
+                files["restart_task"] = task
+        return result
 
     q = wq.load(Path(op["project"]))
     limit = q["budget_usd"]
@@ -83,6 +97,17 @@ def target(p, op, *, live=False, prev=None):
             return {"missing_budget": True}
         raise ValueError("set a total limit first with ccx q budget USD")
     retry = args.get("retry")
+    spent = wq.spent(q)
+    if not live:
+        workqueue._check_retry_options(retry, args.get("force"), args.get("reason"))
+        if spent >= limit:
+            raise ValueError("queue budget reached, review the limit with ccx q budget USD before approving")
+        if retry is not None:
+            view = wq.view(wq.judged(p, q), wq.failure_limit(load_config(p)))
+            try:
+                workqueue._check_retry(view, wq.norm_id(retry, view["items"]), args.get("gate", False))
+            except ValueError as exc:
+                raise ValueError(f"{exc}. Check ccx q ls and retry only an eligible failed piece") from exc
     states = {"todo", "dep_blocked"}
     if cmd == "q resume":
         states.add("doing")
@@ -96,18 +121,20 @@ def target(p, op, *, live=False, prev=None):
             continue
         pieces[i] = dict(title=it.get("title"), to=it.get("to") or "auto", status=it["status"],
                          mode=workqueue._mode(it)["mode"], hash=grants.content_hash({}, it), work=fingerprint(it))
-    return dict(order=list(pieces), pieces=pieces, budget_usd=limit, spent_usd=wq.spent(q))
+    if not live and not pieces:
+        raise ValueError("no pieces in this batch, check ccx q ls or add work with ccx q add")
+    return dict(order=list(pieces), pieces=pieces, budget_usd=limit, spent_usd=spent)
 
 
 class Admission:
     def __init__(self, p, gid, op, files):
         self.p, self.gid, self.op, self.files = p, gid, op, files
 
-    def check(self, *, peek=False, prev=None, held=None):
+    def check(self, *, peek=False, prev=None, held=None, foreground=False):
         snapshot = {}
 
         def read(op):
-            snapshot.update(target(self.p, op, live=True, prev=prev))
+            snapshot.update(target(self.p, op, live=True, prev=prev, files=self.files if peek else None))
             if held and not held():
                 raise grants.Refused("lock")
             return snapshot
@@ -116,7 +143,13 @@ class Admission:
         guard = grants.Guard(grants.ledger_path(self.p), {self.op["kind"]: kind})
         try:
             if peek:
-                guard.peek(self.gid, expect=self.op)
+                try:
+                    guard.peek(self.gid, expect=self.op)
+                except grants.Refused as exc:
+                    # A foreground attempt still invalidates a changed target. The --bg parent is read-only.
+                    if foreground and exc.code == "changed":
+                        guard.recheck(self.gid, self.op)
+                    raise
             else:
                 guard.consume(self.gid, expect=self.op)
         except OSError as exc:
@@ -143,7 +176,7 @@ class Admission:
 
 
 def prepare(p, a):
-    """Look up only the protocol here. Guard independently checks identity, strength and state at admission."""
+    """Preflight verified grants before routing. Admission still checks under lock before spending."""
     path = grants.ledger_path(p)
     try:
         with grants.ledger_lock(path):
@@ -162,9 +195,7 @@ def prepare(p, a):
     except (ValueError, OSError) as exc:
         raise grants.Refused("invalid", detail=str(exc)) from exc
     admission = Admission(p, a.grant, op, files)
-    # Proposal bookkeeping can itself record a yes before run() starts. Check first in that case too.
-    if a.bg or getattr(a, "proposal", None):
-        admission.check(peek=True)
+    admission.check(peek=True, foreground=not a.bg)
     return admission
 
 
