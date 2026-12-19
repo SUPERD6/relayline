@@ -730,9 +730,15 @@ def checkpoint(p: Paths, cwd: Path, *args: str) -> None:
 
 
 def cp_root(cwd: Path) -> Path:
+    """Where the task-checkpoint skill keeps this folder's tasks: the same answer as root() in its checkpoint.py."""
     import subprocess
-    r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
-    if r.returncode == 0 and r.stdout.strip():
-        return Path(r.stdout.strip()).parent
-    return cwd
+
+    def git(*args: str) -> str:
+        r = subprocess.run([exe_path("git"), "rev-parse", *args], cwd=cwd, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    common = git("--path-format=absolute", "--git-common-dir")
+    if common and Path(common).name == ".git":
+        return Path(common).parent
+    top = git("--show-toplevel")                # a submodule, or a git dir that lies elsewhere
+    return Path(top) if top else cwd

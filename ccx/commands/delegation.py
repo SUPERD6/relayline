@@ -419,37 +419,35 @@ def plain_l0(p, cfg, cwd) -> dict | None:
     """The autonomy info of a run that named no project and no --autonomy, when its level is L0; else None. The
     catalog entry is the first one found for the folder, its project root, its git top or its main checkout; the
     .ccx/autonomy.toml of each of those counts, the strictest wins (a project file only ever lowers the level). A
-    project around this repository still counts, although its queue and memory are not used here (#1425)."""
-    from .. import project
+    project around this one counts too, although its queue and memory are not used here (#1425)."""
+    from .. import autonomy, project
     start = Path(cwd).resolve()                # an absolute path: a relative --cwd is never taken for a project name
-    own, around = project.find_root(start), project.find_root(start, outer=True)
-    for found in [own] + ([around] if around != own else []):
-        if info := _l0_at(p, cfg, start, found):
-            return info
-    return None
-
-
-def _l0_at(p, cfg, start: Path, found: Path | None) -> dict | None:
-    from .. import autonomy
+    found, tops = project.find_root(start), _git_tops(start)
     cands, seen = [], set()
-    for c in ([found] if found else []) + [start] + _git_tops(start):
+    for c in ([found] if found else []) + [start] + tops:
         k = os.path.normcase(str(c))
         if k not in seen:
             seen.add(k)
             cands.append(c)
+
+    def entry_of(c: Path) -> dict | None:
+        try:
+            return autonomy._entry(p, str(c))
+        except Exception:
+            return None
     entry = None
     for c in cands:
-        try:
-            entry = autonomy._entry(p, str(c))
-        except Exception:
-            entry = None
+        entry = entry_of(c)
         if entry:
             if entry.get("path") and os.path.normcase(str(entry["path"])) not in seen:
                 cands.append(Path(entry["path"]))      # found by another name or path (also_at): its own folder too
             break
     name = entry["name"] if entry else None
-    for c in cands:
-        info = autonomy.level_for({"name": name, "path": str(c)}, p, cfg)
+    home = os.path.normcase(str(Path.home().resolve()))             # ~/.ccx is ccx's own settings, not a project
+    around = [d for c in (start, *tops) for d in c.parents if os.path.normcase(str(d)) not in seen | {home}
+              and ((d / ".ccx").exists() or (d / ".git").exists())]
+    for c, n in [(c, name) for c in cands] + [(d, (entry_of(d) or {}).get("name")) for d in dict.fromkeys(around)]:
+        info = autonomy.level_for({"name": n, "path": str(c)}, p, cfg)
         if info["level"] == "L0":
             return info
     return None

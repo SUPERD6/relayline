@@ -32,7 +32,11 @@ def _root(a) -> Path:
     root = project.find_root(Path(a.cwd) if getattr(a, "cwd", None) else None)
     if root:
         return root
-    return Path(getattr(a, "cwd", None) or os.getcwd())
+    here = Path(getattr(a, "cwd", None) or os.getcwd())
+    if (here / ".ccx" / "queue").is_dir():
+        return here                     # a queue that was started in this folder stays in use
+    from .delegation import _git_tops
+    return next(iter(_git_tops(here)), here)    # one queue for the checkout, whichever subfolder a piece is added from
 
 
 def cmd_q(a) -> int:

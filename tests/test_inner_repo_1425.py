@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import project
+from ccx import learn, project
 from test_autonomy_plain_run import RUN, calls, queue_one
 from test_projects import run_ccx, run_env
 
@@ -74,9 +74,48 @@ def test_a_linked_worktree_finds_its_main_checkout_also_inside_another_project(t
     assert project.find_root(outer / "inner-wt") == inner.resolve()
 
 
+def test_a_git_dir_that_lies_elsewhere_and_a_bare_repository(tmp_path, outer):
+    inner = outer / "inner"
+    git(outer, "init", "-q", f"--separate-git-dir={outer / 'meta'}", str(inner))
+    assert project.find_root(inner) is None
+    assert learn.cp_root(inner).resolve() == inner.resolve()            # the message board's folder without a project
+    git(outer, "init", "-q", "--bare", str(outer / "bare"))
+    assert project.find_root(outer / "bare") is None
+
+
+def test_one_queue_for_the_checkout_whichever_subfolder_adds(tmp_path, outer):
+    env, inner = run_env(tmp_path), repo(outer / "inner")
+    (inner / "src").mkdir()
+    queue_one(env, inner / "src")
+    assert queue_files(inner) and not queue_files(inner / "src")
+    old = inner / "old"                                                 # a queue started in a subfolder stays in use
+    (old / ".ccx" / "queue").mkdir(parents=True)
+    queue_one(env, old)
+    assert "queue.jsonl" in queue_files(old)
+
+
+def ask_first(tmp_path, env, where: Path, *cmd):
+    code, out = run_ccx(env, *cmd, "--cwd", str(where), "explain a.py")
+    assert code == 0 and out["delegated"] is False and out["autonomy"]["level"] == "L0", out
+    assert not calls(tmp_path)
+
+
 def test_an_outer_project_at_l0_still_holds_for_a_run_in_the_inner_repository(tmp_path, outer):
     env, inner = run_env(tmp_path), repo(outer / "inner")
     (outer / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
-    code, out = run_ccx(env, *RUN, "--mode", "read", "--cwd", str(inner), "explain a.py")
+    ask_first(tmp_path, env, inner, *RUN, "--mode", "read")
+    project.handoff(inner, "claude", "codex", "go on")                  # this gives the inner one its own .ccx/
+    assert project.find_root(inner) == inner.resolve()
+    ask_first(tmp_path, env, inner, *RUN, "--mode", "read")
+
+
+def test_l0_at_the_top_of_the_outer_repository_holds_through_a_project_in_between(tmp_path):
+    env, top = run_env(tmp_path), repo(tmp_path / "top")
+    (top / ".ccx").mkdir()
+    (top / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
+    project.init(top / "sub")
+    inner = repo(top / "sub" / "inner")
+    queue_one(env, inner)
+    code, out = run_ccx(env, "q", "--cwd", str(inner), "run")
     assert code == 0 and out["delegated"] is False and out["autonomy"]["level"] == "L0", out
-    assert not calls(tmp_path)
+    ask_first(tmp_path, env, inner, *RUN, "--mode", "read")
