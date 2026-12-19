@@ -803,28 +803,36 @@ class HeadlessBrowser:
             f"--user-data-dir={profile}", "about:blank"], stdout=subprocess.DEVNULL, stderr=self.err_file, **flags)
         self.sock = None
         try:
-            end = time.monotonic() + 15
+            end = time.monotonic() + 60       # a cold start on a CI runner can take more than 15 s
             active = profile / "DevToolsActivePort"
-            while not active.exists() and time.monotonic() < end:
+            while not active.exists() and self.proc.poll() is None and time.monotonic() < end:
                 time.sleep(0.05)
+            if not active.exists():
+                raise AssertionError(f"the browser did not start (exit code {self.proc.poll()}): {self.err_tail()}")
             port = int(active.read_text(encoding="utf-8").splitlines()[0])
             opener = build_opener(ProxyHandler({}))
             with opener.open(Request(f"http://127.0.0.1:{port}/json/new?about:blank", method="PUT"), timeout=5) as resp:
                 page = json.load(resp)
             url = urlsplit(page["webSocketDebuggerUrl"])
             self.sock = socket.create_connection(("127.0.0.1", port), timeout=15)
-            key = base64.b64encode(os.urandom(16)).decode()
-            handshake = (f"GET {url.path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
-                         f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
-            self.sock.sendall(handshake.encode())
-            head = b""
-            while not head.endswith(b"\r\n\r\n"):
-                head += self.sock.recv(1)
-            assert head.startswith(b"HTTP/1.1 101 "), head
+            self.shake_hands(url.path, port)
             self.ident = 0
         except BaseException:
             self.close()
             raise
+
+    def shake_hands(self, path, port):
+        key = base64.b64encode(os.urandom(16)).decode()
+        handshake = (f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
+                     f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+        self.sock.sendall(handshake.encode())
+        head = b""
+        while not head.endswith(b"\r\n\r\n"):
+            head += self.read(1)          # raises when the browser closes the connection half-way
+        assert head.startswith(b"HTTP/1.1 101 "), head
+
+    def err_tail(self):
+        return self.err.read_text(encoding="utf-8", errors="replace")[-1500:]
 
     def read(self, n):
         data = b""
@@ -832,7 +840,7 @@ class HeadlessBrowser:
             try:
                 chunk = self.sock.recv(n - len(data))
             except OSError as exc:
-                raise AssertionError(f"CDP closed ({self.proc.poll()}): {self.err.read_text(encoding='utf-8', errors='replace')[-1500:]}") from exc
+                raise AssertionError(f"CDP closed ({self.proc.poll()}): {self.err_tail()}") from exc
             if not chunk:
                 raise EOFError("browser websocket closed")
             data += chunk
