@@ -395,8 +395,7 @@ class RolloutFolder:
                     return
             cur = {k: int(tot.get(k, 0) or 0) for k in keys}
             base, self.prev = self.prev, cur
-            copied = self.start is not None and t is not None and t < self.start
-            if base is None and copied:
+            if self.start is not None and t is not None and t < self.start:
                 return                        # inherited history: baseline only
             d = {k: cur[k] - (base or {}).get(k, 0) for k in cur}
             if any(v < 0 for v in d.values()) or not any(d.values()) or t is None:

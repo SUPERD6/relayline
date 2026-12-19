@@ -907,10 +907,12 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         tree = _place(root, [it["id"] for it in batch if _writer(it)], {}, st)
 
         def step(it, warm):
-            if requested := _queue_stop(a):
+            if not hit and (requested := _queue_stop(a) or _over_budget(root)):
                 hit.setdefault("stop", requested)
             if hit:
                 resources.release(p, claims.get(it["id"]))
+                if hit["stop"]["stopped"] == "budget reached":
+                    return {"id": it["id"], "skipped": "budget reached"}, None
                 if hit["stop"]["stopped"] != "backpressure":
                     return {"id": it["id"], "skipped": hit["stop"].get("ask", "ccx stop")}, None
                 return {"id": it["id"], "skipped": "backpressure: a run hit a quota/auth limit or an environment "
