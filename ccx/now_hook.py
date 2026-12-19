@@ -16,7 +16,7 @@ from .config import lead_name, load_config
 def enabled(p):
     try:
         return (load_config(p).get("lead") or {}).get("now_inject") is True
-    except (OSError, ValueError, TypeError, AttributeError):
+    except Exception:  # an unreadable setting means off; quiet, like minimal_context_on
         return False
 
 

@@ -165,7 +165,7 @@ JSON 顶层的 `github` 字段用 `live` 表示刚查询成功，`cached` 表示
 用 `ccx config set lead.now_inject true` 开启实验性提示（默认关闭，尚未在真实桌面应用中验证）。
 会话启动时，`ccx mem delta` 附上最多 1200 字符的现状卡，开启 `lead.slim_context` 时只列各组数量。
 每轮 `ccx turn` 只提示本会话上次看到卡片以来的变化，最多 300 字符。没有会话 ID 或没有变化时不加提示。
-两个钩子都排除当前会话，GitHub 数据只读缓存。启动时先做维护，再用钩子剩余时间计算卡片（总时限默认 2 秒）。
+钩子拿得到会话号时，两个钩子都排除当前会话；GitHub 数据只读缓存。启动时先做维护，再用钩子剩余时间计算卡片（总时限默认 2 秒）。
 用 `ccx now --all` 查看省略的事项。定期启动维护会清理共享数据目录 `ccx/now-readers/` 下超过 7 天的会话记录和超过 1 小时的临时文件。
 没有启动钩子的工具可用 `ccx sync --only memory --apply` 更新托管规则，提醒它在会话开始时运行 `ccx now`。
 运行 `ccx config set lead.now_inject false` 关闭后，下次应用记忆同步时会移除这行提醒。
