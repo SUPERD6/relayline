@@ -139,13 +139,16 @@ class Result(unittest.TextTestResult):
     def addError(self, test, err):
         super().addError(test, err)
         loading = issubclass(err[0], (ImportError, SyntaxError)) or isinstance(test, unittest.loader._FailedTest)
-        report["load_errors" if loading else "errors"] += 1
+        if loading:
+            report["load_errors"] += 1
 try:
     spec = importlib.util.spec_from_file_location("independent_check", sys.argv[1])
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     result = unittest.TextTestRunner(verbosity=2, resultclass=Result).run(unittest.defaultTestLoader.loadTestsFromModule(mod))
-    report.update(run=result.testsRun, failed=len(result.failures), skipped=len(result.skipped))
+    # Subtest errors go straight into result.errors without calling addError.
+    report.update(run=result.testsRun, failed=len(result.failures) + len(result.unexpectedSuccesses),
+                  errors=len(result.errors) - report["load_errors"], skipped=len(result.skipped))
 except BaseException as exc:
     import traceback
     traceback.print_exc()
