@@ -113,7 +113,8 @@ def _run(script: str, cwd: Path, **env) -> int:
                           env={**os.environ, **env}, capture_output=True, timeout=60).returncode
 
 
-def _plan(tmp_path, listing: list[str] | None, changed: int | None = None, event="pull_request") -> dict[str, str]:
+def _plan(tmp_path, listing: list[str] | None, changed: int | None = None, event="pull_request",
+          before="") -> dict[str, str]:
     """What the plan step decides for this answer of `gh api .../files` (None: the call fails)."""
     script = _step("plan", {"github.event_name": event, "github.repository": "o/r",
                             "github.event.pull_request.number": "1",
@@ -126,7 +127,7 @@ def _plan(tmp_path, listing: list[str] | None, changed: int | None = None, event
     gh = (f"gh() {{ [ \"$*\" = 'api repos/o/r/pulls/1/files --paginate --jq {want}' ] || {{ echo wrong query; exit 9; }}; "
           + ("return 1" if listing is None else "cat listing") + "; }\n")
     (tmp_path / "out").write_text("", encoding="utf-8")
-    assert _run(gh + script, tmp_path, GITHUB_OUTPUT="out") == 0
+    assert _run(before + gh + script, tmp_path, GITHUB_OUTPUT="out") == 0
     return dict(x.split("=", 1) for x in (tmp_path / "out").read_text(encoding="utf-8").splitlines())
 
 
@@ -147,6 +148,12 @@ def _plan(tmp_path, listing: list[str] | None, changed: int | None = None, event
 def test_plan_runs_rust_whenever_it_might_be_touched(tmp_path, listing, changed, rust, guard):
     out = _plan(tmp_path, listing, changed)
     assert (out["rust"], out["readguard"]) == (rust, guard)
+
+
+def test_plan_runs_rust_when_the_search_itself_fails(tmp_path):
+    """grep answers 1 for "not there" and 2 for an error; only the first means the job is not needed."""
+    broken = 'grep() { case "$*" in *-E*) return 2;; esac; command grep "$@"; }\n'
+    assert _plan(tmp_path, ["docs/x.md\t"], before=broken)["rust"] == "true"
 
 
 def test_plan_runs_rust_on_main(tmp_path):
