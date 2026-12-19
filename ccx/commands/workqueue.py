@@ -146,6 +146,20 @@ def cmd_q(a) -> int:
         p = paths()
         if _refused_off(p, load_config(p), a, f"ccx q {a.q_cmd}"):
             return 0
+        from .delegation import plain_l0       # L0 (propose only) holds here too: nothing starts without --approved
+        from .. import autonomy
+        info = plain_l0(p, load_config(p), root)
+        if info:
+            q = wq.load(root)
+            ready = [{"id": x["id"], "title": x.get("title"), **({"to": x["to"]} if x.get("to") else {})}
+                     for x in wq.ready(q, bool(getattr(a, "gate", False)))]
+            plan = {"queue": str(root), "ready": ready}
+            if a.q_cmd == "resume":            # what `resume` would continue first: pieces left "doing"
+                plan["resume"] = [i for i, it in q["items"].items() if it.get("status") == "doing"]
+            stop = autonomy.gate(info, "write", bool(a.approved), plan)
+            if stop:
+                _out(stop)
+                return 0
         return _run(a, root)
     return 0
 
@@ -1328,6 +1342,8 @@ def register(sub) -> None:
                        "on it (`ccx q done <id> --ok 1`), not as soon as its run reports done (default: off)")
         r.add_argument("--from", dest="caller")
         r.add_argument("--force", action="store_true", help="delegate even with routing.mode off")
+        r.add_argument("--approved", action="store_true", help="the person said yes to this dispatch (passes an "
+                       "autonomy level L0 that only proposes, as `ccx run --approved` does)")
         r.add_argument("--bg", action="store_true", help="run detached; its output goes to a log in the queue "
                        "folder; `ccx q ls` shows each running item's run id (`live`), the runner and how the last "
                        "run ended")
