@@ -158,7 +158,7 @@ class Outcome:
 
 
 def _tree(root: Path) -> dict[str, int]:
-    found = {}
+    found = {".": root.stat().st_mode}
     pending = [root]
     while pending:
         for path in pending.pop().iterdir():
@@ -510,10 +510,13 @@ def _normalise(out: Outcome, root: Path | None = None) -> Outcome:
     ids = _identities(out)
     paths = _dated_paths(out.files)
     locks = {}
-    raw = escaped = set()
-    if root:
-        raw = {str(root), root.as_posix()}
-        escaped = {json.dumps(path, ensure_ascii=ascii_only)[1:-1] for path in raw for ascii_only in (True, False)}
+    in_json, in_text = {}, {}               # how the folder may be written: its mark
+    for path in {str(root), root.as_posix()} if root else ():
+        plain = json.dumps(path, ensure_ascii=False)[1:-1]
+        for spelling in (plain, json.dumps(path)[1:-1]):
+            in_json[spelling] = "<root>"
+            in_text[spelling] = "<root-text>" if plain == path else "<root-json-text>"
+        in_text[path] = "<root-text>"
         key = os.path.normcase(str(root / "work"))
         digest = hashlib.sha256(key.encode()).hexdigest()[:16]
         locks[f"hub/ccx/land-{digest}.lock"] = "hub/ccx/land-<work>.lock"
@@ -525,8 +528,7 @@ def _normalise(out: Outcome, root: Path | None = None) -> Outcome:
     def roots(text, valid):
         # How the folder is written counts too: in JSON only the escaped way is right, and text that is no JSON gets
         # other marks, so that a wrongly escaped answer does not turn into the right one here.
-        marks = dict.fromkeys(escaped, "<root>") if valid else (
-            dict.fromkeys(escaped, "<root-json-text>") | dict.fromkeys(raw, "<root-text>"))
+        marks = in_json if valid else in_text
         for prefix in sorted(marks, key=len, reverse=True):
             text = text.replace(prefix, marks[prefix])
         return text

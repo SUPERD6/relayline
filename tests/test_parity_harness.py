@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -23,7 +23,7 @@ harness = pytest.importorskip("parity.harness") if PARITY.exists() else None
 
 WRAPPER = '''
 import os, re, subprocess, sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 r = subprocess.run({ccx!r} + sys.argv[1:], stdin=sys.stdin.buffer, capture_output=True)
 out, err, code = r.stdout, r.stderr, r.returncode
 {body}
@@ -273,7 +273,18 @@ def test_a_path_written_wrongly_in_json_is_seen(tmp_path):
         assert "<root" in got[0].stdout and harness.diff(got[0], got[2]), text
 
 
-@pytest.mark.parametrize("body", ["os.mkdir('empty')", "os.chmod('a.txt', 0o444)"])
+def test_a_path_quoted_as_json_in_plain_text_is_the_same_in_any_folder():
+    """One side in a folder with a name outside ASCII, the other not: only the spelling of those letters differs."""
+    got = []
+    for root in ("/tmp/\u4e2d\u6587", "/tmp/plain"):
+        root = PurePosixPath(root)
+        out = harness.Outcome(0, f"path={json.dumps(str(root))}\n", "", {})
+        got.append(harness._normalise(out, root))
+    assert "<root-" in got[0].stdout and got[0].stdout == got[1].stdout
+
+
+@pytest.mark.parametrize("body", ["os.mkdir('empty')", "os.chmod('a.txt', 0o444)", pytest.param(
+    "os.chmod('..', 0o700)", marks=pytest.mark.skipif(sys.platform == "win32", reason="no such permissions"))])
 def test_folders_and_permissions_count(tmp_path, body):
     probe = tmp_path / "probe.py"
     c = harness.Case("refusal", (), "", safety=True, seed=lambda root: (root / "work" / "a.txt").write_text("x"))
@@ -281,6 +292,7 @@ def test_folders_and_permissions_count(tmp_path, body):
     for side, text in enumerate(("pass", "pass", body)):
         probe.write_text(f"import os\n{text}", encoding="utf-8")
         got.append(harness.run_case([sys.executable, str(probe)], c, tmp_path / str(side)))
+        assert "." in got[-1].tree              # the case folder itself
         (tmp_path / str(side) / "work" / "a.txt").chmod(0o666)                  # so that it can be deleted
     assert harness.diff(got[0], got[1]) == [] and harness.check_expected(c, got[0]) == []
     assert harness.diff(got[0], got[2]) and harness.check_expected(c, got[2])
