@@ -18,7 +18,7 @@ Each side starts with a small environment allowlist, private homes and fake agen
 Use trusted executables only. This is process isolation by convention, not an OS sandbox.
 The cases use no network. Each invocation has a 30-second timeout. On timeout the harness ends
 the private Windows job it put the program in, or on POSIX every process that descends from it (also in another
-session). A POSIX process whose parent had already ended is not found.
+session). One in another session whose parent had already ended is not found.
 
 ## Coverage
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import subprocess
 import sys
 import time
@@ -221,8 +222,9 @@ def test_an_answer_that_names_the_wrong_file_is_wrong(twice):
     assert harness.check_expected(c, dataclasses.replace(a, stdout=json.dumps(said), files=a.files | {"work/" + other: ""}))
     c, a = handoff
     said = json.loads(a.stdout)
-    said["handoff"] = said["latest"]
-    assert harness.check_expected(c, dataclasses.replace(a, stdout=json.dumps(said)))
+    for wrong in (said["latest"], said["handoff"].replace("<root>", "/wrong")):
+        assert wrong != said["handoff"]
+        assert harness.check_expected(c, dataclasses.replace(a, stdout=json.dumps(said | {"handoff": wrong})))
 
 
 def _link(link: Path, target: Path) -> None:
@@ -255,8 +257,8 @@ def test_a_folder_name_outside_ascii_makes_no_difference(tmp_path):
         assert [str(d) for d in harness.diff(a, b)] == []
 
 
-@pytest.mark.parametrize("own_session", [False, True])
-def test_a_timeout_ends_the_whole_tree(tmp_path, monkeypatch, own_session):
+@pytest.mark.parametrize("own_session, ps", [(False, True), (True, True), (False, False)])
+def test_a_timeout_ends_the_whole_tree(tmp_path, monkeypatch, own_session, ps):
     """The child's own child holds the pipes and keeps writing, in a session of its own as ccx starts its agents."""
     beat = tmp_path / "beat.txt"
     probe = tmp_path / "probe.py"
@@ -264,11 +266,18 @@ def test_a_timeout_ends_the_whole_tree(tmp_path, monkeypatch, own_session):
     probe.write_text(f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', {inner!r}], "
                      f"start_new_session={own_session})\ntime.sleep(600)", encoding="utf-8")
     monkeypatch.setattr(harness, "TIMEOUT", 5)
+    if not ps:                              # without a usable `ps` the process group is still ended
+        monkeypatch.setattr(harness, "_descendants", lambda top: [])
     with pytest.raises(subprocess.TimeoutExpired):
         harness.run_case([sys.executable, str(probe)], case("mem-status"), tmp_path / "a")
     size = beat.stat().st_size              # it had started
     time.sleep(1)
     assert beat.stat().st_size == size
+
+
+def test_no_usable_ps_is_not_an_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert harness._descendants(os.getpid()) == []
 
 
 def test_a_child_that_never_reads_its_input_is_ended_in_time(tmp_path, monkeypatch):

@@ -179,10 +179,14 @@ def _snapshot(root: Path) -> Snapshot:
 
 def _descendants(top: int) -> list[int]:
     children = {}
-    for row in subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, check=True,
-                              timeout=10).stdout.splitlines():
-        pid, parent = map(int, row.split())
-        children.setdefault(parent, []).append(pid)
+    try:
+        rows = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True, check=True,
+                              timeout=10).stdout.splitlines()
+        for row in rows:
+            pid, parent = map(int, row.split())
+            children.setdefault(parent, []).append(pid)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []                           # no usable ps: the process group is still ended
     found = [top]
     for pid in found:
         found += children.get(pid, [])
@@ -221,11 +225,13 @@ def _invoke(argv, cwd, env, stdin="", check=False):
             else:
                 proc.kill()  # Still suspended, with no descendants.
         else:
-            # ccx gives an agent a session of its own, so the process group is not the whole tree. Read the tree while
-            # the parents are alive; one whose parent had already ended is not found.
-            for pid in [*_descendants(proc.pid), proc.pid]:
-                with contextlib.suppress(ProcessLookupError):
+            # The process group, and what ccx started in a session of its own (an agent): found by parent links, read
+            # while the parents are alive. Only one in another session whose parent had already ended is missed.
+            for pid in _descendants(proc.pid):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.kill(pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
         proc.wait(timeout=5)
         raise
     finally:
@@ -646,8 +652,8 @@ def check_expected(case: Case, outcome: Outcome) -> list[str]:
             if not fnmatchcase(name, case.file[0]) or not _file_matches(name, outcome.files.get(name), case.file[1]):
                 errors.append("stdout: saved does not point to the inbox file")
         if case.name == "handoff":
-            rel = str(reply.get("handoff")).replace("\\", "/").split("/work/")[-1]
-            if not rel.startswith(".ccx/handoffs/") or "work/" + rel not in outcome.files or outcome.files["work/" + rel] != outcome.files.get("work/.ccx/handoff.md"):
+            top, _, rel = str(reply.get("handoff")).replace("\\", "/").rpartition("/work/")
+            if isinstance(outcome, _Normalised) and top != "<root>" or not rel.startswith(".ccx/handoffs/") or "work/" + rel not in outcome.files or outcome.files["work/" + rel] != outcome.files.get("work/.ccx/handoff.md"):
                 errors.append("stdout: handoff does not point to the saved history")
     elif case.stdout and case.stdout not in text.splitlines():
         errors.append(f"stdout missing line {case.stdout!r}")
