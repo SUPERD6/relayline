@@ -150,6 +150,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "lead.slim_small": on_off("lead.slim_small"),
     "lead.route_map": on_off("lead.route_map"),
     "lead.slim_context": on_off("lead.slim_context"),
+    "lead.now_inject": on_off("lead.now_inject"),
     "prompt.slim": on_off("prompt.slim"),
     "brief.slim": on_off("brief.slim"),
     "run.stall_minutes": number("run.stall_minutes"),
