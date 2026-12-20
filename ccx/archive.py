@@ -69,6 +69,7 @@ class _ArchiveState:
         self.runs = {}
         self.sessions = {}
         self.restoring = {}      # failed session -> sessions in the same restore request
+        self.pending_batches = {}  # failed session -> runs with a pending full restore
         self.attempted = set()
         self.legacy_failures = {}
         self.unsure = set()      # Codex sessions whose unarchive failed: it also fails when already brought back by hand
@@ -83,18 +84,22 @@ class _ArchiveState:
                 continue
             previous = self.runs.pop(rid, {})
             target = e.get("restore_session")
-            if e.get("restored") or e.get("restore_failed") or target:
-                # A continuation attempts only its target. Other archived sessions are not failures.
-                requested = {(a, s) for a, s, _ in self.active(previous) if not target or target == [a, s]}
+            if e.get("restored") or "restore_failed" in e or target:
+                # A successful retry may leave a later archive in place (restore_failed=False).
+                active = self.active(previous)
+                requested = ({(a, s) for a, s, _ in active if target == [a, s]} if target else
+                             self.requested(rid, active))
                 remaining = {(agent, sid) for agent, sid, _ in sessions}
                 for key in requested - remaining:
                     self.sessions.pop(key, None)
                     self.unsure.discard(key)
-                    self.restoring.pop(key, None)  # a retry through any run settles this session
+                    self._settle(key)  # a retry through any run settles this session
                 if e.get("restore_failed"):
                     for key in requested & remaining:
                         # Keep earlier successes in a failed batch protected through narrower retries.
                         self.restoring.setdefault(key, set()).update(requested)
+                        if not target:
+                            self.pending_batches.setdefault(key, set()).add(rid)
                         if key[0] == "codex":
                             self.unsure.add(key)
                 if e.get("restored"):
@@ -109,7 +114,7 @@ class _ArchiveState:
                     self.unsure.discard((agent, sid))
                     # Another run may simply reuse this archive. Only an actual archive settles a retry.
                     if isinstance(e.get("reconfirmed"), list) and [agent, sid] in e["reconfirmed"]:
-                        self.restoring.pop((agent, sid), None)
+                        self._settle((agent, sid))
                 recorded = {(agent, sid) for agent, sid, _ in sessions}
                 self.attempted.update(recorded)
                 self._remember_failures(e)
@@ -117,6 +122,15 @@ class _ArchiveState:
                 # Only a restore releases them. Keep the association without clearing archive_failed.
                 sessions = sessions + [s for s in self.active(previous) if (s[0], s[1]) not in recorded]
             self.runs[rid] = {**e, "sessions": sessions}
+
+    def _settle(self, key: tuple[str, str]) -> None:
+        self.restoring.pop(key, None)
+        self.pending_batches.pop(key, None)
+
+    def requested(self, run_id: str, sessions: list) -> set[tuple[str, str]]:
+        """Finish the original request before including sessions archived by a later retry."""
+        active = {(a, s) for a, s, _ in sessions}
+        return {key for key in active if run_id in self.pending_batches.get(key, ())} or active
 
     def active(self, entry: dict) -> list:
         """Resolve paths from the latest archive, including archives made by another run."""
@@ -683,8 +697,9 @@ def _restore(p: Paths, state: _ArchiveState, run_id: str, only: tuple[str, str] 
     if not sessions:
         raise FileNotFoundError(f"run {run_id} is not archived")
     out, failed, remaining = [], [], []
+    requested = {only} if only else state.requested(run_id, sessions)
     for agent, sid, original in sessions:
-        if only and (agent, sid) != only:
+        if (agent, sid) not in requested:
             remaining.append([agent, sid, original])
             continue
         if agent == "codex":
