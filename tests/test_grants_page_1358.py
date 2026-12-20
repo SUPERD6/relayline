@@ -1041,7 +1041,8 @@ def test_verified_answer_followed_by_lock_failure_does_not_cool_down(page):
     srv, _, check = page
     first, second = preview(srv), preview(srv)
 
-    def busy(gid, verifier):
+    def busy(gid, verifier, *, expected_hash):
+        assert expected_hash == rows(srv)[gid]["hash"]
         assert verifier("pending") == grants.VERIFIED
         raise grants.Refused("lock")
 
