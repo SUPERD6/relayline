@@ -358,3 +358,44 @@ def test_recovery_distinguishes_an_unknown_duration_from_a_measured_zero(tmp_pat
     assert last["seconds"] == 0.0 and row["seconds"] == 2
     assert last.get("seconds_unknown", False) is (start != 1_750_000_000)
     assert row.get("seconds_unknown", 0) == int(start != 1_750_000_000)
+
+
+@pytest.mark.parametrize("problem,stored", [
+    ("no_duration", True), ("no_duration", False), ("no_agent", True), ("no_agent", False),
+    ("invalid_total", True),
+])
+def test_repair_can_read_a_session_total_without_rewriting_the_middle_run(tmp_path, problem, stored):
+    import json
+
+    p = Paths(tmp_path)
+    p.state.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for n in (1, 2, 3):
+        rid = f"r{n}"
+        folder = p.runs / rid
+        folder.mkdir(parents=True)
+        attempt = dict(agent="codex", session_id="s", model="example", seconds=1, usage={"input_tokens": 10 * n})
+        if n == 1 or (n == 2 and stored):
+            attempt["codex_total"] = {"input": n * 10, "cached": 0, "output": 0}
+            attempt["usage"] = {"input_tokens": 10}
+        attempts = [attempt]
+        if n == 2:
+            if problem == "no_duration":
+                del attempt["seconds"]
+            elif problem == "no_agent":
+                attempts.append({"seconds": 1, "ae_usd": 0.05})
+            else:
+                attempt["codex_total"]["input"] = "bad"
+        ledger.write_record(folder, dict(run_id=rid, ts=n, to="codex", attempts=attempts))
+        rows.append(json.dumps({"run_id": rid, "to": "codex", "usage": {"input": n * 10}}))
+    p.ledger.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="")
+    middle = p.runs / "r2" / "run.json"
+    original = middle.read_bytes()
+    assert ledger.repair(p)["runs_fixed"] == 1
+    assert ledger.repair(p, apply=True)["runs_fixed"] == 1
+    assert middle.read_bytes() == original
+    assert p.ledger.read_text(encoding="utf-8").splitlines()[1] == rows[1]
+    last, = ledger.load_run(p, "r3")["attempts"]
+    assert last["usage"]["input_tokens"] == (20 if problem == "invalid_total" else 10)
+    assert last["codex_total"]["input"] == 30
+    assert ledger.repair(p, apply=True)["runs_fixed"] == 0
