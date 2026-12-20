@@ -591,8 +591,8 @@ count = 2
 file = "ccx/archive.py"
 code = '''agent == 'codex''''
 kind = "own"
-why = "as above: `codex archive` / `codex unarchive`"
-count = 2
+why = "as above: `codex archive` / `codex unarchive`. Replay also handles an inconclusive unarchive: the CLI can report failure for a session already restored by hand, so a later explicit archive must try it again (#1397)."
+count = 3
 
 [[allow]]
 file = "ccx/archive.py"

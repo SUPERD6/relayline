@@ -71,6 +71,9 @@ def cmd_archive(a) -> int:
 
 
 def cmd_undo(a) -> int:
+    if a.grant is not None:
+        from ..grant_actions import run_action
+        return run_action(paths(), a)
     out = undo(paths(), a.run_id, a.apply, wrong=a.wrong, piece=getattr(a, "piece", None))
     _out(out)
     if out.get("refused"):                  # #870: asked to apply, nothing was done: exit 2, as "not done" elsewhere
@@ -564,6 +567,7 @@ def register(sub) -> None:
     ar.set_defaults(fn=cmd_archive)
     ud = sub.add_parser("undo", help="put back the files a write run changed (dry run unless --apply)")
     ud.add_argument("run_id")
+    ud.add_argument("--grant", metavar="ID", help="one-use verified grant for undo RUN --apply")
     ud.add_argument("--apply", action="store_true",
                     help="really restore the files; without it, only shows what would change")
     ud.add_argument("--wrong", action="store_true", help="with --apply: also record the run as wrong (teaches "

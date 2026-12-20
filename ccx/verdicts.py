@@ -3,9 +3,10 @@ draws from the evidence (H13) (from delegate.py)."""
 from __future__ import annotations
 
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
-from . import learn, ledger
+from . import learn, ledger, oslock
 from .assessment import check_status, review_status
 from .coverage import reviewed_ok
 from .config import Paths
@@ -46,7 +47,39 @@ def _hard_verdict(record: dict) -> bool:
     return bool(v) and not v.get("soft")
 
 
-def _soft_verdict(p: Paths, record: dict, ok: bool, reason: str, note: str) -> None:
+@contextmanager
+def verdict_lock(p: Paths, run_id: str, *, required=False):
+    """Serialize verdict read/modify/write. Only an explicit grant requires locking support."""
+    if not (p.runs / run_id).is_dir():
+        # Do not create a run folder for a mistyped ID.
+        if required:
+            raise oslock.Unlockable("missing run")
+        yield
+        return
+    try:
+        f = oslock.take(p.runs / run_id / "verdict.lock", 2, lambda: oslock.Unlockable("busy"))
+    except oslock.Unlockable:
+        if required:
+            raise
+        yield
+        return
+    try:
+        yield
+    finally:
+        oslock.let_go(f)
+
+
+def _soft_verdict(p: Paths, record: dict, ok: bool, reason: str, note: str) -> bool:
+    rid = record["run_id"]
+    with verdict_lock(p, rid):
+        # The sweep may have read its evidence before a person judged or dismissed the run.
+        if (p.runs / rid / "run.json").exists() and ledger.load_run(p, rid) != record:
+            return False
+        _write_soft(p, record, ok, reason, note)
+        return True
+
+
+def _write_soft(p: Paths, record: dict, ok: bool, reason: str, note: str) -> None:
     """A verdict ccx draws from the evidence. Kept apart from the lead's (`soft`), and a later `ccx verify`
     overrides it. It feeds routing only where nothing was learned yet, or to correct the provisional record."""
     record["verdict"] = {"ok": ok, "soft": True, "reason": reason, "note": note, "ts": time.time()}
@@ -131,8 +164,8 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
             why += f" ({text(check['covers'])})"
         if rev == "passed":
             why += ", review passed"
-        _soft_verdict(p, record, True, "", f"auto after {min_age_h:g} h: {why}, not undone or reworked")
-        out.append({"run_id": r["run_id"], "ok": True, "why": why})
+        if _soft_verdict(p, record, True, "", f"auto after {min_age_h:g} h: {why}, not undone or reworked"):
+            out.append({"run_id": r["run_id"], "ok": True, "why": why})
     return out
 
 
@@ -166,6 +199,11 @@ def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None
 def verify(p: Paths, run_id: str, ok: bool, note: str = "", reason: str = "") -> dict:
     """The lead's verdict after checking the work. This is the authoritative learning signal; it overrides a
     verdict ccx drew by itself (soft). `reason` (when not ok): unfinished | wrong | overreach | other."""
+    with verdict_lock(p, run_id):
+        return verify_locked(p, run_id, ok, note, reason)
+
+
+def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str) -> dict:
     if reason and reason not in REASONS:
         raise ValueError(f"--reason must be one of {', '.join(REASONS)}")
     record = ledger.load_run(p, run_id)
@@ -226,6 +264,11 @@ def dismiss(p: Paths, run_id: str, note: str = "") -> dict:
     It leaves the 'waits for you' lists, `--sweep` skips it and routing and splitting never learn from it
     (`ledger.is_eval`). A run the person or the lead already judged keeps that verdict: dismissing it is refused.
     What a run taught routing when it ended (its provisional record) cannot be taken back; the answer says so."""
+    with verdict_lock(p, run_id):
+        return _dismiss_locked(p, run_id, note)
+
+
+def _dismiss_locked(p: Paths, run_id: str, note: str) -> dict:
     record = ledger.load_run(p, run_id)
     if _hard_verdict(record):
         raise ValueError(f"run {run_id} already has a verdict ({'ok' if record['verdict'].get('ok') else 'not ok'}); "

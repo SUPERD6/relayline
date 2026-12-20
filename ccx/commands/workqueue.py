@@ -12,7 +12,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, lanes, ledger, plan_check, printed, queue as wq, resources
+from .. import decisions, grants, lanes, ledger, plan_check, printed, queue as wq, resources
 from ..assessment import assess
 from ..verdicts import unverified_write
 from ..config import load_config, paths
@@ -36,6 +36,9 @@ def _root(a) -> Path:
 
 
 def cmd_q(a) -> int:
+    if a.q_cmd in ("budget", "done", "accept") and a.grant is not None:
+        from ..grant_actions import run_action
+        return run_action(paths(), a)
     root = _root(a)
     if a.q_cmd == "add":
         if a.plan:
@@ -86,7 +89,11 @@ def cmd_q(a) -> int:
                 pass
             _out(out)
     elif a.q_cmd == "budget":
-        wq.set_budget(root, a.usd)
+        try:
+            wq.set_budget(root, a.usd, lower_only=a.lower_only)
+        except wq.BudgetRaise as e:
+            _out({"refused": "raise", "budget_usd": e.current})
+            return 1
         _out({"budget_usd": a.usd})
     elif a.q_cmd == "done":
         q = wq.load(root)
@@ -98,29 +105,8 @@ def cmd_q(a) -> int:
             it = q["items"][i]
             if it.get("run"):
                 verify(paths(), it.get("latest_run") or it["run"], bool(a.ok), notes[i])
-            settled = {"why": None} if it.get("why") else {}     # your verdict settles why it was stuck (#1053)
-            if it["status"] == "unverified" and a.ok:
-                settled["verified_run"] = it.get("run")
-            if a.ok and it.get("worktree") and not it.get("merged"):
-                from ..accept import branch_landed, landed_head
-                if it["status"] == "unverified" or wq.awaiting_merge(it):
-                    head = landed_head(root, it)
-                    if head:
-                        settled["merged"] = head
-                    else:
-                        loose.append(i)
-                elif not branch_landed(root, it):
-                    loose.append(i)
-            wq.update(root, i, status="done" if a.ok else "failed", verdict=bool(a.ok), **settled)
-        out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
-        if loose:   # recorded as asked; but their work is still only on their branches
-            out["not_merged"] = {"ids": loose, "next": "their branches are not in the checked-out branch: "
-                                 "land them with `ccx q accept " + " ".join(loose) + "`"}
-        out["closed_parents"] = wq.close_parents(root)
-        moved = wq.propagate(root)
-        out.update({k: v for k, v in moved.items() if v})
-        from ..ability import after_verdict
-        after_verdict(paths())
+            wq.update(root, i, **settlement(root, it, bool(a.ok), loose))
+        out = finish_done(root, ids, loose)
         _out(out)
     elif a.q_cmd == "accept":
         if not a.ids and not a.all_ready:
@@ -137,11 +123,7 @@ def cmd_q(a) -> int:
         _out(out)
         return code
     elif a.q_cmd in ("run", "resume"):
-        if getattr(a, "retry", None) is not None:
-            if not a.force or not (a.reason or "").strip() or len(a.reason.splitlines()) != 1:
-                raise ValueError("retry needs --force and --reason with one non-empty line")
-        elif getattr(a, "reason", None) is not None:
-            raise ValueError("--reason requires --retry ID")
+        _check_retry_options(getattr(a, "retry", None), a.force, getattr(a, "reason", None))
         from .delegation import _refused_off      # routing.mode=off (P0-9): nothing is delegated without --force
         p = paths()
         if _refused_off(p, load_config(p), a, f"ccx q {a.q_cmd}"):
@@ -151,13 +133,14 @@ def cmd_q(a) -> int:
         info = plain_l0(p, load_config(p), root)
         approved = a.grant is not None or a.approved
         if a.grant is not None or (info and a.approved):
-            op = dispatch_op(a, root)
-            refusal = dispatch_grant(p, a, op)
+            from ..grant_dispatch import prepare
+            try:
+                a.admission = prepare(p, a) if a.grant is not None else None
+                refusal = None if a.admission else dispatch_grant(p, a, dispatch_op(a, root))
+            except grants.Refused as exc:
+                refusal = _grant_refusal(p, a, exc)
             if refusal:
-                _out(refusal)
-                if os.environ.get(BG):
-                    _tell_lead(a, root, {"stopped": refusal["why"], "kind": "refused"})
-                return 0
+                return _refused_batch(a, root, refusal, os.environ.get(BG))
         if info:
             q = wq.load(root)
             ready = [{"id": x["id"], "title": x.get("title"), **({"to": x["to"]} if x.get("to") else {})}
@@ -171,6 +154,48 @@ def cmd_q(a) -> int:
                 return 0
         return _run(a, root)
     return 0
+
+
+def _grant_refusal(p, a, exc):
+    return {"delegated": False, **grants.refusal(p, a.grant, f"q {a.q_cmd}", exc, dispatch=True)}
+
+
+def _refused_batch(a, root, refusal, bg):
+    _out(refusal)
+    if bg:
+        _tell_lead(a, root, {"stopped": refusal["why"], "kind": "refused"})
+    return 0
+
+
+def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
+    i = it["id"]
+    settled = {"why": None} if it.get("why") else {}     # your verdict settles why it was stuck (#1053)
+    if it["status"] == "unverified" and ok:
+        settled["verified_run"] = it.get("run")
+    if ok and it.get("worktree") and not it.get("merged"):
+        from ..accept import branch_landed, landed_head
+        if it["status"] == "unverified" or wq.awaiting_merge(it):
+            head = landed_head(root, it)
+            if head:
+                settled["merged"] = head
+            else:
+                loose.append(i)
+        elif not branch_landed(root, it):
+            loose.append(i)
+    return {"status": "done" if ok else "failed", "verdict": ok, **settled}
+
+
+def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
+    out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
+    if loose:   # recorded as asked; but their work is still only on their branches
+        out["not_merged"] = {"ids": loose, "next": "their branches are not in the checked-out branch: "
+                             "land them with `ccx q accept " + " ".join(loose) + "`"}
+    out["closed_parents"] = wq.close_parents(root)
+    moved = wq.propagate(root)
+    out.update({k: v for k, v in moved.items() if v})
+    from ..ability import after_verdict
+    after_verdict(paths())
+    return out
 
 
 def _note_for(note: str, i: str, items: dict) -> bool:
@@ -458,13 +483,16 @@ def _still_live(p, item: dict, live: str) -> bool:
     return receipt_matches(p, expected, {"task_id": item["id"], "dispatch_id": live}, live)
 
 
-def _write_back(p, root: Path, item_id: str, dispatch_id: str | None, **fields) -> bool:
+def _write_back(p, root: Path, item_id: str, dispatch_id: str | None, *, recovery=None, **fields) -> bool:
     """A newer dispatch may have taken over while the worker or recovery was reading the result."""
-    if dispatch_id is None:  # no launch yet, or recovery of a queue without live IDs
+    if dispatch_id is None and not recovery:  # no launch yet, or recovery of a queue without live IDs
         wq.update(root, item_id, **fields)
         return True
-    with wq._lock(root):
-        if not _still_live(p, wq.load(root)["items"][item_id], dispatch_id):
+    with wq._lock(root) as held:
+        item = wq.load(root)["items"][item_id]
+        if dispatch_id is not None and not _still_live(p, item, dispatch_id):
+            return False
+        if recovery and (not recovery.can_recover(item) or not held()):
             return False
         wq._append(root, {"ev": "update", "id": item_id, **fields})
         return True
@@ -610,6 +638,19 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             note.update(wq.preserve_branch(it))
         if it.get("why") == "stale_receipt":
             note["why"] = None
+        batch = (got or {}).get("batch")
+        if batch:
+            def can_start(q, current):
+                if current["status"] != it["status"]:
+                    raise wq.StartRefused("piece status changed, check ccx q ls")
+                if not batch.allows(current):
+                    return False
+                if stop := _budget_stop(q, batch):
+                    got["stop"] = stop
+                    raise wq.StartRefused(stop["stopped"])
+                return True
+
+            note["can_start"] = can_start
         questions = wq.update(root, it["id"], starting=True, status="doing", agent=kw["to"], live=live, **note)
         if questions is None:
             _dropped_empty_run(p, live)
@@ -682,6 +723,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if resume:
             out["restored"] = restored(resume, rec)
         return out
+    except wq.StartRefused as e:
+        _dropped_empty_run(p, live)
+        return {"id": it["id"], "skipped": str(e)}
     except DispatchStopped as e:
         # No attempt was made. Leave the piece available without consuming a retry.
         _dropped_empty_run(p, live)
@@ -758,11 +802,16 @@ def _pressure(rec: dict | None) -> str | None:
     return (rec or {}).get("kind") if (rec or {}).get("kind") in PRESSURE_KINDS else None
 
 
-def _over_budget(root: Path) -> dict | None:
-    q = wq.load(root)
-    if q["budget_usd"] is not None and wq.spent(q) >= float(q["budget_usd"]):
-        return {"stopped": "budget reached", "spent_usd": wq.spent(q), "budget_usd": q["budget_usd"],
-                "ask": "raise it with `ccx q budget <usd>` if the rest is worth it"}
+def _over_budget(root: Path, batch=None) -> dict | None:
+    return _budget_stop(wq.load(root), batch)
+
+
+def _budget_stop(q, batch):
+    limit = batch.budget(q) if batch else q["budget_usd"]
+    if limit is not None and wq.spent(q) >= float(limit):
+        return {"stopped": "budget reached", "spent_usd": wq.spent(q), "budget_usd": limit,
+                "ask": "approve a new batch with a sufficient budget" if batch else
+                       "raise it with `ccx q budget <usd>` if the rest is worth it"}
     return None
 
 
@@ -839,9 +888,26 @@ def _note_queue_waits(report, q: dict, root: Path) -> None:
 
 def _ready(a, q: dict, gate: bool) -> list[dict]:
     """A manual override applies to one item in memory only, still subject to normal gates."""
+    batch = getattr(a, "approved_batch", None)
     if getattr(a, "retry", None) is None:
-        return wq.ready(q, gate)
+        return [it for it in wq.ready(q, gate) if not batch or batch.allows(it)]
     i = wq.norm_id(a.retry, q["items"])
+    it = q["items"].get(i)
+    if batch and it and not batch.allows(it):
+        return []
+    _check_retry(q, i, gate)
+    return [{**it, "_retry_reason": a.reason.strip()}]
+
+
+def _check_retry_options(retry, force, reason) -> None:
+    if retry is not None:
+        if not force or not (reason or "").strip() or len(reason.splitlines()) != 1:
+            raise ValueError("retry needs --force and --reason with one non-empty line")
+    elif reason is not None:
+        raise ValueError("--reason requires --retry ID")
+
+
+def _check_retry(q: dict, i: str, gate: bool) -> None:
     it = q["items"].get(i)
     if it:
         decisions.require_answered(it)
@@ -853,7 +919,6 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
     view = {**q, "items": {**q["items"], i: candidate}}
     if candidate not in wq.ready(view, gate):
         raise ValueError(f"{i} is not ready to retry")
-    return [{**it, "_retry_reason": a.reason.strip()}]
 
 
 def _queue_stop(a) -> dict | None:
@@ -872,10 +937,11 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
     st = {"git": None, "shared": shared if shared is not None else []}
     started: set[str] = set()
     hit: dict = {}
+    approved = getattr(a, "approved_batch", None)
     report = report or resources.Report("ccx q run")
     while True:
         wq.propagate(root, wq.failure_limit(cfg))
-        stop = _queue_stop(a) or _over_budget(root)
+        stop = _queue_stop(a) or _over_budget(root, approved)
         if stop:
             return stop
         q = wq.judged(p, wq.load(root))
@@ -903,7 +969,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         tree = _place(root, [it["id"] for it in batch if _writer(it)], {}, st)
 
         def step(it, warm):
-            if not hit and (requested := _queue_stop(a) or _over_budget(root)):
+            if not hit and (requested := _queue_stop(a) or _over_budget(root, approved)):
                 hit.setdefault("stop", requested)
             if hit:
                 resources.release(p, claims.get(it["id"]))
@@ -913,7 +979,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
                     return {"id": it["id"], "skipped": hit["stop"].get("ask", "ccx stop")}, None
                 return {"id": it["id"], "skipped": "backpressure: a run hit a quota/auth limit or an environment "
                         "problem"}, None
-            got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None)}
+            got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None), "batch": approved}
             kw = {"worktree": True} if tree.get(it["id"]) else {}
             if getattr(a, "_user_force", False):
                 kw["user_force"] = True
@@ -945,6 +1011,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
     started: set[str] = set()           # an item is tried once per `q run` (one routing skipped stays todo)
     stop: dict | None = None
     first = True
+    approved = getattr(a, "approved_batch", None)
     report = report or resources.Report("ccx q run")
     with ThreadPoolExecutor(max_workers=max(1, width)) as ex:
         live: dict = {}                 # future -> (item, got, in a worktree)
@@ -953,7 +1020,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
             claims: dict[str, str | None] = {}
             if stop is None and (first or not a.once):
                 wq.propagate(root, wq.failure_limit(cfg))
-                stop = _queue_stop(a) or _over_budget(root)
+                stop = _queue_stop(a) or _over_budget(root, approved)
                 if stop is None:
                     running = [x[0] for x in live.values()]
                     new: list[dict] = []
@@ -981,7 +1048,8 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                                   {x[0]["id"]: x[2] for x in live.values() if _writer(x[0])}, st)
                     for it in new:
                         started.add(it["id"])
-                        got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None)}
+                        got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None),
+                                     "batch": approved}
                         wt = bool(tree.get(it["id"]))
                         kw = {"worktree": True} if wt else {}
                         if getattr(a, "_user_force", False):
@@ -1097,7 +1165,7 @@ def _busy(held: dict) -> dict:
 
 
 def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
-            shared: list | None = None, report=None) -> tuple[dict, int]:
+            shared: list | None = None, report=None, batch=None) -> tuple[dict, int]:
     """The summary `q run` prints and its exit code. A stop adds its fields (exit 2) unless it is backpressure and
     nothing is left open: then every item is closed and the summary only notes the limit (exit 0). New keys
     (dep_blocked, waiting, unmerged, unfinished, shared_folder, restored, backpressure) only when there is something
@@ -1175,6 +1243,19 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         # resumed = same session; fresh = started again; decide = needs you; finished = it had finished already
         out["restored"] = back
     actions = [f"answer: ccx q decide {question['id']} --answer <text>" for question in questions.values()]
+    if batch:
+        need = {r["id"] for r in done if r.get("skipped") == "needs approval"}
+        attempted = {r["id"] for r in done}
+        if batch.retry is None:
+            need.update(it["id"] for it in wq.ready(q, gate)
+                        if it["id"] not in attempted and not batch.allows(it))
+        else:
+            i = wq.norm_id(batch.retry, q["items"])
+            if i not in attempted and i in q["items"] and i not in questions and not batch.allows(q["items"][i]):
+                need.add(i)
+        if need:
+            out["needs_approval"] = [i for i in q["order"] if i in need]
+            actions.append("approve a new batch for " + ", ".join(out["needs_approval"]))
     if pending:
         actions.append("review the unverified work, then `ccx q accept " + " ".join(pending) + "`")
     if out.get("next"):
@@ -1207,7 +1288,11 @@ def _run(a, root: Path) -> int:
     crash: BaseException | None = None
     try:
         with queue_runner(paths(), a.queue_run) as a.stop_request:
+            if getattr(a, "admission", None):
+                a.approved_batch = a.admission.batch(root)
             out, code = _locked_run(a, root)
+    except grants.Refused as exc:
+        out, code = _grant_refusal(paths(), a, exc), 0
     except BaseException as e:
         crash = e
         raise
@@ -1215,6 +1300,8 @@ def _run(a, root: Path) -> int:
         _release(root)
         if bg and crash is not None:        # after the release: the lead may start the next batch at once
             _tell_lead(a, root, None, crash)
+    if out.get("grant"):
+        return _refused_batch(a, root, out, bg)
     try:
         (wq.qdir(root) / LAST).write_text(json.dumps(
             {"ended": time.time(), "code": code, "stopped": out.get("stopped"), "kind": out.get("kind"),
@@ -1235,11 +1322,12 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
     from ..recover import sweep
     sweep(p)                # runs whose ccx was killed (with the whole `q run`): interrupted, their spend in the ledger
     done: list[dict] = []
+    batch = getattr(a, "approved_batch", None)
     if a.q_cmd == "resume":
         # in progress when the machine stopped: continue the same session where there is one, else start again
         q = wq.load(root)
         for it in q["items"].values():
-            if it["status"] == "doing":
+            if it["status"] == "doing" and (not batch or batch.can_recover(it)):
                 runs = item_runs(p, root, it)
                 spent = _runs_cost(runs)                     # never reached the item: run() didn't return
                 cost = round(float(it.get("cost_usd") or 0) + spent, 6)
@@ -1252,7 +1340,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     where, sha = _tree_fields(last)
                     status, why = _settle(last)
                     fields = wq.outcome(it, status, cfg)
-                    if not _write_back(p, root, it["id"], it.get("live"), **fields, run=last["run_id"],
+                    if not _write_back(p, root, it["id"], it.get("live"), recovery=batch, **fields, run=last["run_id"],
                                        agent=last.get("to"), cost_usd=cost, live=None, resume=False,
                                        summary=str((last.get("result") or {}).get("summary") or "")[:300],
                                        **({"why": why} if why else {}), **where, **unk):
@@ -1268,8 +1356,9 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     continue
                 # the run it was in the middle of (a review's fix round included): its session goes on
                 run_id = last["run_id"] if last.get("session_id") else it.get("run")
-                _write_back(p, root, it["id"], it.get("live"), status="todo", resume=bool(run_id), run=run_id,
-                            cost_usd=cost, live=None, **unk)
+                progress = dict(status="todo", resume=bool(run_id), run=run_id, cost_usd=cost, live=None, **unk)
+                if _write_back(p, root, it["id"], it.get("live"), recovery=batch, **progress) and batch:
+                    batch.recovered(it, progress)
     width = int(a.max or cfg["defaults"].get("max_parallel", 3))
     if getattr(a, "retry", None) is not None:
         a.once = True
@@ -1284,7 +1373,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
             stop = _refill(a, root, caller, p, cfg, width, done, shared, report)
     finally:
         resources.drop_waiting(p)                  # the places held in the line end with this run
-    return _finish(root, done, stop, gate, shared, report)
+    return _finish(root, done, stop, gate, shared, report, batch)
 
 
 def register(sub) -> None:
@@ -1323,6 +1412,7 @@ def register(sub) -> None:
                             "one line per piece: id, state, agent, seconds, $)")
     bu = qs.add_parser("budget", help="stop `q run` when the queue has spent this much (API-equivalent USD)")
     bu.add_argument("usd", type=float)
+    bu.add_argument("--lower-only", action="store_true", help="set a limit or lower it, never raise an existing limit")
     dn = qs.add_parser("done", help="the lead's verdict on an item (also `ccx verify` on its run)")
     dn.add_argument("id", nargs="+", help="piece id(s), q1 or 1; several with --ok 1 need evidence for each")
     dn.add_argument("--ok", type=int, choices=[0, 1], required=True, help="1 = right, 0 = wrong")
@@ -1331,6 +1421,8 @@ def register(sub) -> None:
            "merge each branch in dependency order, run the joint check "
            "after each merge, roll that merge back if it fails (never pushes)")
     ac = qs.add_parser("accept", help=hlp, description=hlp)
+    for action in (bu, dn, ac):
+        action.add_argument("--grant", metavar="ID", help="one-use verified grant for this exact action")
     ac.add_argument("ids", nargs="*", help="piece ids (q1 or 1)")
     ac.add_argument("--all-ready", action="store_true", help="every finished piece still on a worktree branch")
     ac.add_argument("--check", metavar="CMD", help="the joint check run on the merged tree after each merge "

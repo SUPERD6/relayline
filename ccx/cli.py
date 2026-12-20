@@ -89,9 +89,9 @@ def _print(text: str) -> int:
     return 0
 
 
-def build_parser(full: bool = False) -> argparse.ArgumentParser:
+def build_parser(full: bool = False, *, parser_class=argparse.ArgumentParser) -> argparse.ArgumentParser:
     """The parser; its help lists the person's commands, or every group with full (`ccx -h --all`)."""
-    ap = argparse.ArgumentParser(prog="ccx", usage="ccx [-h] [--version] <command> ...",
+    ap = parser_class(prog="ccx", usage="ccx [-h] [--version] <command> ...",
                                  description=textwrap.fill(DESCRIPTION, _width()),
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=f"ccx {__version__}")
@@ -114,7 +114,7 @@ def build_parser(full: bool = False) -> argparse.ArgumentParser:
     return ap
 
 
-def parse(argv: list[str]) -> argparse.Namespace:
+def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.Namespace:
     """parse_args, except that words left over after an option join the brief. `ccx resume R --check X "fix"` and
     `ccx run --check pytest --to codex do it` stopped with "unrecognized arguments": argparse fills a `nargs="*"`
     brief only once. A leftover that starts with '-' is still a mistyped option and exits 2, as does any leftover for
@@ -124,9 +124,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
     if len(argv) > 1 and argv[0] == "dev" and argv[1] in DEV:
         argv = argv[1:]                               # `ccx dev trial ...` is `ccx trial ...`
     if argv and "--all" in argv and set(argv) <={"-h", "--help", "--all"} and len(set(argv)) > 1:
-        build_parser(full=True).print_help()          # `ccx -h --all` (either order): every group
+        build_parser(full=True, parser_class=parser_class).print_help()  # `ccx -h --all`
         raise SystemExit(0)
-    ap = build_parser()
+    ap = build_parser(parser_class=parser_class)
     a, rest = ap.parse_known_args(argv)
     normalized = _canonical_options(ap, a, argv)
     options = normalized[:normalized.index("--")] if "--" in normalized else normalized
