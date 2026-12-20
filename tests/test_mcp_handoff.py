@@ -130,8 +130,9 @@ def test_two_writers(project):
         original = next(r["result"]["structuredContent"] for r in claims if not r["result"]["isError"])
         assert len(first.call("inbox")["items"]) == 1
     with Client(project, "beta") as again:
-        assert again.call("claim", ticket=ticket, claim_id=won[0]) == original
+        assert again.call("inbox", ticket=ticket)["items"] == [original]
         assert again.call("claim", ticket=ticket, claim_id=lost, fail=True)["error"] == "already_claimed"
+        assert again.call("claim", ticket=ticket, claim_id=won[0]) == original
         error = again.call("reply", ticket=ticket, claim_id=lost, message="wrong owner", fail=True)
         assert error["error"] == "claim_required"
         reply = again.call("reply", ticket=ticket, claim_id=won[0], message="winner")
@@ -140,22 +141,24 @@ def test_two_writers(project):
         assert sender.call("inbox")["items"] == [reply]
 
 
-@pytest.mark.parametrize("corruption", ["claim_ticket", "reply_ticket", "reply_text"])
+@pytest.mark.parametrize("corruption", ["question_text", "claim_ticket", "reply_ticket", "reply_text"])
 def test_demo_rejects_consistent_but_wrong_receipts(tmp_path, monkeypatch, corruption):
     demo = runpy.run_path(str(ENTRY.parents[1] / "scripts" / "demo" / "mcp_handoff.py"))["demo"]
     sent = {"ticket": "original", "message": "Which check failed?"}
+    if corruption == "question_text":
+        sent["message"] = "A different question"
     claim = dict(sent, state="claimed")
     reply = dict(sent, state="replied", reply="Check B failed.", accepted=False, untrusted=True)
     if corruption == "claim_ticket":
         claim["ticket"] = "wrong"
     elif corruption == "reply_ticket":
         reply["ticket"] = "wrong"
-    else:
+    elif corruption == "reply_text":
         reply["reply"] = "A different answer"
     visits = iter([[sent], [{"items": [sent]}], [claim, reply], [reply, {"items": [reply]}]])
     monkeypatch.setitem(demo.__globals__, "run", lambda *_: [])
     monkeypatch.setitem(demo.__globals__, "client", lambda *_: next(visits))
-    with pytest.raises(RuntimeError, match="claim or reply"):
+    with pytest.raises(RuntimeError, match="question" if corruption == "question_text" else "claim or reply"):
         demo(tmp_path)
 
 
@@ -190,6 +193,10 @@ def test_quotas_and_expiry_use_the_durable_store(project, monkeypatch):
                 b.call("ccx_request", dict(to="alpha", request_id="2", message="ok"))
         monkeypatch.setattr(store, "time", SimpleNamespace(time=lambda: 1061))
         b.call("ccx_request", dict(to="alpha", request_id="2", message="ok"))
+        with pytest.raises(store.Rejected, match="limit_reached"):
+            b.call("ccx_request", dict(to="alpha", request_id="3", message="ok"))
+        # The one-minute rate window has cleared. Both outstanding requests still count.
+        monkeypatch.setattr(store, "time", SimpleNamespace(time=lambda: 1122))
         with pytest.raises(store.Rejected, match="limit_reached"):
             b.call("ccx_request", dict(to="alpha", request_id="3", message="ok"))
         monkeypatch.setattr(store, "time", SimpleNamespace(time=lambda: 1000 + store.LIFETIME))
