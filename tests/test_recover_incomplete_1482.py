@@ -105,6 +105,7 @@ def test_takeover_keeps_known_usage_but_cannot_price_partial_identity(tmp_path, 
     assert (row["attempts"], row["usage"]["input"], row["ae_by_agent"], row["ae_unknown"]) == (
         2, 18, {"previous": 0.01}, 1)
     assert row["quota_by_agent"] == {"previous": 7, agent or "unknown": 14}
+    assert ledger.record_quota(saved, {}) == row["quota_by_agent"]
     read.assert_called_once_with("codex", "session", "", tmp_path, 100, None)
     price.assert_not_called()
 
@@ -154,12 +155,13 @@ def test_no_pending_attempt_leaves_history_and_existing_row_alone(tmp_path, curr
     price.assert_not_called()
 
 
-def test_sweep_books_a_missing_row_without_charging_the_requested_agent(tmp_path):
+@pytest.mark.parametrize("agent", [None, "", "  "])
+def test_sweep_books_a_missing_row_without_charging_the_requested_agent(tmp_path, agent):
     # The closer saved the interrupted record, then died before writing its row (#1132).
     p = Paths(tmp_path)
     rid = ledger.new_run_id(p)
     folder = p.runs / rid
-    attempt = dict(recovered=True, agent=None, vendor="other", seconds=1, usage=USAGE, ae_usd=None)
+    attempt = dict(recovered=True, agent=agent, vendor="other", seconds=1, usage=USAGE, ae_usd=None)
     ledger.write_record(folder, dict(run_id=rid, state="interrupted", kind="interrupted",
                                      to="requested", attempts=[attempt]))
     lock = folder / "final.lock"
@@ -170,3 +172,48 @@ def test_sweep_books_a_missing_row_without_charging_the_requested_agent(tmp_path
     row, = ledger.rows(p)
     assert row["to"] == "requested" and row["quota_by_agent"] == {"unknown": 14}
     assert ledger.load_run(p, rid)["attempts"] == [attempt]
+
+
+def test_quota_resolves_each_attempt_before_applying_provider_weights():
+    cfg = {"billing": {"providers": {"requested": {"quota_unit": 3}, "actual": {"models": {"new": 2}}}}}
+    rec = {"to": "requested", "attempts": [
+        {"recovered": True, "usage": USAGE},
+        {"recovered": True, "agent": "  ", "quota_units": 5},
+        {"recovered": True, "agent": "actual", "model": "new", "usage": USAGE},
+        {"usage": USAGE},  # an ordinary legacy attempt still falls back to the requested agent
+    ]}
+    assert ledger.record_quota(rec, cfg) == {"unknown": 19, "actual": 28, "requested": 42}
+
+
+def test_close_keeps_existing_recovered_attempt_but_clears_stale_identity(tmp_path):
+    attempt = dict(recovered=True, seconds=1, usage=USAGE)
+    saved, row, read, price = close(tmp_path, None, [PREVIOUS, attempt], takeover=True)
+    assert saved["attempts"] == [PREVIOUS, attempt]
+    assert saved["agent"] is saved["model"] is saved["effort"] is None
+    assert row["quota_by_agent"] == {"previous": 7, "unknown": 14}
+    read.assert_not_called()
+    price.assert_not_called()
+
+
+def test_earlier_recovered_attempt_keeps_its_recorded_cost_without_an_agent(tmp_path):
+    attempt = dict(recovered=True, seconds=1, usage=USAGE, ae_usd=0.02)
+    saved, row, _, _ = close(tmp_path, None, [attempt, PREVIOUS])
+    assert saved["attempts"] == [attempt, PREVIOUS]
+    assert row["ae_by_agent"] == {"unknown": 0.02, "previous": 0.01}
+    assert row["quota_by_agent"] == {"unknown": 14, "previous": 7}
+
+
+@pytest.mark.parametrize("last,expected", [
+    ({"recovered": True}, ("unknown", "None/None", None)),
+    ({"recovered": True, "agent": "  ", "model": "new"}, ("unknown", "new/None", None)),
+    ({"recovered": True, "agent": "actual", "effort": "low"}, ("actual", "None/low", "low")),
+    ({"recovered": True, "agent": "actual", "model": "new", "effort": "low"}, ("actual", "new/low", "low")),
+    ({}, ("previous", "old/high", "high")),
+])
+def test_receipt_of_an_old_record_only_inherits_identity_for_ordinary_attempts(tmp_path, last, expected):
+    from ccx.delegate import compact
+
+    rec = dict(run_id="old-run", cwd=str(tmp_path), tier="T1", ok=False, to="requested",
+               agent="previous", model="old", effort="high", attempts=[PREVIOUS, last])
+    result = compact(rec, {})
+    assert (result["agent"], result["model"], result["effort"]) == expected
