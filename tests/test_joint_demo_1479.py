@@ -1,0 +1,42 @@
+"""Two scripted writers and a real joint check (#1479). No provider or user settings."""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "demo" / "joint_check.py"
+
+
+def run_demo(tmp_path, **overrides):
+    scratch = tmp_path / "temp space"
+    scratch.mkdir()
+    env = {**os.environ, "TMPDIR": str(scratch), "TEMP": str(scratch), "TMP": str(scratch), **overrides}
+    return subprocess.run([sys.executable, "-I", "-S", "-B", str(SCRIPT)], env=env, cwd=tmp_path,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=180)
+
+
+def test_joint_check_reopens_the_same_piece_and_leaves_the_caller_alone(tmp_path):
+    outer = tmp_path / "caller"
+    outer.mkdir()
+    guard = outer / "config.toml"
+    guard.write_text("invalid caller config", encoding="utf-8")
+    r = run_demo(tmp_path, GIT_DIR=str(outer), GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="commit.gpgsign",
+                 GIT_CONFIG_VALUE_0="true", CCX_HUB=str(outer), CCX_CONFIG=str(guard), HOME=str(outer),
+                 USERPROFILE=str(outer), CODEX_HOME=str(outer), CODEX_SQLITE_HOME=str(outer),
+                 CLAUDE_CONFIG_DIR=str(outer), DSH_HOME=str(outer))
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = r.stdout.splitlines()
+    assert "scripted" in lines[0].lower()
+    assert [s.split()[0] for s in lines[1:]] == ["CHECK", "CHECK", "MERGE", "ROLLBACK", "REOPEN", "RETRY", "PASS"]
+    assert lines[1].split()[1] == lines[3].split()[1] == "q1"
+    assert all(lines[i].split()[1] == "q2" for i in (2, 4, 5, 6))
+    assert "USD" in lines[4] and "EUR" in lines[4]
+    assert "2 accepted" in lines[-1]
+    assert list(outer.iterdir()) == [guard] and guard.read_text(encoding="utf-8") == "invalid caller config"
+    assert not list((tmp_path / "temp space").iterdir())
+
+
+def test_joint_check_requires_git_instead_of_printing_a_canned_result(tmp_path):
+    r = run_demo(tmp_path, PATH=str(tmp_path))
+    assert r.returncode != 0 and "Git is required" in r.stderr
+    assert "PASS" not in r.stdout
