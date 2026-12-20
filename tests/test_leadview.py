@@ -282,9 +282,11 @@ class TestReceiptHonesty(Env):
         self.assertIn("status=partial ok?", out["recap"])
         self.assertTrue(any("[ccx review" in c["prompt"] for c in self.calls()))
 
-    def test_quota_reassignment_survives_a_review_fix_round(self):
+    def quota_then_review(self):
         self.init_repo()
-        wrapper = self.work / "quota_then_review.py"
+        # Keep the fake executable outside the project. The undo baseline only records
+        # names of untracked files and cannot prove their contents stayed unchanged.
+        wrapper = self.work.parent / "quota_then_review.py"
         fake = ROOT / "tests" / "fakes" / "fake_codex.py"
         wrapper.write_text("import io, os, runpy, sys\nprompt = sys.stdin.read()\n"
                            "if '[ccx review' in prompt:\n"
@@ -301,6 +303,18 @@ class TestReceiptHonesty(Env):
         parent = self.record({"run_id": out["fixed_after_review_of"]})
         self.assertEqual(parent["review"]["verdict"], "issues")
         self.assertEqual(out["review"]["verdict"], "pass")
+        return out, rec, parent
+
+    def test_quota_reassignment_with_an_untracked_file_keeps_both_possible_writers(self):
+        (self.work / "notes.txt").write_bytes(b"existing")
+        _, rec, parent = self.quota_then_review()
+        self.assertIsNot(parent["attempts"][0].get("contributed"), False)
+        for review in (parent["review"], rec["review"]):
+            self.assertIs(review.get("independent"), False, review)
+
+    def test_quota_reassignment_survives_a_review_fix_round(self):
+        out, rec, parent = self.quota_then_review()
+        self.assertIs(parent["attempts"][0].get("contributed"), False)
         for review in (parent["review"], rec["review"]):      # claude wrote both rounds: the other vendor reviews
             self.assertTrue(review["by"].startswith("codex:"), review)
         self.assertEqual(rec["review_round"], 1)
