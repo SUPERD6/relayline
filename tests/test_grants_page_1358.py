@@ -365,8 +365,9 @@ def test_chat_copy_uses_checked_options_and_the_selected_project(page, send, ava
 def test_chat_copy_never_echoes_invalid_commands_or_prepares_reviews(page, available):
     srv, root, check = page
     check.available = available
-    for text in ("ccx review one", "ccx undo one", "ccx discuss --confirmed now", "ccx discuss --rounds 4 why",
-                 "ccx discuss --with codex,codex why", "ccx discuss --with unknown,codex why",
+    for text in ("ccx review one", "ccx run -- -", "ccx undo one", "ccx discuss --confirmed now",
+                 "ccx discuss --rounds 4 why", "ccx discuss --with codex,codex why",
+                 "ccx discuss --with unknown,codex why",
                  "ccx say --cwd other hi", "ccx say --to nobody hi", "ccx say --to codex --to claude hi",
                  "ccx say --now hi", "ccx say --thread alpha", 'ccx say -- ""', "ccx say -- -"):
         code, out = post(srv, "/api/chat/prepare", {"text": text})
@@ -399,19 +400,19 @@ def test_chat_mode_switch_only_offers_unconfirmed_manual_commands(page, availabl
 def test_manual_chat_keeps_the_original_operation_after_a_mode_switch(page, available):
     srv, root, check = page
     config.set_setting(srv.p, "ui.agent_friendly", "off")
-    review, show, run = [post(srv, "/api/chat/prepare", {"text": text})[1]
-                         for text in ("ccx review one", "ccx show one", "ccx run -- --brief-file")]
+    texts = ("ccx review one", "ccx show one", "ccx run -- -", "ccx run -- --brief-file")
+    review, show, stdin, run = [post(srv, "/api/chat/prepare", {"text": text})[1] for text in texts]
     assert review["argv"][-2] == "--brief-file" and Path(review["argv"][-1]).is_file()
     config.set_setting(srv.p, "ui.agent_friendly", "on")
     check.available = available
     with mock.patch.object(ui, "execute_chat") as execute:
-        for r in (review, show):
+        for r in (review, show, stdin):
             code, out = confirm(srv, r, "chat")
             assert code == 403 and "copy" not in out and "nonce" not in out, out
         code, out = confirm(srv, run, "chat")
         assert code == 403 and copied_argv(out["copy"]) == run["argv"]  # literal task, not a file option
         check.available = True
-        for r in (review, show, run):
+        for r in (review, show, stdin, run):
             assert confirm(srv, r, "chat")[0] == 409
         execute.assert_not_called()
     assert not rows(srv) and not check.calls and not ui.board.entries(root)
