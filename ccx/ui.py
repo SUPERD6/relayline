@@ -2751,7 +2751,7 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
 
 
 # ------------------------------------------------------------------ P2-11: deterministic dialogue commands, never a shell
-def chat_argv(text: str, root: Path, rd: Reader) -> list[str]:
+def chat_argv(text: str, root: Path, rd: Reader, *, copy_only=False) -> list[str]:
     """A deliberately small UI grammar. Text becomes ONE task argument; flags have explicit allowlists.
 
     No arbitrary cwd, file-input, check/shell command, autonomy override, stop/undo/resume, or CLI abbreviation.
@@ -2764,6 +2764,9 @@ def chat_argv(text: str, root: Path, rd: Reader) -> list[str]:
     words = shlex.split(text) if text.startswith("ccx ") else ["run", text]
     if words and words[0] == "ccx":
         words.pop(0)
+    # The review shorthand writes a brief file. Refuse it before building any arguments.
+    if copy_only and (not words or words[0] not in ("run", "discuss", "say")):
+        raise ValueError("no manual command for this request")
     return _chat_words_argv(words, root, rd)
 
 
@@ -3527,6 +3530,35 @@ class UI:
                 pass  # Invalid form values cannot yield a command. Still refuse the request.
         raise _PersonCheckRefused(kind, why, copy)
 
+    def _chat_copy(self, root: Path, argv: list[str]) -> str | None:
+        """Render a validated chat command. Terminal discussions and messages carry no UI approval."""
+        op = argv[1]
+        if op in ("say", "discuss"):
+            if not argv[-1].strip() or not root.is_dir():
+                return None
+            if op == "say":
+                # A lone dash would read stdin. An empty thread would silently start a new one.
+                if argv[-1] == "-" or ("--thread" in argv[2:-2] and not argv[argv.index("--thread") + 1].strip()):
+                    return None
+                argv = [*argv[:2], "--cwd", str(root), *argv[2:]]
+            else:
+                # Keep the selected project, options and literal question, dropping the UI-only flags.
+                options = argv[argv.index("--cwd"):-2]
+                options.remove("--confirmed")
+                if "--with" in options:
+                    from . import discuss
+                    names = options[options.index("--with") + 1].split(",")
+                    try:
+                        if discuss.participants(self.reader.cfg(), names) != names:
+                            return None
+                    except (OSError, ValueError, TypeError, LookupError):
+                        return None  # Even a previously prepared discussion may no longer be valid.
+                argv = [*argv[:2], *options, *argv[-2:]]
+            # Never silently change the project, destination or message to make it printable.
+            if any(printed.inside_quotes(x) != x or "\\\\" in x for x in argv) or "".join(argv).count("%") >= 2:
+                return None
+        return " ".join(_q(x) for x in argv)
+
     def _chat_gate(self, nonce):
         try:
             return self._person_gate("/api/chat/run", "spend", allow_grant=True)
@@ -3534,7 +3566,9 @@ class UI:
             with self.lock:
                 job = self.chats.pop(nonce, None)
             if job and job["until"] > time.time():
-                exc.body["copy"] = " ".join(_q(x) for x in job["argv"])
+                copy = self._chat_copy(job["root"], job["argv"])
+                if copy:
+                    exc.body["copy"] = copy
             raise
 
     def _draft(self, argv, ttl, undo_hash=None):
@@ -3682,30 +3716,24 @@ class UI:
         import shlex
         try:
             gate = self._person_gate("/api/chat/prepare", "spend", allow_grant=preview)
+            if gate == "verify" and "task" not in want:
+                text = str(want.get("text") or "").strip()
+                if text.startswith("ccx ") and shlex.split(text)[1:2] != ["run"]:
+                    self._refuse_person("/api/chat/prepare", "spend", "copy_only")
         except _PersonCheckRefused as exc:
-            # The old page can only show a copy. Never run the review shorthand (it writes a file).
             try:
                 root = self.chat_root(str(want.get("project") or ""))
-                text = str(want.get("text") or "").strip()
-                if "task" in want:
-                    argv = role_chat_argv(want, root, self.reader)
-                elif text.startswith("ccx ") and shlex.split(text)[1:2] != ["run"]:
-                    argv = None
-                else:
-                    argv = chat_argv(text, root, self.reader)
-                if argv:
-                    exc.body["copy"] = " ".join(_q(x) for x in argv)
+                argv = (role_chat_argv(want, root, self.reader) if "task" in want else
+                        chat_argv(want.get("text"), root, self.reader, copy_only=True))
+                copy = self._chat_copy(root, argv)
+                if copy:
+                    exc.body["copy"] = copy
             except (OSError, ValueError, LookupError, TypeError):
                 pass
             raise
         root = self.chat_root(str(want.get("project") or ""))
         if not root.is_dir():
             raise ValueError("the selected project no longer exists")
-        if gate == "verify" and "task" not in want:
-            # The review shorthand writes a brief file during parsing. Only plain tasks and run are in scope.
-            text = str(want.get("text") or "").strip()
-            if text.startswith("ccx ") and shlex.split(text)[1:2] != ["run"]:
-                self._refuse_person("/api/chat/prepare", "spend", "copy_only", copy=text)
         with self.lock:
             argv = (role_chat_argv(want, root, self.reader) if "task" in want else
                     chat_argv(want.get("text"), root, self.reader))
@@ -3752,9 +3780,14 @@ class UI:
             raise LookupError("this confirmation has expired or was used: preview again")
         argv, root = job["argv"], job["root"]
         if gate == "verify" and not job.get("gid"):
-            self._refuse_person("/api/chat/run", "spend", "copy_only", argv=argv)
-        if job.get("role_preview") and self.role_preview(root, argv) != job["role_preview"]:
-            raise LookupError("role configuration or template changed: preview again")
+            self._refuse_person("/api/chat/run", "spend", "copy_only", copy=self._chat_copy(root, argv))
+        if job.get("role_preview"):
+            try:
+                current = self.role_preview(root, argv) == job["role_preview"]
+            except Exception:
+                current = False  # An unreadable role invalidates the preview before any prompt.
+            if not current:
+                raise LookupError("role configuration or template changed: preview again")
         op = argv[1]
         if self.demo and op in ("run", "discuss"):
             return {"ok": True, "demo": True, "executed": False, "href": "/runs/demo-r-ok"}

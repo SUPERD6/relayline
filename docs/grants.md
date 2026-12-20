@@ -122,13 +122,16 @@ fingerprint in the system dialog, then verify. The child command spends the gran
 confirms startup. Check the run or log before retrying. Chat `discuss` and `say`, board replies, workbench
 decisions and replies, and memory approvals remain copy-only. **This build has no verifier, so all protected
 actions still fall back to copying.** The classic page always offers copy-only commands in desktop agent mode.
+When chat offers a `discuss` or `say` command to copy, it uses the selected project and checked options.
+It omits `--confirmed` and offers no command if it cannot quote the arguments faithfully.
 Each `ccx ui` server allows one prompt at a time, so two servers can show two prompts.
 
 Protected previews, including chat, allow 120 seconds for review and verification. Buttons and chat each
 have 20 preview slots, including previews in progress. A full list blocks new drafts until a slot opens.
 The page shows the 10-second retry delay for a failed identity check. A verification error has a separate message.
-After verification the server checks the chat role and template against the preview. If either has changed
-or the check cannot finish, the server refuses the grant. Preview again even if you restore the original settings.
+The server checks the chat role and template before the prompt and again after verification. If either has
+changed or the check cannot finish, the server discards the preview before prompting or refuses the grant
+after verification. Preview again even if you restore the original settings.
 The undo preview lists every file that the command will restore, move aside or remove from the Git index.
 One file can appear on two lists. Index-only changes still require a terminal. If the plan changes during
 preview or before the prompt, preview again. The child still checks the plan before writing.
