@@ -104,6 +104,7 @@ def test_restore_events_do_not_complete_a_partial_archive(tmp_path):
     log = hub / "ccx" / "archived.jsonl"
     first = {"run_id": "run", "sessions": [["codex", "a", None]], "archive_failed": ["b"]}
     for event in ({"run_id": "run", "restored": True},
+                  {"run_id": "run", "restore_session": ["codex", "a"], "restore_failed": False},
                   {"run_id": "run", "restore_failed": True, "sessions": first["sessions"]}):
         _w(log, [first, event])
         assert H.c_archive(H.load_unit(tmp_path, key, "test")).status == H.FAIL

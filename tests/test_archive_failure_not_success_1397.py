@@ -264,6 +264,39 @@ class TestArchiveFailure(ArchiveEnv):
             assert archive.bring_back(self.p, "retry") is None
         assert self.codex_calls("unarchive") == ["done", "retry", "retry"]
 
+    def test_failed_restore_of_an_older_run_does_not_take_ownership_of_a_shared_session(self):
+        self.candidate("a", "shared", "other")
+        self.candidate("b", "shared")
+        self.go("archive", "a", "b", "--apply", code=0)
+        failed = self.go("archive", "--restore", "a", env=self.no_cli, code=1)
+        assert len(failed["failed"]) == 2
+        with mock.patch.dict(os.environ, self.env):
+            result = archive.bring_back(self.p, "shared")
+        assert result["run_id"] == "b"
+        assert self.codex_calls("unarchive") == ["shared"]
+        self.go("archive", "--restore", "a", code=0)
+        assert self.codex_calls("unarchive") == ["shared", "other"]
+
+    def test_bring_back_restores_only_the_requested_session_of_a_mixed_run(self):
+        self.candidate("mixed", "first", "next", "last")
+        self.go("archive", "--apply", code=0)
+        with mock.patch.dict(os.environ, self.env):
+            result = archive.bring_back(self.p, "next")
+            assert [s["session"] for s in result["restored"]] == ["next"]
+            assert archive.bring_back(self.p, "next") is None
+        assert not self.archived()[-1].get("restore_failed")
+        assert not self.archived()[-1].get("restored")  # the run still has two archived sessions
+        self.go("archive", "--restore", "mixed", code=0)
+        assert self.codex_calls("unarchive") == ["next", "first", "last"]
+
+    def test_bring_back_failure_does_not_make_a_sibling_need_rearchiving(self):
+        self.candidate("mixed", "requested", "other")
+        self.go("archive", "--apply", code=0)
+        with mock.patch.dict(os.environ, {**self.env, **self.no_cli}):
+            assert archive.bring_back(self.p, "requested")["failed"]
+        self.go("archive", "mixed", "--apply", code=0)
+        assert self.codex_calls("archive") == ["requested", "other", "requested"]
+
     def test_legacy_journal_keeps_old_successes_and_skips_unreadable_rows(self):
         self.candidate("a", "existing")
         self.candidate("b", "unknown", agent="claude")
@@ -286,6 +319,40 @@ class TestArchiveFailure(ArchiveEnv):
         assert "not applicable" in result["sessions"][0]["action"]
         assert [e["sessions"] for e in self.archived()] == [[]]      # settled: not listed again
         assert not self.go("archive", "--apply", code=0)["sessions"]
+
+    def test_missing_dsh_workspace_does_not_settle_a_failed_archive(self):
+        self.candidate("run", "sid", agent="dsh")
+        workspace = Path(self.env["DSH_HOME"]) / "storages" / "workspace.json"
+        workspace.parent.mkdir(parents=True)
+        workspace.write_bytes(b"broken")
+        self.go("archive", "--apply", code=1)
+        workspace.rename(workspace.with_suffix(".away"))
+        assert archive.auto(self.p) == 0
+        assert self.archived()[-1]["archive_failed"] == ["sid"]
+        assert self.archived()[-1]["tries"] == 1
+        result = self.go("archive", "--apply", code=1)
+        assert "never opened" not in result["failed"][0]["action"]
+        assert not archive.archived_ids(self.p) and not workspace.exists()
+        workspace.write_bytes(b'{"global":{"archivedSessionIds":[]}}')
+        self.go("archive", "--apply", code=0)
+        assert json.loads(workspace.read_bytes())["global"]["archivedSessionIds"] == ["sid"]
+
+    def test_restoring_a_different_session_does_not_forget_a_failed_dsh_archive(self):
+        rec = self.candidate("mixed", "ok", "retry", agent="dsh")
+        rec["attempts"][0]["agent"] = "codex"
+        ledger.write_record(self.p.runs / "mixed", rec)
+        workspace = Path(self.env["DSH_HOME"]) / "storages" / "workspace.json"
+        workspace.parent.mkdir(parents=True)
+        workspace.write_bytes(b"{}")
+        self.go("archive", "--apply", code=1)
+        self.go("archive", "--restore", "mixed", code=0)
+        workspace.rename(workspace.with_suffix(".away"))
+        result = self.go("archive", "--apply", code=1)
+        assert [s["session"] for s in result["failed"]] == ["retry"]
+        workspace.write_bytes(b'{"global":{"archivedSessionIds":[]}}')
+        self.go("archive", "--apply", code=0)
+        assert json.loads(workspace.read_bytes())["global"]["archivedSessionIds"] == ["retry"]
+        assert self.codex_calls("archive") == ["ok", "ok"]
 
     def test_dsh_restore_waits_for_a_temporarily_missing_workspace(self):
         self.candidate("run", "sid", agent="dsh")
@@ -421,6 +488,66 @@ class TestArchiveFailure(ArchiveEnv):
         assert result["restored"] and not result["failed"]
         assert self.archived()[-1]["restored"] and original.read_bytes() == b"complete"
         assert not saved.exists()
+
+    def test_live_replacement_after_a_byte_match_keeps_the_archive_retryable(self):
+        original, saved = self.archived_transcript(b"complete")
+        original.write_bytes(b"complete")
+        new = original.with_suffix(".new")
+        new.write_bytes(b"new live")
+        shutil.copystat(original, new)  # same size and timestamp, different file
+        compare = archive._same_transcript
+
+        def race(src, dst):
+            assert compare(src, dst)
+            new.replace(original)
+            return True
+
+        with mock.patch.object(archive, "_same_transcript", race):
+            result = archive.restore(self.p, "run")
+        assert result["failed"] and self.archived()[-1]["restore_failed"]
+        archive.archive(self.p, ["run"], apply=True)
+        assert original.read_bytes() == b"new live" and saved.read_bytes() == b"complete"
+        original.rename(original.with_suffix(".aside"))
+        assert archive.restore(self.p, "run")["restored"]
+        assert original.read_bytes() == b"complete"
+
+    def test_live_replacement_after_copy_publication_keeps_the_only_archive(self):
+        original, saved = self.archived_transcript(b"complete")
+        copy = archive._copy_transcript
+
+        def race(*args, **kwargs):
+            result = copy(*args, **kwargs)
+            new = original.with_suffix(".new")
+            new.write_bytes(b"new live")
+            new.replace(original)
+            return result
+
+        with across_volumes(saved), mock.patch.object(archive, "_copy_transcript", race):
+            result = archive.restore(self.p, "run")
+        assert result["failed"] and not result["restored"]
+        assert original.read_bytes() == b"new live" and saved.read_bytes() == b"complete"
+        original.rename(original.with_suffix(".aside"))
+        assert archive.restore(self.p, "run")["restored"]
+
+    def test_equal_live_copy_retains_a_distinct_backup_across_later_archives(self):
+        original, saved = self.archived_transcript(b"first")
+        backups = {}
+        for data in (b"first", b"second"):
+            original.write_bytes(data)
+            result = archive.restore(self.p, "run")
+            assert result["restored"] and not saved.exists()
+            [backup] = set(saved.parent.iterdir()) - backups.keys()
+            assert str(backup) in result["restored"][0]["action"]
+            backups[backup] = data
+            original.write_bytes(b"second")
+            assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
+        # Ordinary restores and re-archives must neither rotate those backups away nor create more.
+        for _ in range(2):
+            with across_volumes(saved):
+                assert archive.restore(self.p, "run")["restored"]
+            assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
+        assert saved.read_bytes() == b"second"
+        assert {p: p.read_bytes() for p in saved.parent.iterdir() if p != saved} == backups
 
     def test_half_copied_transcript_is_not_taken_for_a_restore(self):
         self.candidate("run", "sid", agent="claude")
