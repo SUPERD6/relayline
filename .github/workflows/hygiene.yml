@@ -14,7 +14,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: hygiene-${{ github.ref }}
+  # A group keeps only one pending run, even with cancellation disabled on main.
+  group: hygiene-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}   # every main commit keeps its result
 jobs:
   personal-data:

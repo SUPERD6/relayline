@@ -3,14 +3,54 @@
     python tests/smoke_installed.py <path-to-installed-ccx-executable>
 
 Uses the fake CLIs in tests/fakes and temporary homes; never calls real CLIs."""
+import http.client
 import json
 import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 FAKES = Path(__file__).resolve().parent / "fakes"
+
+
+def panels(cwd, env):
+    from ccx.console.panels import quota
+    assert Path(quota.__file__).is_relative_to(sys.prefix), quota.__file__
+    for mode in ([], ["--workbench"]):
+        # Run the installed interpreter directly so stopping it also stops the server on Windows.
+        with subprocess.Popen([sys.executable, "-I", "-m", "ccx", "ui", "--no-open", *mode],
+                              cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
+            try:
+                url = urlsplit(proc.stdout.readline().strip().removeprefix("ccx ui: "))
+                assert url.hostname == "127.0.0.1" and url.port and url.fragment.startswith("k=")
+                token = {"X-CCX-Token": url.fragment[2:]}
+
+                def get(path, headers):
+                    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=15)
+                    try:
+                        conn.request("GET", path, headers=headers)
+                        resp = conn.getresponse()
+                        return resp.status, resp.headers.get_content_type(), resp.read()
+                    finally:
+                        conn.close()
+
+                api = "/api/panel/quota"
+                for name in ("shell", "quota"):
+                    status, mime, body = get(f"/panels/{name}.js", {})
+                    assert status == (404 if mode else 200)
+                    if not mode:
+                        assert mime == "text/javascript" and body
+                assert get(api, {})[0] == get(api, {"X-CCX-Token": "wrong"})[0] == 403
+                assert get(api, {**token, "Host": "wrong.invalid"})[0] == 403
+                status, _, body = get(api, token)
+                assert status == (404 if mode else 200)
+                if not mode:
+                    assert json.loads(body)["panel"] == "quota"
+            finally:
+                proc.terminate()
+                proc.wait(timeout=15)
 
 
 def main(ccx: str) -> int:
@@ -33,6 +73,11 @@ def main(ccx: str) -> int:
 
         print(run("--version").strip())
         run("init")
+        panels(t / "work", env)
+        snapshot = t / "work" / "offline.html"
+        run("ui", "--export", str(snapshot))
+        page = snapshot.read_text(encoding="utf-8")
+        assert "ccx-snapshot" in page and "/panels/" not in page and "/api/panel/" not in page
         out = json.loads(run("run", "--from", "claude", "--to", "codex", "--tier", "T2", "implement thing"))
         assert out["status"] == "done", out
         route = json.loads(run("route", "--to", "codex", "--b", "3"))

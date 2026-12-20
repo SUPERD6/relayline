@@ -40,11 +40,11 @@ ccx = "ccx.cli:main"
 # ccx.data, ccx.ui_static and ccx._hubseed.mcp hold only data; listing them keeps setuptools from warning that an
 # importable folder is "absent from packages" (the files ship through package-data either way).
 packages = ["ccx", "ccx.commands", "ccx.agents", "ccx.data", "ccx.ui_static", "ccx._config", "ccx._skills",
-            "ccx._hubseed", "ccx._hubseed.mcp"]
+            "ccx._hubseed", "ccx._hubseed.mcp", "ccx.console", "ccx.console.panels", "ccx.ui_static.panels"]
 package-dir = { "ccx" = "ccx", "ccx.commands" = "ccx/commands", "ccx.agents" = "ccx/agents", "ccx._config" = "config", "ccx._skills" = "skills", "ccx._hubseed" = "hub-seed" }
 
 [tool.setuptools.package-data]
-"ccx" = ["ui_static/*", "data/*.json", "notify.ps1"]
+"ccx" = ["ui_static/*", "ui_static/panels/*.js", "data/*.json", "notify.ps1"]
 "ccx._config" = ["*.toml", "*.json"]
 "ccx._skills" = ["**/*.md", "**/*.py", "**/*.toml", "**/*.json"]
 "ccx.data" = ["*.json"]

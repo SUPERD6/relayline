@@ -369,7 +369,7 @@ def _bound_run(item):
     return item.get("live") if item.get("status") == "doing" else item.get("run")
 
 
-def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *, load_queue=None):
+def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *, load_queue=None, scratch=None):
     """Return a small public index plus private lookup entries. No writes, polling agents or CLI calls."""
     from .demo import is_demo
     now = time.time() if now is None else now
@@ -384,7 +384,8 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
         return groups[home]
     # An explicit, all-time project scan includes that project even in a temporary directory.
     # tempfile.gettempdir() in scratch_roots can itself create a probe file.
-    scratch = [] if scope and days is None else ui.scratch_roots(rd.p)
+    if scratch is None:
+        scratch = [] if scope and days is None else ui.scratch_roots(rd.p)
     catalog = ui._catalog(rd)
     roots = {scope} if scope else {r for r in catalog if demo or not ui.is_scratch(r, scratch)}
     if scope and days is None:

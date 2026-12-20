@@ -1,0 +1,1 @@
+- Document a short-path recovery and a read-only spot check for incomplete Windows source ZIP extractions (#1444).

@@ -16,6 +16,11 @@
 <!-- 演示占位：真实事件的 60 秒录屏是 #553，还没做。在那之前保留下面的动画，并标明是替身 CLI、编的花费。 -->
 <p align="center"><img alt="15 秒演示动画：ccx route 选出 Codex gpt-6-luna low；ccx run 把活从 Claude Code 交给 Codex，一次做完；收据写着 ccx 自己重跑的验收（通过）、另一家的审查（通过）和花费；ccx ui 在页面上显示同一张收据（替身 CLI，花费是编的，不是真实录屏）" src="docs/assets/demo.svg" width="100%"></p>
 
+**先试一次交接，不用安装**（实验功能）。准备好可信源码和 Python 3.11 以上版本，在源码目录运行
+`python -I -S -B scripts/demo/mcp_handoff.py`。Windows 也可双击 `scripts/demo/try-handoff.cmd`。
+两个脚本客户端用 MCP 传一个问题。看发起端关掉再回来，能否用同一个编号找回回复。
+全程无需登录或调用模型。[接入方法和限制](docs/mcp-handoff.zh.md)。
+
 ```bash
 pipx install relayline      # 没有 pipx：python -m pip install relayline（详见下面「快速开始」）
 ccx setup     # setup 只问一个问题；完整步骤见下面「快速开始」

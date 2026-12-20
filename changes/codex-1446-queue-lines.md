@@ -1,0 +1,1 @@
+- Keep queue additions readable after a missing final newline and preserve Unicode line separators in text (#1446).

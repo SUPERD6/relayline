@@ -530,6 +530,10 @@ ENV_STOP_KINDS = ("auth", "quota")      # #509: the CLI could not work at all; n
 _AUTH_TEXT = ("failed to authenticate", "oauth session expired", "could not be refreshed", "authentication_error",
               "invalid api key", "not logged in", "please run /login", "401")
 _QUOTA_TEXT = ("usage limit", "quota", "rate limit reached", "rate_limit_error", "limit reached", "429")
+# A checkout named "quota" or a Python source line numbered 401 says nothing about the service (#1451).
+# Exception groups indent with " | ". Syntax errors use four spaces instead of the usual two.
+# Match through the last delimiter on the line because POSIX filenames can contain double quotes.
+_TRACE_LOCATION = re.compile(r'(?m)^(?: +\| )?  (?:  )?File "[^\r\n]+", line [0-9]+(?=, in |[ \t]*\r?$)')
 
 
 def login_problem(a, timeout: float = 60) -> str | None:
@@ -562,7 +566,7 @@ def env_failure(fin: dict, err: str, rc: int, records: list[dict]) -> str | None
         if turn.get("is_error") or str(turn.get("subtype") or "").startswith("error") and turn.get("subtype") != "error_max_budget_usd":
             texts.append(str(turn.get("result") or ""))
     if not fin and rc not in (0, -9) or any(turn.get("is_error") for turn in turns):     # -9: our own timeout kill
-        texts.append(err or "")
+        texts.append(_TRACE_LOCATION.sub("", err or ""))
     for text in texts:
         if R.match_hint(text, _AUTH_TEXT):
             return "auth"

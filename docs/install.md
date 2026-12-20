@@ -2,6 +2,29 @@
 
 English · [中文](install.zh.md) · back to the [README](../README.md)
 
+## Windows source ZIP stops partway through extraction
+
+If the extractor reports a missing file deep under `scripts/eval/`, the full path may be too long for that
+extractor. Keep the original trusted ZIP and the partial copy. Extract the ZIP again into a **new, short, empty**
+folder near the drive root. Allow room for the folder name inside the ZIP. No system settings need to change.
+
+Open PowerShell in the extracted folder containing `ccx.py`. This read-only check looks for the entry point,
+the package and a deep file that was missing in [#1444](https://github.com/SUPERD6/relayline/issues/1444).
+
+```powershell
+$files = @(
+    'ccx.py'
+    'ccx/__init__.py'
+    'scripts/eval/round2_bc/cronlite/tasks/r2b-cronlite-4/hidden/tests/test_flapping_and_calendars.py'
+)
+Get-Item -LiteralPath $files -ErrorAction Stop | Select-Object -ExpandProperty Name
+```
+
+Expect three names. The last should be `test_flapping_and_calendars.py`. This is a spot check for this
+revision. If a file is missing, check the folder and ZIP version before running setup. If extraction reported
+any errors, wait for a clean extraction before running setup, even if all three files are present.
+This check does not apply to a wheel installation.
+
 ## Credential-free installed-wheel walkthrough
 
 From a clone, run `python scripts/walkthrough.py --installed-wheel --allow-download`.

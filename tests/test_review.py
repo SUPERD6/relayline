@@ -169,8 +169,9 @@ class TestReason(unittest.TestCase):
         v = review.verdict({"summary": "checked", "open_questions": ["REVIEW: issues", "the loop is off by one"]})
         self.assertEqual((v["verdict"], v["issues"]), ("issues", ["the loop is off by one"]))
         self.assertEqual(review.verdict({"summary": "checked", "open_questions": ["REVIEW: pass"]})["verdict"], "pass")
-        # verdicts the summary already decides are unchanged: the item's line is not read then
-        same = [({"summary": "REVIEW: pass", "open_questions": ["REVIEW: issues [must] x"]}, "pass"),
+        # a verdict the summary names is kept, the item's line is not read then; only a [must] overrides it (#1392)
+        same = [({"summary": "REVIEW: pass", "open_questions": ["REVIEW: issues [must] x"]}, "issues"),
+                ({"summary": "REVIEW: pass", "open_questions": ["REVIEW: issues"]}, "pass"),
                 ({"summary": "REVIEW: issues", "open_questions": ["REVIEW: pass", "[note] style"]}, "pass"),
                 ({"summary": "REVIEW: issues", "open_questions": ["[must] a"]}, "issues"),
                 ({"summary": "no idea", "open_questions": ["something"]}, "unclear"),

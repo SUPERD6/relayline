@@ -25,6 +25,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from decimal import Decimal, ROUND_DOWN, localcontext
 from pathlib import Path
 
 MAX_DEPTH = 3
@@ -252,7 +253,12 @@ def _append(root: Path, ev: dict) -> None:
 
 def _append_many(root: Path, events, check=None) -> None:
     """One write and sync while the caller owns the queue lock, even for a batch of verdicts."""
+    # A worker launched by filename can import this file as top-level "queue". Keep relative imports local.
+    from .memory import append_separator
     lines = "".join(json.dumps({**ev, "ts": time.time()}, ensure_ascii=False) + "\n" for ev in events)
+    # open_append would write a separator before the final ownership check. Keep it in this single write.
+    if lines:
+        lines = append_separator(_file(root)) + lines
     with open(_file(root), "a", encoding="utf-8") as f:
         if check:
             check()
@@ -261,10 +267,15 @@ def _append_many(root: Path, events, check=None) -> None:
         os.fsync(f.fileno())
 
 
+def _journal_lines(root: Path) -> list[str]:
+    from .memory import log_lines
+    return log_lines(_file(root).read_text(encoding="utf-8"))
+
+
 def load(root: Path) -> dict:
     """-> {"items": {id: item}, "order": [ids], "budget_usd": float|None, "meta": {...}}"""
     try:
-        lines = _file(root).read_text(encoding="utf-8").split("\n")
+        lines = _journal_lines(root)
     except OSError:
         lines = []
     return from_events(root, _events(lines))
@@ -377,7 +388,7 @@ class BudgetRaise(ValueError):
 def current_budget(root: Path) -> float | None:
     # load() tolerates unreadable files and damaged rows for display. Neither proves there is no limit.
     try:
-        lines = _file(root).read_text(encoding="utf-8").split("\n")
+        lines = _journal_lines(root)
     except FileNotFoundError:
         lines = []
     try:
@@ -866,14 +877,25 @@ def add_split(root: Path, parent: dict, pieces: list[dict]) -> list[str]:
     takes the parent's check and where it came from (ccx/plan_check.py: a check typed as `ccx q add --check` runs as
     given, one from a plan runs only a listed command); with none, the parts have none (not verified)."""
     ids: list[str] = []
-    left = None
+    share = None
     if parent.get("budget_usd") is not None:       # each part gets an equal share of what the parent has left
-        left = max(0.0, float(parent["budget_usd"]) - float(parent.get("cost_usd") or 0)) / max(1, len(pieces))
+        budget = Decimal(str(parent["budget_usd"]))
+        with localcontext() as ctx:
+            # Keep space for the integer digits plus six decimal places, including large finite budgets.
+            ctx.prec = max(ctx.prec, budget.adjusted() + 8)
+            ctx.rounding = ROUND_DOWN
+            left = budget - Decimal(str(parent.get("cost_usd") or 0))
+            per_part = max(Decimal(0), left) / max(1, len(pieces))
+            cap = per_part.quantize(Decimal("0.000001")) if per_part.is_finite() else per_part
+            share = float(cap)
+            # The queue stores JSON numbers. Conversion to float can round a large share back up.
+            if Decimal(str(share)) > cap:
+                share = math.nextafter(share, 0.0)
     for p in pieces:
         deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
         it = add(root, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                  check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"), to=parent.get("to"),
-                 budget_usd=round(left, 6) if left is not None else None)
+                 budget_usd=share)
         ids.append(it["id"])
     update(root, parent["id"], status="split", summary=f"split into {', '.join(ids)}")
     return ids

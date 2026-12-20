@@ -210,7 +210,8 @@ substitutions from the recorded `quota_fallback` or quota attempt. The requested
 attempt and the actual agent from the final `to`, including saved old records. `substituted_for` by itself does
 not establish a quota cause, even across vendors: without explicit cause or quota evidence its reason remains
 `unknown`. Original status filters remain available alongside budget/review display filters.
-The page reads quota from `/api/data`; the read-only, authenticated `GET /api/quota` exposes the same cached
+The overview's quota panel reads `GET /api/panel/quota` ([panels](panels.md)). The side bar reads quota from
+`/api/data`; the read-only, authenticated `GET /api/quota` exposes the same cached
 readings without blocking for the first scan: use, reset, `read_at`, `freshness` (minutes), `stale`,
 `auto_refresh_min`, `unknown`, `loading`, `read_error`, `reader`, `refresh_command`, and the last probe's
 `error` / `probe_at`. Readings older than

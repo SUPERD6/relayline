@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -78,15 +79,30 @@ def _finite(value) -> bool:
         return False
 
 
+def _unix_seconds(value) -> bool:
+    """Allow fractional seconds from 1970 through most of 2286, excluding modern millisecond timestamps."""
+    return _finite(value) and 0 <= value < 10_000_000_000
+
+
+def window_name(name):
+    """Keep only displayable window identifiers. A path or free text is not a label."""
+    return name if name is not None and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name) else None
+
+
+def window_minutes(value):
+    """A damaged duration must not invalidate a usable quota or leak NaN/Infinity into JSON."""
+    return value if _finite(value) and value > 0 else None
+
+
 def _valid_reading(r) -> bool:
     return (isinstance(r, dict) and isinstance(r.get("window"), str)
-            and _finite(r.get("ts")) and _finite(r.get("used"))
-            and (r.get("resets_at") is None or _finite(r["resets_at"])))
+            and _unix_seconds(r.get("ts")) and _finite(r.get("used")) and r["used"] >= 0
+            and (r.get("resets_at") is None or _unix_seconds(r["resets_at"])))
 
 
 def _utilization(w) -> float | None:
     """A Claude window's utilization as a finite float, or None for a bad reading or reset (#1115, #1399)."""
-    if not isinstance(w, dict) or (w.get("resetsAt") is not None and not _finite(w["resetsAt"])):
+    if not isinstance(w, dict) or (w.get("resetsAt") is not None and not _unix_seconds(w["resetsAt"])):
         return None
     u = w.get("utilization")
     if u is None or isinstance(u, bool):
@@ -150,6 +166,8 @@ def claude_readings(p, days: float = 8, *, _source: _Source | None = None) -> li
         if not _valid_reading(r):
             return False
         if r["ts"] >= since:
+            if "window_minutes" in r:
+                r["window_minutes"] = window_minutes(r["window_minutes"])
             out.append(r)
         return True
 
@@ -200,39 +218,44 @@ def _sample_lines(f: Path):
             yield from (part[1:] if partial else part)
 
 
-def _tail_readings(f: Path, *, _source: _Source | None = None) -> list[dict]:
+def _codex_sample(e, out: list, *, token_only=False) -> bool:
+    """Append usable windows, returning False once for a damaged record (also used by the UI)."""
     from .usage import _ts
+    payload = e.get("payload") if isinstance(e, dict) else None
+    if not isinstance(payload, dict):
+        return False
+    rl = payload.get("rate_limits")
+    if rl is None:                     # token_count without a quota snapshot
+        return True
+    if not isinstance(rl, dict) or not isinstance(e.get("timestamp"), str):
+        return False
+    if token_only and payload.get("type") != "token_count":
+        return True
+    try:
+        t = _ts(e["timestamp"])
+    except (OverflowError, OSError):
+        return False
+    if not _unix_seconds(t):
+        return False
+    valid = True
+    for win in ("primary", "secondary"):
+        w = rl.get(win)
+        if w is None:                  # this plan may have only one window
+            continue
+        if (not isinstance(w, dict) or not _finite(w.get("used_percent"))
+                or w["used_percent"] < 0               # over 100 is real: the plan is overdrawn
+                or (w.get("resets_at") is not None and not _unix_seconds(w["resets_at"]))):
+            valid = False
+            continue
+        out.append({"ts": t, "agent": "codex", "window": win, "used": w["used_percent"] / 100,
+                    "resets_at": w.get("resets_at"), "window_minutes": window_minutes(w.get("window_minutes"))})
+    return valid
+
+
+def _tail_readings(f: Path, *, _source: _Source | None = None) -> list[dict]:
     out = []
-
-    def collect(e):
-        payload = e.get("payload") if isinstance(e, dict) else None
-        if not isinstance(payload, dict):
-            return False
-        rl = payload.get("rate_limits")
-        if rl is None:                     # token_count without a quota snapshot
-            return True
-        if not isinstance(rl, dict) or not isinstance(e.get("timestamp"), str):
-            return False
-        try:
-            t = _ts(e["timestamp"])
-        except (OverflowError, OSError):
-            return False
-        if t is None:
-            return False
-        valid = True
-        for win in ("primary", "secondary"):
-            w = rl.get(win)
-            if w is None:                  # this plan may have only one window
-                continue
-            if (not isinstance(w, dict) or not _finite(w.get("used_percent"))
-                    or (w.get("resets_at") is not None and not _finite(w["resets_at"]))):
-                valid = False
-                continue
-            out.append({"ts": t, "agent": "codex", "window": win, "used": w["used_percent"] / 100,
-                        "resets_at": w.get("resets_at"), "window_minutes": w.get("window_minutes")})
-        return valid
-
-    bad = collect_lines((line for line in _sample_lines(f) if '"rate_limits"' in line), collect)
+    bad = collect_lines((line for line in _sample_lines(f) if '"rate_limits"' in line),
+                        lambda e: _codex_sample(e, out))
     if _source is not None:
         _source.bad_lines = bad
     return out
@@ -405,6 +428,8 @@ def backfill(p) -> int:
                 evs.append(ev)
         if evs:
             ts = f.stat().st_mtime
+            if not _unix_seconds(ts):
+                continue
             for ev in evs:
                 info = ev.get("rate_limit_info") or {}
                 wins = info.get("unifiedWindows") if isinstance(info, dict) else None
@@ -710,4 +735,9 @@ def summary(p) -> str:
 
 
 def reset_text(ts) -> str:
-    return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(ts)) if ts else "Unknown reset time"
+    if _unix_seconds(ts) and ts:
+        try:
+            return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(ts))
+        except (OSError, OverflowError, ValueError):  # supported calendar ranges vary by platform
+            pass
+    return "Unknown reset time"
