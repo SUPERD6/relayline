@@ -475,7 +475,7 @@ class TestArchiveFailure(ArchiveEnv):
         unlink = os.unlink
 
         def locked(path, **kwargs):
-            if Path(path) == saved:
+            if Path(path).parent == saved.parent:
                 raise PermissionError("archive locked")
             return unlink(path, **kwargs)
 
@@ -528,6 +528,36 @@ class TestArchiveFailure(ArchiveEnv):
         assert original.read_bytes() == b"new live" and saved.read_bytes() == b"complete"
         original.rename(original.with_suffix(".aside"))
         assert archive.restore(self.p, "run")["restored"]
+
+    def test_live_replacement_during_archive_removal_after_copy(self):
+        self.check_replacement_at_removal(existing=False)
+
+    def test_live_replacement_during_archive_removal_after_match(self):
+        self.check_replacement_at_removal(existing=True)
+
+    def check_replacement_at_removal(self, existing):
+        original, saved = self.archived_transcript(b"saved")
+        replace, unlink = os.replace, os.unlink
+
+        def swap(op):
+            def raced(path, *args, **kwargs):
+                if Path(path) == saved:
+                    new = original.with_suffix(".new")
+                    new.write_bytes(b"changed")
+                    replace(new, original)
+                return op(path, *args, **kwargs)
+            return raced
+
+        if existing:
+            original.write_bytes(b"saved")
+        with (across_volumes(saved), mock.patch.object(os, "unlink", swap(unlink)),
+              mock.patch.object(os, "replace", swap(replace))):
+            result = archive.restore(self.p, "run")
+        assert result["failed"] and self.archived()[-1]["restore_failed"]
+        assert original.read_bytes() == b"changed" and saved.read_bytes() == b"saved"
+        original.rename(original.with_suffix(".aside"))
+        assert archive.restore(self.p, "run")["restored"]
+        assert original.read_bytes() == b"saved"
 
     def test_equal_live_copy_retains_a_distinct_backup_across_later_archives(self):
         original, saved = self.archived_transcript(b"first")
