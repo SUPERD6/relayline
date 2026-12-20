@@ -1,4 +1,4 @@
-"""#1471: Windows recovery copies, using only regular files in disposable repositories."""
+"""#1471: Windows recovery copies in disposable repositories. Link metadata is simulated without privileges."""
 import json
 import os
 import shutil
@@ -164,6 +164,51 @@ def test_read_only_copy_at_publication_conflict(env, monkeypatch, replacement):
             assert tmp.samefile(src)
 
 
+@pytest.mark.parametrize("result", ["ok", "earlier-link", "wrong-text"])
+def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result):
+    """Model symlinks with regular files for real file IDs and a table for their link text."""
+    repo, p = env
+    trash = _prepare(repo, p, False)
+    src, dst = repo / NAME, trash / NAME
+    links = {src: "relative-target"}
+    lstat, rename, readlink = os.lstat, os.rename, os.readlink
+
+    def link_stat(path, *args, **kwargs):
+        st = lstat(path, *args, **kwargs)
+        if path in links:
+            return SimpleNamespace(st_mode=stat.S_IFLNK, st_dev=st.st_dev, st_ino=st.st_ino)
+        return st
+
+    def copy_link(source, tmp, *, follow_symlinks):
+        assert source == src and not follow_symlinks
+        tmp.write_bytes(WORK)
+        links[tmp] = "different-target" if result == "wrong-text" else links[src]
+
+    def publish(tmp, target):
+        assert target == dst
+        if result == "earlier-link":
+            dst.write_bytes(b"earlier backup")
+            links[dst] = links[tmp]              # same text, different link, rename reports success
+            return
+        rename(tmp, target)
+        links[target] = links.pop(tmp)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "lstat", link_stat)
+        patch.setattr(os.path, "islink", lambda path: path in links)
+        patch.setattr(os, "readlink", lambda path: links[path] if path in links else readlink(path))
+        patch.setattr(shutil, "copy2", copy_link)
+        patch.setattr(os, "rename", publish)
+        out = workspace.undo(p, RID, apply=True)
+    if result == "ok":
+        assert out["backed_up"] == [NAME] and links[dst] == links[src] and src.read_bytes() == b"base"
+    else:
+        _unchanged(repo, False)
+        assert out["not_restored"] == [NAME] and "backed_up" not in out and out["moved_to"] is None
+        if result == "earlier-link":
+            assert dst.read_bytes() == b"earlier backup"
+
+
 @both
 def test_source_beyond_max_path(env, index_only):
     repo, p = env
@@ -267,7 +312,9 @@ def test_a_copy_arriving_at_publication_survives_and_only_that_file_stays(env, m
     assert dst.read_bytes() == b"earlier backup" and list(dst.parent.iterdir()) == [dst]
     _unchanged(repo, index_only)
     assert out["applied"] and out["not_restored"] == [NAME] and out["backed_up"] == ["mine.py"]
-    assert out["moved_to"] == str(trash) and NAME in out["warning"]
+    assert out["moved_to"] == str(trash) and NAME in out["warning"].partition("NOT put back")[2]
+    if index_only:
+        assert f"Kept in the git index: {NAME}" in out["warning"]
     assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
     assert (trash / "mine.py").read_bytes() == b"another edit"
     assert json.loads((p.runs / RID / "undone.json").read_text(encoding="utf-8"))["not_restored"] == [NAME]
