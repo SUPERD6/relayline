@@ -138,9 +138,11 @@ def interrupted_identity(record: dict, attempt: dict) -> dict | None:
     fields = {key: recorded_name(attempt.get(key)) for key in ("agent", "model", "effort")}
     if matched:
         # A contradictory launch record cannot fill in even the fields that happen to be blank.
-        planned = {key: recorded_name(current.get(key)) for key in fields}
-        if all(not value or not planned[key] or value == planned[key] for key, value in fields.items()):
-            return {key: value or planned[key] for key, value in fields.items()}
+        for key in (*fields, "vendor", "cli"):
+            saved, planned = recorded_name(attempt.get(key)), recorded_name(current.get(key))
+            if saved and planned and saved != planned:
+                return fields
+        return {key: value or recorded_name(current.get(key)) for key, value in fields.items()}
     return fields
 
 
@@ -345,7 +347,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         for k, v in (a.get("usage") or {}).items():
             u4[k] = u4.get(k, 0) + _count(v)
     slim["usage4"] = u4
-    elapsed = [a["seconds"] for a in atts if _is_finite_num(a.get("seconds"))]
+    elapsed = [a["seconds"] for a in atts if _is_finite_num(a.get("seconds"))
+               and not (a.get("recovered") and a.get("seconds_unknown") is True)]
     slim["seconds"] = round(sum(elapsed), 1)
     if len(elapsed) < len(atts):
         slim["seconds_unknown"] = len(atts) - len(elapsed)
