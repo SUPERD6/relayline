@@ -164,13 +164,14 @@ def test_read_only_copy_at_publication_conflict(env, monkeypatch, replacement):
             assert tmp.samefile(src)
 
 
-@pytest.mark.parametrize("result", ["ok", "earlier-link", "wrong-text"])
+@pytest.mark.parametrize("result", ["ok", "earlier-link", "wrong-text", "changed-at-publication"])
 def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result):
     """Model symlinks with regular files for real file IDs and a table for their link text."""
     repo, p = env
     trash = _prepare(repo, p, False)
     src, dst = repo / NAME, trash / NAME
     links = {src: "relative-target"}
+    published = []
     lstat, rename, readlink = os.lstat, os.rename, os.readlink
 
     def link_stat(path, *args, **kwargs):
@@ -186,12 +187,15 @@ def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result
 
     def publish(tmp, target):
         assert target == dst
+        published.append(links[tmp])
         if result == "earlier-link":
             dst.write_bytes(b"earlier backup")
             links[dst] = links[tmp]              # same text, different link, rename reports success
             return
         rename(tmp, target)
         links[target] = links.pop(tmp)
+        if result == "changed-at-publication":
+            links[target] = "different-target"
 
     with monkeypatch.context() as patch:
         patch.setattr(os, "lstat", link_stat)
@@ -207,6 +211,10 @@ def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result
         assert out["not_restored"] == [NAME] and "backed_up" not in out and out["moved_to"] is None
         if result == "earlier-link":
             assert dst.read_bytes() == b"earlier backup"
+        elif result == "wrong-text":
+            assert not published and not os.path.lexists(dst)
+        else:
+            assert published == [links[src]] and links[dst] != links[src]
 
 
 @both

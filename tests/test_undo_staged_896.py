@@ -180,6 +180,37 @@ def test_a_blocked_index_only_file_keeps_its_only_copy(env, existed):
     assert done["not_restored"] == [name] and "left_untracked" not in done
 
 
+@pytest.mark.parametrize("original", ["untracked", "new", "gitlink"])
+def test_a_directory_is_not_a_copy_of_a_staged_file(env, original):
+    """#1471: only a gitlink names a commit. An empty folder cannot replace a staged blob."""
+    repo, p, run_dir = env
+    name = "notes"
+    if original != "new":
+        write(repo / name, "untracked")
+    start(repo, run_dir)
+    write(repo / name, "only in the index")
+    git(repo, "add", "--", name)
+    (repo / name).unlink()
+    (repo / name).mkdir()
+    if original == "gitlink":
+        git(repo, "update-index", "--cacheinfo", f"160000,{git(repo, 'rev-parse', 'HEAD').strip()},{name}")
+    write(repo / "mine.py", "another edit")
+    end(repo, p, run_dir, [name, "mine.py"])
+
+    dry = undo(p, RID)
+    out = undo(p, RID, apply=True)
+    assert out["applied"] and read(repo / "mine.py") == "orig\n" and read(trash(repo) / "mine.py") == "another edit"
+    assert (repo / name).is_dir() and not list((repo / name).iterdir()) and dry["move_aside"] == []
+    done = json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))
+    if original == "gitlink":
+        assert name not in index(repo) and "not_restored" not in out and done["left_untracked"] == [name]
+    else:
+        assert name in index(repo) and git(repo, "show", f":0:{name}") == "only in the index"
+        assert "takes them out of the index" not in dry["warning"] and name in dry["warning"]
+        assert done["not_restored"] == out["not_restored"] == [name] and "left_untracked" not in done
+        assert f"Kept in the git index: {name}" in out["warning"]
+
+
 def test_the_page_sends_a_file_only_taken_out_of_the_index_to_the_terminal(env):
     repo, p, run_dir = env
     write(repo / "notes.txt", "mine\n")
@@ -396,7 +427,8 @@ def test_a_case_only_git_mv_whose_copy_fails_stays_as_it_is_in_the_index_too(env
 
 
 @pytest.mark.parametrize("unreadable", ["Mine.py", "mine.py"], ids=["new-name", "old-name"])
-def test_a_failed_inspection_after_pairing_keeps_both_spellings(env, monkeypatch, unreadable):
+@pytest.mark.parametrize("when", ["from-start", "first-only", "after-pairing"])
+def test_a_failed_inspection_keeps_both_spellings(env, monkeypatch, unreadable, when):
     from ccx import workspace
     repo, p, run_dir = env
     if not case_insensitive(repo):
@@ -413,9 +445,9 @@ def test_a_failed_inspection_after_pairing_keeps_both_spellings(env, monkeypatch
     same_files, lstat = workspace._same_files, os.lstat
     failed = []
 
-    def once(path, *args, **kwargs):
-        # Windows Path equality ignores case. Only the exact spelling fails, and only once.
-        if str(path) == str(repo / unreadable) and not failed:
+    def denied(path, *args, **kwargs):
+        # Windows Path equality ignores case. Fail only the exact spelling.
+        if str(path) == str(repo / unreadable) and (when == "from-start" or not failed):
             failed.append(unreadable)
             raise PermissionError("cannot inspect this spelling")
         return lstat(path, *args, **kwargs)
@@ -423,16 +455,19 @@ def test_a_failed_inspection_after_pairing_keeps_both_spellings(env, monkeypatch
     def pair(*args):
         pairs = same_files(*args)
         if pairs.get("Mine.py") == "mine.py":
-            patch.setattr(os, "lstat", once)
+            patch.setattr(os, "lstat", denied)
         return pairs
 
     with monkeypatch.context() as patch:
-        patch.setattr(workspace, "_same_files", pair)
+        if when != "after-pairing":
+            patch.setattr(os, "lstat", denied)
+        else:
+            patch.setattr(workspace, "_same_files", pair)
         out = undo(p, RID, apply=True)
-    assert failed == [unreadable] and out["aliases"] == {"Mine.py": "mine.py"}
     assert "Mine.py" in os.listdir(repo) and read(repo / "Mine.py") == "working"
     assert index(repo) == ["Mine.py", "later.txt", "other.txt"] and git(repo, "show", ":0:Mine.py") == "staged"
-    assert out["applied"] and sorted(out["not_restored"]) == ["Mine.py", "mine.py"]
+    assert failed and out.get("aliases") == {"Mine.py": "mine.py"}
+    assert out["applied"] and sorted(out["not_restored"]) == ["Mine.py", "mine.py"] and out["move_aside"] == ["new.txt"]
     assert "only that index entry goes" not in out["warning"]
     assert "also puts back into the git index" not in out["warning"]
     if os.name == "nt":
