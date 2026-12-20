@@ -3113,6 +3113,7 @@ class UI:
         self.chats: dict[str, dict] = {}           # separate nonce namespace for chat
         self.preparing = {"act": 0, "chat": 0}    # slots reserved by previews still being built
         self.boards: dict[str, tuple[Path, str]] = {}   # U2: project id -> (folder, name) of the boards shown
+        self.copy_targets: dict[tuple[str, str | None], tuple[Path, str | None]] = {}
         self.why_stopped = ""
         from .tokenflow import Flow
         self.flow = Flow(p)                       # B1: caches of the tokens page (children, parsed lead sessions)
@@ -3198,6 +3199,11 @@ class UI:
                             return self._send(404, b'{"error":"not found"}')
                     if path == "/api/agent-friendly":
                         return self._send(200, json.dumps(ui.agent_settings()).encode())
+                    if path.startswith("/api/copy-project/"):
+                        pid, sep, reply = path.removeprefix("/api/copy-project/").partition("/")
+                        if not _PID.fullmatch(pid) or (sep and not re.fullmatch(r"[1-9][0-9]{0,15}", reply)):
+                            return self._send(404, b'{"error":"not found"}')
+                        return self._send(200, json.dumps(ui.copy_project(pid, reply or None)).encode())
                     if path.startswith("/api/panel/"):
                         panel = path.removeprefix("/api/panel/")
                         if panel not in console.REGISTRY:
@@ -3896,6 +3902,45 @@ class UI:
 
     def remember_boards(self, data: dict) -> None:
         self.boards = {c["id"]: (Path(c["path"]), c["name"]) for c in data.get("conversations") or []}
+        # The task picker groups worktrees. Reply IDs belong to one particular board, never to the group.
+        targets = {(p["id"], None): (Path(p["path"]), None) for p in data.get("projects") or []}
+        for c in data.get("conversations") or []:
+            for msg in c["todos"]:
+                targets[c["id"], str(msg["id"])] = (self.boards[c["id"]][0], msg["key"])
+        self.copy_targets = targets
+
+    def copy_project(self, pid: str, reply: str | None) -> dict:
+        """Read-only check of a displayed target. No client path, draft, preview or person check."""
+        target = self.copy_targets.get((pid, reply))
+        if target is None:
+            return {}
+        root, thread = target
+        # --project pins the actual checkout for new tasks. Looking up a missing checkout's
+        # nearest project root could otherwise silently substitute its parent repository.
+        cwd = self.project if self.project and reply is None else root
+        try:
+            if not cwd.is_absolute() or not cwd.is_dir() or cwd.resolve(strict=True) != cwd:
+                return {}
+            out = {"id": pid, "path": str(root)}
+            if reply is not None:
+                # Without a local context, ccx reply in a linked worktree can resolve to its main board.
+                if not (root / ".ccx" / "context.md").is_file() and shown_root(str(root)) != root:
+                    return {}
+                board_file = _board_file(root)
+                if not board_file.is_file() or board_file.resolve(strict=True) != board_file:
+                    return {}
+                message_id = int(reply)
+                parent = next((m for m in board.entries(root) if m["id"] == message_id), None)
+                if not parent or str(parent.get("thread")) != thread:
+                    return {}
+                out["thread"] = thread
+            elif shown_project(cwd) != root:
+                return {}
+            elif cwd != root:
+                out["cwd"] = str(cwd)
+            return out
+        except (OSError, ValueError, RuntimeError):
+            return {}  # The page needs no filesystem error or details of another folder.
 
     def conv_root(self, pid: str) -> tuple[Path, str]:
         """The folder of a board the page shows (by project id): never a path the page sends."""

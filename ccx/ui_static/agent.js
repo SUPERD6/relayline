@@ -278,45 +278,90 @@
     return {action: t("af_ready")};
   }
 
-  // A draft stays on the page. Do not interpolate shell expansions or ambiguous quotes into a command.
-  function copyDraft(panel, input, folder, commands, select, why) {
-    add(panel, "p", t("af_not_you"));
-    if (why) add(panel, "small", why);
-    const box = add(panel, "div");
-    function update() {
-      box.replaceChildren();
-      const path = folder(), text = input.value;
-      if (!path || !text.trim()) return;
-      // A backslash in a POSIX name is literal. Only drive and UNC paths have Windows separators.
-      const cwd = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path) ? path.replaceAll("\\", "/") : path;
-      if ([cwd, text].some(s => /["“”„$!`%\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s)) || text === "-") {
-        add(box, "p", t("af_manual"));
-        return;
-      }
-      for (const cmd of commands(' --cwd "' + cwd + '"')) add(box, "pre", cmd + ' -- "' + text + '"');
+  // Do not interpolate shell expansions or ambiguous quotes into a command.
+  function copyDraft(box, path, text, commands) {
+    // A backslash in a POSIX name is literal. Only drive and UNC paths have Windows separators.
+    const cwd = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path) ? path.replaceAll("\\", "/") : path;
+    if ([cwd, text].some(s => /["“”„$!`%\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s)) || text === "-") {
+      add(box, "p", t("af_manual"));
+      return;
     }
-    input.oninput = update;
-    if (select) select.onchange = update;
-    update();
+    for (const cmd of commands(' --cwd "' + cwd + '"')) add(box, "pre", cmd + ' -- "' + text + '"');
   }
 
+  // Only IDs go to the server, after a pause in typing. An edit or a refresh retires the old
+  // check immediately, even if the user switches back to the same project and text.
+  const copyChecks = new Set();
+  function watchDraft(panel, input, selected, commands, select, msg) {
+    add(panel, "p", t("af_not_you"));
+    if (unavailableWhy) add(panel, "small", unavailableWhy);
+    const box = add(panel, "div");
+    box.setAttribute("role", "status");
+    let timer, version = 0;
+    function update(check = true) {
+      const current = ++version;
+      clearTimeout(timer);
+      box.replaceChildren();
+      const pr = selected(), text = input.value;
+      if (!text.trim() || !check || document.hidden) return;
+      if (!pr?.path || !/^p[0-9a-f]{10}$/.test(pr.id) || !copyChecks.has(update)) {
+        add(box, "p", t("af_copy_unavailable"));
+        return;
+      }
+      box.textContent = t("af_checking");
+      timer = setTimeout(async () => {
+        const url = "/api/copy-project/" + pr.id + (msg ? "/" + msg.id : "");
+        const result = await api(url).catch(() => null);
+        if (current !== version || !box.isConnected || document.hidden || input.value !== text ||
+            selected() !== pr || input.closest("[hidden]") || !input.getClientRects().length) return;
+        box.replaceChildren();
+        const path = result?.cwd ?? result?.path;
+        if (result?.id !== pr.id || result.path !== pr.path || typeof path !== "string" || !path ||
+            (msg && result.thread !== msg.key)) {
+          add(box, "p", t("af_copy_unavailable"));
+          return;
+        }
+        copyDraft(box, path, text, commands);
+      }, 180);
+    }
+    copyChecks.add(update);
+    input.onfocus = input.oninput = () => update();
+    if (select) select.onchange = select.oninput = () => update();
+    update();
+  }
+  function checkDrafts(check = true) {
+    for (const update of copyChecks) update(check);
+  }
+  document.addEventListener("visibilitychange", () => checkDrafts(!document.hidden));
+  window.addEventListener("pagehide", () => checkDrafts(false));
+  window.addEventListener("pageshow", () => checkDrafts());
+  window.addEventListener("focus", () => checkDrafts());
+
   function compose(data) {
-    const panel = $("compose"), old = $("project")?.value, draft = $("draft")?.value || "";
+    const panel = $("compose"), old = $("project"), draft = $("draft")?.value || "";
     try {
       panel.replaceChildren();
       const projects = data.projects;
-      if (!projects.length) { add(panel, "p", t("af_empty")); return; }
+      if (!projects.length && !(copyOnly && draft)) { add(panel, "p", t("af_empty")); return; }
       const select = add(add(panel, "label", t("runs_project")), "select");
       select.id = "project";
-      for (const pr of projects) add(select, "option", pr.name + " · " + pr.path).value = pr.id;
-      if (old) select.value = old;
+      for (const pr of projects) {
+        const option = add(select, "option", pr.name + " · " + pr.path);
+        option.value = pr.id;
+        option.dataset.path = pr.path;
+      }
+      if (copyOnly && old) {
+        const previous = old.selectedOptions[0];
+        select.selectedIndex = projects.findIndex(pr => pr.id === previous?.value && pr.path === previous.dataset.path);
+      } else if (old?.value) select.value = old.value;
       const input = add(add(panel, "label", t("af_task")), "textarea");
       input.id = "draft";
       input.rows = 2;
       input.value = draft;
       if (copyOnly) {
-        return copyDraft(panel, input, () => projects.find(p => p.id === select.value)?.path,
-          cwd => ["codex", "claude"].map(agent => "ccx run --to " + agent + " --mode read" + cwd), select, unavailableWhy);
+        return watchDraft(panel, input, () => projects.find(pr => pr.id === select.value &&
+            pr.path === select.selectedOptions[0]?.dataset.path),
+          cwd => ["codex", "claude"].map(agent => "ccx run --to " + agent + " --mode read" + cwd), select);
       }
       for (const agent of ["codex", "claude"]) {
         const label = t("af_" + agent);
@@ -374,6 +419,38 @@
   const pieceTag = p => p.run_id || short(p.title || p.id);   // runs often share a title; the run ID does not
   const taskTitle = (pr, task) => [pr.name, task.folder, task.title || task.id].filter(Boolean).join(" · ");
 
+  // A refresh can remove a board altogether. Keep its unsent text with the original question,
+  // never in a different project's reply box, even when the message numbers coincide.
+  const replyDrafts = new Map();
+  function renderReply(box, conv, msg, present) {
+    const row = add(box, "article");
+    add(row, "strong", [conv.name, msg.from, msg.id].join(" · "));
+    add(row, "p", msg.text);
+    const input = add(add(row, "label", t("af_answer", {id: msg.id})), "textarea");
+    if (replyCopyOnly) {
+      const key = JSON.stringify([conv.id, conv.path, msg.key, msg.id, msg.kind, msg.from, msg.ts, msg.text]);
+      input.value = replyDrafts.get(key)?.input.value || "";
+      replyDrafts.set(key, {input, conv, msg});
+      if (present && Number.isSafeInteger(msg.id) && msg.id > 0) {
+        watchDraft(row, input, () => conv, cwd => ["ccx reply" + cwd + " " + msg.id], null, msg);
+      } else {
+        add(row, "p", copyReason(unavailableWhy));
+        add(row, "p", t("af_copy_unavailable"));
+      }
+      return;
+    }
+    const label = t("af_reply", {n: ++action, id: msg.id});
+    button(row, label, () => prepare("say", {project: conv.id, thread: msg.key,
+      reply_to: msg.id, text: input.value}, label), {preview: true});
+  }
+  function keepReplies(box) {
+    for (const [key, {input, conv, msg}] of replyDrafts) {
+      if (input.isConnected) continue;
+      if (input.value) renderReply(box, conv, msg, false);
+      else replyDrafts.delete(key);
+    }
+  }
+
   function renderDecisions(data) {
     const box = $("decisions");
     try {
@@ -388,24 +465,11 @@
         actions(row, p.act.buttons, {project: pr.id, task: task.id, piece: p.id}, "a", pieceTag(p));
       });
       for (const conv of data.conversations) {
-        for (const msg of conv.todos) {
-          const row = add(box, "article");
-          add(row, "strong", [conv.name, msg.from, msg.id].join(" · "));
-          add(row, "p", msg.text);
-          const input = add(add(row, "label", t("af_answer", {id: msg.id})), "textarea");
-          if (replyCopyOnly) {
-            if (Number.isSafeInteger(msg.id)) copyDraft(row, input, () => conv.path,
-              cwd => ["ccx reply" + cwd + " " + msg.id], null, unavailableWhy);
-            else add(row, "p", copyReason(unavailableWhy));
-            continue;
-          }
-          const label = t("af_reply", {n: ++action, id: msg.id});
-          button(row, label, () => prepare("say", {project: conv.id, thread: msg.key,
-            reply_to: msg.id, text: input.value}, label), {preview: true});
-        }
+        for (const msg of conv.todos) renderReply(box, conv, msg, true);
       }
-      if (!box.childElementCount) add(box, "p", t("af_clear"));
     } catch (_) { unavailable(box); }
+    keepReplies(box);
+    if (!box.childElementCount) add(box, "p", t("af_clear"));
   }
 
   function renderTasks(data) {
@@ -486,14 +550,21 @@
     renderBudget(data);
     renderProgress(data);
   }
+  let loadVersion = 0;
   async function load() {
+    const current = ++loadVersion;
+    checkDrafts(false);
+    copyChecks.clear();
     let data;
     try { data = await api("/api/data"); }
     catch (err) {
+      if (current !== loadVersion) return;
       PARTS.forEach(id => unavailable($(id)));
+      if (copyOnly) $("draft")?.oninput?.();
+      if (replyCopyOnly) keepReplies($("decisions"));
       throw err;
     }
-    render(data);
+    if (current === loadVersion) render(data);
   }
 
   function mode(enabled) {

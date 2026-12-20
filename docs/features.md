@@ -19,6 +19,10 @@ with `ccx config set`, or leave it unset to follow the browser.
 The top shows pending decisions, recent independent reviews and each capped queue's remaining budget.
 Select a project and describe a read-only task to see commands for Codex and Claude.
 While [person checks](grants.md#dashboard) are unavailable, sensitive actions are copy-only and budgets cannot increase.
+For a new task or board reply, the page checks the project folder with the local server before showing commands.
+The check sends only the project ID and, for a reply, the message number. If the folder or reply target cannot be
+confirmed, the draft stays on the open page without a command. Check the folder again in the terminal before
+running a copied command. It can change after the page checks it.
 Check the preview before confirming an allowed action. The receipt stays in place until the next action.
 Choose **Refresh tasks and progress** at the bottom to update the cards and discard the preview.
 The page never moves tasks automatically. A part whose data cannot be read says so on its own; the other parts
