@@ -193,6 +193,10 @@ Only the GitHub source uses the network. For this project's GitHub.com origin (o
 four-second timeout. Only `--all` and `--json` show merged PRs. Among open PRs, failing CI goes to
 **Stuck or failed**. Ready PRs with passing CI or no checks (`facts.ci: "none"`) go to **Delivered,
 awaiting acceptance**. Other drafts and PRs with pending checks go to **Running**.
+If completed checks include a cancellation and no failure, `facts.ci` is `cancelled`.
+Open PRs with this result appear under **Stuck or failed**, with cancellations counted separately.
+A successful check with the same name may belong to another workflow. Check the runs before accepting.
+A failure takes priority over a cancellation, and an unfinished check keeps the result pending if none failed.
 
 `ccx now` uses the first fetch URL declared directly in the repository's Git config for `origin`
 or the sole remote. It reads the common config for linked worktrees. An empty `url` on the selected remote
