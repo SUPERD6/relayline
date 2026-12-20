@@ -10,6 +10,7 @@
   and matching files leave the original as a `.bak` for recovery and late writes. If a backup move has an uncertain
   outcome, check the reported path for the original. Ordinary moves leave no backup.
   Restore retries leave later archives in place. The audit excludes deferred archives.
+  A move is confirmed only after the destination can be opened for reading.
   Empty retries in old logs preserve pending restores.
   DSH retries follow the session across runs, regardless of order. A missing workspace or invalid session list
   leaves failed operations retryable. A failed Codex archive retry preserves a pending restore (#1397).

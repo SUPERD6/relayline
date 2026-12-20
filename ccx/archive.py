@@ -534,6 +534,33 @@ def _put_back_transcript(backup: Path, src: Path) -> str:
     return f"Source back at {src}."
 
 
+def _check_move(src: Path, dst: Path, expected: _Stamp) -> None:
+    """A rename can succeed even though the receiving directory denies read access."""
+    if _transcript_stamp(dst)[:2] != expected[:2]:
+        raise OSError("destination changed during move")
+    with dst.open("rb", buffering=0) as f:
+        current = os.fstat(f.fileno())
+        if (current.st_dev, current.st_ino) != expected[:2]:
+            raise OSError("destination changed during move")
+        f.read(1)
+    try:
+        src.lstat()
+    except FileNotFoundError:
+        return
+    raise OSError(f"a new file appeared at {src}")
+
+
+def _recover_move(original: Path, src: Path, source: _Stamp) -> str:
+    """Keep late appends but never put an unrelated replacement back at the source."""
+    try:
+        if not source[1] or _transcript_stamp(original)[:2] != source[:2]:
+            raise OSError("cannot verify the moved file")
+    except OSError as e:
+        return (f"Could not put {original} back at {src}: {e}. "
+                "Check both files and put the original back before retrying.")
+    return _put_back_transcript(original, src)
+
+
 def _move_transcript(src: Path, dst: Path, *, restore: bool) -> tuple[bool, str]:
     """Archive and restore both refuse conflicting files, even if one appears during the move."""
     retry = "--restore" if restore else "--apply"
@@ -552,13 +579,19 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool) -> tuple[bool, str]
             dst.parent.mkdir(parents=True, exist_ok=True)
             try:
                 linked = _publish_new(src, dst)
-                if not linked:
-                    return True, moved
             except FileExistsError:
                 raise
             except OSError:
                 linked = False
                 target = _copy_transcript(src, dst, source)
+            else:
+                if not linked:
+                    try:
+                        _check_move(src, dst, source)
+                    except OSError as e:
+                        recovery = _recover_move(dst, src, source)
+                        return False, f"failed: {e}. {recovery} Check {dst} and retry {retry}"
+                    return True, moved
 
         def unchanged(path: Path) -> bool:
             if linked:  # appends are safe while both names still identify the original file
@@ -570,6 +603,7 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool) -> tuple[bool, str]
         # Move the source aside until we know neither file changed during the rename.
         backup = _retain_transcript(src)
         try:
+            _check_move(src, dst, source if linked else target)
             if not unchanged(backup):
                 raise OSError("transcript changed during move")
             # A different process can replace dst after any check. A fallback link can then be
@@ -577,7 +611,7 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool) -> tuple[bool, str]
             action = f"already at {dst}, not overwritten" if restore and existing else moved
             return True, f"{action}. Kept the original at {backup}. Check it for later writes"
         except OSError as e:
-            recovery = _put_back_transcript(backup, src)
+            recovery = _recover_move(backup, src, source)
             return False, f"failed: {e}. {recovery} Check {dst} and retry {retry}"
     except FileExistsError:
         return False, conflict

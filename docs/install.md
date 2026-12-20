@@ -306,7 +306,7 @@ ccx archive --apply                   # archive them or retry failed archives
                                       # Claude archives and restores normally move the same file without a lasting backup.
                                       # On Linux and macOS, ccx prefers exclusive rename and can fall back to a hard link.
                                       # If neither operation can safely publish the file, ccx stops and keeps the source.
-                                      # Copies (including across volumes) are checked before the session name appears.
+                                      # Copies are checked before publication. After a move, ccx checks it can read the file.
 ccx archive --restore <run>           # retry a partial restore with the same run. Sessions archived later stay archived.
                                       # While a restore needs a retry, startup protects all sessions in that request.
                                       # It can still retry unrelated sessions in a run that shares a protected session.
