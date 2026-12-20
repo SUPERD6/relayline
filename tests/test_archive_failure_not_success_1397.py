@@ -1,8 +1,10 @@
 """Failed archive/restore operations remain retryable, including within one run (#1397)."""
+import ctypes
 import errno
 import json
 import os
 import shutil
+import sys
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from unittest import mock
@@ -51,6 +53,37 @@ def across_volumes(saved):
     with (mock.patch.object(os, "rename", cross_device(os.rename)),
           mock.patch.object(os, "link", cross_device(os.link))):
         yield
+
+
+@contextmanager
+def no_hard_links(platform):
+    """Use the host's exclusive rename on Linux/macOS. Emulate those libc calls on Windows."""
+    with (mock.patch.object(archive, "os", PosixFiles()),
+          mock.patch.object(os, "link", side_effect=OSError(errno.EOPNOTSUPP, "no links"))):
+        if os.name != "nt":
+            assert platform == sys.platform
+            yield
+            return
+
+        def rename(*args):
+            if platform == "darwin":
+                src, dst, flag = args
+                assert flag == 4  # RENAME_EXCL
+            else:
+                cwd1, src, cwd2, dst, flag = args
+                assert cwd1 == cwd2 == -100 and flag == 1  # AT_FDCWD, RENAME_NOREPLACE
+            try:
+                os.rename(os.fsdecode(src), os.fsdecode(dst))  # already exclusive on Windows
+            except OSError as e:
+                ctypes.set_errno(e.errno)
+                return -1
+            return 0
+
+        name = "renamex_np" if platform == "darwin" else "renameat2"
+        libc = mock.Mock(spec=[name])
+        getattr(libc, name).side_effect = rename
+        with mock.patch.object(sys, "platform", platform), mock.patch.object(ctypes, "CDLL", return_value=libc):
+            yield
 
 
 @contextmanager
@@ -203,6 +236,62 @@ class TestArchiveFailure(ArchiveEnv):
             restored = archive.restore(self.p, "mixed")
         assert [s["session"] for s in restored["restored"]] == ["y"]
         assert self.codex_calls("unarchive") == ["x"] and live.read_bytes() == b"full"
+
+    def test_startup_archives_a_continuation_with_an_archived_sibling(self):
+        self.candidate("mixed", "x", "y")
+        with mock.patch.dict(os.environ, self.env):
+            assert archive.archive(self.p, ["mixed"], apply=True)["archived"] == 1
+            sessionguard.start(self.p, {"session_id": "x", "to": "codex"}, lambda: self.candidate("next", "x"))
+            assert self.codex_calls("unarchive") == ["x"]
+            assert archive.auto(self.p) == 1
+            assert archive.auto(self.p) == 0
+            assert self.codex_calls("archive") == ["x", "y", "x"]
+            assert archive.archived_ids(self.p) == {"mixed", "next"}
+            assert [s["session"] for s in archive.restore(self.p, "mixed")["restored"]] == ["y"]
+            assert archive.bring_back(self.p, "x")["run_id"] == "next"
+
+    def test_startup_releases_only_completed_resume_retries(self):
+        self.candidate("mixed", "x", "y", "z")
+        with mock.patch.dict(os.environ, self.env):
+            assert archive.archive(self.p, ["mixed"], apply=True)["archived"] == 1
+            with mock.patch.dict(os.environ, self.no_cli):
+                for sid in ("x", "y"):
+                    assert archive.bring_back(self.p, sid)["failed"]
+            self.candidate("next-x", "x")
+            self.candidate("next-y", "y")
+            assert archive.bring_back(self.p, "x")["restored"]
+            assert archive.auto(self.p) == 1
+            assert self.codex_calls("archive") == ["x", "y", "z", "x"]
+            assert archive.bring_back(self.p, "y")["restored"]
+            assert archive.auto(self.p) == 1
+            assert self.codex_calls("archive") == ["x", "y", "z", "x", "y"]
+
+    def test_pending_full_restore_still_protects_a_successful_single_retry(self):
+        self.candidate("mixed", "x", "y")
+        with mock.patch.dict(os.environ, self.env):
+            assert archive.archive(self.p, ["mixed"], apply=True)["archived"] == 1
+            with mock.patch.dict(os.environ, self.no_cli):
+                assert len(archive.restore(self.p, "mixed")["failed"]) == 2
+            self.candidate("next", "x")
+            assert archive.bring_back(self.p, "x")["restored"]
+            assert archive.auto(self.p) == 0
+            assert self.codex_calls("archive") == ["x", "y"]
+            assert archive.bring_back(self.p, "y")["restored"]
+            assert archive.auto(self.p) == 2
+            assert self.codex_calls("archive") == ["x", "y", "x", "y"]
+
+    def test_rearchiving_a_shared_session_does_not_reopen_a_completed_restore(self):
+        self.candidate("mixed", "x", "y")
+        self.candidate("shared", "y")
+        with mock.patch.dict(os.environ, self.env):
+            assert archive.archive(self.p, ["mixed", "shared"], apply=True)["archived"] == 2
+            with mock.patch.dict(os.environ, {"FAIL_SESSION": "y"}):
+                assert archive.restore(self.p, "mixed")["failed"]
+            assert archive.restore(self.p, "shared")["restored"]
+            assert archive.archive(self.p, ["shared"], apply=True)["archived"] == 1
+            self.candidate("next", "x")
+            assert archive.auto(self.p) == 1
+            assert self.codex_calls("archive") == ["x", "y", "y", "x"]
 
     def test_missing_archived_transcript_is_not_restored(self):
         self.candidate("run", "sid", agent="claude")
@@ -760,16 +849,16 @@ class TestArchiveFailure(ArchiveEnv):
             assert archive.restore(self.p, "run")["restored"]
         assert original.read_bytes() == b"old" and not saved.exists()
 
-    def test_restore_retries_only_the_failed_archive_unlink(self):
+    def test_restore_retries_only_the_failed_archive_retirement(self):
         original, saved = self.archived_transcript(b"complete")
-        unlink = os.unlink
+        replace = os.replace
 
-        def locked(path, **kwargs):
-            if Path(path).parent == saved.parent:
+        def locked(src, dst):
+            if Path(src) == saved:
                 raise PermissionError("archive locked")
-            return unlink(path, **kwargs)
+            return replace(src, dst)
 
-        with across_volumes(saved), mock.patch.object(os, "unlink", locked):
+        with across_volumes(saved), mock.patch.object(os, "replace", locked):
             assert archive.restore(self.p, "run")["failed"]
         assert original.read_bytes() == saved.read_bytes() == b"complete"
         assert self.archived()[-1]["restore_failed"]
@@ -778,6 +867,8 @@ class TestArchiveFailure(ArchiveEnv):
         assert result["restored"] and not result["failed"]
         assert self.archived()[-1]["restored"] and original.read_bytes() == b"complete"
         assert not saved.exists()
+        [backup] = saved.parent.glob("*.bak")
+        assert backup.read_bytes() == b"complete" and str(backup) in result["restored"][0]["action"]
 
     def test_live_replacement_after_a_byte_match_keeps_the_archive_retryable(self):
         original, saved = self.archived_transcript(b"complete")
@@ -825,6 +916,27 @@ class TestArchiveFailure(ArchiveEnv):
     def test_live_replacement_during_archive_removal_after_match(self):
         self.check_replacement_at_removal(existing=True)
 
+    def test_rollback_keeps_the_backup_if_both_names_have_been_reused(self):
+        live, saved = self.archived_transcript(b"complete")
+        replace = os.replace
+
+        def race(src, dst):
+            replace(src, dst)
+            if Path(src) == saved:
+                saved.write_bytes(b"another archive")
+                live.write_bytes(b"another live file")
+
+        with across_volumes(saved), mock.patch.object(os, "replace", race):
+            result = archive.restore(self.p, "run")
+        [backup] = saved.parent.glob("*.bak")
+        assert backup.read_bytes() == b"complete" and str(backup) in result["failed"][0]["action"]
+        assert saved.read_bytes() == b"another archive" and live.read_bytes() == b"another live file"
+        assert self.archived()[-1]["restore_failed"]
+        saved.rename(saved.with_suffix(".aside"))
+        live.rename(live.with_suffix(".aside"))
+        backup.rename(saved)
+        assert archive.restore(self.p, "run")["restored"] and live.read_bytes() == b"complete"
+
     def check_replacement_at_removal(self, existing):
         original, saved = self.archived_transcript(b"saved")
         replace, unlink = os.replace, os.unlink
@@ -863,8 +975,7 @@ class TestArchiveFailure(ArchiveEnv):
             assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
         # Ordinary restores and re-archives must neither rotate those backups away nor create more.
         for _ in range(2):
-            with across_volumes(saved):
-                assert archive.restore(self.p, "run")["restored"]
+            assert archive.restore(self.p, "run")["restored"]
             assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
         assert saved.read_bytes() == b"second"
         assert {p: p.read_bytes() for p in saved.parent.iterdir() if p != saved} == backups
@@ -887,6 +998,36 @@ class TestArchiveFailure(ArchiveEnv):
         assert original.read_text(encoding="utf-8") == "the whole conversation\n"
         self.go("archive", "run", "--apply", code=0)
         assert saved.read_text(encoding="utf-8") == "the whole conversation\n"
+
+    def test_short_copy_without_an_error_is_never_published_in_either_direction(self):
+        live, saved = self.archived_transcript(b"complete")
+
+        def short_copy(src, tmp):
+            Path(tmp).write_bytes(b"compl")
+
+        for src, dst in ((saved, live), (live, saved)):
+            with across_volumes(src), mock.patch.object(shutil, "copy2", short_copy):
+                result = (archive.restore(self.p, "run") if src == saved
+                          else archive.archive(self.p, ["run"], apply=True))
+            assert result["failed"] and src.read_bytes() == b"complete" and not dst.exists()
+            if src == saved:
+                assert archive.restore(self.p, "run")["restored"]
+            else:
+                assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
+
+    def test_copy_changed_before_publication_leaves_the_live_name_free_for_retry(self):
+        live, saved = self.archived_transcript(b"before")
+        copy = shutil.copy2
+
+        def append(src, tmp):
+            copy(src, tmp)
+            with Path(src).open("ab") as f:
+                f.write(b"-after")
+
+        with across_volumes(saved), mock.patch.object(shutil, "copy2", append):
+            result = archive.restore(self.p, "run")
+        assert result["failed"] and not live.exists() and saved.read_bytes() == b"before-after"
+        assert archive.restore(self.p, "run")["restored"] and live.read_bytes() == b"before-after"
 
     def test_archive_refuses_a_different_copy_before_removing_the_live_file(self):
         self.candidate("run", "sid", agent="claude")
@@ -958,6 +1099,75 @@ class TestArchiveFailure(ArchiveEnv):
     def test_posix_cross_volume_keeps_the_writers_copy(self):
         self.check_posix_writer_backup(existing=False)
 
+    def test_copy_restore_preserves_the_writers_file_after_the_last_check(self):
+        live, saved = self.archived_transcript(b"before")
+        link = os.link
+
+        def deny_source(src, dst, **kwargs):
+            if Path(src) == saved:
+                raise PermissionError(errno.EPERM, "cannot link original")
+            return link(src, dst, **kwargs)
+
+        # Source link denied, private sibling link allowed, no native exclusive rename.
+        with (posix_writer(saved) as append, mock.patch.object(os, "link", deny_source),
+              mock.patch.object(ctypes, "CDLL", side_effect=OSError("no exclusive rename"))):
+            result = archive.bring_back(self.p, "sid", agent="claude")
+            assert result["restored"] and not saved.exists()
+            append(b"-after")
+        [backup] = saved.parent.glob("*.bak")
+        assert backup.read_bytes() == b"before-after" and live.read_bytes() == b"before"
+        assert str(backup) in result["restored"][0]["action"]
+        assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
+        assert backup.read_bytes() == b"before-after"
+
+    def test_cross_volume_restore_keeps_the_archive_for_late_writes(self):
+        live, saved = self.archived_transcript(b"before")
+        original = saved.stat()
+        with across_volumes(saved):
+            result = archive.restore(self.p, "run")
+        assert result["restored"] and not saved.exists() and live.read_bytes() == b"before"
+        [backup] = saved.parent.glob("*.bak")
+        assert os.path.samestat(original, backup.stat()) and str(backup) in result["restored"][0]["action"]
+
+    def test_no_hard_links_same_volume_exclusive_move_in_both_directions(self):
+        live, saved = self.archived_transcript(b"complete")
+        first = saved.stat()
+        for platform in (("linux", "darwin") if os.name == "nt" else (sys.platform,)):
+            with self.subTest(platform=platform), no_hard_links(platform):
+                assert archive.restore(self.p, "run")["restored"]
+                assert os.path.samestat(first, live.stat()) and not saved.exists()
+                assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
+                assert os.path.samestat(first, saved.stat()) and not live.exists()
+                assert not list(self.home_claude.rglob("*.bak"))
+
+    def test_no_hard_links_cross_volume_publishes_only_a_complete_copy_and_never_clobbers(self):
+        live, saved = self.archived_transcript(b"complete")
+        copy = shutil.copy2
+
+        def race(src, tmp):
+            copy(src, tmp)
+            live.write_bytes(b"newer")
+
+        with no_hard_links("linux" if os.name == "nt" else sys.platform), across_volumes(saved):
+            with mock.patch.object(shutil, "copy2", race):
+                assert archive.restore(self.p, "run")["failed"]
+            assert live.read_bytes() == b"newer" and saved.read_bytes() == b"complete"
+            live.rename(live.with_suffix(".aside"))
+            assert archive.restore(self.p, "run")["restored"]
+        assert live.read_bytes() == b"complete" and not saved.exists()
+        [backup] = saved.parent.glob("*.bak")
+        assert backup.read_bytes() == b"complete"
+
+    def test_no_exclusive_publication_leaves_the_source_retryable(self):
+        live, saved = self.archived_transcript(b"complete")
+        with (mock.patch.object(archive, "os", PosixFiles()),
+              mock.patch.object(os, "link", side_effect=OSError(errno.EOPNOTSUPP, "no links")),
+              mock.patch.object(ctypes, "CDLL", side_effect=OSError("no exclusive rename"))):
+            result = archive.restore(self.p, "run")
+        assert result["failed"] and not live.exists() and saved.read_bytes() == b"complete"
+        assert "--restore" in result["failed"][0]["action"]
+        assert archive.restore(self.p, "run")["restored"] and live.read_bytes() == b"complete"
+
     def test_posix_equal_but_independent_archive_keeps_the_writers_copy(self):
         self.check_posix_writer_backup(existing=True)
 
@@ -994,6 +1204,25 @@ class TestArchiveFailure(ArchiveEnv):
             assert not archive.archived_ids(self.p) and live.samefile(saved)
             assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
         assert not live.exists() and saved.read_bytes() == b"before-after"
+
+    def test_unlink_failure_during_linked_restore_is_retryable(self):
+        live, saved = self.archived_transcript(b"complete")
+        unlink = os.unlink
+        denied = []
+
+        def locked(path, **kwargs):
+            if not denied and Path(path).parent == saved.parent:
+                denied.append(path)
+                raise PermissionError("archive locked")
+            return unlink(path, **kwargs)
+
+        with mock.patch.object(archive, "os", PosixFiles()):
+            with mock.patch.object(os, "unlink", locked):
+                assert archive.restore(self.p, "run")["failed"]
+            assert live.samefile(saved) and live.read_bytes() == b"complete"
+            assert archive.restore(self.p, "run")["restored"]
+        assert live.read_bytes() == b"complete" and not saved.exists()
+        assert not list(saved.parent.glob("*.bak"))
 
     def test_archive_retries_only_the_source_removal_when_the_copy_already_matches(self):
         self.candidate("run", "sid", agent="claude")
