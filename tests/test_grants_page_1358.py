@@ -766,6 +766,58 @@ def test_browser_receipts_and_unavailable_reason(page, tmp_path, lang):
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 @pytest.mark.parametrize("lang", ["zh", "en"])
+def test_browser_requires_a_complete_success_receipt(page, tmp_path, lang):
+    srv, _, check = page
+    config.set_setting(srv.p, "ui.lang", lang)
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "incomplete")
+    try:
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#decisions button') && !refresh.disabled")
+        browser.evaluate("""const send = window.fetch;
+          window.fetch = (url, opts) => url.endsWith('/act/run')
+            ? Promise.resolve(new Response(JSON.stringify({ok: true, error: ''})))
+            : send(url, opts);
+          document.querySelector('#decisions button').click()""")
+        browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
+        assert browser.evaluate("!!preview.querySelector('pre')")
+        browser.evaluate("preview.querySelector('button').click()")
+        browser.wait_for("!refresh.disabled")
+        assert browser.evaluate("receipt.textContent") == agent_words()[lang]["af_outcome_unknown"]
+        assert not browser.evaluate("!!preview.querySelector('pre, button')")
+        assert not check.calls
+    finally:
+        browser.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_expired_ordinary_chat_preview_is_removed_too(page, tmp_path):
+    srv, _, check = page
+    config.set_setting(srv.p, "ui.lang", "en")
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "ordinary")
+    try:
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#compose button') && !refresh.disabled")
+        config.set_setting(srv.p, "ui.agent_friendly", "off")
+        browser.evaluate("""document.querySelector('#draft').value = 'inspect alpha';
+          document.querySelector('#compose button').click()""")
+        browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
+        with srv.lock:
+            job, = srv.chats.values()
+            assert job["gid"] is None
+            job["until"] = 0
+        with mock.patch.object(ui, "execute_chat") as execute:
+            browser.evaluate("preview.querySelector('button').click()")
+            browser.wait_for("!refresh.disabled")
+            assert agent_words()["en"]["af_err_expired"] in browser.evaluate("receipt.textContent")
+            assert not browser.evaluate("!!preview.querySelector('pre, button')")
+            execute.assert_not_called()
+        assert not check.calls
+    finally:
+        browser.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("lang", ["zh", "en"])
 def test_browser_distinguishes_ledger_error_from_cancelled_check(page, tmp_path, lang):
     srv, _, check = page
     config.set_setting(srv.p, "ui.lang", lang)
