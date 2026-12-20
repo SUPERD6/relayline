@@ -74,7 +74,11 @@ class _ArchiveState:
         self.attempted = set()
         self.legacy_failures = {}
         self.unsure = set()      # Codex sessions whose unarchive failed: it also fails when already brought back by hand
+        self.problems = {}       # a failed file check applies to this whole batch
         for e in _entries(p):
+            if isinstance(e, dict) and "run_id" not in e:
+                self._remember_files(e.get("observed_file_ids"))
+                continue
             if not isinstance(e, dict) or not isinstance(e.get("run_id"), str):
                 continue
             rid = e["run_id"]
@@ -120,17 +124,35 @@ class _ArchiveState:
                 recorded = {(agent, sid) for agent, sid, _ in sessions}
                 self.attempted.update(recorded)
                 # A reuse can fail after observing the original, even when this row has no successes.
-                identities = e.get("file_ids")
-                if isinstance(identities, list):
-                    for row in identities:
-                        if (isinstance(row, list) and len(row) == 4 and all(isinstance(x, str) for x in row[:2])
-                                and all(type(x) is int for x in row[2:]) and row[3] and tuple(row[:2]) in self.sessions):
-                            self.files.setdefault(tuple(row[:2]), tuple(row[2:]))
+                self._remember_files(e.get("file_ids"))
                 self._remember_failures(e)
                 # A retry can omit previously archived sessions (even all of them in old logs).
                 # Only a restore releases them. Keep the association without clearing archive_failed.
                 sessions = sessions + [s for s in self.active(previous) if (s[0], s[1]) not in recorded]
             self.runs[rid] = {**e, "sessions": sessions}
+
+        self.recorded_files = set(self.files)
+
+    def _remember_files(self, identities) -> None:
+        if isinstance(identities, list):
+            for row in identities:
+                if (isinstance(row, list) and len(row) == 4 and all(isinstance(x, str) for x in row[:2])
+                        and all(type(x) is int for x in row[2:]) and row[3] and tuple(row[:2]) in self.sessions):
+                    self.files.setdefault(tuple(row[:2]), tuple(row[2:]))
+
+    def pin_observed(self, p: Paths) -> None:
+        """An already archived session can gain a file ID without changing the owner or the retry state."""
+        new = self.files.keys() - self.recorded_files
+        if new:
+            _record(p, {"observed_file_ids": [[*k, *self.files[k]] for k in sorted(new)]})
+            self.recorded_files.update(new)
+
+    def problem(self, key, original) -> str:
+        if key not in self.problems:
+            issue = _transcript_problem(*key, original, self.files)
+            if issue:
+                self.problems[key] = issue
+        return self.problems.get(key, "")
 
     def _settle(self, key: tuple[str, str]) -> None:
         self.restoring.pop(key, None)
@@ -202,9 +224,11 @@ def _record(p: Paths, entry: dict) -> None:
 def archived_ids(p: Paths, after_run: bool = True) -> set[str]:
     """Runs whose sessions are archived now. after_run=False leaves out those archived by `after_run` (they come
     back by themselves when continued, so they still count as continuable)."""
-    state = _ArchiveState(p)
-    available = {key for key, (_, original) in state.sessions.items()
-                 if not _transcript_problem(*key, original, state.files)}
+    return _archived_ids(_ArchiveState(p), after_run)
+
+
+def _archived_ids(state, after_run=True):
+    available = {key for key, (_, original) in state.sessions.items() if not state.problem(key, original)}
     available.difference_update(state.unlisted_dsh())
     return {rid for rid, e in state.runs.items()
             if not e.get("archive_failed") and not e.get("archive_deferred")
@@ -213,7 +237,10 @@ def archived_ids(p: Paths, after_run: bool = True) -> set[str]:
 
 
 def finished_runs(p: Paths, older_than_h: float = 0) -> list[str]:
-    done = archived_ids(p)
+    return _finished_runs(p, older_than_h, archived_ids(p))
+
+
+def _finished_runs(p, older_than_h, done):
     cutoff = time.time() - older_than_h * 3600
     return [r["run_id"] for r in ledger.rows(p)
             if not r.get("type") and r["run_id"] not in done
@@ -640,9 +667,24 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool, files: dict, key: t
 
 
 @guarded
-def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *, startup: bool = False) -> dict:
+def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str = "", *,
+            startup: bool = False, older_than_h: float = 0) -> dict:
     rows, failed, archived = [], [], 0
     state = _ArchiveState(p)
+    # Select and apply under the same guard. A fresh replay would forget a failed precheck.
+    if run_ids is None or why == "after_run":
+        done_ids = _archived_ids(state)
+        if apply:
+            state.pin_observed(p)
+        if run_ids is None:
+            run_ids = _finished_runs(p, older_than_h, done_ids)
+            if startup:
+                run_ids = [rid for rid in run_ids if state.runs.get(rid, {}).get("tries", 0) < AUTO_TRIES]
+        else:
+            run_ids = [rid for rid in run_ids if rid not in done_ids]
+    if not run_ids:
+        return {"applied": apply, "runs": 0, "sessions": [], "failed": [], "archived": 0,
+                "note": "" if apply else "dry run: add --apply"}
     retry = state.unsure | state.unlisted_dsh()
     # Do not undo any part of a pending restore through another run sharing its sessions.
     protected = set().union(*state.restoring.values()) if startup else set()
@@ -670,7 +712,7 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
             if (agent, sid) in handled:       # auto-continued runs share a session: archive it once
                 first, ok, original = handled[(agent, sid)]
                 action = "already archived" if first == run_id else f"same session as {first}: handled there"
-                if ok and (problem := _transcript_problem(agent, sid, original, state.files)):
+                if ok and (problem := state.problem((agent, sid), original)):
                     ok = False
                     handled[agent, sid] = first, False, original
                     action = ("failed: " if apply else "") + problem
@@ -737,10 +779,12 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
                   and [s for s in state.active(previous) if (s[0], s[1]) not in protected] == done
                   and retry.isdisjoint(sessions)  # record a fresh confirmation for all runs sharing it
                   and previous.get("why", "") == why):
+                state.pin_observed(p)
                 continue                     # explicit retry of a run already archived the same way
             elif not deferred:
                 archived += bool(done)
             _record(p, entry)
+            state.recorded_files.update(key for key in sessions if key in state.files)
     return {"applied": apply, "runs": len(run_ids), "sessions": rows, "failed": failed, "archived": archived,
             "note": "" if apply else "dry run: add --apply"}
 
@@ -801,10 +845,8 @@ def auto(p: Paths) -> int:
     hours = float((load_config(p).get("sessions") or {}).get("auto_archive_hours", 2) or 0)
     if hours <= 0 or mode(p) == "off":
         return 0
-    current = _ArchiveState(p).runs
-    # a session that is gone for good would fail at every session start: after a few tries only `ccx archive` retries
-    ids = [rid for rid in finished_runs(p, older_than_h=hours) if current.get(rid, {}).get("tries", 0) < AUTO_TRIES]
-    return archive(p, ids, apply=True, startup=True)["archived"] if ids else 0
+    # Stop retrying permanently missing sessions after AUTO_TRIES attempts.
+    return archive(p, None, apply=True, startup=True, older_than_h=hours)["archived"]
 
 
 KEEP_LABELS = ("discuss:", "review:", "seat:", "quota-probe", "selftest")   # their own lifetimes: left as they are
@@ -843,7 +885,7 @@ def after_run(p: Paths, record: dict) -> dict | None:
         return None
     if record.get("ephemeral") or str(record.get("label") or "").startswith(KEEP_LABELS) or not is_final(record):
         return None
-    if record["run_id"] in archived_ids(p) or not record.get("session_id"):
+    if not record.get("session_id"):
         return None
     result = archive(p, [record["run_id"]], apply=True, why="after_run")
     return result if result["archived"] else None
