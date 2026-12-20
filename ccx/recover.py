@@ -194,7 +194,9 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
         # #1482: a provider can use another agent's CLI, and the run's target or last agent may have changed.
         # Keep the vendor separately. Explicit nulls below also clear stale executor fields on the run.
         agent, model = recorded_name(cur.get("agent")), recorded_name(cur.get("model"))
-        vendor = recorded_name(cur.get("vendor"))
+        # Extract identity before copying launch metadata. The original record stays intact.
+        cur = cur.copy()
+        vendor = recorded_name(cur.pop("vendor", None))
         cli = recorded_name(cur.get("cli")) or agent
         sid = recorded_name(rec.get("session_id"))
         since = cur.get("t0")

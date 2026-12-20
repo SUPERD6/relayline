@@ -125,6 +125,7 @@ def test_known_agent_with_no_readable_usage_has_no_price(tmp_path):
     saved, row, read, price = close(tmp_path, current, usage={})
     attempt, = saved["attempts"]
     assert not attempt.get("vendor") and attempt["usage"] == {}
+    assert saved["current"] == current
     assert row["ae_usd"] is None and row["ae_unknown"] == 1
     read.assert_called_once_with("codex", "session", "", tmp_path, 100, None)
     price.assert_not_called()
