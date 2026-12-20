@@ -663,6 +663,77 @@ def test_ready_count_only_in_preview(page):
         assert grant_dispatch.target(srv.p, rows(srv)[gid]["op"], live=True) == r["target"]
 
 
+def test_dialog_distinguishes_separators_and_literal_escapes():
+    op = {"project": "app", "executor": "q accept", "payload": {"ids": ["q1"]}}
+
+    def summary(check):
+        parts = {"pieces": {"q1": {"title": "test", "check": check}}}
+        return grants._dialog(grant_actions._describe(op, parts), "01234567")
+
+    names = ["a·b.py", "a•b.py", r"a\u00b7b.py", "a\nb.py", r"a\nb.py", "a b.py"]
+    seen = {summary("python " + name) for name in names}
+    assert len(seen) == len(names)
+    assert all(s.endswith("#01234567") and "\n" not in s for s in seen)
+    assert "a · b" not in summary("python a · b")
+    long = summary("·" * 160)
+    assert "option omitted" in long and len(long.encode("utf-16-le")) <= 1024
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_browser_inherited_check_and_title_keep_distinct_text(page, tmp_path):
+    from test_queue_accept import AcceptEnv
+    srv, root, check = page
+    env = AcceptEnv()
+    env.work, env.hub = root, srv.p.hub
+    env.repo()
+    item = env.piece("alpha · title", {"alpha.txt": "alpha"})
+    queue.update(root, item, check={"file_exists": "a·b.py"}, check_from=None)
+    other = env.piece("beta • title", {"beta.txt": "beta"})
+    queue.update(root, other, check={"file_exists": "a•b.py"}, check_from=None)
+    cmd = ["ccx", "q", "accept", item, other, "--cwd", str(root)]
+    r = preview(srv, cmd)
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "checks")
+    try:
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#decisions button') && !refresh.disabled")
+        browser.evaluate("window.responseForPreview = " + json.dumps(r))
+        browser.evaluate("""const send = window.fetch;
+          window.fetch = (url, opts) => url.includes('/act/prepare')
+            ? Promise.resolve(new Response(JSON.stringify(responseForPreview))) : send(url, opts);
+          document.querySelector('#decisions button').click(); true""")
+        browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
+        items = browser.evaluate("[...preview.querySelectorAll('li')].map(l => l.innerText)")
+        assert len(items) == 2
+        assert "alpha · title" in items[0] and "a·b.py exists" in items[0]
+        assert "beta • title" in items[1] and "a•b.py exists" in items[1]
+        assert not check.calls
+    finally:
+        browser.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_browser_undo_shows_a_newline_in_one_name_as_one_entry(undo_page, tmp_path):
+    srv, check, plan = undo_page
+    plan.update(restore=["a\nb", "a", "b", r"a\nb"])
+    config.set_setting(srv.p, "ui.lang", "en")
+    table = agent_words()["en"]
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "one-name")
+    try:
+        browser.call("Page.navigate", {"url": srv.url})
+        label = json.dumps(table["b_undo"])
+        undo = f"[...tasks.querySelectorAll('button')].find(b => b.textContent.includes({label}))"
+        browser.wait_for(f"!!{undo} && !refresh.disabled")
+        browser.evaluate(f"{undo}.click()")
+        browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
+        groups = browser.evaluate("[...preview.querySelectorAll('p')].map(p => p.innerText)")
+        files, = [group for group in groups if group.startswith(table["undo_restore"] + "\n")]
+        names = files.split("\n")[1:]
+        assert len(names) == len(set(names)) == 4 and names[1:3] == ["a", "b"]
+        assert not check.calls
+    finally:
+        browser.close()
+
+
 def test_dialog_options_separators_and_omissions(page):
     srv, root, _ = page
     r = preview(srv, ["ccx", "run", "--cwd", str(root), "--tier", "T1", "--model", "large",
