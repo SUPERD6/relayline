@@ -208,6 +208,9 @@ def _checked_total(total: object, previous: dict | None = None) -> dict | None:
     # A stale or partial snapshot must not make the next turn pay twice for the same tokens.
     if previous and any(counts[key] < previous.get(key, 0) for key in counts):
         return None
+    # Each input is either cached or fresh. The cached part cannot grow faster than their sum.
+    if previous and counts["cached"] - previous.get("cached", 0) > counts["input"] - previous.get("input", 0):
+        return None
     return counts if counts["cached"] <= counts["input"] else None
 
 

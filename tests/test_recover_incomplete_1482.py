@@ -437,6 +437,7 @@ def test_recovered_usage_is_never_a_session_total_but_a_recorded_baseline_is(tmp
 
 @pytest.mark.parametrize("stale", [
     {"input": 15, "cached": 2, "output": 7},
+    {"input": 11, "cached": 5, "output": 6},  # fresh inputs went backwards from 7 to 6
     {"input": 15, "cached": 4, "output": 0},
     {"input": 15},
 ])
@@ -569,3 +570,10 @@ def test_request_and_session_totals_are_independent_across_recovery(tmp_path, mo
     end, = ledger.load_run(p, rid2)["attempts"]
     assert end["usage"] == recover.usage_dict(fresh=16, cached=0, out=1)
     assert ledger.repair(p, apply=True)["runs_fixed"] == 0
+
+
+def test_unchanged_start_does_not_prove_zero_cost_for_an_interrupted_request():
+    before = dict(input=10, cached=3, output=5)
+    with patch.object(recover, "_codex_attempt", return_value=(None, before)):
+        usage, total = recover.partial_usage("codex", "test-session", before=before)
+    assert usage == {} and total == before

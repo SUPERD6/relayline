@@ -54,11 +54,13 @@ def _claude_usage(lines) -> dict:
     return tot
 
 
-def _codex_attempt(sid: str, since: float, home: Path | None = None) -> tuple[dict | None, dict | None]:
+def _codex_attempt(sid: str, since: float, home: Path | None = None, *,
+                   before: dict | None = None) -> tuple[dict | None, dict | None]:
     """From the session's rollout file(s): (what its requests since `since` cost, as {input, cached, output}; the
-    session's running total of completed work, as its last token_count says). codex-cli 0.164 writes a
+    last reliable token_count for completed work). codex-cli 0.164 writes a
     token_usage_record per request, also for a turn that never finished; its token_count total covers only what
     got that far (a turn stopped during its first request was in no token_count at all: real run, 2026-10-25)."""
+    from .agents.codex import _checked_total
     from .usage import _ts, walk
     root = (home or codex_home()) / "sessions"
     spent, total = None, None
@@ -86,10 +88,12 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None) -> tuple[di
                         spent["output"] += int(u.get("output_tokens", 0) or 0)
                 elif pl.get("type") == "token_count":
                     tot = (pl.get("info") or {}).get("total_token_usage")
-                    if tot:
-                        total = {"input": int(tot.get("input_tokens", 0) or 0),
-                                 "cached": int(tot.get("cached_input_tokens", 0) or 0),
-                                 "output": int(tot.get("output_tokens", 0) or 0)}
+                    if isinstance(tot, dict):
+                        # Request records can include unfinished work. Only a session reading can advance
+                        # the baseline. A stale tail must not erase an earlier, confirmed increase.
+                        counts = {"input": tot.get("input_tokens"), "cached": tot.get("cached_input_tokens", 0),
+                                  "output": tot.get("output_tokens", 0)}
+                        total = _checked_total(counts, total or before) or total
     return spent, total
 
 
@@ -132,16 +136,17 @@ def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: fl
         return (u if any(u.values()) else {}), None, lines
     if cli == "codex" and sid:
         from .agents.codex import _checked_total, _codex_growth
-        spent, reading = _codex_attempt(sid, since)
-        before = _checked_total(before)
-        total = _checked_total(reading, before)
+        start = _checked_total(before)
+        spent, reading = _codex_attempt(sid, since, before=start)
+        total = _checked_total(reading, start)
         if spent:
             return usage_dict(fresh=max(0, spent["input"] - spent["cached"]), cached=spent["cached"],
-                              out=spent["output"]), total or before, []
-        if total:
-            return _codex_growth(total, before or {}), total, []
-        # No new usage can be inferred. A later resume still needs the last reliable total.
-        return {}, before, []
+                              out=spent["output"]), total or start, []
+        # A damaged starting reading is not a new session. Keep a valid end for later resumes,
+        # but never charge this attempt for the entire session.
+        if total and total != start and (before is None or start is not None):
+            return _codex_growth(total, start or {}), total, []
+        return {}, total or start, []
     return {}, None, []
 
 
@@ -200,7 +205,9 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
             cwd = Path(rec["cwd"]) if rec.get("cwd") else None
             # The launcher saves a baseline only for CLIs with cumulative token readings.
             prior = _codex_seen({**rec, "attempts": atts}).get(sid)
-            before = _checked_total(cur.get("before"), prior) or prior
+            before = cur.get("before")
+            if prior is not None:
+                before = _checked_total(before, prior) or prior
             u, total, lines = _partial(cli, sid, "", cwd, since, before)
         req_usages = None
         if cli == "claude" and u:

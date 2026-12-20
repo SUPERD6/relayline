@@ -8,6 +8,8 @@
   total still counts toward the next run even if the original row must stay unchanged. Both repair and
   resume distinguish a recorded session total from the interrupted attempt's own usage. Recovery uses the same
   checks for all counters, retaining measured requests without estimating usage from a stale total.
+  An invalid starting count cannot charge an interrupted attempt for the whole session. A later invalid
+  reading cannot erase a confirmed increase. A request alone does not establish session growth.
   Repair ignores missing durations in unrelated, unchanged rows.
 - 当前尝试缺少执行方或模型时，中断的任务也能正常结束，重试不会重复记账。恢复时保留已记录的厂商和能确认属于这次尝试的用量。
   缺少执行方或模型时费用保持未知。计算额度和补写账目时，所有无法确认执行方的恢复尝试都计入 `unknown`。
@@ -16,4 +18,5 @@
   用时不明的尝试，包括恢复时缺少有效开始时间的新记录，单列在 `seconds_unknown` 中，不计入总用时。
   修复历史账目时，即使某行必须保持原样，下一次运行仍会扣除该会话已有的可信累计用量。
   修复和续跑都区分已记录的会话累计值和中断尝试自己的用量。恢复时也核对全部累计值。
-  读数回退时只保留已测得的单次用量，不根据旧读数推算。无关记录不会仅因缺少用时而计为跳过。
+  起始读数损坏时不会把整段会话算给本次尝试。后来的异常读数不会抹去已确认的增长。
+  只有单次用量时保留实测值，不据此推算会话累计值。无关记录不会仅因缺少用时而计为跳过。
