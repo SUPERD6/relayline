@@ -66,6 +66,7 @@ class _ArchiveState:
     def __init__(self, p: Paths):
         self.runs = {}
         self.sessions = {}
+        self.restoring = {}      # sessions involved in an unfinished restore, including ones already put back
         self.attempted = set()
         self.legacy_failures = {}
         self.unsure = set()      # Codex sessions whose unarchive failed: it also fails when already brought back by hand
@@ -92,11 +93,16 @@ class _ArchiveState:
                     elif agent == "codex":
                         self.unsure.add((agent, sid))
                 if e.get("restored"):
+                    self.restoring.pop(rid, None)
                     if previous.get("archive_failed"):  # restoring the successes didn't settle these failures
                         self.runs[rid] = {**previous, "sessions": []}
                     continue
+                self.restoring.setdefault(rid, set()).update((a, s) for a, s, _ in previous.get("sessions", []))
             else:
+                self.restoring.pop(rid, None)
                 for agent, sid, original in sessions:
+                    # Reassigning a dict key alone would leave it at its first archive, not its latest.
+                    self.sessions.pop((agent, sid), None)
                     self.sessions[agent, sid] = (rid, original)
                     self.unsure.discard((agent, sid))
                 recorded = {(agent, sid) for agent, sid, _ in sessions}
@@ -462,30 +468,43 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool) -> tuple[bool, str]
             return False, f"failed: no regular transcript at {src}"
         source = _transcript_stamp(src)
         existing = dst.is_file()
+        linked = False
         if existing:
             target = _transcript_stamp(dst)
-            if dst.is_symlink() or src.samefile(dst) or not _same_transcript(src, dst):
+            linked = src.samefile(dst)  # a previous link succeeded but removing the source failed
+            if dst.is_symlink() or (not linked and not _same_transcript(src, dst)):
                 return False, conflict
         else:
             dst.parent.mkdir(parents=True, exist_ok=True)
-            if os.name == "nt":
-                try:
+            try:
+                if os.name == "nt":
                     os.rename(src, dst)
-                except FileExistsError:
-                    raise
-                except OSError:
-                    pass  # a different volume requires a local copy
-                else:
                     return True, moved
-            target = _copy_transcript(src, dst)
-        if source != _transcript_stamp(src) or target != _transcript_stamp(dst):
+                # POSIX rename can overwrite dst. A link publishes the same inode exclusively,
+                # so a writer with the file already open keeps appending to the archived file.
+                os.link(src, dst)
+            except FileExistsError:
+                raise
+            except OSError:
+                target = _copy_transcript(src, dst)
+            else:
+                linked = True
+
+        def unchanged(path: Path) -> bool:
+            if linked:  # appends are safe while both names still identify the original file
+                return _transcript_stamp(path)[:2] == source[:2] == _transcript_stamp(dst)[:2]
+            return source == _transcript_stamp(path) and target == _transcript_stamp(dst)
+
+        if not unchanged(src):
             return False, f"failed: transcript changed during move. Check {src} and {dst}, then retry {retry}"
         # Move the source aside until we know neither file changed during the rename.
         backup = _retain_transcript(src)
         try:
-            if source != _transcript_stamp(backup) or target != _transcript_stamp(dst):
+            if not unchanged(backup):
                 raise OSError("transcript changed during move")
-            if restore and existing:  # an already live transcript can keep changing
+            if not linked and not restore:  # a copy cannot receive late writes to the original
+                return True, f"{moved}. Kept the original at {backup} for later writes"
+            if not linked and existing:  # an already live transcript can keep changing
                 return True, f"already at {dst}, not overwritten. Kept the archive at {backup}"
             backup.unlink()  # an ordinary copy needs no lasting backup
         except OSError as e:
@@ -507,6 +526,13 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
     rows, failed, archived = [], [], 0
     state = _ArchiveState(p)
     retry = state.unsure | state.unlisted_dsh()
+    # An older run can share a session just restored by another run. Leave both alone until
+    # the partial restore finishes, even if a missing archive makes the run look eligible.
+    protected = set()
+    if startup:
+        for rid, keys in state.restoring.items():
+            if state.active(state.runs[rid]):
+                protected.update(keys)
     # Keep the original path for restore even when a retry skips a successful move.
     handled = {key: (rid, True, original) for key, (rid, original) in state.sessions.items() if key not in retry}
     busy = running_sessions(p)
@@ -514,6 +540,8 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
         try:
             sessions = _sessions(p, run_id)
         except FileNotFoundError:
+            continue
+        if not protected.isdisjoint(sessions):
             continue
         if any(sid in busy for _, sid in sessions):
             rows.extend({"run_id": run_id, "agent": agent, "session": sid,
@@ -692,13 +720,13 @@ def after_run(p: Paths, record: dict) -> dict | None:
 
 
 @guarded
-def bring_back(p: Paths, session: str | None) -> dict | None:
+def bring_back(p: Paths, session: str | None, agent: str | None = None) -> dict | None:
     """Before a run continues `session`: if it is archived, put it back (codex unarchive / move the transcript)."""
     if not session:
         return None
     state = _ArchiveState(p)
     # A later failed restore of another run does not own this session. Use its latest archive.
     for key, (run_id, _) in reversed(state.sessions.items()):
-        if key[1] == session:
+        if key[1] == session and (not agent or key[0] == agent):
             return _restore(p, state, run_id, only=key)
     return None

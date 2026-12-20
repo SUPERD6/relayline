@@ -303,9 +303,14 @@ ccx archive --apply                   # archive them or retry failed archives
                                       # A file back at the live path blocks reuse, even if identical. Check both copies,
                                       # move the live file aside and retry --apply to keep the existing archive.
                                       # For a new archive, move any different file at the archive path aside first.
-ccx archive --restore <run>           # restore the run's remaining archived sessions. Resume brings back only its session.
+                                      # On the same volume, ccx keeps the original file when possible so late writes
+                                      # reach the archive. If ccx copies it or finds an independent matching file,
+                                      # check the reported .bak next to the original for text written after the copy.
+ccx archive --restore <run>           # retry a partial restore with the same run. Only remaining sessions are restored.
+                                      # Startup leaves these sessions and those already restored alone while a retry is pending.
+                                      # Resume matches both the tool and the session id, even if another tool uses the same id.
                                       # If Claude files conflict, check both, move the live one aside and retry --restore.
-                                      # If the live file already matches, ccx reports a separate .bak path in ccx-archive.
+                                      # If a separate live file already matches, ccx reports a .bak path in ccx-archive.
                                       # Later archives leave that backup intact. Ordinary restores leave no backup.
                                       # If rollback fails in either direction, check the reported paths, move any conflict
                                       # aside and put the .bak file back at the source path before retrying.
