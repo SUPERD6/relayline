@@ -15,6 +15,8 @@ import os
 import secrets
 import sys
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -247,8 +249,29 @@ def _deep_merge(base: dict, over: dict) -> dict:
     return out
 
 
+_DISPLAY = ContextVar("display_config", default=None)
+
+
+@contextmanager
+def display_snapshot(p: Paths, cfg: dict):
+    """Nested reads of the same hub see this page's snapshot. Never set for command or write handlers."""
+    token = _DISPLAY.set((p, cfg))
+    try:
+        yield
+    finally:
+        _DISPLAY.reset(token)
+
+
+def current_snapshot(p: Paths) -> dict | None:
+    snapshot = _DISPLAY.get()
+    return snapshot[1] if snapshot is not None and snapshot[0] == p else None
+
+
 def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dict:
     p = p or paths()
+    snapshot = current_snapshot(p)
+    if snapshot is not None and documents is None:
+        return snapshot
     with open(DEFAULT_TIERS, "rb") as f:
         cfg = tomllib.load(f)
     if documents is not None:

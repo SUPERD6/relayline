@@ -47,7 +47,7 @@ ccx 在独立 Python 进程里实际执行。断言失败或测试方法内抛�
 测试源码和真实输出保留在运行目录 `review-tests/`，不进入实现改动；账本不存测试源码。
 `run.json` 新增 `review_test_mode="tests"`，`review` 中新增 `review_mode`、
 `tests_written`（收集到的测试用例数）、`tests_run`（扣除跳过后的执行数）、
-`tests_failed`（断言失败和运行时异常数）、`unknown_reasons`、`independent` 和测试文件/输出证据路径。
+`tests_failed`（断言失败、运行时异常，以及标了 `expectedFailure` 却意外通过的用例数）、`unknown_reasons`、`independent` 和测试文件/输出证据路径。
 **已有顶层 `review_mode` 仍表示 auto/on/off 触发策略**，供续跑使用。
 Unknown 是新的审查结果，收据有 `needs_lead` 提示，既不是 pass，也不新增拦截退出码。
 执行超时或机器可读的结果丢失时，计数写 `null`，不把未知数量写成 0。
