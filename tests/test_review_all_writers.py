@@ -104,6 +104,27 @@ def test_last_vendor_with_no_changes_can_review(tmp_path, monkeypatch):
     assert preview["can_merge"], preview
 
 
+@pytest.mark.parametrize("no_op", ["first", "last"])
+def test_resume_trusts_only_the_verified_no_op(tmp_path, monkeypatch, no_op):
+    # The first attempt can be cleared by matching the base. The last can leave a dirty tree unchanged.
+    prev, _ = _run(tmp_path, monkeypatch, "codex", wrote=no_op != "first", last_wrote=no_op != "last")
+    p = paths()
+    snap = {**workspace.run_snapshot(p, prev), "chain_from": prev["run_id"]}
+    skipped, writer = prev["attempts"] if no_op == "first" else reversed(prev["attempts"])
+    assert skipped["started_at"] and skipped["contributed"] is False
+    assert "contribution_check" not in writer
+    rec = {}
+    review.inherit_writers(p, rec, prev, snap)
+    assert rec["prior_writers"] == [writer["agent"]]
+    assert not rec.get("writer_history_incomplete")
+
+    # Losing just this attempt's evidence must not clear it, even with a complete snapshot.
+    skipped.pop("contribution_check", None)
+    legacy = {}
+    review.inherit_writers(p, legacy, prev, snap)
+    assert set(legacy["prior_writers"]) == {"codex", "claude"}
+
+
 def test_pinned_test_reviewer_excludes_earlier_writer(tmp_path, monkeypatch):
     rec, preview = _run(tmp_path, monkeypatch, "claude", third=True, mode="tests",
                         config='tests_model = "claude:haiku:low"\n')
@@ -316,6 +337,39 @@ def _prime_stat_cache(repo):
     git(repo, "update-index", "--refresh")
 
 
+def test_resume_after_a_cached_legacy_reset_keeps_the_hidden_author(checkout, monkeypatch):
+    _prime_stat_cache(checkout)
+    p = paths()
+    run_dir = p.runs / "legacy"
+    run_dir.mkdir(parents=True)
+    snap = workspace.undo_snapshot(checkout)
+    assert snap["head"] == snap["base"] == git(checkout, "rev-parse", "HEAD") and snap["untracked"] == []
+    (run_dir / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
+
+    # Codex changes the bytes but restores the timestamp. The old handover saw a clean base.
+    path = checkout / "a.py"
+    path.write_bytes(path.read_bytes().replace(b"1", b"2"))
+    os.utime(path, (1000000000, 1000000000))
+    assert workspace.unchanged(snap) is True
+    assert workspace.unchanged(snap, require_content=True) is not True
+    # Claude refreshes the timestamp, leaving Codex's edit in the patch when the old run ends.
+    os.utime(path, None)
+    assert "+x = 2" in git(checkout, "diff", "HEAD")
+    workspace.mark_run_end(run_dir, checkout)
+    ledger.write_record(run_dir, {
+        "run_id": "legacy", "to": "claude", "mode": "write", "cwd": str(checkout), "session_id": "legacy-session",
+        "state": "finished", "writer_base_reset": True,
+        "attempts": [{"agent": "codex", "vendor": "openai", "started_at": 1, "contributed": False},
+                     {"agent": "claude", "vendor": "anthropic", "started_at": 2}]})
+    monkeypatch.setenv("FAKE_WRITE", "part.py=y = 1\n")
+    rec = delegate.run(Request(to="claude", resume_run="legacy", brief="add y", caller="user",
+                               escalate=False, review="on"), p)
+    assert workspace.run_snapshot(p, rec)["chain_from"] == "legacy"
+    assert (checkout / "part.py").exists() and "+x = 2" in git(checkout, "diff", "HEAD")
+    assert rec["review"]["verdict"] == "pass" and rec["review"].get("independent") is False
+    assert set(rec["prior_writers"]) == {"codex", "claude"}
+
+
 @pytest.mark.parametrize("writer", ["first", "last"])
 def test_cached_stat_cannot_hide_a_writers_edit(checkout, tmp_path, monkeypatch, writer):
     _prime_stat_cache(checkout)
@@ -390,6 +444,7 @@ def test_unverified_handoff_content_cannot_clear_a_writer(checkout, monkeypatch,
                                escalate=False, review="on"), paths())
     assert [a["agent"] for a in rec["attempts"]] == ["codex", "claude"]
     assert not rec.get("writer_base_reset") and rec["attempts"][0].get("contributed") is not False
+    assert "writer_base_reset_check" not in rec and all("contribution_check" not in a for a in rec["attempts"])
     assert rec["review"].get("independent") is False
     assert limits and all(0 < t <= delegate.HANDOFF_TIMEOUT for t in limits)
 
@@ -421,6 +476,12 @@ def test_staging_a_rewritten_untracked_file_does_not_erase_its_writer(checkout, 
         assert rec["attempts"][1].get("contributed") is not False and rec["review"].get("independent") is False
     else:  # the second vendor only staged the first one's content
         assert rec["review"]["by"].startswith("claude:") and "independent" not in rec["review"]
+        # The full before/after comparison still holds when the original base lacked the untracked bytes.
+        snap = {**workspace.run_snapshot(paths(), rec), "chain_from": rec["run_id"]}
+        assert not workspace.has_content_baseline(snap)
+        resumed = {}
+        review.inherit_writers(paths(), resumed, rec, snap)
+        assert resumed["prior_writers"] == ["codex"]
 
 
 @pytest.mark.parametrize("second_writes", [True, False])
@@ -486,6 +547,7 @@ def test_historical_provider_is_excluded_even_after_reconfiguration(tmp_path, mo
         assert asked == [] and rv["independent"] is False and rv["verdict"] == "unknown"
     elif mode == "redirected":
         assert asked == ["gemini"] and rv["independent"] is False and rv["verdict"] == "unknown"
+        assert rv["by"] == "claude:unknown:unknown" and rv["requested_by"] == "gemini:other:low"
     elif mode in ("unknown_reviewer", "legacy_reviewer_named_gemini"):
         assert asked == ["gemini"] and rv["verdict"] == "pass" and rv.get("independent") is False
     elif mode in ("legacy", "legacy_writer_named_codex"):
@@ -503,6 +565,51 @@ def _write_passing_test(tree):
         encoding="utf-8", newline="")
     (tree / "manifest.json").write_text(
         '{"cases":[{"file":"test_value.py","task_quote":"set x to 2"}]}', encoding="utf-8")
+
+
+@pytest.mark.parametrize("mode", ["read", "confirm", "tests", "test_confirm"])
+def test_redirected_review_identifies_the_returning_reviewer(tmp_path, monkeypatch, mode):
+    from ccx import runners
+    rec = {"run_id": "change", "to": "claude", "tier": "T2", "ok": True, "cwd": str(tmp_path),
+           "attempts": [{"agent": "codex"}, {"agent": "claude"}],
+           "check": {"cmd": "python a.py", "passed": True, "exit": 0}}
+    test_mode = mode in ("tests", "test_confirm")
+    requested = "gemini:other:low"
+    cfg = {"review": {"mode": "tests" if test_mode else "read", "must_needs_repro": "confirm",
+                      "by": {"claude": "gemini:small:low" if mode == "confirm" else requested},
+                      "also": [requested]}}
+
+    def answer(req, p):
+        assert req.to == "gemini"
+        if req.model == "small":
+            return {"run_id": "first", "ok": True, "agent": "gemini", "result": {
+                "summary": "REVIEW: issues", "open_questions": ["[must] a.py:1 — wrong value"]}}
+        if mode == "test_confirm" and req.mode == "write":
+            return {"run_id": "tests", "ok": True, "agent": "gemini", "result": {"status": "done"}}
+        return {"run_id": "returned", "ok": True, "agent": "claude",
+                "attempts": [{"agent": "claude", "vendor": "anthropic", "model": "sonnet", "effort": "high"}],
+                "result": {"status": "done", "summary": "REVIEW: pass"}}
+
+    monkeypatch.setattr(runners, "find_bin", lambda a: a == "gemini")
+    monkeypatch.setattr(delegate, "run", answer)
+    monkeypatch.setattr(review, "changes", lambda *args: (["a.py"], "+x = 2"))
+    if mode == "test_confirm":
+        monkeypatch.setattr(review_tests, "execute", lambda *a: {"tests_failed": 1, "evidence": []})
+    req = Request(to="claude", brief="set x to 2", cwd=tmp_path, review="on")
+    review.review_run(req, paths(), cfg, rec, tmp_path, tmp_path)
+    rv = rec["review"]
+    assert rv["run_id"] == "returned" and rv["independent"] is False
+    assert rv["verdict"] == ("unknown" if test_mode else "pass")
+    for receipt in (rv, delegate.compact(rec, cfg)["review"]):
+        assert receipt["by"] == "claude:sonnet:high" and receipt["requested_by"] == requested
+    if mode == "confirm":
+        assert rv["first_by"] == "gemini:small:low" and rv["repro"]["confirm_by"] == rv["by"]
+        assert rv["repro"]["confirm_requested_by"] == requested
+    if test_mode:
+        assert rv["reviewer_calls"][-1]["by"] == rv["by"]
+        assert rv["reviewer_calls"][-1]["requested_by"] == requested
+        if mode == "test_confirm":
+            assert rv["reviewer_calls"][0]["by"] == requested
 
 
 @pytest.mark.parametrize("mode", ["read", "confirm", "tests"])
@@ -537,6 +644,8 @@ def test_success_without_reviewer_identity_is_not_independent(tmp_path, monkeypa
     rv = rec["review"]
     assert asked == (["claude", "gemini"] if mode == "confirm" else ["claude"])
     assert rv["run_id"] == receipt
+    if receipt in ("anonymous", "missing_last"):
+        assert rv["by"] == "unknown:unknown:unknown" and rv["requested_by"].startswith(asked[-1] + ":")
     if mode == "tests":
         assert rv["verdict"] == "unknown" and rv["tests_run"] == 0
         assert rv["unknown_reasons"] == [review.UNKNOWN_WRITERS_NOTE]
@@ -560,6 +669,10 @@ def test_legacy_reviewer_name_is_not_reinterpreted_by_todays_provider():
     ({"attempts": [{"agent": "gemini", "contributed": False}]}, False),  # nobody accounts for the test
     ({"attempts": [{"agent": "codex", "contributed": False}, {"agent": "gemini"}]}, True),
     ({"attempts": [{"agent": "gemini"}, {"agent": "codex", "contributed": False}]}, True),
+    ({"attempts": [{"agent": "codex", "started_at": 1, "contributed": False}, {"agent": "gemini"}]}, False),
+    ({"attempts": [{"agent": "gemini"}, {"agent": "codex", "started_at": 2, "contributed": False}]}, False),
+    ({"attempts": [{"agent": "codex", "started_at": 1, "contributed": False, "contribution_check": "unknown"},
+                   {"agent": "gemini"}]}, False),
 ])
 def test_test_review_checks_every_test_author(tmp_path, history, independent):
     def answer(req, p):
@@ -711,18 +824,20 @@ def test_interrupted_alias_with_conflicting_vendors_keeps_both(tmp_path, attempt
     ({"base": "a" * 40, "untracked": []}, True),
     ({"head": "a" * 40, "untracked": []}, True),
 ])
-def test_old_zero_contribution_requires_a_content_baseline(baseline, keep):
-    # Only a started writer handed on to another attempt needs that baseline.
-    prev = {"run_id": "old", "attempts": [{"agent": "gemini", "contributed": False},
-                                         {"agent": "codex", "started_at": 1, "contributed": False},
-                                         {"agent": "claude", "started_at": 2}]}
+def test_checked_base_reset_needs_a_complete_baseline_but_a_failed_launch_does_not(baseline, keep):
+    prev = {"run_id": "old", "writer_base_reset": True, "writer_base_reset_check": "base-content-v1",
+            "attempts": [{"agent": "gemini", "kind": "error", "contributed": False},
+                         {"agent": "codex", "started_at": 1, "contributed": False,
+                          "contribution_check": "base-content-v1"},
+                         {"agent": "claude", "started_at": 2}]}
     rec = {}
     review.inherit_writers(paths(), rec, prev, {"chain_from": "old", **baseline})
     assert rec["prior_writers"] == (["claude", "codex"] if keep else ["claude"])
     assert not rec.get("writer_history_incomplete")
 
 
-def test_vendor_and_reset_alone_do_not_prove_a_missing_start_commit():
+@pytest.mark.parametrize("head", [{}, {"head": "a" * 40}])
+def test_legacy_reset_cannot_clear_earlier_runs_even_with_a_complete_snapshot(head):
     p = paths()
     (p.runs / "old").mkdir(parents=True)
     ledger.write_record(p.runs / "old", {"run_id": "old", "attempts": [{"agent": "gemini"}]})
@@ -730,7 +845,7 @@ def test_vendor_and_reset_alone_do_not_prove_a_missing_start_commit():
             "attempts": [{"agent": "codex", "vendor": "openai", "started_at": 1, "contributed": False},
                          {"agent": "claude", "vendor": "anthropic", "started_at": 2}]}
     rec = {}
-    review.inherit_writers(p, rec, prev, {"chain_from": "old", "base": "a" * 40, "untracked": []})
+    review.inherit_writers(p, rec, prev, {"chain_from": "old", "base": "a" * 40, "untracked": [], **head})
     assert set(rec["prior_writers"]) == {"claude", "codex", "gemini"}
 
 
@@ -780,6 +895,12 @@ def test_fix_round_does_not_revive_writers_cleared_at_the_base(checkout, monkeyp
     assert delegate.run_snapshot(p, fix)["chain_from"] == root["run_id"]
     assert fix["review"]["verdict"] == "pass" and "independent" not in fix["review"]
     assert fix["review"]["by"].startswith("codex:") and fix["prior_writers"] == ["claude"]
+    reset = ledger.load_run(p, fix["resumed_from"])
+    assert reset["writer_base_reset"] is True
+    reset.pop("writer_base_reset_check", None)
+    legacy = {}
+    review.inherit_writers(p, legacy, reset, delegate.run_snapshot(p, fix))
+    assert set(legacy["prior_writers"]) == {"codex", "claude"}
 
 
 @pytest.mark.parametrize("history", ["legacy", "missing", "cycle", "inherited_snapshot", "missing_tests"])
@@ -817,7 +938,11 @@ def test_manual_resume_reviews_the_whole_chain(tmp_path, monkeypatch, history):
         assert rec["review"]["verdict"] == "pass" and review.UNKNOWN_WRITERS_NOTE in rec["review"]["note"]
         assert out["review"]["independent"] is False and out["review"]["note"] == rec["review"]["note"]
         assert rec["review"]["same_vendor"] and review.SAME_VENDOR_NOTE in rec["review"]["note"]
-    assert not autonomy.merge(p, rec["run_id"], L2)["can_merge"]
+    preview = autonomy.merge(p, rec["run_id"], L2)
+    assert not preview["can_merge"]
+    if history in ("missing", "cycle"):
+        assert any("same vendor" in why for why in preview["why_not"])
+        assert any(review.UNKNOWN_WRITERS_NOTE in why for why in preview["why_not"])
 
 
 @pytest.mark.parametrize("ignored_writer", ["first", "existing", "last"])
