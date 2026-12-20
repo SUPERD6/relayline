@@ -568,6 +568,61 @@ class TestArchiveFailure(ArchiveEnv):
         assert archive.restore(self.p, "run")["restored"]
         assert live.read_bytes() == b"original late" and other.read_bytes() == b"unrelated"
 
+    def legacy_transcript(self):
+        live, saved = self.archived_transcript(b"original")
+        entry = self.archived()[-1]
+        old = {"run_id": entry["run_id"], "sessions": entry["sessions"]}
+        archive._log(self.p).write_text(json.dumps(old) + "\n", encoding="utf-8")
+        return live, saved
+
+    def test_after_run_keeps_the_first_failed_shared_check_in_an_old_journal(self):
+        live, saved = self.legacy_transcript()
+        new = self.candidate("new", "sid", agent="claude")
+        with mock.patch.dict(os.environ, {**self.env, "CCX_NO_AUTO_ARCHIVE": "0"}):
+            with self.change_after_read(saved, replace=True) as aside:
+                assert not archive.after_run(self.p, {**new, "verdict": {"ok": True}})
+        assert archive.restore(self.p, "run")["failed"]
+        assert not live.exists() and saved.read_bytes() == b"other" and aside.read_bytes() == b"original"
+
+    def test_startup_cannot_reuse_a_replacement_seen_while_selecting_archives(self):
+        live, saved = self.legacy_transcript()
+        self.candidate("new", "sid", agent="claude")
+        with mock.patch.dict(os.environ, self.env), self.change_after_read(saved, replace=True):
+            assert archive.auto(self.p) == 0
+        assert not archive.archived_ids(self.p)
+        assert not live.exists() and saved.read_bytes() == b"other"
+
+    def test_apply_without_ids_preserves_the_first_shared_check_in_an_old_journal(self):
+        from ccx.commands import records
+        live, saved = self.legacy_transcript()
+        self.candidate("new", "sid", agent="claude")
+        args = mock.Mock(restore=None, apply=True, run_ids=[], older_than=0)
+        with mock.patch.object(records, "paths", return_value=self.p), mock.patch.object(records, "_out") as result:
+            with self.change_after_read(saved, replace=True):
+                assert records.cmd_archive(args) == 1
+        assert not result.call_args.args[0]["archived"]
+        assert not live.exists() and saved.read_bytes() == b"other"
+
+    def test_rechecking_an_older_run_pins_the_file_without_changing_restore_owner(self):
+        live, saved = self.legacy_transcript()
+        self.candidate("owner", "sid", agent="claude")
+        archive._record(self.p, {"run_id": "owner", "sessions": self.archived()[-1]["sessions"]})
+        before = self.archived()
+        archive.archive(self.p, ["run"])
+        assert archive.archived_ids(self.p) == {"owner", "run"} and self.archived() == before
+        assert not archive.archive(self.p, ["run"], apply=True)["archived"]
+        pinned = self.archived()
+        assert not archive.archive(self.p, ["run"], apply=True)["archived"] and self.archived() == pinned
+        aside = saved.rename(saved.with_suffix(".aside"))
+        saved.write_bytes(b"other")
+        result = archive.bring_back(self.p, "sid")
+        assert result["run_id"] == "owner" and result["failed"]
+        assert not live.exists() and saved.read_bytes() == b"other"
+        other = saved.rename(saved.with_suffix(".other"))
+        aside.rename(saved)
+        assert archive.restore(self.p, "owner")["restored"]
+        assert live.read_bytes() == b"original" and other.read_bytes() == b"other"
+
     def test_recheck_restored_path_after_reading_without_taking_the_replacement(self):
         live, saved = self.archived_transcript(b"original")
         with self.change_after_read(live, replace=True) as aside:
