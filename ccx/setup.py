@@ -373,9 +373,19 @@ def cold_start(w: Wizard, p) -> None:
     for agent, f in recent_sessions():
         try:
             d = sessions.read(agent, f)
-            added += memsuggest.add(p, memsuggest.gather(d, f))
+            candidates = memsuggest.gather(d, f)
         except Exception:  # noqa: BLE001 — one odd session file must not stop setup
             continue
+        # All sessions share the store. Stop this step on failure and keep private text out of diagnostics.
+        try:
+            added += memsuggest.add(p, candidates)
+        except (OSError, UnicodeEncodeError):
+            w.say("  could not write mem-suggestions.json. Check storage and permissions, then try again.")
+            return
+        except (ValueError, KeyError, TypeError, AttributeError):
+            # load wraps read errors in ValueError. Malformed records can also fail during deduplication.
+            w.say("  could not read mem-suggestions.json. File left unchanged. Fix or move it, then try again.")
+            return
     if not added:
         w.say("  nothing found — fine; ccx suggests notes again when work is handed over")
         return
