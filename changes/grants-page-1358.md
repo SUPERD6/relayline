@@ -10,4 +10,5 @@
   If a probe or verifier startup fails during confirmation, the page records the refusal and invalidates
   the confirmation code. Ineligible batches and chat requests that require a terminal also record a refusal.
   Expired confirmations, conflicts and missing project directories leave no stale copy.
+  An incomplete reply without a final or pending receipt leaves the outcome unknown.
   Previews reserve space before drafting and report the grant's lifetime. This build has no verifier and stays copy-only (#1358).

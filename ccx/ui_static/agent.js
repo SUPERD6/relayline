@@ -117,7 +117,8 @@
       if (verifiedRun) {
         const pending = data?.started === true && data.confirmed === false && (data.run_id || data.log);
         const accepted = res.ok && data?.ok === true && (pending || data.grant_state === "done");
-        const refused = typeof data?.error === "string" || (data?.ok === false && typeof data.reason === "string");
+        const refused = (typeof data?.error === "string" && data.error.trim() !== "") ||
+          (data?.ok === false && typeof data.reason === "string" && data.reason.trim() !== "");
         if (res.status >= 500 || (!accepted && !refused)) throw Error("unknown");
       }
     } catch (_) { throw Object.assign(Error(t("af_error")), {unknown: verifiedRun}); }
