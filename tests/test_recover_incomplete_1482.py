@@ -243,3 +243,64 @@ def test_receipt_of_an_old_record_only_inherits_identity_for_ordinary_attempts(t
                agent="previous", model="old", effort="high", attempts=[PREVIOUS, last])
     result = compact(rec, {})
     assert (result["agent"], result["model"], result["effort"]) == expected
+
+
+@pytest.mark.parametrize("agent", [None, "actual"])
+@pytest.mark.parametrize("owed", [False, True])
+def test_saved_current_attempt_uses_its_own_identity_even_before_recovery_marker(tmp_path, agent, owed):
+    from ccx.delegate import compact
+
+    current = {"n": 2, "model": "new", "effort": "low"}
+    if agent:
+        current["agent"] = agent
+    # n indexes the original list, including unreadable entries. Only this last entry belongs to current.
+    attempts = [PREVIOUS, "unreadable", dict(seconds=1, quota_units=14, ae_usd=0.02)]
+    if owed:
+        p = Paths(tmp_path)
+        rid = ledger.new_run_id(p)
+        folder = p.runs / rid
+        ledger.write_record(folder, dict(run_id=rid, state="interrupted", kind="interrupted", to="requested",
+                                         agent="previous", model="old", effort="high", current=current,
+                                         attempts=attempts))
+        lock = folder / "final.lock"
+        lock.write_text('{"by":"sweep","host":"elsewhere"}', encoding="utf-8")
+        os.utime(lock, (1, 1))
+        assert recover.sweep(p) == [rid]
+        assert recover.sweep(p) == []
+        saved = ledger.load_run(p, rid)
+        row, = ledger.rows(p)
+    else:
+        saved, row, read, price = close(tmp_path, current, attempts)
+        assert (saved["agent"], saved["model"], saved["effort"]) == (agent, "new", "low")
+        read.assert_not_called()
+        price.assert_not_called()
+    assert saved["attempts"] == attempts
+    who = agent or "unknown"
+    assert row["ae_by_agent"] == {"previous": 0.01, who: 0.02}
+    assert row["quota_by_agent"] == {"previous": 7, who: 14}
+    receipt = compact({**saved, "cwd": str(tmp_path), "tier": "T1", "ok": False}, {})
+    assert (receipt["agent"], receipt["model"], receipt["effort"]) == (who, "new/low", "low")
+
+
+@pytest.mark.parametrize("current", [{"n": 0, "model": "wrong"}, {"n": True}, {"model": "wrong"}])
+def test_current_must_identify_the_saved_attempt_exactly(tmp_path, current):
+    saved, row, _, _ = close(tmp_path, current, [PREVIOUS, {"seconds": 1, "quota_units": 14}])
+    assert (saved["agent"], saved["model"], saved["effort"]) == ("previous", "old", "high")
+    assert row["quota_by_agent"] == {"previous": 7, "requested": 14}
+
+
+def test_completed_identity_overrides_outdated_current(tmp_path):
+    current = {"n": 1, "agent": "different", "model": "wrong", "effort": "low"}
+    attempts = [PREVIOUS, {"agent": "actual", "seconds": 1, "quota_units": 14}]
+    saved, row, _, _ = close(tmp_path, current, attempts)
+    assert (saved["agent"], saved["model"], saved["effort"]) == ("actual", None, None)
+    assert row["quota_by_agent"] == {"previous": 7, "actual": 14}
+    assert saved["attempts"] == attempts
+
+
+def test_missing_elapsed_time_in_saved_attempt_still_closes(tmp_path):
+    attempts = [PREVIOUS, {"quota_units": 14, "ae_usd": 0.02}]
+    saved, row, _, _ = close(tmp_path, {"n": 1}, attempts)
+    assert saved["attempts"] == attempts
+    assert row["quota_by_agent"] == {"previous": 7, "unknown": 14}
+    assert row["seconds"] == 2 and row["seconds_unknown"] == 1
