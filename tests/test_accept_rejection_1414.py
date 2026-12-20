@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
-from ccx import accept, ledger, queue as wq, verdicts
+from ccx import accept, cli, ledger, queue as wq, verdicts
 from ccx.config import Paths, load_config
 from test_queue_accept import git
 from test_queue_rejected_1224 import RejectEnv
@@ -230,7 +230,7 @@ class TestConcurrentDecision(RejectEnv):
             args = mock.Mock(q_cmd="done", id=[i], ok=0, grant=None, note=[])
             with (mock.patch.object(workqueue, "_root", return_value=self.work),
                   mock.patch.object(workqueue, "paths", return_value=self.p),
-                  mock.patch.object(wq, "update", side_effect=RuntimeError("queue append paused"))):
+                  mock.patch.object(wq, "_append_many", side_effect=RuntimeError("queue append paused"))):
                 with self.assertRaisesRegex(RuntimeError, "queue append paused"):
                     workqueue.cmd_q(args)
             self.assertEqual(self.item(i), prior)
@@ -253,6 +253,146 @@ class TestConcurrentDecision(RejectEnv):
         self.assertNotIn("verdict", self.rec(first))
         self.assertIs(self.rec(rejected)["verdict"]["ok"], False)
         self.assertIs(self.rec(fixed)["verdict"]["ok"], False)
+
+    def done(self, i, ok):
+        return cli.main(["q", "done", i, "--ok", str(ok), "--cwd", str(self.work)])
+
+    def test_done_cannot_fall_back_to_a_rejected_run_on_one_failed_read(self):
+        from ccx import grant_actions
+
+        i, first, rejected, fixed = self.repaired_after_unlogged_rejection()
+        _, preview = grant_actions._items(self.p, self.work, [i], merge=False)
+        self.assertEqual(preview[i]["latest_run"], fixed)
+        before, no = self.item(i), self.rec(rejected)
+        read, missed = ledger.read_record, []
+
+        def once(path):
+            if path.parent.name == fixed and not missed:
+                missed.append(fixed)
+                raise PermissionError("repair busy")
+            return read(path)
+
+        with mock.patch.object(ledger, "read_record", once):
+            code = self.done(i, 1)
+        self.assertEqual(missed, [fixed])
+        self.assertEqual(self.rec(rejected), no)
+        self.assertEqual(self.item(i), before)
+        self.assertNotIn("verdict", self.rec(first))
+        self.assertNotIn("verdict", self.rec(fixed))
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.done(i, 1), 0)
+        self.assertIs(self.rec(fixed)["verdict"]["ok"], True)
+        self.assertEqual(self.rec(rejected), no)
+
+    def test_done_rechecks_its_target_after_taking_the_verdict_locks(self):
+        i, _, rejected, fixed = self.repaired_after_unlogged_rejection()
+        before, lock, later = self.item(i), verdicts.verdict_lock, []
+
+        @contextmanager
+        def resume_while_waiting(p, run_id, **kw):
+            with lock(p, run_id, **kw):
+                if run_id == fixed and not later:
+                    later.append(self.redo(fixed, "20990101-000002-later"))
+                yield
+
+        with mock.patch.object(verdicts, "verdict_lock", resume_while_waiting):
+            code = self.done(i, 0)
+        self.assertNotIn("verdict", self.rec(fixed))
+        self.assertNotIn("verdict", self.rec(later[0]))
+        self.assertIs(self.rec(rejected)["verdict"]["ok"], False)
+        self.assertEqual(self.item(i), before)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.done(i, 0), 0)
+        self.assertIs(self.rec(later[0])["verdict"]["ok"], False)
+
+    def test_unreadable_rejected_resume_cannot_hide_a_repair_from_both_commands(self):
+        from ccx import grant_actions
+
+        i, first, rejected, fixed = self.repaired_after_unlogged_rejection()
+        other = self.piece("independent", {"other": "ok"})
+        read, before = ledger.read_record, self.item(i)
+
+        def deny(path):
+            if path.parent.name == rejected:
+                raise PermissionError("record busy")
+            return read(path)
+
+        with mock.patch.object(ledger, "read_record", deny):
+            out, code = accept.accept(self.p, load_config(self.p), self.work, [i, other])
+            self.assertNotEqual(self.done(i, 1), 0)
+            with self.assertRaises(ValueError):
+                grant_actions._items(self.p, self.work, [i], merge=False)
+        self.assertEqual(code, 2, out)
+        self.assertEqual([r["id"] for r in out["accepted"]], [other])
+        self.assertEqual(self.item(i), before)
+        self.assertFalse((self.work / "a").exists())
+        self.assertNotIn("verdict", self.rec(first))
+        self.assertIs(self.rec(rejected)["verdict"]["ok"], False)
+        self.assertNotIn("verdict", self.rec(fixed))
+        self.assertEqual([r["id"] for r in self.accept(i)["accepted"]], [i])
+
+    def test_manual_no_cannot_move_dependency_approval_to_a_passing_redo(self):
+        a = self.piece("base", {"a": "a"})
+        first = self.item(a)["run"]
+        redo = self.redo(first, "20990101-000000-redo")
+        ledger.append(self.p, self.rec(redo))
+        self.accept(a)
+        prior = self.item(a)
+        self.assertIs(self.rec(first)["verdict"]["ok"], True)
+        self.assertNotIn("verdict", self.rec(redo))
+        b = self.piece("dependent", {"b": "b"}, deps=[a])
+        c = self.piece("independent", {"c": "c"})
+
+        def pause():
+            # The run already says no. A crash here leaves the queue saying yes to the original run.
+            with mock.patch.object(wq, "_append_many", side_effect=RuntimeError("queue append paused")):
+                self.assertNotEqual(self.done(a, 0), 0)
+            self.assertIs(self.rec(first)["verdict"]["ok"], False)
+            self.assertEqual(self.item(a), prior)
+
+        out, _ = self.during([b, c], 1, pause)
+        self.assertEqual([r["id"] for r in out["rolled_back"]], [b])
+        self.assertEqual([r["id"] for r in out["accepted"]], [c])
+        self.assertFalse((self.work / "b").exists())
+        self.assertTrue((self.work / "a").exists())
+        self.assertNotIn("verdict", self.rec(self.item(b)["run"]))
+        # Starting a fresh accept in the same window cannot borrow that approval either.
+        self.assertEqual(self.accept(b, code=2)["accepted"], [])
+        self.assertEqual(self.done(a, 1), 0)
+        self.assertIs(self.rec(redo)["verdict"]["ok"], True)
+        self.assertIs(self.rec(first)["verdict"]["ok"], False)
+        self.assertEqual([r["id"] for r in self.accept(b)["accepted"]], [b])
+
+    def test_dependency_must_not_switch_runs_even_if_both_had_a_yes(self):
+        a = self.piece("base", {"a": "a"})
+        b = self.piece("dependent", {"b": "b"}, deps=[a])
+        first = self.item(a)["run"]
+        redo = self.redo(first, "20990101-000000-redo")
+        verdicts.verify(self.p, redo, True)
+        lock, checked = verdicts.verdict_lock, []
+
+        @contextmanager
+        def reject_before_lock(p, run_id, **kw):
+            if checked and run_id == first:
+                self.reject(a)
+            with lock(p, run_id, **kw):
+                yield
+
+        with mock.patch.object(verdicts, "verdict_lock", reject_before_lock):
+            out, calls = self.during([a, b], 2, lambda: checked.append(b))
+        self.assertEqual([r["id"] for r in out["rolled_back"]], [b])
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), calls[0])
+        self.assertIs(self.rec(first)["verdict"]["ok"], False)
+        self.assertIs(self.rec(redo)["verdict"]["ok"], True)
+
+    def test_dependency_already_accepted_on_a_repair_still_releases_work(self):
+        a, first, rejected, fixed = self.repaired_after_unlogged_rejection()
+        self.accept(a)
+        b = self.piece("dependent", {"b": "b"}, deps=[a])
+        self.assertEqual([r["id"] for r in self.accept(b)["accepted"]], [b])
+        self.assertNotIn("verdict", self.rec(first))
+        self.assertIs(self.rec(rejected)["verdict"]["ok"], False)
+        self.assertIs(self.rec(fixed)["verdict"]["ok"], True)
 
     def test_repaired_redo_after_an_unlogged_rejection_is_accepted(self):
         i, first, rejected, fixed = self.repaired_after_unlogged_rejection()
