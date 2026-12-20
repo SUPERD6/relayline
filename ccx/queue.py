@@ -292,8 +292,11 @@ def from_events(root: Path, events) -> dict:
             items[it["id"]] = it
             order.append(it["id"])
         elif ev.get("ev") == "update" and ev.get("id") in items:
-            items[ev["id"]].update({k: v for k, v in ev.items() if k not in ("ev", "ts", "id")})
-            items[ev["id"]]["updated"] = ev["ts"]
+            it = items[ev["id"]]
+            if "verdict" in ev or ("run" in ev and ev["run"] != it.get("run")):
+                it.pop("verdict_run", None)  # a retry or an older writer must not inherit a prior binding
+            it.update({k: v for k, v in ev.items() if k not in ("ev", "ts", "id")})
+            it["updated"] = ev["ts"]
         elif ev.get("ev") == "meta":
             meta.update({k: v for k, v in ev.items() if k not in ("ev", "ts")})
     return {"items": items, "order": order, "budget_usd": meta.get("budget_usd"), "meta": meta, "root": str(root)}
@@ -417,10 +420,11 @@ def record_run_verdict(record: dict, *, granted: bool = False) -> None:
             it = load(root)["items"].get(item_id, {})
             if it.get("run") != rid:
                 continue
-            if it["status"] != "unverified" and not (it["status"] == "done" and it.get("verified_run") == rid):
+            if it["status"] != "unverified" and not (it["status"] == "done" and it.get("verified_run") == rid
+                                                     and it.get("verdict_run", rid) == rid):
                 return
             event = {"ev": "update", "id": item_id, "status": "done", "verified_run": rid,
-                     "verdict": record["verdict"]["ok"]}
+                     "verdict_run": rid, "verdict": record["verdict"]["ok"]}
             if event["verdict"] and it.get("worktree") and not it.get("merged"):
                 if not granted:
                     head = landed_head(root, it)
@@ -490,12 +494,24 @@ class DecisionRuns:
     error: str | None
 
 
-def judge_runs(p, q: dict, ids) -> dict[str, DecisionRuns]:
+def judge_runs(p, q: dict, ids, *, dry_run=False) -> dict[str, DecisionRuns]:
     """Annotate only the named items, using the same rule for q done and ordinary q accept."""
     relevant = {i: q["items"][i] for i in ids if i in q["items"]}
     runs: dict[str, DecisionRuns] = {}
-    judged(p, {"items": relevant}, also=relevant, decision_runs=runs)
+    judged(p, {"items": relevant}, also=relevant, decision_runs=runs, dry_run=dry_run)
     return runs
+
+
+def note_resume(p, parent: str, child: str) -> None:
+    """Keep the link on the parent, independently of the child's run.json and eventual ledger row."""
+    from .autonomy import _is_run_id
+
+    if not _is_run_id(parent) or not _is_run_id(child):
+        raise ValueError("cannot record an invalid resume identifier")
+    try:
+        (p.runs / parent / f"q-resume.{child}").touch(exist_ok=False)
+    except FileExistsError:
+        pass  # immutable, including when two readers identify a previously unbooked resume
 
 
 @contextmanager
@@ -516,15 +532,14 @@ def decision_lock(p, root: Path, runs):
         yield check
 
 
-def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None = None) -> dict:
+def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None = None, dry_run=False) -> dict:
     """#1224: read what was said about each done item's run and mark q (from load(); in memory only, never written).
 
     `rejected` (a done item): why nothing may build on it, with what to do. The newest run of the piece (the item's
     run, or a later `ccx resume` of it) is one the person or the lead said is wrong, or it redoes such a run and has
     not passed (assessment.why_stop). ccx's own soft verdicts never count.
-    `latest_run`: only when some run of the piece was said to be wrong and a newer run exists: that newer run is the
-    one whose verdict counts now.
-    An item none of whose runs was said to be wrong gets neither. Returns q.
+    `latest_run`: the newer run whose verdict counts after a rejection. An explicit queue decision on a
+    resume stays with it even when approving it cleared the only rejection. Returns q.
 
     Normally reads the ledger and each done item's run record, looking for redos only after a rejection.
     Explicit decisions (also) include unfinished pieces and look for rejections in the run records
@@ -591,29 +606,58 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
         ups = {parent_run(rec(r)) for _, r in found}       # same time: the run nothing else redid is the later one
         return max(found, key=lambda x: (x[0], x[1] not in ups, x[1]))[1]
 
+    def lost_resume(first, ids):
+        """Links can stop a decision, never supply a verdict or establish a target on their own."""
+        from .autonomy import _is_run_id
+
+        linked = set()
+        for parent in sorted(ids):
+            if not _is_run_id(parent):
+                return parent
+            for path in (p.runs / parent).iterdir():
+                if path.name.startswith("q-resume."):
+                    child = path.name.removeprefix("q-resume.")
+                    if child not in ids or parent_run(rec(child)) != parent:
+                        return child or parent
+                    linked.add(child)
+        # Older runs can lack both a row and a link. Preserve a confirmed edge across preview,
+        # lock acquisition and a later command without changing the queue or either run record.
+        if not dry_run:
+            for child in ids - {first} - linked:
+                if child not in labels:
+                    note_resume(p, parent_run(rec(child)), child)
+        return None
+
     for item_id, it in items.items():
         first = it["run"]
+        bound = it.get("verdict_run", first)
         rejected = (assess(rec(first))["decision"] == "rejected"
                     or any(redoes(r, first) for r in _later_said_no(said, labels, item_id, first)))
-        if not rejected and decision_runs is None and item_id not in also:
+        if not rejected and bound == first and decision_runs is None and item_id not in also:
             continue
         found, missing = redos(item_id, first)
         rejected = rejected or any(assess(rec(r))["decision"] == "rejected" for _, r in found)
-        new = latest(first, found) if rejected else first
+        ids = frozenset(r for _, r in found) | {first}
+        if not isinstance(bound, str) or bound not in ids:
+            missing = bound or first
+            bound = first
+        new = latest(first, found) if rejected else bound
         if decision_runs is not None or item_id in also:
             if not rec(first):
                 missing = first
+            if not missing:
+                try:
+                    missing = lost_resume(first, ids)
+                except (OSError, ValueError):
+                    missing = first
             error = f"cannot confirm run {missing} for {item_id}, check its record and retry" if missing else None
             if decision_runs is not None:
-                ids = frozenset(r for _, r in found) | {first}
                 decision_runs[item_id] = DecisionRuns(ids, new, (rec(new) or {}).get("verdict"), error)
             elif error:  # q done preview
                 raise ValueError(error)
-        if not rejected:
-            continue
         if new != first:
             it["latest_run"] = new
-        if it["status"] != "done":
+        if not rejected or it["status"] != "done":
             continue
         said_now = assess(rec(new))
         if said_now["decision"] == "rejected":

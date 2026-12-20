@@ -185,6 +185,8 @@ def _record_done(p, root, it, decision, note, fields):
 def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
     i = it["id"]
     settled = {"why": None} if it.get("why") else {}     # your verdict settles why it was stuck (#1053)
+    if it.get("run"):
+        settled["verdict_run"] = it.get("latest_run") or it["run"]
     if it["status"] == "unverified" and ok:
         settled["verified_run"] = it.get("run")
     if ok and it.get("worktree") and not it.get("merged"):

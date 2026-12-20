@@ -586,7 +586,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         relevant = {i for i in asked if items.get(i, {}).get("status") in ("done", "unverified")}
         for i in list(relevant):
             relevant.update(wq.prerequisites(q, i))
-        known = wq.judge_runs(p, q, relevant)
+        known = wq.judge_runs(p, q, relevant, dry_run=dry_run)
     else:
         known = None
         wq.judged(p, q)  # match the grant's preview
@@ -1059,7 +1059,10 @@ def _dependency_error(q, deps, known) -> str | None:
         it = q["items"].get(i, {})
         if it.get("verdict") is True and decision.target != it.get("run"):
             verdict = decision.verdict
-            if not isinstance(verdict, dict) or verdict.get("ok") is not True or verdict.get("soft"):
+            # The queue may still say yes to the original, and the repair may have an older,
+            # independent yes. Only an approval of this exact repair joins the two.
+            if (it.get("verdict_run") != decision.target or not isinstance(verdict, dict)
+                    or verdict.get("ok") is not True or verdict.get("soft")):
                 return (f"it waits on {i}: check the repair {decision.target} and confirm it "
                         f"with `ccx q done {i} --ok 1` if it is right")
     return None
@@ -1128,7 +1131,7 @@ def _record_accept(p, root, it, pin, known, note, **fields):
                 if why:
                     return why
                 verdicts.verify_locked(p, rid, True, note, "")
-                wq.update(root, it["id"], status="done", verdict=True, **fields)
+                wq.update(root, it["id"], status="done", verdict=True, verdict_run=rid, **fields)
         except oslock.Unlockable as exc:
             return f"cannot recheck the run under its verdict lock: {exc}"
         return None
@@ -1155,7 +1158,7 @@ def _record_accept(p, root, it, pin, known, note, **fields):
                 # After unlock, another writer's verdict could look like our partial write.
                 may_be_saved = _rec(p, rid) != before
                 raise
-            event = {"ev": "update", "id": it["id"], "status": "done", "verdict": True, **fields}
+            event = {"ev": "update", "id": it["id"], "status": "done", "verdict": True, "verdict_run": rid, **fields}
             wq._append_many(root, [event], check)
     except (oslock.Unlockable, OSError, ValueError, RuntimeError) as exc:
         if not may_be_saved:

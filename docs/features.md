@@ -1584,8 +1584,12 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   After such a rejection, `q done` and its preview also target the latest repair. Before saving your verdict,
   `q done` rechecks the queue item and its runs under lock. If the target changed or ccx cannot confirm it,
   check the run records and retry. The command leaves the earlier run's verdict alone.
-  A dependency must still refer to the same delivery after the joint check. A passing repair needs its own
-  approval to replace a previously accepted run. Check the repair and use `ccx q done <id> --ok 1` to approve it.
+  ccx records a queue resume's ID in its parent run folder so that it can detect a missing record even
+  before the resume reaches the ledger. A manual decision preview can also save this link for an older
+  resume. The link alone never counts as approval.
+  A dependency must still refer to the same delivery after the joint check. Queue decisions name the run
+  they cover (`verdict_run`). A separate verdict on another run cannot transfer that approval. Older queue
+  entries still apply to the original run. Check a replacement and use `ccx q done <id> --ok 1` to approve it.
   For the final write, ccx locks the verdicts for the piece and its prerequisites,
   including runs that resumed those tasks. It then rechecks the queue and run records.
   If another command cannot acquire a verdict lock, it reports

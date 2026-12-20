@@ -1470,6 +1470,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["queue_dispatch_id"] = (prev.get("queue_dispatch_id", prev["run_id"])
                                        if req.review_round and prev else run_id)
     start(p, record, lambda: _write_record(run_dir, record))
+    if queue_id and prev and not cont and not req.side_message and req.label == prev.get("label"):
+        from .queue import note_resume
+        note_resume(p, req.resume_run, run_id)
     # A stop may have scanned the hub during preparation, before this record became visible.
     try:
         dispatch_guard(p, parent)
