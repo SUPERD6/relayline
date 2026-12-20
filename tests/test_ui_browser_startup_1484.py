@@ -1,4 +1,5 @@
 """Test the local browser startup handshake using a fake process and no network (#1484)."""
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -42,3 +43,15 @@ def test_browser_startup_stops_at_the_original_deadline_or_exit(tmp_path, monkey
             ui_runs.HeadlessBrowser("fake", tmp_path)
     assert clock.sleep.call_count == int(exit_code is None)
     proc.terminate.assert_called_once()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable for a real startup")
+def test_browser_connects_to_the_port_published_in_its_own_profile(tmp_path):
+    profile = tmp_path / "profile"
+    browser = ui_runs.HeadlessBrowser(os.environ["CCX_UI_BROWSER"], profile)
+    try:
+        first = (profile / "DevToolsActivePort").read_text(encoding="utf-8").splitlines()[0]
+        assert browser.sock.getpeername() == ("127.0.0.1", int(first))
+        assert browser.evaluate("location.href") == "about:blank"
+    finally:
+        browser.close()
