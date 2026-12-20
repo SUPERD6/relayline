@@ -580,7 +580,11 @@ def cmd_project(a) -> int:
     if a.project_cmd == "init":
         _out(project.init(Path(a.cwd or os.getcwd()).resolve()))
         return 0
-    root = project.find_root()
+    start = Path(a.cwd) if a.cwd is not None else Path.cwd()
+    # A missing child or file would otherwise lead find_root back to its parent project.
+    if a.cwd is not None and (not a.cwd or not start.is_dir()):
+        raise ValueError(f"not a directory: {a.cwd}")
+    root = project.find_root(start)
     if not root:
         raise ValueError("no project here: run `ccx project init` first")
     if a.project_cmd == "status":
