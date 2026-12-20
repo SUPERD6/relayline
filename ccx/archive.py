@@ -240,21 +240,11 @@ def _transcript_problem(agent: str, original: str | None) -> str:
         live = Path(original)
         saved = _archive_path(live)
         try:
-            if not stat.S_ISREG(saved.lstat().st_mode):
-                return f"no regular transcript at {saved}. Put the archive back and retry --apply"
-            with saved.open("rb", buffering=0) as f:
-                f.read(1)
+            _check_move(live, saved, _transcript_stamp(saved))
         except FileNotFoundError:
             return f"no transcript at {saved}. Put the archive back and retry --apply"
         except (OSError, ValueError) as e:
             return f"cannot check {saved}: {e}"
-        try:
-            live.lstat()  # even an identical file can still be in use
-        except FileNotFoundError:
-            return ""
-        except (OSError, ValueError) as e:
-            return f"cannot check {live}: {e}"
-        return f"left {live} and {saved} untouched. Check both, move the live file aside and retry --apply"
     return ""
 
 
@@ -544,10 +534,13 @@ def _check_move(src: Path, dst: Path, expected: _Stamp) -> None:
             raise OSError("destination changed during move")
         f.read(1)
     try:
-        src.lstat()
+        src.lstat()  # even an identical file can still be in use
     except FileNotFoundError:
+        # An open handle can still read the old file after its name has gone or changed.
+        if _transcript_stamp(dst)[:2] != expected[:2]:
+            raise OSError("destination changed during move")
         return
-    raise OSError(f"a new file appeared at {src}")
+    raise OSError(f"a file exists at {src}. Check it and {dst} before retrying")
 
 
 def _recover_move(original: Path, src: Path, source: _Stamp) -> str:
