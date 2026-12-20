@@ -1,4 +1,5 @@
 """Independent reviews exclude every vendor that contributed to the change."""
+import json
 import os
 from pathlib import Path
 
@@ -172,6 +173,40 @@ def test_restoring_a_staged_only_file_keeps_its_author(checkout, tmp_path, monke
     assert "+x = 2" in git(checkout, "diff", "HEAD", "--", "a.py")
     assert rec["review"]["verdict"] == "pass" and rec["review"].get("independent") is False
     assert rec["attempts"][0].get("contributed") is not False
+
+
+def test_resume_without_start_head_keeps_the_committer(checkout, tmp_path, monkeypatch):
+    p = paths()
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    provider = '[providers.builder]\nagent = "codex"\nmodels = ["sample"]\nvendor = "{}"\n'
+    p.user_tiers.write_text(provider.format("anthropic"), encoding="utf-8")
+    base = git(checkout, "rev-parse", "HEAD")
+    monkeypatch.setenv("CCX_CODEX_BIN", _wrap(
+        tmp_path, "codex",
+        "import subprocess\n"
+        "Path('a.py').write_text('x = 2\\n', encoding='utf-8')\n"
+        "subprocess.run(['git', 'commit', '-qm', 'change x', '--', 'a.py'], check=True)\n"
+        f"subprocess.run(['git', 'restore', '--source={base}', '--', 'a.py'], check=True)\n"))
+    first = delegate.run(Request(to="builder", model="sample", brief="stage x", cwd=checkout, caller="user",
+                                 escalate=False, review="off"), p)
+    snap = delegate.run_snapshot(p, first)
+    assert snap.pop("head") == snap["base"] == base and snap["untracked"] == []
+    assert git(checkout, "show", ":a.py") == "x = 2" and not git(checkout, "diff", base)
+    # A partial record still has a valid end state, so the resume inherits this base.
+    (p.runs / first["run_id"] / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
+    strict = workspace.unchanged(snap, require_content=True)
+    p.user_tiers.write_text(provider.format("openai"), encoding="utf-8")
+    monkeypatch.setenv("CCX_CODEX_BIN", _wrap(
+        tmp_path, "codex",
+        "if prompt and '[ccx review' not in prompt:\n"
+        "    import subprocess\n"
+        "    subprocess.run(['git', 'restore', '--', 'a.py'], check=True)\n"))
+    rec = delegate.run(Request(to="builder", resume_run=first["run_id"], brief="restore x", caller="user",
+                               escalate=False, review="on"), p)
+    assert delegate.run_snapshot(p, rec)["chain_from"] == first["run_id"]
+    assert "+x = 2" in git(checkout, "diff", base)
+    assert rec["review"]["verdict"] == "pass" and rec["review"].get("independent") is False
+    assert strict is None and not rec.get("writer_base_reset")
 
 
 @pytest.mark.parametrize("commit", [False, True])
@@ -422,6 +457,7 @@ def test_test_review_checks_every_test_author(tmp_path, history, independent):
     {"prior_writers": ["builder"], "prior_writer_vendors": {"builder": ["anthropic"]}},
     {"prior_writer_vendors": {"builder": ["anthropic"]}},
     {"prior_writers": ["claude"]},
+    {"current": {"n": 1, "vendor": "anthropic"}},
 ])
 def test_broken_chain_still_excludes_saved_writers(tmp_path, monkeypatch, saved):
     from ccx import runners
@@ -508,6 +544,26 @@ def test_inflight_attempt_does_not_hide_known_writers():
     review.inherit_writers(paths(), rec, prev, {"chain_from": "first"})
     assert rec["writer_history_incomplete"] is True
     assert set(rec["prior_writers"]) == {"claude", "codex"}
+
+
+def test_interrupted_vendor_without_an_agent_survives_a_second_handoff(tmp_path):
+    p = paths()
+    run = p.runs / "first"
+    run.mkdir(parents=True)
+    ledger.write_record(run, {"run_id": "first", "to": "codex", "state": "running", "cwd": str(tmp_path),
+                              "attempts": [{"agent": "codex", "vendor": "openai", "seconds": 1}],
+                              "current": {"n": 0, "vendor": "anthropic"}})
+    prev = recover.close_dead(p, "first", "killed", "interrupted", "stopped", "run")
+    resumed = {"run_id": "second", "resumed_from": "first", "attempts": [{"agent": "codex"}]}
+    review.inherit_writers(p, resumed, prev, {"chain_from": "first"})
+    # Only the summary survives in this later fix. Do not attach the vendor to a guessed alias.
+    resumed["resumed_from"] = "gone"
+    fix = {"run_id": "fix", "attempts": [{"agent": "codex"}]}
+    review.inherit_writers(p, fix, resumed, {"chain_from": "first"})
+    writers = review.implementation_writers(Request(to="codex", brief="fix x"), fix, {})
+    assert fix["writer_history_incomplete"] is True
+    assert {w.vendor for w in writers} == {"openai", "anthropic"}
+    assert all(w.agent != "codex" for w in writers if w.vendor == "anthropic")
 
 
 @pytest.mark.parametrize("attempt", [{"vendor": "openai"}, {"vendor": "openai", "contributed": False}])
@@ -767,6 +823,86 @@ def test_dirty_submodule_keeps_the_writer(tmp_path, monkeypatch):
     assert workspace.handoff_visible(repo, 10)
     (nested / "a.py").write_text("x = 3\n", encoding="utf-8")
     assert not workspace.handoff_visible(repo, 10)
+
+
+def test_ignored_submodule_file_can_become_part_of_the_patch(checkout, tmp_path, monkeypatch):
+    nested = work_repo(checkout)
+    (nested / ".git" / "info" / "exclude").write_text("part.py\n", encoding="utf-8")
+    git(checkout, "add", "proj")
+    git(checkout, "commit", "-qm", "track nested project")
+    monkeypatch.setenv("FAKE_STATUS_CODEX", "quota_after_work")
+    monkeypatch.setenv("FAKE_WRITE_CODEX", "proj/part.py=y = 1\n")
+    monkeypatch.setenv("CCX_CLAUDE_BIN", _wrap(
+        tmp_path, "claude",
+        "if prompt and '[ccx review' not in prompt:\n"
+        "    import subprocess\n"
+        "    assert not subprocess.check_output(['git', 'status', '--porcelain', '--ignore-submodules=none'])\n"
+        "    Path('proj/part.py').rename('part.py')\n"
+        "    os.environ['FAKE_WRITE'] = 'a.py=x = 2\\n'\n"))
+    rec = delegate.run(Request(to="codex", brief="change x and add y", cwd=checkout, caller="user",
+                               escalate=False, review="on"), paths())
+    assert [a["agent"] for a in rec["attempts"]] == ["codex", "claude"]
+    assert (checkout / "part.py").read_text(encoding="utf-8") == "y = 1\n"
+    assert "+x = 2" in git(checkout, "diff", "HEAD", "--", "a.py")
+    assert rec["review"]["verdict"] == "pass" and rec["review"].get("independent") is False
+    assert rec["attempts"][0].get("contributed") is not False
+
+
+@pytest.mark.parametrize("hidden", ["ignored", "skip-worktree", "nested"])
+def test_submodule_with_local_gitfile_needs_a_visible_tree(checkout, hidden):
+    sub = work_repo(checkout)
+    if hidden == "nested":
+        inner = work_repo(sub)
+        git(sub, "config", "-f", ".gitmodules", "submodule.proj.path", "proj")
+        git(sub, "add", ".gitmodules", "proj")
+        git(sub, "commit", "-qm", "track inner")
+    git(checkout, "config", "-f", ".gitmodules", "submodule.proj.path", "proj")
+    git(checkout, "add", ".gitmodules", "proj")
+    git(checkout, "commit", "-qm", "track submodule")
+    git(checkout, "submodule", "absorbgitdirs", "--", "proj")
+    here = checkout / "src"
+    here.mkdir()
+    if hidden != "nested":
+        assert workspace.handoff_visible(here, 10)
+    if hidden == "skip-worktree":
+        git(sub, "update-index", "--skip-worktree", "a.py")
+        (sub / "a.py").write_bytes(b"x = 2\n")
+    else:
+        target = inner if hidden == "nested" else sub
+        git(target, "config", "core.excludesFile", str(checkout / ".git" / "hidden"))
+        (checkout / ".git" / "hidden").write_bytes(b"part.py\n")
+        (target / "part.py").write_bytes(b"y = 1\n")
+    assert not git(checkout, "status", "--porcelain", "--ignore-submodules=none")
+    assert not workspace.handoff_visible(here, 10)
+
+
+@pytest.mark.parametrize("layout", ["uninitialized", "link", "external gitfile"])
+def test_unverifiable_submodule_does_not_start_git_through_a_link(checkout, tmp_path, monkeypatch, layout):
+    other = tmp_path / "other"
+    other.mkdir()
+    outside = work_repo(other)
+    git(checkout, "update-index", "--add", "--cacheinfo", f"160000,{git(outside, 'rev-parse', 'HEAD')},sub")
+    git(checkout, "commit", "-qm", "track submodule")
+    sub = checkout / "sub"
+    if layout == "link":
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(sub))
+        else:
+            sub.symlink_to(outside, target_is_directory=True)
+    else:
+        sub.mkdir()
+        if layout == "external gitfile":
+            (sub / ".git").write_text(f"gitdir: {(outside / '.git').as_posix()}\n", encoding="utf-8")
+    run = workspace._run_tree
+
+    def parent_only(args, *, cwd, **kwargs):
+        assert cwd == checkout
+        assert "status" not in args or "--ignore-submodules=all" in args
+        return run(args, cwd=cwd, **kwargs)
+
+    monkeypatch.setattr(workspace, "_run_tree", parent_only)
+    assert not workspace.handoff_visible(checkout, 10)
 
 
 @pytest.mark.parametrize("what", ["nested repository", "untracked .ccx", "tracked .ccx"])
