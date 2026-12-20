@@ -24,6 +24,7 @@ class _Reader(ui.Reader):
     def __init__(self, p):
         super().__init__(p, keep_last=False)
         self.bad = 0
+        self.finished_checkpoints = 0
         self.sub_sessions = set()
 
     def json_file(self, f, *, stat=None):
@@ -197,7 +198,10 @@ def _checkpoints(root, items, reader):
             state = cp["state_of"](task)
             if state == "interrupted" and any(s["status"] == "doing" for s in steps):
                 reader.json_file(folder / "lock.json")  # Task.lock treats damaged JSON as a missing heartbeat
-            if state == "finished" or folder.name in linked:
+            if state == "finished":
+                reader.finished_checkpoints += 1
+                continue
+            if folder.name in linked:
                 continue
             done = sum(s["status"] == "done" for s in steps)
             current = next((s for s in steps if s["status"] in ("failed", "doing")), None)
