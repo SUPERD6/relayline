@@ -1137,7 +1137,8 @@ A read-only verdict counts as independent only if ccx can identify who gave the 
 When another agent answers, the review's `by` field names the returning agent and `requested_by` keeps the
 original `agent:model:effort` request in `run.json` and the full result. Missing details for a different agent
 are `unknown`. A confirmation that replaces the verdict also replaces `by`. Test reviews keep each call's
-identity, model and effort in `reviewer_calls`. An answer attributed to a failed launch is unverified.
+identity, model and effort in `reviewer_calls`. A failed attempt cannot establish who returned a successful answer.
+If a test has both an unknown author and a known contributor from the implementation vendor, ccx reports both reasons.
 Before running generated tests, ccx checks the returning reviewer and every vendor that contributed to the tests.
 A missing launch time does not erase an author when the attempt shows usage or other evidence of execution.
 If ccx cannot establish that the test authors are independent of the implementation, the review stops with `unknown`.

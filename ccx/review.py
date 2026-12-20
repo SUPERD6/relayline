@@ -628,10 +628,16 @@ def _checked_reset(source: dict, incomplete_base: bool) -> bool:
 def _failed_launch(a: dict) -> bool:
     # #392: a launch failure omits started_at. Old records can also lose that timestamp even
     # though the CLI ran. Retain the possible author if anything else records execution.
-    return (a.get("contributed") is False and a.get("kind") in (None, "error")
-            and not any(k in a for k in ("started_at", "first_event_at", "startup_seconds"))
-            and not any(a.get(k) for k in ("recovered", "ok", "usage", "usage_partial", "codex_total",
-                                           "quota_units", "session_id", "cost_usd", "ae_usd", "stalled")))
+    if a.get("contributed") is not False or a.get("kind") not in (None, "error"):
+        return False
+    # Only launch metadata and empty runtime fields are consistent with a failed launch.
+    # New kinds of execution evidence must not silently exempt a writer from review.
+    launch = {"agent", "vendor", "tier", "rung", "model", "effort", "kind", "seconds", "error",
+              "dispatch_id", "dispatch_phase", "receipt", "credential_guard", "env_rule", "env_withheld",
+              "env_scrub", "env_note", "substituted_for"}
+    if any(k in a for k in ("started_at", "first_event_at", "startup_seconds")):
+        return False
+    return not any(value for key, value in a.items() if key not in launch)
 
 
 def _contributing_attempts(source: dict, record: dict, *, incomplete_base: bool = False) -> list[dict]:
@@ -756,7 +762,8 @@ def _returning_reviewer(result: dict) -> dict | None:
     last = attempts[-1] if attempts else {}
     if not isinstance(last, dict):
         return None
-    if result.get("ok") and (last.get("ok") is False or _failed_launch(last)):
+    if result.get("ok") and (last.get("ok", True) is not True or last.get("kind", "ok") != "ok"
+                            or last.get("recovered") or _failed_launch(last)):
         return None  # a reported success cannot identify this unsuccessful attempt as the answer
     actual = result.get("agent") or last.get("agent")
     if not isinstance(actual, str) or not actual.strip() or last.get("agent", actual) != actual:
@@ -787,24 +794,28 @@ def writer_vendor(agent: str, writers: tuple[Writer, ...], cfg: dict, result: di
     if result is None:
         vendor = agents.vendor(agent, cfg)  # selecting a candidate
         return any(w.vendor == vendor for w in writers)
-    # The requested reviewer is never evidence of who actually ran.
+    same, unknown = review_overlap(writers, result, wrote_tests=wrote_tests)
+    return None if unknown else same
+
+
+def review_overlap(writers: tuple[Writer, ...], result: dict, *, wrote_tests: bool) -> tuple[bool, bool]:
+    """Return known overlap and incomplete evidence separately. Both can hold at the same time."""
     evidence = dict(result)
     rows = _contributing_attempts(result, evidence)
     last = _returning_reviewer(result)
     if last is None or evidence.get("writer_history_incomplete"):
-        return None
+        return False, True
     reviewer = _writer(last, evidence, result.get("provider"))
     if not reviewer or evidence.get("writer_history_incomplete"):
-        return None
+        return False, True
     authors = ()
     if wrote_tests:
         # Tests can survive a failed attempt. The person returning the verdict matters even if
         # they made no edits. A legacy receipt may have only that agent and no attempts field.
         authors = _recorded_writers(evidence, rows if "attempts" in result else [last])
-        if not authors or evidence.get("writer_history_incomplete"):
-            return None
     vendors = {w.vendor for w in writers}
-    return reviewer.vendor in vendors or any(w.vendor in vendors for w in authors)
+    same = reviewer.vendor in vendors or any(w.vendor in vendors for w in authors)
+    return same, (wrote_tests and not authors) or bool(evidence.get("writer_history_incomplete"))
 
 
 def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool = False,

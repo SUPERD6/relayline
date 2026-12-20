@@ -252,8 +252,9 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     from . import learn
     from .delegate import Request, run
     from .ledger import attempts_of
+    from .review import (UNKNOWN_WRITERS_NOTE, fix_rounds, implementation_writers, review_overlap,
+                         reviewer_receipt, writer_vendor)
     from .rungs import split_rung
-    from .review import UNKNOWN_WRITERS_NOTE, fix_rounds, implementation_writers, reviewer_receipt, writer_vendor
     run_agent = run_agent or run
     record["review_test_mode"] = "tests"
     from .review_task import inputs
@@ -325,10 +326,12 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                                               "error": rev.get("error"), "native_usd": native})
                 out.pop("requested_by", None)
                 out.update(identity, run_id=rev.get("run_id"))
-                same = writer_vendor(agent, writers, cfg, rev, wrote_tests=permission == "write")
-                if same is not False:
-                    why_not = "same vendor: review does not count as independent" if same else UNKNOWN_WRITERS_NOTE
-                    out.update(independent=False, unknown_reasons=[why_not])
+                same, unknown = review_overlap(writers, rev, wrote_tests=permission == "write")
+                if same or unknown:
+                    reasons = ["same vendor: review does not count as independent"] if same else []
+                    if unknown:
+                        reasons.append(UNKNOWN_WRITERS_NOTE)
+                    out.update(independent=False, unknown_reasons=reasons)
                 if rev.get("ok") and "status" in result and status != "done":
                     unfinished.append(f"{'writing the tests' if permission == 'write' else 'confirming the failures'}"
                                       f" ({status})")
