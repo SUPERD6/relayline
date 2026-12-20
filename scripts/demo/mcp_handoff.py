@@ -48,6 +48,8 @@ def demo(root):
     run(["init", *base, "--project", str(project), "--members", "alpha", "beta"], [])
     ask = ("request", {"to": "beta", "request_id": "example-1", "message": "Which check failed?"})
     sent, = client(base, "alpha", [ask])
+    if sent["message"] != ask[1]["message"]:
+        raise RuntimeError("unexpected question in the initial receipt")
     ticket = sent["ticket"]
     print(f"alpha  -> {ticket[:8]}  {sent['message']}  [sender closed]")
     inbox, = client(base, "beta", [("inbox", {})])
