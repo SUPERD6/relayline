@@ -2298,13 +2298,37 @@ def _save_index_entry(repo: Path, rel: str, dst: Path, leftovers: list[str]) -> 
     """Save the only copy of a staged file gone from disk. False for a gitlink, OSError on failure."""
     if _index_gitlink(repo, rel):
         return False                             # a nested repository: the entry is a commit id, no content to save
+    data = _index_bytes(repo, rel)
+    with _backup_path(repo, dst, leftovers=leftovers, index_data=data) as tmp:
+        if tmp.write_bytes(data) != len(data):
+            raise OSError("incomplete index backup")
+    return True
+
+
+def _index_bytes(repo: Path, rel: str) -> bytes:
     r = subprocess.run([exe_path("git"), "cat-file", "blob", f":0:{rel}"], cwd=repo, capture_output=True,
                        stdin=subprocess.DEVNULL, env=real_objects())
     if r.returncode != 0:
         raise OSError(f"git cannot read the index entry of {rel}")
-    with _backup_path(repo, dst, leftovers=leftovers, index_data=r.stdout) as tmp:
-        if tmp.write_bytes(r.stdout) != len(r.stdout):
-            raise OSError("incomplete index backup")
+    return r.stdout
+
+
+def _checked_index_backup(handles: ExitStack, repo: Path, rel: str, dst: Path) -> bool:
+    """The index may contain the only other copy. Hold its backup until the entry is removed."""
+    import stat
+
+    try:
+        _pin_undo_file(handles, repo, dst)
+        path = _undo_path(dst)
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return False
+        with path.open("rb") as saved:
+            if not os.path.samestat(os.fstat(saved.fileno()), info):
+                return False
+            _check_backup_bytes(saved.fileno(), None, _index_bytes(repo, rel))
+    except OSError:
+        return False
     return True
 
 
@@ -2383,7 +2407,7 @@ def _backup_path(repo: Path, dst: Path, src: Path | None = None, *, leftovers: l
         raise
 
 
-def _pin_undo_files(handles: ExitStack, repo: Path, paths: list[Path]) -> None:
+def _pin_undo_file(handles: ExitStack, repo: Path, path: Path) -> None:
     """Keep verified files readable and their parent folders in place through the last comparison."""
     import ctypes
     from ctypes import wintypes as w
@@ -2401,12 +2425,11 @@ def _pin_undo_files(handles: ExitStack, repo: Path, paths: list[Path]) -> None:
             raise NotADirectoryError(str(path))
 
     pin(repo, True)
-    for path in paths:
-        parent = repo
-        for part in path.parent.relative_to(repo).parts:
-            parent /= part
-            pin(parent, True)
-        pin(path, False)
+    parent = repo
+    for part in path.parent.relative_to(repo).parts:
+        parent /= part
+        pin(parent, True)
+    pin(path, False)
 
 
 def _undo_index(repo: Path, names: list[str]) -> dict[str, list[str]] | None:
@@ -2435,6 +2458,16 @@ def _changed_index(repo: Path, before: dict[str, list[str]] | None, names: list[
         return set(names)
     # Checkout may already have removed an entry above or below a restored path (#896).
     return {x for x in names if (not after_checkout or x in now) and now.get(x) != before.get(x)}
+
+
+def _checked_working_backup(checks: ExitStack, copies: ExitStack, repo: Path, src: Path, dst: Path) -> bool:
+    """Release the working file for checkout, but keep its backup through the Git operations."""
+    try:
+        _pin_undo_file(checks, repo, src)
+        _pin_undo_file(copies, repo, dst)
+        return _still_saved(src, dst)
+    except OSError:
+        return False
 
 
 def _still_saved(src: Path, dst: Path) -> bool:
@@ -2913,70 +2946,78 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         saved = set(backed_up)
         changed_copies = set()
         changed_index = set()
-        with ExitStack() as checks:
+        with ExitStack() as copies_held:
             if os.name == "nt":
-                # Compare each saved file under a read handle. Keep earlier files stable until all of
-                # the potentially slow comparisons finish. Git needs write access at checkout.
-                for rel in copyable:
-                    if rel not in saved:
-                        continue
-                    try:
-                        _pin_undo_files(checks, repo, [repo / rel, trash / rel])
-                        if _still_saved(repo / rel, trash / rel):
-                            continue
-                    except OSError:
-                        pass
-                    changed_copies.add(rel)
-                    not_restored.append(rel)
-                changed_index = _changed_index(repo, index_at_plan, [*candidates, *planned])
-                not_restored.extend(x for x in sorted(changed_index) if x not in not_restored)
-                # Only a path which is still missing can be restored without a backup.
-                bare = [x for x in candidates if x not in saved and x not in not_restored]
-                for rel, state in _kinds(repo, bare).items():
-                    if state != "gone":
+                for rel in gone:
+                    if rel in saved and not _checked_index_backup(copies_held, repo, rel, trash / rel):
                         changed_copies.add(rel)
                         not_restored.append(rel)
-            for new, old in staged_pairs.items():
-                if new not in planned:
-                    continue
-                uncertain = set()
-                # A failed copy already blocks both spellings via drop below. Report it once if
-                # they still name the same working file, and both paths if the pair disappeared.
-                missing = old not in saved and old not in not_restored
-                if (missing or old in changed_copies or {new, old} & changed_index
-                        or not _one_file(repo, new, old, uncertain) or uncertain):
-                    not_restored.extend(x for x in (new, old) if x not in not_restored)
-            # A failed index backup must stop the conflicting checkout itself, not just update-index below.
-            todo = [x for x in candidates if x not in not_restored]
-            conflicts.extend(_index_conflicts(todo, set(planned).intersection(not_restored)))
-            not_restored.extend(conflicts)
-            todo = [x for x in todo if x not in conflicts]
-            copies = f"; the copies made before it are in {trash}" if backed_up else ""
-        if todo:
-            # a name git does not know (#896) or a locked index stops it before it writes anything
-            rc, msg = _git_said(repo, "--literal-pathspecs", "checkout", base, "--", *todo)
-            if rc != 0:
-                raise RuntimeError(f"git checkout failed, no file was moved aside or taken out of the index{copies}: "
-                                   + (msg or f"exit {rc}, git said nothing"))
-        # #896: after the checkout, which may still find the other spelling's entry. Not the other spelling of a file
-        # that was not put back: that file stays as it is, in the index too
-        drop = [x for x in planned if x not in not_restored and staged_pairs.get(x) not in not_restored]
-        if drop and todo and os.name == "nt":
-            # Checking out unrelated files may have taken time, too.
-            later_index = _changed_index(repo, index_at_plan, drop, after_checkout=True)
-            changed_index.update(later_index)
-            not_restored.extend(x for x in drop if x in later_index)
-            drop = [x for x in drop if x not in later_index]
-        if changed_index:
-            new_files = [x for x in new_files if x not in changed_index]
-            kept_as_is = [x for x in kept_as_is if x not in changed_index]
-            out["move_aside"] = new_files
-        if drop:
-            rc, msg = _git_said(repo, "update-index", "--force-remove", "--", *drop)
-            if rc != 0:
-                raise RuntimeError(f"git update-index failed: {_names(drop)} are still in the git index and no new "
-                                   f"file was moved aside, but the tracked files were put back already: "
-                                   f"{_names(todo)}{copies}: " + (msg or f"exit {rc}, git said nothing"))
+            with ExitStack() as checks:
+                if os.name == "nt":
+                    # Compare each saved file under a read handle. Keep earlier files stable until all of
+                    # the potentially slow comparisons finish. Git needs write access at checkout.
+                    for rel in copyable:
+                        if rel in saved and not _checked_working_backup(checks, copies_held, repo, repo / rel, trash / rel):
+                            changed_copies.add(rel)
+                            not_restored.append(rel)
+                    changed_index = _changed_index(repo, index_at_plan, [*candidates, *planned])
+                    not_restored.extend(x for x in sorted(changed_index) if x not in not_restored)
+                    # Only a path which is still missing can be restored without a backup.
+                    bare = [x for x in candidates if x not in saved and x not in not_restored]
+                    for rel, state in _kinds(repo, bare).items():
+                        if state != "gone":
+                            changed_copies.add(rel)
+                            not_restored.append(rel)
+                for new, old in staged_pairs.items():
+                    if new not in planned:
+                        continue
+                    uncertain = set()
+                    # A failed copy already blocks both spellings via drop below. Report it once if
+                    # they still name the same working file, and both paths if the pair disappeared.
+                    missing = old not in saved and old not in not_restored
+                    if (missing or old in changed_copies or {new, old} & changed_index
+                            or not _one_file(repo, new, old, uncertain) or uncertain):
+                        not_restored.extend(x for x in (new, old) if x not in not_restored)
+                # A failed index backup must stop the conflicting checkout itself, not just update-index below.
+                todo = [x for x in candidates if x not in not_restored]
+                conflicts.extend(_index_conflicts(todo, set(planned).intersection(not_restored)))
+                not_restored.extend(conflicts)
+                todo = [x for x in todo if x not in conflicts]
+                copies = f"; the copies made before it are in {trash}" if backed_up else ""
+            if todo:
+                # a name git does not know (#896) or a locked index stops it before it writes anything
+                rc, msg = _git_said(repo, "--literal-pathspecs", "checkout", base, "--", *todo)
+                if rc != 0:
+                    raise RuntimeError(f"git checkout failed, no file was moved aside or taken out of the index{copies}: "
+                                       + (msg or f"exit {rc}, git said nothing"))
+            # #896: after the checkout, which may still find the other spelling's entry. Not the other spelling of a file
+            # that was not put back: that file stays as it is, in the index too
+            drop = [x for x in planned if x not in not_restored and staged_pairs.get(x) not in not_restored]
+            if drop and todo and os.name == "nt":
+                # Checking out unrelated files may have taken time, too.
+                later_index = _changed_index(repo, index_at_plan, drop, after_checkout=True)
+                changed_index.update(later_index)
+                not_restored.extend(x for x in drop if x in later_index)
+                drop = [x for x in drop if x not in later_index]
+            if drop and os.name == "nt":
+                # These entries have no recovery copy, only the working file checked before checkout.
+                relied_on = [x for x in drop if x in working]
+                for rel, state in _kinds(repo, relied_on).items():
+                    if state != working[rel]:
+                        changed_copies.add(rel)
+                        not_restored.append(rel)
+                drop = [x for x in drop if x not in changed_copies]
+            if changed_index or changed_copies:
+                retained = changed_index | changed_copies
+                new_files = [x for x in new_files if x not in retained]
+                kept_as_is = [x for x in kept_as_is if x not in retained]
+                out["move_aside"] = new_files
+            if drop:
+                rc, msg = _git_said(repo, "update-index", "--force-remove", "--", *drop)
+                if rc != 0:
+                    raise RuntimeError(f"git update-index failed: {_names(drop)} are still in the git index and no new "
+                                       f"file was moved aside, but the tracked files were put back already: "
+                                       f"{_names(todo)}{copies}: " + (msg or f"exit {rc}, git said nothing"))
         if planned and len(drop) != len(planned):
             # Replace precisely the preview paragraph, never a matching string in a file name.
             actual = f". Taken out of the git index: {_names(drop)}" if drop else ""
@@ -3024,7 +3065,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                 out["warning"] += f". NOT put back, working file or backup changed: {_names(sorted(changed_copies))}"
             if changed_index:
                 out["warning"] += f". NOT put back, staged version changed or could not be read: {_names(sorted(changed_index))}"
-            if failed := [x for x in not_restored if x not in conflicts and x not in changed_copies | changed_index]:
+            if failed := [x for x in not_restored if x not in conflicts and x not in (changed_copies | changed_index)]:
                 out["warning"] += f". NOT put back, because a safe copy could not be made first: {_names(failed)}"
             if conflicts:
                 out["warning"] += f". NOT put back, because checkout would remove a git index entry: {_names(conflicts)}"

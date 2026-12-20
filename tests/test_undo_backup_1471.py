@@ -597,3 +597,53 @@ def test_a_newer_index_entry_survives_the_old_backup(env, monkeypatch, when):
     assert NAME in index(repo) and git(repo, "show", f":0:{NAME}") == "updated"
     assert out["not_restored"] == [NAME] and "Kept in the git index" in out["warning"]
     assert (repo / "mine.py").read_text() == "orig\n"
+
+
+def test_an_index_backup_edited_during_the_other_checks_leaves_the_index_intact(env, monkeypatch):
+    repo, p = env
+    trash = _prepare(repo, p, True, other=True)
+    verify = workspace._still_saved
+    edit = []
+
+    def edit_recovery_copy(src, dst):
+        try:
+            (trash / NAME).write_bytes(b"changed")
+            edit.append("changed")
+        except PermissionError:
+            edit.append("busy")
+        return verify(src, dst)
+
+    monkeypatch.setattr(workspace, "_still_saved", edit_recovery_copy)
+    out = workspace.undo(p, RID, apply=True)
+    assert len(edit) == 1 and (repo / "mine.py").read_text() == "orig\n"
+    if edit == ["changed"]:
+        _unchanged(repo, True)
+        assert out["not_restored"] == [NAME]
+    else:
+        assert (trash / NAME).read_bytes() == STAGED
+        assert NAME not in index(repo)
+
+
+def test_a_staged_file_lost_during_checkout_stays_in_the_index(env, monkeypatch):
+    repo, p = env
+    path = repo / "staged.txt"
+
+    def work():
+        path.write_bytes(STAGED)
+        git(repo, "add", "--", path.name)
+        (repo / "mine.py").write_bytes(WORK)
+
+    run(repo, p, RID, work)
+    act = workspace._git_said
+
+    def during_checkout(*args):
+        result = act(*args)
+        if "checkout" in args:
+            path.rename(repo.parent / "moved-out")
+        return result
+
+    monkeypatch.setattr(workspace, "_git_said", during_checkout)
+    out = workspace.undo(p, RID, apply=True)
+    assert (repo.parent / "moved-out").read_bytes() == STAGED
+    assert path.name in index(repo) and git(repo, "show", f":0:{path.name}").encode() == STAGED
+    assert out["not_restored"] == [path.name] and not out["move_aside"]

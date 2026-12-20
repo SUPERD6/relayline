@@ -3,10 +3,12 @@
   Undo checks a symbolic link's text before and after publishing the backup and verifies the backup's identity
   before restoring the file. It checks the bytes of each regular copy and rechecks case-only renames.
   If a file is moved after preview or edited during another backup, undo skips that file and retains its staged
-  entry. Previously checked copies stay protected through the remaining comparisons. Undo also checks for
-  files that reappeared and newer staged versions. A partial result lists which entries stayed in the index. It keeps earlier copies intact, can discard
-  its own read-only copy after a conflict
-  without changing file attributes and reports temporary folders it could not remove.
+  entry. Previously checked copies stay protected through the remaining comparisons. Index-only backups
+  stay protected until the staged entry is removed. Undo also checks for files that reappeared and
+  newer staged versions. It rechecks working files that are the only remaining copy before unstaging.
+  A partial result lists which entries stayed in the index. Undo keeps earlier copies intact, can discard
+  its own read-only copy after a conflict without changing file attributes and reports temporary folders
+  it could not remove.
   If inspection or backup fails, undo names the affected files and preserves their working and staged copies,
   including both spellings of a case-only rename. A staged file hidden by a blocked parent or replaced by a
   directory stays in the index. Submodule pointers (gitlinks) are handled as before. Undo skips a checkout
@@ -15,7 +17,8 @@
   支持长备份路径和 Git 能处理的长源路径。备份就位前后都会检查符号链接的目标文本，恢复前还会核对备份身份。
   普通文件备份会逐字节核对，备份后会再检查仅大小写不同的改名。
   预览后文件被移走，或备份期间又有修改，就跳过它并保留暂存内容。比对期间保护已核对的文件。
-  恢复前复查原本缺失的路径，撤销暂存前再核对版本。部分完成时列出保留的暂存项。
+  如果文件只存在于暂存区，撤销暂存前会一直保护它的备份。恢复前复查原本缺失的路径。
+  撤销暂存前再核对版本和需要保留的工作文件。部分完成时列出保留的暂存项。
   发生冲突时会保留已有备份，可在不改文件属性的情况下移除自己的只读副本，并提示未能移除的临时目录。
   检查或备份失败时会列出受影响的文件，保留工作区和暂存区的内容。仅大小写不同的改名会同时保护新旧名称。
   父路径受阻或文件被目录替代时保留暂存文件，子模块指针（gitlink）仍按原方式处理。
