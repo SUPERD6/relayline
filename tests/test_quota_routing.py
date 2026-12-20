@@ -389,19 +389,21 @@ class TestQuotaRouting(Env):
         self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(self.home_claude))
 
     def test_quota_off_restores_rubric_candidates_and_keyword_target(self):
-        from ccx.commands.common import cash_ready, installed_agents
+        from ccx.commands.common import installed_agents
         from ccx import learn
         self.config('[quota]\nrouting = "off"\n')
         self.claude(0.95)
         self.codex(0.96)
-        cfg = load_config(self.p)
-        candidates = installed_agents() + cash_ready(self.p, cfg, {})
+        # Quota off still requires a model for automatic routing. Exercise that case even on a bare CI host.
+        self.env["CCX_ANTIGRAVITY_BIN"] = os.environ["CCX_ANTIGRAVITY_BIN"] = str(FAKES / "fake_antigravity.py")
+        self.assertIn("antigravity", installed_agents())
+        candidates = ["codex", "claude", "gemini", "dsh"]
         expected = learn.pick(self.p, 4, candidates, "save")
         out = self.j("route", "--b", "4")
         self.assertEqual(out["rung"], expected["rung"])
         self.assertEqual(out["quota_routing"]["candidates"], candidates)
         out = self.j("route", "implement parser")
-        self.assertEqual([ag for ag in ("codex", "claude", "gemini", "dsh") if ag in out], ["codex", "claude"])
+        self.assertEqual([ag for ag in (*candidates, "antigravity") if ag in out], ["codex", "claude"])
         self.assertNotIn("recommended_agent", out)
         out = self.j("run", "--from", "codex", "--tier", "T2", "--review", "off", "implement parser")
         self.assertEqual(out["agent"], "claude")
