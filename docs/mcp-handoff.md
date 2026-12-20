@@ -13,7 +13,11 @@ Python 3.11+, standard library only. No model account, installation, external se
 python -I -S -B scripts/demo/mcp_handoff.py
 ```
 
-Two scripted peers use real stdio messages. The last line starts with `PASS` only if the recipient claimed
+On Windows, with `python.exe` on PATH, you can also double-click `scripts/demo/try-handoff.cmd`.
+Extract the whole source ZIP into a short, fresh folder first. The launcher waits for a key at the end.
+Look for the same eight characters next to all three messages. **Check B failed** is a sample reply.
+
+Two scripted peers use real stdio messages. The demo prints `PASS` only if the recipient claimed
 and replied, the original client retried without creating a second item, and the reply remained unaccepted.
 The sample uses a temporary directory. It does not run a coding agent or test the quality of an answer.
 

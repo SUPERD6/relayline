@@ -62,9 +62,9 @@ def demo(root):
     if replay != reply or inbox["items"] != [reply] or reply["accepted"] or not reply["untrusted"]:
         raise RuntimeError("inconsistent or duplicate result")
     print(f"alpha  <- {ticket[:8]}  {reply['reply']}  [reconnected, 1 receipt, not accepted]")
-    print("PASS  Local MCP round trip with scripted peers. No models or dispatch.")
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ccx-example-") as tmp:
         demo(Path(tmp))
+    print("PASS  Local MCP round trip with scripted peers. No models or dispatch.")

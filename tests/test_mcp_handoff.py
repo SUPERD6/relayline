@@ -1,5 +1,6 @@
 """No model calls, vendor CLIs, network, global settings or external MCP dependency."""
 import json
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -221,6 +222,55 @@ def test_launch_boundaries(project):
     s = cfg["mcpServers"]["ccx-handoff"]
     assert Path(s["command"]).is_absolute() and "--write" not in s["args"]
     assert Path(s["args"][3]).is_absolute() and s["args"][-1] == "beta"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows double-click launcher")
+def test_windows_demo_shows_failures_too(tmp_path):
+    folder = ENTRY.parents[1] / "scripts" / "demo"
+    launcher = "try-handoff.cmd"
+
+    def click(cwd):
+        return subprocess.run([os.environ["COMSPEC"], "/d", "/c", ".\\" + launcher], cwd=cwd, capture_output=True,
+                              env={**os.environ, "PATH": str(Path(sys.executable).parent) + ";" + os.environ["PATH"]},
+                              stdin=subprocess.DEVNULL, timeout=60)
+
+    result = click(folder)
+    assert result.returncode == 0 and b"PASS  Local MCP" in result.stdout, result.stderr
+    # Incomplete ZIP: a launcher without its demo must never print success.
+    incomplete = tmp_path / "incomplete & offline"
+    incomplete.mkdir()
+    (incomplete / launcher).write_bytes((folder / launcher).read_bytes())
+    failed = click(incomplete)
+    assert failed.returncode and b"PASS" not in failed.stdout and b"Demo failed" in failed.stdout
+
+
+def test_process_exit_before_and_after_commit(project):
+    # Abruptly stop our test worker before COMMIT, then after COMMIT but before handing the receipt to the caller.
+    script = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from ccx import handoff_store as store
+box = store.Mailbox(Path(sys.argv[2]), "one", "alpha", write=True)
+if sys.argv[3] == "before":
+    store.view = lambda *_: os._exit(73)
+box.call("ccx_request", {"to": "beta", "request_id": "restart", "message": "one"})
+os._exit(74)
+"""
+    for when, code in (("before", 73), ("after", 74)):
+        child = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", script,
+                                str(ENTRY.parents[1]), str(project[0]), when], timeout=20, capture_output=True)
+        assert child.returncode == code and not child.stdout, child.stderr
+        with Client(project, "beta", write=False) as receiver:
+            items = receiver.call("inbox")["items"]
+            if when == "before":
+                assert items == []
+            else:
+                original, = items
+                assert original["state"] == "requested" and not original["accepted"]
+    with Client(project, "alpha") as sender:
+        assert request(sender, key="restart", text="one") == original
+        assert sender.call("inbox")["items"] == [original]
 
 
 def test_offline_example_from_outside_checkout(tmp_path):
