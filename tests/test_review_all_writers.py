@@ -204,7 +204,7 @@ def test_resumed_provider_keeps_the_vendor_at_each_attempt(checkout, monkeypatch
     assert rec["attempts"][0]["vendor"] == "openai"
 
 
-@pytest.mark.parametrize("mode", ["read", "confirm", "tests", "legacy", "redirected"])
+@pytest.mark.parametrize("mode", ["read", "confirm", "tests", "legacy", "redirected", "unknown_reviewer"])
 def test_historical_provider_is_excluded_even_after_reconfiguration(tmp_path, monkeypatch, mode):
     from ccx import runners
     p = paths()
@@ -225,8 +225,8 @@ def test_historical_provider_is_excluded_even_after_reconfiguration(tmp_path, mo
         issues = mode == "confirm" and len(asked) == 1
         result = {"summary": "REVIEW: issues" if issues else "REVIEW: pass",
                   "open_questions": ["[must] a.py:1 — wrong value"] if issues else []}
-        return {"run_id": "review", "ok": True, "agent": "claude" if mode == "redirected" else req.to,
-                "result": result}
+        actual = {"redirected": "claude", "unknown_reviewer": "retired_alias"}.get(mode, req.to)
+        return {"run_id": "review", "ok": True, "agent": actual, "result": result}
 
     monkeypatch.setattr(runners, "find_bin", lambda a: a in ("codex", "gemini", "claude"))
     monkeypatch.setattr(delegate, "run", answer)
@@ -238,6 +238,8 @@ def test_historical_provider_is_excluded_even_after_reconfiguration(tmp_path, mo
         assert asked == [] and rv["independent"] is False and rv["verdict"] == "unknown"
     elif mode == "redirected":
         assert asked == ["gemini"] and rv["independent"] is False and rv["verdict"] == "unknown"
+    elif mode == "unknown_reviewer":
+        assert asked == ["gemini"] and rv["verdict"] == "pass" and rv.get("independent") is False
     elif mode == "legacy":
         assert rv["verdict"] == "pass" and rv.get("independent") is False
         assert rec.get("writer_history_incomplete") is True
@@ -245,6 +247,19 @@ def test_historical_provider_is_excluded_even_after_reconfiguration(tmp_path, mo
         assert asked == ["gemini"] and "independent" not in rv
         if mode == "confirm":
             assert rv["repro"]["mode"] == "confirm" and "confirm_by" not in rv["repro"]
+
+
+@pytest.mark.parametrize("candidate", ["claude", "codex"])
+def test_old_and_new_records_can_name_the_same_agent_with_two_vendors(tmp_path, candidate):
+    p = paths()
+    (p.runs / "old").mkdir(parents=True)
+    ledger.write_record(p.runs / "old", {"run_id": "old", "attempts": [{"agent": "codex"}]})
+    prev = {"run_id": "next", "resumed_from": "old", "attempts": [{"agent": "codex", "vendor": "anthropic"}]}
+    rec = {"run_id": "fix", "attempts": [{"agent": "gemini"}]}
+    review.inherit_writers(p, rec, prev, {"chain_from": "old"})
+    review_tests.run_review(Request(to="gemini", brief="check x"), p, {}, rec, tmp_path, tmp_path,
+                            [(candidate, "sample", "low")], "asked", run_agent=lambda *args: pytest.fail("writer"))
+    assert rec["review"]["independent"] is False and not rec["review"]["reviewer_calls"]
 
 
 def test_inflight_attempt_does_not_hide_known_writers():
