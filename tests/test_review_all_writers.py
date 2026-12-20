@@ -174,7 +174,13 @@ def test_restoring_a_staged_only_file_keeps_its_author(checkout, tmp_path, monke
     assert rec["attempts"][0].get("contributed") is not False
 
 
-def test_last_writer_can_leave_content_only_in_the_index(checkout, tmp_path, monkeypatch):
+@pytest.mark.parametrize("commit", [False, True])
+def test_last_writer_can_leave_content_only_in_the_index(checkout, tmp_path, monkeypatch, commit):
+    base = git(checkout, "rev-parse", "HEAD")
+    p = paths()
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text('[providers.builder]\nagent = "codex"\nmodels = ["sample"]\nvendor = "openai"\n',
+                            encoding="utf-8")
     monkeypatch.setenv("FAKE_STATUS_CODEX", "quota_after_work")
     monkeypatch.setenv("FAKE_WRITE_CODEX", "part.py=y = 1\n")
     monkeypatch.setenv("CCX_CLAUDE_BIN", _wrap(
@@ -183,13 +189,26 @@ def test_last_writer_can_leave_content_only_in_the_index(checkout, tmp_path, mon
         "    import subprocess\n"
         "    Path('a.py').write_text('x = 2\\n', encoding='utf-8')\n"
         "    subprocess.run(['git', 'add', '--', 'a.py'], check=True)\n"
-        "    subprocess.run(['git', 'restore', '--source=HEAD', '--', 'a.py'], check=True)\n"))
-    rec = delegate.run(Request(to="codex", brief="add y and stage x", cwd=checkout, caller="user",
-                               escalate=False, review="on"), paths())
-    assert [a["agent"] for a in rec["attempts"]] == ["codex", "claude"]
-    assert git(checkout, "show", ":a.py") == "x = 2" and not git(checkout, "diff", "HEAD")
+        f"    if {commit!r}: subprocess.run(['git', 'commit', '-qm', 'change x', '--', 'a.py'], check=True)\n"
+        f"    subprocess.run(['git', 'restore', '--source={base}', '--', 'a.py'], check=True)\n"))
+    rec = delegate.run(Request(to="builder", model="sample", tier="T2", brief="add y and stage x", cwd=checkout,
+                               caller="user", escalate=False, review="off"), p)
+    assert [a["agent"] for a in rec["attempts"]] == ["builder", "claude"]
+    assert git(checkout, "show", ":a.py") == "x = 2" and not git(checkout, "diff", base)
+    # On resume the original provider takes over and restores the other writer's version.
+    monkeypatch.delenv("FAKE_STATUS_CODEX")
+    monkeypatch.delenv("FAKE_WRITE_CODEX")
+    monkeypatch.setenv("CCX_CODEX_BIN", _wrap(
+        tmp_path, "codex",
+        "if prompt and '[ccx review' not in prompt:\n"
+        "    import subprocess\n"
+        "    subprocess.run(['git', 'restore', '--', 'a.py'], check=True)\n"))
+    restored = delegate.run(Request(to="builder", model="sample", resume_run=rec["run_id"], brief="restore x",
+                                    caller="user", escalate=False, review="on"), p)
+    assert delegate.run_snapshot(p, restored)["chain_from"] == rec["run_id"]
+    assert restored["agent"] == "builder" and "+x = 2" in git(checkout, "diff", base)
+    assert restored["review"]["verdict"] == "pass" and restored["review"].get("independent") is False
     assert rec["attempts"][1].get("contributed") is not False
-    assert rec["review"].get("independent") is False
 
 
 @pytest.mark.parametrize("flag", ["assume-unchanged", "skip-worktree"])
