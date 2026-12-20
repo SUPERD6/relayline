@@ -194,8 +194,14 @@ def _session_total(a: dict, previous: dict | None = None) -> dict | None:
         usage = a.get("usage")
         if a.get("recovered") or a.get("agent") != "codex" or not isinstance(usage, dict) or not usage:
             return None
+        if not all(_valid_count(usage.get(k, 0)) for k in ("input_tokens", "cached_input_tokens", "output_tokens")):
+            return None
         total = _codex_total(usage)
     return _checked_total(total, previous)
+
+
+def _valid_count(value: object) -> bool:
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
 
 
 def _checked_total(total: object, previous: dict | None = None) -> dict | None:
@@ -203,7 +209,7 @@ def _checked_total(total: object, previous: dict | None = None) -> dict | None:
     if not isinstance(total, dict) or "input" not in total:
         return None
     counts = {key: total.get(key, 0) for key in ("input", "cached", "output")}
-    if not all(type(v) in (int, float) and 0 <= v <= sys.float_info.max for v in counts.values()):
+    if not all(_valid_count(v) for v in counts.values()):
         return None
     # A stale or partial snapshot must not make the next turn pay twice for the same tokens.
     if previous and any(counts[key] < previous.get(key, 0) for key in counts):

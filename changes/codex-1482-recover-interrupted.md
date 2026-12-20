@@ -8,6 +8,7 @@
   total still counts toward the next run even if the original row must stay unchanged. Both repair and
   resume distinguish a recorded session total from the interrupted attempt's own usage. Recovery uses the same
   checks for all counters, retaining measured requests without estimating usage from a stale total.
+  Recovery uses dated readings in time order. Damaged history does not imply a fresh session.
   Earlier session readings establish the starting count, even if the launch record is incomplete.
   An invalid starting count cannot charge an interrupted attempt for the whole session. A later invalid
   reading cannot erase a confirmed increase. A request alone does not establish session growth.
@@ -19,6 +20,7 @@
   用时不明的尝试，包括恢复时缺少有效开始时间的新记录，单列在 `seconds_unknown` 中，不计入总用时。
   修复历史账目时，即使某行必须保持原样，下一次运行仍会扣除该会话已有的可信累计用量。
   修复和续跑都区分已记录的会话累计值和中断尝试自己的用量。恢复时也核对全部累计值。
+  带时间的读数按时间顺序核对，旧记录损坏时不会据此认定会话刚开始。
   启动记录不完整时，可以从会话中找回开始前的累计读数。
   起始读数损坏时不会把整段会话算给本次尝试。后来的异常读数不会抹去已确认的增长。
   只有单次用量时保留实测值，不据此推算会话累计值。无关记录不会仅因缺少用时而计为跳过。

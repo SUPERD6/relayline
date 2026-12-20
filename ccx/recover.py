@@ -54,18 +54,50 @@ def _claude_usage(lines) -> dict:
     return tot
 
 
+def _reading(usage) -> dict | None:
+    from .agents.codex import _checked_total
+    if not isinstance(usage, dict):
+        return None
+    return _checked_total({"input": usage.get("input_tokens"), "cached": usage.get("cached_input_tokens", 0),
+                           "output": usage.get("output_tokens", 0)})
+
+
+def _session_window(readings, before, since):
+    """Establish the start before checking the window, even if the files were read in another order."""
+    from .agents.codex import _checked_total
+
+    start = _checked_total(before)
+    has_history = before is not None
+    total = None
+    dated = sorted((r for r in readings if r[0] is not None), key=lambda r: r[0])
+    for stamp, counts in dated:
+        if stamp < since:
+            has_history = True  # even damaged history rules out assuming a new session
+            start = _checked_total(counts, start) or start
+        else:
+            total = _checked_total(counts, total or start) or total
+    # Old rollouts can lack timestamps. An undated copy cannot displace dated evidence.
+    if total is None:
+        for stamp, counts in readings:
+            if stamp is None:
+                total = _checked_total(counts, total or start) or total
+        if since:
+            has_history = True  # no dated observation establishes that this is the first turn
+    growth = None
+    if total and total != start and (start or not has_history):
+        growth = {k: v - (start or {}).get(k, 0) for k, v in total.items()}
+    return growth, total or start
+
+
 def _codex_attempt(sid: str, since: float, home: Path | None = None, *,
                    before: dict | None = None) -> tuple[dict | None, dict | None]:
     """From the session's rollout file(s): (what its requests since `since` cost, as {input, cached, output}; the
     last reliable token_count for completed work). codex-cli 0.164 writes a
     token_usage_record per request, also for a turn that never finished; its token_count total covers only what
     got that far (a turn stopped during its first request was in no token_count at all: real run, 2026-10-25)."""
-    from .agents.codex import _checked_total
     from .usage import _ts, walk
     root = (home or codex_home()) / "sessions"
-    spent, total = None, None
-    start = _checked_total(before)
-    timed = False
+    spent, readings = None, []
     for f in walk(root, f"rollout-*{sid}.jsonl") if sid else []:
         try:
             lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -83,33 +115,22 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None, *,
                 if not isinstance(pl, dict):
                     continue
                 stamp = e.get("timestamp")
-                t = _ts(stamp) if isinstance(stamp, str) else None
+                try:
+                    t = _ts(stamp) if isinstance(stamp, str) else None
+                except (OSError, OverflowError):
+                    t = None
                 if e.get("type") == "token_usage_record":
-                    u = pl.get("usage") or {}
-                    if t is not None and t >= since and u:
-                        spent = spent or {"input": 0, "cached": 0, "output": 0}
-                        spent["input"] += int(u.get("input_tokens", 0) or 0)
-                        spent["cached"] += int(u.get("cached_input_tokens", 0) or 0)
-                        spent["output"] += int(u.get("output_tokens", 0) or 0)
+                    u = _reading(pl.get("usage"))
+                    if t is not None and t >= since and u is not None:
+                        spent = spent or dict.fromkeys(u, 0)
+                        for key, value in u.items():
+                            spent[key] += value
                 elif pl.get("type") == "token_count" and isinstance(pl.get("info"), dict):
-                    tot = pl["info"].get("total_token_usage")
-                    if isinstance(tot, dict):
-                        # Request records can include unfinished work. Only a session reading can advance
-                        # the baseline. A stale tail must not erase an earlier, confirmed increase.
-                        counts = {"input": tot.get("input_tokens"), "cached": tot.get("cached_input_tokens", 0),
-                                  "output": tot.get("output_tokens", 0)}
-                        # Session files can be read out of time order. A pre-launch reading is
-                        # evidence about the start, never a charge for this attempt.
-                        if t is not None and t < since:
-                            start = _checked_total(counts, start) or start
-                        elif current := _checked_total(counts, total or start):
-                            total, timed = current, t is not None
-    total = _checked_total(total, start)
-    # Older CLI versions have only cumulative counts. With no launch reading, only a dated
-    # observation in a new session can stand on its own. A damaged start does not mean zero.
-    if spent is None and total and total != start and (start or (before is None and (timed or not since))):
-        spent = {k: v - (start or {}).get(k, 0) for k, v in total.items()}
-    return spent, total or start
+                    if "total_token_usage" in pl["info"]:
+                        readings.append((t, _reading(pl["info"]["total_token_usage"])))
+    growth, total = _session_window(readings, before, since)
+    # Interrupted requests can be absent from token_count. Do not add both sources together.
+    return spent if spent is not None else growth, total
 
 
 def _claude_partial(sid: str | None, cwd: Path | None, since: float = 0.0,
