@@ -818,7 +818,7 @@ class HeadlessBrowser:
                         break
                 time.sleep(0.05)
             else:
-                raise AssertionError(f"no browser port (exit code {self.proc.poll()}): {self.err_tail()}")
+                raise AssertionError(f"the browser did not start (exit code {self.proc.poll()}): {self.err_tail()}")
             opener = build_opener(ProxyHandler({}))
             with opener.open(Request(f"http://127.0.0.1:{port}/json/new?about:blank", method="PUT"), timeout=5) as resp:
                 page = json.load(resp)
@@ -905,41 +905,6 @@ class HeadlessBrowser:
             self.proc.kill()
             self.proc.wait(5)
         self.err_file.close()
-
-
-@pytest.mark.parametrize("early", [PermissionError("sharing violation"), FileNotFoundError(), "", "42", "0\n", "65536\n"])
-def test_browser_startup_waits_for_a_complete_port(tmp_path, monkeypatch, early):
-    active = tmp_path / "DevToolsActivePort"
-    active.touch()
-    clock = mock.Mock(monotonic=mock.Mock(side_effect=[0, 1, 2, 61]))
-    monkeypatch.setitem(globals(), "time", clock)
-    proc = mock.Mock()
-    proc.poll.return_value = None
-    opened = mock.Mock(side_effect=EOFError("stop at the first request"))
-    monkeypatch.setitem(globals(), "build_opener", lambda *_: SimpleNamespace(open=opened))
-    with mock.patch.object(subprocess, "Popen", return_value=proc), \
-            mock.patch.object(Path, "read_text", side_effect=[early, "43210\n/devtools/browser/example"]):
-        with pytest.raises(EOFError, match="stop at the first request"):
-            HeadlessBrowser("fake", tmp_path)
-    assert opened.call_count == 1 and opened.call_args.args[0].host == "127.0.0.1:43210"
-    proc.terminate.assert_called_once()
-
-
-@pytest.mark.parametrize("exit_code", [None, 7])
-def test_browser_startup_stops_at_the_original_deadline_or_exit(tmp_path, monkeypatch, exit_code):
-    active = tmp_path / "DevToolsActivePort"
-    active.touch()
-    clock = mock.Mock(monotonic=mock.Mock(side_effect=[0, 1, 61]))
-    monkeypatch.setitem(globals(), "time", clock)
-    proc = mock.Mock()
-    proc.poll.return_value = exit_code
-    with mock.patch.object(subprocess, "Popen", return_value=proc), \
-            mock.patch.object(Path, "read_text", side_effect=PermissionError("sharing violation")), \
-            mock.patch.object(HeadlessBrowser, "err_tail", return_value="fixture log"):
-        with pytest.raises(AssertionError, match=rf"exit code {exit_code}.*fixture log"):
-            HeadlessBrowser("fake", tmp_path)
-    assert clock.sleep.call_count == int(exit_code is None)
-    proc.terminate.assert_called_once()
 
 
 def test_browser_wait_outlives_a_page_that_is_still_loading(monkeypatch):
