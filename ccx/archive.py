@@ -76,7 +76,7 @@ class _ArchiveState:
         self.unsure = set()      # Codex sessions whose unarchive failed: it also fails when already brought back by hand
         self.problems = {}       # a failed file check applies to this whole batch
         for e in _entries(p):
-            if isinstance(e, dict) and "run_id" not in e:
+            if isinstance(e, dict) and "observed_file_ids" in e:
                 self._remember_files(e.get("observed_file_ids"))
                 continue
             if not isinstance(e, dict) or not isinstance(e.get("run_id"), str):
@@ -123,12 +123,12 @@ class _ArchiveState:
                         self._settle((agent, sid))
                 recorded = {(agent, sid) for agent, sid, _ in sessions}
                 self.attempted.update(recorded)
-                # A reuse can fail after observing the original, even when this row has no successes.
-                self._remember_files(e.get("file_ids"))
                 self._remember_failures(e)
                 # A retry can omit previously archived sessions (even all of them in old logs).
                 # Only a restore releases them. Keep the association without clearing archive_failed.
                 sessions = sessions + [s for s in self.active(previous) if (s[0], s[1]) not in recorded]
+            # Failed reuse and restore attempts can be the first observation in an older journal.
+            self._remember_files(e.get("file_ids"))
             self.runs[rid] = {**e, "sessions": sessions}
 
         self.recorded_files = set(self.files)
@@ -143,9 +143,17 @@ class _ArchiveState:
     def pin_observed(self, p: Paths) -> None:
         """An already archived session can gain a file ID without changing the owner or the retry state."""
         new = self.files.keys() - self.recorded_files
-        if new:
-            _record(p, {"observed_file_ids": [[*k, *self.files[k]] for k in sorted(new)]})
-            self.recorded_files.update(new)
+        owners = {}
+        for key in sorted(new):
+            owner, _ = self.sessions[key]
+            owners.setdefault(owner, []).append([*key, *self.files[key]])
+        for rid, observed in owners.items():
+            # Old readers require run_id and restore the last session list. Repeat the owner's
+            # current list for them. New readers apply only the file IDs, without moving ownership.
+            previous = self.runs[rid]
+            _record(p, {"run_id": rid, "sessions": self.active(previous), "why": previous.get("why", ""),
+                        "observed_file_ids": observed})
+        self.recorded_files.update(new)
 
     def problem(self, key, original) -> str:
         if key not in self.problems:
@@ -614,6 +622,8 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool, files: dict, key: t
     conflict = f"failed: conflict at {dst}, not overwritten. Move it aside and retry {retry}"
     try:
         source = _saved_stamp(src, files.get(key) if restore else None)
+        if restore and source[1]:
+            files[key] = source[:2]  # remember even if the live path blocks the first restore
         existing = dst.is_file()
         if existing:
             target = _transcript_stamp(dst)
@@ -825,6 +835,7 @@ def _restore(p: Paths, state: _ArchiveState, run_id: str, only: tuple[str, str] 
             remaining.append([agent, sid, original])
     if remaining:
         entry = {**last, "sessions": remaining, "restore_failed": bool(failed)}
+        entry["file_ids"] = [[a, sid, *state.files[a, sid]] for a, sid, _ in remaining if (a, sid) in state.files]
         if only:
             entry["restore_session"] = list(only)
         else:

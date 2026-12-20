@@ -13,6 +13,7 @@
   Moves and shared archives are confirmed only if the destination still names the same file after reading.
   Where the filesystem supplies a file ID, reuse and restore check the saved file across runs.
   Cleanups keep the first check of an older archive through selection and retry without changing who can restore it.
+  A blocked restore remembers the file it saw, including for older archives that had no file ID.
   Empty retries in old logs preserve pending restores.
   DSH retries follow the session across runs, regardless of order. A missing workspace or invalid session list
   leaves failed operations retryable. A failed Codex archive retry preserves a pending restore (#1397).
