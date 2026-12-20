@@ -563,11 +563,11 @@ def _hits(cat: dict, raw: str) -> list[dict]:
 def find(cat: dict, name: str) -> dict | None:
     """The entry whose name, alias or path is exactly `name` (case-insensitive); None if none or several. A folder
     that is gone loses to one that is there; a project whose folder is gone is still found when nothing else is."""
-    entry, _ = _lookup(cat, name)
+    entry, _ = lookup_exact(cat, name)
     return entry
 
 
-def _lookup(cat: dict, name: str) -> tuple[dict | None, str | None]:
+def lookup_exact(cat: dict, name: str) -> tuple[dict | None, str | None]:
     """Return the exact match and any reason to refuse a fuzzy fallback."""
     raw = name.strip()
     hits = _hits(fold(cat), raw)
@@ -762,7 +762,7 @@ def _said_at(name: str, sentence: str) -> list[tuple[int, int]]:
 def resolve(cat: dict, words: str) -> dict:
     """The one project `words` names (a name, an alias, a path or a sentence); ValueError listing the candidates
     when there is none or more than one."""
-    e, refusal = _lookup(cat, words)
+    e, refusal = lookup_exact(cat, words)
     if refusal:
         raise ValueError(f"--project {words!r}: {refusal}")
     if e:
@@ -775,7 +775,7 @@ def resolve(cat: dict, words: str) -> dict:
             # "Widget" inside "Old Widget" is not said on its own; next to the project's real name it is, and is refused
             alone = [(i, j) for i, j in spots if not any(x <= i and j <= y and y - x > j - i
                                                          for other in said.values() for x, y in other)]
-            refusal = _lookup(cat, alias)[1] if alone else None
+            refusal = lookup_exact(cat, alias)[1] if alone else None
             if refusal:
                 raise ValueError(f"--project {words!r}: {refusal}")
         return picked
