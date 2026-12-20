@@ -986,6 +986,45 @@ def test_github_retry_after_backoff(project, github):
     assert len(log.read_text(encoding="utf-8").splitlines()) == 5
 
 
+def test_github_cancelled_check_is_neither_a_failure_nor_a_pass(project, github):
+    state, log = github
+    cancelled = {"name": "build", "conclusion": "CANCELLED"}
+    ok = {"name": "build", "conclusion": "SUCCESS"}
+    merged = datetime.now(timezone.utc).isoformat()
+    state.write_text(json.dumps([
+        _pr(1, statusCheckRollup=[cancelled, ok]),
+        _pr(2, statusCheckRollup=[ok, cancelled], state="MERGED", mergedAt=merged),
+        _pr(3, statusCheckRollup=[cancelled], isDraft=True),
+        _pr(4, statusCheckRollup=[cancelled, {"status": "IN_PROGRESS"}]),
+        _pr(5, statusCheckRollup=[cancelled, {"conclusion": "FAILURE"}]),
+        _pr(6, statusCheckRollup=[{"state": "ERROR"}, cancelled]),
+    ]), encoding="utf-8")
+    live = now(project, "--json")
+    assert live["github"] == "live"
+    rows = {r["number"]: (r["group"], r["status"], r["facts"]["ci"]) for r in live["items"]}
+    assert rows == {
+        1: ("stuck", "ready", "cancelled"), 2: ("merged", "merged", "cancelled"),
+        3: ("stuck", "draft", "cancelled"), 4: ("running", "ready", "pending"),
+        5: ("stuck", "ready", "failing"), 6: ("stuck", "ready", "failing"),
+    }
+    assert now(project, "--offline", "--json")["items"] == live["items"]
+    text = now(project, "--offline", "--all")
+    assert text.count("CI includes cancellations") == 3 and text.count("CI failing") == 2
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_github_cancelled_checks_are_not_counted_as_failures_in_short_card(project, github):
+    state, _ = github
+    _run(paths(), project, "sent", label="Delivery to inspect")
+    checks = [_pr(n, statusCheckRollup=[{"conclusion": "CANCELLED"}]) for n in range(1, 30)]
+    checks.append(_pr(30, statusCheckRollup=[{"state": "ERROR"}]))
+    state.write_text(json.dumps(checks), encoding="utf-8")
+    short = now(project)
+    assert "Delivery to inspect" in short and len(short) <= 1200
+    assert "30 open PRs · 1 failing · 29 with cancellations" in short
+    assert "awaiting acceptance" in short
+
+
 def test_github_short_card_keeps_local_delivery(project, github):
     state, _ = github
     _run(paths(), project, "sent", label="Delivery to inspect")
