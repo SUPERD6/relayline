@@ -95,6 +95,59 @@ class TestConcurrentDecision(RejectEnv):
         self.assertEqual(self.rec(rid)["verdict"], approved[0])
         self.assertEqual(len(self.ledger_rows("verify")), 1)
 
+    def test_approval_of_the_next_piece_keeps_the_manual_verdict(self):
+        self.approve_next("done")
+
+    def test_approval_of_the_next_unverified_piece_keeps_the_manual_verdict(self):
+        self.approve_next("unverified")
+
+    def approve_next(self, status):
+        first = self.piece("first", {"a": "a"})
+        second = self.piece("second", {"b": "b"}, status=status)
+        rid = self.item(second)["run"]
+        approved = []
+
+        def confirm():
+            self.q("done", second, "--ok", "1", "--note", "reviewed while first was checked")
+            approved.append(self.rec(rid)["verdict"])
+
+        out, heads = self.during([first, second], 1, confirm, expected=0)
+        self.assertEqual([r["id"] for r in out["accepted"]], [first, second])
+        self.assertEqual([self.item(i)["merged"] for i in (first, second)], heads)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), heads[1])
+        self.assertEqual(self.rec(rid)["verdict"], approved[0])
+        self.assertEqual(len(self.ledger_rows("verify")), 2)
+
+    def test_approval_of_the_next_piece_does_not_excuse_a_changed_brief(self):
+        first = self.piece("first", {"a": "a"})
+        second = self.piece("second", {"b": "b"})
+
+        def change():
+            self.q("done", second, "--ok", "1")
+            wq.update(self.work, second, brief="new work")
+
+        out, heads = self.during([first, second], 1, change)
+        self.assertEqual([r["id"] for r in out["refused"]], [second])
+        self.assertEqual(heads, [self.item(first)["merged"]])
+        self.assertFalse((self.work / "b").exists())
+
+    def test_approval_of_the_next_piece_does_not_hide_a_later_rejection(self):
+        first = self.piece("first", {"a": "a"})
+        second = self.piece("second", {"b": "b"})
+
+        def reverse():
+            self.q("done", second, "--ok", "1")
+            self.reject(second)
+
+        out, heads = self.during([first, second], 1, reverse)
+        self.assertEqual([r["id"] for r in out["refused"]], [second])
+        self.assertEqual(heads, [self.item(first)["merged"]])
+        self.assertFalse((self.work / "b").exists())
+        item = wq.judged(self.p, wq.load(self.work))["items"][second]
+        self.assertIs(self.rec(item["run"])["verdict"]["ok"], False)
+        self.assertTrue(item.get("rejected"))
+        self.assertFalse(item.get("merged"))
+
     def test_concurrent_yes_does_not_excuse_a_changed_piece(self):
         i = self.piece("one", {"a": "a"})
 
