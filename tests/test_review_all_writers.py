@@ -151,6 +151,47 @@ def checkout(tmp_path, monkeypatch):
     return repo
 
 
+def test_restoring_a_staged_only_file_keeps_its_author(checkout, tmp_path, monkeypatch):
+    # Codex leaves an AD entry. The next writer recovers its contents without writing them.
+    monkeypatch.setenv("FAKE_STATUS_CODEX", "quota_after_work")
+    monkeypatch.setenv("FAKE_WRITE_CODEX", "part.py=y = 1\n")
+    monkeypatch.setenv("FAKE_STAGE", "part.py")
+    monkeypatch.setenv("FAKE_DELETE", "part.py")
+    monkeypatch.setenv("CCX_CLAUDE_BIN", _wrap(
+        tmp_path, "claude",
+        "if prompt and '[ccx review' not in prompt:\n"
+        "    import subprocess\n"
+        "    subprocess.run(['git', 'diff', '--quiet', 'HEAD'], check=True)\n"
+        "    assert not Path('part.py').exists()\n"
+        "    subprocess.run(['git', 'restore', '--', 'part.py'], check=True)\n"
+        "    os.environ['FAKE_WRITE'] = 'a.py=x = 2\\n'\n"))
+    rec = delegate.run(Request(to="codex", brief="change x and add y", cwd=checkout, caller="user",
+                               escalate=False, review="on"), paths())
+    assert [a["agent"] for a in rec["attempts"]] == ["codex", "claude"]
+    assert (checkout / "part.py").read_text(encoding="utf-8") == "y = 1\n"
+    assert "+x = 2" in git(checkout, "diff", "HEAD", "--", "a.py")
+    assert rec["review"]["verdict"] == "pass" and rec["review"].get("independent") is False
+    assert rec["attempts"][0].get("contributed") is not False
+
+
+def test_last_writer_can_leave_content_only_in_the_index(checkout, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_STATUS_CODEX", "quota_after_work")
+    monkeypatch.setenv("FAKE_WRITE_CODEX", "part.py=y = 1\n")
+    monkeypatch.setenv("CCX_CLAUDE_BIN", _wrap(
+        tmp_path, "claude",
+        "if prompt and '[ccx review' not in prompt:\n"
+        "    import subprocess\n"
+        "    Path('a.py').write_text('x = 2\\n', encoding='utf-8')\n"
+        "    subprocess.run(['git', 'add', '--', 'a.py'], check=True)\n"
+        "    subprocess.run(['git', 'restore', '--source=HEAD', '--', 'a.py'], check=True)\n"))
+    rec = delegate.run(Request(to="codex", brief="add y and stage x", cwd=checkout, caller="user",
+                               escalate=False, review="on"), paths())
+    assert [a["agent"] for a in rec["attempts"]] == ["codex", "claude"]
+    assert git(checkout, "show", ":a.py") == "x = 2" and not git(checkout, "diff", "HEAD")
+    assert rec["attempts"][1].get("contributed") is not False
+    assert rec["review"].get("independent") is False
+
+
 @pytest.mark.parametrize("flag", ["assume-unchanged", "skip-worktree"])
 def test_index_flag_hiding_the_first_writers_edit(checkout, tmp_path, monkeypatch, flag):
     monkeypatch.setenv("CCX_CODEX_BIN", _wrap(
@@ -321,6 +362,36 @@ def test_legacy_reviewer_name_is_not_reinterpreted_by_todays_provider():
     assert review.writer_vendor("gemini", writers, cfg, {"agent": "claude"}) is True
 
 
+@pytest.mark.parametrize("history, independent", [
+    ({"attempts": [{"agent": "codex"}, {"agent": "gemini", "contributed": False}]}, False),
+    ({"attempts": [{"agent": "tester", "vendor": "openai"}, {"agent": "tester", "vendor": "google"}]}, False),
+    ({"attempts": [{"agent": "retired_alias"}, {"agent": "gemini"}]}, False),
+    ({"attempts": [{"agent": "gemini"}], "writer_history_incomplete": True}, False),
+    ({"attempts": [{"agent": "gemini"}], "prior_writer_vendors": {"tester": ["openai"]}}, False),
+    ({"attempts": [{"agent": "gemini", "contributed": False}]}, False),  # nobody accounts for the test
+    ({"attempts": [{"agent": "codex", "contributed": False}, {"agent": "gemini"}]}, True),
+    ({"attempts": [{"agent": "gemini"}, {"agent": "codex", "contributed": False}]}, True),
+])
+def test_test_review_checks_every_test_author(tmp_path, history, independent):
+    def answer(req, p):
+        assert req.mode == "write" and not req.fallback and not req.escalate
+        (req.cwd / "checks/test_value.py").write_text(
+            "import unittest\nclass Test(unittest.TestCase):\n    def test_ok(self): self.assertEqual(1, 1)\n",
+            encoding="utf-8", newline="")
+        (req.cwd / "manifest.json").write_text(
+            '{"cases":[{"file":"test_value.py","task_quote":"set x to 2"}]}', encoding="utf-8")
+        return {"run_id": "tests", "agent": history["attempts"][-1]["agent"], "ok": True,
+                "result": {"status": "done"}, **history}
+
+    rec = {"run_id": "change", "attempts": [{"agent": "codex"}]}
+    cfg = {"providers": {"tester": {"vendor": "google"}}}
+    review_tests.run_review(Request(to="codex", brief="set x to 2"), paths(), cfg, rec, tmp_path, tmp_path,
+                            [("gemini", "other", "low")], "asked", run_agent=answer)
+    rv = rec["review"]
+    assert rv["independent"] is independent
+    assert (rv["verdict"], rv["tests_run"]) == (("pass", 1) if independent else ("unknown", 0))
+
+
 @pytest.mark.parametrize("saved", [
     {"prior_writers": ["builder"], "prior_writer_vendors": {"builder": ["anthropic"]}},
     {"prior_writer_vendors": {"builder": ["anthropic"]}},
@@ -350,15 +421,18 @@ def test_broken_chain_still_excludes_saved_writers(tmp_path, monkeypatch, saved)
     assert {w.vendor for w in review.implementation_writers(req, rec, cfg)} == {"openai", "anthropic"}
 
 
-def test_ancestor_without_attempts_does_not_erase_a_saved_vendor():
+@pytest.mark.parametrize("reset", [False, True])
+def test_ancestor_without_attempts_does_not_erase_a_saved_vendor(reset):
     p = paths()
     (p.runs / "old").mkdir(parents=True)
-    ledger.write_record(p.runs / "old", {"run_id": "old", "attempts": []})
+    ledger.write_record(p.runs / "old", {"run_id": "old", "attempts": [], "writer_base_reset": reset,
+                                         "prior_writers": ["gemini"]})
     prev = {"run_id": "next", "resumed_from": "old", "attempts": [{"agent": "builder", "vendor": "openai"}],
             "prior_writers": ["builder"], "prior_writer_vendors": {"builder": ["anthropic"]}}
     rec = {}
     review.inherit_writers(p, rec, prev, {"chain_from": "old"})
     assert rec["writer_history_incomplete"] is True
+    assert rec["prior_writers"] == ["builder"]
     assert set(rec["prior_writer_vendors"]["builder"]) == {"anthropic", "openai"}
 
 
@@ -393,6 +467,21 @@ def test_inflight_attempt_does_not_hide_known_writers():
     review.inherit_writers(paths(), rec, prev, {"chain_from": "first"})
     assert rec["writer_history_incomplete"] is True
     assert set(rec["prior_writers"]) == {"claude", "codex"}
+
+
+@pytest.mark.parametrize("attempt", [{"vendor": "openai"}, {"vendor": "openai", "contributed": False}])
+def test_interrupted_alias_with_conflicting_vendors_keeps_both(tmp_path, attempt):
+    p = paths()
+    run = p.runs / "first"
+    run.mkdir(parents=True)
+    ledger.write_record(run, {"run_id": "first", "to": "builder", "state": "running", "cwd": str(tmp_path),
+                              "attempts": [{"agent": "builder", "seconds": 1, **attempt}],
+                              "current": {"n": 0, "agent": "builder", "vendor": "anthropic"}})
+    prev = recover.close_dead(p, "first", "killed", "interrupted", "stopped", "run")
+    rec = {"run_id": "second", "attempts": [{"agent": "gemini"}]}
+    review.inherit_writers(p, rec, prev, {"chain_from": "first"})
+    assert set(rec["prior_writer_vendors"]["builder"]) == {"anthropic", "openai"}
+    assert rec["writer_history_incomplete"] is True
 
 
 @pytest.mark.parametrize("untracked", [[], ["part.py"]])
