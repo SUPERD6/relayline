@@ -3,13 +3,39 @@ import errno
 import json
 import os
 import shutil
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from unittest import mock
 
 from test_archive_after_run import ArchiveEnv
-from ccx import archive, ledger
+from ccx import archive, ledger, sessionguard
 from ccx.config import Paths
+
+
+class PosixFiles:
+    """Exercise the POSIX move branch without changing pathlib's host platform."""
+    name = "posix"
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+@contextmanager
+def posix_writer(live):
+    if os.name != "nt":
+        with live.open("ab", buffering=0) as stream:
+            yield stream.write
+        return
+    # A Windows open handle can prevent removal. Keep a writer's view of the same file via another name.
+    writer = live.with_suffix(".writer")
+    os.link(live, writer)
+
+    def append(data):
+        with writer.open("ab") as stream:
+            stream.write(data)
+
+    with mock.patch.object(archive, "os", PosixFiles()):
+        yield append
 
 
 @contextmanager
@@ -33,8 +59,9 @@ def interrupted_copy():
         Path(dst).write_bytes(Path(src).read_bytes()[:6])
         raise OSError("disk full")
 
-    # Force move's copy fallback. Its default argument holds the original copy2, which calls copyfile.
+    # A same-volume rename or hard link would bypass the interrupted copy.
     with (mock.patch.object(os, "rename", side_effect=OSError("cross-device move")),
+          mock.patch.object(os, "link", side_effect=OSError(errno.EXDEV, "cross-device move")),
           mock.patch.object(archive.shutil, "copyfile", breaks_off),
           mock.patch.object(archive.shutil, "copy2", breaks_off)):
         yield
@@ -151,6 +178,31 @@ class TestArchiveFailure(ArchiveEnv):
         assert self.codex_calls("unarchive")[2:] == ["retry"]
         assert self.archived()[-1]["restored"] is True
         assert not archive.archived_ids(self.p)
+
+    def test_startup_does_not_rearchive_a_session_during_a_partial_restore(self):
+        mixed = self.candidate("mixed", "x", "y")
+        mixed["attempts"][1]["agent"] = "claude"
+        ledger.write_record(self.p.runs / "mixed", mixed)
+        self.candidate("shared", "x")
+        live = self.home_claude / "projects" / "project" / "y.jsonl"
+        live.parent.mkdir(parents=True)
+        live.write_bytes(b"full")
+        saved = self.home_claude / "ccx-archive" / "project" / live.name
+        with mock.patch.dict(os.environ, self.env):
+            assert archive.archive(self.p, ["mixed", "shared"], apply=True)["archived"] == 2
+            aside = saved.rename(saved.with_suffix(".away"))
+            result = archive.restore(self.p, "mixed")
+            assert [s["session"] for s in result["restored"]] == ["x"]
+            assert [s["session"] for s in result["failed"]] == ["y"]
+            before = self.archived()
+            self.candidate("other", "z")
+            archive.auto(self.p)
+            assert self.codex_calls("archive") == ["x", "z"]
+            assert [e for e in self.archived() if e["run_id"] != "other"] == before
+            aside.rename(saved)
+            restored = archive.restore(self.p, "mixed")
+        assert [s["session"] for s in restored["restored"]] == ["y"]
+        assert self.codex_calls("unarchive") == ["x"] and live.read_bytes() == b"full"
 
     def test_missing_archived_transcript_is_not_restored(self):
         self.candidate("run", "sid", agent="claude")
@@ -366,6 +418,34 @@ class TestArchiveFailure(ArchiveEnv):
         assert not self.archived()[-1].get("restored")  # the run still has two archived sessions
         self.go("archive", "--restore", "mixed", code=0)
         assert self.codex_calls("unarchive") == ["next", "first", "last"]
+
+    def same_id_across_agents(self):
+        self.candidate("a", "sid")
+        self.candidate("b", "sid", agent="claude")
+        self.candidate("c", "sid")
+        live = self.home_claude / "projects" / "project" / "sid.jsonl"
+        live.parent.mkdir(parents=True)
+        live.write_bytes(b"Claude")
+        assert archive.archive(self.p, ["a", "b", "c"], apply=True)["archived"] == 3
+        return live
+
+    def test_bring_back_without_an_agent_uses_the_latest_archive_of_that_id(self):
+        with mock.patch.dict(os.environ, self.env):
+            live = self.same_id_across_agents()
+            assert archive.bring_back(self.p, "sid")["run_id"] == "c"
+            assert self.codex_calls("unarchive") == ["sid"] and not live.exists()
+            assert archive.bring_back(self.p, "sid")["run_id"] == "b"
+            assert live.read_bytes() == b"Claude"
+
+    def test_resume_uses_the_actual_agent_and_never_an_unrelated_same_id(self):
+        with mock.patch.dict(os.environ, self.env):
+            live = self.same_id_across_agents()
+            published = []
+            for agent, to in ((None, "dsh"), ("claude", "codex"), (None, "claude"), (None, "codex")):
+                sessionguard.start(self.p, {"agent": agent, "to": to, "session_id": "sid"},
+                                   lambda: published.append([e["run_id"] for e in self.archived() if e.get("restored")]))
+        assert published == [[], ["b"], ["b"], ["b", "c"]]
+        assert live.read_bytes() == b"Claude" and self.codex_calls("unarchive") == ["sid"]
 
     def test_bring_back_failure_does_not_make_a_sibling_need_rearchiving(self):
         self.candidate("mixed", "requested", "other")
@@ -858,6 +938,63 @@ class TestArchiveFailure(ArchiveEnv):
         assert result["failed"] and not archive.archived_ids(self.p)
         assert original.read_bytes() == b"live" and saved.read_bytes() == b"separate archive"
 
+    def test_posix_same_volume_keeps_the_open_writer_through_archive_and_restore(self):
+        self.candidate("run", "sid", agent="claude")
+        live = self.home_claude / "projects" / "project" / "sid.jsonl"
+        saved = self.home_claude / "ccx-archive" / "project" / live.name
+        live.parent.mkdir(parents=True)
+        live.write_bytes(b"before")
+        original = live.stat()
+        with posix_writer(live) as append:
+            assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
+            append(b"-after")
+            assert not live.exists() and saved.read_bytes() == b"before-after"
+            assert os.path.samestat(original, saved.stat())
+            assert archive.restore(self.p, "run")["restored"]
+            append(b"-restored")
+        assert live.read_bytes() == b"before-after-restored" and not saved.exists()
+        assert not list(self.home_claude.rglob("*.bak"))
+
+    def test_posix_cross_volume_keeps_the_writers_copy(self):
+        self.check_posix_writer_backup(existing=False)
+
+    def test_posix_equal_but_independent_archive_keeps_the_writers_copy(self):
+        self.check_posix_writer_backup(existing=True)
+
+    def check_posix_writer_backup(self, existing):
+        self.candidate("run", "sid", agent="claude")
+        live = self.home_claude / "projects" / "project" / "sid.jsonl"
+        saved = self.home_claude / "ccx-archive" / "project" / live.name
+        live.parent.mkdir(parents=True)
+        live.write_bytes(b"before")
+        if existing:
+            saved.parent.mkdir(parents=True)
+            saved.write_bytes(b"before")
+            previous = saved.stat()
+        with posix_writer(live) as append, (nullcontext() if existing else across_volumes(live)):
+            result = archive.archive(self.p, ["run"], apply=True)
+            assert result["archived"] == 1 and not live.exists()
+            append(b"-after")
+        if existing:
+            assert os.path.samestat(previous, saved.stat())
+        [backup] = live.parent.glob("*.bak")
+        assert str(backup) in result["sessions"][0]["action"]
+        assert saved.read_bytes() == b"before" and backup.read_bytes() == b"before-after"
+
+    def test_posix_link_can_be_finished_after_source_removal_fails(self):
+        self.candidate("run", "sid", agent="claude")
+        live = self.home_claude / "projects" / "project" / "sid.jsonl"
+        saved = self.home_claude / "ccx-archive" / "project" / live.name
+        live.parent.mkdir(parents=True)
+        live.write_bytes(b"before")
+        with posix_writer(live) as append:
+            with mock.patch.object(os, "replace", side_effect=PermissionError("locked")):
+                assert archive.archive(self.p, ["run"], apply=True)["failed"]
+            append(b"-after")
+            assert not archive.archived_ids(self.p) and live.samefile(saved)
+            assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
+        assert not live.exists() and saved.read_bytes() == b"before-after"
+
     def test_archive_retries_only_the_source_removal_when_the_copy_already_matches(self):
         self.candidate("run", "sid", agent="claude")
         original = self.home_claude / "projects" / "project" / "sid.jsonl"
@@ -871,7 +1008,15 @@ class TestArchiveFailure(ArchiveEnv):
                 raise PermissionError("source locked")
             return unlink(path, **kwargs)
 
-        with across_volumes(original), mock.patch.object(os, "unlink", locked):
+        replace = os.replace
+
+        def locked_move(src, dst):
+            if Path(src) == original:
+                raise PermissionError("source locked")
+            return replace(src, dst)
+
+        with (across_volumes(original), mock.patch.object(os, "unlink", locked),
+              mock.patch.object(os, "replace", locked_move)):
             assert archive.archive(self.p, ["run"], apply=True)["failed"]
         assert not archive.archived_ids(self.p)
         assert original.read_bytes() == saved.read_bytes() == b"complete"
