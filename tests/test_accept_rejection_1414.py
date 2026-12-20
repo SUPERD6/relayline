@@ -1,4 +1,5 @@
 """An ordinary q accept must respect a later no, including while Git or a check runs (#1414)."""
+import json
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -37,7 +38,7 @@ class TestConcurrentDecision(RejectEnv):
         self.assertIsNot(it.get("verdict"), True)
         self.assertFalse(it.get("merged"))
 
-    def during(self, ids, turn, act):
+    def during(self, ids, turn, act, *, expected=2):
         calls = []
 
         def check(*args, **kw):
@@ -49,7 +50,7 @@ class TestConcurrentDecision(RejectEnv):
         with mock.patch.object(accept, "run_check", check):
             out, code = accept.accept(self.p, load_config(self.p), self.work, ids, check="joint")
         self.assertGreaterEqual(len(calls), turn)
-        self.assertEqual(code, 2, out)
+        self.assertEqual(code, expected, out)
         return out, calls
 
     def test_a_later_rejection_skips_the_piece_but_not_unrelated_work(self):
@@ -71,6 +72,51 @@ class TestConcurrentDecision(RejectEnv):
         self.assertEqual(git(self.work, "rev-parse", "HEAD"), calls[0])
         self.assertEqual(self.item(b)["status"], "failed")
         self.still_rejected(b)
+
+    def test_same_delivery_approved_during_check_keeps_the_manual_verdict(self):
+        self.confirm_during_check("done")
+
+    def test_same_unverified_delivery_approved_during_check_keeps_its_merge(self):
+        self.confirm_during_check("unverified")
+
+    def confirm_during_check(self, status):
+        i = self.piece("one", {"a": "a"}, status=status)
+        rid = self.item(i)["run"]
+        approved = []
+
+        def confirm():
+            self.q("done", i, "--ok", "1", "--note", "checked by hand")
+            approved.append(self.rec(rid)["verdict"])
+
+        out, heads = self.during([i], 1, confirm, expected=0)
+        self.assertEqual([r["id"] for r in out["accepted"]], [i])
+        self.assertEqual(self.item(i)["merged"], heads[0])
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), heads[0])
+        self.assertEqual(self.rec(rid)["verdict"], approved[0])
+        self.assertEqual(len(self.ledger_rows("verify")), 1)
+
+    def test_concurrent_yes_does_not_excuse_a_changed_piece(self):
+        i = self.piece("one", {"a": "a"})
+
+        def change():
+            self.q("done", i, "--ok", "1")
+            wq.update(self.work, i, brief="different instructions")
+
+        out, _ = self.during([i], 1, change)
+        self.assertEqual([r["id"] for r in out["rolled_back"]], [i])
+        self.assertFalse(self.item(i).get("merged"))
+
+    def test_concurrent_yes_does_not_hide_a_later_no(self):
+        i = self.piece("one", {"a": "a"})
+
+        def reverse():
+            self.q("done", i, "--ok", "1")
+            self.reject(i)
+
+        out, _ = self.during([i], 1, reverse)
+        self.assertEqual([r["id"] for r in out["rolled_back"]], [i])
+        self.assertIs(self.rec(self.item(i)["run"])["verdict"]["ok"], False)
+        self.assertFalse(self.item(i).get("merged"))
 
     def test_project_folder_accept_keeps_a_concurrent_no(self):
         i = self.piece("local", {}, status="unverified")
@@ -257,7 +303,7 @@ class TestConcurrentDecision(RejectEnv):
     def done(self, i, ok):
         return cli.main(["q", "done", i, "--ok", str(ok), "--cwd", str(self.work)])
 
-    def preview_unbooked_repair(self):
+    def preview_unbooked_repair(self, *, legacy_row=False):
         from ccx import grant_actions
 
         i = self.piece("base", {"a": "a"})
@@ -266,6 +312,12 @@ class TestConcurrentDecision(RejectEnv):
         ledger.append(self.p, self.rec(rejected))
         verdicts.verify(self.p, rejected, False)
         fixed = self.redo(rejected, "20990101-000001-fixed")
+        if legacy_row:
+            # This row can find the readable repair, but cannot place it once run.json is gone.
+            ledger.append_event(self.p, {"run_id": fixed, "label": f"q:{i}"})
+            before = set(self.p.runs.rglob("*"))
+            self.assertEqual([r["id"] for r in self.accept(i, "--dry-run")["plan"]], [i])
+            self.assertEqual(set(self.p.runs.rglob("*")), before)
         _, preview = grant_actions._items(self.p, self.work, [i], merge=False)
         self.assertEqual(preview[i]["latest_run"], fixed)
         return i, rejected, fixed
@@ -300,7 +352,13 @@ class TestConcurrentDecision(RejectEnv):
         self.assertEqual(self.rec(rejected), no)
 
     def test_new_process_remembers_an_unbooked_repair_only_for_its_piece(self):
-        i, rejected, fixed = self.preview_unbooked_repair()
+        self.missing_previewed_repair(legacy_row=False)
+
+    def test_new_process_remembers_a_repair_with_no_ledger_cwd(self):
+        self.missing_previewed_repair(legacy_row=True)
+
+    def missing_previewed_repair(self, *, legacy_row):
+        i, rejected, fixed = self.preview_unbooked_repair(legacy_row=legacy_row)
         other = self.piece("independent", {"b": "b"})
         self.reject(other)
         before, no = self.item(i), self.rec(rejected)
@@ -670,6 +728,68 @@ class TestConcurrentDecision(RejectEnv):
         self.assertIs(self.item(b)["verdict"], True)
         self.reject(a, run=redo)
         self.assertIs(self.rec(redo)["verdict"]["ok"], False)
+
+    def test_new_dependency_resume_cannot_cross_the_final_write(self):
+        a, _, first = self.first_done_second_waiting("--mode", "read")
+        b = self.piece("dependent", {"b": "b"}, deps=[a])
+        rid = self.item(b)["run"]
+        verify, attempts, rejected = verdicts.verify_locked, [], []
+        records = set(self.p.runs.glob("*/run.json"))
+        calls = self.calls()
+
+        def pause(p, run_id, *args, **kwargs):
+            if run_id == rid:
+                # The locked recheck just passed. A new child would not be among the locked runs.
+                attempt = self.ccx("resume", first, "repair", "--review", "off")
+                attempts.append(attempt)
+                if attempt.returncode == 0:
+                    child = json.loads(attempt.stdout)["run_id"]
+                    verdicts.verify(p, child, False)
+                    self.assertIs(self.rec(child)["verdict"]["ok"], False)
+                    rejected.append(child)
+            return verify(p, run_id, *args, **kwargs)
+
+        with mock.patch.object(verdicts, "verify_locked", pause):
+            out, code = accept.accept(self.p, load_config(self.p), self.work, [b])
+        self.assertFalse(rejected and self.item(b)["verdict"], (rejected, out))
+        self.assertEqual(code, 0, out)
+        attempt, = attempts
+        self.assertEqual(attempt.returncode, 3, attempt.stdout + attempt.stderr)
+        self.assertIn("retry", attempt.stdout.lower())
+        self.assertEqual(set(self.p.runs.glob("*/run.json")), records)
+        self.assertEqual(self.calls(), calls)
+        self.assertIs(self.item(b)["verdict"], True)
+        child = self.j("resume", first, "repair", "--review", "off")["run_id"]
+        self.assertEqual(self.rec(child)["resumed_from"], first)
+
+    def test_queue_resume_holds_parent_before_archive_but_not_during_execution(self):
+        from ccx import delegate, oslock, sessionguard
+
+        _, _, first = self.first_done_second_waiting("--mode", "read")
+        start, execute = sessionguard.start, delegate.execute
+        observed = []
+
+        def parent_locked():
+            try:
+                lock = oslock.take(self.p.runs / first / "verdict.lock", 0, lambda: oslock.Unlockable("busy"))
+            except oslock.Unlockable as exc:
+                self.assertEqual(str(exc), "busy")
+                return True
+            oslock.let_go(lock)
+            return False
+
+        def publish(*args, **kwargs):
+            observed.append(("before archive", parent_locked()))
+            return start(*args, **kwargs)
+
+        def run_agent(*args, **kwargs):
+            observed.append(("execute", parent_locked()))
+            return execute(*args, **kwargs)
+
+        with (mock.patch.dict("os.environ", self.env), mock.patch.object(sessionguard, "start", publish),
+              mock.patch.object(delegate, "execute", run_agent)):
+            self.assertEqual(cli.main(["resume", first, "repair", "--review", "off"]), 0)
+        self.assertEqual(observed, [("before archive", True), ("execute", False)])
 
     def test_unavailable_verdict_lock_never_allows_an_unlocked_write(self):
         from ccx import oslock
