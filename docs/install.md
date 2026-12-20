@@ -303,17 +303,20 @@ ccx archive --apply                   # archive them or retry failed archives
                                       # A file back at the live path blocks reuse, even if identical. Check both copies,
                                       # move the live file aside and retry --apply to keep the existing archive.
                                       # For a new archive, move any different file at the archive path aside first.
-                                      # On the same volume, ccx keeps the original file when possible so late writes
-                                      # reach the archive. If ccx copies it or finds an independent matching file,
-                                      # check the reported .bak next to the original for text written after the copy.
+                                      # Claude archives and restores normally move the same file without a lasting backup.
+                                      # If hard links are unavailable, ccx can use exclusive rename on Linux and macOS.
+                                      # If neither operation can safely publish the file, ccx stops and keeps the source.
+                                      # Copies (including across volumes) are checked before the session name appears.
 ccx archive --restore <run>           # retry a partial restore with the same run. Only remaining sessions are restored.
-                                      # Startup leaves these sessions and those already restored alone while a retry is pending.
+                                      # While a restore needs a retry, startup leaves all sessions in that request alone.
+                                      # Successfully resuming one session allows later cleanup even if others stay archived.
                                       # Resume matches both the tool and the session id, even if another tool uses the same id.
                                       # If Claude files conflict, check both, move the live one aside and retry --restore.
-                                      # If a separate live file already matches, ccx reports a .bak path in ccx-archive.
-                                      # Later archives leave that backup intact. Ordinary restores leave no backup.
-                                      # If rollback fails in either direction, check the reported paths, move any conflict
-                                      # aside and put the .bak file back at the source path before retrying.
+                                      # When ccx copies a file or finds a separate matching copy, check the original for late
+                                      # writes. It stays as <id>.jsonl.*.bak beside the source, under projects on archive
+                                      # or ccx-archive on restore. The command reports the path. Later moves leave it intact.
+                                      # If a backup move or rollback fails, check the reported paths. Move any conflict
+                                      # aside and put the original back at the source path before retrying.
                                       # If DSH's workspace.json disappears after an archive attempt, all runs sharing
                                       # that session wait for the file. Retry --apply for archives or --restore <run>
                                       # for the run whose restore failed.

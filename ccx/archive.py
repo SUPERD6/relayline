@@ -21,11 +21,13 @@ after_run and hours modes; `ccx archive` does it on demand.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import suppress
@@ -66,7 +68,7 @@ class _ArchiveState:
     def __init__(self, p: Paths):
         self.runs = {}
         self.sessions = {}
-        self.restoring = {}      # sessions involved in an unfinished restore, including ones already put back
+        self.restoring = {}      # failed session -> sessions in the same restore request
         self.attempted = set()
         self.legacy_failures = {}
         self.unsure = set()      # Codex sessions whose unarchive failed: it also fails when already brought back by hand
@@ -82,29 +84,30 @@ class _ArchiveState:
             previous = self.runs.pop(rid, {})
             target = e.get("restore_session")
             if e.get("restored") or e.get("restore_failed") or target:
-                # A full restore names only the run. A partial one lists just the sessions still archived.
+                # A continuation attempts only its target. Other archived sessions are not failures.
+                requested = {(a, s) for a, s, _ in self.active(previous) if not target or target == [a, s]}
                 remaining = {(agent, sid) for agent, sid, _ in sessions}
-                for agent, sid, _ in previous.get("sessions", []):
-                    if target and target != [agent, sid]:
-                        continue  # a continuation tried only this one session
-                    if (agent, sid) not in remaining:
-                        self.sessions.pop((agent, sid), None)
-                        self.unsure.discard((agent, sid))
-                    elif agent == "codex":
-                        self.unsure.add((agent, sid))
+                for key in requested - remaining:
+                    self.sessions.pop(key, None)
+                    self.unsure.discard(key)
+                    self.restoring.pop(key, None)  # a retry through any run settles this session
+                if e.get("restore_failed"):
+                    for key in requested & remaining:
+                        # Keep earlier successes in a failed batch protected through narrower retries.
+                        self.restoring.setdefault(key, set()).update(requested)
+                        if key[0] == "codex":
+                            self.unsure.add(key)
                 if e.get("restored"):
-                    self.restoring.pop(rid, None)
                     if previous.get("archive_failed"):  # restoring the successes didn't settle these failures
                         self.runs[rid] = {**previous, "sessions": []}
                     continue
-                self.restoring.setdefault(rid, set()).update((a, s) for a, s, _ in previous.get("sessions", []))
             else:
-                self.restoring.pop(rid, None)
                 for agent, sid, original in sessions:
                     # Reassigning a dict key alone would leave it at its first archive, not its latest.
                     self.sessions.pop((agent, sid), None)
                     self.sessions[agent, sid] = (rid, original)
                     self.unsure.discard((agent, sid))
+                    self.restoring.pop((agent, sid), None)  # confirmed re-archive
                 recorded = {(agent, sid) for agent, sid, _ in sessions}
                 self.attempted.update(recorded)
                 self._remember_failures(e)
@@ -405,30 +408,66 @@ def _codex(verb: str, sid: str) -> tuple[bool, str]:
     return rc == 0, msg or f"exit {rc}"
 
 
-def _transcript_stamp(path: Path) -> tuple[int, int, int, int]:
+_Stamp = tuple[int, int, int, int]
+
+
+def _transcript_stamp(path: Path) -> _Stamp:
     """Detect a replacement or edit during a copy or comparison, independently of matching bytes."""
     st = path.lstat()
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError(f"no regular transcript at {path}")
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
-def _publish_new(private: Path, dst: Path) -> None:
-    """Publish a private sibling without replacing a file created in the meantime."""
+def _posix_rename_new(src: Path, dst: Path) -> None:
+    """Exclusive rename where hard links aren't available. Plain POSIX rename would clobber dst."""
+    old, new = os.fsencode(src), os.fsencode(dst)
+    try:
+        import ctypes
+
+        if sys.platform == "linux":
+            # AT_FDCWD for both paths, RENAME_NOREPLACE
+            rc = ctypes.CDLL(None, use_errno=True).renameat2(-100, old, -100, new, 1)
+        elif sys.platform == "darwin":
+            rc = ctypes.CDLL(None, use_errno=True).renamex_np(old, new, 4)  # RENAME_EXCL
+        else:
+            raise OSError(errno.ENOSYS, "exclusive rename unavailable")
+    except (ImportError, AttributeError) as e:
+        raise OSError(errno.ENOSYS, "exclusive rename unavailable") from e
+    if rc != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(dst))
+
+
+def _publish_new(src: Path, dst: Path) -> bool:
+    """Create dst exclusively. True means it is a hard link and src still needs retiring."""
     if os.name == "nt":
-        os.rename(private, dst)  # unlike POSIX rename, this fails if dst exists
-    else:
-        os.link(private, dst)
-        with suppress(OSError):
-            private.unlink()
+        os.rename(src, dst)  # unlike POSIX rename, this fails if dst exists
+        return False
+    try:
+        os.link(src, dst)
+        return True
+    except FileExistsError:
+        raise
+    except OSError as e:
+        if e.errno == errno.EXDEV and src.parent != dst.parent:
+            raise  # a rename cannot cross volumes either
+    _posix_rename_new(src, dst)
+    return False
 
 
-def _copy_transcript(src: Path, dst: Path) -> tuple[int, int, int, int]:
+def _copy_transcript(src: Path, dst: Path, source: _Stamp) -> _Stamp:
     """Publish a complete copy on the destination volume without replacing another file."""
     with tempfile.NamedTemporaryFile(dir=dst.parent, delete=False) as f:
         tmp = Path(f.name)
     try:
         shutil.copy2(src, tmp)
         published = _transcript_stamp(tmp)
-        _publish_new(tmp, dst)
+        if (source[2] != published[2] or not _same_transcript(src, tmp)
+                or source != _transcript_stamp(src) or published != _transcript_stamp(tmp)):
+            raise OSError("incomplete copy or transcript changed during copy")
+        if _publish_new(tmp, dst):
+            tmp.unlink()
         return published
     except OSError:
         with suppress(OSError):  # a locked fragment has a private name, never a session's .jsonl
@@ -449,13 +488,36 @@ def _retain_transcript(src: Path) -> Path:
     """Reserve a private sibling that a later archive of this session will never replace."""
     with tempfile.NamedTemporaryFile(dir=src.parent, prefix=src.name + ".", suffix=".bak", delete=False) as f:
         backup = Path(f.name)
+        reservation = os.fstat(f.fileno())
     try:
         os.replace(src, backup)
-    except OSError:
+    except OSError as e:
+        # A failed call need not mean the move never took effect. Remove only our empty reservation.
+        removed = False
         with suppress(OSError):
-            backup.unlink()  # empty reservation
+            current = backup.lstat()
+            if reservation.st_ino and current.st_size == 0 and os.path.samestat(current, reservation):
+                backup.unlink()
+                removed = True
+        if not removed:
+            raise OSError(f"{e}. Inspect {backup} and put the original back if {src} is missing") from e
         raise
     return backup
+
+
+def _put_back_transcript(backup: Path, src: Path) -> str:
+    """Undo a failed move without replacing a newly created source."""
+    try:
+        linked = _publish_new(backup, src)
+    except OSError as e:
+        return (f"Could not put {backup} back at {src}: {e}. "
+                "Check both files and put the original back before retrying.")
+    if linked:
+        try:
+            backup.unlink()
+        except OSError as e:
+            return f"Source back at {src}. Extra link at {backup}: {e}."
+    return f"Source back at {src}."
 
 
 def _move_transcript(src: Path, dst: Path, *, restore: bool) -> tuple[bool, str]:
@@ -464,31 +526,25 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool) -> tuple[bool, str]
     moved = f"moved back to {dst}" if restore else f"move {src} -> {dst}"
     conflict = f"failed: conflict at {dst}, not overwritten. Move it aside and retry {retry}"
     try:
-        if not src.is_file() or src.is_symlink():
-            return False, f"failed: no regular transcript at {src}"
         source = _transcript_stamp(src)
         existing = dst.is_file()
-        linked = False
         if existing:
             target = _transcript_stamp(dst)
-            linked = src.samefile(dst)  # a previous link succeeded but removing the source failed
-            if dst.is_symlink() or (not linked and not _same_transcript(src, dst)):
+            # A previous link may have succeeded but removing the source failed.
+            linked = bool(source[1]) and source[:2] == target[:2]
+            if not linked and not _same_transcript(src, dst):
                 return False, conflict
         else:
             dst.parent.mkdir(parents=True, exist_ok=True)
             try:
-                if os.name == "nt":
-                    os.rename(src, dst)
+                linked = _publish_new(src, dst)
+                if not linked:
                     return True, moved
-                # POSIX rename can overwrite dst. A link publishes the same inode exclusively,
-                # so a writer with the file already open keeps appending to the archived file.
-                os.link(src, dst)
             except FileExistsError:
                 raise
             except OSError:
-                target = _copy_transcript(src, dst)
-            else:
-                linked = True
+                linked = False
+                target = _copy_transcript(src, dst, source)
 
         def unchanged(path: Path) -> bool:
             if linked:  # appends are safe while both names still identify the original file
@@ -502,22 +558,17 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool) -> tuple[bool, str]
         try:
             if not unchanged(backup):
                 raise OSError("transcript changed during move")
-            if not linked and not restore:  # a copy cannot receive late writes to the original
-                return True, f"{moved}. Kept the original at {backup} for later writes"
-            if not linked and existing:  # an already live transcript can keep changing
-                return True, f"already at {dst}, not overwritten. Kept the archive at {backup}"
-            backup.unlink()  # an ordinary copy needs no lasting backup
+            if not linked:  # only the original file can receive late writes through an open handle
+                action = f"already at {dst}, not overwritten" if restore and existing else moved
+                return True, f"{action}. Kept the original at {backup}. Check it for later writes"
+            backup.unlink()  # dst still names the same file
         except OSError as e:
-            try:
-                _publish_new(backup, src)
-            except OSError as rollback:
-                return False, (f"failed: {e}. Could not put {backup} back at {src}: {rollback}. "
-                               f"Check both files and put the backup back before retrying {retry}")
-            return False, f"failed: {e}. Source kept at {src}. Check {dst} and retry {retry}"
+            recovery = _put_back_transcript(backup, src)
+            return False, f"failed: {e}. {recovery} Check {dst} and retry {retry}"
     except FileExistsError:
         return False, conflict
     except OSError as e:
-        return False, f"failed: {e}"
+        return False, f"failed: {e}. Check {src} and {dst}, then retry {retry}"
     return True, moved
 
 
@@ -526,13 +577,8 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
     rows, failed, archived = [], [], 0
     state = _ArchiveState(p)
     retry = state.unsure | state.unlisted_dsh()
-    # An older run can share a session just restored by another run. Leave both alone until
-    # the partial restore finishes, even if a missing archive makes the run look eligible.
-    protected = set()
-    if startup:
-        for rid, keys in state.restoring.items():
-            if state.active(state.runs[rid]):
-                protected.update(keys)
+    # Do not undo any part of a pending restore through another run sharing its sessions.
+    protected = set().union(*state.restoring.values()) if startup else set()
     # Keep the original path for restore even when a retry skips a successful move.
     handled = {key: (rid, True, original) for key, (rid, original) in state.sessions.items() if key not in retry}
     busy = running_sessions(p)
