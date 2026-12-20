@@ -198,11 +198,9 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
         u, total, lines = {}, None, []
         if cli and sid and since is not None:  # a zero start would count the whole resumed session
             cwd = Path(rec["cwd"]) if rec.get("cwd") else None
-            before = _codex_seen({**rec, "attempts": atts}).get(sid)
-            if cli == "codex":
-                before = _checked_total(cur.get("before"), before) or before
-            else:
-                before = cur.get("before") or before
+            # The launcher saves a baseline only for CLIs with cumulative token readings.
+            prior = _codex_seen({**rec, "attempts": atts}).get(sid)
+            before = _checked_total(cur.get("before"), prior) or prior
             u, total, lines = _partial(cli, sid, "", cwd, since, before)
         req_usages = None
         if cli == "claude" and u:
