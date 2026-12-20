@@ -50,7 +50,7 @@ from .prompts import (READ_GIT_NOTE, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, 
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
 from .assessment import assess, positive_self_report, review_status
 from .merge import REVIEW_LINE
-from .review import implementation_agents, inherit_writers, review_run as _review  # noqa: F401
+from .review import implementation_writers, inherit_writers, review_run as _review  # noqa: F401
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
 from .workspace import (_git, bash_form, chain_snapshot, commit_state, diffstat, handoff_visible, make_worktree, mark_run_end,  # noqa: F401
@@ -1788,25 +1788,30 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # At hand-off, a tree back at the review base carries no earlier contributions. Otherwise compare
         # the next attempt with what it actually inherited, including new files. Unknown counts as written.
         before_tree = None
+        vendor = agents.vendor(to, cfg)
         vendor_change = req.mode == "write" and any(
-            not agents.same_vendor(to, w, cfg) for w in implementation_agents(req, record))
+            w.vendor != vendor for w in implementation_writers(req, record, cfg))
         if vendor_change and handoff_visible(cwd, HANDOFF_TIMEOUT):
-            if _left_unchanged(p, record, timeout=HANDOFF_TIMEOUT) is True:
+            if _left_unchanged(p, record, timeout=HANDOFF_TIMEOUT, require_content=True) is True:
                 record.pop("prior_writers", None)
+                record.pop("prior_writer_vendors", None)
+                record.pop("writer_history_incomplete", None)
+                record["writer_base_reset"] = True  # a later fix still uses the original diff and undo base
                 for attempt in record["attempts"]:
                     attempt["contributed"] = False
             else:
                 before_tree = _seen_tree(cwd, timeout=HANDOFF_TIMEOUT)
-        if vendor_change:
-            _write_record(run_dir, record)      # `to` is the vendor taking over, also if ccx dies as it starts
-            if (run_dir / "final.lock").exists():       # --abandon during the checks above: that write was left out
-                return _closed_by_another(p, run_id, run_dir)
         t0 = time.time()
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
-        record["current"] = {"n": len(record["attempts"]), "agent": to, "cli": cli, "tier": spec.get("tier"),
+        record["current"] = {"n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli,
+                             "tier": spec.get("tier"),
                              "rung": spec["rung"], "model": spec["model"], "effort": spec["effort"], "t0": t0,
                              "before": seen.get(resume_id) if cli == "codex" else None, **env_report}
         record_guard(record, record["current"], guard)
+        if vendor_change:
+            _write_record(run_dir, record)      # persist the incoming vendor even if ccx dies as it starts
+            if (run_dir / "final.lock").exists():       # --abandon during the checks above: that write was left out
+                return _closed_by_another(p, run_id, run_dir)
         hb = _Heartbeat(p, cwd, req.task if req.step else None, cli)
         try:
             oc, so, se = execute(cli, inv, timeout, child_env,
@@ -1920,7 +1925,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **({"receipt": record["receipt"]} if "receipt" in record else {}),
             **({"credential_guard": guard} if guard is not None else {}), **env_report,
             **({"dispatch_phase": dispatch_phase} if cheap_dispatch else {}),
-            "agent": to, "tier": spec.get("tier"), "rung": spec["rung"], "model": spec["model"],
+            "agent": to, "vendor": vendor, "tier": spec.get("tier"), "rung": spec["rung"], "model": spec["model"],
             "effort": spec["effort"], "ok": oc.ok, "kind": oc.kind, "seconds": dt, "usage": oc.usage,
             **({"timeout_context": timeout_detail} if timeout_detail is not None else {}),
             **({"stalled": True} if oc.stalled else {}),
@@ -2720,7 +2725,8 @@ def no_answer(res: dict, task: str | None = None) -> bool:
     return s in NO_ANSWER_WORDS
 
 
-def _left_unchanged(p: Paths, record: dict, *, timeout: float | None = None) -> bool | None:
+def _left_unchanged(p: Paths, record: dict, *, timeout: float | None = None,
+                    require_content: bool = False) -> bool | None:
     """workspace.unchanged for this run's snapshot (its own, or its chain's), counted from the start of the run
     that took it; None when it can't be told (no git, no snapshot): then nothing is claimed."""
     from .workspace import unchanged
@@ -2729,12 +2735,12 @@ def _left_unchanged(p: Paths, record: dict, *, timeout: float | None = None) -> 
         if not snap:
             return None
         since = record.get("ts")
-        if snap.get("chain_from"):              # a fix round or resume: pre-existing files count from the chain's start
+        if snap.get("chain_from") and not require_content:  # count mtimes for the no-changes hint only
             try:
                 since = ledger.load_run(p, snap["chain_from"]).get("ts") or since
             except (OSError, ValueError):
                 pass
-        return unchanged(snap, since, timeout=timeout)
+        return unchanged(snap, since, timeout=timeout, require_content=require_content)
     except Exception:  # noqa: BLE001 — a label only; never fails the run
         return None
 

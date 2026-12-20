@@ -1606,13 +1606,21 @@ def handoff_visible(cwd: Path, timeout: float) -> bool:
         return False
 
 
-def unchanged(snap: dict | None, since: float | None = None, *, timeout: float | None = None) -> bool | None:
+def has_content_baseline(snap: dict | None) -> bool:
+    """Undo records only the names of untracked files. The top-level .ccx/ is outside the review."""
+    names = (snap or {}).get("untracked")
+    return isinstance(names, list) and all(isinstance(n, str) and n.startswith(".ccx/") for n in names)
+
+
+def unchanged(snap: dict | None, since: float | None = None, *, timeout: float | None = None,
+              require_content: bool = False) -> bool | None:
     """Did a write run leave the tree exactly as its undo snapshot found it? True only when HEAD is the same (a
     commit of the builder's own is a change), no tracked file differs from the snapshot's base, no untracked file is
     new or gone, and no untracked file that was already there was written after `since` (the run's start; git keeps
-    no content of those). Not seen: files .gitignore'd or outside the repo (a run that writes only those looks
+    no content of those). For writer attribution (`require_content`), names and mtimes cannot prove equality.
+    Not seen: files .gitignore'd or outside the repo (a run that writes only those looks
     unchanged; the hint says so). None when there is no snapshot or git can't answer: then nothing is claimed."""
-    if not snap or not snap.get("base"):
+    if not snap or not snap.get("base") or (require_content and not has_content_baseline(snap)):
         return None
     try:
         repo = Path(snap["repo"])

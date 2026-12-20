@@ -1123,6 +1123,20 @@ each check in `check_timing` and copies `review_timing`. `scripts/eval/handover_
 startup and check/review wall time; rows written before have none and stay `Unknown`. Receipts (the one line and the
 whole result) are unchanged, and no default changes.
 
+### Who can independently review a change after a handover? (#1475)
+
+Normal reviews, confirmations and test reviews exclude every vendor that contributed to the patch. Each attempt
+records its configured `vendor` in `run.json`, so changing a provider alias later leaves earlier attempts intact.
+If a resumed run or an automatic fix cannot identify all those vendors, a read-only review can still run with
+`independent: false`. A test review returns `unknown` without starting a reviewer.
+
+A vendor can review if the handover shows it left no changes. When the tree verifiably matches the review base,
+later resumes and fixes stop tracing writers there. The diff and undo still use the original base. An existing
+untracked file has no recorded baseline content, so even an unchanged timestamp cannot clear its possible writer.
+The Git commands that check visibility and the base each have a 10-second timeout. Building each full tree has a
+separate 10-second budget shared by its Git commands. A handover can therefore take longer than 10 seconds.
+Writer attribution was checked with fake CLIs.
+
 ## Tiers (`config/tiers.toml`, override in `hub/ccx/tiers.toml`)
 
 Fixed tiers are the fallback. With rubric flags, task-routing picks by success probability and cost per success,

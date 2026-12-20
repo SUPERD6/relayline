@@ -1,5 +1,5 @@
-- When a run changed hands between vendors, an independent review now excludes every vendor whose work is in the
-  reviewed change, not only the last one, in the plain, confirming and test reviews and across fix rounds. With nobody
-  else available the review is recorded as `independent: false`. A vendor that left nothing behind can still review.
-  What cannot be told counts as written. When the records of a continued run do not show every writer, the review still
-  runs and is recorded as `independent: false` with the reason (a test review: `unknown`).
+- Independent reviews exclude every vendor that contributed to the patch, including across handovers, resumes and
+  automatic fixes (#1475). Plain, confirming and test reviews use each attempt's recorded vendor even if a provider
+  alias changes. A verified return to the review base clears earlier writers for later rounds. A preserved timestamp
+  on an untracked file cannot clear a writer. A same-vendor review or one with incomplete writer history is marked
+  `independent: false`. A test review without an independent candidate returns `unknown`.

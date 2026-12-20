@@ -251,7 +251,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                candidates: list, why: str, cancel=None, run_agent=None) -> None:
     from . import learn
     from .delegate import Request, run
-    from .review import UNKNOWN_WRITERS_NOTE, fix_rounds, implementation_agents, writer_vendor
+    from .review import UNKNOWN_WRITERS_NOTE, fix_rounds, implementation_writers, writer_vendor
     run_agent = run_agent or run
     record["review_test_mode"] = "tests"
     from .review_task import inputs
@@ -259,7 +259,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     out = unknown("no reviewer from another vendor installed", independent=False, usd=0.0, native_usd=0.0,
                   reviewer_calls=[], reason=why)
     record["review"] = out
-    writers = implementation_agents(req, record)
+    writers = implementation_writers(req, record, cfg)
     if not candidates:
         if len(writers) > 1:
             out["unknown_reasons"] = ["no test reviewer available from a vendor independent of all writers"]
@@ -271,7 +271,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     except ValueError as exc:
         out["unknown_reasons"] = [str(exc)]
         return
-    out.update(by=f"{agent}:{model}:{effort}", independent=not writer_vendor(agent, writers, cfg))
+    out.update(by=f"{agent}:{model}:{effort}", independent=writer_vendor(agent, writers, cfg) is False)
     if not out["independent"]:
         out["unknown_reasons"] = ["same vendor: review does not count as independent"]
         return
@@ -314,6 +314,10 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                                               "run_id": rev.get("run_id"), "ok": bool(rev.get("ok")),
                                               "error": rev.get("error"), "native_usd": native})
                 out["run_id"] = rev.get("run_id")
+                same = writer_vendor(agent, writers, cfg, rev)
+                if same is not False:
+                    why_not = "same vendor: review does not count as independent" if same else UNKNOWN_WRITERS_NOTE
+                    out.update(independent=False, unknown_reasons=[why_not])
                 if rev.get("ok") and "status" in result and status != "done":
                     unfinished.append(f"{'writing the tests' if permission == 'write' else 'confirming the failures'}"
                                       f" ({status})")
@@ -321,6 +325,8 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
 
             unfinished = []
             rev = ask(WRITE.format(task=task_display, contract=contract), "write")
+            if not out["independent"]:
+                return
             if not rev.get("ok"):
                 out["unknown_reasons"] = ["reviewer could not write tests"]
                 return
@@ -335,6 +341,8 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                 ev = [{**e, "actual_output": Path(e["output"]).read_text(encoding="utf-8")[-12000:]}
                       for e in out["evidence"] if e["failed"]]
                 rev = ask(CONFIRM.format(task=task_display, contract=contract, evidence=json.dumps(ev)), "read")
+                if not out["independent"]:
+                    return
                 confirmed = []
                 if rev.get("ok"):
                     for item in (rev.get("result") or {}).get("open_questions") or []:
