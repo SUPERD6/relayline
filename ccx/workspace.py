@@ -2007,6 +2007,8 @@ def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_left
                 yield tmp
             if link:                              # copy2 created the link, so only now do we have its identity
                 created = os.lstat(tmp)
+                if not created.st_ino or not stat.S_ISLNK(created.st_mode) or os.readlink(tmp) != link_text:
+                    raise OSError("could not verify the temporary link")
             os.rename(tmp, target)
         except OSError:
             if not link and created is not None:
@@ -2079,11 +2081,19 @@ def _folded(name: str) -> str:
     return unicodedata.normalize("NFC", name).casefold()
 
 
-def _one_file(repo: Path, a: str, b: str) -> bool:
+def _one_file(repo: Path, a: str, b: str, uncertain: set[str] | None = None) -> bool:
     """Whether two names that fold alike are one file on disk: both are there, and no folder on the way lists both
     spellings (two entries are two files). By what the folders list, not st_ino, which not every file system keeps;
     a folder that cannot be listed counts as one file, so that the doubt leads to moving less."""
-    if not (os.path.lexists(_undo_path(repo / a)) and os.path.lexists(_undo_path(repo / b))):
+    # lexists also returns False on a read error. Keep both spellings together if we cannot tell, and
+    # remember the failure even if the next inspection succeeds.
+    if uncertain is None:
+        uncertain = set()
+    kinds = _kinds(repo, [a, b])
+    if {"unknown", "blocked"}.intersection(kinds.values()):
+        uncertain.update((a, b))
+        return True
+    if "gone" in kinds.values():
         return False
     above = repo
     for x, y in zip(a.split("/"), b.split("/")):
@@ -2091,6 +2101,7 @@ def _one_file(repo: Path, a: str, b: str) -> bool:
             try:
                 listed = set(os.listdir(_undo_path(above)))
             except OSError:
+                uncertain.update((a, b))
                 return True
             if x in listed and y in listed:
                 return False
@@ -2098,7 +2109,8 @@ def _one_file(repo: Path, a: str, b: str) -> bool:
     return True
 
 
-def _same_files(repo: Path, restore: list[str], new_files: list[str]) -> dict[str, str]:
+def _same_files(repo: Path, restore: list[str], new_files: list[str],
+                uncertain: set[str] | None = None) -> dict[str, str]:
     """#880: which "new files" are also among the tracked files to put back: {name in new_files: name in restore}.
     git lists one file in both when it left the index and is still on disk (`git rm --cached`, made again, a reset),
     under two spellings when only case (or Unicode form) differs and the file system takes them for one."""
@@ -2111,7 +2123,7 @@ def _same_files(repo: Path, restore: list[str], new_files: list[str]) -> dict[st
             pairs[n] = n
             continue
         for r in by_fold.get(_folded(n), []):
-            if _one_file(repo, n, r):
+            if _one_file(repo, n, r, uncertain):
                 pairs[n] = r
                 break
     return pairs
@@ -2211,10 +2223,32 @@ def _late_staged_gone(p: Paths, runs: list[str], ends: list[dict] | None, gone: 
     return [x for x in gone if x not in held]
 
 
+def _index_gitlink(repo: Path, rel: str) -> bool:
+    """Only an exact stage-zero gitlink names a commit. A directory pathspec can list children too."""
+    rc, rows = _git_z(repo, "ls-files", "-s", "--", f":(literal){rel}")
+    if rc or len(rows) != 1:
+        return False
+    mode, _, path = rows[0].partition("\t")
+    return path == rel and mode.startswith("160000 ") and mode.endswith(" 0")
+
+
+def _index_conflicts(restore: list[str], kept: set[str]) -> list[str]:
+    """Checkout of a file removes index entries above or below it, even with literal pathspecs."""
+    if not kept:
+        return []
+
+    def parents(name: str):
+        while "/" in name:
+            name = name.rsplit("/", 1)[0]
+            yield name
+
+    folders = {p for name in kept for p in parents(name)}
+    return [r for r in restore if r in folders or not kept.isdisjoint(parents(r))]
+
+
 def _save_index_entry(repo: Path, rel: str, target: AbstractContextManager[Path]) -> bool:
     """Save the only copy of a staged file gone from disk. False for a gitlink, OSError on failure."""
-    rc, row = _git_z(repo, "ls-files", "-s", "--", f":(literal){rel}")
-    if rc == 0 and row and row[0].startswith("160000 "):
+    if _index_gitlink(repo, rel):
         return False                             # a nested repository: the entry is a commit id, no content to save
     r = subprocess.run([exe_path("git"), "cat-file", "blob", f":0:{rel}"], cwd=repo, capture_output=True,
                        stdin=subprocess.DEVNULL, env=real_objects())
@@ -2456,12 +2490,17 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         from .merge import restrict
         restore, new_files = restrict(restore, declared), restrict(new_files, declared)
     # #880: one file in both lists is only a tracked file to put back (copied, checked out, never moved aside after)
-    pairs = _same_files(repo, restore, new_files)
+    uncertain: set[str] = set()
+    pairs = _same_files(repo, restore, new_files, uncertain)
     # #896: likewise a path the run added to the index that is the same file as a tracked one to put back (`git mv
     # a.txt A.txt` where case does not count): the tracked name is out of the index, but the file is on disk
-    staged_pairs = _same_files(repo, [x for x in restore if x not in added], [x for x in restore if x in added])
-    # One inspection for the whole plan. A transient read failure must not turn into a deletion or an unstage.
+    staged_pairs = _same_files(repo, [x for x in restore if x not in added],
+                               [x for x in restore if x in added], uncertain)
+    # A transient read failure must not turn into a deletion or an unstage. Keep the #870 directory refusal.
     kind = _kinds(repo, restore)
+    for x in uncertain.intersection(restore):
+        if kind[x] != "dir":
+            kind[x] = "unknown"
     late_tracked, late_new, told, carried = [], [], "", []
     if not git_failed:
         late_tracked, late_new, told, carried = _undo_late(repo, base, ends, restore, new_files, kind,
@@ -2511,15 +2550,20 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     pairs.update(staged_pairs)
     # #1210: and one the run also deleted from the disk: no file to move, only the index entry goes
     gone = [x for x in unstage if x not in staged_pairs and kind[x] == "gone"]
-    unpaired = [x for x in unstage if x not in staged_pairs and x not in gone and x not in unknown]
+    # A directory can be a nested repository, or it can have replaced the only working copy of a staged file.
+    folders = [x for x in unstage if kind[x] == "dir" and not _index_gitlink(repo, x)]
+    unpaired = [x for x in unstage if x not in staged_pairs and x not in gone and x not in unknown and x not in folders]
     keep = _maybe_there_before(repo, unpaired, before_untracked, at_start)
     new_files = sorted({*new_files, *(x for x in unpaired if x not in keep)})
     # A blocked move refuses the whole undo (#900). A file we would leave in place has no such check:
     # if its parent is blocked, we cannot assume the staged content is also on disk.
     unknown.extend(x for x in keep if kind[x] == "blocked")
     kept_as_is = [x for x in keep if kind[x] != "blocked"]
+    planned = [x for x in unstage if x not in unknown and x not in folders]
+    # Include entries left alone after the run and entries outside --piece. Their paths are still in the index.
+    conflicts = _index_conflicts([r for r in restore if r not in unknown], added.difference(planned))
     aliases = {n: r for n, r in pairs.items() if n != r}
-    back = sorted((set(pairs.values()) & set(restore)) - set(unknown))  # the checkout re-adds these
+    back = sorted((set(pairs.values()) & set(restore)) - set(unknown) - set(conflicts))  # checkout re-adds these
     # what --apply still takes although nobody can say it is the run's own
     scope = {"all": "files that appeared and tracked files that changed since the run ended are left as they are; "
                     "what was written during the run, by anyone, cannot be told apart and is undone (a new file from "
@@ -2563,8 +2607,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                if not git_failed else None)
     blocked = _blocked_parents(repo, restore)
     aside = _aside_blocked(repo, new_files, blocked)              # #900: moving them goes through their folders too
-    if foreign and blocked:                       # so the warning does not say these are restored: nothing is
-        foreign["deleted"] = [r for r in foreign["deleted"] if not _inside(r, blocked)]
+    if foreign and (blocked or conflicts):        # don't promise to restore paths we already know we'll skip
+        foreign["deleted"] = [r for r in foreign["deleted"] if not _inside(r, blocked) and r not in conflicts]
+        foreign["copyable"] = [r for r in foreign["copyable"] if r not in conflicts]
     note = (_foreign_warning(run_id, foreign, base, late_tracked, late_new, carried, told,
                              bool(restore or new_files), later)
             if foreign else "")
@@ -2577,7 +2622,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     if back:
         out["warning"] += (". --apply's checkout also puts back into the git index what was removed from it (the file "
                            f"is still on disk): {_names(back)}")
-    if planned := [x for x in unstage if x not in unknown]:
+    if planned:
         moved_new = [x for x in planned if x in new_files]
         said = [f"in the git index now but not before the run, so there is nothing to put back: --apply takes them "
                 f"out of the index: {_names(planned)}"]
@@ -2604,6 +2649,11 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     if unknown:
         out["warning"] += (". --apply cannot inspect these paths and leaves the working files and git index entries "
                            f"as they are: {_names(unknown)}")
+    if folders:
+        out["warning"] += (". Folders now occupy these staged paths. --apply keeps the folders and the git index "
+                           f"entries: {_names(folders)}")
+    if conflicts:
+        out["warning"] += f". --apply skips paths that would remove a retained git index entry: {_names(conflicts)}"
     odd = [r for r in restore if kind[r] == "other" and foreign and r not in foreign["copyable"]]
     if odd:
         out["warning"] += (". There is something at these tracked paths that is neither a file nor a link, so it cannot "
@@ -2676,11 +2726,11 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         backed_up: list[str] = []
         leftovers: list[str] = []
         # Recheck at backup time. Only confirmed deletions can go to checkout without a copy.
-        candidates = [r for r in restore if kind[r] != "unknown"]
+        candidates = [r for r in restore if kind[r] != "unknown" and r not in conflicts]
         current = _kinds(repo, [*candidates, *gone])
         copyable = _copyable(repo, candidates, current)
         can_copy = set(copyable)
-        not_restored = list(unknown)
+        not_restored = [*unknown, *folders]
         not_restored.extend(r for r in candidates if r not in can_copy and current[r] != "gone")
         # #833: a tracked file put back loses what is in it now, and nothing tells which of that is the run's own
         # work (another session may have written there during the run): every such file is copied first, next to
@@ -2721,7 +2771,20 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             out["refused"] = (f"not applied, no file was put back or moved: {'. Also: '.join(said)}"
                               + (f". The copies already made are in {trash}" if backed_up else ""))
             return out
-        todo = [x for x in restore if x not in not_restored]
+        # For these entries undo relies on the working file instead of a backup. A folder that replaced
+        # it during the copies must neither stand in for the staged data nor be moved as the run's file.
+        working = _kinds(repo, [x for x in unpaired if x not in unknown])
+        changed_kind = [x for x in working if working[x] != kind[x]]
+        if changed_kind:
+            not_restored.extend(changed_kind)
+            kept_as_is = [x for x in kept_as_is if x not in changed_kind]
+            new_files = [x for x in new_files if x not in changed_kind]
+            out["move_aside"] = new_files
+        # A failed index backup must stop the conflicting checkout itself, not just update-index below.
+        todo = [x for x in candidates if x not in not_restored]
+        conflicts.extend(_index_conflicts(todo, set(planned).intersection(not_restored)))
+        not_restored.extend(conflicts)
+        todo = [x for x in todo if x not in conflicts]
         copies = f"; the copies made before it are in {trash}" if backed_up else ""
         if todo:
             # a name git does not know (#896) or a locked index stops it before it writes anything
@@ -2731,7 +2794,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                                    + (msg or f"exit {rc}, git said nothing"))
         # #896: after the checkout, which may still find the other spelling's entry. Not the other spelling of a file
         # that was not put back: that file stays as it is, in the index too
-        drop = [x for x in unstage if x not in not_restored and staged_pairs.get(x) not in not_restored]
+        drop = [x for x in planned if x not in not_restored and staged_pairs.get(x) not in not_restored]
         if drop:
             rc, msg = _git_said(repo, "update-index", "--force-remove", "--", *drop)
             if rc != 0:
@@ -2777,9 +2840,11 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             out["backed_up"] = backed_up
         if not_restored:
             out["not_restored"] = not_restored
-            out["warning"] = (out.get("warning", "") + ". " if out.get("warning") else "") + (
-                f"NOT put back, because a copy of what is there now could not be made first: {_names(not_restored)}")
-            if os.name == "nt" and len(drop) < len(unstage):
+            if failed := [x for x in not_restored if x not in conflicts]:
+                out["warning"] += f". NOT put back, because a safe copy could not be made first: {_names(failed)}"
+            if conflicts:
+                out["warning"] += f". NOT put back, because checkout would remove a git index entry: {_names(conflicts)}"
+            if len(drop) < len(unstage):
                 out["warning"] += f". Kept in the git index: {_names([x for x in unstage if x not in drop])}"
         if piece is not None:            # one piece of a merged run: the run itself stands, no verdict
             ledger.append_event(p, {"type": "undo", "run_id": run_id, "piece": piece, "reason": "undone",
