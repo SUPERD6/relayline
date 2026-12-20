@@ -572,7 +572,7 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
 
 def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: str | None, dry_run: bool,
             into_protected: bool, busy: str | None, pinned: dict | None = None) -> tuple[dict, int]:
-    q = wq.judged(p, wq.load(root))
+    q = wq.load(root)
     items = q["items"]
     target, ref, tip = _confirmed(root)                   # #1112: before anything is judged against it
     if all_ready:
@@ -580,6 +580,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         asked = [i for i in q["order"] if i in asked]
     else:
         asked = list(dict.fromkeys(wq.norm_id(x, items) for x in ids))
+    # An explicitly named unverified piece can have a rejected redo, just like a done piece.
+    unverified = {i for i in asked if items.get(i, {}).get("status") == "unverified"}
+    wq.judged(p, q, also=unverified if pinned is None else ())
     if pinned is not None and not dry_run:
         from .grant_actions import merge_change
         if ref != pinned["ref"] or tip != pinned["tip"] or asked != list(pinned["pieces"]):
@@ -1039,30 +1042,26 @@ def _decision_view(p, root, i):
     items = q["items"]
     deps = wq.prerequisites(q, i)
     relevant = {k: items[k] for k in deps | {i} if k in items}
-    wq.judged(p, {"items": relevant})
-    return q, deps, relevant
-
-
-def _decision_runs(relevant):
-    # Both the original verdict and a later repair can determine the effective run.
-    return {it[k] for it in relevant.values() for k in ("run", "latest_run") if it.get(k)}
+    runs: set[str] = set()
+    wq.judged(p, {"items": relevant}, also=relevant, decision_runs=runs)
+    return q, deps, runs
 
 
 def _decision_change(p, root, it, *, locked=None) -> tuple[str | None, bool]:
     """Return the reason to stop and whether it is a dependency, not this piece (#1414)."""
     i = it["id"]
     try:
-        q, deps, relevant = _decision_view(p, root, i)
+        q, deps, runs = _decision_view(p, root, i)
         items = q["items"]
-        if locked is not None and _decision_runs(relevant) != locked:
+        if locked is not None and runs != locked:
             return "the set of runs changed during acceptance, retry", False
-        if relevant.get(i) != it:
+        if items.get(i) != it:
             return f"the queue item or verdict for {i} changed during acceptance", False
         rid = it.get("latest_run") or it["run"]
         rec = _rec(p, rid)
         if not rec or rec.get("run_id") != rid:
             return f"cannot recheck run {rid}", False
-        # judged() does not mark a project-folder piece that is still unverified.
+        # judged() selects the latest run but only marks done pieces as rejected.
         verdict = rec.get("verdict") or {}
         if verdict.get("ok") is False and not verdict.get("soft"):
             return f"you rejected run {rid} during acceptance", False
@@ -1097,11 +1096,10 @@ def _record_accept(p, root, it, pin, note, **fields):
 
     # Read once to discover the locks. Acquire them in a fixed order before the queue lock,
     # then re-read under all locks. Never take an extra verdict lock out of order.
-    before, saved = None, False
+    may_be_saved = False
     try:
         with ExitStack() as stack:
-            _, _, relevant = _decision_view(p, root, it["id"])
-            runs = _decision_runs(relevant)
+            _, _, runs = _decision_view(p, root, it["id"])
             if rid not in runs:
                 return "the run changed during acceptance, retry"
             for run in sorted(runs):
@@ -1116,12 +1114,17 @@ def _record_accept(p, root, it, pin, note, **fields):
             if not before:
                 return f"cannot recheck run {rid}"
             check()
-            verdicts.verify_locked(p, rid, True, note, "")
-            saved = True
+            may_be_saved = True
+            try:
+                verdicts.verify_locked(p, rid, True, note, "")
+            except Exception:
+                # After unlock, another writer's verdict could look like our partial write.
+                may_be_saved = _rec(p, rid) != before
+                raise
             event = {"ev": "update", "id": it["id"], "status": "done", "verdict": True, **fields}
             wq._append_many(root, [event], check)
     except (oslock.Unlockable, OSError, ValueError, RuntimeError) as exc:
-        if before is None or (not saved and _rec(p, rid) == before):
+        if not may_be_saved:
             return f"could not record acceptance for {rid}: {exc}"
         # A partial write is not proof of failure. Keep the merge and its recovery note.
         raise RuntimeError(f"acceptance for {rid} may be partly recorded: {exc}. "

@@ -480,7 +480,7 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
     return out
 
 
-def judged(p, q: dict, also=()) -> dict:
+def judged(p, q: dict, also=(), *, decision_runs: set[str] | None = None) -> dict:
     """#1224: read what was said about each done item's run and mark q (from load(); in memory only, never written).
 
     `rejected` (a done item): why nothing may build on it, with what to do. The newest run of the piece (the item's
@@ -490,10 +490,10 @@ def judged(p, q: dict, also=()) -> dict:
     one whose verdict counts now.
     An item none of whose runs was said to be wrong gets neither. Returns q.
 
-    What it reads: the ledger and each done item's run record. The runs folder is listed only for an item found
-    said to be wrong, and then only the records of runs that are about it are opened: the ledger's rows labelled
-    for it, and runs not booked yet. Items not done are left alone, except those named in `also` (`q done`, whose
-    verdict has to reach the newest run whatever the item's status)."""
+    Normally reads the ledger and each done item's run record, looking for redos only after a rejection.
+    Items not done are left alone except those named in `also` (e.g. an explicitly named unverified piece).
+    For an ordinary accept, collect every matching run in `decision_runs` for locking, even before a rejection.
+    Check their records too: a verdict can be saved before its ledger entry (#1414)."""
     from .assessment import assess, why_stop
 
     items = {i: it for i, it in q["items"].items() if it.get("run") and (it.get("status") == "done" or i in also)}
@@ -519,7 +519,7 @@ def judged(p, q: dict, also=()) -> dict:
 
     unbooked: list | None = None          # runs without a ledger row yet (still running), listed once, if at all
 
-    def latest(item_id, first):
+    def redos(item_id, first):
         nonlocal unbooked
         if unbooked is None:
             unbooked = [d.name for d in (p.runs.iterdir() if p.runs.exists() else [])
@@ -530,6 +530,9 @@ def judged(p, q: dict, also=()) -> dict:
             if r != first and _not_older(r, first) and redoes(r, first):
                 ts = rec(r).get("ts")
                 found.append((float(ts) if isinstance(ts, (int, float)) else 0.0, r))
+        return found
+
+    def latest(first, found):
         if not found:
             return first
         ups = {parent_run(rec(r)) for _, r in found}       # same time: the run nothing else redid is the later one
@@ -537,10 +540,17 @@ def judged(p, q: dict, also=()) -> dict:
 
     for item_id, it in items.items():
         first = it["run"]
-        if not (assess(rec(first))["decision"] == "rejected"
-                or any(redoes(r, first) for r in _later_said_no(said, labels, item_id, first))):
+        rejected = (assess(rec(first))["decision"] == "rejected"
+                    or any(redoes(r, first) for r in _later_said_no(said, labels, item_id, first)))
+        if not rejected and decision_runs is None:
             continue
-        new = latest(item_id, first)
+        found = redos(item_id, first)
+        if decision_runs is not None:
+            decision_runs.add(first)
+            decision_runs.update(r for _, r in found)
+            if not rejected and not any(assess(rec(r))["decision"] == "rejected" for _, r in found):
+                continue
+        new = latest(first, found)
         if new != first:
             it["latest_run"] = new
         if it["status"] != "done":

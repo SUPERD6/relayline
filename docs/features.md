@@ -1575,13 +1575,16 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   again yourself: merge it by hand. The same goes for a run of which ccx has no note on this point, when the piece and
   the project both changed a file and merging it conflicts there.
   An ordinary `q accept` rechecks the queue and verdicts before merging and before recording acceptance.
-  Reject a piece while a check runs and that rejection stands. A dependent piece waits. If its own merge
-  just landed, ccx tries to take back only that merge. It leaves earlier accepted commits in place.
-  The final write locks the piece and its prerequisites before rechecking the queue. If another command
-  cannot acquire a verdict lock, it reports that no verdict was written for that run. Retry it after
-  checking the current state. A background sweep skips a busy run. If saving acceptance fails before
-  the verdict changes, ccx tries to undo the current merge. After a possible partial write it keeps
-  the merge for recovery. Inspect the branch, verdict and queue before retrying.
+  If you reject the latest run of a piece or one of its prerequisites during the joint check, ccx stops
+  that piece and tries to take back only its new merge. Earlier accepted commits stay in place.
+  This also applies when you explicitly name an unverified piece after `ccx resume`. A new task in the same
+  session is separate. For the final write, ccx locks the verdicts for the piece and its prerequisites,
+  including runs that resumed those tasks. It then rechecks the queue and run records.
+  If another command cannot acquire a verdict lock, it reports
+  that no verdict was written for that run. Check the current state and retry. A background sweep skips a busy run.
+  If saving the verdict fails, ccx checks the record before unlocking. An unchanged record lets ccx try to
+  undo the current merge. A possible partial write leaves the merge in place for recovery. Inspect the branch,
+  verdict and queue before retrying.
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
   accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch
