@@ -637,6 +637,9 @@ def _failed_launch(a: dict) -> bool:
               "env_scrub", "env_note", "substituted_for"}
     if any(k in a for k in ("started_at", "first_event_at", "startup_seconds")):
         return False
+    # A measured check can round to zero. Only an absent value means no time was recorded.
+    if any(a.get(k) is not None for k in ("check_started_at", "check_seconds", "timeout_context")):
+        return False
     return not any(value for key, value in a.items() if key not in launch)
 
 
@@ -762,9 +765,14 @@ def _returning_reviewer(result: dict) -> dict | None:
     last = attempts[-1] if attempts else {}
     if not isinstance(last, dict):
         return None
-    if result.get("ok") and (last.get("ok", True) is not True or last.get("kind", "ok") != "ok"
-                            or last.get("recovered") or _failed_launch(last)):
-        return None  # a reported success cannot identify this unsuccessful attempt as the answer
+    if result.get("ok"):
+        # Older receipts may omit either status flag. Empty diagnostics are normal, but
+        # a failure in the final attempt is inconsistent with a successful answer.
+        if last.get("ok", True) is not True or last.get("kind", "ok") != "ok":
+            return None
+        if (any(last.get(k) for k in ("error", "auth_problem", "stalled", "retry_after", "recovered"))
+                or last.get("timeout_context") is not None or _failed_launch(last)):
+            return None
     actual = result.get("agent") or last.get("agent")
     if not isinstance(actual, str) or not actual.strip() or last.get("agent", actual) != actual:
         return None
@@ -803,19 +811,22 @@ def review_overlap(writers: tuple[Writer, ...], result: dict, *, wrote_tests: bo
     evidence = dict(result)
     rows = _contributing_attempts(result, evidence)
     last = _returning_reviewer(result)
-    if last is None or evidence.get("writer_history_incomplete"):
-        return False, True
-    reviewer = _writer(last, evidence, result.get("provider"))
-    if not reviewer or evidence.get("writer_history_incomplete"):
-        return False, True
+    # An unidentified answer does not erase another attempt's known test authorship.
+    reviewer = _writer(last, evidence, result.get("provider")) if last is not None else None
     authors = ()
     if wrote_tests:
         # Tests can survive a failed attempt. The person returning the verdict matters even if
         # they made no edits. A legacy receipt may have only that agent and no attempts field.
-        authors = _recorded_writers(evidence, rows if "attempts" in result else [last])
+        if "attempts" not in result and last is not None:
+            rows = [last]
+        # A conflicting in-progress identity makes this review uncertain. Only saved
+        # attempts and prior writer history establish an actual overlap.
+        confirmed = [a for a in rows if a is not result.get("current")]
+        authors = _recorded_writers(evidence, confirmed)
     vendors = {w.vendor for w in writers}
-    same = reviewer.vendor in vendors or any(w.vendor in vendors for w in authors)
-    return same, (wrote_tests and not authors) or bool(evidence.get("writer_history_incomplete"))
+    same = (reviewer is not None and reviewer.vendor in vendors) or any(w.vendor in vendors for w in authors)
+    unknown = reviewer is None or (wrote_tests and not authors) or bool(evidence.get("writer_history_incomplete"))
+    return same, unknown
 
 
 def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool = False,

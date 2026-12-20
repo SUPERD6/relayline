@@ -12,6 +12,7 @@
   histories and unidentified reviewers give `independent: false`. Receipts and merge previews report both a
   same-vendor fallback and an incomplete history when both apply. When another reviewer answers, `by` identifies
   that reviewer and `requested_by` retains the request. Usage or tool events can identify a possible writer
-  even without a launch time. A failed attempt cannot establish who returned a successful answer. Test reviews
+  even without a launch time, including a check that took zero seconds. A failed attempt cannot establish
+  who returned a successful answer even when the old record lacks a status flag. Test reviews
   report known overlap alongside incomplete author records and stop with `unknown`
   if ccx cannot establish their independence.
