@@ -205,10 +205,10 @@ jobs:
   readguard-exec:
     # #706 / #650: tests/test_readguard_exec.py runs what the read-mode guard allows with a real shell in a throwaway Git
     # repo and checks nothing changed. A pull request has no macOS job otherwise (the full matrix runs on main), and
-    # the shells differ (macOS: bash 3.2 and zsh; Linux: bash and zsh), so this one file runs on both here. Not in
-    # `ci-ok` requires it to be success or skipped. When it runs it can wait for a macOS runner, which is the price of
-    # not merging a change to the guard before zsh has run it. The same file also runs in the `test` jobs above (Linux,
-    # Windows) and in main's full matrix (macOS too); `-s` prints the per-shell numbers into the log.
+    # the shells differ (macOS: bash 3.2 and zsh; Linux: bash and zsh), so this one file runs on both here.
+    # When requested, both systems must pass before ci-ok succeeds, even if a macOS runner takes time to start.
+    # The same file runs in the test jobs on Linux and Windows, and on macOS in the full matrix.
+    # The -s option prints per-shell counts in the log.
     # Only when a pull request touches ccx/readguard.py, tests/test_readguard_*.py or this file (`plan` decides), so
     # other pull requests do not wait for a macOS runner.
     needs: plan
