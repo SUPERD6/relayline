@@ -103,6 +103,17 @@ def checked_items(rows, expected):
     return {r["id"]: r for r in rows}
 
 
+def passed(check):
+    return check.get("passed") is True and type(check.get("exit", 0)) is int and check.get("exit", 0) == 0
+
+
+def verify_failure(row):
+    failed = row.get("check") or {}
+    require(failed.get("passed", False) is False and not row.get("rollback_error")
+            and type(failed.get("exit")) is int and failed["exit"] == 1
+            and (failed.get("tail") or "").strip() == "expected USD, got EUR", "unexpected cause of rollback")
+
+
 def verify_acceptance(reply, accepted, head, rolled_back=None):
     """The CLI omits empty lists. No other piece or failure belongs in this sample."""
     applied = reply.get("accepted") or []
@@ -110,18 +121,23 @@ def verify_acceptance(reply, accepted, head, rolled_back=None):
     failures = ("refused", "failed", "conflict", "rollback_failed", "dirty_after")
     require(all(reply.get(key, []) == [] for key in failures)
             and [(r["id"], r["run"]) for r in applied] == [accepted]
-            and applied[0]["head"] == head and applied[0]["check"]["passed"] is True
+            and applied[0]["head"] == head and passed(applied[0]["check"])
             and [(r["id"], r["run"]) for r in undone] == ([rolled_back] if rolled_back else []),
             "unexpected acceptance result")
+    if rolled_back:
+        verify_failure(undone[0])
 
 
 def verify_rollback(rows, a, b, tip):
     """A startup error or any other failing check is not the intended demonstration."""
     require([(r["id"], r["result"]) for r in rows] == [(a, "merged"), (b, "rolled_back")]
-            and rows[0]["check"]["passed"] is True and rows[0]["head"] == tip, "unexpected merge receipts")
-    failed = rows[1].get("check") or {}
-    require(failed.get("exit") == 1 and (failed.get("tail") or "").strip() == "expected USD, got EUR",
-            "unexpected cause of rollback")
+            and passed(rows[0]["check"]) and rows[0]["head"] == tip, "unexpected merge receipts")
+    verify_failure(rows[1])
+
+
+def verify_shop(root):
+    require(git(root, "show", "HEAD:currency.txt") == "USD" and not (root / "price.txt").exists()
+            and not git(root, "status", "--porcelain"), "the rollback left the wrong files or a dirty working tree")
 
 
 def verify_final(hub, root, parts, fixed, tip, rows):
@@ -132,7 +148,7 @@ def verify_final(hub, root, parts, fixed, tip, rows):
     events = [r for r in ledger.rows(hub) if r.get("type") == "q_accept"]
     head = git(root, "rev-parse", "HEAD")
     require(len(events) == 3 and events[:2] == rows and events[-1]["id"] == b and events[-1]["result"] == "merged"
-            and events[-1]["head"] == head and events[-1]["check"]["passed"] is True
+            and events[-1]["head"] == head and passed(events[-1]["check"])
             and [e["run_id"] for e in events] == [ra, rb, fixed]
             and final[a]["merged"] == tip and final[b]["merged"] == head
             and all(row.get("verdict") is True and row["status"] == "done" for row in final.values())
@@ -175,8 +191,7 @@ def demo(base):
     first = cli(root, "accept", a, b, "--check", CHECK, code=2)
     tip = git(root, "rev-parse", "HEAD")
     verify_acceptance(first, (a, ra), tip, (b, rb))
-    require(git(root, "show", "HEAD:currency.txt") == "USD" and not (root / "price.txt").exists(),
-            "the project did not keep just the first change")
+    verify_shop(root)
     print(f"MERGE     {a}   currency kept at Git commit {tip[:8]}")
     rows = [r for r in ledger.rows(hub) if r.get("type") == "q_accept"]
     verify_rollback(rows, a, b, tip)
