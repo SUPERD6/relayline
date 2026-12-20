@@ -34,7 +34,9 @@ def test_only_shown_projects_and_their_own_messages(server, project, tmp_path, m
     selected, = data["projects"]
     route = "/api/copy-project/" + selected["id"]
     assert request(server, route, token=False)[0] == 403
-    assert request(server, route) == (200, {"id": selected["id"], "path": selected["path"]})
+    assert isinstance(selected["copy_version"], str) and len(selected["copy_version"]) == 64
+    assert request(server, route) == (200, {"id": selected["id"], "path": selected["path"],
+                                            "copy_version": selected["copy_version"]})
     assert request(server, route + "/7")[1]["thread"] == "db"
     for invalid in ("/api/copy-project/" + ui._pid(other), route + "/8", "/api/copy-project/not-a-project"):
         code, out = request(server, invalid)

@@ -128,12 +128,12 @@ class Reader:
         self._briefs: dict[Path, tuple] = {}        # the sidebar/overview shares the five-second refresh
         self._line_generation = 0
         self._waiting = None
-        self._reply_key = secrets.token_bytes(32)
+        self._draft_key = secrets.token_bytes(32)
 
-    def reply_version(self, entry: dict) -> str:
-        """Bind a draft to the full message without sending the hidden body to the page."""
+    def draft_version(self, entry: dict) -> str:
+        """Compare draft targets without sending a hidden message body or file IDs to the page."""
         data = json.dumps(entry, sort_keys=True, separators=(",", ":")).encode("ascii")
-        return hmac.digest(self._reply_key, data, "sha256").hex()
+        return hmac.digest(self._draft_key, data, "sha256").hex()
 
     def json_file(self, f: Path, *, stat=None):
         try:
@@ -482,6 +482,11 @@ def _q(s: str) -> str:
         return s
     tail = len(s) - len(s.rstrip("\\"))             # a \ just before the closing quote would take it along
     return '"' + s + "\\" * tail + '"'
+
+
+def _action_preview(argv: list[str]) -> str:
+    """Keep familiar commands when safe, otherwise show the exact arguments as data."""
+    return _manual_command(argv) or "[" + ", ".join(_preview_argument(v) for v in argv) + "]"
 
 
 def _manual_command(argv: list[str]) -> str | None:
@@ -2641,7 +2646,7 @@ def conv_summary(rd: Reader, root: Path, since: float, cfg: dict, entry: dict | 
             continue
         todos.append({"kind": w["kind"], "thread": _field(w["thread"]), "key": str(w["thread"]), "id": w["id"],
                       "run": w["run"], "from": _field(e.get("from")), "ts": ts, "text": _short(str(e.get("text") or "")),
-                      "reply_version": rd.reply_version(e)})
+                      "reply_version": rd.draft_version(e)})
     todos.sort(key=lambda x: -x["id"])
     return {"id": _pid(root), "name": (entry or {}).get("name") or root.name or str(root), "path": str(root),
             "threads": len({str(e.get("thread")) for e in es}), "messages": len(es),
@@ -3137,7 +3142,7 @@ class UI:
         self.chats: dict[str, dict] = {}           # separate nonce namespace for chat
         self.preparing = {"act": 0, "chat": 0}    # slots reserved by previews still being built
         self.boards: dict[str, tuple[Path, str]] = {}   # U2: project id -> (folder, name) of the boards shown
-        self.copy_targets: dict[tuple[str, str | None], tuple[Path, str | None, str | None]] = {}
+        self.copy_targets: dict[tuple[str, str | None], tuple[Path, str | None, str | None, str | None]] = {}
         self.why_stopped = ""
         from .tokenflow import Flow
         self.flow = Flow(p)                       # B1: caches of the tokens page (children, parsed lead sessions)
@@ -3747,7 +3752,7 @@ class UI:
             extra["undo"] = undo_preview(self.p, argv[2], full=enabled == "verify")
         if argv[1:3] == ["q", "accept"]:              # a refusal (protected branch, ...) said now, not in a log
             merge_preview(self.p, argv)
-        cmd = " ".join(_q(x) for x in argv)
+        cmd = _action_preview(argv)
         if self.demo and b["spends"]:                 # U6: a demo hub never starts an agent; the command is shown
             return {"nonce": None, "cmd": cmd, "spends": True, "demo": True, "ttl_s": 0}
         job = {"argv": argv, "spends": b["spends"], "bg": bool(b.get("bg"))}
@@ -3778,7 +3783,7 @@ class UI:
                 out = ui_grants.result(self.p, job["gid"], out)
             if job["argv"][1:2] == ["handoff"] and out.get("ok"):
                 out["handoff"] = handoff_result(job["argv"], out.get("out") or "")
-            return {**out, "cmd": " ".join(_q(x) for x in job["argv"])}
+            return {**out, "cmd": _action_preview(job["argv"])}
 
     # ---------------------------------------------------------------- U2 / I1: the conversation and the reply
     def chat_root(self, pid: str) -> Path:
@@ -3937,13 +3942,27 @@ class UI:
                     board.post_run(root, rec, "finished", via=via)
             self.run_seen[rid] = state
 
+    def _copy_version(self, root: Path, cwd: Path) -> str | None:
+        """Keep the displayed project and the actual checkout tied to the same directories."""
+        project_id = _chat_folder(root)
+        checkout_id = project_id if cwd == root else _chat_folder(cwd)
+        if not project_id or not checkout_id or not project_id[1] or not checkout_id[1]:
+            return None
+        return self.reader.draft_version({"project": (str(root), project_id), "cwd": (str(cwd), checkout_id)})
+
     def remember_boards(self, data: dict) -> None:
         self.boards = {c["id"]: (Path(c["path"]), c["name"]) for c in data.get("conversations") or []}
         # The task picker groups worktrees. Reply IDs belong to one particular board, never to the group.
-        targets = {(p["id"], None): (Path(p["path"]), None, None) for p in data.get("projects") or []}
+        targets = {}
+        for project in data.get("projects") or []:
+            root = Path(project["path"])
+            project["copy_version"] = self._copy_version(root, self.project or root)
+            targets[project["id"], None] = (root, None, None, project["copy_version"])
         for c in data.get("conversations") or []:
+            root = self.boards[c["id"]][0]
+            c["copy_version"] = self._copy_version(root, root)
             for msg in c["todos"]:
-                targets[c["id"], str(msg["id"])] = (self.boards[c["id"]][0], msg["key"], msg.get("reply_version"))
+                targets[c["id"], str(msg["id"])] = (root, msg["key"], msg.get("reply_version"), c["copy_version"])
         self.copy_targets = targets
 
     def copy_project(self, pid: str, reply: str | None) -> dict:
@@ -3951,14 +3970,14 @@ class UI:
         target = self.copy_targets.get((pid, reply))
         if target is None:
             return {}
-        root, thread, version = target
+        root, thread, version, folder = target
         # --project pins the actual checkout for new tasks. Looking up a missing checkout's
         # nearest project root could otherwise silently substitute its parent repository.
         cwd = self.project if self.project and reply is None else root
         try:
-            if not cwd.is_absolute() or not cwd.is_dir() or cwd.resolve(strict=True) != cwd:
+            if not folder or self._copy_version(root, cwd) != folder:
                 return {}
-            out = {"id": pid, "path": str(root)}
+            out = {"id": pid, "path": str(root), "copy_version": folder}
             if reply is not None:
                 # Without a local context, ccx reply in a linked worktree can resolve to its main board.
                 if not (root / ".ccx" / "context.md").is_file() and shown_root(str(root)) != root:
@@ -3969,14 +3988,14 @@ class UI:
                 message_id = int(reply)
                 matches = [m for m in board.entries(root) if m["id"] == message_id]
                 if (len(matches) != 1 or str(matches[0].get("thread")) != thread
-                        or self.reader.reply_version(matches[0]) != version):
+                        or self.reader.draft_version(matches[0]) != version):
                     return {}
                 out.update(thread=thread, reply_version=version)
             elif shown_project(cwd) != root:
                 return {}
             elif cwd != root:
                 out["cwd"] = str(cwd)
-            return out
+            return out if self._copy_version(root, cwd) == folder else {}
         except (OSError, ValueError, RuntimeError):
             return {}  # The page needs no filesystem error or details of another folder.
 

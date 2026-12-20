@@ -316,7 +316,12 @@
             selected() !== pr || input.closest("[hidden]") || !input.getClientRects().length) return;
         box.replaceChildren();
         const path = result?.cwd ?? result?.path;
-        if (result?.id !== pr.id || result.path !== pr.path || typeof path !== "string" || !path ||
+        if (!pr.copy_version || result?.copy_version !== pr.copy_version) {
+          if (select && result) select.selectedIndex = -1;
+          add(box, "p", t("af_copy_unavailable"));
+          return;
+        }
+        if (result.id !== pr.id || result.path !== pr.path || typeof path !== "string" || !path ||
             (msg && (result.thread !== msg.key || !msg.reply_version || result.reply_version !== msg.reply_version))) {
           add(box, "p", t("af_copy_unavailable"));
           return;
@@ -349,10 +354,12 @@
         const option = add(select, "option", pr.name + " · " + pr.path);
         option.value = pr.id;
         option.dataset.path = pr.path;
+        option.dataset.version = pr.copy_version || "";
       }
       if (copyOnly && old) {
         const previous = old.selectedOptions[0];
-        select.selectedIndex = projects.findIndex(pr => pr.id === previous?.value && pr.path === previous.dataset.path);
+        select.selectedIndex = projects.findIndex(pr => pr.id === previous?.value && pr.path === previous.dataset.path &&
+          pr.copy_version && pr.copy_version === previous.dataset.version);
       } else if (old?.value) select.value = old.value;
       const input = add(add(panel, "label", t("af_task")), "textarea");
       input.id = "draft";
@@ -428,7 +435,8 @@
     add(row, "p", msg.text);
     const input = add(add(row, "label", t("af_answer", {id: msg.id})), "textarea");
     if (replyCopyOnly) {
-      const key = JSON.stringify([conv.id, conv.path, msg.key, msg.id, msg.kind, msg.from, msg.ts, msg.text, msg.reply_version]);
+      const key = JSON.stringify([conv.id, conv.path, conv.copy_version, msg.key, msg.id, msg.kind, msg.from, msg.ts,
+                                  msg.text, msg.reply_version]);
       input.value = replyDrafts.get(key)?.input.value || "";
       replyDrafts.set(key, {input, conv, msg});
       if (present && Number.isSafeInteger(msg.id) && msg.id > 0) {
