@@ -443,7 +443,8 @@ class TestWorkbenchKinds(Server):
 
 def test_copy_draft_refuses_invisible_and_backslash_characters():
     js = ui._static("agent.js").decode()
-    rule = next(line for line in js.splitlines() if "\\p{Cc}" in line)
+    rule, = (line for line in js.splitlines() if "[cwd, text].some(" in line)
+    assert "\\p{Cc}" in rule
     assert "\\p{Cf}" in rule and "\\\\" in rule and "\\\\$" not in rule
 
 
