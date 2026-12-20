@@ -575,6 +575,34 @@ class TestArchiveFailure(ArchiveEnv):
         archive._log(self.p).write_text(json.dumps(old) + "\n", encoding="utf-8")
         return live, saved
 
+    def test_direct_restore_pins_an_old_archive_even_when_the_live_file_conflicts(self):
+        live, saved = self.legacy_transcript()
+        live.write_bytes(b"existing")
+        assert archive.restore(self.p, "run")["failed"]
+        conflict = live.rename(live.with_suffix(".conflict"))
+        aside = saved.rename(saved.with_suffix(".aside"))
+        saved.write_bytes(b"other")
+        result = archive.bring_back(self.p, "sid", agent="claude")
+        assert result["failed"] and not result["restored"]
+        assert not live.exists() and conflict.read_bytes() == b"existing"
+        other = saved.rename(saved.with_suffix(".other"))
+        aside.rename(saved)
+        assert archive.restore(self.p, "run")["restored"]
+        assert live.read_bytes() == b"original" and other.read_bytes() == b"other"
+
+    def test_observation_preserves_the_last_run_for_older_readers(self):
+        self.legacy_transcript()
+        row = self.archived()[-1]
+        archive._record(self.p, {**row, "why": "after_run"})
+        archive.archive(self.p, None, apply=True)
+        # Pre-#1397 readers index every row by run_id and restore from the last active row.
+        rows = self.archived()
+        assert rows[-1].get("observed_file_ids")
+        active = {r["run_id"]: r for r in rows if not r.get("restored")}
+        assert list(active) == ["run"]
+        assert active["run"]["sessions"] == row["sessions"] and active["run"]["why"] == "after_run"
+        assert archive.archived_ids(self.p, after_run=False) == set()
+
     def test_after_run_keeps_the_first_failed_shared_check_in_an_old_journal(self):
         live, saved = self.legacy_transcript()
         new = self.candidate("new", "sid", agent="claude")
@@ -1398,15 +1426,38 @@ class TestArchiveFailure(ArchiveEnv):
         assert result["failed"] and not archive.archived_ids(self.p)
         assert original.read_bytes() == b"live" and saved.read_bytes() == b"separate archive"
 
+    def exclusive_moves_here(self):
+        # Windows runs the emulated libc calls above. On POSIX the mount and libc both matter.
+        if os.name == "nt":
+            return True
+        probe = self.home_claude / "rename-probe"
+        probe.touch()
+        try:
+            archive._posix_rename_new(probe, probe.with_suffix(".moved"))
+        except OSError as exc:
+            if exc.errno not in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL):
+                raise
+            return False
+        return True
+
     def test_posix_same_volume_keeps_the_open_writer_through_archive_and_restore(self):
+        self.check_posix_same_volume(force_link=False)
+
+    def test_posix_same_volume_without_exclusive_rename_retains_both_links(self):
+        self.check_posix_same_volume(force_link=True)
+
+    def check_posix_same_volume(self, force_link):
         self.candidate("run", "sid", agent="claude")
         live = self.home_claude / "projects" / "project" / "sid.jsonl"
         saved = self.home_claude / "ccx-archive" / "project" / live.name
         live.parent.mkdir(parents=True)
         live.write_bytes(b"before")
         original = live.stat()
-        with (posix_writer(live) as append,
-              no_hard_links("linux") if os.name == "nt" else nullcontext()):
+        exclusive = not force_link and self.exclusive_moves_here()
+        moves = no_hard_links("linux") if os.name == "nt" else nullcontext()
+        if force_link:
+            moves = mock.patch.object(archive, "_posix_rename_new", side_effect=OSError(errno.ENOSYS, "unavailable"))
+        with posix_writer(live) as append, moves:
             assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
             append(b"-after")
             assert not live.exists() and saved.read_bytes() == b"before-after"
@@ -1414,7 +1465,9 @@ class TestArchiveFailure(ArchiveEnv):
             assert archive.restore(self.p, "run")["restored"]
             append(b"-restored")
         assert live.read_bytes() == b"before-after-restored" and not saved.exists()
-        assert not list(self.home_claude.rglob("*.bak"))
+        backups = list(self.home_claude.rglob("*.bak"))
+        assert len(backups) == (0 if exclusive else 2)
+        assert all(os.path.samestat(original, backup.stat()) for backup in backups)
 
     def test_posix_cross_volume_keeps_the_writers_copy(self):
         self.check_posix_writer_backup(existing=False)
@@ -1454,6 +1507,10 @@ class TestArchiveFailure(ArchiveEnv):
         first = saved.stat()
         for platform in (("linux", "darwin") if os.name == "nt" else (sys.platform,)):
             with self.subTest(platform=platform), no_hard_links(platform):
+                if not self.exclusive_moves_here():
+                    assert archive.restore(self.p, "run")["failed"]
+                    assert os.path.samestat(first, saved.stat()) and not live.exists()
+                    continue
                 assert archive.restore(self.p, "run")["restored"]
                 assert os.path.samestat(first, live.stat()) and not saved.exists()
                 assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
@@ -1473,6 +1530,10 @@ class TestArchiveFailure(ArchiveEnv):
                 assert archive.restore(self.p, "run")["failed"]
             assert live.read_bytes() == b"newer" and saved.read_bytes() == b"complete"
             live.rename(live.with_suffix(".aside"))
+            if not self.exclusive_moves_here():
+                assert archive.restore(self.p, "run")["failed"]
+                assert saved.read_bytes() == b"complete" and not live.exists()
+                return
             assert archive.restore(self.p, "run")["restored"]
         assert live.read_bytes() == b"complete" and not saved.exists()
         [backup] = saved.parent.glob("*.bak")
