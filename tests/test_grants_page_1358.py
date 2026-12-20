@@ -1,6 +1,7 @@
 """Verified dashboard actions (#1358). Real loopback server and child ccx, disposable hub, fake person and agents."""
 import json
 import os
+import shlex
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -301,6 +302,76 @@ def test_off_stays_two_clicks_and_old_nonces_cannot_upgrade(page):
     config.set_setting(srv.p, "ui.agent_friendly", "on")
     assert confirm(srv, old)[0] == 403
     assert not check.calls and not rows(srv)
+
+
+@pytest.mark.parametrize("send,available", [(classic_post, False), (post, False), (post, True)],
+                         ids=["classic", "unavailable", "available"])
+def test_chat_copy_uses_checked_options_and_the_selected_project(page, send, available):
+    from ccx import cli
+    srv, root, check = page
+    check.available = available
+    other = root.parent / "other project"
+    other.mkdir()
+    put_run(srv.p.hub, "two", other)
+
+    def copied(text):
+        code, out = send(srv, "/api/chat/prepare", {"project": ui._pid(other), "text": text})
+        assert code == 403 and out["error"] == "person_check_unavailable"
+        assert "nonce" not in out and "argv" not in out
+        command = out.get("copy")
+        assert command and command != text, out
+        argv = shlex.split(command)
+        assert argv[0] == "ccx" and "--grant" not in argv and "--confirmed" not in argv
+        assert argv[-2] == "--"
+        parsed = cli.parse(argv[1:])
+        assert Path(parsed.cwd) == other.resolve()
+        return parsed
+
+    with mock.patch.object(ui, "execute_chat") as execute:
+        discussion = copied('ccx discuss --with codex,claude --rounds 2 --tier T1 -- "which option & why?"')
+        assert discussion.cmd == "discuss" and not discussion.confirmed
+        assert (discussion.with_, discussion.rounds, discussion.tier) == ("codex,claude", 2, "T1")
+        assert discussion.question == ["which option & why?"]
+        say = copied('ccx say --to codex --thread "phase one" -- "literal; & text"')
+        assert (say.cmd, say.to, say.thread, say.message) == ("say", "codex", "phase one", ["literal; & text"])
+        assert copied("ccx say hello").to == "all"
+        execute.assert_not_called()
+    assert not srv.chats and not rows(srv) and not check.calls
+    assert not ui.board.entries(root) and not ui.board.entries(other)
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_chat_copy_never_echoes_invalid_commands_or_prepares_reviews(page, available):
+    srv, root, check = page
+    check.available = available
+    for text in ("ccx review one", "ccx undo one", "ccx discuss --confirmed now", "ccx discuss --rounds 4 why",
+                 "ccx discuss --with codex,codex why", "ccx discuss --with unknown,codex why",
+                 "ccx say --cwd other hi", "ccx say --to nobody hi", "ccx say --to codex --to claude hi",
+                 "ccx say --now hi", "ccx say --thread alpha", 'ccx say -- ""', "ccx say -- -"):
+        code, out = post(srv, "/api/chat/prepare", {"text": text})
+        assert code == 403 and "copy" not in out and "nonce" not in out, (text, out)
+    assert not list((srv.p.runs / "one").glob("ui-review-*.md"))
+    assert not srv.chats and not rows(srv) and not check.calls and not ui.board.entries(root)
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_chat_mode_switch_only_offers_unconfirmed_manual_commands(page, available):
+    srv, root, check = page
+    check.available = available
+    config.set_setting(srv.p, "ui.agent_friendly", "off")
+    discussion = post(srv, "/api/chat/prepare", {"text": "ccx discuss what next"})[1]
+    message = post(srv, "/api/chat/prepare", {"text": "ccx say --to codex hello"})[1]
+    config.set_setting(srv.p, "ui.agent_friendly", "on")
+    with mock.patch.object(ui, "execute_chat") as execute:
+        for draft in (discussion, message):
+            code, out = confirm(srv, draft, "chat")
+            assert code == 403 and "copy" in out
+            argv = shlex.split(out["copy"])
+            assert "--confirmed" not in argv and "--grant" not in argv
+            assert Path(argv[argv.index("--cwd") + 1]) == root.resolve()
+            assert draft["nonce"] not in srv.chats
+        execute.assert_not_called()
+    assert not rows(srv) and not check.calls and not ui.board.entries(root)
 
 
 def test_unsupported_routes_stay_copy_only(page):
@@ -950,6 +1021,20 @@ def test_browser_undo_lists_index_changes_before_confirmation(undo_page, tmp_pat
         assert not check.calls
     finally:
         browser.close()
+
+
+def test_unavailable_role_before_prompt_invalidates_the_preview(page):
+    srv, root, check = page
+    daily_role(root)
+    r = post(srv, "/api/chat/prepare", {"role": "build", "task": "Read parser"})[1]
+    before = rows(srv)
+    with mock.patch.object(srv, "role_preview", side_effect=RuntimeError("private details")), \
+            mock.patch.object(ui, "execute_chat") as execute:
+        code, out = confirm(srv, r, "chat")
+        assert code == 409 and out == {"error": "role configuration or template changed: preview again"}
+        assert confirm(srv, r, "chat")[0] == 409
+        execute.assert_not_called()
+    assert rows(srv) == before and not check.calls and not ui.board.entries(root)
 
 
 def test_chat_cancel_does_not_start_or_post(page):
