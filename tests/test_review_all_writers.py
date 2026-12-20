@@ -151,6 +151,30 @@ def checkout(tmp_path, monkeypatch):
     return repo
 
 
+@pytest.mark.parametrize("flag", ["assume-unchanged", "skip-worktree"])
+def test_index_flag_hiding_the_first_writers_edit(checkout, tmp_path, monkeypatch, flag):
+    monkeypatch.setenv("CCX_CODEX_BIN", _wrap(
+        tmp_path, "codex",
+        "if prompt and '[ccx review' not in prompt:\n"
+        "    import subprocess\n"
+        f"    subprocess.run(['git', 'update-index', '--{flag}', '--', 'a.py'], check=True)\n"
+        "    Path('a.py').write_text('x = 2\\n', encoding='utf-8')\n"
+        "    os.environ['FAKE_STATUS_CODEX'] = 'quota'\n"))
+    monkeypatch.setenv("CCX_CLAUDE_BIN", _wrap(
+        tmp_path, "claude",
+        "if prompt and '[ccx review' not in prompt:\n"
+        "    import subprocess\n"
+        f"    subprocess.run(['git', 'update-index', '--no-{flag}', '--', 'a.py'], check=True)\n"
+        "    os.environ['FAKE_WRITE'] = 'part.py=y = 1\\n'\n"))
+    rec = delegate.run(Request(to="codex", brief="change x and add y", cwd=checkout, caller="user",
+                               escalate=False, review="on"), paths())
+    assert [a["agent"] for a in rec["attempts"]] == ["codex", "claude"]
+    assert "+x = 2" in git(checkout, "diff", "HEAD", "--", "a.py")
+    assert (checkout / "part.py").read_text(encoding="utf-8") == "y = 1\n"
+    assert rec["review"]["verdict"] == "pass" and rec["review"].get("independent") is False
+    assert rec["attempts"][0].get("contributed") is not False
+
+
 @pytest.mark.parametrize("also_writes", [False, True])
 def test_staging_a_rewritten_untracked_file_does_not_erase_its_writer(checkout, tmp_path, monkeypatch, also_writes):
     part = checkout / "part.py"
@@ -252,6 +276,78 @@ def test_historical_provider_is_excluded_even_after_reconfiguration(tmp_path, mo
         assert asked == ["gemini"] and "independent" not in rv
         if mode == "confirm":
             assert rv["repro"]["mode"] == "confirm" and "confirm_by" not in rv["repro"]
+
+
+@pytest.mark.parametrize("mode", ["read", "confirm", "tests"])
+def test_success_without_reviewer_identity_is_not_independent(tmp_path, monkeypatch, mode):
+    from ccx import runners
+    rec = {"run_id": "change", "attempts": [{"agent": "codex"}], "check": {"cmd": "python a.py", "passed": True}}
+    cfg = {"review": {"mode": "tests" if mode == "tests" else "read", "must_needs_repro": "confirm",
+                      "by": {"codex": "claude:haiku:low"}, "also": ["gemini:other:low"]}}
+    asked = []
+
+    def answer(req, p):
+        asked.append(req.to)
+        if mode == "confirm" and len(asked) == 1:
+            return {"run_id": "first", "ok": True, "agent": "claude", "result": {
+                "summary": "REVIEW: issues", "open_questions": ["[must] a.py:1 — wrong value"]}}
+        if mode == "tests":
+            (req.cwd / "checks/test_value.py").write_text(
+                "import unittest\nclass Test(unittest.TestCase):\n    def test_ok(self): self.assertEqual(1, 1)\n",
+                encoding="utf-8", newline="")
+            (req.cwd / "manifest.json").write_text(
+                '{"cases":[{"file":"test_value.py","task_quote":"set x to 2"}]}', encoding="utf-8")
+        return {"run_id": "anonymous", "ok": True, "result": {"status": "done", "summary": "REVIEW: pass"}}
+
+    monkeypatch.setattr(runners, "find_bin", lambda a: a in ("claude", "gemini"))
+    monkeypatch.setattr(delegate, "run", answer)
+    monkeypatch.setattr(review, "changes", lambda *args: (["a.py"], "+x = 2"))
+    req = Request(to="codex", brief="set x to 2", cwd=tmp_path, review="on")
+    review.review_run(req, paths(), cfg, rec, tmp_path, tmp_path)
+    rv = rec["review"]
+    assert asked == (["claude", "gemini"] if mode == "confirm" else ["claude"])
+    assert rv["run_id"] == "anonymous"
+    if mode == "tests":
+        assert rv["verdict"] == "unknown" and rv["tests_run"] == 0
+        assert rv["unknown_reasons"] == [review.UNKNOWN_WRITERS_NOTE]
+    else:
+        assert rv["verdict"] == "pass" and rv.get("note") == review.UNKNOWN_WRITERS_NOTE
+    assert rv["independent"] is False
+
+
+def test_legacy_reviewer_name_is_not_reinterpreted_by_todays_provider():
+    cfg = {"providers": {"claude": {"vendor": "openai"}}}
+    writers = (review.Writer("builder", "anthropic"),)
+    assert review.writer_vendor("gemini", writers, cfg, {"agent": "claude"}) is True
+
+
+@pytest.mark.parametrize("saved", [
+    {"prior_writers": ["builder"], "prior_writer_vendors": {"builder": ["anthropic"]}},
+    {"prior_writer_vendors": {"builder": ["anthropic"]}},
+    {"prior_writers": ["claude"]},
+])
+def test_broken_chain_still_excludes_saved_writers(tmp_path, monkeypatch, saved):
+    from ccx import runners
+    prev = {"run_id": "second", "resumed_from": "gone", **saved,
+            "attempts": [{"agent": "builder", "vendor": "openai"}]}
+    rec = {"run_id": "third", "attempts": [{"agent": "codex"}]}
+    cfg = {"providers": {"builder": {"vendor": "openai"}},
+           "review": {"by": {"codex": "claude:haiku:low"}, "also": ["gemini:other:low"]}}
+    asked = []
+
+    def answer(req, p):
+        asked.append(req.to)
+        return {"run_id": "review", "ok": True, "agent": req.to, "result": {"summary": "REVIEW: pass"}}
+
+    monkeypatch.setattr(runners, "find_bin", lambda a: a in ("claude", "gemini"))
+    monkeypatch.setattr(delegate, "run", answer)
+    monkeypatch.setattr(review, "changes", lambda *args: (["a.py"], "+x = 2"))
+    req = Request(to="codex", brief="set x to 2", cwd=tmp_path, review="on")
+    review.inherit_writers(paths(), rec, prev, {"chain_from": "gone"})
+    review.review_run(req, paths(), cfg, rec, tmp_path, tmp_path)
+    assert rec["writer_history_incomplete"] is True and rec["review"]["independent"] is False
+    assert asked == ["gemini"]
+    assert {w.vendor for w in review.implementation_writers(req, rec, cfg)} == {"openai", "anthropic"}
 
 
 @pytest.mark.parametrize("candidate", ["claude", "codex"])
