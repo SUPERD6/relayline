@@ -691,8 +691,9 @@ def test_an_in_place_change_to_a_staged_file_during_checkout_preserves_both_vers
     assert out["not_restored"] == [path.name] and not out["move_aside"]
 
 
+@pytest.mark.parametrize("when", ["first-index-read", "during-backup"])
 @pytest.mark.parametrize("base,added", [("d/a", "d"), ("d", "d/a")])
-def test_a_new_parent_or_child_index_entry_is_left_alone(env, monkeypatch, base, added):
+def test_a_new_parent_or_child_index_entry_is_left_alone(env, monkeypatch, base, added, when):
     repo, p = env
     (repo / base).parent.mkdir(exist_ok=True)
     commit(repo, base, "base")
@@ -702,17 +703,32 @@ def test_a_new_parent_or_child_index_entry_is_left_alone(env, monkeypatch, base,
         (repo / "mine.py").write_bytes(WORK)
 
     run(repo, p, RID, work)
-    copy = workspace._copy_aside
 
-    def during_backup(src, target):
-        copy(src, target)
+    def stage_only():
         (repo / added).parent.mkdir(exist_ok=True)
         _edit(repo, added, True)
         if added == "d/a":
             (repo / "d").rmdir()
 
-    monkeypatch.setattr(workspace, "_copy_aside", during_backup)
+    if when == "first-index-read":
+        read = workspace._undo_index
+
+        def before_read(*args):
+            monkeypatch.setattr(workspace, "_undo_index", read)
+            stage_only()
+            return read(*args)
+
+        monkeypatch.setattr(workspace, "_undo_index", before_read)
+    else:
+        copy = workspace._copy_aside
+
+        def during_backup(src, target):
+            copy(src, target)
+            stage_only()
+
+        monkeypatch.setattr(workspace, "_copy_aside", during_backup)
     out = workspace.undo(p, RID, apply=True)
+    assert added in index(repo)
     assert out["not_restored"] == [base]
     assert git(repo, "show", f":0:{added}").encode() == STAGED
     assert not (repo / "d").exists() and (repo / "mine.py").read_text() == "orig\n"
@@ -733,3 +749,26 @@ def test_an_entry_already_unstaged_is_not_reported_as_kept(env, monkeypatch):
     assert NAME not in index(repo) and (trash / NAME).read_bytes() == STAGED
     assert "Kept in the git index" not in out["warning"]
     assert NAME in out["warning"]
+    assert "staged version changed or could not be read" in out["warning"]
+    assert "working file or backup changed" not in out["warning"]
+
+
+def test_index_read_error_with_intact_backup_reports_only_the_index(env, monkeypatch):
+    repo, p = env
+    trash = _prepare(repo, p, True)
+    save = workspace._save_index_entry
+
+    def unreadable(*args):
+        raise OSError("simulated index read error")
+
+    def after_save(*args):
+        ok = save(*args)
+        monkeypatch.setattr(workspace, "_index_bytes", unreadable)
+        return ok
+
+    monkeypatch.setattr(workspace, "_save_index_entry", after_save)
+    out = workspace.undo(p, RID, apply=True)
+    assert git(repo, "show", f":0:{NAME}").encode() == (trash / NAME).read_bytes() == STAGED
+    assert out["not_restored"] == [NAME]
+    assert "staged version changed or could not be read" in out["warning"]
+    assert "working file or backup changed" not in out["warning"]
