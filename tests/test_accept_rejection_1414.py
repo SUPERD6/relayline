@@ -207,7 +207,7 @@ class TestConcurrentDecision(RejectEnv):
         self.assertFalse((self.work / "b").exists())
         self.assertNotIn("verdict", self.rec(self.item(b)["run"]))
 
-    def test_repaired_redo_after_an_unlogged_rejection_is_accepted(self):
+    def repaired_after_unlogged_rejection(self):
         i = self.piece("fixed", {"a": "a"})
         first = self.item(i)["run"]
         rejected = self.redo(first, "20990101-000000-redo")
@@ -217,6 +217,45 @@ class TestConcurrentDecision(RejectEnv):
                 verdicts.verify(self.p, rejected, False)
         fixed = self.redo(rejected, "20990101-000001-fixed")
         ledger.append(self.p, self.rec(fixed))
+        return i, first, rejected, fixed
+
+    def test_manual_no_before_queue_update_blocks_a_repaired_merge(self):
+        from ccx.commands import workqueue
+
+        i, first, rejected, fixed = self.repaired_after_unlogged_rejection()
+        prior = self.item(i)
+
+        def manual_no():
+            # Stop q done between the real verdict write and its queue append.
+            args = mock.Mock(q_cmd="done", id=[i], ok=0, grant=None, note=[])
+            with (mock.patch.object(workqueue, "_root", return_value=self.work),
+                  mock.patch.object(workqueue, "paths", return_value=self.p),
+                  mock.patch.object(wq, "update", side_effect=RuntimeError("queue append paused"))):
+                with self.assertRaisesRegex(RuntimeError, "queue append paused"):
+                    workqueue.cmd_q(args)
+            self.assertEqual(self.item(i), prior)
+
+        out, _ = self.during([i], 1, manual_no)
+        self.assertEqual([r["id"] for r in out["rolled_back"]], [i])
+        self.assertFalse((self.work / "a").exists())
+        self.assertNotIn("verdict", self.rec(first))
+        self.assertIs(self.rec(rejected)["verdict"]["ok"], False)
+        self.assertIs(self.rec(fixed)["verdict"]["ok"], False)
+        self.assertFalse(self.item(i).get("merged"))
+
+    def test_a_manual_decision_and_its_preview_select_the_same_repair(self):
+        from ccx import grant_actions
+
+        i, first, rejected, fixed = self.repaired_after_unlogged_rejection()
+        _, selected = grant_actions._items(self.p, self.work, [i], merge=False)
+        self.assertEqual(selected[i].get("latest_run"), fixed)
+        self.reject(i, queue=True)
+        self.assertNotIn("verdict", self.rec(first))
+        self.assertIs(self.rec(rejected)["verdict"]["ok"], False)
+        self.assertIs(self.rec(fixed)["verdict"]["ok"], False)
+
+    def test_repaired_redo_after_an_unlogged_rejection_is_accepted(self):
+        i, first, rejected, fixed = self.repaired_after_unlogged_rejection()
 
         self.assertEqual([r["id"] for r in self.accept(i)["accepted"]], [i])
         self.assertNotIn("verdict", self.rec(first))
