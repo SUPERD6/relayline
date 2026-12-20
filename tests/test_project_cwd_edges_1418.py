@@ -8,7 +8,7 @@ from ccx import cli, memory, project
 
 
 @pytest.mark.parametrize("action", ["status", "compact"])
-@pytest.mark.parametrize("target", ["missing", "file", "../uninitialized"])
+@pytest.mark.parametrize("target", ["", "missing", "file", "../uninitialized"])
 def test_invalid_target_does_not_use_caller(tmp_path, monkeypatch, capsys, target, action):
     caller = tmp_path / "caller"
     project.init(caller)
