@@ -1,0 +1,173 @@
+# One-use grants
+
+English · [中文](grants.zh.md)
+
+**Experimental.** Grants cover dispatch and the named actions below. The dashboard does not issue grants yet.
+
+A grant binds one random ID to an action kind, project, executor, exact payload and the target seen in the
+preview (for example, the commit to merge). The guard builds the summary and a SHA-256 digest from that snapshot.
+It also records the approval strength, source and deadline. The default lifetime is 120 seconds from drafting.
+
+## Minimum approval strength
+
+| Strength | Action kinds | Evidence |
+|---|---|---|
+| `verified` | `spend`, `write_mode`, `merge`, `accept`, `verify`, `undo`, `budget_up`, `say`, `memory` | A trusted verifier returns exactly `verified` in time. The guard records its name. |
+| `recorded` | `cli_dispatch` | The guard stores `recorded:` plus a citation. It cannot confirm who approved. |
+
+Unknown kinds are refused. A recorded grant cannot be upgraded.
+
+## Recorded dispatch (`ccx run`, `ccx q run`, `ccx q resume`)
+
+Keep using `--approved` or, on `run`, a `--proposal` the person accepted. At an autonomy gate, each such
+dispatch records the source and immediately consumes a new 15-minute grant. Without a gate these options
+create no grant. A tier's automatic decision does not count as a person's yes.
+
+Pass `--grant ID` to use an existing grant once, even without a gate. Only the Python API currently issues
+stand-alone grants. No command does so yet. Dashboard issuance is planned.
+
+The grant must match the project, executor and command. Only an explicit `--project` binds a catalog name.
+Otherwise the project is the canonical working directory or queue root, independent of the autonomy level.
+`run` also binds the mode, brief hash, requested model, effort, tier and check. A queue dispatch grant covers one batch
+command at that root. It does not freeze individual items.
+
+A foreground grant refusal returns `delegated: false` and `grant.refused` in JSON (exit 0). Nothing is dispatched
+and there is no fallback to `--approved` or `--proposal`. Each refusal adds a `grant_refused` event to the hub's
+run ledger (`ledger.jsonl`) with the ID if available, reason, command and time. A mismatch leaves `grants.jsonl`
+unchanged, so the original command can still use the grant.
+
+With `--bg` the parent only preflights an explicit ID. The child checks again and consumes the grant.
+If the `run` child refuses it, `ccx show <run_id>` shows a refused run record and `run --bg --wait N` exits 2
+when it receives that record. The parent has no `grant.refused` field in this case. For a queue child, see the
+batch log. `run --dry-run` leaves grants untouched.
+
+A `cli_dispatch` grant is spent at admission. A later model check, proposal claim, busy session or queue
+runner, or `ccx stop` can still stop the dispatch. Check the outcome before requesting another grant.
+
+## Verified dispatch (experimental)
+
+No command or dashboard button issues these grants yet. `run`, `resume RUN`, `q run` and `q resume` accept
+`--grant ID` as a verified yes at the autonomy gate. Only explicit `run --mode write` requires `write_mode`.
+The other cases require `spend`. The preview shows the effective mode, including inferred write access.
+
+Give `run` and `resume` text or `--brief-file`. Neither reads stdin with a verified grant. Approval binds
+the project, parsed options, requested agent and effective role defaults. ccx uses the checked copies of
+`--brief-file`, `--user-task-file` and `--user-words-file`. `resume` also binds the earlier record and verdict,
+plus the original task text if no session started.
+
+Approval leaves the final `--to auto` choice, ccx settings and other project files open. `run` may reuse
+a sub-session from the same lead conversation, folder and agent within the past hour. Use `--new` to start fresh.
+
+With `--bg`, the parent only checks the grant. The child checks again and spends it. A refused child
+leaves a run record or batch log. For a single task, the stop, session and model checks precede admission.
+A mismatch leaves the grant usable for the original command. A changed target invalidates it. The `--bg` parent
+only refuses a changed target and leaves the grant as it was. Another batch at work on the same pieces counts as
+a change.
+The receipt confirms admission only. Check the run for its result.
+
+Set a total limit with `ccx q budget USD` first. An empty batch or exhausted budget blocks a draft.
+One grant covers the ordered batch, including waiting pieces and, for `q resume`, interrupted work.
+`--retry` covers only the named failed piece and requires it to be ready to retry. After taking the runner
+lock, ccx checks the full items, total spent and limit under the queue lock before spending the grant.
+It rechecks each piece under the same lock when marking it started. New pieces, including split children,
+and changed work, including new answers, need fresh approval. The result lists ready pieces held back
+in `needs_approval`. Each start uses the lower of the approved and current limits. Concurrent runs can
+overshoot the limit because their costs are recorded when they finish.
+
+## Named actions (experimental)
+
+No command or dashboard button issues a verified grant yet. These commands optionally take `--grant ID`.
+The acting process checks the exact arguments and the preview again under the lock below. Without the
+option they work as before. A grant for dispatch or a recorded yes cannot authorize these actions.
+
+| Command | Kind | What must still match | Lock |
+|---|---|---|---|
+| `ccx verify RUN --ok 0\|1` | `verify` | Run record including any verdict | Verdict |
+| `ccx q done ID… --ok 0\|1` | `accept` | Named items, runs being judged and working tree contents | Queue |
+| `ccx q accept ID…` | `merge` | Destination branch and commit, named items, runs, source commits and contents | Merge |
+| `ccx undo RUN --apply` | `undo` | Undo snapshot, preview and project working tree | Merge |
+| `ccx q budget USD` | `budget_up` | Current limit, including whether one exists | Queue |
+
+One grant covers the exact list of named pieces. A merge preflights the entire list before spending it.
+With `--grant`, accept a piece worked on in the project folder (no separate worktree) on its own.
+Including it in a batch blocks the whole batch before the grant is spent.
+If the target changed, even a failed preflight permanently invalidates the grant. An unchanged target that
+cannot land yet leaves the grant available until expiry. Before committing each piece, ccx checks its
+branch and contents, including any files under `.ccx/` that Git would commit. It rereads the queue item
+and runs before landing and again before recording acceptance. A new rejection stands. The piece is
+refused before landing or its merge is rolled back after the joint check. Dependents are skipped.
+Rollback still counts as an attempt. Undo checks its snapshot, file lists and contents again before writing.
+If Git doesn't ignore `.ccx/`, undo includes those files in the project contents. Changes to them
+by another session invalidate the grant.
+
+Git and previews run outside the grant ledger and queue locks. Merge and undo hold the merge lock.
+`q done` reads working trees before locking the queue, recording a missing tree or non-Git folder explicitly.
+The queue lock cannot prevent a file edit between that read and the claim. Under the lock, ccx rechecks
+the items and runs and writes all queue verdicts together. Run verdicts and parent and dependency
+updates follow after release. Each working tree calculation has a 60-second timeout. A timeout during
+preflight leaves the grant unused.
+
+Do not combine `--grant` with `--all-ready`, `--dry-run`, `--sweep`, `--sample`, `--list`, `--dismiss`,
+`--builtin`, undo preview or `--lower-only`. A grant refusal returns `grant.id`, `grant.refused` and `why`
+(exit 2) and attempts to log `grant_refused`. A missing run or undo snapshot gives `invalid`. A grant ledger
+read or write failure gives `ledger_io`. A `lock` refusal leaves the grant unused. A busy merge keeps its
+usual `busy` response. A refusal after the claim, including loss of the queue lock, gives `outcome_unknown`.
+If the action returned but its receipt could not be saved, `grant.state` is `done_unrecorded` and the action's
+exit code stands. In both cases the grant is spent. Check the actual outcome before trying again.
+
+## Dashboard
+
+A desktop agent can click both preview and confirm. This cannot prove it is you. With `ui.agent_friendly` on,
+the dashboard blocks the following actions while the person check is unavailable. It shows a command to copy
+when it can identify the equivalent command. Review it in a terminal before running it.
+
+- Starting or resuming work, including chat, queue resume and granting write mode.
+- Verifying or undoing a run, accepting or returning work, and merging a queue item.
+- Replying on the board or workbench and accepting a suggested memory. Declining a suggestion still works.
+
+The server checks each request, including direct API calls and confirmations from an earlier preview.
+A refusal returns HTTP 403 and records `person_check_refused` in `ledger.jsonl` with the route, action kind,
+reason and time. A failed log write still leaves the action blocked.
+
+If the server cannot read or parse the settings, it still serves the ordinary home page and reports the mode
+as off in `GET /api/agent-friendly`. For writes it applies the desktop agent restrictions until it can read
+the settings again.
+
+Stop and handoff keep their two clicks. Budget buttons use `ccx q budget USD --lower-only`. Under the queue
+lock this can set the first limit or keep or lower the current one. A raise leaves the limit unchanged and
+returns `refused: raise` with the current budget and a nonzero exit code.
+
+Only a terminal can turn the mode off with `ccx config set ui.agent_friendly off`. With it off, ordinary
+controls work as before. PR 4 will add the Windows Hello verifier. Copy-only remains the fallback whenever
+verification is unavailable.
+
+## One attempt per ID
+
+```text
+drafted → verifying → approved → consuming → done or unknown
+drafted → approved (recorded only)
+drafted, verifying or approved → refused (permanent)
+```
+
+The guard locks `grants.lock` and rereads the append-only `grants.jsonl` in the hub state directory for each
+update. A damaged line or an unavailable lock blocks the action. `consume(id)` uses the registered reader to
+check the live target and checks the deadline again after the read. A changed target, expiry on either clock
+or a difference of more than five seconds between the two remaining times invalidates the grant.
+
+The guard flushes and syncs `consuming` before passing the frozen payload to the registered executor. A crash
+can leave `consuming` in the ledger. An executor exception means `unknown`. If the action returns but the receipt
+cannot be saved, the caller gets `done_unrecorded`. All three count as used. Check the outcome before requesting
+a fresh grant.
+
+## Limits
+
+Once integrated with a trusted person check, verified actions can resist desktop agents clicking buttons,
+forged text approvals, stale previews and double clicks. Call `consume(id)` while holding the action's own
+lock (merge lock, queue lock), so its target read is the recheck under that lock. Lifetimes are capped at
+one hour.
+
+A damaged ledger line (for example half a line written when the disk was full) refuses every grant
+update and names the line. A person then opens `grants.jsonl`, checks whether that line's action actually
+happened, and removes or repairs the line. If it happened, or you cannot tell, do not let the grant go back to
+`approved`: repair the line, or wait until the grant has expired before you remove it. An agent with terminal access under the same OS account can edit the ledger
+or code. The module cannot protect against that.

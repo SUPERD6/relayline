@@ -7,6 +7,22 @@
 
 收据也会列出 [Git 未完成步骤](git-pending.zh.md)；可选的主进程冲突暂存功能是实验性、默认关闭。
 
+## `ccx ui` 桌面助手模式（实验性，默认关闭）
+
+运行 `ccx config set ui.agent_friendly on`，再打开或刷新 `ccx ui` 的实时首页。
+也可以先打开终端打印的完整网址，在同一标签页保留主机和端口，把路径改为 `/settings`。
+桌面助手模式的首页底部也有开关。改完后重新打开首页生效。
+只能在终端运行 `ccx config set ui.agent_friendly off` 恢复普通首页。
+`ccx config set ui.lang zh` 选中文，换成 `en` 选英文，不设置就跟随浏览器。
+
+顶部显示等你决定的事、最近的独立审查结论和每个已设上限的队列还剩多少预算。
+在中间选项目、填写只读任务，可以查看派给 Codex 和 Claude 的命令。
+[本人验证](grants.zh.md#控制面板)不可用时，敏感操作仅供复制，预算不能调高。
+仍可执行的操作先核对预览，再点确认。回执留在原处直到下一步。
+点底部「刷新任务和进度」会更新卡片、取消当前预览，页面不会自动重排。
+某一块的数据读不到时，只有那一块显示「这一块暂时读不到」，其余各块和刷新按钮照常可用（任务的分片数据坏了时，读分片的任务、决定、审查、进度几块一起显示读不到）。
+`/runs`、静态导出和 `--workbench` 保留原有界面。尚未用桌面助手实机验证。ccx 不读屏，也不操作键鼠。
+
 ## 看得见派活
 
 `ccx ui` 的“运行”（`/runs` 或 `/#/runs`）列出所有保存的运行，也包含正在跑的；支持按项目、状态、日期筛选，
@@ -220,6 +236,42 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
 </details>
 
 上面的截图用的是 `ccx demo` 编好的数据（`python scripts/make_shots.py` 拍）；`python scripts/ui_demo.py` 仍可生成临时 hub、用模拟命令行跑真实的 ccx 运行，不含任何人的真实工作。
+
+## 静默桌面通知（`ccx notify`，实验性，默认关闭）
+
+把下面这段加到自己的 `<hub>/ccx/tiers.toml`，然后在终端运行 `ccx notify`。按 Ctrl+C 停止。
+要关闭功能，停止后改成 `enabled = false`。修改设置后重新启动才生效。
+
+```toml
+[notify]
+enabled = true
+hold_seconds = 300
+hold_programs = []
+hook_file = ""
+```
+
+首次扫描只记住已有事件。之后每 5 秒读取一次和 `ccx ui --changes` 相同的近期运行、看板和队列。
+子智能体做完、检查失败、有事等你拍板或额度快用完时，桌面只显示固定短句和数量。一轮扫描里新提醒超过两条时，合成一行计数。
+每 30 秒读取一次本地额度记录，用量达到 90% 时，每个额度窗口每轮提醒一次。
+进程不联网、不查询账号、不标记已读、不派活，也不打开收件箱附件。
+
+如果已经在记录 Claude Code 或 Codex 钩子摘要，把 `hook_file` 设为本地 UTF-8 JSONL 文件的绝对路径。
+留空时读 `<hub>/ccx/notify-hooks.jsonl`。每条记录占一个完整行，包含 `who`（`claude` 或 `codex`）、
+`session`（匿名会话标识）、`t`（Unix 秒，整数或小数）和 `event`（`PermissionRequest`、`Stop`、`StopFailure`
+或 `Notification`，最后一种还需 `kind` 为 `permission_prompt`、`elicitation_dialog` 或 `agent_needs_input`）。
+这个命令不会安装钩子。请省略正文，并跳过已有 ccx 运行记录的子会话，避免同一件事从两处上报。
+
+全屏或 `hold_programs` 里的程序在前台时先暂存。退出或等满 `hold_seconds` 秒后，合成一行发出。
+Windows 填可执行文件名，macOS 填进程名，X11 填 WM_CLASS。Windows 用隐藏的 PowerShell 子进程发静默通知，
+RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell 注册的程序标识下。macOS 走通知中心，检测全屏可能需要辅助功能权限。Linux 需要 `notify-send`
+及支持静音提示的桌面，本地 X11 通过 `xprop` 检测全屏。Wayland 或无边框窗口可能漏判。Windows 11 上已真机发过一条（进了通知历史、静音）；「`ccx notify` 常驻时一个真子 agent 做完」这一整条，以及 macOS、Linux 的弹窗还没验。
+
+`ccx notify --once` 只扫描一次。`<hub>/ccx/notify/` 按机器分开保存锁、运行时的进程号和启动标记，
+以及重启后仍有效的事件摘要哈希和待发类别。已不在任何扫描里的事件哈希，七天后删掉。
+这个记忆文件损坏时，会改名为 `state.json.broken-<数字>` 留档，打印完整路径，然后重新只记基线、不重放旧事件。
+系统明确拒绝时会重试，连续失败一次等待时间翻一倍（10 秒起，最长 5 分钟），第一次失败会打印可能原因
+（Windows 上：执行策略不允许脚本、脚本从 ZIP 解压后被标记为来自网络、或找不到 `powershell.exe`）。
+其他错误（如文件读不了）打印一行后继续下一轮；加 `--once` 时直接报错退出。为避免重复，交给系统时若崩溃或超时，可能漏掉一条。
 
 ## 它怎么工作（一个例子）
 
@@ -782,6 +834,10 @@ Fail（做对 29 对 30），事后解读为未定。按配对看，三个都没
 读不到就保留 Unknown；读数之后已经重置的窗口用 `used: null`、`projected_at_reset: null` 表示。`freshness` 是读数多少分钟前产生，
 不是刷新尝试距今多久。`projected_at_reset`（兼容原来的 `projected`）在有至少六小时历史后才按最近消耗
 速度外推；不足六小时时等于当前用量。
+
+`sources` 按每家写明这次读得怎样。`state`：`ok` 正常；`partial` 有些文件读不了，其余文件的读数照用；`empty` 读到了，但没有
+可用的读数；`unreadable` 全都读不了。`bad_lines` 是形状不对、被跳过的额度记录条数，所以 `empty` 且 `bad_lines` 大于 0 表示有记录、
+但没有一条能用；Codex 只统计读到的那几段文件。这时 `ccx doctor` 的额度行会写 `quota could not be read`，或加上 `(partial read)`。
 
 刷新对 Claude 发一次最小的 `claude -p` 请求（用分级表的 T1 模型，默认 haiku，low 强度），不带会话历史、工具或项目上下文，并传入
 $0.005 的 CLI 预算；Codex 优先免费重读磁盘，读数缺失、超过刷新间隔或窗口已经重置时，

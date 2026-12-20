@@ -32,6 +32,14 @@ to main that changes more than docs, and every version tag, runs Linux, Windows 
 checks the wheel on all three (it installs the wheel and runs the installed `ccx`, `tests/smoke_installed.py`).
 A branch without a pull request runs nothing; start the full matrix by hand with `gh workflow run tests --ref <branch>`.
 
+The `ui-browser` job runs the headless UI tests on Ubuntu and fails on any skip. To run them locally, set
+`CCX_UI_BROWSER` to the Chrome or Chromium executable path and `CCX_TEST_REQUIRE_UI_BROWSER=1`, then run
+`python -m pytest -q -rs tests -m CCX_UI_BROWSER`. Mark a new test that needs a browser with `CCX_UI_BROWSER`.
+
+The `rust` job runs on full builds and on PRs touching `rs/`, `tests/test_rust_workspace_1415.py` or
+`.github/workflows/test.yml`. It checks formatting, Clippy, tests, the release build and the CLI on Linux, Windows
+and macOS with Rust 1.100.1. Linux also runs `cargo deny check`. The Python package needs no Rust toolchain.
+
 ## Rules
 
 - **Tests with every change.** A fix comes with a test that fails without it.

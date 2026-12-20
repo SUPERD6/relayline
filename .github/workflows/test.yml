@@ -31,6 +31,7 @@ jobs:
       test: ${{ steps.p.outputs.test }}
       package: ${{ steps.p.outputs.package }}
       readguard: ${{ steps.p.outputs.readguard }}
+      rust: ${{ steps.p.outputs.rust }}
     permissions:
       contents: read
       pull-requests: read
@@ -41,13 +42,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "readguard=false" >> "$GITHUB_OUTPUT"
+          rust=true
           if [ "${{ github.event_name }}" = pull_request ]; then
-            # the read-guard execution job (macOS included) only when the guard, its tests or this workflow changed
-            # (a failed listing runs the job: better one macOS job too many than a skipped check)
-            files=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --paginate --jq '.[].filename') \
-              || files=ccx/readguard.py
+            # One line per changed file: its name, a tab, its old name (a file moved away counts too); @tsv keeps an odd
+            # name on one line. A workflow change selects both jobs, so a listing that failed or is not complete
+            # (GitHub stops at 3000) runs both.
+            files=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --paginate --jq '.[] | [.filename, .previous_filename // ""] | @tsv') \
+              || files=
+            if [ -z "$files" ] || [ "$(grep -c "" <<< "$files")" != "${{ github.event.pull_request.changed_files }}" ]; then
+              files=.github/workflows/test.yml
+            fi
+            files=$(tr '\t' '\n' <<< "$files")
             if grep -E -q '^(ccx/readguard\.py|tests/test_readguard_[^/]*\.py|\.github/workflows/test\.yml)$' <<< "$files"; then
               echo "readguard=true" >> "$GITHUB_OUTPUT"
+            fi
+            found=0; grep -E -q '^(rs/.*|tests/test_rust_workspace_1415\.py|\.github/workflows/test\.yml)$' <<< "$files" || found=$?
+            if [ "$found" = 1 ]; then  # 2: grep itself failed
+              rust=false
             fi
             echo 'test={"include":[{"os":"windows-latest","python":"3.11","part":"1/2"},{"os":"windows-latest","python":"3.11","part":"2/2"},{"os":"ubuntu-latest","python":"3.13","part":"1/1"}]}' >> "$GITHUB_OUTPUT"
             echo 'package={"os":["ubuntu-latest"]}' >> "$GITHUB_OUTPUT"
@@ -55,6 +66,7 @@ jobs:
             echo 'test={"os":["ubuntu-latest","macos-latest"],"python":["3.11","3.12","3.13"],"part":["1/1"],"include":[{"os":"windows-latest","python":"3.11","part":"1/2"},{"os":"windows-latest","python":"3.11","part":"2/2"},{"os":"windows-latest","python":"3.12","part":"1/2"},{"os":"windows-latest","python":"3.12","part":"2/2"},{"os":"windows-latest","python":"3.13","part":"1/2"},{"os":"windows-latest","python":"3.13","part":"2/2"}]}' >> "$GITHUB_OUTPUT"
             echo 'package={"os":["ubuntu-latest","windows-latest","macos-latest"]}' >> "$GITHUB_OUTPUT"
           fi
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
 
   test:
     needs: plan
@@ -125,6 +137,41 @@ jobs:
       - run: python -m pip install pytest
       - run: python -m pytest -q tests/test_zstd_rollouts_904.py tests/test_dsh_frames_994.py -rs
 
+  ui-browser:
+    # #1398: the regular matrix skips headless UI tests when no browser is configured.
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CCX_TEST_REQUIRE_UI_BROWSER: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Find Chrome or Chromium
+        shell: bash
+        run: |
+          browser=$(command -v google-chrome || command -v chromium || command -v chromium-browser) || {
+            echo "Chrome or Chromium not found on PATH" >&2
+            exit 1
+          }
+          echo "CCX_UI_BROWSER=$browser" >> "$GITHUB_ENV"
+          "$browser" --version
+      - run: python -m pip install pytest
+      - run: >-
+          python -m pytest -q -rs tests -m CCX_UI_BROWSER --maxfail=3 --junitxml=ui-browser.xml
+      - name: Check that every browser case ran
+        shell: python
+        run: |
+          import xml.etree.ElementTree as ET
+          cases = ET.parse("ui-browser.xml").findall(".//testcase")
+          skipped = [case.get("name") for case in cases if case.find("skipped") is not None]
+          if skipped or len(cases) < 19:
+              raise SystemExit(f"Expected at least 19 browser cases, got {len(cases)}, skipped {skipped}")
+          print(f"{len(cases)} passed, 0 skipped")
+
   package:
     # build the wheel, install it into a clean venv outside the source tree, run the installed ccx
     needs: plan
@@ -186,6 +233,45 @@ jobs:
         env:
           PYTHONUTF8: "1"
 
+  rust:
+    needs: plan
+    if: needs.plan.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # The checkout override also covers cargo subprocesses launched by pytest.
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy --no-self-update --override
+      - run: cargo fmt --all --check
+        working-directory: rs
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        working-directory: rs
+      - run: cargo test --workspace --locked
+        working-directory: rs
+      - run: cargo build --workspace --release --locked
+        working-directory: rs
+      - run: python -m pip install pytest
+      - run: python -m pytest -q tests/test_rust_workspace_1415.py
+        env:
+          CCX_TEST_REQUIRE_CARGO: "1"
+          PYTHONUTF8: "1"
+      - name: cargo deny check
+        if: runner.os == 'Linux'
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          manifest-path: rs/Cargo.toml
+          rust-version: "1.100.1"
+          command: check
+
   walkthrough-linux:
     name: walkthrough (Linux, installed wheel, fake CLIs)
     runs-on: ubuntu-latest
@@ -207,10 +293,23 @@ jobs:
     # cancelled; a skipped required check would count as passed. `readguard-exec` only runs when a pull request touches
     # the read guard, its tests or this file: then it must have succeeded, skipped (it did not run) does not block.
     if: always()
-    needs: [plan, test, zstd-node, package, walkthrough-linux, readguard-exec]
+    needs: [plan, test, zstd-node, ui-browser, package, walkthrough-linux, readguard-exec, rust]
     runs-on: ubuntu-latest
     steps:
       - shell: bash
         run: |
-          echo "plan=${{ needs.plan.result }} test=${{ needs.test.result }} zstd-node=${{ needs.zstd-node.result }} package=${{ needs.package.result }} walkthrough-linux=${{ needs.walkthrough-linux.result }} readguard-exec=${{ needs.readguard-exec.result }}"
-          [ "${{ needs.plan.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && [ "${{ needs.zstd-node.result }}" = success ] && [ "${{ needs.package.result }}" = success ] && [ "${{ needs.walkthrough-linux.result }}" = success ] && { [ "${{ needs.readguard-exec.result }}" = success ] || [ "${{ needs.readguard-exec.result }}" = skipped ]; }
+          echo "plan=${{ needs.plan.result }} test=${{ needs.test.result }} zstd-node=${{ needs.zstd-node.result }} ui-browser=${{ needs.ui-browser.result }} package=${{ needs.package.result }} walkthrough-linux=${{ needs.walkthrough-linux.result }} readguard-exec=${{ needs.readguard-exec.result }}"
+          echo "rust=${{ needs.rust.result }} requested=${{ needs.plan.outputs.rust }}"
+          set -e
+          [ "${{ needs.plan.result }}" = success ]
+          [ "${{ needs.test.result }}" = success ]
+          [ "${{ needs.zstd-node.result }}" = success ]
+          [ "${{ needs.ui-browser.result }}" = success ]
+          [ "${{ needs.package.result }}" = success ]
+          [ "${{ needs.walkthrough-linux.result }}" = success ]
+          [ "${{ needs.readguard-exec.result }}" = success ] || [ "${{ needs.readguard-exec.result }}" = skipped ]
+          if [ "${{ github.event_name }}" = pull_request ] && [ "${{ needs.plan.outputs.rust }}" = false ]; then
+            [ "${{ needs.rust.result }}" = success ] || [ "${{ needs.rust.result }}" = skipped ]
+          else
+            [ "${{ needs.rust.result }}" = success ]
+          fi

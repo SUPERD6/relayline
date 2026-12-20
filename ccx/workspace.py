@@ -1320,12 +1320,14 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
         pass
 
 
-def full_tree(cwd: Path, timeout: float | None = None, tracked_only: bool = False) -> str | None:
+def full_tree(cwd: Path, timeout: float | None = None, tracked_only: bool = False, *,
+              include_ccx: bool = False) -> str | None:
     """A git tree object of the working tree as it is now, new untracked files included, built in a throwaway index:
     the real index, the files and HEAD stay as they are. Left out: .gitignore'd files, and every `.ccx/` folder (an
     untracked one is absent, a tracked file there keeps its indexed version). None when git can't answer. Used by
     [review] fix_rereview = "focus" (end.json) and by the L2 merge's checked_tree (#1054); undo.json is never touched
     by it. `tracked_only`: the files the index has, as they are on disk now (no untracked file is added).
+    `include_ccx`: match the unrestricted git add -A used to commit a piece, even when .ccx/ isn't ignored.
 
     `timeout` (seconds, for all of its git calls together): each git then runs through _run_tree, so past it the
     whole process tree is ended (on Windows `git.exe` in Git's cmd folder is a launcher and the real git, with any
@@ -1376,7 +1378,9 @@ def full_tree(cwd: Path, timeout: float | None = None, tracked_only: bool = Fals
             return r.returncode, r.stdout.strip()
         # the glob alone: a literal ":(exclude).ccx" makes `git add` exit 1 when .ccx/ is ignored (#1054)
         # `add -u` takes no pathspec: one that matches nothing tracked (an empty index) is an error
-        add = ("-u",) if tracked_only else ("-A", "--", ".", ":(exclude,glob)**/.ccx/**")
+        add = ("-A",) if include_ccx else ("-A", "--", ".", ":(exclude,glob)**/.ccx/**")
+        if tracked_only:
+            add = ("-u",)
         if g("add", *add)[0] != 0:
             return None
         rc, tree = g("write-tree")
@@ -2210,7 +2214,8 @@ def _undo_running_text(run_id: str, busy: str, own: bool) -> str:
             "stop it again then")
 
 
-def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None) -> dict:
+def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
+         authorize=None) -> dict:
     """See _undo. #1234: `apply` holds the merge lock of the run's project (autonomy.landing, which `ccx q accept` and
     `ccx autonomy merge --apply` hold) from its first look at the files to its last record: while an accept's joint
     check runs there, putting files back would change the tree it is checking. Turned away at once then (`busy`,
@@ -2226,16 +2231,21 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
             what = f"ccx undo {run_id} --apply"
             try:
                 with autonomy.landing(p, Path(repo), what) as not_locked:
+                    if authorize is not None:
+                        return authorize(not_locked, Path(repo))
                     out = _undo(p, run_id, apply, wrong, piece)
                     return {**out, "not_locked": not_locked} if not_locked else out
             except autonomy.Busy as e:
                 return {"run_id": run_id, "applied": False, "busy": str(e),
                         "refused": f"not applied, nothing was changed: {e}",
                         "next": f"`{what}` again once the other one has finished: it looks at everything anew"}
+    if authorize is not None:
+        raise ValueError("cannot lock the project without a valid undo snapshot")
     return _undo(p, run_id, apply, wrong, piece)
 
 
-def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None) -> dict:
+def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
+          expected_snapshot: str | None = None, check_plan=None, grant_preview: bool = False) -> dict:
     """Put back the files a write run changed. Dry run unless apply. New files are moved aside, not deleted.
     What appeared or changed after the run ended is left as it is and listed (`left_alone`, #833).
     Undoing is not a verdict by itself (people undo to try again, or to split the work); `wrong` says it was.
@@ -2257,6 +2267,10 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     if not f.exists():
         raise FileNotFoundError(f"run {run_id} has no undo snapshot (read-only run, worktree run, or not a git repo)")
     snap = json.loads(f.read_text(encoding="utf-8"))
+    if expected_snapshot is not None:
+        from .grants import Refused, content_hash
+        if content_hash({}, snap) != expected_snapshot:
+            raise Refused("changed", detail="undo snapshot changed after approval")
     repo, base = Path(snap["repo"]), git_base(snap)
     # #1237: no commit at the start and no copy of the tracked files in the snapshot (an older ccx wrote it): there is
     # nothing git can put back from, and the word HEAD may name the run's own first commit by now
@@ -2390,7 +2404,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                 "; the runs undone with it are recorded as undone, not as wrong")
     foreign = (_undo_foreign(p, run_id, snap, repo, restore, new_files, piece, tuple(sorted(joined)))
                if not git_failed else None)
-    blocked = _blocked_parents(repo, restore)     # also when git_failed: the checkout below would still run
+    blocked = _blocked_parents(repo, restore)
     aside = _aside_blocked(repo, new_files, blocked)              # #900: moving them goes through their folders too
     if foreign and blocked:                       # so the warning does not say these are restored: nothing is
         foreign["deleted"] = [r for r in foreign["deleted"] if not _inside(r, blocked)]
@@ -2430,13 +2444,16 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                            f"{_names(ignored_then)}. The run changed a .gitignore, so they look new now; they were "
                            "probably there before the run, and undo cannot tell them from the run's own files (delete "
                            "or move them yourself if they are)")
-    odd = _copyable(repo, restore)[1]             # also when git_failed
+    odd = _copyable(repo, restore)[1]
     if odd:
         out["warning"] += (". There is something at these tracked paths that is neither a file nor a link, so it cannot "
                            f"be copied first and --apply does not put back: {_names(odd)}")
     if blocked or aside:
         out["warning"] += (f". {_in_the_way(blocked, aside)}; --apply refuses to run until you move it out of the "
                            "repository (for a link or junction, remove only the link, not what it points to)")
+    if check_plan is not None:
+        # The lists are final, but even the no-files --wrong path hasn't recorded a verdict yet.
+        check_plan(out)
     if blind:                                     # #1237: not a failure of git: this snapshot cannot be undone from
         out["git_error"] = (f"{_BLIND}; the lists above are not what --apply would do: it is refused")
     elif git_failed:
@@ -2467,8 +2484,13 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         del out["warning"]
         out["nothing_to_undo"] = ("this run left no changed or new files: there is nothing to undo"
                                   if not ignored_then else f"nothing to put back or move. {_ignored_left(ignored_then)}")
-    why = ([f"{_BLIND}. Look at `git status` and `git diff --cached`, and put files back by hand. To only record a "
-            f"verdict: `ccx verify {run_id} --ok 0`"] if blind else [])
+    why = []
+    if blind:
+        why.append(f"{_BLIND}. Look at `git status` and `git diff --cached`, and put files back by hand. To only record a "
+                   f"verdict: `ccx verify {run_id} --ok 0`")
+    elif git_failed:                              # #1390: as in the page's preview, never apply a partial list
+        why.append(f"{out['git_error']}. Run it again once git works here; if the base commit is gone, put files back by "
+                   f"hand. To only record a verdict: `ccx verify {run_id} --ok 0`")
     named = None if piece is None else printed.option("--piece", piece)      # shown inside JSON: no double quotes
     which = "" if piece is None else f" {named or '--piece <id>'}"
     again = f"`ccx undo {run_id} --apply{which}` again"
@@ -2482,12 +2504,12 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                    f"then run {again}")
     if blocked or aside:                           # #895, #900: the same, the other way round
         why.append(f"{_in_the_way(blocked, aside)}. {_way_out(again)}")
-    if apply and why:
+    if (apply or grant_preview) and why:
         out["refused"] = "not applied, nothing was changed: " + ". Also: ".join(why)
         return out
     if apply:
         backed_up: list[str] = []
-        copyable, odd = _copyable(repo, restore)      # also when git could not list the run's files
+        copyable, odd = _copyable(repo, restore)
         not_restored: list[str] = list(odd)
         # #833: a tracked file put back loses what is in it now, and nothing tells which of that is the run's own
         # work (another session may have written there during the run): every such file is copied first, next to

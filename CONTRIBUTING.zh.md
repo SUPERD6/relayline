@@ -24,6 +24,12 @@ python -m pytest -q tests            # 每次提交前都必须全部通过
 
 测试从不调用真正的智能体：`tests/fakes/` 里有替身版的 `codex`、`claude` 和 `gemini` 命令行，输出的事件格式和真的一样。PR 在 Windows 3.11 和 Ubuntu 3.13 上跑这些测试，并在 Ubuntu 上检查 wheel。推到 main 且不只改了文档时，以及打版本标签时，跑 Linux、Windows、macOS × Python 3.11–3.13，三个系统都检查 wheel（装好后运行装好的 `ccx`，`tests/smoke_installed.py`）。没开 PR 的分支什么都不跑，可以用 `gh workflow run tests --ref <分支>` 手动跑全矩阵。
 
+`ui-browser` 在 Ubuntu 上跑无头浏览器界面测试，跳过任何一项都会失败。本地复现时，把 `CCX_UI_BROWSER` 设为 Chrome 或 Chromium 的可执行文件路径，设置 `CCX_TEST_REQUIRE_UI_BROWSER=1`，再运行 `python -m pytest -q -rs tests -m CCX_UI_BROWSER`。新增需要浏览器的测试时，加上 `CCX_UI_BROWSER` 标记。
+
+全矩阵运行时，以及 PR 改到 `rs/`、`tests/test_rust_workspace_1415.py` 或 `.github/workflows/test.yml` 时，
+`rust` 任务用 Rust 1.100.1 在 Linux、Windows 和 macOS 上检查格式、运行 Clippy 和测试、构建发布版并验证命令行。
+Linux 还会运行 `cargo deny check`。使用 Python 包无需安装 Rust。
+
 ## 规则
 
 - **每个改动都带测试。** 修 bug 要附一个没有这个修复就会失败的测试。

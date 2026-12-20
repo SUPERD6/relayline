@@ -577,6 +577,13 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
 REVIEW_B = 3.0           # a review reads one diff against one brief: routed like an easy read-only task
 
 
+def implementation_agent(req: Request, record: dict) -> str:
+    """Use the final attempt's agent, as in delegate.compact, even after a vendor switch."""
+    from .ledger import attempts_of
+    last = (attempts_of(record) or [{}])[-1]
+    return last.get("agent") or record.get("agent") or record.get("to") or req.provider or req.to
+
+
 def reviewers(cfg: dict, worker: str, installed, p=None, cheapest: bool = False,
               unlisted: list | None = None) -> list[tuple[str, str, str]]:
     """(agent, model, effort) candidates for reviewing `worker`'s work, best first: models of another vendor (I3),
@@ -789,14 +796,48 @@ _PREFIX = re.compile(r"^[\s*_`#>]*review\s*[:：]?\s*[*_`]*\s*(pass|issues)\b", 
 
 
 ISSUE_CHARS, ISSUE_FULL_CHARS, MAX_ISSUES = 300, 1500, 8   # the lead's short form; what a fix round is handed
-_TAG_SPLIT = re.compile(r"\n(?=[\s*_`>-]*\[(?:must|note)\])", re.I)
+# what a list or bold type puts before a tag: "- **[must]**", "(1) [must]", "- [ ] [must]"
+_LEAD = r"(?:[\s*_`>#•+–—-]|\(?\d+[.)]|\[[ x]\])*"
+_TAG_SPLIT = re.compile(rf"\n(?={_LEAD}\[(?:must|note)\])", re.I)
+_MUST_SPLIT = re.compile(rf"\n(?={_LEAD}\[must\])", re.I)
+_TAG = re.compile(rf"^(?P<lead>{_LEAD})\[(?P<tag>must|note)\]", re.I)
+_NO_MUST = re.compile(r"^\[must\][\s:：—–-]*(none|nothing|n/?a|无|没有)( found| needed)?\W*$", re.I)
+
+
+def _tagged(x: str) -> str:
+    """An item with its tag first and bare, however a list or bold type wrote it; an untagged one as it is."""
+    m = _TAG.match(x)
+    if not m:
+        return x
+    rest = x[m.end():]
+    for mark in ("**", "__", "`", "*", "_"):                 # the closing half of "**[must]**"
+        if rest.startswith(mark) and rest.count(mark) % 2:
+            rest = rest[len(mark):]
+            break
+    return f"[{m['tag'].lower()}]{rest}"
+
+
+def _items(items: list[str]) -> tuple[str | None, list[str]]:
+    """The listed items, one per tag, each tag first (#1392), so a [must] counts in every line that starts with one.
+    Also the verdict of a `REVIEW: ...` line among them, for a summary that names none."""
+    hint, out = None, []
+    for x in items:
+        named, parts = _verdict_in_item([x])
+        hint = hint or named
+        if named == "pass" and parts and not any(_TAG.match(y) for y in parts):
+            parts = [x]                                      # "REVIEW: pass on the API, but ...": words to keep
+        elif named is None:                                  # a [must] keeps the notes written under it
+            split = _MUST_SPLIT if _tagged(x).startswith("[must]") else _TAG_SPLIT
+            parts = [y.strip() for y in split.split(x) if y.strip()]
+        out += [y for y in map(_tagged, parts) if not _NO_MUST.match(y)]
+    return hint, ["[note]" + x[len("[must]"):] if _OUT_OF_SCOPE.match(x) else x for x in out]
 
 
 def _verdict_in_item(items: list[str]) -> tuple[str | None, list[str]]:
     """An answer whose `REVIEW: ...` line landed in open_questions instead of the summary (round 5, r5f:1: the first
     item began "REVIEW: issues" followed by a [must], and the review was read as unclear). Returns the verdict that
     line names (None: no item starts with one) and the items with that line taken off, an item holding several
-    tagged lines split into one per tag. Used only when the summary itself names no verdict."""
+    tagged lines split into one per tag."""
     hint, out = None, []
     for x in items:
         m = _PREFIX.match(x)
@@ -804,7 +845,7 @@ def _verdict_in_item(items: list[str]) -> tuple[str | None, list[str]]:
             out.append(x)
             continue
         hint = hint or m.group(1).lower()
-        rest = x[m.end():].lstrip(" \t*_`:：.—–-\r\n")
+        rest = x[m.end():].lstrip(" \t*_`:：.,;，；。—–-\r\n")
         out += [y.strip() for y in _TAG_SPLIT.split(rest) if y.strip()]
     return hint, out
 
@@ -893,31 +934,33 @@ def verdict(result: dict | None) -> dict:
     s = (r.get("summary") or "").strip()
     m = _PREFIX.match(s)
     v = m.group(1).lower() if m else "unclear"
-    full = [str(x) for x in (r.get("open_questions") or [])]
-    hint = None
-    if v == "unclear":
-        hint, full = _verdict_in_item(full)
-    full = ["[note]" + x.lstrip()[len("[must]"):] if _OUT_OF_SCOPE.match(x) else x for x in full]
-    full = [x[:ISSUE_FULL_CHARS] for x in full]
+    hint, full = _items([str(x) for x in (r.get("open_questions") or [])])
+    in_summary = []
+    if not any(x.startswith("[must]") for x in full):       # named in the summary only
+        # under a pass only a line of its own: "REVIEW: pass, [must] from round 1 is fixed" names no problem
+        lines = _TAG_SPLIT.split(s)[1:] if v == "pass" else [s]
+        in_summary = [x for x in _items(lines)[1] if x.startswith("[must]")]
+    full = [x[:ISSUE_FULL_CHARS] for x in in_summary + full]
     must_full = [x for x in full if x.lstrip().lower().startswith("[must]")]
-    notes_full = [x for x in full if x not in must_full]
-    must = [x[:ISSUE_CHARS] for x in must_full]
-    notes = [x[:ISSUE_CHARS] for x in notes_full]
+    non_notes = [x for x in full if not x.lstrip().lower().startswith("[note]")]
     lenient = False
-    if v == "unclear" and full:
-        # no `REVIEW: ...` line (e.g. the summary written in another language, round 2 of the seven-cores A/B:
-        # haiku named the real bug as [must] and the run was left unfixed): the tagged items still say it
-        if must:
-            v, lenient = "issues", True
-        elif all(x.lstrip().lower().startswith("[note]") for x in notes):
+    if must_full:
+        # A tagged problem takes precedence even over an explicit REVIEW: pass (#1392).
+        lenient = v == "unclear"
+        v = "issues"
+    elif v == "unclear" and full:
+        if not non_notes:
             v, lenient = "pass", True
         elif hint == "issues":
             v, lenient = "issues", True                  # "REVIEW: issues" in an item, untagged problems after it
     elif v == "unclear" and hint == "pass":
         v, lenient = "pass", True                        # the only item was "REVIEW: pass"
-    if v == "issues" and not must and notes and any(x.lstrip().lower().startswith("[note]") for x in notes):
-        v = "pass"                    # only notes: nothing that makes the change wrong, so no fix round
-    picked = (must_full or ([] if v == "pass" else notes_full))[:MAX_ISSUES]
+    picked = (must_full + non_notes[len(must_full):] if in_summary else must_full) or full
+    if v == "issues" and not must_full and len(non_notes) < len(full):
+        picked = non_notes                               # a note cannot clear an untagged problem
+        if not picked:
+            v = "pass"
+    picked = [] if v == "pass" else picked[:MAX_ISSUES]
     out = {"verdict": v, "issues": [x[:ISSUE_CHARS] for x in picked], "summary": s[:400]}
     if any(len(x) > ISSUE_CHARS for x in picked):
         out["issues_full"] = picked
@@ -925,8 +968,8 @@ def verdict(result: dict | None) -> dict:
         out["summary_full"] = s
     if lenient:
         out["format"] = "lenient"
-    if v == "pass" and notes:
-        out["notes"] = notes[:3]
+    if v == "pass" and full:
+        out["notes"] = [x[:ISSUE_CHARS] for x in full[:3]]
     # #1055: a reviewer that did not finish cannot certify, but the problems it already named still count.
     # Applied after lenient parsing: only [note] items can also imply a pass.
     if "status" in r:
@@ -940,6 +983,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     """F1: maybe have another vendor's cheap model review this write run's diff; sets record["review"]. When the
     change edited pre-existing tests, record["edited_tests"] (and record["review"]["edited_tests"] when a review
     is recorded) lists them. `cancel` (a threading.Event, set when ccx's check failed meanwhile): start no reviewer."""
+    from .agents import same_vendor
     from .delegate import Request, run
     from .runners import find_bin
     import sys
@@ -1016,16 +1060,15 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         return
     # a weak-evidence review is the routine one (most write runs): only the other vendors' cheapest rung
     unlisted: list[str] = []
-    cands = rv.reviewers(cfg, req.provider or req.to, find_bin, None if weak else p, cheapest=weak, unlisted=unlisted)
+    worker = implementation_agent(req, record)
+    cands = rv.reviewers(cfg, worker, find_bin, None if weak else p, cheapest=weak, unlisted=unlisted)
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel)
         return
-    same_vendor_fallback = False
-    if not cands and review_tests.mode(rc) != "tests":     # #1315: nobody from another vendor: a fresh session of the same one
+    if not cands:     # #1315: nobody from another vendor: a fresh session of the same one
         from . import ledger
         used = ([a.get("model") for a in ledger.attempts_of(record) if a.get("model")] or [req.model])[-1]
-        cands = same_vendor_reviewers(cfg, req.provider or req.to, find_bin, worker_model=used)
-        same_vendor_fallback = bool(cands)
+        cands = same_vendor_reviewers(cfg, worker, find_bin, worker_model=used)
     if not cands:
         record["review"] = {"verdict": "not-run", "reason": why, "error": (
             "no reviewer from another vendor installed" if not unlisted else
@@ -1078,13 +1121,14 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             break
     repro_note, adopted = None, None
     first_by = tried[-1]                  # whose verdict this is unless a confirming review is adopted
+    reviewer = rev.get("agent") or agent
     if repro_mode != "off" and v["verdict"] == "issues" and rv.without_repro(v):
         repro_note = {"mode": repro_mode, "without_repro": len(rv.without_repro(v))}
         if repro_mode == "confirm" and len(rv.without_repro(v)) == len(rv._musts(v)):
             # every [must] lacks a repro: the next stronger reviewer settles them once (not after a downgrade)
             # a stronger reviewer: one of [review] also (the costlier fall-backs), never one already asked
             also = {str(x) for x in (rc.get("also") or [])}
-            more = [c for c in rv.reviewers(cfg, req.provider or req.to, find_bin, p)
+            more = [c for c in rv.reviewers(cfg, worker, find_bin, p)
                     if f"{c[0]}:{c[1]}:{c[2]}" not in tried and f"{c[0]}:{c[1]}:{c[2]}" in also]
             if more and not (cancel is not None and cancel.is_set()):
                 agent, model, effort = more[0]
@@ -1103,12 +1147,13 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                   confirm_verdict=cv["verdict"])
                 if cv["verdict"] in ("issues", "pass"):
                     v = cv
+                    reviewer = crev.get("agent") or agent
                     adopted = (f"{agent}:{model}:{effort}", crev["run_id"])
         v = rv.downgrade(v)               # whatever still has no repro does not start a fix round
         repro_note["downgraded"] = v.get("downgraded", 0)
     record["review"] = {**v, "reason": why, "by": first_by, "run_id": rev["run_id"], "usd": round(usd, 4),
                         **({"usd_unknown": unknown} if unknown and req.max_usd is not None else {})}
-    if same_vendor_fallback:
+    if same_vendor(reviewer, worker, cfg):
         record["review"].update(independent=False, same_vendor=True, note=SAME_VENDOR_NOTE + (
             f"; the reviewers of another vendor ({', '.join(dict.fromkeys(unlisted))}) are outside "
             "security.allowed_models" if unlisted else ""))
