@@ -194,10 +194,11 @@ def test_default_without_github_is_read_only(project, tmp_path, audit_read_only)
     assert snapshot(tmp_path) == before
 
 
-def test_no_transient_writes_network_or_processes(project, tmp_path, audit_read_only):
+@pytest.mark.parametrize("flags", [(), ("--offline",)], ids=["default", "offline"])
+def test_no_transient_writes_network_or_processes(project, tmp_path, audit_read_only, flags):
     _run(paths(), project, "live", state="running", result=None)
     task(project, "pause", "done", "todo")
-    assert len(now(project, "--offline", "--json", expected_stderr="audit active\n")["items"]) == 2
+    assert len(now(project, *flags, "--json", expected_stderr="audit active\n")["items"]) == 2
     p = paths()
     queue.add(project, "Publish", "brief")
     board.post(project, "codex", "all", "@person approve?", "topic")
@@ -206,8 +207,9 @@ def test_no_transient_writes_network_or_processes(project, tmp_path, audit_read_
     (p.runs / "accepted" / "end.json").write_text('{"tree":"sample"}', encoding="utf-8")
     catalog = {"projects": [{"path": str(project), "name": "Catalog name"}]}
     (p.state / "projects.json").write_text(json.dumps(catalog), encoding="utf-8")
-    card = now(project, "--offline", "--json", expected_stderr="audit active\n")
+    card = now(project, *flags, "--json", expected_stderr="audit active\n")
     assert card["project"] == "Catalog name" and card["incomplete"] == 0
+    assert card["github"] == "not applicable"
     assert sorted(r["source"] for r in card["items"]) == ["checkpoint", "message", "queue", "run"]
 
 
@@ -723,6 +725,36 @@ def test_github_mixed_case_section_does_not_fall_back_to_upstream(project, githu
     assert [a[a.index("-R") + 1] for a in calls] == ["github.com/owner/repo-fork"] * 2
 
 
+@pytest.mark.parametrize("section", ['[include]', '  [InClUdEIf "gitdir:**/example/"] ; conditional'])
+def test_github_includes_never_use_apparent_sole_remote(project, github, monkeypatch, section):
+    from ccx.agents import now_github
+
+    state, log = github
+    state.write_text(json.dumps([_pr(1)]), encoding="utf-8")
+    config = project / ".git/config"
+    upstream = '[remote "upstream"]\nurl = https://github.com/other/repo.git\n'
+    config.write_text("# [include]\n" + upstream, encoding="utf-8")
+    assert now(project, "--json")["github"] == "live"
+    cache, = paths().state.glob("now-github-*.json")
+    included = config.with_name("extra")
+    included.write_text('[remote "origin"]\nurl = git@github.com:own/example.git\n', encoding="utf-8")
+    config.write_text(f"{section}\n\tpath = extra\n{upstream}", encoding="utf-8")
+
+    opened = []
+    original = Path.open
+
+    def record(path, *args, **kwargs):
+        opened.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", record)
+    results = [now_github.collect(paths(), project, [], time.time(), offline=offline, refresh=refresh)
+               for offline, refresh in [(True, False), (False, False), (False, True)]]
+    assert included not in opened and cache not in opened
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 2  # only the warm-up
+    assert all(source == "not applicable" and not rows for rows, source, _ in results)
+
+
 def test_github_groups_links_and_scope(project, github):
     state, log = github
     _run(paths(), project, "receipt", label="Same title #12")
@@ -831,6 +863,34 @@ def test_github_last_snapshot_after_failure_and_corrupt_cache(project, github):
     card = now(project, "--json", "--offline")
     assert card["incomplete"] == 1 and [r["title"] for r in card["items"]] == ["Local"]
     assert len(log.read_text(encoding="utf-8").splitlines()) == 3  # initial pair, then one failed open request
+
+
+@pytest.mark.parametrize("field, value", [("draft", None), ("draft", 0), ("merged", 1), ("merged", "false")])
+def test_github_invalid_cached_flags_keep_only_local_work(project, github, field, value):
+    state, _ = github
+    state.write_text(json.dumps([_pr(1)]), encoding="utf-8")
+    assert now(project, "--json")["github"] == "live"
+    cache, = paths().state.glob("now-github-*.json")
+    data = json.loads(cache.read_text(encoding="utf-8"))
+    data["pulls"][0][field] = value
+    if field == "merged":
+        data["pulls"][0]["at"] = 0  # validate before filtering old merges
+    cache.write_text(json.dumps(data), encoding="utf-8")
+    queue.add(project, "Local", "brief")
+    card = now(project, "--offline", "--json")
+    assert card["github"] == "unavailable" and card["incomplete"] == 1
+    assert [r["title"] for r in card["items"]] == ["Local"]
+
+
+def test_github_invalid_live_draft_preserves_last_good_snapshot(project, github):
+    state, _ = github
+    state.write_text(json.dumps([_pr(1, isDraft=True)]), encoding="utf-8")
+    assert now(project, "--json")["github"] == "live"
+    state.write_text(json.dumps([_pr(2, isDraft=None)]), encoding="utf-8")
+    for flag in ("--refresh", "--offline"):
+        card = now(project, flag, "--json")
+        assert card["github"] == "stale" and card["incomplete"] == 1
+        assert [(r["number"], r["status"]) for r in card["items"]] == [(1, "draft")]
 
 
 def test_github_retry_after_backoff(project, github):
