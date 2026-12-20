@@ -21,8 +21,9 @@ Get-Item -LiteralPath $files -ErrorAction Stop | Select-Object -ExpandProperty N
 ```
 
 Expect three names. The last should be `test_flapping_and_calendars.py`. This is a spot check for this
-revision. If a file is missing, check the folder and ZIP version before running setup. It does not apply to a
-wheel installation.
+revision. If a file is missing, check the folder and ZIP version before running setup. If extraction reported
+any errors, wait for a clean extraction before running setup, even if all three files are present.
+This check does not apply to a wheel installation.
 
 ## Credential-free installed-wheel walkthrough
 

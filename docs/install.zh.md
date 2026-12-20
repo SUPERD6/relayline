@@ -21,7 +21,8 @@ Get-Item -LiteralPath $files -ErrorAction Stop | Select-Object -ExpandProperty N
 ```
 
 应该依次看到三个文件名，最后一个是 `test_flapping_and_calendars.py`。这只抽查当前版本的三个文件。
-如果报缺文件，先核对所处目录和 ZIP 版本，暂缓运行安装向导。用 wheel 安装时不用做这项检查。
+如果报缺文件，先核对所处目录和 ZIP 版本。只要解压工具还在报错，即使三个文件都在，也要等到解压完整
+再运行安装向导。用 wheel 安装时不用做这项检查。
 
 ## 无凭据的 wheel 安装后验证
 
