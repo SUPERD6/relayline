@@ -559,19 +559,12 @@ def test_dsh_late_quote_is_not_a_subrun(project, monkeypatch):
     assert [r["session_id"] for r in command.collect(paths(), project)["items"]] == ["main"]
 
 
-def test_packed_codex_without_decoder_starts_no_process(project, tmp_path, monkeypatch):
+@pytest.mark.parametrize("flags", [(), ("--offline",)], ids=["default", "offline"])
+def test_packed_codex_without_decoder_starts_no_process(project, audit_read_only, flags):
     _codex(project, "plain")
     _packed_codex(b"not decoded")
-    (tmp_path / "sitecustomize.py").write_text(
-        "import sys\n"
-        "def audit(event, args):\n"
-        "    if event in ('subprocess.Popen', 'os.system', 'os.posix_spawn', 'os.spawn'):\n"
-        "        print('process attempted', event, file=sys.stderr)\n"
-        "        raise PermissionError(event)\n"
-        "sys.addaudithook(audit)\n"
-        "print('audit active', file=sys.stderr)\n", encoding="utf-8", newline="")
-    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
-    card = now(project, "--offline", "--json", expected_stderr="audit active\n")
+    card = now(project, *flags, "--json", expected_stderr="audit active\n")
+    assert card["github"] == "not applicable"
     assert card["incomplete"] == 1 and card["incomplete_sessions"] == ["codex"]
     assert [r["session_id"] for r in card["items"]] == ["plain"]
 
@@ -727,18 +720,48 @@ def test_github_mixed_case_section_does_not_fall_back_to_upstream(project, githu
 
 @pytest.mark.parametrize("section", ['[include]', '  [InClUdEIf "gitdir:**/example/"] ; conditional'])
 def test_github_includes_never_use_apparent_sole_remote(project, github, monkeypatch, section):
+    config = project / ".git/config"
+    included = config.with_name("extra")
+    included.write_text('[remote "origin"]\nurl = git@github.com:own/example.git\n', encoding="utf-8")
+    _check_indirect_remote(project, github, monkeypatch, config, f"{section}\n\tpath = extra\n", included)
+
+
+@pytest.mark.parametrize("linked, setting", [
+    (True, "[extensions]\n    worktreeConfig = true\n"),
+    (False, "[EXTENSIONS]\n    WorktreeConfig ; implicit true\n"),
+    (False, "[extensions] worktreeConfig = true\n"),
+])
+def test_github_skips_worktree_config(project, github, monkeypatch, linked, setting):
+    root = _linked(project, "feature") if linked else project
+    if linked:
+        (root / "src").mkdir()
+    gitdir = project / ".git"
+    extra = (gitdir / "worktrees/feature" if linked else gitdir) / "config.worktree"
+    extra.write_text('[remote "origin"]\nurl = git@github.com:own/example.git\n', encoding="utf-8")
+    _check_indirect_remote(root, github, monkeypatch, gitdir / "config", setting, extra)
+
+
+@pytest.mark.parametrize("rule", [
+    '    insteadOf = https://github.com/other/\n',
+    '    InSteAdOf = "https://github.com/" ; first\n    insteadOf = unrelated:\n',
+    '    insteadOf = https://"github.com"/other/\n',
+    '    insteadOf = https://github.com/other/# adjacent comment\n',
+])
+def test_github_skips_fetch_rewrites(project, github, monkeypatch, rule):
+    setting = '[URL "https://github.com/fork/"]\n' + rule
+    _check_indirect_remote(project, github, monkeypatch, project / ".git/config", setting)
+
+
+def _check_indirect_remote(root, github, monkeypatch, config, setting, *unread):
     from ccx.agents import now_github
 
     state, log = github
     state.write_text(json.dumps([_pr(1)]), encoding="utf-8")
-    config = project / ".git/config"
     upstream = '[remote "upstream"]\nurl = https://github.com/other/repo.git\n'
     config.write_text("# [include]\n" + upstream, encoding="utf-8")
-    assert now(project, "--json")["github"] == "live"
+    assert now(root, "--json")["github"] == "live"
     cache, = paths().state.glob("now-github-*.json")
-    included = config.with_name("extra")
-    included.write_text('[remote "origin"]\nurl = git@github.com:own/example.git\n', encoding="utf-8")
-    config.write_text(f"{section}\n\tpath = extra\n{upstream}", encoding="utf-8")
+    config.write_text(setting + upstream, encoding="utf-8")
 
     opened = []
     original = Path.open
@@ -748,11 +771,24 @@ def test_github_includes_never_use_apparent_sole_remote(project, github, monkeyp
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", record)
-    results = [now_github.collect(paths(), project, [], time.time(), offline=offline, refresh=refresh)
+    results = [now_github.collect(paths(), root, [], time.time(), offline=offline, refresh=refresh)
                for offline, refresh in [(True, False), (False, False), (False, True)]]
-    assert included not in opened and cache not in opened
+    assert not set(opened).intersection([cache, *unread])
     assert len(log.read_text(encoding="utf-8").splitlines()) == 2  # only the warm-up
     assert all(source == "not applicable" and not rows for rows, source, _ in results)
+
+
+def test_github_unrelated_rewrite_and_push_rules_keep_direct_origin(project, github):
+    state, log = github
+    state.write_text(json.dumps([_pr(1)]), encoding="utf-8")
+    with (project / ".git/config").open("a", encoding="utf-8") as config:
+        config.write('[extensions]\nworktreeConfig = false\n'
+                     '[url "https://example.invalid/"]\n'
+                     '    insteadOf = https://github.com/other/\n'
+                     '    pushInsteadOf = git@github.com:\n')
+    assert now(project, "--json")["github"] == "live"
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [a[a.index("-R") + 1] for a in calls] == ["github.com/own/example"] * 2
 
 
 def test_github_groups_links_and_scope(project, github):
@@ -865,8 +901,11 @@ def test_github_last_snapshot_after_failure_and_corrupt_cache(project, github):
     assert len(log.read_text(encoding="utf-8").splitlines()) == 3  # initial pair, then one failed open request
 
 
-@pytest.mark.parametrize("field, value", [("draft", None), ("draft", 0), ("merged", 1), ("merged", "false")])
-def test_github_invalid_cached_flags_keep_only_local_work(project, github, field, value):
+@pytest.mark.parametrize("field, value", [
+    ("draft", None), ("draft", 0), ("merged", 1), ("merged", "false"),
+    ("refs", "12"), ("refs", [12]), ("refs", ["1", "bad"]),
+])
+def test_github_invalid_cached_fields_keep_only_local_work(project, github, field, value):
     state, _ = github
     state.write_text(json.dumps([_pr(1)]), encoding="utf-8")
     assert now(project, "--json")["github"] == "live"
@@ -876,10 +915,10 @@ def test_github_invalid_cached_flags_keep_only_local_work(project, github, field
     if field == "merged":
         data["pulls"][0]["at"] = 0  # validate before filtering old merges
     cache.write_text(json.dumps(data), encoding="utf-8")
-    queue.add(project, "Local", "brief")
+    queue.add(project, "Local #1 #2", "brief")
     card = now(project, "--offline", "--json")
     assert card["github"] == "unavailable" and card["incomplete"] == 1
-    assert [r["title"] for r in card["items"]] == ["Local"]
+    assert [r["title"] for r in card["items"]] == ["Local #1 #2"]
 
 
 def test_github_invalid_live_draft_preserves_last_good_snapshot(project, github):
