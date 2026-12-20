@@ -1,6 +1,8 @@
 """Failed archive/restore operations remain retryable, including within one run (#1397)."""
+import errno
 import json
 import os
+import shutil
 from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
@@ -8,6 +10,21 @@ from unittest import mock
 from test_archive_after_run import ArchiveEnv
 from ccx import archive, ledger
 from ccx.config import Paths
+
+
+@contextmanager
+def across_volumes(saved):
+    """The archive and the live directory are on different volumes. Local publication still works."""
+    def cross_device(op):
+        def move(src, dst, **kwargs):
+            if Path(src) == saved:
+                raise OSError(errno.EXDEV, "cross-device move")
+            return op(src, dst, **kwargs)
+        return move
+
+    with (mock.patch.object(os, "rename", cross_device(os.rename)),
+          mock.patch.object(os, "link", cross_device(os.link))):
+        yield
 
 
 @contextmanager
@@ -270,6 +287,24 @@ class TestArchiveFailure(ArchiveEnv):
         assert [e["sessions"] for e in self.archived()] == [[]]      # settled: not listed again
         assert not self.go("archive", "--apply", code=0)["sessions"]
 
+    def test_dsh_restore_waits_for_a_temporarily_missing_workspace(self):
+        self.candidate("run", "sid", agent="dsh")
+        workspace = Path(self.env["DSH_HOME"]) / "storages" / "workspace.json"
+        workspace.parent.mkdir(parents=True)
+        workspace.write_bytes(b'{"global":{"archivedSessionIds":["other"]}}')
+        self.go("archive", "--apply", code=0)
+        aside = workspace.rename(workspace.with_suffix(".away"))
+        assert json.loads(aside.read_bytes())["global"]["archivedSessionIds"] == ["other", "sid"]
+        result = self.go("archive", "--restore", "run", code=1)
+        assert result["failed"] and not result["restored"]
+        assert "never opened" not in result["failed"][0]["action"]
+        assert self.archived()[-1]["restore_failed"]
+        assert not workspace.exists()
+        aside.rename(workspace)
+        self.go("archive", "--restore", "run", code=0)
+        assert json.loads(workspace.read_bytes())["global"]["archivedSessionIds"] == ["other"]
+        assert self.archived()[-1]["restored"]
+
     def test_dsh_existing_unreadable_workspace_is_a_failure(self):
         self.candidate("run", "sid", agent="dsh")
         workspace = Path(self.env["DSH_HOME"]) / "storages" / "workspace.json"
@@ -285,20 +320,107 @@ class TestArchiveFailure(ArchiveEnv):
         r = self.ccx("archive", "--restore", "run")
         assert r.returncode != 0 and not any(e.get("restored") for e in self.archived())
 
-    def test_restore_keeps_newer_transcript_when_both_copies_exist(self):
+    def archived_transcript(self, data):
         self.candidate("run", "sid", agent="claude")
         original = self.home_claude / "projects" / "project" / "sid.jsonl"
         original.parent.mkdir(parents=True)
-        original.write_text("old\n", encoding="utf-8")
-        self.go("archive", "--apply", code=0)
-        original.write_text("continued\n", encoding="utf-8")
-        result = self.go("archive", "--restore", "run", code=0)
-        assert original.read_text(encoding="utf-8") == "continued\n"
-        assert "not overwritten" in result["restored"][0]["action"]
-        assert self.archived()[-1]["restored"] is True
-        self.go("archive", "--apply", code=0)
+        original.write_bytes(data)
+        assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
         saved = self.home_claude / "ccx-archive" / "project" / original.name
-        assert saved.read_text(encoding="utf-8") == "continued\n"
+        return original, saved
+
+    def test_restore_keeps_newer_transcript_when_both_copies_exist(self):
+        original, saved = self.archived_transcript(b"old\n")
+        original.write_bytes(b"continued\n")
+        result = self.go("archive", "--restore", "run", code=1)
+        assert not result["restored"] and "not overwritten" in result["failed"][0]["action"]
+        assert original.read_bytes() == b"continued\n" and saved.read_bytes() == b"old\n"
+        assert self.archived()[-1]["restore_failed"]
+        aside = original.rename(original.with_suffix(".aside"))
+        self.go("archive", "--restore", "run", code=0)
+        assert original.read_bytes() == b"old\n" and aside.read_bytes() == b"continued\n"
+        assert self.archived()[-1]["restored"]
+
+    def test_legacy_fragment_cannot_replace_the_only_complete_copy_on_rearchive(self):
+        data = b"the whole conversation\n"
+        original, saved = self.archived_transcript(data)
+        original.write_bytes(data[:6])  # an interrupted copy from an older ccx
+        result = archive.restore(self.p, "run")
+        archive.archive(self.p, ["run"], apply=True)
+        assert saved.read_bytes() == data and original.read_bytes() == data[:6]
+        assert result["failed"] and not any(e.get("restored") for e in self.archived())
+        original.rename(original.with_suffix(".aside"))
+        assert archive.bring_back(self.p, "sid")["restored"]
+        assert original.read_bytes() == data
+
+    def test_restore_checks_bytes_even_with_matching_size_and_mtime(self):
+        original, saved = self.archived_transcript(b"abc")
+        original.write_bytes(b"abd")
+        shutil.copystat(saved, original)
+        assert archive.restore(self.p, "run")["failed"]
+        assert original.read_bytes() == b"abd" and saved.read_bytes() == b"abc"
+
+    def test_missing_archive_cannot_verify_an_existing_live_file(self):
+        original, saved = self.archived_transcript(b"old")
+        aside = saved.rename(saved.with_suffix(".away"))
+        original.write_bytes(b"new")
+        assert archive.restore(self.p, "run")["failed"]
+        assert original.read_bytes() == b"new" and aside.read_bytes() == b"old"
+        assert self.archived()[-1]["restore_failed"]
+
+    def test_same_volume_restore_does_not_replace_a_file_created_at_publication(self):
+        original, saved = self.archived_transcript(b"old")
+
+        def race(op):
+            def publish(src, dst, **kwargs):
+                if Path(dst) == original and not original.exists():
+                    original.write_bytes(b"new")
+                return op(src, dst, **kwargs)
+            return publish
+
+        with (mock.patch.object(os, "rename", race(os.rename)),
+              mock.patch.object(os, "link", race(os.link)),
+              mock.patch.object(os, "replace", race(os.replace))):
+            result = archive.restore(self.p, "run")
+        assert original.read_bytes() == b"new" and saved.read_bytes() == b"old"
+        assert result["failed"] and self.archived()[-1]["restore_failed"]
+
+    def test_cross_volume_restore_does_not_replace_a_file_created_during_copy(self):
+        original, saved = self.archived_transcript(b"old")
+        copy = shutil.copy2
+
+        def race(src, dst, **kwargs):
+            result = copy(src, dst, **kwargs)
+            original.write_bytes(b"new")
+            return result
+
+        with across_volumes(saved), mock.patch.object(shutil, "copy2", race):
+            result = archive.restore(self.p, "run")
+        assert original.read_bytes() == b"new" and saved.read_bytes() == b"old"
+        assert result["failed"] and self.archived()[-1]["restore_failed"]
+        original.rename(original.with_suffix(".aside"))
+        with across_volumes(saved):
+            assert archive.restore(self.p, "run")["restored"]
+        assert original.read_bytes() == b"old" and not saved.exists()
+
+    def test_restore_retries_only_the_failed_archive_unlink(self):
+        original, saved = self.archived_transcript(b"complete")
+        unlink = os.unlink
+
+        def locked(path, **kwargs):
+            if Path(path) == saved:
+                raise PermissionError("archive locked")
+            return unlink(path, **kwargs)
+
+        with across_volumes(saved), mock.patch.object(os, "unlink", locked):
+            assert archive.restore(self.p, "run")["failed"]
+        assert original.read_bytes() == saved.read_bytes() == b"complete"
+        assert self.archived()[-1]["restore_failed"]
+        with mock.patch.object(shutil, "copy2", side_effect=AssertionError("already copied")):
+            result = archive.restore(self.p, "run")
+        assert result["restored"] and not result["failed"]
+        assert self.archived()[-1]["restored"] and original.read_bytes() == b"complete"
+        assert not saved.exists()
 
     def test_half_copied_transcript_is_not_taken_for_a_restore(self):
         self.candidate("run", "sid", agent="claude")
