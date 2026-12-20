@@ -304,6 +304,27 @@ def test_off_stays_two_clicks_and_old_nonces_cannot_upgrade(page):
     assert not check.calls and not rows(srv)
 
 
+def copied_argv(command):
+    """Parse the copy without executing it. On Windows also check its native argument boundaries."""
+    words = shlex.split(command)
+    if os.name == "nt":
+        import ctypes
+        split = ctypes.WinDLL("shell32").CommandLineToArgvW
+        split.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_int)]
+        split.restype = ctypes.POINTER(ctypes.c_wchar_p)
+        free = ctypes.WinDLL("kernel32").LocalFree
+        free.argtypes = [ctypes.c_void_p]
+        free.restype = ctypes.c_void_p
+        count = ctypes.c_int()
+        args = split(command, ctypes.byref(count))
+        assert args
+        try:
+            assert args[:count.value] == words
+        finally:
+            free(args)
+    return words
+
+
 @pytest.mark.parametrize("send,available", [(classic_post, False), (post, False), (post, True)],
                          ids=["classic", "unavailable", "available"])
 def test_chat_copy_uses_checked_options_and_the_selected_project(page, send, available):
@@ -320,7 +341,7 @@ def test_chat_copy_uses_checked_options_and_the_selected_project(page, send, ava
         assert "nonce" not in out and "argv" not in out
         command = out.get("copy")
         assert command and command != text, out
-        argv = shlex.split(command)
+        argv = copied_argv(command)
         assert argv[0] == "ccx" and "--grant" not in argv and "--confirmed" not in argv
         assert argv[-2] == "--"
         parsed = cli.parse(argv[1:])
@@ -366,12 +387,119 @@ def test_chat_mode_switch_only_offers_unconfirmed_manual_commands(page, availabl
         for draft in (discussion, message):
             code, out = confirm(srv, draft, "chat")
             assert code == 403 and "copy" in out
-            argv = shlex.split(out["copy"])
+            argv = copied_argv(out["copy"])
             assert "--confirmed" not in argv and "--grant" not in argv
             assert Path(argv[argv.index("--cwd") + 1]) == root.resolve()
             assert draft["nonce"] not in srv.chats
         execute.assert_not_called()
     assert not rows(srv) and not check.calls and not ui.board.entries(root)
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_manual_chat_keeps_the_original_operation_after_a_mode_switch(page, available):
+    srv, root, check = page
+    config.set_setting(srv.p, "ui.agent_friendly", "off")
+    review, show, run = [post(srv, "/api/chat/prepare", {"text": text})[1]
+                         for text in ("ccx review one", "ccx show one", "ccx run -- --brief-file")]
+    assert review["argv"][-2] == "--brief-file" and Path(review["argv"][-1]).is_file()
+    config.set_setting(srv.p, "ui.agent_friendly", "on")
+    check.available = available
+    with mock.patch.object(ui, "execute_chat") as execute:
+        for r in (review, show):
+            code, out = confirm(srv, r, "chat")
+            assert code == 403 and "copy" not in out and "nonce" not in out, out
+        code, out = confirm(srv, run, "chat")
+        assert code == 403 and copied_argv(out["copy"]) == run["argv"]  # literal task, not a file option
+        check.available = True
+        for r in (review, show, run):
+            assert confirm(srv, r, "chat")[0] == 409
+        execute.assert_not_called()
+    assert not rows(srv) and not check.calls and not ui.board.entries(root)
+
+
+@pytest.mark.parametrize("change", ["removed", "template", "unreadable", "startup"])
+def test_manual_chat_requires_a_current_role(page, change, monkeypatch):
+    srv, root, check = page
+    path = daily_role(root)
+    if change == "template":
+        config.set_setting(srv.p, "ui.agent_friendly", "off")
+        template = root / ".ccx" / "briefs" / "templates" / "build.md"
+        template.parent.mkdir(parents=True)
+        template.write_text("First: {task}", encoding="utf-8")
+    r = post(srv, "/api/chat/prepare", {"role": "build", "task": "Read parser"})[1]
+    before = rows(srv)
+    if change == "template":
+        template.write_text("Second: {task}", encoding="utf-8")
+        config.set_setting(srv.p, "ui.agent_friendly", "on")
+    elif change == "startup":
+        def fail():
+            daily_role(root, '[roles.defaults.build]\nmode="write"\n')
+            raise RuntimeError("provider unavailable")
+
+        monkeypatch.setattr(personcheck, "verifier", fail)
+    else:
+        check.available = False
+        if change == "removed":
+            path.write_text("[roles]\n", encoding="utf-8")
+        else:
+            monkeypatch.setattr(srv, "role_preview", mock.Mock(side_effect=RuntimeError()))
+    with mock.patch.object(ui, "execute_chat") as execute:
+        code, out = confirm(srv, r, "chat")
+        assert code == 409 and "preview again" in out["error"] and "copy" not in out, out
+        check.available = True
+        assert confirm(srv, r, "chat")[0] == 409
+        execute.assert_not_called()
+    assert rows(srv) == before and not check.calls and not ui.board.entries(root)
+
+
+def test_manual_chat_rechecks_a_role_when_drafting_fails(page):
+    srv, root, check = page
+    daily_role(root)
+
+    def fail(*args, **kwargs):
+        daily_role(root, '[roles.defaults.build]\nmode="write"\n')
+        raise ValueError("draft unavailable")
+
+    with mock.patch.object(ui_grants, "draft", side_effect=fail):
+        code, out = post(srv, "/api/chat/prepare", {"text": "ccx run --role build -- Read parser"})
+    assert code == 409 and "preview again" in out["error"] and "copy" not in out, out
+    assert not srv.chats and not rows(srv) and not check.calls and not ui.board.entries(root)
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_manual_chat_preserves_the_role_and_arguments_or_omits_the_copy(page, available):
+    srv, root, check = page
+    daily_role(root)
+    good = post(srv, "/api/chat/prepare", {"role": "build", "task": "Read 路径 A & B\\"})[1]
+    inexact = post(srv, "/api/chat/prepare", {"text": "Inspect $HOME"})[1]
+    check.available = available
+    with mock.patch.object(personcheck, "verifier", return_value=None), mock.patch.object(ui, "execute_chat") as execute:
+        code, out = confirm(srv, good, "chat")
+        assert code == 403 and copied_argv(out["copy"]) == good["argv"]
+        code, out = confirm(srv, inexact, "chat")
+        assert code == 403 and "copy" not in out, out
+        execute.assert_not_called()
+    assert not srv.chats and not check.calls and not ui.board.entries(root)
+
+
+@pytest.mark.parametrize("loss", ["project", "expiry"])
+def test_manual_chat_requires_a_live_preview_and_project(page, loss):
+    srv, root, check = page
+    r = post(srv, "/api/chat/prepare", {"text": "inspect alpha"})[1]
+    if loss == "project":
+        root.rename(root.with_name("moved"))
+        check.available = False
+        code, out = confirm(srv, r, "chat")
+    else:
+        with mock.patch.object(ui, "time", wraps=ui.time) as clock:
+            def late_failure():
+                clock.time.return_value = r["expires"] + 1
+                raise RuntimeError("provider unavailable")
+
+            with mock.patch.object(personcheck, "verifier", side_effect=late_failure):
+                code, out = confirm(srv, r, "chat")
+    assert code == 403 and "copy" not in out, out
+    assert not check.calls and not srv.chats
 
 
 def test_unsupported_routes_stay_copy_only(page):
