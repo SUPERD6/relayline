@@ -1011,6 +1011,128 @@ def test_undo_plan_changed_before_prompt_stops_without_approval(undo_page, chang
     assert confirm(srv, r)[0] == 409
 
 
+@pytest.mark.parametrize("stage", ["probe", "startup", "draft", "unreadable", "mode", "index"])
+def test_manual_undo_requires_the_complete_current_plan(undo_page, stage, monkeypatch):
+    srv, check, plan = undo_page
+    if stage == "mode":
+        config.set_setting(srv.p, "ui.agent_friendly", "off")
+
+    def change_and_fail(*args, **kwargs):
+        plan["unstage"] = []
+        raise OSError("private details")
+
+    with mock.patch.object(ui, "execute") as execute:
+        if stage == "draft":
+            monkeypatch.setattr(ui_grants, "draft", change_and_fail)
+            code, out = post(srv, "/api/act/prepare", {})
+        else:
+            code, r = post(srv, "/api/act/prepare", {})
+            assert code == 200, r
+            check.available = stage in ("startup", "mode")
+            if stage == "mode":
+                assert "unstage" not in r["undo"]
+                config.set_setting(srv.p, "ui.agent_friendly", "on")
+            elif stage == "startup":
+                monkeypatch.setattr(personcheck, "verifier", change_and_fail)
+            elif stage == "unreadable":
+                monkeypatch.setattr(ui, "undo_preview", mock.Mock(side_effect=RuntimeError("private details")))
+            elif stage == "index":
+                monkeypatch.setattr(grant_actions, "_undo_contents", lambda _: {"tree": "tree", "index": "new"})
+            else:
+                plan["restore"][-1] = "other"
+            code, out = confirm(srv, r)
+            check.available = True
+            assert confirm(srv, r)[0] == 409
+        assert code == 409 and "preview again" in out["error"], out
+        assert "copy" not in out and "nonce" not in out and "private details" not in str(out)
+        execute.assert_not_called()
+    assert not srv.pending and not check.calls and not srv.prompts.retry_at
+    assert all(row["state"] == "drafted" for row in rows(srv).values())
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_manual_undo_keeps_an_unchanged_plan(undo_page, available):
+    srv, check, _ = undo_page
+    code, r = post(srv, "/api/act/prepare", {})
+    assert code == 200, r
+    check.available = available
+    with mock.patch.object(personcheck, "verifier", return_value=None), mock.patch.object(ui, "execute") as execute:
+        code, out = confirm(srv, r)
+        assert code == 403 and out["copy"] == "ccx undo one --apply"
+        assert confirm(srv, r)[0] == 409
+        execute.assert_not_called()
+    event, = [row for row in ledger.rows(srv.p) if row["type"] == "person_check_refused"]
+    assert (event["route"], event["kind"]) == ("/api/act/run", "undo")
+    assert not check.calls and not srv.prompts.retry_at
+
+
+@pytest.mark.parametrize("route", ["act", "chat"])
+def test_changed_during_preview_never_offers_a_command(page, route):
+    srv, _, check = page
+    with mock.patch.object(srv, "find_button", return_value=ui._btn("b", VERIFY)), \
+            mock.patch.object(ui_grants, "_row", return_value={"target": {"changed_during_preview": "q1"}}):
+        code, out = post(srv, f"/api/{route}/prepare", {"text": "inspect alpha"})
+    assert code == 409 and "preview again" in out["error"], out
+    assert "copy" not in out and "nonce" not in out
+    assert not srv.pending and not srv.chats and not any(srv.preparing.values()) and not check.calls
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_manual_queue_button_checks_the_previewed_items(page, changed):
+    srv, root, check = page
+    queue.set_budget(root, 8)
+    queue.add(root, "alpha", "inspect alpha", to="codex", mode="read")
+    argv = ["ccx", "q", "--cwd", str(root), "resume"]
+    r = preview(srv, argv)
+    if changed:
+        queue.add(root, "beta", "inspect beta", to="codex", mode="write")
+    check.available = False
+    with mock.patch.object(ui, "execute") as execute:
+        code, out = confirm(srv, r)
+        if changed:
+            assert code == 409 and "preview again" in out["error"] and "copy" not in out, out
+        else:
+            assert code == 403 and copied_argv(out["copy"]) == argv
+        execute.assert_not_called()
+    assert not check.calls and not srv.pending
+
+
+@pytest.mark.parametrize("route", ["act", "chat"])
+def test_manual_copy_requires_a_readable_draft(page, route):
+    srv, _, check = page
+    r = preview(srv) if route == "act" else post(srv, "/api/chat/prepare", {"text": "inspect alpha"})[1]
+    check.available = False
+    with mock.patch.object(ui_grants, "_row", side_effect=OSError("private details")):
+        code, out = confirm(srv, r, route)
+    assert code == 409 and "preview again" in out["error"] and "copy" not in out, out
+    assert "private details" not in str(out)
+    assert not check.calls and not srv.pending and not srv.chats
+
+
+@pytest.mark.parametrize("change", ["record", "expiry", "quoting"])
+def test_manual_button_requires_a_current_preview_and_exact_arguments(page, change):
+    srv, root, check = page
+    r = preview(srv, [*VERIFY, "--note", "Read $HOME"] if change == "quoting" else VERIFY)
+    if change == "record":
+        put_run(srv.p.hub, "one", root, label="updated")
+    with mock.patch.object(ui, "time", wraps=ui.time) as clock, mock.patch.object(ui, "execute") as execute:
+        def unavailable():
+            if change == "expiry":
+                clock.time.return_value = r["expires"] + 1
+            return None
+
+        with mock.patch.object(personcheck, "verifier", side_effect=unavailable):
+            code, out = confirm(srv, r)
+        assert "copy" not in out and "nonce" not in out, out
+        if change == "quoting":
+            assert code == 403
+        else:
+            assert code == 409 and "preview again" in out["error"]
+        assert confirm(srv, r)[0] == 409
+        execute.assert_not_called()
+    assert not check.calls and not srv.pending
+
+
 @pytest.mark.parametrize("available", [True, False])
 def test_chat_lost_verifier_offers_only_the_prepared_command(page, available):
     srv, _, check = page
@@ -1147,6 +1269,12 @@ def test_browser_undo_lists_index_changes_before_confirmation(undo_page, tmp_pat
         assert table["undo_aside"] + "\nnew" in groups
         assert any(text.endswith("\nnew\nFILE-0") for text in groups), groups
         assert table["af_undo_unstage"] + "\nnew\nFILE-0" in groups
+        check.available = False
+        plan["unstage"] = []
+        browser.evaluate("preview.querySelector('button').click()")
+        browser.wait_for("!refresh.disabled && !preview.querySelector('button')")
+        assert table["af_changed"] in browser.evaluate("receipt.innerText")
+        assert not browser.evaluate("preview.querySelector('pre') !== null")
         assert not check.calls
     finally:
         browser.close()
