@@ -97,3 +97,22 @@ def test_extra_failures_cannot_be_hidden_by_a_successful_merge(retry, unexpected
         reply["rolled_back"] = [{"id": "q2", "run": "old"}]
     with pytest.raises(RuntimeError, match="unexpected acceptance"):
         demo["verify_acceptance"](reply, accepted, "tip", rolled_back)
+
+
+def test_rollback_must_not_contradict_the_check_result():
+    demo = runpy.run_path(str(SCRIPT))
+    bad = {"exit": 1, "passed": True, "tail": "expected USD, got EUR"}
+    rows = [{"id": "q1", "result": "merged", "head": "a", "check": {"passed": True}},
+            {"id": "q2", "result": "rolled_back", "check": bad}]
+    with pytest.raises(RuntimeError, match="cause of rollback"):
+        demo["verify_rollback"](rows, "q1", "q2", "a")
+
+
+def test_a_dirty_checkout_cannot_confirm_the_rollback(tmp_path):
+    demo = runpy.run_path(str(SCRIPT))
+    calls = {("show", "HEAD:currency.txt"): "USD", ("status", "--porcelain"): "M  currency.txt"}
+    # A staged edit can leave both the shop commit and the price check looking right.
+    check = demo["verify_shop"]
+    check.__globals__["git"] = lambda cwd, *args: calls[args]
+    with pytest.raises(RuntimeError, match="working tree"):
+        check(tmp_path)
