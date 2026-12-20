@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -209,6 +210,44 @@ def test_resume_without_start_head_keeps_the_committer(checkout, tmp_path, monke
     assert strict is None and not rec.get("writer_base_reset")
 
 
+def test_resume_restores_a_legacy_writers_commit_without_a_start_head(checkout, tmp_path, monkeypatch):
+    p = paths()
+    base = git(checkout, "rev-parse", "HEAD")
+    monkeypatch.setenv("CCX_CODEX_BIN", _wrap(
+        tmp_path, "codex",
+        "if prompt and '[ccx review' not in prompt:\n"
+        "    import subprocess\n"
+        "    Path('a.py').write_text('x = 2\\n', encoding='utf-8')\n"
+        "    subprocess.run(['git', 'commit', '-qm', 'change x', '--', 'a.py'], check=True)\n"
+        f"    subprocess.run(['git', 'restore', '--source={base}', '--', 'a.py'], check=True)\n"
+        "    os.environ['FAKE_STATUS_CODEX'] = 'quota'\n"))
+    monkeypatch.setenv("FAKE_WRITE", "part.py=y = 1\n")
+    first = delegate.run(Request(to="codex", brief="change x and add y", cwd=checkout, caller="user",
+                                 escalate=False, review="off"), p)
+    assert [a["agent"] for a in first["attempts"]] == ["codex", "claude"]
+    assert git(checkout, "show", ":a.py") == "x = 2" and not git(checkout, "diff", base)
+    # Recreate a pre-vendor handoff which discounted the first attempt on the files alone.
+    run_dir = p.runs / first["run_id"]
+    snap = delegate.run_snapshot(p, first)
+    assert snap.pop("head") == base and snap["untracked"] == []
+    (run_dir / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
+    for attempt in first["attempts"]:
+        attempt.pop("vendor")
+    first["attempts"][0]["contributed"] = False
+    ledger.write_record(run_dir, first)
+    monkeypatch.setenv("CCX_CLAUDE_BIN", _wrap(
+        tmp_path, "claude",
+        "if prompt and '[ccx review' not in prompt:\n"
+        "    import subprocess\n"
+        "    subprocess.run(['git', 'restore', '--', 'a.py'], check=True)\n"))
+    rec = delegate.run(Request(to="claude", resume_run=first["run_id"], brief="restore x", caller="user",
+                               escalate=False, review="on"), p)
+    assert delegate.run_snapshot(p, rec)["chain_from"] == first["run_id"]
+    assert "+x = 2" in git(checkout, "diff", base)
+    assert rec["review"]["verdict"] == "pass" and rec["review"].get("independent") is False
+    assert set(rec["prior_writers"]) == {"codex", "claude"}
+
+
 @pytest.mark.parametrize("commit", [False, True])
 def test_last_writer_can_leave_content_only_in_the_index(checkout, tmp_path, monkeypatch, commit):
     base = git(checkout, "rev-parse", "HEAD")
@@ -268,6 +307,75 @@ def test_index_flag_hiding_the_first_writers_edit(checkout, tmp_path, monkeypatc
     assert (checkout / "part.py").read_text(encoding="utf-8") == "y = 1\n"
     assert rec["review"]["verdict"] == "pass" and rec["review"].get("independent") is False
     assert rec["attempts"][0].get("contributed") is not False
+
+
+def _prime_stat_cache(repo):
+    git(repo, "config", "--local", "core.trustctime", "false")
+    # Older than the index so Git's same-second protection does not force a content check.
+    os.utime(repo / "a.py", (1000000000, 1000000000))
+    git(repo, "update-index", "--refresh")
+
+
+@pytest.mark.parametrize("writer", ["first", "last"])
+def test_cached_stat_cannot_hide_a_writers_edit(checkout, tmp_path, monkeypatch, writer):
+    _prime_stat_cache(checkout)
+    hidden = (
+        "    import subprocess\n"
+        "    a = Path('a.py')\n"
+        "    a.write_bytes(a.read_bytes().replace(b'1', b'2'))\n"
+        "    os.utime(a, (1000000000, 1000000000))\n"
+        "    subprocess.run(['git', 'diff', '--quiet', 'HEAD', '--', 'a.py'], check=True)\n")
+    visible = "    Path('part.py').write_bytes(b'y = 1\\n')\n"
+    worker = "if prompt and '[ccx review' not in prompt:\n"
+    monkeypatch.setenv("CCX_CODEX_BIN", _wrap(
+        tmp_path, "codex", worker + (hidden if writer == "first" else visible)
+        + "    os.environ['FAKE_STATUS_CODEX'] = 'quota'\n"))
+    monkeypatch.setenv("CCX_CLAUDE_BIN", _wrap(
+        tmp_path, "claude", worker + (visible + "    os.utime('a.py', None)\n" if writer == "first" else hidden)))
+    rec = delegate.run(Request(to="codex", brief="change x and add y", cwd=checkout, caller="user",
+                               escalate=False, review="on"), paths())
+    assert [a["agent"] for a in rec["attempts"]] == ["codex", "claude"]
+    assert (checkout / "part.py").read_bytes() == b"y = 1\n"
+    os.utime(checkout / "a.py", None)
+    assert "+x = 2" in git(checkout, "diff", "HEAD", "--", "a.py")
+    assert rec["review"]["verdict"] == "pass" and rec["review"].get("independent") is False
+    assert all(a.get("contributed") is not False for a in rec["attempts"])
+
+
+def test_strict_comparison_reads_content_without_changing_the_index(checkout):
+    _prime_stat_cache(checkout)
+    snap = workspace.undo_snapshot(checkout)
+    path = checkout / "a.py"
+    index = checkout / ".git" / "index"
+    before = index.read_bytes()
+    assert workspace.unchanged(snap, timeout=10, require_content=True) is True
+    path.write_bytes(path.read_bytes().replace(b"1", b"2"))
+    os.utime(path, (1000000000, 1000000000))
+    assert not git(checkout, "--no-optional-locks", "diff", "HEAD")
+    assert workspace.unchanged(snap, timeout=10, require_content=True) is not True
+    assert index.read_bytes() == before
+
+
+@pytest.mark.parametrize("error", [OSError("cannot read"), subprocess.TimeoutExpired("git", 10)])
+def test_unverified_handoff_content_cannot_clear_a_writer(checkout, monkeypatch, error):
+    run = workspace._run_tree
+    limits = []
+
+    def unreadable(args, *, env, timeout, **kwargs):
+        if env.get("GIT_INDEX_FILE"):
+            limits.append(timeout)
+            raise error
+        return run(args, env=env, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(workspace, "_run_tree", unreadable)
+    monkeypatch.setenv("FAKE_STATUS_CODEX", "quota")
+    monkeypatch.setenv("FAKE_WRITE", "a.py=x = 2\n")
+    rec = delegate.run(Request(to="codex", brief="change x", cwd=checkout, caller="user",
+                               escalate=False, review="on"), paths())
+    assert [a["agent"] for a in rec["attempts"]] == ["codex", "claude"]
+    assert not rec.get("writer_base_reset") and rec["attempts"][0].get("contributed") is not False
+    assert rec["review"].get("independent") is False
+    assert limits and all(0 < t <= delegate.HANDOFF_TIMEOUT for t in limits)
 
 
 @pytest.mark.parametrize("also_writes", [False, True])
@@ -581,15 +689,44 @@ def test_interrupted_alias_with_conflicting_vendors_keeps_both(tmp_path, attempt
     assert rec["writer_history_incomplete"] is True
 
 
-@pytest.mark.parametrize("untracked", [[], ["part.py"]])
-def test_old_zero_contribution_requires_a_content_baseline(untracked):
-    # Before attempts carried vendors, an earlier writer could be cleared by an mtime comparison alone.
-    prev = {"run_id": "old", "attempts": [{"agent": "codex", "started_at": 1, "contributed": False},
+@pytest.mark.parametrize("baseline, keep", [
+    ({"base": "a" * 40, "head": "a" * 40, "untracked": []}, False),
+    ({"base": "a" * 40, "head": "a" * 40, "untracked": ["part.py"]}, True),
+    ({"base": "a" * 40, "untracked": []}, True),
+    ({"head": "a" * 40, "untracked": []}, True),
+])
+def test_old_zero_contribution_requires_a_content_baseline(baseline, keep):
+    # Only a started writer handed on to another attempt needs that baseline.
+    prev = {"run_id": "old", "attempts": [{"agent": "gemini", "contributed": False},
+                                         {"agent": "codex", "started_at": 1, "contributed": False},
                                          {"agent": "claude", "started_at": 2}]}
     rec = {}
-    review.inherit_writers(paths(), rec, prev, {"chain_from": "old", "untracked": untracked})
-    assert rec["prior_writers"] == (["claude", "codex"] if untracked else ["claude"])
+    review.inherit_writers(paths(), rec, prev, {"chain_from": "old", **baseline})
+    assert rec["prior_writers"] == (["claude", "codex"] if keep else ["claude"])
     assert not rec.get("writer_history_incomplete")
+
+
+def test_vendor_and_reset_alone_do_not_prove_a_missing_start_commit():
+    p = paths()
+    (p.runs / "old").mkdir(parents=True)
+    ledger.write_record(p.runs / "old", {"run_id": "old", "attempts": [{"agent": "gemini"}]})
+    prev = {"run_id": "next", "resumed_from": "old", "writer_base_reset": True,
+            "attempts": [{"agent": "codex", "vendor": "openai", "started_at": 1, "contributed": False},
+                         {"agent": "claude", "vendor": "anthropic", "started_at": 2}]}
+    rec = {}
+    review.inherit_writers(p, rec, prev, {"chain_from": "old", "base": "a" * 40, "untracked": []})
+    assert set(rec["prior_writers"]) == {"claude", "codex", "gemini"}
+
+
+def test_pinned_test_writer_and_incomplete_history_are_both_reported(tmp_path):
+    rec = {"run_id": "change", "attempts": [{"agent": "codex"}], "writer_history_incomplete": True}
+    cfg = {"review": {"tests_model": "codex:sample:low"}}
+    review_tests.run_review(Request(to="codex", brief="change x"), paths(), cfg, rec, tmp_path, tmp_path,
+                            [("claude", "haiku", "low")], "asked", run_agent=lambda *args: pytest.fail("writer"))
+    rv = rec["review"]
+    assert rv["verdict"] == "unknown" and rv["independent"] is False and not rv["reviewer_calls"]
+    assert any("same vendor" in reason for reason in rv["unknown_reasons"])
+    assert review.UNKNOWN_WRITERS_NOTE in rv["unknown_reasons"]
 
 
 def test_recovery_keeps_the_vendor_of_the_interrupted_provider(tmp_path):
@@ -662,7 +799,8 @@ def test_manual_resume_reviews_the_whole_chain(tmp_path, monkeypatch, history):
         assert rec["review"]["verdict"] == "unknown" and not rec["review"]["reviewer_calls"]
     else:       # still reviewed, only not counted as independent
         assert rec["review"]["verdict"] == "pass" and review.UNKNOWN_WRITERS_NOTE in rec["review"]["note"]
-        assert out["review"]["independent"] is False and out["review"]["note"] == review.UNKNOWN_WRITERS_NOTE
+        assert out["review"]["independent"] is False and out["review"]["note"] == rec["review"]["note"]
+        assert rec["review"]["same_vendor"] and review.SAME_VENDOR_NOTE in rec["review"]["note"]
     assert not autonomy.merge(p, rec["run_id"], L2)["can_merge"]
 
 
@@ -813,7 +951,7 @@ def test_unknown_handoff_tree_keeps_both_writers(tmp_path, monkeypatch):
     assert limits and all(t is not None and 0 < t <= 30 for t in limits)
 
 
-@pytest.mark.parametrize("state", ["modified", "staged", "committed"])
+@pytest.mark.parametrize("state", ["modified", "staged", "committed", "cached"])
 def test_dirty_submodule_keeps_the_writer(tmp_path, monkeypatch, state):
     for key, value in GIT_ENV.items():
         monkeypatch.setenv(key, value)
@@ -821,9 +959,14 @@ def test_dirty_submodule_keeps_the_writer(tmp_path, monkeypatch, state):
     nested = work_repo(repo)
     git(repo, "add", "proj")
     git(repo, "commit", "-qm", "track nested project")
+    if state == "cached":
+        _prime_stat_cache(nested)
     assert workspace.handoff_visible(repo, 10)
     (nested / "a.py").write_text("x = 3\n", encoding="utf-8")
-    if state != "modified":
+    if state == "cached":
+        os.utime(nested / "a.py", (1000000000, 1000000000))
+        assert not git(nested, "status", "--porcelain")
+    elif state != "modified":
         git(nested, "add", "a.py")
     if state == "committed":
         git(nested, "commit", "-qm", "change x")
