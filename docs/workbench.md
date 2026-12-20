@@ -80,6 +80,7 @@ displayed list, acknowledge each ID separately. For the person and named readers
 `next_offset` to continue. After a successful `--seen` or `--ack`, remaining rows can shift. When there are still
 unread rows, `next_offset` is zero. Read again with `--offset 0` and without `--seen` or `--ack`.
 If `--seen` skips all available rows, the empty page returns `marked: false` and `next_offset: 0` without writing.
+For a valid personal record, the same applies when no unread rows remain and the offset is positive.
 
 Names are case-sensitive. Use 1–64 ASCII letters, digits, dots, dashes or underscores, starting with a letter or digit.
 Polling alone writes nothing. Each machine and name has its own file under `<hub>/ccx/desk-readers/`, named by hash.
