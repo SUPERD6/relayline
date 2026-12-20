@@ -607,6 +607,8 @@ def test_redirected_review_identifies_the_returning_reviewer(tmp_path, monkeypat
         assert rv["repro"]["confirm_requested_by"] == requested
     if test_mode:
         assert rv["reviewer_calls"][-1]["by"] == rv["by"]
+        assert rv["reviewer_calls"][-1]["model"] == "sonnet"
+        assert rv["reviewer_calls"][-1]["effort"] == "high"
         assert rv["reviewer_calls"][-1]["requested_by"] == requested
         if mode == "test_confirm":
             assert rv["reviewer_calls"][0]["by"] == requested
@@ -660,6 +662,37 @@ def test_legacy_reviewer_name_is_not_reinterpreted_by_todays_provider():
     assert review.writer_vendor("gemini", writers, cfg, {"agent": "claude"}) is True
 
 
+@pytest.mark.parametrize("trace", [
+    {"usage": {"output_tokens": 17}}, {"kind": "quota", "usage": {"output_tokens": 1}},
+    {"kind": "quota"}, {"session_id": "session"}, {"cost_usd": 0.01}, {"ae_usd": 0.01},
+    {"startup_seconds": 0}, {"quota_units": 12}, {"usage_partial": True}, {"codex_total": {"input": 1}},
+])
+def test_execution_evidence_outweighs_a_missing_launch_time(trace):
+    past = {"agent": "codex", "contributed": False, **trace}
+    record = {"attempts": [past, {"agent": "gemini", "ok": True}]}
+    writers = review.implementation_writers(Request(to="gemini", brief="test"), record, {})
+    assert {w.agent for w in writers} == {"codex", "gemini"}
+    assert review.writer_vendor("gemini", (review.Writer("codex", "openai"),), {},
+                                {**record, "ok": True, "agent": "gemini"}, wrote_tests=True) is True
+
+
+@pytest.mark.parametrize("write", [True, False])
+@pytest.mark.parametrize("last", [{"contributed": False}, {"ok": False, "kind": "error"}])
+def test_conflicting_successful_reviewer_is_unknown(write, last):
+    result = {"ok": True, "agent": "codex", "attempts": [{"agent": "gemini"}, {"agent": "codex", **last}]}
+    assert review.writer_vendor("gemini", (review.Writer("claude", "anthropic"),), {},
+                                result, wrote_tests=write) is None
+    assert review.reviewer_receipt("gemini:other:low", result) == {
+        "by": "unknown:unknown:unknown", "requested_by": "gemini:other:low"}
+
+
+def test_a_verified_nonwriter_still_counts_as_the_returning_test_reviewer():
+    result = {"ok": True, "agent": "codex", "attempts": [{"agent": "gemini"}, {
+        "agent": "codex", "ok": True, "contributed": False, "contribution_check": "handoff-content-v1"}]}
+    assert review.writer_vendor("gemini", (review.Writer("codex", "openai"),), {},
+                                result, wrote_tests=True) is True
+
+
 @pytest.mark.parametrize("history, independent", [
     ({"attempts": [{"agent": "codex"}, {"agent": "gemini", "contributed": False}]}, False),
     ({"attempts": [{"agent": "tester", "vendor": "openai"}, {"agent": "tester", "vendor": "google"}]}, False),
@@ -668,7 +701,7 @@ def test_legacy_reviewer_name_is_not_reinterpreted_by_todays_provider():
     ({"attempts": [{"agent": "gemini"}], "prior_writer_vendors": {"tester": ["openai"]}}, False),
     ({"attempts": [{"agent": "gemini", "contributed": False}]}, False),  # nobody accounts for the test
     ({"attempts": [{"agent": "codex", "contributed": False}, {"agent": "gemini"}]}, True),
-    ({"attempts": [{"agent": "gemini"}, {"agent": "codex", "contributed": False}]}, True),
+    ({"attempts": [{"agent": "gemini"}, {"agent": "codex", "contributed": False}]}, False),
     ({"attempts": [{"agent": "codex", "started_at": 1, "contributed": False}, {"agent": "gemini"}]}, False),
     ({"attempts": [{"agent": "gemini"}, {"agent": "codex", "started_at": 2, "contributed": False}]}, False),
     ({"attempts": [{"agent": "codex", "started_at": 1, "contributed": False, "contribution_check": "unknown"},
