@@ -212,6 +212,73 @@ class TestArchiveFailure(ArchiveEnv):
         assert self.archived()[-1]["restored"] is True
         assert not archive.archived_ids(self.p)
 
+    def test_linked_restore_retry_keeps_a_recoverable_original(self):
+        live, saved = self.archived_transcript(b"original")
+        identity = saved.stat()
+        os.link(saved, live)  # a previous publication stopped before releasing its source
+        incoming = live.with_suffix(".incoming")
+        incoming.write_bytes(b"new session")
+        unlink = os.unlink
+
+        def publish_other_session(path, **kwargs):
+            if Path(path).suffix == ".bak" and incoming.exists():
+                os.replace(incoming, live)
+            return unlink(path, **kwargs)
+
+        with mock.patch.object(archive, "os", PosixFiles()), mock.patch.object(os, "unlink", publish_other_session):
+            result = archive.restore(self.p, "run")
+        if incoming.exists():  # retirement kept the backup instead of deleting it
+            os.replace(incoming, live)
+        [backup] = saved.parent.glob("*.bak")
+        assert os.path.samestat(identity, backup.stat()) and backup.read_bytes() == b"original"
+        assert live.read_bytes() == b"new session" and not saved.exists()
+        assert str(backup) in result["restored"][0]["action"]
+
+    def test_reusing_a_sibling_does_not_end_partial_restore_protection(self):
+        mixed = self.candidate("mixed", "x", "y")
+        mixed["attempts"][1]["agent"] = "claude"
+        ledger.write_record(self.p.runs / "mixed", mixed)
+        live = self.home_claude / "projects" / "project" / "y.jsonl"
+        live.parent.mkdir(parents=True)
+        live.write_bytes(b"content")
+        saved = self.home_claude / "ccx-archive" / "project" / live.name
+        with mock.patch.dict(os.environ, self.env):
+            assert archive.archive(self.p, ["mixed"], apply=True)["archived"] == 1
+            aside = saved.rename(saved.with_suffix(".away"))
+            result = archive.restore(self.p, "mixed")
+            assert [s["session"] for s in result["restored"]] == ["x"]
+            assert [s["session"] for s in result["failed"]] == ["y"]
+            aside.rename(saved)
+            self.candidate("sibling", "y", agent="claude")
+            assert archive.archive(self.p, ["sibling"], apply=True)["archived"] == 1
+            self.candidate("other", "x")
+            assert archive.auto(self.p) == 0
+            assert self.codex_calls("archive") == ["x"]
+            assert archive.restore(self.p, "mixed")["restored"]
+            assert live.read_bytes() == b"content"
+            assert archive.archive(self.p, ["other"], apply=True, startup=True)["archived"] == 1
+            assert self.codex_calls("archive") == ["x", "x"]
+
+    def test_startup_retries_unrelated_sessions_but_waits_for_a_pending_restore(self):
+        self.candidate("first", "x")
+        self.candidate("shared", "x", "z")
+        with mock.patch.dict(os.environ, self.env):
+            assert archive.archive(self.p, ["first"], apply=True)["archived"] == 1
+            with mock.patch.dict(os.environ, FAIL_SESSION="z"):
+                assert archive.archive(self.p, ["shared"], apply=True)["failed"]
+            with mock.patch.dict(os.environ, FAIL_SESSION="x"):
+                assert archive.restore(self.p, "first")["failed"]
+            assert archive.auto(self.p) == 0
+            assert self.codex_calls("archive") == ["x", "z", "z"]
+            assert "shared" not in archive.archived_ids(self.p)
+            before = self.archived()
+            assert archive.auto(self.p) == 0
+            assert self.archived() == before
+            assert archive.restore(self.p, "first")["restored"]
+            assert archive.archive(self.p, ["shared"], apply=True, startup=True)["archived"] == 1
+            assert self.codex_calls("archive") == ["x", "z", "z", "x"]
+            assert "shared" in archive.archived_ids(self.p)
+
     def test_startup_does_not_rearchive_a_session_during_a_partial_restore(self):
         mixed = self.candidate("mixed", "x", "y")
         mixed["attempts"][1]["agent"] = "claude"
