@@ -319,8 +319,17 @@ def test_historical_provider_is_excluded_even_after_reconfiguration(tmp_path, mo
             assert rv["repro"]["mode"] == "confirm" and "confirm_by" not in rv["repro"]
 
 
+def _write_passing_test(tree):
+    (tree / "checks/test_value.py").write_text(
+        "import unittest\nclass Test(unittest.TestCase):\n    def test_ok(self): self.assertEqual(1, 1)\n",
+        encoding="utf-8", newline="")
+    (tree / "manifest.json").write_text(
+        '{"cases":[{"file":"test_value.py","task_quote":"set x to 2"}]}', encoding="utf-8")
+
+
 @pytest.mark.parametrize("mode", ["read", "confirm", "tests"])
-def test_success_without_reviewer_identity_is_not_independent(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("receipt", ["anonymous", "conflict", "missing_last"])
+def test_success_without_reviewer_identity_is_not_independent(tmp_path, monkeypatch, mode, receipt):
     from ccx import runners
     rec = {"run_id": "change", "attempts": [{"agent": "codex"}], "check": {"cmd": "python a.py", "passed": True}}
     cfg = {"review": {"mode": "tests" if mode == "tests" else "read", "must_needs_repro": "confirm",
@@ -333,12 +342,14 @@ def test_success_without_reviewer_identity_is_not_independent(tmp_path, monkeypa
             return {"run_id": "first", "ok": True, "agent": "claude", "result": {
                 "summary": "REVIEW: issues", "open_questions": ["[must] a.py:1 — wrong value"]}}
         if mode == "tests":
-            (req.cwd / "checks/test_value.py").write_text(
-                "import unittest\nclass Test(unittest.TestCase):\n    def test_ok(self): self.assertEqual(1, 1)\n",
-                encoding="utf-8", newline="")
-            (req.cwd / "manifest.json").write_text(
-                '{"cases":[{"file":"test_value.py","task_quote":"set x to 2"}]}', encoding="utf-8")
-        return {"run_id": "anonymous", "ok": True, "result": {"status": "done", "summary": "REVIEW: pass"}}
+            _write_passing_test(req.cwd)
+        identity = {}
+        if receipt == "conflict":
+            identity = {"agent": req.to, "attempts": [{"agent": req.to, "vendor": "anthropic"}],
+                        "current": {"n": 0, "agent": req.to, "vendor": "openai"}}
+        elif receipt == "missing_last":
+            identity = {"agent": req.to, "attempts": [{"agent": req.to}, None]}
+        return {"run_id": receipt, "ok": True, "result": {"status": "done", "summary": "REVIEW: pass"}, **identity}
 
     monkeypatch.setattr(runners, "find_bin", lambda a: a in ("claude", "gemini"))
     monkeypatch.setattr(delegate, "run", answer)
@@ -347,7 +358,7 @@ def test_success_without_reviewer_identity_is_not_independent(tmp_path, monkeypa
     review.review_run(req, paths(), cfg, rec, tmp_path, tmp_path)
     rv = rec["review"]
     assert asked == (["claude", "gemini"] if mode == "confirm" else ["claude"])
-    assert rv["run_id"] == "anonymous"
+    assert rv["run_id"] == receipt
     if mode == "tests":
         assert rv["verdict"] == "unknown" and rv["tests_run"] == 0
         assert rv["unknown_reasons"] == [review.UNKNOWN_WRITERS_NOTE]
@@ -375,11 +386,7 @@ def test_legacy_reviewer_name_is_not_reinterpreted_by_todays_provider():
 def test_test_review_checks_every_test_author(tmp_path, history, independent):
     def answer(req, p):
         assert req.mode == "write" and not req.fallback and not req.escalate
-        (req.cwd / "checks/test_value.py").write_text(
-            "import unittest\nclass Test(unittest.TestCase):\n    def test_ok(self): self.assertEqual(1, 1)\n",
-            encoding="utf-8", newline="")
-        (req.cwd / "manifest.json").write_text(
-            '{"cases":[{"file":"test_value.py","task_quote":"set x to 2"}]}', encoding="utf-8")
+        _write_passing_test(req.cwd)
         return {"run_id": "tests", "agent": history["attempts"][-1]["agent"], "ok": True,
                 "result": {"status": "done"}, **history}
 
@@ -434,6 +441,21 @@ def test_ancestor_without_attempts_does_not_erase_a_saved_vendor(reset):
     assert rec["writer_history_incomplete"] is True
     assert rec["prior_writers"] == ["builder"]
     assert set(rec["prior_writer_vendors"]["builder"]) == {"anthropic", "openai"}
+
+
+def test_partial_history_after_reset_cannot_override_a_newer_vendor_snapshot():
+    p = paths()
+    (p.runs / "old").mkdir(parents=True)
+    ledger.write_record(p.runs / "old", {"run_id": "old", "writer_base_reset": True,
+                                         "attempts": [{"agent": "gemini", "vendor": "google"}],
+                                         "prior_writers": ["before_reset"]})
+    prev = {"run_id": "next", "resumed_from": "old", "attempts": [{"agent": "builder", "vendor": "openai"}],
+            "prior_writer_vendors": {"gemini": ["google"], "builder": ["anthropic"]}}
+    rec = {}
+    review.inherit_writers(p, rec, prev, {"chain_from": "old"})
+    assert set(rec["prior_writers"]) == {"builder", "gemini"}
+    assert set(rec["prior_writer_vendors"]["builder"]) == {"anthropic", "openai"}
+    assert rec["writer_history_incomplete"] is True
 
 
 @pytest.mark.parametrize("damaged", [{"prior_writers": [None]},
