@@ -480,7 +480,7 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
     return out
 
 
-def judged(p, q: dict, also=(), *, decision_runs: set[str] | None = None) -> dict:
+def judged(p, q: dict, also=(), *, decision_runs: dict[str, set[str]] | None = None) -> dict:
     """#1224: read what was said about each done item's run and mark q (from load(); in memory only, never written).
 
     `rejected` (a done item): why nothing may build on it, with what to do. The newest run of the piece (the item's
@@ -492,8 +492,9 @@ def judged(p, q: dict, also=(), *, decision_runs: set[str] | None = None) -> dic
 
     Normally reads the ledger and each done item's run record, looking for redos only after a rejection.
     Items not done are left alone except those named in `also` (e.g. an explicitly named unverified piece).
-    For an ordinary accept, collect every matching run in `decision_runs` for locking, even before a rejection.
-    Check their records too: a verdict can be saved before its ledger entry (#1414)."""
+    For an ordinary accept, report the runs we could confirm per piece, even before a rejection. This lets the
+    caller detect a lost resume on a later read and lock just the runs involved in each decision. Check their
+    records too: a verdict can be saved before its ledger entry (#1414)."""
     from .assessment import assess, why_stop
 
     items = {i: it for i, it in q["items"].items() if it.get("run") and (it.get("status") == "done" or i in also)}
@@ -546,8 +547,9 @@ def judged(p, q: dict, also=(), *, decision_runs: set[str] | None = None) -> dic
             continue
         found = redos(item_id, first)
         if decision_runs is not None:
-            decision_runs.add(first)
-            decision_runs.update(r for _, r in found)
+            decision_runs[item_id] = {r for _, r in found}
+            if (rec(first) or {}).get("run_id") == first:
+                decision_runs[item_id].add(first)
             if not rejected and not any(assess(rec(r))["decision"] == "rejected" for _, r in found):
                 continue
         new = latest(first, found)

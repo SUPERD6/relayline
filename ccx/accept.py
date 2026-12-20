@@ -580,9 +580,15 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         asked = [i for i in q["order"] if i in asked]
     else:
         asked = list(dict.fromkeys(wq.norm_id(x, items) for x in ids))
-    # An explicitly named unverified piece can have a rejected redo, just like a done piece.
-    unverified = {i for i in asked if items.get(i, {}).get("status") == "unverified"}
-    wq.judged(p, q, also=unverified if pinned is None else ())
+    if pinned is None:
+        # Judge the same records now and at each recheck, including explicitly named unverified pieces.
+        relevant = {i for i in asked if items.get(i, {}).get("status") in ("done", "unverified")}
+        for i in list(relevant):
+            relevant.update(wq.prerequisites(q, i))
+        known = _judge_runs(p, q, relevant)
+    else:
+        known = None
+        wq.judged(p, q)  # match the grant's preview
     if pinned is not None and not dry_run:
         from .grant_actions import merge_change
         if ref != pinned["ref"] or tip != pinned["tip"] or asked != list(pinned["pieces"]):
@@ -705,7 +711,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if pin is not None:
             why, blocked = merge_change(p, root, it, pin, check_source=True), False
         else:
-            why, blocked = _decision_change(p, root, it)
+            why, blocked = _decision_change(p, root, it, known)
         if why:
             out.setdefault("skipped" if blocked else "refused", []).append({"id": i, "why": why})
             not_landed.add(i)
@@ -716,7 +722,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                 out.setdefault("failed", []).append({"id": i, "why": "project check failed", "check": chk})
                 not_landed.add(i)
                 continue
-            why = _record_accept(p, root, it, pin, "ccx q accept: manually accepted in the project folder")
+            why = _record_accept(p, root, it, pin, known, "ccx q accept: manually accepted in the project folder")
             if why:
                 out["refused"].append({"id": i, "why": why})
                 not_landed.add(i)
@@ -724,7 +730,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             out["accepted"].append({"id": i, "run": it["run"], "check": chk})
             continue
         again = cut if cut and cut["id"] == i else None
-        row = _land(p, root, it, step, target, ref, tip, autonomy.settings(cfg)["protected"], timeout, again, pin)
+        row = _land(p, root, it, step, target, ref, tip, autonomy.settings(cfg)["protected"], timeout, again, pin,
+                    known=known)
         # #1229: its outcome is recorded. The record of a cut-off accept of it goes only once that merge is settled
         kept = unfinished.settle(p, root, top, again, wq.load(root)["items"]) if again else unfinished.drop(
             p, top, ref)
@@ -1036,22 +1043,39 @@ def _take_out(root: Path, target: str, tip: str, mixed: set[str]) -> str:
     return "; then ".join(say) + f"; then `{g} commit -m \"Take the piece out again\"` (把混进去的文件放回原样，再提交一次)"
 
 
-def _decision_view(p, root, i):
+def _judge_runs(p, q, ids) -> dict[str, set[str]]:
+    """Annotate just these queue items and return their confirmed runs, grouped by piece."""
+    items = q["items"]
+    relevant = {k: items[k] for k in ids if k in items}
+    runs: dict[str, set[str]] = {}
+    wq.judged(p, {"items": relevant}, also=relevant, decision_runs=runs)
+    return runs
+
+
+def _decision_view(p, root, i, known):
     """Only this piece and its prerequisites can affect this decision."""
     q = wq.load(root)
-    items = q["items"]
     deps = wq.prerequisites(q, i)
-    relevant = {k: items[k] for k in deps | {i} if k in items}
-    runs: set[str] = set()
-    wq.judged(p, {"items": relevant}, also=relevant, decision_runs=runs)
-    return q, deps, runs
+    relevant = deps | {i}
+    current = _judge_runs(p, q, relevant)
+    # An unreadable record cannot prove a resume relationship. Once confirmed, never silently
+    # drop it from the verdicts or locks, even if both reads around lock acquisition miss it.
+    for k in sorted(relevant):
+        required = known.get(k, set())
+        if first := q["items"].get(k, {}).get("run"):
+            required = required | {first}
+        if missing := required - current.get(k, set()):
+            raise ValueError(f"run {min(missing)} for {k} could not be confirmed again. "
+                             "Check its record before retrying.")
+    known.update(current)
+    return q, deps, set().union(*current.values())
 
 
-def _decision_change(p, root, it, *, locked=None) -> tuple[str | None, bool]:
+def _decision_change(p, root, it, known, *, locked=None) -> tuple[str | None, bool]:
     """Return the reason to stop and whether it is a dependency, not this piece (#1414)."""
     i = it["id"]
     try:
-        q, deps, runs = _decision_view(p, root, i)
+        q, deps, runs = _decision_view(p, root, i, known)
         items = q["items"]
         if locked is not None and runs != locked:
             return "the set of runs changed during acceptance, retry", False
@@ -1073,7 +1097,7 @@ def _decision_change(p, root, it, *, locked=None) -> tuple[str | None, bool]:
     return None, False
 
 
-def _record_accept(p, root, it, pin, note, **fields):
+def _record_accept(p, root, it, pin, known, note, **fields):
     """Serialize the last recheck with the verdict write, never with the joint check."""
     from . import oslock, verdicts
     rid = it.get("latest_run") or it["run"]
@@ -1099,7 +1123,7 @@ def _record_accept(p, root, it, pin, note, **fields):
     may_be_saved = False
     try:
         with ExitStack() as stack:
-            _, _, runs = _decision_view(p, root, it["id"])
+            _, _, runs = _decision_view(p, root, it["id"], known)
             if rid not in runs:
                 return "the run changed during acceptance, retry"
             for run in sorted(runs):
@@ -1107,7 +1131,7 @@ def _record_accept(p, root, it, pin, note, **fields):
                     return "cannot recheck an invalid run identifier"
                 stack.enter_context(verdicts.verdict_lock(p, run, required=True))
             held = stack.enter_context(wq._lock(root))
-            why, _ = _decision_change(p, root, it, locked=runs)
+            why, _ = _decision_change(p, root, it, known, locked=runs)
             if why:
                 return why
             before = _rec(p, rid)
@@ -1133,7 +1157,7 @@ def _record_accept(p, root, it, pin, note, **fields):
 
 
 def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, patterns: list[str],
-          timeout: int, cut: dict | None = None, pin: dict | None = None) -> dict:
+          timeout: int, cut: dict | None = None, pin: dict | None = None, *, known) -> dict:
     """Merge one piece into `target`, confirmed at `tip`; run the joint check; take the merge back when it fails or when
     the project changed under us (#1112); record the outcome. Never raises on git. `halt` in the answer: why nothing
     more may be landed in this batch. #1229: right before the merge, unfinished.begin notes it (the caller drops the
@@ -1194,7 +1218,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     if new:
         # Preparing the commit and checking its contents may have taken time since the batch selected it.
         if pin is None:
-            why, _ = _decision_change(p, root, it)
+            why, _ = _decision_change(p, root, it, known)
             if why:
                 return refused(why)
         note = unfinished.begin(p, _top(root), {"id": it["id"], "run": run_id, "branch": branch, "into": target,
@@ -1266,7 +1290,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         if chk:
             note += f"; joint check passed: {cmd}"
         try:
-            why = _record_accept(p, root, it, pin, note, merged=at)
+            why = _record_accept(p, root, it, pin, known, note, merged=at)
         except Exception as exc:
             if pin is None:
                 raise

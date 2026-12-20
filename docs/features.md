@@ -1578,7 +1578,10 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   If you reject the latest run of a piece or one of its prerequisites during the joint check, ccx stops
   that piece and tries to take back only its new merge. Earlier accepted commits stay in place.
   This also applies when you explicitly name an unverified piece after `ccx resume`. A new task in the same
-  session is separate. For the final write, ccx locks the verdicts for the piece and its prerequisites,
+  session is separate. If ccx loses access to a run record it matched to the piece or a prerequisite
+  during this command, it stops that piece. Restore access to the named record before retrying.
+  A rejection saved only in a run record still counts. A later repair can pass without overwriting it.
+  For the final write, ccx locks the verdicts for the piece and its prerequisites,
   including runs that resumed those tasks. It then rechecks the queue and run records.
   If another command cannot acquire a verdict lock, it reports
   that no verdict was written for that run. Check the current state and retry. A background sweep skips a busy run.
