@@ -111,7 +111,7 @@ def test_stat_failure_is_not_a_deletion_in_preview_or_apply(env, monkeypatch, in
     assert json.loads((p.runs / RID / "undone.json").read_text(encoding="utf-8"))["not_restored"] == [NAME]
 
 
-@pytest.mark.parametrize("replacement", [None, "ordinary", "hardlink", "locked"])
+@pytest.mark.parametrize("replacement", [None, "ordinary", "hardlink", "locked", "old-backup"])
 def test_read_only_copy_at_publication_conflict(env, monkeypatch, replacement):
     repo, p = env
     trash = _prepare(repo, p, False)
@@ -133,6 +133,9 @@ def test_read_only_copy_at_publication_conflict(env, monkeypatch, replacement):
                 rename(tmp, repo.parent / "saved")
                 if replacement == "hardlink":
                     os.link(src, tmp)
+                elif replacement == "old-backup":
+                    # Windows can report a successful rename when both names refer to the old backup.
+                    os.link(dst, tmp)
                 else:
                     tmp.write_bytes(b"not ours")
         return rename(old, new)
@@ -150,6 +153,10 @@ def test_read_only_copy_at_publication_conflict(env, monkeypatch, replacement):
     assert out["not_restored"] == [NAME] and "backed_up" not in out and out["moved_to"] is None
     if replacement is None:
         assert list(dst.parent.iterdir()) == [dst]
+    elif replacement == "old-backup":
+        assert (repo.parent / "saved").read_bytes() == WORK
+        if os.path.lexists(tmp):
+            assert tmp.samefile(dst) and tmp.parent.name in out["warning"]
     else:
         assert tmp.read_bytes() == (b"not ours" if replacement == "ordinary" else WORK)
         assert tmp.parent.name in out["warning"]
