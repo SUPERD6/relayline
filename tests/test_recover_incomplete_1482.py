@@ -437,9 +437,9 @@ def test_recovered_usage_is_never_a_session_total_but_a_recorded_baseline_is(tmp
 
 @pytest.mark.parametrize("stale", [
     {"input": 15, "cached": 2, "output": 7},
-    {"input": 11, "cached": 5, "output": 6},  # fresh inputs went backwards from 7 to 6
     {"input": 15, "cached": 4, "output": 0},
     {"input": 15},
+    pytest.param({"input": 11, "cached": 5, "output": 6}, id="fresh-input-regressed"),
 ])
 def test_recovery_keeps_the_last_complete_total_when_one_counter_regresses(tmp_path, stale):
     from ccx.agents.codex import _codex_seen
