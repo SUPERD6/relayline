@@ -113,6 +113,34 @@ def test_two_writers_ack_different_rows_without_losing_the_first(tmp_path, hub, 
     assert set(by_id(poll(capsys))) == {"three"}
 
 
+def test_a_slow_writer_cannot_overwrite_a_newer_receipt(tmp_path, hub, monkeypatch, capsys):
+    _run(hub, tmp_path / "a", "target")
+    first = by_id(poll(capsys))["target"]["event_id"]
+    collect = workbench.collect
+
+    def newer_receipt(*args, **kwargs):
+        snapshot = collect(*args, **kwargs)
+        monkeypatch.setattr(workbench, "collect", collect)
+        rewrite(hub, "target", check={"passed": True})
+        assert poll(capsys, "--seen")["marked"]
+        return snapshot
+
+    monkeypatch.setattr(workbench, "collect", newer_receipt)
+    assert not poll(capsys, "--ack", first, code=1)["marked"]
+    assert poll(capsys)["total"] == 0
+
+
+def test_non_lead_agent_and_non_unicode_text_are_safe_to_report(tmp_path, hub, capsys):
+    _run(hub, tmp_path / "a", "run", to="gemini")
+    folder = tmp_path / "a" / ".ccx"
+    folder.mkdir(exist_ok=True)
+    message = {"id": 1, "thread": "a", "from": "claude", "to": "all", "text": "@person " + chr(0xd800)}
+    (folder / "board.jsonl").write_text(json.dumps(message) + "\n", encoding="utf-8")
+    rows = by_id(poll(capsys))
+    assert rows["run"]["agent"] == "gemini"
+    assert rows[None]["question"].startswith("@person")
+
+
 @pytest.mark.parametrize("failure", ["lock", "write"])
 def test_no_receipt_on_failure_and_list_still_returned(tmp_path, hub, monkeypatch, capsys, failure):
     _run(hub, tmp_path / "a", "first")
