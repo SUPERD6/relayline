@@ -491,12 +491,14 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, set[str]] | None = N
     An item none of whose runs was said to be wrong gets neither. Returns q.
 
     Normally reads the ledger and each done item's run record, looking for redos only after a rejection.
-    Items not done are left alone except those named in `also` (e.g. an explicitly named unverified piece).
+    Explicit decisions (also) include unfinished pieces and look for rejections in the run records
+    even if the ledger append failed. Ordinary accept, q done and its preview must agree on the latest run.
     For an ordinary accept, report the runs we could confirm per piece, even before a rejection. This lets the
     caller detect a lost resume on a later read and lock just the runs involved in each decision. Check their
     records too: a verdict can be saved before its ledger entry (#1414)."""
     from .assessment import assess, why_stop
 
+    also = set(also)
     items = {i: it for i, it in q["items"].items() if it.get("run") and (it.get("status") == "done" or i in also)}
     if not items:
         return q
@@ -543,15 +545,15 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, set[str]] | None = N
         first = it["run"]
         rejected = (assess(rec(first))["decision"] == "rejected"
                     or any(redoes(r, first) for r in _later_said_no(said, labels, item_id, first)))
-        if not rejected and decision_runs is None:
+        if not rejected and decision_runs is None and item_id not in also:
             continue
         found = redos(item_id, first)
         if decision_runs is not None:
             decision_runs[item_id] = {r for _, r in found}
             if (rec(first) or {}).get("run_id") == first:
                 decision_runs[item_id].add(first)
-            if not rejected and not any(assess(rec(r))["decision"] == "rejected" for _, r in found):
-                continue
+        if not rejected and not any(assess(rec(r))["decision"] == "rejected" for _, r in found):
+            continue
         new = latest(first, found)
         if new != first:
             it["latest_run"] = new
