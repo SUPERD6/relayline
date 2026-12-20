@@ -1,7 +1,6 @@
 """Read open and recently merged GitHub PRs separately. Cache facts, never bodies or local links."""
 from __future__ import annotations
 
-import configparser
 import hashlib
 import json
 import re
@@ -22,40 +21,63 @@ FETCH_ERRORS = (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyE
 FIELDS = "number,title,headRefName,isDraft,state,mergedAt,updatedAt,body,statusCheckRollup,reviewDecision"
 
 
-class _GitOptions(dict):
-    def __setitem__(self, key, value):
-        # Git fetches from the first URL. ConfigParser stores each occurrence as
-        # a list of lines before replacing it with the joined string.
-        if key == "url" and key in self and isinstance(value, list):
-            return
-        super().__setitem__(key, value)
+def _literal(value):
+    # Only a single literal, optionally quoted. Do not guess at escapes or joined strings.
+    match = re.fullmatch(r'\s*(?:"([^"\\]+)"|([^\s"\\#;]+))\s*(?:[#;].*)?', value or "")
+    if not match:
+        raise ValueError("unsupported Git value")
+    return match[1] or match[2]
 
 
-def _config_lines(lines):
+def _direct_url(lines):
+    # Only inspect the local declarations that can affect the fetch URL. Git allows
+    # repeated keys (first fetch URL, *all* insteadOf prefixes) and bare boolean keys.
+    remotes = {}
+    rewrites = []
+    section = name = None
     for line in lines:
-        # In Git indentation does not continue an option, but a trailing backslash can.
         line = line.strip()
         if not line or line.startswith(("#", ";")):
             continue
-        if line.endswith("\\"):
-            raise ValueError("continued Git configuration")
-        # An included file could supply origin or the first fetch URL. Never open it.
-        if re.match(r"(?i)\[\s*include(?:if)?\b", line):
-            raise ValueError("indirect Git configuration")
-        if re.match(r"(?i)\[remote\b", line):
-            # A missed origin would turn an unrelated remote into the sole candidate.
-            match = re.fullmatch(r'(?i)\[remote\s+"([^"\\]+)"\]\s*(?:[#;].*)?', line)
-            if not match:
-                raise ValueError("unsupported remote section")
-            line = f'[remote "{match[1]}"]'
-        yield line
+        if line.endswith("\\") or "\0" in line:
+            return None
+        if line.startswith("["):
+            header = re.fullmatch(r'\[([A-Za-z0-9.-]+)(?:[ \t]+"([^"\\]*)")?\]\s*(?:[#;].*)?', line)
+            if not header:  # e.g. a setting on the same line as the section
+                return None
+            section, dot, _ = header[1].lower().partition(".")
+            name = header[2]
+            if section in ("include", "includeif"):
+                return None
+            if section == "remote":
+                if dot or not name:  # only [remote "name"] unambiguously supplies the name here
+                    return None
+                remotes.setdefault(name, None)
+            continue
+
+        option = re.fullmatch(r"([A-Za-z][A-Za-z0-9-]*)\s*(?:=(.*)|[#;].*)?", line)
+        if not option or not section:
+            return None
+        key, value = option[1].lower(), option[2]
+        if section == "extensions" and key == "worktreeconfig":
+            if _literal(value).lower() not in ("false", "off", "no", "0"):
+                return None  # config.worktree could add origin. Never open it.
+        elif section == "url" and key == "insteadof":
+            rewrites.append(_literal(value))
+        elif section == "remote" and key == "url" and remotes[name] is None:
+            remotes[name] = value or ""
+
+    target = "origin"
+    if target not in remotes:
+        if len(remotes) != 1:
+            return None
+        target = next(iter(remotes))
+    url = _literal(remotes[target])
+    return None if url.startswith(tuple(rewrites)) else url
 
 
 def _repo(root):
     # No git subprocess, config includes, hub board/intake repo or GH_REPO fallback.
-    # Select the fetch URL only (a pushurl or a commented URL can point elsewhere).
-    cfg = configparser.ConfigParser(interpolation=None, strict=False, allow_no_value=True, default_section="",
-                                    inline_comment_prefixes=("#", ";"), dict_type=_GitOptions)
     gitdir = root / ".git"
     if gitdir.is_file():
         try:
@@ -73,19 +95,10 @@ def _repo(root):
             return None
     try:
         with (gitdir / "config").open(encoding="utf-8-sig") as f:
-            cfg.read_file(_config_lines(f))
+            url = _direct_url(f)
     except (OSError, ValueError):
         return None
-    remotes = [s for s in cfg.sections() if s.startswith('remote "')]
-    origin = 'remote "origin"'
-    if origin not in remotes:
-        if len(remotes) != 1:
-            return None
-        origin = remotes[0]
-    url = cfg[origin].get("url") or ""
-    if url.startswith('"') and url.endswith('"'):
-        url = url[1:-1]
-    if '"' in url or "\\" in url:
+    if not url or not url.isascii() or re.search(r"[\s?#;]", url):
         return None
     if not re.match(r"(?i)^(?:https?://|ssh://|git://|git@github\.com:)", url):
         return None
@@ -167,6 +180,9 @@ def _row(pr, references):
     if (type(pr["number"]) is not int or pr["ci"] not in ("passing", "pending", "failing", "none")
             or (pr["at"] is not None and not ledger._is_finite_num(pr["at"]))):
         raise ValueError
+    if not isinstance(pr["refs"], list) or not all(
+            isinstance(ref, str) and re.fullmatch(r"[0-9]+", ref) for ref in pr["refs"]):
+        raise ValueError
     links = list(_links(pr, references))
     target = links[0] if len(links) == 1 else {}
     group = "running"
@@ -223,7 +239,7 @@ def collect(p, root, items, now, *, offline, refresh):
             if not pr["merged"] or pr["at"] >= now - WEEK:
                 rows.append(_row(pr, references))
         return rows, source, data.get("merged_capped") is True
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError, configparser.Error):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
         return [], "unavailable", False
 
 

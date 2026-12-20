@@ -167,8 +167,11 @@ Codex 或 DeepSeek 日志），`incomplete_sessions` 会列出受影响的工具
 开放 PR 中，CI 失败的归入“卡住或失败”。已就绪且 CI 通过或没有检查（`facts.ci: "none"`）的归入“已交付待验收”。
 其余草稿和仍在等检查结果的 PR 归入“进行中”。
 
-如果仓库的 Git 配置含有 `[include]` 或 `[includeIf …]`，引用的文件可能改变远端。`ccx now` 不打开这些文件，
-也不查询 GitHub 或读取它的缓存，来源显示为 `not applicable`。
+`ccx now` 只认仓库本地 Git 配置里为 `origin` 或唯一远端直接声明的第一个拉取地址。关联工作树使用仓库的公共配置。
+遇到 `include` 或 `includeIf`、启用了 `extensions.worktreeConfig`、拉取地址匹配 `url.<base>.insteadOf`
+改写规则，或无法可靠解析配置时，卡片跳过 GitHub 查询和缓存，来源显示为 `not applicable`。只影响推送的规则
+不改变拉取地址。识别远端时，卡片不运行 Git，不读取引用文件、`config.worktree`、用户或系统配置，
+因此无法识别仓库配置之外的地址改写。
 
 PR 正文的 `Fixes #N` 或 `Refs #N` 与本地事项提到的 issue 编号一致，或分支名含运行或队列编号，就会关联。
 例如 `release/q1-report` 会关联队列事项 `q1`。`external, not linked` 表示没有匹配到明确引用，标题相似也不会关联。

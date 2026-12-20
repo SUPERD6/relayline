@@ -194,8 +194,12 @@ four-second timeout. Only `--all` and `--json` show merged PRs. Among open PRs, 
 **Stuck or failed**. Ready PRs with passing CI or no checks (`facts.ci: "none"`) go to **Delivered,
 awaiting acceptance**. Other drafts and PRs with pending checks go to **Running**.
 
-If the repository's Git config contains `[include]` or `[includeIf …]`, `ccx now` skips both the GitHub
-lookup and its cache (`not applicable`). It never opens the referenced files, which could change the remote.
+`ccx now` uses only the first fetch URL declared directly in the repository's Git config for `origin`
+or the sole remote. It reads the common config for linked worktrees. It skips the GitHub lookup and cache
+(`not applicable`) for `include` or `includeIf`, enabled `extensions.worktreeConfig`, a matching
+`url.<base>.insteadOf` prefix, or syntax it cannot interpret safely. Push-only rules do not change the fetch
+URL. It does not run Git or read included files, `config.worktree`, user or system settings to resolve the
+remote. Rewrites outside the repository's config are therefore invisible to the card.
 
 A PR links to local work when its body says `Fixes #N` or `Refs #N` for an issue the item names, or its
 branch contains a run or queue ID. Even `release/q1-report` links to queue item `q1`. “External, not
