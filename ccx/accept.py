@@ -699,11 +699,13 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             continue
         pin = pinned["pieces"][i] if pinned is not None else None
         if pin is not None:
-            why = merge_change(p, root, it, pin, check_source=True)
-            if why:
-                out["refused"].append({"id": i, "why": why})
-                not_landed.add(i)
-                continue
+            why, blocked = merge_change(p, root, it, pin, check_source=True), False
+        else:
+            why, blocked = _decision_change(p, root, it)
+        if why:
+            out.setdefault("skipped" if blocked else "refused", []).append({"id": i, "why": why})
+            not_landed.add(i)
+            continue
         if not it.get("worktree"):
             chk = run_check(check, root, timeout) if check else None
             if chk and not chk["passed"]:
@@ -1030,27 +1032,51 @@ def _take_out(root: Path, target: str, tip: str, mixed: set[str]) -> str:
     return "; then ".join(say) + f"; then `{g} commit -m \"Take the piece out again\"` (把混进去的文件放回原样，再提交一次)"
 
 
+def _decision_change(p, root, it) -> tuple[str | None, bool]:
+    """Return the reason to stop and whether it is a dependency, not this piece (#1414)."""
+    i = it["id"]
+    try:
+        q = wq.load(root)
+        items = q["items"]
+        deps = wq.prerequisites(q, i)
+        # Read run records only for the affected pieces. A prior landing may legitimately have changed a dependency.
+        relevant = {k: items[k] for k in deps | {i} if k in items}
+        wq.judged(p, {"items": relevant})
+        if relevant.get(i) != it:
+            return f"the queue item or verdict for {i} changed during acceptance", False
+        rid = it.get("latest_run") or it["run"]
+        rec = _rec(p, rid)
+        if not rec or rec.get("run_id") != rid:
+            return f"cannot recheck run {rid}", False
+        # judged() does not mark a project-folder piece that is still unverified.
+        verdict = rec.get("verdict") or {}
+        if verdict.get("ok") is False and not verdict.get("soft"):
+            return f"you rejected run {rid} during acceptance", False
+        held = sorted(d for d in deps if d not in items or not wq.accepted(items[d], q=q))
+        if held:
+            return f"it waits on {', '.join(held)}, no longer accepted", True
+    except (OSError, ValueError) as exc:
+        return f"cannot recheck {i}: {exc}", False
+    return None, False
+
+
 def _record_accept(p, root, it, pin, note, **fields):
-    """A concurrent verdict during a joint check wins over an earlier grant."""
+    """Serialize the last recheck with the verdict write, never with the joint check."""
     from . import oslock, verdicts
-    rid = it.get("latest_run") or it.get("run")
-    if pin is not None:
-        from .grant_actions import merge_change
-        try:
-            with verdicts.verdict_lock(p, rid, required=True):
-                if why := merge_change(p, root, it, pin):
-                    return why
-                verdicts.verify_locked(p, rid, True, note, "")
-                wq.update(root, it["id"], status="done", verdict=True, **fields)
-        except oslock.Unlockable as exc:
-            return f"cannot recheck the approved run under its verdict lock: {exc}"
-        return None
-    elif rid:
-        try:
-            verdicts.verify(p, rid, True, note)
-        except Exception:  # Without a grant the manual decision still belongs in the queue.
-            pass
-    wq.update(root, it["id"], status="done", verdict=True, **fields)
+    rid = it.get("latest_run") or it["run"]
+    try:
+        with verdicts.verdict_lock(p, rid, required=True):
+            if pin is not None:
+                from .grant_actions import merge_change
+                why = merge_change(p, root, it, pin)
+            else:
+                why, _ = _decision_change(p, root, it)
+            if why:
+                return why
+            verdicts.verify_locked(p, rid, True, note, "")
+            wq.update(root, it["id"], status="done", verdict=True, **fields)
+    except oslock.Unlockable as exc:
+        return f"cannot recheck the run under its verdict lock: {exc}"
     return None
 
 
@@ -1114,6 +1140,11 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         tip = str(cut["prev"])                                  # what a failed check takes it back to
         event.update({"from": tip, "cut_off_before": True})
     if new:
+        # Preparing the commit and checking its contents may have taken time since the batch selected it.
+        if pin is None:
+            why, _ = _decision_change(p, root, it)
+            if why:
+                return refused(why)
         note = unfinished.begin(p, _top(root), {"id": it["id"], "run": run_id, "branch": branch, "into": target,
                                                 "ref": ref, "prev": tip, "sha": sha, "check": step.get("check"),
                                                 **{k: step[k] for k in ("check_origin", "check_spec") if k in step},

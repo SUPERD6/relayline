@@ -628,6 +628,13 @@ def rejected_behind(q: dict, item_id: str) -> list[str]:
     items = q["items"]
     if not any(it.get("rejected") for it in items.values()):
         return []
+    deps = prerequisites(q, item_id)
+    return [i for i in q["order"] if i in deps and items[i].get("rejected")]
+
+
+def prerequisites(q: dict, item_id: str) -> set[str]:
+    """Dependencies of this piece, including split parts and inherited dependencies."""
+    items = q["items"]
     seen, todo = {item_id}, [item_id]
     while todo:
         x = todo.pop()
@@ -644,7 +651,7 @@ def rejected_behind(q: dict, item_id: str) -> list[str]:
             if d not in seen:
                 seen.add(d)
                 todo.append(d)
-    return [i for i in q["order"] if i in seen and i != item_id and items[i].get("rejected")]
+    return seen - {item_id}
 
 
 def failure_limit(cfg: dict) -> int:

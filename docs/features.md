@@ -1574,6 +1574,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   When a run left a merge unfinished in its worktree, accepting that piece is refused also after you resolved the merge
   again yourself: merge it by hand. The same goes for a run of which ccx has no note on this point, when the piece and
   the project both changed a file and merging it conflicts there.
+  An ordinary `q accept` rechecks the queue and verdicts before merging and before recording acceptance.
+  Reject a piece while a check runs and that rejection stands. A dependent piece waits. If its own merge
+  just landed, ccx tries to take back only that merge. It leaves earlier accepted commits in place.
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
   accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch
