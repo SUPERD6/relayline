@@ -171,6 +171,35 @@ class TestArchiveFailure(ArchiveEnv):
         assert original.read_text(encoding="utf-8") == "{}\n"
         assert self.archived()[-1]["restored"] is True
 
+    def test_missing_shared_transcript_cannot_be_reused_or_lose_its_restore_owner(self):
+        original, saved = self.archived_transcript(b"complete")
+        self.candidate("other", "sid", agent="claude")
+        aside = saved.rename(saved.with_suffix(".away"))
+        self.go("archive", "--restore", "run", code=1)
+        result = self.go("archive", "other", "--apply", code=1)
+        assert not result["archived"] and result["failed"][0]["session"] == "sid"
+        assert not archive.archived_ids(self.p)
+        assert set(archive.finished_runs(self.p)) == {"run", "other"}
+        self.go("archive", "--apply", code=1)
+        assert not original.exists() and not saved.exists()
+        aside.rename(saved)
+        result = archive.bring_back(self.p, "sid")
+        assert result["run_id"] == "run" and result["restored"]
+        assert original.read_bytes() == b"complete"
+        self.go("archive", "--apply", code=0)
+        assert archive.archived_ids(self.p) == {"run", "other"}
+
+    def test_missing_archive_with_a_new_live_file_is_not_already_archived(self):
+        original, saved = self.archived_transcript(b"complete")
+        aside = saved.rename(saved.with_suffix(".away"))
+        original.write_bytes(b"new")
+        result = archive.archive(self.p, ["run"], apply=True)
+        assert result["failed"] and not result["archived"]
+        assert original.read_bytes() == b"new" and not saved.exists()
+        aside.rename(saved)
+        assert archive.restore(self.p, "run")["failed"]
+        assert original.read_bytes() == b"new" and saved.read_bytes() == b"complete"
+
     def test_startup_stops_retrying_but_the_command_still_does(self):
         self.candidate("run", "sid")
         with mock.patch.dict(os.environ, {**self.env, "CCX_NO_AUTO_ARCHIVE": "0", "FAIL_SESSION": "sid"}):
@@ -312,6 +341,18 @@ class TestArchiveFailure(ArchiveEnv):
         assert log.read_bytes() == before
         assert self.calls() == []
 
+    def test_legacy_empty_retry_does_not_remove_an_unrestored_session(self):
+        self.candidate("run", "sid")
+        log = self.p.state / "archived.jsonl"
+        empty = b'{"run_id":"run","sessions":[]}\n'
+        log.write_bytes(b'{"run_id":"run","sessions":[["codex","sid",null]]}\n' + empty)
+        with mock.patch.dict(os.environ, self.env):
+            assert archive.bring_back(self.p, "sid")["restored"]
+            with log.open("ab") as f:
+                f.write(empty)
+            assert archive.bring_back(self.p, "sid") is None
+        assert self.codex_calls("unarchive") == ["sid"]
+
     def test_dsh_without_a_desktop_has_nothing_to_archive(self):
         self.candidate("run", "sid", agent="dsh")
         result = self.go("archive", "--apply", code=0)
@@ -319,6 +360,19 @@ class TestArchiveFailure(ArchiveEnv):
         assert "not applicable" in result["sessions"][0]["action"]
         assert [e["sessions"] for e in self.archived()] == [[]]      # settled: not listed again
         assert not self.go("archive", "--apply", code=0)["sessions"]
+
+    def test_invalid_dsh_id_elements_leave_workspace_and_retry_intact(self):
+        self.candidate("run", "sid", agent="dsh")
+        workspace = Path(self.env["DSH_HOME"]) / "storages" / "workspace.json"
+        workspace.parent.mkdir(parents=True)
+        for invalid in (b'[{}]', b'["other",123]'):
+            before = b'{"global":{"archivedSessionIds":' + invalid + b'}}'
+            workspace.write_bytes(before)
+            assert archive.archive(self.p, ["run"], apply=True)["failed"]
+            assert workspace.read_bytes() == before and not archive.archived_ids(self.p)
+        workspace.write_bytes(b'{"global":{"archivedSessionIds":["other"]}}')
+        self.go("archive", "--apply", code=0)
+        assert json.loads(workspace.read_bytes())["global"]["archivedSessionIds"] == ["other", "sid"]
 
     def test_missing_dsh_workspace_does_not_settle_a_failed_archive(self):
         self.candidate("run", "sid", agent="dsh")
@@ -598,7 +652,7 @@ class TestArchiveFailure(ArchiveEnv):
         self.go("archive", "run", "--apply", code=0)
         assert saved.read_text(encoding="utf-8") == "the whole conversation\n"
 
-    def test_interrupted_archive_keeps_both_the_live_file_and_the_previous_copy(self):
+    def test_archive_refuses_a_different_copy_before_removing_the_live_file(self):
         self.candidate("run", "sid", agent="claude")
         original = self.home_claude / "projects" / "project" / "sid.jsonl"
         saved = self.home_claude / "ccx-archive" / "project" / original.name
@@ -607,13 +661,67 @@ class TestArchiveFailure(ArchiveEnv):
         original.write_bytes(b"continued")
         saved.write_bytes(b"previous")
 
-        with interrupted_copy():
-            assert archive.archive(self.p, ["run"], apply=True)["failed"]
+        unlink = os.unlink
+
+        def locked(path, **kwargs):
+            if Path(path) == original:
+                raise PermissionError("source locked")
+            return unlink(path, **kwargs)
+
+        with across_volumes(original), mock.patch.object(os, "unlink", locked):
+            result = archive.archive(self.p, ["run"], apply=True)
         assert not archive.archived_ids(self.p)
         assert original.read_bytes() == b"continued" and saved.read_bytes() == b"previous"
-        with mock.patch.object(os, "rename", side_effect=OSError("cross-device move")):
+        assert "--apply" in result["failed"][0]["action"]
+        assert archive.archive(self.p, ["run"], apply=True)["failed"]  # also on the same volume
+        assert original.read_bytes() == b"continued" and saved.read_bytes() == b"previous"
+        aside = saved.rename(saved.with_suffix(".aside"))
+        with interrupted_copy():
+            assert archive.archive(self.p, ["run"], apply=True)["failed"]
+        assert not saved.exists() and original.read_bytes() == b"continued"
+        with across_volumes(original):
             assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
         assert not original.exists() and saved.read_bytes() == b"continued"
+        assert aside.read_bytes() == b"previous"
+
+    def test_archive_does_not_replace_a_file_created_during_copy(self):
+        self.candidate("run", "sid", agent="claude")
+        original = self.home_claude / "projects" / "project" / "sid.jsonl"
+        saved = self.home_claude / "ccx-archive" / "project" / original.name
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b"live")
+        copy = shutil.copy2
+
+        def race(src, dst, **kwargs):
+            result = copy(src, dst, **kwargs)
+            saved.write_bytes(b"separate archive")
+            return result
+
+        with across_volumes(original), mock.patch.object(shutil, "copy2", race):
+            result = archive.archive(self.p, ["run"], apply=True)
+        assert result["failed"] and not archive.archived_ids(self.p)
+        assert original.read_bytes() == b"live" and saved.read_bytes() == b"separate archive"
+
+    def test_archive_retries_only_the_source_removal_when_the_copy_already_matches(self):
+        self.candidate("run", "sid", agent="claude")
+        original = self.home_claude / "projects" / "project" / "sid.jsonl"
+        saved = self.home_claude / "ccx-archive" / "project" / original.name
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b"complete")
+        unlink = os.unlink
+
+        def locked(path, **kwargs):
+            if Path(path).parent == original.parent:
+                raise PermissionError("source locked")
+            return unlink(path, **kwargs)
+
+        with across_volumes(original), mock.patch.object(os, "unlink", locked):
+            assert archive.archive(self.p, ["run"], apply=True)["failed"]
+        assert not archive.archived_ids(self.p)
+        assert original.read_bytes() == saved.read_bytes() == b"complete"
+        with across_volumes(original), mock.patch.object(shutil, "copy2", side_effect=AssertionError("already copied")):
+            assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
+        assert not original.exists() and saved.read_bytes() == b"complete"
 
     def test_continued_after_a_failed_unarchive_is_archived_again(self):
         """unarchive also fails when the person already brought the session back in Codex."""
