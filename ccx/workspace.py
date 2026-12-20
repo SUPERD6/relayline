@@ -2643,7 +2643,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             except OSError as exc:
                 if not check_recovery and not isinstance(exc, (FileExistsError, NotADirectoryError)):
                     raise
-                move_errors[rel] = f"{rel}: {type(exc).__name__}"
+                code = getattr(exc, "winerror", None)
+                detail = f" [WinError {code}]" if code is not None else ""
+                move_errors[rel] = f"{rel}: {type(exc).__name__}{detail}"
                 not_moved.append(rel)
                 continue
             moved.append(rel)
