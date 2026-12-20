@@ -214,10 +214,18 @@ def test_refused_child_does_not_report_background_success(page):
     queue.set_budget(root, 8)
     r = preview(srv, ["ccx", "q", "--cwd", str(root), "resume"])
     queue.update(root, "q1", brief="changed")
+    gid, = rows(srv)
     out = confirm(srv, r)[1]
-    assert not out["ok"] and not out["started"] and out["reason"] == "changed"
+    if out.get("pending"):
+        assert out["started"] and out["confirmed"] is False
+        assert out.get("grant_state") not in ("done", "refused")
+        wait_until(lambda: rows(srv)[gid]["state"] in ("refused", "done", "unknown"))
+    else:
+        assert not out["ok"] and not out["started"] and out["reason"] == "changed"
     log = Path(out["log"])
     wait_until(lambda: '"delegated"' in log.read_text(encoding="utf-8"))
+    final = rows(srv)[gid]
+    assert (final["state"], final.get("why")) == ("refused", "changed"), final
     assert queue.load(root)["items"]["q1"]["status"] == "todo"
     assert not (root.parent / "calls").exists()
 
@@ -831,3 +839,105 @@ def test_protected_chat_reports_its_grant_lifetime(page, monkeypatch):
     assert srv.chats[r["nonce"]]["until"] == r["expires"]
     config.set_setting(srv.p, "ui.agent_friendly", "off")
     assert post(srv, "/api/chat/prepare", {"text": "inspect alpha"})[1]["ttl_s"] == ui.CHAT_TTL_S
+
+
+@pytest.mark.parametrize("route,kind", [("act", "verify"), ("chat", "spend")])
+def test_verifier_setup_error_keeps_copy_and_refusal(page, route, kind):
+    srv, _, check = page
+    r = preview(srv) if route == "act" else post(srv, "/api/chat/prepare", {"text": "inspect alpha"})[1]
+    with mock.patch.object(personcheck, "verifier", side_effect=OSError("private details")), \
+            mock.patch.object(ui, "execute_chat" if route == "chat" else "execute") as execute:
+        code, out = confirm(srv, r, route)
+        assert code == 403 and out["error"] == "person_check_unavailable"
+        if route == "act":
+            assert out["copy"] == "ccx verify one --ok 1"
+        else:
+            assert out["copy"].startswith("ccx run") and "inspect alpha" in out["copy"]
+        assert "private details" not in str(out) and "--grant" not in out["copy"]
+        assert confirm(srv, r, route)[0] == 409
+        execute.assert_not_called()
+    event, = [row for row in ledger.rows(srv.p) if row["type"] == "person_check_refused"]
+    assert (event["route"], event["kind"], event["why"]) == (f"/api/{route}/run", kind, out["why"])
+    assert not check.calls and not srv.prompts.retry_at
+
+
+def test_undo_preview_includes_the_index_changes(undo_page):
+    srv, _, plan = undo_page
+    # Both a moved file and another spelling of a restored file can leave the index.
+    plan.update(unstage=["new", "FILE-0"], aliases={"FILE-0": "file-0"})
+    code, out = post(srv, "/api/act/prepare", {})
+    assert code == 200, out
+    assert out["undo"].get("unstage") == out["target"]["preview"]["unstage"] == ["new", "FILE-0"]
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_browser_undo_lists_index_changes_before_confirmation(undo_page, tmp_path, lang):
+    srv, check, plan = undo_page
+    plan.update(restore=["file-0"], unstage=["new", "FILE-0"], aliases={"FILE-0": "file-0"})
+    config.set_setting(srv.p, "ui.lang", lang)
+    table = agent_words()[lang]
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "undo")
+    try:
+        browser.call("Page.navigate", {"url": srv.url})
+        label = json.dumps(table["b_undo"])
+        undo = f"[...tasks.querySelectorAll('button')].find(b => b.textContent.includes({label}))"
+        browser.wait_for(f"!!{undo} && !refresh.disabled")
+        browser.evaluate(f"{undo}.click()")
+        browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
+        groups = browser.evaluate("[...preview.querySelectorAll('p')].map(p => p.innerText)")
+        assert table["undo_aside"] + "\nnew" in groups
+        assert any(text.endswith("\nnew\nFILE-0") for text in groups), groups
+        assert table["af_undo_unstage"] + "\nnew\nFILE-0" in groups
+        assert not check.calls
+    finally:
+        browser.close()
+
+
+def test_chat_cancel_does_not_start_or_post(page):
+    srv, root, check = page
+    check.answer = "cancelled"
+    r = post(srv, "/api/chat/prepare", {"text": "inspect alpha"})[1]
+    with mock.patch.object(ui, "execute_chat") as execute:
+        code, out = confirm(srv, r, "chat")
+        assert code == 403 and out["error"] == "not_verified"
+        assert confirm(srv, r, "chat")[0] == 409
+        execute.assert_not_called()
+    row, = rows(srv).values()
+    assert (row["state"], row["answer"]) == ("refused", "cancelled")
+    assert check.calls == [r["summary"]] and not ui.board.entries(root)
+
+
+def test_chat_role_change_in_the_prompt_requires_another_preview(page):
+    srv, root, check = page
+    daily_role(root, '[roles.defaults.build]\nmode="read"\n')
+    r = post(srv, "/api/chat/prepare", {"role": "build", "task": "Read parser"})[1]
+
+    def change_role():
+        daily_role(root, '[roles.defaults.build]\nmode="write"\n')
+        return grants.VERIFIED
+
+    check.answer = change_role
+    with mock.patch.object(ui, "execute_chat") as execute:
+        code, out = confirm(srv, r, "chat")
+        assert code == 200 and not out["ok"] and out["reason"] == "changed"
+        assert confirm(srv, r, "chat")[0] == 409
+        execute.assert_not_called()
+    assert check.calls == [r["summary"]] and not ui.board.entries(root)
+
+
+def test_chat_confirmation_binds_one_of_two_commands(page):
+    srv, _, check = page
+    first = post(srv, "/api/chat/prepare", {"text": "inspect alpha"})[1]
+    gid, = rows(srv)
+    other = post(srv, "/api/chat/prepare", {"text": "inspect beta"})[1]
+    other_gid, = rows(srv).keys() - {gid}
+    with mock.patch.object(ui, "execute_chat", return_value={"ok": False, "exit": 2}) as execute:
+        code, out = post(srv, "/api/chat/run", {"nonce": first["nonce"], "grant": other_gid, "argv": other["argv"]})
+    assert code == 200 and not out["ok"] and out["reason"] == "not_executed"
+    assert check.calls == [first["summary"]]
+    execute.assert_called_once()
+    assert execute.call_args.args[1] == ["ccx", "run", "--grant", gid, *first["argv"][2:]]
+    assert rows(srv)[other_gid]["state"] == "drafted"
+    with pytest.raises(grants.Refused, match="mismatch"):
+        grant_actions.guard(srv.p).peek(gid, expect=grant_actions.op_for(srv.p, other["argv"]))
