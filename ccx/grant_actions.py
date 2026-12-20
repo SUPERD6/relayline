@@ -234,6 +234,14 @@ def merge_change(p, root, it, pin, *, check_source=False):
     return None
 
 
+def _dialog_fields(parts):
+    """Escape literal separators, backslashes and controls before measuring the dialog."""
+    def field(value):
+        return "".join(json.dumps(c)[1:-1] if c in "\\·" or not c.isprintable() else c for c in str(value))
+
+    return " · ".join(map(field, parts))
+
+
 def _describe(op, target, *, ready_count=None, interrupted_count=0):
     """Keep the action, scope and cost ahead of free text. The page shows the complete list."""
     cmd, project, args = op["executor"], op["project"], op["payload"]
@@ -295,7 +303,7 @@ def _describe(op, target, *, ready_count=None, interrupted_count=0):
     def fits(extra):
         # A long brief can make _dialog trim at 450 units. Keep omission notices before that point.
         limit = 900 if cmd in ("run", "resume") else 996
-        return len(" · ".join(parts + extra).encode("utf-16-le")) <= limit
+        return len(_dialog_fields(parts + extra).encode("utf-16-le")) <= limit
 
     order = list(target.get("order", pieces))
     writes = sum(pieces[i].get("mode") == "write" for i in order)
@@ -322,7 +330,7 @@ def _describe(op, target, *, ready_count=None, interrupted_count=0):
         writes -= item.get("mode") == "write"
     if cmd in ("run", "resume"):
         parts.append(args["brief_file"]["path"] if args.get("brief_file") else " ".join(args["brief"]))
-    return " · ".join(str(part).replace("·", "•") for part in parts)
+    return _dialog_fields(parts)
 
 
 def guard(p, *, preview=None, undo_hash=None) -> grants.Guard:

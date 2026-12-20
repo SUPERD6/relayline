@@ -184,11 +184,19 @@
   document.addEventListener("input", resetPreview);
   document.addEventListener("change", resetPreview);
 
+  // Keep a literal escape sequence distinct from a control character in a name.
+  function displayField(value) {
+    const text = String(value);
+    if (!/["\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]|^\s|\s$/u.test(text)) return text;
+    return JSON.stringify(text).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c =>
+      c.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
+  }
+
   function grantPreview(box, r) {
     const target = r.target;
     add(box, "strong", t("af_match", {hash: r.fingerprint}));
     add(box, "p", r.summary);
-    add(box, "p", r.project);
+    add(box, "p", displayField(r.project));
     if (!r.spends) add(box, "p", t("af_no_agent"));
     if (target.mode) add(box, "p", t("af_mode", {mode: target.mode}));
     if (r.effective_defaults) add(box, "p", t("af_defaults") + " " + JSON.stringify(r.effective_defaults));
@@ -197,13 +205,17 @@
     }
     if (r.ready_count != null) add(box, "p", t("af_ready_count", {count: r.ready_count}));
     if (r.interrupted_count) add(box, "p", t("af_interrupted", {count: r.interrupted_count}));
-    if (target.branch) add(box, "p", [target.branch, target.tip].join(" · "));
+    if (target.branch) {
+      add(box, "p", displayField(target.branch));
+      if (target.tip) add(box, "p", target.tip);
+    }
     if (target.pieces) {
       const list = add(box, "ul");
       for (const id of target.order || Object.keys(target.pieces)) {
         const p = target.pieces[id];
         const fields = [id, p.title, p.mode, p.to, p.branch, p.head, p.check_says || p.check].filter(Boolean);
-        add(list, "li", fields.map(field => String(field).replaceAll("·", "•")).join(" · "));
+        const item = add(list, "li");
+        for (const field of fields) add(item, "div", displayField(field));
       }
     }
     add(box, "p", t("af_expires", {time: new Date(r.expires * 1000).toLocaleTimeString(lang)}));
@@ -227,7 +239,12 @@
     if (r.undo) {
       for (const [key, title] of [["restore", "undo_restore"], ["move_aside", "undo_aside"],
                                   ["unstage", "af_undo_unstage"]]) {
-        if (r.undo[key]?.length) add(box, "p", t(title) + "\n" + r.undo[key].join("\n"));
+        if (!r.undo[key]?.length) continue;
+        const group = add(box, "p", t(title));
+        for (const path of r.undo[key]) {
+          group.append("\n");
+          add(group, "span", displayField(path));
+        }
       }
       if (r.undo.chain_from) add(box, "p", t("undo_chain", {r: r.undo.chain_from}));
     }
