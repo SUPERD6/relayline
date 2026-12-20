@@ -118,6 +118,19 @@ class TestConcurrentDecision(RejectEnv):
         self.assertIs(self.rec(self.item(i)["run"])["verdict"]["ok"], False)
         self.assertFalse(self.item(i).get("merged"))
 
+    def test_same_delivery_yes_still_requires_accepted_dependencies(self):
+        a = self.piece("base", {"a": "a"})
+        b = self.piece("dependent", {"b": "b"}, deps=[a])
+
+        def reverse_dependency():
+            self.q("done", b, "--ok", "1")
+            self.reject(a)
+
+        out, heads = self.during([a, b], 2, reverse_dependency)
+        self.assertEqual([r["id"] for r in out["rolled_back"]], [b])
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), heads[0])
+        self.assertIs(self.rec(self.item(a)["run"])["verdict"]["ok"], False)
+
     def test_project_folder_accept_keeps_a_concurrent_no(self):
         i = self.piece("local", {}, status="unverified")
         wq.update(self.work, i, worktree=None, branch=None)
@@ -299,6 +312,16 @@ class TestConcurrentDecision(RejectEnv):
         self.assertNotIn("verdict", self.rec(first))
         self.assertIs(self.rec(rejected)["verdict"]["ok"], False)
         self.assertIs(self.rec(fixed)["verdict"]["ok"], False)
+
+    def test_same_delivery_yes_for_repair_keeps_earlier_no(self):
+        i, first, rejected, fixed = self.repaired_after_unlogged_rejection()
+        no = self.rec(rejected)
+        out, _ = self.during([i], 1, lambda: self.q("done", i, "--ok", "1", "--note", "repair only"), expected=0)
+        self.assertEqual([r["id"] for r in out["accepted"]], [i])
+        self.assertEqual(self.item(i)["verdict_run"], fixed)
+        self.assertEqual(self.rec(fixed)["verdict"]["note"], "repair only")
+        self.assertEqual(self.rec(rejected), no)
+        self.assertNotIn("verdict", self.rec(first))
 
     def done(self, i, ok):
         return cli.main(["q", "done", i, "--ok", str(ok), "--cwd", str(self.work)])
@@ -735,7 +758,7 @@ class TestConcurrentDecision(RejectEnv):
         rid = self.item(b)["run"]
         verify, attempts, rejected = verdicts.verify_locked, [], []
         records = set(self.p.runs.glob("*/run.json"))
-        calls = self.calls()
+        before = len(self.calls())
 
         def pause(p, run_id, *args, **kwargs):
             if run_id == rid:
@@ -757,7 +780,8 @@ class TestConcurrentDecision(RejectEnv):
         self.assertEqual(attempt.returncode, 3, attempt.stdout + attempt.stderr)
         self.assertIn("retry", attempt.stdout.lower())
         self.assertEqual(set(self.p.runs.glob("*/run.json")), records)
-        self.assertEqual(self.calls(), calls)
+        # Preparation can probe the fake CLI's version. No task may reach it.
+        self.assertFalse(any(c.get("prompt") for c in self.calls()[before:]))
         self.assertIs(self.item(b)["verdict"], True)
         child = self.j("resume", first, "repair", "--review", "off")["run_id"]
         self.assertEqual(self.rec(child)["resumed_from"], first)
