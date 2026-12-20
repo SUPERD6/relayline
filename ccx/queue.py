@@ -18,13 +18,14 @@ them starts or lands until the verdict is changed or a newer run of the piece pa
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import threading
 import time
 import uuid
 from contextlib import contextmanager
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal, ROUND_DOWN, localcontext
 from pathlib import Path
 
 MAX_DEPTH = 3
@@ -797,10 +798,18 @@ def add_split(root: Path, parent: dict, pieces: list[dict]) -> list[str]:
     ids: list[str] = []
     share = None
     if parent.get("budget_usd") is not None:       # each part gets an equal share of what the parent has left
-        left = Decimal(str(parent["budget_usd"])) - Decimal(str(parent.get("cost_usd") or 0))
-        # Rounding every share up to six places could give the children more than the balance.
-        per_part = max(Decimal(0), left) / max(1, len(pieces))
-        share = float(per_part.quantize(Decimal("0.000001"), rounding=ROUND_DOWN) if per_part.is_finite() else per_part)
+        budget = Decimal(str(parent["budget_usd"]))
+        with localcontext() as ctx:
+            # Keep space for the integer digits plus six decimal places, including large finite budgets.
+            ctx.prec = max(ctx.prec, budget.adjusted() + 8)
+            ctx.rounding = ROUND_DOWN
+            left = budget - Decimal(str(parent.get("cost_usd") or 0))
+            per_part = max(Decimal(0), left) / max(1, len(pieces))
+            cap = per_part.quantize(Decimal("0.000001")) if per_part.is_finite() else per_part
+            share = float(cap)
+            # The queue stores JSON numbers. Conversion to float can round a large share back up.
+            if Decimal(str(share)) > cap:
+                share = math.nextafter(share, 0.0)
     for p in pieces:
         deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
         it = add(root, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
