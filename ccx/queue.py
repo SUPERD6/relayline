@@ -271,11 +271,14 @@ def load(root: Path) -> dict:
 
 
 def _events(lines):
-    for line in lines:
+    for number, line in enumerate(lines, 1):
         try:
-            yield json.loads(line)
+            event = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(event, dict):
+            raise ValueError(f"check queue.jsonl line {number}: expected an event object")
+        yield event
 
 
 def from_events(root: Path, events) -> dict:

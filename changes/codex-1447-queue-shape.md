@@ -1,0 +1,1 @@
+- When a queue record is a JSON array, scalar or null, report the line number without printing the record or a Python traceback (#1447).
