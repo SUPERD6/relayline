@@ -43,7 +43,11 @@ class Prompts:
         try:
             if time.monotonic() < self.retry_at:
                 raise grants.Refused("verification_cooldown")
-            verifier = personcheck.verifier()
+            try:
+                verifier = personcheck.verifier()
+            except OSError as exc:
+                # Setup failed before a prompt. Keep ledger and prompt failures on their own paths.
+                raise grants.Refused("person_check_unavailable") from exc
             if verifier is None:
                 raise grants.Refused("person_check_unavailable")
 

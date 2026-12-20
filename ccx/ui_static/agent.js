@@ -208,7 +208,8 @@
     if (!r.nonce) throw Error(t("af_error"));
     if (r.spends) add(box, "p", t("af_cost"));
     if (r.undo) {
-      for (const [key, title] of [["restore", "undo_restore"], ["move_aside", "undo_aside"]]) {
+      for (const [key, title] of [["restore", "undo_restore"], ["move_aside", "undo_aside"],
+                                  ["unstage", "af_undo_unstage"]]) {
         if (r.undo[key]?.length) add(box, "p", t(title) + "\n" + r.undo[key].join("\n"));
       }
       if (r.undo.chain_from) add(box, "p", t("undo_chain", {r: r.undo.chain_from}));

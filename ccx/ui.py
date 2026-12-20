@@ -778,7 +778,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
                           f"be told), because the run changed a .gitignore ({', '.join(ignored[:5])}{more}). "
                           f"`ccx undo {run_id}` in a terminal lists everything first")
     only_index = [x for x in dry.get("unstage") or [] if x not in dry["move_aside"] and x not in (dry.get("aliases") or {})]
-    if only_index:                            # #896: the confirm box lists files put back or moved, not these
+    if only_index:                            # #896: index-only changes still require a terminal
         raise LookupError(f"undo would also take files out of the git index that it neither puts back nor moves "
                           f"({', '.join(only_index[:5])}). `ccx undo {run_id}` in a terminal lists everything first")
     card = judge(p, run_id)
@@ -3606,7 +3606,7 @@ class UI:
         details = self._save_preview("act", job, enabled == "verify")
         if "undo_hash" in job:
             plan = details["target"]["preview"]
-            extra["undo"] = {key: plan.get(key) for key in ("restore", "move_aside", "chain_from")}
+            extra["undo"] = {key: plan.get(key) for key in ("restore", "move_aside", "unstage", "chain_from")}
         return {"cmd": cmd, "spends": b["spends"], **extra, **details}
 
     def run_prepared(self, nonce: str) -> dict:
