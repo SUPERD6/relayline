@@ -151,7 +151,8 @@ def checkout(tmp_path, monkeypatch):
     return repo
 
 
-def test_staging_a_rewritten_untracked_file_does_not_erase_its_writer(checkout, tmp_path, monkeypatch):
+@pytest.mark.parametrize("also_writes", [False, True])
+def test_staging_a_rewritten_untracked_file_does_not_erase_its_writer(checkout, tmp_path, monkeypatch, also_writes):
     part = checkout / "part.py"
     part.write_bytes(b"y = 0\n")
     os.utime(part, (1000000000, 1000000000))
@@ -166,13 +167,17 @@ def test_staging_a_rewritten_untracked_file_does_not_erase_its_writer(checkout, 
         "if prompt and '[ccx review' not in prompt:\n"
         "    import subprocess\n"
         "    subprocess.run(['git', 'add', '--', 'part.py'], check=True)\n"
-        "    os.environ['FAKE_WRITE'] = 'a.py=x = 2\\n'\n"))
+        f"    if {also_writes!r}: os.environ['FAKE_WRITE'] = 'a.py=x = 2\\n'\n"))
     rec = delegate.run(Request(to="codex", brief="change x and y", cwd=checkout, caller="user",
                                escalate=False, review="on"), paths())
     assert [a["agent"] for a in rec["attempts"]] == ["codex", "claude"]
     assert git(checkout, "show", ":part.py") == "y = 1" and part.stat().st_mtime == 1000000000
-    assert rec["review"]["verdict"] == "pass" and rec["review"].get("independent") is False
-    assert all(a.get("contributed") is not False for a in rec["attempts"])
+    assert rec["review"]["verdict"] == "pass"
+    assert rec["attempts"][0].get("contributed") is not False
+    if also_writes:
+        assert rec["attempts"][1].get("contributed") is not False and rec["review"].get("independent") is False
+    else:  # the second vendor only staged the first one's content
+        assert rec["review"]["by"].startswith("claude:") and "independent" not in rec["review"]
 
 
 @pytest.mark.parametrize("second_writes", [True, False])
@@ -249,6 +254,17 @@ def test_inflight_attempt_does_not_hide_known_writers():
     review.inherit_writers(paths(), rec, prev, {"chain_from": "first"})
     assert rec["writer_history_incomplete"] is True
     assert set(rec["prior_writers"]) == {"claude", "codex"}
+
+
+@pytest.mark.parametrize("untracked", [[], ["part.py"]])
+def test_old_zero_contribution_requires_a_content_baseline(untracked):
+    # Before attempts carried vendors, an earlier writer could be cleared by an mtime comparison alone.
+    prev = {"run_id": "old", "attempts": [{"agent": "codex", "started_at": 1, "contributed": False},
+                                         {"agent": "claude", "started_at": 2}]}
+    rec = {}
+    review.inherit_writers(paths(), rec, prev, {"chain_from": "old", "untracked": untracked})
+    assert rec["prior_writers"] == (["claude", "codex"] if untracked else ["claude"])
+    assert not rec.get("writer_history_incomplete")
 
 
 def test_recovery_keeps_the_vendor_of_the_interrupted_provider(tmp_path):
