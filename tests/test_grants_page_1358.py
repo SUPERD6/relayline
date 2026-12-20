@@ -301,7 +301,7 @@ def test_off_stays_two_clicks_and_old_nonces_cannot_upgrade(page):
     old = preview(srv)
     config.set_setting(srv.p, "ui.agent_friendly", "on")
     code, reply = confirm(srv, old)
-    assert code == 409 and "preview again" in reply["error"] and "copy" not in reply
+    assert code == 403 and reply["error"] == "person_check_unavailable" and "copy" not in reply
     assert confirm(srv, old)[0] == 409
     assert not check.calls and not rows(srv)
 
@@ -1206,7 +1206,7 @@ def test_last_preview_slot_is_reserved_before_drafting(page, monkeypatch, chat):
                 else srv.prepare({}, preview=True))
 
     with mock.patch.object(ui_grants, "draft", side_effect=ValueError("bad draft")):
-        with pytest.raises(ui._PersonCheckRefused):
+        with pytest.raises(LookupError, match="^preview unavailable: preview again$"):
             prepare()  # A failed draft must release the slot.
 
     draft = ui_grants.draft

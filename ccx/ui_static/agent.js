@@ -49,7 +49,10 @@
   }
   function failed(err) {
     if (err.unknown) return receipt(t("af_outcome_unknown"), true);
-    if (err.denied) return receipt(t("af_refused") + " " + err.message, true);
+    if (err.denied) {
+      $("preview").replaceChildren();
+      return receipt(t("af_refused") + " " + err.message, true);
+    }
     if (err.refusal) {
       $("preview").replaceChildren();
       add($("preview"), "p", err.message);

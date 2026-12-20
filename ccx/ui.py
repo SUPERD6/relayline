@@ -3582,7 +3582,11 @@ class UI:
             if job.get("source_op") not in CHAT_COPY_COMMANDS:  # review expands to run with a generated file
                 return None
             self._check_chat_role(job)
-        # A classic undo preview may truncate paths and omit index changes.
+        # A button prepared outside protected mode has no bound queue, run or worktree snapshot.
+        if not chat and not job.get("gid"):
+            if argv[1] == "verify":
+                return None  # Preserve the original refusal for an old verdict, without a command.
+            raise LookupError("preview unavailable: preview again")
         if argv[1] == "undo" and "undo_hash" not in job:
             raise LookupError("preview unavailable: preview again")
         try:
@@ -3594,7 +3598,7 @@ class UI:
         if not current:
             raise LookupError("content changed: preview again")
         copy = self._chat_copy(job["root"], argv) if chat else _manual_command(argv)
-        # Draft failures have no deadline yet. A recheck or verifier startup can outlast a saved preview.
+        # A recheck or verifier startup can outlast a saved preview.
         if "until" in job and job["until"] <= time.time():
             if chat:
                 return None
@@ -3613,18 +3617,21 @@ class UI:
                     exc.body["copy"] = copy
             raise
 
-    def _draft(self, kind, job, ttl):
-        argv, undo_hash = job["argv"], job.get("undo_hash")
+    def _draft(self, job, ttl):
+        from .grant_dispatch import BatchNotReady
+        argv = job["argv"]
         try:
-            return ui_grants.draft(self.p, argv, ttl, undo_hash=undo_hash)
-        except (grants.Refused, OSError, ValueError, LookupError) as exc:
-            if isinstance(exc, grants.Refused) and exc.code == "changed":
-                raise LookupError(f"{exc.info.get('detail', 'content changed')}: preview again") from exc
-            if undo_hash is not None or isinstance(exc, grants.Refused):
-                # A dry run alone cannot establish the index and snapshot bound by the undo grant.
-                raise LookupError("preview unavailable: preview again") from exc
-            copy = self._prepared_copy(job, chat=kind == "chat")
-            raise _PersonCheckRefused(person_kind(argv), str(exc), copy) from exc
+            return ui_grants.draft(self.p, argv, ttl, undo_hash=job.get("undo_hash"))
+        except BatchNotReady as exc:
+            # An ineligible queue has explicit guidance, before a draft is made.
+            raise _PersonCheckRefused(person_kind(argv), str(exc), _manual_command(argv)) from exc
+        except grants.Refused as exc:
+            if exc.code == "changed":
+                raise LookupError("content changed: preview again") from exc
+            raise LookupError("preview unavailable: preview again") from exc
+        except Exception as exc:
+            # A failed draft may be incomplete. Never expose storage details or an unchecked command.
+            raise LookupError("preview unavailable: preview again") from exc
 
     def _save_preview(self, kind, job, verify):
         """Reserve capacity before drafting. Neither git nor ledger I/O holds the dashboard lock."""
@@ -3640,7 +3647,7 @@ class UI:
             self.preparing[kind] += 1
         nonce = None
         try:
-            grant, details = self._draft(kind, job, ttl) if verify else ({}, {})
+            grant, details = self._draft(job, ttl) if verify else ({}, {})
             job.update(gid=grant["id"] if verify else None, until=details.get("expires", time.time() + ttl))
             if verify:
                 job["grant_hash"] = grant["hash"]
@@ -3783,7 +3790,7 @@ class UI:
                     _chat_words_argv(words, root, self.reader))
             role_preview = self.role_preview(root, argv)
         verify = gate == "verify" and not self.demo
-        if verify and argv[1] != "run":
+        if verify and (argv[1] != "run" or argv[-1] == "-" or not argv[-1].strip()):
             raise _PersonCheckRefused("spend", "copy_only", None)
         job = {"argv": argv, "root": root, "source_op": source_op,
                **({"role_preview": role_preview} if role_preview else {})}

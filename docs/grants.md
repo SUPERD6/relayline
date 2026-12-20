@@ -154,7 +154,9 @@ The server checks each request, including direct API calls and confirmations fro
 If the verifier is unavailable or fails to load at confirmation, or the server cannot check its availability,
 the confirmation code expires immediately. Before offering a protected button or chat command to copy, the
 server rechecks the saved draft against the current action and its contents. Chat also rechecks the role and
-template, even after a mode switch. If content changes during preview or the server cannot confirm a match,
+template, even after a mode switch. Buttons prepared outside protected mode need a fresh preview once
+protection is enabled. An earlier verdict still returns HTTP 403 without a command.
+If saving the draft fails, content changes or the server cannot confirm a match,
 the page clears the command and requests a new preview (HTTP 409). Otherwise an unavailable person check
 returns HTTP 403. The page omits commands whose arguments cannot be quoted faithfully.
 The server records `person_check_refused` in `ledger.jsonl` with the route, action kind, reason and time.

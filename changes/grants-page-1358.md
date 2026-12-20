@@ -3,9 +3,10 @@
   move aside or unstage and rechecks the plan. Chat requires a matching role and template before the prompt
   and again before approval. Before offering a protected command to copy, the page rechecks the draft and
   the full undo plan or chat role and template where applicable. Changed or unverifiable previews require
-  a new preview. Manual chat commands are limited to `run`, `discuss` and `say` with the selected project,
-  validated arguments and no UI confirmation. The page distinguishes verification errors
-  from a failed identity check and its retry delay. A failed status probe leaves the page in copy-only mode.
+  a new preview, including buttons prepared before protection was enabled. Failed draft writes and refused
+  confirmations leave no stale command on the page. Manual chat commands are limited to `run`, `discuss` and `say`
+  with the selected project, validated arguments and no UI confirmation. The page distinguishes verification
+  errors from a failed identity check and its retry delay. A failed status probe leaves the page in copy-only mode.
   If a probe or verifier startup fails during confirmation, the page records the refusal and invalidates
   the confirmation code. Expired chat previews and missing project directories disable copying.
   Previews reserve space before drafting and report the grant's lifetime. This build has no verifier and stays copy-only (#1358).
