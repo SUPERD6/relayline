@@ -281,12 +281,23 @@ def load(root: Path) -> dict:
     return from_events(root, _events(lines))
 
 
-def _events(lines):
-    for line in lines:
-        try:
-            yield json.loads(line)
-        except ValueError:
+def _events(lines, *, skip_damaged=True):
+    # read_text normalizes CR/LF. Other splitlines() boundaries can be part of a JSON string.
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
             continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            if skip_damaged:
+                continue
+            raise
+        except (ValueError, RecursionError):
+            # Integer and nesting limits can stop the decoder even on a complete record.
+            raise ValueError(f"check queue.jsonl line {number}: cannot decode event object") from None
+        if not isinstance(event, dict):
+            raise ValueError(f"check queue.jsonl line {number}: expected an event object")
+        yield event
 
 
 def from_events(root: Path, events) -> dict:
@@ -381,7 +392,7 @@ def current_budget(root: Path) -> float | None:
     except FileNotFoundError:
         lines = []
     try:
-        return from_events(root, (json.loads(line) for line in lines if line.strip()))["budget_usd"]
+        return from_events(root, _events(lines, skip_damaged=False))["budget_usd"]
     except (AttributeError, TypeError, KeyError) as exc:
         raise ValueError("cannot read the queue budget") from exc
 
