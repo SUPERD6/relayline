@@ -292,6 +292,24 @@ def test_unavailable_and_invalid_batch_are_copy_only(page):
     assert not check.calls and not ledger.load_run(srv.p, "one").get("verdict")
 
 
+@pytest.mark.parametrize("kind", ["act", "chat"])
+def test_ineligible_preview_records_a_refusal_without_command_data(page, kind):
+    srv, root, check = page
+    route = f"/api/{kind}/prepare"
+    if kind == "act":
+        argv = ["ccx", "q", "--cwd", str(root), "resume"]
+        with mock.patch.object(srv, "find_button", return_value=ui._btn("b", argv)):
+            code, out = post(srv, route, {})
+        assert "q budget" in out["why"] and out["copy"]
+    else:
+        code, out = post(srv, route, {"text": "ccx run -- -"})
+        assert out["why"] == "copy_only" and "copy" not in out
+    assert code == 403 and "nonce" not in out and not rows(srv) and not check.calls
+    event, = [row for row in ledger.rows(srv.p) if row["type"] == "person_check_refused"]
+    assert (event["route"], event["kind"], event["why"]) == (route, "spend", out["why"])
+    assert not (event.keys() & {"argv", "cmd", "text", "copy", "task"}) and str(root) not in str(event)
+
+
 def test_off_stays_two_clicks_and_old_nonces_cannot_upgrade(page):
     srv, _, check = page
     config.set_setting(srv.p, "ui.agent_friendly", "off")
@@ -1318,6 +1336,33 @@ def test_browser_undo_lists_index_changes_before_confirmation(undo_page, tmp_pat
         assert table["af_changed"] in browser.evaluate("receipt.innerText")
         assert not browser.evaluate("preview.querySelector('pre') !== null")
         assert not check.calls
+    finally:
+        browser.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_browser_index_only_conflict_removes_the_old_command(undo_page, tmp_path, lang):
+    srv, check, plan = undo_page
+    config.set_setting(srv.p, "ui.lang", lang)
+    label = json.dumps(agent_words()[lang]["b_undo"])
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "conflict")
+    try:
+        browser.call("Page.navigate", {"url": srv.url})
+        undo = f"[...tasks.querySelectorAll('button')].find(b => b.textContent.includes({label}))"
+        browser.wait_for(f"!!{undo} && !refresh.disabled")
+        browser.evaluate(f"{undo}.click()")
+        browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
+        assert "--apply" in browser.evaluate("preview.querySelector('pre').textContent")
+        plan["unstage"] = ["new", "staged-only"]
+        with mock.patch.object(ui, "execute") as execute:
+            browser.evaluate("preview.querySelector('button').click()")
+            browser.wait_for("!refresh.disabled && !preview.querySelector('button')")
+            execute.assert_not_called()
+        assert check.available and not check.calls
+        assert browser.evaluate("receipt.classList.contains('error')")
+        assert not browser.evaluate("!!preview.querySelector('pre')")
+        assert "--apply" not in browser.evaluate("preview.innerText + receipt.innerText")
     finally:
         browser.close()
 
