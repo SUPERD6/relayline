@@ -331,6 +331,47 @@ class TestConcurrentDecision(RejectEnv):
         self.assertNotIn("verdict", self.rec(fixed))
         self.assertEqual([r["id"] for r in self.accept(i)["accepted"]], [i])
 
+    def test_an_unbooked_missing_link_cannot_redirect_a_verdict(self):
+        i = self.piece("base", {"a": "a"})
+        first = self.item(i)["run"]
+        rejected = self.redo(first, "20990101-000000-redo")
+        verdicts.verify(self.p, rejected, False)
+        fixed = self.redo(rejected, "20990101-000001-fixed")
+        # Neither resume has a run row. The repair still names its unreadable parent.
+        path = self.p.runs / rejected / "run.json"
+        hidden = path.rename(path.with_name("unavailable.json"))
+        before = self.item(i)
+        self.assertNotEqual(self.done(i, 1), 0)
+        self.assertEqual(self.item(i), before)
+        self.assertNotIn("verdict", self.rec(first))
+        hidden.rename(path)
+        self.assertEqual(self.done(i, 1), 0)
+        self.assertIs(self.rec(rejected)["verdict"]["ok"], False)
+        self.assertIs(self.rec(fixed)["verdict"]["ok"], True)
+
+    def test_a_repair_cannot_borrow_the_original_check_on_a_failed_read(self):
+        i = self.piece("base", {"a": "a"})
+        first = self.item(i)["run"]
+        rejected = self.redo(first, "20990101-000000-redo")
+        verdicts.verify(self.p, rejected, False)
+        fixed = self.redo(rejected, "20990101-000001-fixed", check=None)
+        read, missed = accept._rec, []
+
+        def once(p, run):
+            if run == fixed and not missed:
+                missed.append(run)
+                return None
+            return read(p, run)
+
+        with mock.patch.object(accept, "_rec", once):
+            out, code = accept.accept(self.p, load_config(self.p), self.work, [i])
+        self.assertEqual(missed, [fixed])
+        self.assertEqual(code, 2, out)
+        self.assertFalse((self.work / "a").exists())
+        self.assertNotIn("verdict", self.rec(fixed))
+        self.assertIs(self.rec(rejected)["verdict"]["ok"], False)
+        self.assertIn("not verified", self.accept(i, code=2)["refused"][0]["why"])
+
     def test_manual_no_cannot_move_dependency_approval_to_a_passing_redo(self):
         a = self.piece("base", {"a": "a"})
         first = self.item(a)["run"]
