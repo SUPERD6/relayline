@@ -229,9 +229,13 @@ ccx ask "问题"                       # 让另一个模型快速给个第二意
 ccx archive                         # 预览待归档的子会话。默认在结果确定时自动归档。
                                     # sessions.archive = after_run | hours | off
 ccx archive --apply                 # 执行归档，或重试归档失败的会话
-ccx archive --restore <run>         # 恢复会话，或重试恢复失败的会话。Claude 会话文件冲突时保留两份文件。
-                                    # 核对原路径的文件并将它移到别处后再重试。
-                                    # 如果 DSH 的 workspace.json 暂时缺失，等文件恢复后再重试。
+ccx archive --restore <run>         # 恢复这次运行中仍在归档的会话。续跑时只取回正在继续的那个会话。
+                                    # Claude 会话文件冲突时保留两份。核对后把原路径的文件移到别处，再重试 --restore。
+                                    # 如果原路径已有相同内容，ccx 会在 ccx-archive 中保留独立的 .bak 文件并显示路径。
+                                    # 后续归档不会覆盖这份备份。正常恢复后不会留下额外备份。
+                                    # 如果回退失败，先核对提示中的路径，移开冲突文件，把 .bak 放回归档路径后再重试。
+                                    # DSH 操作失败后若 workspace.json 暂时缺失，等文件恢复后，
+                                    # 用 --apply 重试归档，或用 --restore <run> 重试恢复。
 ccx batch plan.json                 # 互不依赖的任务并行；多个写任务自动分到不同 worktree（有未提交改动时共用项目目录：先提交）；
                                     # 不认 deps / depends_on（输出里 deps_ignored 会点名）：有先后关系用 ccx q add --plan
                                     # （队列不保留每个任务的 cwd / tier / model / effort / review，加进去时会警告；队列自己路由，审查按默认的 auto）
