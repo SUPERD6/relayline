@@ -510,6 +510,40 @@ def test_browser_receipts_and_unavailable_reason(page, tmp_path, lang):
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_browser_distinguishes_ledger_error_from_cancelled_check(page, tmp_path, lang):
+    srv, _, check = page
+    config.set_setting(srv.p, "ui.lang", lang)
+    table = agent_words()[lang]
+    check.answer = "cancelled"
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "errors")
+
+    def prepare():
+        browser.evaluate("document.querySelector('#decisions button').click()")
+        browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
+
+    def submit():
+        browser.evaluate("preview.querySelector('button').click()")
+        browser.wait_for("!refresh.disabled && !preview.querySelector('button')")
+        return browser.evaluate("receipt.textContent")
+
+    try:
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#decisions button') && !refresh.disabled")
+        prepare()
+        with mock.patch.object(grants, "append_row", side_effect=OSError()):
+            error = submit()
+        assert not check.calls
+        prepare()
+        cancelled = submit()
+        assert len(check.calls) == 1 and table["af_not_verified"] in cancelled
+        assert error != cancelled and "10" not in error
+        assert table["af_verification_error"] in error
+    finally:
+        browser.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_browser_classic_runs_page_only_copies(page, tmp_path):
     srv, _, check = page
     project = request(srv, "/api/data")[1]["projects"][0]
@@ -932,8 +966,8 @@ def test_chat_cancel_does_not_start_or_post(page):
     assert check.calls == [r["summary"]] and not ui.board.entries(root)
 
 
-@pytest.mark.parametrize("change", ["defaults", "removed", "template"])
-def test_chat_role_change_in_the_prompt_requires_another_preview(page, change):
+@pytest.mark.parametrize("change", ["defaults", "removed", "template", "unavailable"])
+def test_chat_role_change_in_the_prompt_requires_another_preview(page, change, monkeypatch):
     srv, root, check = page
     template = root / ".ccx" / "briefs" / "templates" / "build.md"
     if change == "template":
@@ -949,6 +983,8 @@ def test_chat_role_change_in_the_prompt_requires_another_preview(page, change):
             template.write_text("Other instructions: {task}", encoding="utf-8")
         elif change == "removed":
             path.write_text("[roles]\n", encoding="utf-8")
+        elif change == "unavailable":
+            monkeypatch.setattr(srv, "role_preview", mock.Mock(side_effect=RuntimeError()))
         else:
             daily_role(root, '[roles.defaults.build]\nmode="write"\n')
         return grants.VERIFIED
@@ -956,12 +992,12 @@ def test_chat_role_change_in_the_prompt_requires_another_preview(page, change):
     check.answer = change_role
     with mock.patch.object(ui, "execute_chat") as execute:
         code, out = confirm(srv, r, "chat")
-        assert code == 200 and not out["ok"] and out["reason"] == "changed"
         assert confirm(srv, r, "chat")[0] == 409
         execute.assert_not_called()
     assert check.calls == [r["summary"]] and not ui.board.entries(root)
     final = rows(srv)[gid]
-    assert (final["state"], final.get("why")) == ("refused", "changed")
+    assert (final["state"], final.get("why")) == ("refused", "changed"), out
+    assert code == 200 and not out["ok"] and out["reason"] == "changed" and out["grant_state"] == "refused"
     if change == "template":
         template.write_text("First instructions: {task}", encoding="utf-8")
     daily_role(root, '[roles.defaults.build]\nmode="read"\n')

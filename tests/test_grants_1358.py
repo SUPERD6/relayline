@@ -304,6 +304,22 @@ def test_late_verifier_answer(w):
     assert w.runs == 0
 
 
+def test_expiry_takes_priority_over_a_failed_preview_recheck(w):
+    gid = w.drafted()
+
+    def unavailable():
+        w.fc.w += grants.DEFAULT_TTL_S
+        w.fc.m += grants.DEFAULT_TTL_S
+        raise RuntimeError()
+
+    refused("expired", w.g.approve, gid, hello(VERIFIED), still_current=unavailable)
+    row = w.rows()[gid]
+    assert (row["state"], row["why"]) == ("refused", "expired")
+    refused("wrong_state", w.g.approve, gid, hello(VERIFIED))
+    refused("not_approved", w.g.consume, gid)
+    assert w.runs == 0
+
+
 def test_clock_jump_refuses(w):
     # only the two clocks disagreeing is simulated; a real sleep/resume is not tested here
     gid = w.approved()
