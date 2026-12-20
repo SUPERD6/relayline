@@ -152,6 +152,78 @@ class TestConcurrentDecision(RejectEnv):
         self.assertIs(self.rec(redo)["verdict"]["ok"], False)
         self.assertIsNone(self.item(b)["verdict"])
 
+    def unreadable_dependency(self, *, resumed):
+        a = self.piece("base", {"a": "a"})
+        b = self.piece("dependent", {"b": "b"}, deps=[a])
+        run = self.item(a)["run"]
+        if resumed:
+            run = self.redo(run, "20990101-000000-redo")
+            ledger.append(self.p, self.rec(run))
+        read = ledger.read_record
+        denied = set()
+
+        def read_record(path):
+            if path.parent.name in denied:
+                raise PermissionError("cannot read the run")
+            return read(path)
+
+        def reject_dependency():
+            self.reject(a, run=run)
+            denied.add(run)  # both discovery of the locks and the locked read would miss the no
+
+        with mock.patch.object(ledger, "read_record", read_record):
+            out, calls = self.during([a, b], 2, reject_dependency)
+        self.assertEqual([r["id"] for r in out["rolled_back"]], [b])
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), calls[0])
+        self.assertIs(self.rec(run)["verdict"]["ok"], False)
+        self.assertNotIn("verdict", self.rec(self.item(b)["run"]))
+        self.assertIsNone(self.item(b)["verdict"])
+
+    def test_unreadable_dependency_redo_after_the_check_cannot_disappear(self):
+        self.unreadable_dependency(resumed=True)
+
+    def test_unreadable_dependency_run_after_the_check_cannot_disappear(self):
+        self.unreadable_dependency(resumed=False)
+
+    def test_missing_redo_before_its_turn_blocks_only_its_piece(self):
+        a = self.piece("first", {"a": "a"})
+        b = self.piece("second", {"b": "b"})
+        c = self.piece("independent", {"c": "c"})
+        redo = self.redo(self.item(b)["run"], "20990101-000000-redo")
+        # A different task in c's session and an unrelated old row with the same label as c.
+        lane = self.redo(self.item(c)["run"], "20990101-000001-lane", continued=True)
+        ledger.append(self.p, {"run_id": "20990101-000002-other", "label": f"q:{c}"})
+
+        def lose_records():
+            self.reject(b, run=redo)
+            for run in (redo, lane):
+                path = self.p.runs / run / "run.json"
+                path.rename(path.with_name("unavailable.json"))
+
+        out, calls = self.during([a, b, c], 1, lose_records)
+        self.assertEqual([r["id"] for r in out["accepted"]], [a, c])
+        self.assertEqual([r["id"] for r in out["refused"]], [b])
+        self.assertEqual(len(calls), 2)
+        self.assertFalse((self.work / "b").exists())
+        self.assertNotIn("verdict", self.rec(self.item(b)["run"]))
+
+    def test_repaired_redo_after_an_unlogged_rejection_is_accepted(self):
+        i = self.piece("fixed", {"a": "a"})
+        first = self.item(i)["run"]
+        rejected = self.redo(first, "20990101-000000-redo")
+        ledger.append(self.p, self.rec(rejected))
+        with mock.patch.object(ledger, "append_event", side_effect=OSError("ledger full")):
+            with self.assertRaisesRegex(OSError, "ledger full"):
+                verdicts.verify(self.p, rejected, False)
+        fixed = self.redo(rejected, "20990101-000001-fixed")
+        ledger.append(self.p, self.rec(fixed))
+
+        self.assertEqual([r["id"] for r in self.accept(i)["accepted"]], [i])
+        self.assertNotIn("verdict", self.rec(first))
+        self.assertIs(self.rec(rejected)["verdict"]["ok"], False)
+        self.assertIs(self.rec(fixed)["verdict"]["ok"], True)
+        self.assertIs(self.item(i)["verdict"], True)
+
     def test_a_verdict_while_finishing_the_worktree_stops_before_merge(self):
         i = self.piece("one", {"a": "a"})
         commit = accept.autonomy.commit_sha
