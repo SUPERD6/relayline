@@ -105,16 +105,24 @@ def test_long_recovery_path_never_overwrites_or_follows_a_link(env, monkeypatch,
         assert not list(outside.iterdir())
 
 
-def test_recheck_recovery_parent_after_restoring_a_tracked_file(env, monkeypatch):
+@pytest.mark.parametrize("obstacle", ["file", "junction"])
+def test_recheck_recovery_parent_after_restoring_a_tracked_file(env, monkeypatch, obstacle):
     repo, p = env
     src, rel, trash = _preview(repo, p, nested=True, tracked=True)
     existing = _extended((trash / rel).parent)
+    other = repo.parent / "other"
+    other.mkdir()
     git = workspace._git_said
 
     def restore(*args):
         rc, msg = git(*args)
         if "checkout" in args and rc == 0:
-            existing.write_bytes(b"keep this file")
+            if obstacle == "file":
+                existing.write_bytes(b"keep this file")
+            else:
+                link = repo.parent / "recovery-link"
+                _link_folder(link, other)
+                link.rename(existing)
         return rc, msg
 
     monkeypatch.setattr(workspace, "_git_said", restore)
@@ -122,7 +130,11 @@ def test_recheck_recovery_parent_after_restoring_a_tracked_file(env, monkeypatch
     assert out["applied"] and out["not_moved"] == [rel] and not out["move_aside"]
     assert rel in out["warning"] and "parent" in out["warning"]
     assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
-    assert existing.read_bytes() == b"keep this file" and src.read_bytes() == DATA
+    assert src.read_bytes() == DATA
+    if obstacle == "file":
+        assert existing.read_bytes() == b"keep this file"
+    else:
+        assert not list(other.iterdir())
 
 
 def test_late_copy_at_move_preserves_both_files(env, monkeypatch):
