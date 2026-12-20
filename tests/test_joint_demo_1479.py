@@ -71,3 +71,29 @@ def test_windows_joint_check_launcher_does_not_hide_a_failure(tmp_path):
     (incomplete / launcher).write_bytes((SCRIPT.parent / launcher).read_bytes())
     failed = click(incomplete)
     assert failed.returncode and b"PASS" not in failed.stdout and b"Demo failed" in failed.stdout
+
+
+@pytest.mark.parametrize("records", [
+    [{"id": "q1", "run": "first"}, {"id": "q2", "run": "old"}, {"id": "q2", "run": "repair"}],
+    [{"id": "q1"}, {"id": "q2", "run": "repair"}],
+    [{"id": "q1", "run": "different"}, {"id": "q2", "run": "repair"}],
+    [{"id": "q1", "run": "first"}, {"id": "q2", "run": "old"}],
+])
+def test_the_reopened_queue_must_match_both_runs_exactly(records):
+    demo = runpy.run_path(str(SCRIPT))
+    with pytest.raises(RuntimeError, match="queue"):
+        demo["checked_items"](records, {"q1": "first", "q2": "repair"})
+
+
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("unexpected", ["refused", "rollback_failed", "conflict", "failed", "dirty_after"])
+def test_extra_failures_cannot_be_hidden_by_a_successful_merge(retry, unexpected):
+    demo = runpy.run_path(str(SCRIPT))
+    accepted = ("q2", "repair") if retry else ("q1", "first")
+    reply = {"accepted": [{"id": accepted[0], "run": accepted[1], "head": "tip", "check": {"passed": True}}],
+             unexpected: [{"id": "q3"}]}
+    rolled_back = None if retry else ("q2", "old")
+    if not retry:
+        reply["rolled_back"] = [{"id": "q2", "run": "old"}]
+    with pytest.raises(RuntimeError, match="unexpected acceptance"):
+        demo["verify_acceptance"](reply, accepted, "tip", rolled_back)
