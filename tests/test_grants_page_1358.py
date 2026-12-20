@@ -1681,6 +1681,25 @@ def test_browser_failed_undo_clears_the_command_but_keeps_the_reason(undo_page, 
         browser.close()
 
 
+def test_replacing_a_chat_folder_during_the_prompt_rejects_the_grant(page):
+    srv, root, check = page
+    r = post(srv, "/api/chat/prepare", {"text": "inspect alpha"})[1]
+    gid, = rows(srv)
+
+    def move_folder():
+        root.rename(root.with_name("moved"))
+        root.mkdir()
+        return grants.VERIFIED
+
+    check.answer = move_folder
+    with mock.patch.object(ui, "execute_chat") as execute:
+        code, out = confirm(srv, r, "chat")
+        execute.assert_not_called()
+    assert check.calls == [r["summary"]]
+    assert code == 200 and not out["ok"] and out["reason"] == "changed" and "copy" not in out
+    assert rows(srv)[gid]["state"] == "refused"
+
+
 def test_unavailable_role_before_prompt_invalidates_the_preview(page):
     srv, root, check = page
     daily_role(root)
