@@ -201,3 +201,26 @@ def test_report_a_missing_source_folder_after_tracked_restore(env, monkeypatch):
     assert "FileNotFoundError" in out["warning"] and rel in out["warning"]
     assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
     assert (moved / src.name).read_bytes() == DATA and not _extended(trash / rel).exists()
+
+
+@pytest.mark.parametrize("code", [32, 5], ids=["in-use", "access-denied"])
+def test_move_warning_keeps_the_windows_error_and_releases_handles(env, monkeypatch, code):
+    import ctypes
+
+    repo, p = env
+    src, rel, trash = _preview(repo, p, nested=True)
+    dst = _extended(trash / rel)
+    rename = os.rename
+
+    def cannot_move(old, new, *args, **kwargs):
+        if Path(new) == dst:
+            raise ctypes.WinError(code)
+        return rename(old, new, *args, **kwargs)
+
+    monkeypatch.setattr(workspace.os, "rename", cannot_move)
+    out = workspace.undo(p, RID, apply=True)
+    assert out["not_moved"] == [rel] and not out["move_aside"]
+    assert src.read_bytes() == DATA and not dst.exists()
+    src.parent.rename(src.parent.with_name("released"))
+    dst.parent.rename(dst.parent.with_name("released"))
+    assert f"{rel}: PermissionError [WinError {code}]" in out["warning"]
