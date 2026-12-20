@@ -80,6 +80,16 @@ class TestPyPIPage(unittest.TestCase):
         self.assertTrue(shipped, "add notify.ps1 to [tool.setuptools.package-data] ccx")
         self.assertTrue((ROOT / "ccx" / "notify.ps1").is_file())
 
+    def test_quota_panel_ships_with_both_scripts(self):
+        with open(ROOT / "pyproject.toml", "rb") as f:
+            tool = tomllib.load(f)["tool"]["setuptools"]
+        self.assertTrue({"ccx.console", "ccx.console.panels"} <= set(tool["packages"]))
+        for name in ("shell.js", "quota.js"):
+            path = ROOT / "ccx" / "ui_static" / "panels" / name
+            self.assertTrue(path.is_file())
+            self.assertTrue(any(path in (ROOT / "ccx").glob(pattern)
+                                for pattern in tool["package-data"]["ccx"]))
+
 
 if __name__ == "__main__":
     unittest.main()

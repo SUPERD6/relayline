@@ -282,11 +282,13 @@
     let h = `<h2>${t("sug_title")}</h2><p class="stat">${t("sug_lead")}</p><div class="todo sug">`;
     for (const s of ss) {
       const id = esc(s.id), busy = sugBusy[s.id];
+      const disabled = busy === 1 || busy === "err";
       h += `<div class="sugrow"><div><b>${esc(s.text)}</b><span class="where">${t(SUG_KINDS[s.kind] || "sug_other")} · ${esc(s.source || "")}</span></div>`;
       h += SNAP ? `<code>ccx mem accept ${id}</code>`
-        : `<span class="acts"><button class="btn primary" data-sug="${id}" data-ok="1"${busy ? " disabled" : ""}>${t("sug_yes")}</button>`
-          + `<button class="btn" data-sug="${id}" data-ok="0"${busy ? " disabled" : ""}>${t("sug_no")}</button></span>`;
-      h += (busy === "err" ? `<span class="warn">${t("sug_failed")}</span>` : "") + `</div>`;
+        : `<span class="acts"><button class="btn primary" data-sug="${id}" data-ok="1"${disabled ? " disabled" : ""}>${t("sug_yes")}</button>`
+          + `<button class="btn" data-sug="${id}" data-ok="0"${disabled ? " disabled" : ""}>${t("sug_no")}</button></span>`;
+      if (busy && busy !== 1) h += `<span class="warn">${busy === "err" ? t("sug_failed") : esc(busy)}</span>`;
+      h += `</div>`;
     }
     const more = ((D && D.suggestions_total) || 0) - ss.length;
     return h + `</div>` + (more > 0 ? `<p class="stat">${t("sug_more", {n: more})}</p>` : "");
@@ -295,12 +297,11 @@
   async function decideSug(id, ok) {
     sugBusy[id] = 1; render();
     try {
-      await api("/api/suggestion", {method: "POST", headers: {"X-CCX-Token": TOKEN, "Content-Type": "application/json"},
-                                    body: JSON.stringify({id: +id, accept: ok})});
+      await post("/api/suggestion", {id: +id, accept: ok});
       D.suggestions = (D.suggestions || []).filter(s => String(s.id) !== String(id));
       if (D.suggestions_total) D.suggestions_total--;
       delete sugBusy[id];
-    } catch (e) { sugBusy[id] = "err"; }
+    } catch (e) { sugBusy[id] = e.personCheck ? e.message : "err"; }
     render();
   }
   function discRecentHTML() {
@@ -622,6 +623,10 @@
     const r = await fetch(path, {method: "POST", cache: "no-store", credentials: "omit",
       headers: {"X-CCX-Token": TOKEN, "Content-Type": "application/json"}, body: JSON.stringify(body)});
     let j = {}; try { j = await r.json(); } catch (e) { /* empty */ }
+    if (r.status === 403 && j.error === "person_check_unavailable") {
+      const message = [t("person_check_unavailable"), j.copy].filter(Boolean).join("\n");
+      throw Object.assign(new Error(message), {personCheck: true});
+    }
     if (!r.ok) throw new Error(j.error || String(r.status));
     return j;
   }
@@ -1445,6 +1450,7 @@
     if (!D) return;
     LANG = chooseLang();
     document.documentElement.lang = LANG === "zh" ? "zh-CN" : "en";
+    if (SNAP && $("panels")) $("panels").innerHTML = `<p class="lead">${t("panel_not_in_export")}</p>`;
     const {r, s} = route();
     const key = r.join("/") + (r[0] === "tokens" ? location.hash.split("?")[1] || "" : "");
     const sameRoute = key === lastRoute;
@@ -1638,8 +1644,52 @@
   }
   /* "still open"; hidden=1 from a background tab, whose timers the browser wakes about once a minute: the server then
      waits several minutes instead of one before it decides the page is gone */
-  function alive() { if (!SNAP && TOKEN) api("/api/alive" + (document.hidden ? "?hidden=1" : ""), {method: "POST"}).catch(() => {}); }
+  /* panels/shell.js says it when it is there (#1423): it does not wait for this file or for /api/data */
+  const SHELL_WAIT_MS = 5000;
+  let fallback = false, pageSession = false;
+  function shellReady() { return window.CCX?.panels?.ready; }
+  /* When session storage is blocked the shell may arrive after the URL was cleaned. Give it a
+     bounded request function, never the token. It cannot choose a write endpoint or follow redirects. */
+  async function panelRequest(path, signal) {
+    const heartbeat = path === "/api/alive" || path === "/api/alive?hidden=1";
+    if (!heartbeat && (typeof path !== "string" || !/^\/api\/panel\/[a-z][a-z0-9_-]*$/.test(path))) throw Error();
+    return fetch(path, {method: heartbeat ? "POST" : "GET", headers: {"X-CCX-Token": TOKEN},
+                        cache: "no-store", credentials: "omit", redirect: "error", signal});
+  }
+  function watchShell(script) {
+    // Only signal which transport to use. The page keeps the connection value in its closure.
+    if (script && pageSession) script.dataset.panelShell = "page";
+    script?.addEventListener("load", () => window.CCX?.panels?.connect(panelRequest), {once:true});
+    setTimeout(missingShell, SHELL_WAIT_MS);
+  }
+  function alive() { if (fallback && !SNAP && TOKEN && !shellReady()) api("/api/alive" + (document.hidden ? "?hidden=1" : ""), {method: "POST"}).catch(() => {}); }
+  function showFallback() {
+    if (!fallback || shellReady()) return;
+    const {r} = route();
+    $("panels").hidden = r.length > 0 && r[0] !== "map";
+  }
+  addEventListener("hashchange", showFallback);
+  function missingShell() {
+    if (shellReady() || !TOKEN || SNAP) return;
+    if (!fallback) { fallback = true; beat(); }
+    showFallback();
+    const script = document.querySelector("script[data-panel-shell]"), box = document.querySelector("#panels [data-panel]");
+    if (!script || !box) return;
+    const note = document.createElement("span"), retry = document.createElement("button");
+    note.setAttribute("role", "status");
+    note.textContent = t("panel_failed", {why: t("panel_why_script")});
+    retry.className = "btn"; retry.textContent = t("panel_retry");
+    retry.addEventListener("click", () => {
+      retry.disabled = true;
+      const next = document.createElement("script");
+      next.dataset.panelShell = ""; next.src = script.src;
+      watchShell(next);
+      script.replaceWith(next);
+    });
+    box.replaceChildren(note, retry);
+  }
   function beat() {
+    if (shellReady()) return;
     if (!OFFLINE || Date.now() - lastOk < 60000) alive();
     setTimeout(beat, ((D && D.beat_s) || 10) * 1000);
   }
@@ -1660,18 +1710,21 @@
     const m = location.hash.match(/^#k=([A-Za-z0-9_-]+)(?:&(\/.*))?$/);      // #k=TOKEN or #k=TOKEN&/project/task
     if (m) {
       TOKEN = m[1];
-      try { sessionStorage.setItem("ccx-token", TOKEN); } catch (e) { /* ok */ }
+      try {
+        sessionStorage.setItem("ccx-token", TOKEN);
+        pageSession = sessionStorage.getItem("ccx-token") !== TOKEN;
+      } catch (e) { pageSession = true; }
       history.replaceState(null, "", location.pathname + "#" + (m[2] || "/"));
     } else {
       try { TOKEN = sessionStorage.getItem("ccx-token") || ""; } catch (e) { TOKEN = ""; }
     }
     if (/^\/runs(?:\/|$)/.test(location.pathname)) history.replaceState(null, "", "/#" + location.pathname);
+    if (TOKEN && !shellReady()) watchShell(document.querySelector("script[data-panel-shell]"));
     try { STR = await (await fetch("/strings.json", {cache: "no-store"})).json(); } catch (e) { /* keys show */ }
     LANG = chooseLang();
+    document.documentElement.lang = LANG === "zh" ? "zh-CN" : "en";
     if (!TOKEN) { $("main").innerHTML = `<h1>ccx ui</h1><p class="lead">${t("no_token")}</p>`; return; }
-    alive();
     await poll();
-    setTimeout(beat, ((D && D.beat_s) || 10) * 1000);
   }
   start();
 })();

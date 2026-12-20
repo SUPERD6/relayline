@@ -366,9 +366,14 @@ class RolloutFolder:
         typ = e.get("type")
         t = _ts(e.get("timestamp"))
         if typ == "session_meta":
+            start = _ts(pl.get("timestamp"))
+            if start is None:
+                start = t
+            if self.start is not None and start is not None and start < self.start:
+                return                        # copied metadata belongs to the inherited history (#1407)
             self.seen_meta = True
             self.sid = pl.get("id") or self.sid
-            self.start = _ts(pl.get("timestamp")) or t
+            self.start = start
             self.parent = codex_parent(pl)
         elif typ == "turn_context":
             self.model = pl.get("model") or self.model

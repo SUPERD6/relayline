@@ -51,7 +51,8 @@ This first implementation supports Python unittest; other test environments are 
 Test source and actual output are retained under the run's `review-tests/`, outside the
 implementation's diff. The ledger does not contain test source. `run.json` adds
 `review_test_mode="tests"`; `review` adds `review_mode`, `tests_written` (collected test
-cases), `tests_run` (executed cases excluding skips), `tests_failed` (assertion failures and runtime exceptions),
+cases), `tests_run` (executed cases excluding skips), `tests_failed` (assertion failures, runtime exceptions,
+and tests marked `expectedFailure` that unexpectedly succeed),
 `unknown_reasons`, `independent`, and evidence file/output paths. The **existing top-level
 `review_mode` remains the auto/on/off trigger**, used by resume. Unknown is a new review
 verdict with a `needs_lead` cue, not pass and not an additional blocking exit code.

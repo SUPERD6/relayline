@@ -93,7 +93,7 @@ class TestLedger(Base):
 class TestQuota(Base):
     def test_claude_readings_with_a_bad_byte(self):
         now = time.time()
-        good = lambda w: jl_ascii({"ts": now, "agent": "claude", "window": w})
+        good = lambda w: jl_ascii({"ts": now, "agent": "claude", "window": w, "used": 0.5})
         put(quota._file(self.p), good("a") + b'{"ts": 1, "window": "x' + RAW + b'"}\n' + good("b") + CUT)
         self.assertEqual([r["window"] for r in quota.claude_readings(self.p)], ["a", "b"])
 

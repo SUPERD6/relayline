@@ -5,6 +5,8 @@ same-origin commands can start work; ordinary data GETs stay read-only. Existing
 q done / budget / accept / resume, run --mode write for a needs_write run; RUNS). Such a button is two requests: /api/act/prepare
 names the button (never a command), the server answers the exact command and a one-time nonce, the page shows it
 and asks again, and /api/act/run with the nonce runs it once (execute: argv, no shell, no window).
+In desktop agent mode, actions requiring a person check are copy-only while verification is unavailable.
+Stop and handoff keep both clicks, and queue budget buttons can only set or lower a limit.
 
 Across projects: the runs of every project (as before), plus the queue of every project in the `ccx projects`
 catalog, its approval lines, and the catalog's other projects as one quiet list. This month: what sub-agents spent
@@ -85,9 +87,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
 
-from . import agents, board, leadview, printed, sessions
+from . import agents, board, console, leadview, ledger, personcheck, printed, sessions
 from . import queue as wq
-from .config import Paths, claude_home, codex_home, load_config
+from .config import Paths, claude_home, codex_home, current_snapshot, display_snapshot, load_config
 from .ledger import is_eval
 from .usage import _ts
 from .workspace import UndoRecordError, _names_of
@@ -112,6 +114,8 @@ class Reader:
 
     def __init__(self, p: Paths, *, keep_last: bool = True):
         self.p = p
+        self.config = console.DisplayConfig()
+        self.codex_source = {}
         self.keep_last = keep_last                  # False: a half-written file reads as None, not the last copy
         self._json: dict[Path, tuple] = {}
         self._tail: dict[tuple, dict] = {}
@@ -140,12 +144,14 @@ class Reader:
         self._json[f] = (key, val)
         return val
 
-    def lines(self, f: Path, fold, start):
+    def lines(self, f: Path, fold, start, *, strict=False):
         """Fold each new complete line into a running state (fold(state, line) -> state); returns the state."""
         try:
             st = f.stat()
             size = st.st_size
         except OSError:
+            if strict:
+                raise
             return start
         key = (f, fold.__name__)                     # one file can be read for different things
         t = self._tail.get(key)
@@ -176,19 +182,23 @@ class Reader:
                 t["edges"] = (hashlib.sha256(head).digest(), hashlib.sha256(tail).digest())
                 t["stamp"] = stamp
         except OSError:
+            if strict:
+                self._tail.pop(key, None)
+                raise
             return t["state"] if t else start
         if chunk:
             t["pos"] = size
             data = t["rest"] + chunk
             *full, t["rest"] = data.split(b"\n")
             for raw in full:
-                line = raw.decode("utf-8", errors="replace").strip()
+                line = raw.decode("utf-8", errors="surrogateescape" if strict else "replace").strip()
                 if line:
                     t["state"] = fold(t["state"], line)
         return t["state"]
 
     def cfg(self) -> dict:
-        return self.every("cfg", 30, lambda: load_config(self.p))
+        snapshot = current_snapshot(self.p)
+        return snapshot if snapshot is not None else self.every("cfg", 30, lambda: load_config(self.p))
 
     def every(self, key: str, seconds: float, make):
         hit = self._timed.get(key)
@@ -459,21 +469,44 @@ RUNS = {("verify",): "record", ("stop",): "record", ("q", "done"): "record", ("q
         ("handoff",): "record",       # U7: the switch-lead panel; writes a note in the project, starts nothing
         ("undo",): "record", ("q", "accept"): "long",
         ("resume",): "spend", ("run",): "spend", ("q", "resume"): "spend"}
+PERSON_KINDS: dict[tuple, str | None] = {
+    ("verify",): "verify", ("q", "done"): "accept", ("q", "accept"): "merge", ("undo",): "undo",
+    ("resume",): "spend", ("run",): "spend", ("q", "resume"): "spend",
+    ("stop",): None, ("handoff",): None, ("q", "budget"): None,
+}
 FILLS = ("{reason}", "{note}", "{usd}")          # filled in by the page's form, checked by the server (fill())
 REASONS = ("unfinished", "wrong", "overreach", "other")
 
 
-def _op(argv: list[str]) -> str | None:
-    """'record' | 'long' | 'spend' for a ccx command a button may run, else None (shown to copy only)."""
+def _button_key(argv: list[str]) -> tuple[str, ...]:
+    """The command words used for both the button allowlist and person checks."""
     if not argv or argv[0] != "ccx":
-        return None
+        return ()
     words = [x for x in argv[1:] if not x.startswith("-")]
     # Only a person at the CLI may lift a pause. argparse accepts abbreviated long options too.
     if words[:1] == ["stop"] and any(arg in ("--l", "--li", "--lif", "--lift") for arg in argv):
-        return None
+        return ()
     if argv[1:3] == ["q", "--cwd"]:                  # ccx q --cwd ROOT resume
         words = ["q", *argv[4:5]]
-    return RUNS.get(tuple(words[:2])) or RUNS.get(tuple(words[:1]))
+    return tuple(words[:2] if words[:1] == ["q"] else words[:1])
+
+
+def _op(argv: list[str]) -> str | None:
+    """'record' | 'long' | 'spend' for a ccx command a button may run, else None (shown to copy only)."""
+    return RUNS.get(_button_key(argv))
+
+
+def person_kind(argv: list[str]) -> str | None:
+    """The verified grant kind for a button, independent of the current dashboard mode."""
+    key = _button_key(argv)
+    if key == ("run",):
+        for i, arg in enumerate(argv):
+            if arg == "--":
+                break
+            if arg == "--mode=write" or (arg == "--mode" and argv[i + 1:i + 2] == ["write"]):
+                return "write_mode"
+    # New runnable commands require verification until explicitly classified.
+    return PERSON_KINDS.get(key, "spend") if key in RUNS else None
 
 
 def _btn(label: str, cmd, style: str = "", prose: bool = False) -> dict:
@@ -486,7 +519,7 @@ def _btn(label: str, cmd, style: str = "", prose: bool = False) -> dict:
         return out
     op = _op(cmd)
     out = {"label": label, "cmd": " ".join(x if x in FILLS else _q(x) for x in cmd), "argv": cmd, "style": style,
-           "run": op is not None, "spends": op == "spend"}
+           "run": op is not None, "spends": op == "spend", "person": person_kind(cmd)}
     if op == "long":
         out["bg"] = True                             # runs in the background, spends nothing (q accept)
     return out
@@ -1027,47 +1060,60 @@ def _lead_of_session(rd: Reader, sid: str, caller: str | None) -> dict:
 
 
 # ------------------------------------------------------------------ quota (readings only, never the probe)
-def _fold_rate(state: list, line: str) -> list:
+def _fold_rate(state: dict, line: str) -> dict:
     """Codex quota samples, as usage.codex_events reads them (token_count lines carry rate_limits)."""
     if '"rate_limits"' not in line:
         return state
-    try:
-        e = json.loads(line)
-    except ValueError:
-        return state
-    pl = e.get("payload") or {}
-    t = _ts(e.get("timestamp"))
-    if pl.get("type") != "token_count" or t is None:
-        return state
-    for win in ("primary", "secondary"):
-        w = (pl.get("rate_limits") or {}).get(win) or {}
-        if w.get("used_percent") is not None:
-            state.append({"ts": t, "agent": "codex", "window": win, "used": w["used_percent"] / 100,
-                          "resets_at": w.get("resets_at"), "window_minutes": w.get("window_minutes")})
+    from .quota import _codex_sample, collect_lines
+    state["bad"] += collect_lines([line], lambda e: _codex_sample(e, state["rows"], token_only=True))
     return state
 
 
 def _codex_rates(rd: Reader, days: float = 8) -> list[dict]:
     """quota.codex_readings(), but only the new part of each session file is read on later calls."""
-    root = codex_home() / "sessions"
-    since = time.time() - days * 86400
+    from .quota import _Source
+    source = _Source()
+    root, now = codex_home() / "sessions", time.time()
+    since = now - days * 86400
+    active = set()
     out = []
-    for k in range(int(days) + 2):
-        d = root / time.strftime("%Y/%m/%d", time.localtime(time.time() - k * 86400))
-        for f in (d.glob("rollout-*.jsonl") if d.is_dir() else []):
-            try:
-                if f.stat().st_mtime < since:
-                    continue
-            except OSError:
-                continue
-            out += [r for r in rd.lines(f, _fold_rate, []) if r["ts"] >= since]
+    dates = {time.strftime("%Y/%m/%d", time.localtime(now - k * 86400)) for k in range(int(days) + 2)}
+    for date in sorted(dates, reverse=True):
+        # glob/is_dir can silently swallow a permission error.
+        try:
+            with os.scandir(root / date) as entries:
+                for entry in entries:
+                    if not (entry.name.startswith("rollout-") and entry.name.endswith(".jsonl")):
+                        continue
+                    try:
+                        if entry.stat().st_mtime < since:
+                            continue
+                        path = Path(entry.path)
+                        sample = rd.lines(path, _fold_rate, {"rows": [], "bad": 0}, strict=True)
+                        active.add(path)
+                    except FileNotFoundError:      # archived while we looked
+                        continue
+                    except OSError:
+                        source.unreadable = True
+                        continue
+                    source.bad_lines += sample["bad"]
+                    out.extend(r for r in sample["rows"] if r["ts"] >= since)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            source.unreadable = True
+    # Quota scans own only these cursors. The same reader may follow live activity in the same files.
+    for key in list(rd._tail):
+        if key[1] == _fold_rate.__name__ and key[0] not in active:
+            rd._tail.pop(key, None)
+    rd.codex_source = source.report(out)
     return out
 
 
-def quota_view(rd: Reader, wait: bool = True) -> list[dict]:
+def quota_view(rd: Reader, wait: bool = True, *, sources: dict | None = None) -> list[dict]:
     """Pace of every quota window from the readings already on disk. wait=False (the server): the first read of
     a week of Codex logs takes seconds, so it runs in the background and the page shows quota a moment later."""
-    names = tuple(dict.fromkeys((*agents.NAMES, *_ui_providers(rd))))
+    names = agents.quota_readers() if sources is not None else tuple(dict.fromkeys((*agents.NAMES, *_ui_providers(rd))))
 
     def placeholders(error=None):
         return [{"agent": agent, "window": None, "used": None, "projected": None, "resets_at": None,
@@ -1079,10 +1125,20 @@ def quota_view(rd: Reader, wait: bool = True) -> list[dict]:
         from . import quota
         out = []
         for agent in names:
-            readings = (_codex_rates(rd) if agent == "codex" else
-                        quota.claude_readings(rd.p) if agent == "claude" else [])
+            readings, unreadable = [], False
+            if agent == "codex":
+                readings = _codex_rates(rd)
+                report = rd.codex_source or quota._Source().report(readings)
+                unreadable = report["state"] == "unreadable"
+                if sources is not None:
+                    sources[agent] = report
+            elif agent == "claude":
+                source = quota._Source()
+                readings = quota.claude_readings(rd.p, **({} if sources is None else {"_source": source}))
+                if sources is not None:
+                    sources[agent] = source.report(readings)
             for win, w in (quota.pace(readings) if readings else {}).items():
-                out.append({"agent": agent, "window": win, **{k: w.get(k) for k in (
+                out.append({"agent": agent, "window": quota.window_name(win), **{k: w.get(k) for k in (
                     "used", "projected", "projected_at_reset", "resets_at", "hours_left", "reading_age_min",
                     "freshness", "note")},
                     "read_at": max(r["ts"] for r in readings if r["window"] == win),
@@ -1090,9 +1146,15 @@ def quota_view(rd: Reader, wait: bool = True) -> list[dict]:
             if not any(w["agent"] == agent for w in out):
                 out.append({"agent": agent, "window": None, "used": None, "projected": None,
                             "resets_at": None, "read_at": None, "freshness": None, "reading_age_min": None})
+                if sources is None and unreadable:
+                    out[-1]["read_error"] = "unreadable"
         return out
 
     # Reading errors and freshness change independently of the cached session-file scan. Never probe here.
+    if sources is not None:
+        # The panel has its own worker and last good snapshot. Recheck even a failed scan on the next poll.
+        # No probe metadata, local CLI lookup or display strings are needed.
+        return make()
     rows = _later(rd, "quota", QUOTA_EVERY_S, make, wait, placeholders(), placeholders)
     probes = rd.json_file(rd.p.state / "quota-refresh.json") or {}
     try:
@@ -1104,7 +1166,7 @@ def quota_view(rd: Reader, wait: bool = True) -> list[dict]:
     readers = agents.quota_readers()          # the adapters ccx reads quota for (#1199)
     for row in rows:
         row = dict(row)
-        if (row["agent"] in readers and row.get("read_at") is None and not row.get("loading")
+        if (row["agent"] in readers and row.get("read_at") is None and not row.get("loading") and not row.get("read_error")
                 and not (isinstance(probes, dict) and probes.get(row["agent"]))
                 and not rd.every(f"{row['agent']}-bin", 60, lambda a=row["agent"]: _lead_ready(a))):
             continue                          # not installed, never read or probed: no row asking to probe it
@@ -1201,12 +1263,14 @@ def month_view(rd: Reader, wait: bool = True) -> dict | None:
     """This calendar month's sub-agent spend and the saving `ccx report` computes (the same rule: measured by
     `ccx trial` when it has enough tasks, else a model estimate against the lead's own price). Read from the
     ledger in the background every few minutes; None until the first read is done."""
-    mode = (load_config(rd.p).get("billing") or {}).get("mode", "api")
+    cfg = load_config(rd.p)
+    mode = (cfg.get("billing") or {}).get("mode", "api")
     def make():
         from . import report
         now = time.time()
         start = month_start(now)
-        s = report.summarize(rd.p, report.collect(rd.p, max(1 / 24, (now - start) / 86400), include_lead=False))
+        with display_snapshot(rd.p, cfg):  # make can run on a background thread
+            s = report.summarize(rd.p, report.collect(rd.p, max(1 / 24, (now - start) / 86400), include_lead=False))
         t = s["totals"]
         return {"since": start, "sub_usd": t["sub_ae"], "runs": t["runs"], "saving": t["saving"],
                 "quota_units": t.get("sub_quota_units", 0), "billing": s.get("billing", {"mode": "api"}),
@@ -1654,6 +1718,8 @@ def measured_ref(rd: Reader) -> dict | None:
 
 def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader | None = None,
             now: float | None = None, quota_wait: bool = True) -> dict:
+    """Reads the configuration strictly: the buttons and the export use this too. Only a GET that draws the page
+    wraps it in display_snapshot()."""
     rd = rd or Reader(p)
     now = now or time.time()
     since = now - days * 86400
@@ -2978,6 +3044,13 @@ WORKBENCH_TYPES = {"workbench.html": "text/html; charset=utf-8", "workbench.js":
                    "workbench.css": "text/css; charset=utf-8"}
 
 
+class _PersonCheckRefused(Exception):
+    def __init__(self, kind: str, why: str, copy: str | None):
+        self.body = {"error": "person_check_unavailable", "kind": kind, "why": why}
+        if copy:
+            self.body["copy"] = copy
+
+
 class UI:
     """The running server. `serve()` blocks until the page has been gone for IDLE_S (or stop())."""
 
@@ -3001,8 +3074,9 @@ class UI:
         self.hidden = False                       # the last heartbeat came from a hidden tab
         self.judged: dict[str, tuple] = {}        # run id -> (run record's mtime/size, judge())
         self.reader = Reader(p)
+        self.panels = console.Context(p, project, days, config=self.reader.config)
         self.lock = threading.Lock()
-        self.settings_lock = threading.Lock()      # #1356: the agent-mode switch, apart from self.lock
+        self.settings_lock = threading.RLock()     # check and change the switch together, apart from self.lock
         self.pending: dict[str, dict] = {}
         self.says: dict[str, dict] = {}            # I1: prepared replies, by nonce
         self.chats: dict[str, dict] = {}           # P2-11: separate 60-second nonce namespace
@@ -3069,11 +3143,18 @@ class UI:
                     name = "index.html"
                 if name in TYPES:
                     return self._send(200, _static(name), TYPES[name])
+                if name in {"panels/shell.js", *(f"panels/{key}.js" for key in console.REGISTRY)}:
+                    try:
+                        return self._send(200, _static(name), TYPES["app.js"])
+                    except FileNotFoundError:
+                        return self._send(404, b'{"error":"not found"}')
                 if not path.startswith("/api/"):
                     return self._send(404, b'{"error":"not found"}')
                 if not self._token_ok():
                     return self._deny("token")
                 try:
+                    if path == "/api/person-check":
+                        return self._send(200, json.dumps(personcheck.status()).encode())
                     if ui.workbench:              # its own reads and one run's recorded diff (/api/judge/), no more
                         if path == "/api/workbench" or re.fullmatch(r"/api/workbench/[0-9a-f]{32}", path):
                             out = ui.desk.snapshot() if path == "/api/workbench" else ui.desk.detail(path.rsplit("/", 1)[1])
@@ -3082,13 +3163,19 @@ class UI:
                             return self._send(404, b'{"error":"not found"}')
                     if path == "/api/agent-friendly":
                         return self._send(200, json.dumps(ui.agent_settings()).encode())
+                    if path.startswith("/api/panel/"):
+                        panel = path.removeprefix("/api/panel/")
+                        if panel not in console.REGISTRY:
+                            return self._send(404, b'{"error":"not found"}')
+                        out = console.run_panel(panel, ui.panels)
+                        return self._send(200, json.dumps(out, allow_nan=False).encode())
                     if path == "/api/data":
-                        with ui.lock:
+                        with ui.lock, display_snapshot(ui.p, ui.reader.config.read(ui.p)[0]):
                             data = collect(ui.p, ui.project, ui.days, ui.reader, quota_wait=False)
                             ui.remember_boards(data)
                         return self._send(200, json.dumps(data, ensure_ascii=False, default=list).encode("utf-8"))
                     if path == "/api/quota":
-                        with ui.lock:
+                        with ui.lock, display_snapshot(ui.p, ui.reader.config.read(ui.p)[0]):
                             out = {"quota": quota_view(ui.reader, wait=False)}
                         return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
                     if path == "/api/runs" or path.startswith("/api/runs/"):
@@ -3148,6 +3235,12 @@ class UI:
                     return self._deny("host")
                 if not self._token_ok():
                     return self._deny("token")
+                try:
+                    return self._post()
+                except _PersonCheckRefused as e:
+                    return self._send(403, json.dumps(e.body).encode())
+
+            def _post(self):
                 if urlsplit(self.path).path == "/api/alive":
                     ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
                     return self._send(200, b'{"ok":true}')
@@ -3198,6 +3291,8 @@ class UI:
                     return self._deny("origin")
                 if not self.headers.get("Content-Type", "").startswith("application/json"):
                     return self._send(415, b'{"error":"json only"}')
+                if chat or say:
+                    ui._person_gate(urlsplit(self.path).path, "spend" if chat else "say")
                 try:
                     body = self._body(SAY_BODY_MAX if say or chat else 4000)
                     if chat:
@@ -3226,7 +3321,9 @@ class UI:
                 try:
                     body = self._body(SAY_BODY_MAX)
                 except (ValueError, TypeError):
+                    ui._person_gate(urlsplit(self.path).path, "accept")
                     return self._send(400, b'{"error":"bad_request"}')
+                ui._person_gate(urlsplit(self.path).path, "say" if body.get("action") == "reply" else "accept")
                 try:
                     out = ui.clerk.prepare(body) if step == "prepare" else ui.clerk.confirm(body)
                     code = 200
@@ -3282,6 +3379,11 @@ class UI:
                     if set(body) != {"enabled"} or not isinstance(body["enabled"], bool):
                         return self._send(400, b'{"error":"bad_request"}')
                     with ui.settings_lock:
+                        if ui._read_agent_mode():
+                            if body["enabled"]:
+                                return self._send(200, json.dumps(body).encode())
+                            return self._send(403, b'{"error":"off_from_terminal",'
+                                                   b'"copy":"ccx config set ui.agent_friendly off"}')
                         set_setting(ui.p, "ui.agent_friendly", "on" if body["enabled"] else "off")
                     return self._send(200, json.dumps(body).encode())
                 except (OSError, ValueError, TypeError):
@@ -3295,6 +3397,10 @@ class UI:
                     return self._send(415, b'{"error":"json only"}')
                 try:
                     body = self._body(1000)
+                    if body.get("accept") is True:
+                        note = body.get("id")
+                        copy = f"ccx mem accept {note}" if type(note) is int and note > 0 else None
+                        ui._person_gate("/api/suggestion", "memory", copy=copy)
                     sid, accept = int(body["id"]), body["accept"]
                     if not isinstance(accept, bool):
                         raise ValueError("accept: true or false")
@@ -3341,9 +3447,44 @@ class UI:
             raise LookupError("that button is no longer there, or only shows a command: reload")
         return group[i]
 
+    def _read_agent_mode(self) -> bool:
+        """Fresh read for writes. Only navigation may treat a read error as off."""
+        with self.settings_lock:
+            section = load_config(self.p).get("ui", {})
+        enabled = section.get("agent_friendly", False) if isinstance(section, dict) else None
+        if not isinstance(enabled, bool):
+            raise ValueError("ui.agent_friendly must be true or false")
+        return enabled
+
+    def _person_gate(self, route: str, kind: str | None, *, copy: str | None = None,
+                     argv: list[str] | None = None, given: dict | None = None) -> bool:
+        """Read the mode at each step. Return it for budget buttons, refuse verified writes before previews."""
+        try:
+            enabled = self._read_agent_mode()
+        except (OSError, ValueError, TypeError, AttributeError):
+            enabled = True
+        if not enabled or kind is None:
+            return enabled
+        why = personcheck.status()["why"]
+        try:
+            ledger.append_event(self.p, {"type": "person_check_refused", "route": route, "kind": kind,
+                                         "why": why, "ts": time.time()})
+        except Exception:  # A failed audit write must never let the operation through.
+            _log_failure(route)
+        if argv is not None:
+            try:
+                args = fill(argv, given) if given is not None else argv
+                copy = " ".join(_q(x) for x in args)
+            except (AttributeError, ValueError, TypeError, OverflowError):
+                pass  # Invalid form values cannot yield a command. Still refuse the request.
+        raise _PersonCheckRefused(kind, why, copy)
+
     def prepare(self, want: dict) -> dict:
         b = self.find_button(want)
+        enabled = self._person_gate("/api/act/prepare", b["person"], argv=b["argv"], given=want.get("fill") or {})
         argv = fill(b["argv"], want.get("fill"))
+        if enabled and _button_key(argv) == ("q", "budget"):
+            argv.append("--lower-only")
         extra = {}
         if b.get("handoff"):                          # U7: from the current lead's session file when there is one
             argv, extra["transcript"] = handoff_argv(self.p, argv, b["handoff"]["by"])
@@ -3369,6 +3510,10 @@ class UI:
             job = self.pending.pop(nonce, None)       # once: a second run of the same nonce finds nothing
         if not job or job["until"] < time.time():
             raise LookupError("this confirmation has expired or was used: press the button again")
+        argv = job["argv"]
+        enabled = self._person_gate("/api/act/run", person_kind(argv), argv=argv)
+        if enabled and _button_key(argv) == ("q", "budget") and "--lower-only" not in argv:
+            argv.append("--lower-only")  # prepared before desktop agent mode was enabled
         if self.demo and job["spends"]:
             raise LookupError("demo data: a command that starts an agent is shown, not run")
         if job["argv"][1:2] == ["undo"]:              # again: a resume may have started since it was prepared
@@ -3716,6 +3861,7 @@ def export(p: Paths, out: Path, project: Path | None = None, days: float = 7) ->
     """A static snapshot: one HTML file with the page, its strings and the data; no server, no polling."""
     data = collect(p, project, days)
     page = _static("index.html").decode("utf-8")
+    page = re.sub(r'<script\b[^>]*\bsrc="/panels/[^"]+\.js"[^>]*></script>', "", page)
     css = _static("app.css").decode("utf-8")
     js = _static("app.js").decode("utf-8")
     strings = _static("strings.json").decode("utf-8")

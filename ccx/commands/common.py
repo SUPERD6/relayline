@@ -136,6 +136,8 @@ def read_user_text(path) -> str:
 
 def _brief(args) -> str:
     if getattr(args, "brief_file", None):
+        if hasattr(args, "_grant_files"):
+            return args._grant_files["brief_file"]
         return read_user_text(args.brief_file)
     if args.brief and args.brief != ["-"]:
         return " ".join(args.brief)
