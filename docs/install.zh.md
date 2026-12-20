@@ -2,6 +2,28 @@
 
 [English](install.md) · 中文 · 回到 [README](../README.zh.md)
 
+## Windows 解压源码 ZIP 时中途报错
+
+如果解压工具报 `scripts/eval/` 深处某个文件找不到，完整路径可能超过了该工具的限制。保留原来可信的 ZIP 和
+解到一半的目录。在盘符下选一个**新建、空白、路径短**的目录，重新解压原包。ZIP 里的顶层文件夹名也占长度。
+不用改系统设置。
+
+在解压后能看到 `ccx.py` 的那一层打开 PowerShell。下面只读检查入口、程序包和
+[#1444](https://github.com/SUPERD6/relayline/issues/1444) 中没能解出的深层文件。
+
+```powershell
+$files = @(
+    'ccx.py'
+    'ccx/__init__.py'
+    'scripts/eval/round2_bc/cronlite/tasks/r2b-cronlite-4/hidden/tests/test_flapping_and_calendars.py'
+)
+Get-Item -LiteralPath $files -ErrorAction Stop | Select-Object -ExpandProperty Name
+```
+
+应该依次看到三个文件名，最后一个是 `test_flapping_and_calendars.py`。这只抽查当前版本的三个文件。
+如果报缺文件，先核对所处目录和 ZIP 版本。只要解压工具还在报错，即使三个文件都在，也要等到解压完整
+再运行安装向导。用 wheel 安装时不用做这项检查。
+
 ## 无凭据的 wheel 安装后验证
 
 从源码检出运行 `python scripts/walkthrough.py --installed-wheel --allow-download`。
