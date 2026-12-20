@@ -461,3 +461,52 @@ def test_repair_does_not_count_an_unrelated_incomplete_attempt_as_skipped(tmp_pa
         out = ledger.repair(p, apply=apply)
         assert out["runs_fixed"] == 0 and "skipped_runs" not in out
     assert p.ledger.read_text(encoding="utf-8").splitlines() == rows
+
+
+@pytest.mark.parametrize("cached,out", [(3, 0), (1, 6), (3, 6)])
+def test_recovery_and_repair_charge_one_session_increment(tmp_path, monkeypatch, cached, out):
+    import json
+    from ccx.agents.codex import _codex_seen
+
+    # Use the real partial reader and an old-style transcript with only a running total.
+    sessions = tmp_path / "private-test-home" / "sessions"
+    sessions.mkdir(parents=True)
+    monkeypatch.setattr(recover, "codex_home", lambda: sessions.parent)
+    reading = {"input_tokens": 15, "cached_input_tokens": cached, "output_tokens": out}
+    line = {"payload": {"type": "token_count", "info": {"total_token_usage": reading}}}
+    (sessions / "rollout-demo-sid.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
+
+    p = Paths(tmp_path)
+    before = {"input": 10, "cached": 3, "output": 5}
+    rid = ledger.new_run_id(p)
+    current = {"cli": "codex", "n": 0, "before": before, "t0": 1}
+    ledger.write_record(p.runs / rid, dict(run_id=rid, state="running", ts=1, session_id="sid", to="codex",
+                                           current=current, attempts=[], cwd=str(tmp_path)))
+    closed = recover.close_dead(p, rid, "interrupted", "interrupted", "gone", "sweep")
+    assert recover.close_dead(p, rid, "interrupted", "interrupted", "gone", "sweep") is None
+    attempt, = closed["attempts"]
+    valid = cached >= 3 and out >= 5
+    if not valid:
+        assert attempt["usage"] == {}
+    expected = {"input": 15, "cached": cached, "output": out} if valid else before
+    assert _codex_seen(closed) == {"sid": expected}
+
+    rid2 = ledger.new_run_id(p)
+    last = dict(agent="codex", seconds=1, session_id="sid",
+                usage={"input_tokens": 27, "cached_input_tokens": 3, "output_tokens": 7})
+    ledger.write_record(p.runs / rid2, dict(run_id=rid2, ts=2, to="codex", attempts=[last]))
+    assert ledger.repair(p, apply=True)["runs_fixed"] == 1
+    end, = ledger.load_run(p, rid2)["attempts"]
+    for key, delta in (("input_tokens", 20), ("output_tokens", 2)):
+        assert attempt["usage"].get(key, 0) + end["usage"][key] == delta
+    assert ledger.repair(p, apply=True)["runs_fixed"] == 0
+
+
+def test_recovery_keeps_individual_request_usage_when_the_total_is_stale():
+    before = {"input": 10, "cached": 3, "output": 5}
+    spent = {"input": 4, "cached": 1, "output": 1}
+    stale = {"input": 15, "cached": 3, "output": 0}
+    with patch.object(recover, "_codex_attempt", return_value=(spent, stale)):
+        usage, total = recover.partial_usage("codex", "test-session", before=before)
+    assert total == before
+    assert (usage["input_tokens"], usage["cached_input_tokens"], usage["output_tokens"]) == (3, 1, 1)
