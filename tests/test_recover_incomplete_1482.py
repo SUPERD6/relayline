@@ -578,3 +578,46 @@ def test_unchanged_start_does_not_prove_zero_cost_for_an_interrupted_request():
     with patch.object(recover, "_codex_attempt", return_value=(None, before)):
         usage, total = recover.partial_usage("codex", "test-session", before=before)
     assert usage == {} and total == before
+
+
+@pytest.mark.parametrize("before,rows,expected,end", [
+    (None, [(1, 10)], None, 10),
+    (None, [(1, 10), (5, 14)], 4, 14),
+    (None, [(5, 14), (1, 10)], 4, 14),
+    (None, [(5, 14)], 14, 14),
+    (None, [(None, 10)], None, 10),
+    ({"input": 8}, [(1, 10), (5, 14)], 4, 14),
+    ({"input": 10, "cached": 12}, [(5, 14)], None, 14),
+    ({"input": 10, "cached": 12}, [(1, 10), (5, 14)], 4, 14),
+])
+def test_session_history_before_the_interruption_window(tmp_path, monkeypatch, before, rows, expected, end):
+    import json
+    from ccx.agents.codex import _codex_seen
+
+    sessions = tmp_path / "private-test-home" / "sessions"
+    sessions.mkdir(parents=True)
+    monkeypatch.setattr(recover, "codex_home", lambda: sessions.parent)
+    events = []
+    for second, value in rows:
+        stamp = f"1970-01-01T00:00:0{second}Z" if second is not None else None
+        events.append({"timestamp": stamp, "payload": {"type": "token_count",
+                       "info": {"total_token_usage": {"input_tokens": value}}}})
+    (sessions / "rollout-demo-sid.jsonl").write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+
+    p = Paths(tmp_path)
+    rid = ledger.new_run_id(p)
+    current = dict(cli="codex", n=0, t0=5)
+    if before is not None:
+        current["before"] = before
+    ledger.write_record(p.runs / rid, dict(run_id=rid, state="running", ts=5, session_id="sid", to="codex",
+                                           current=current, attempts=[]))
+    closed = recover.close_dead(p, rid, "interrupted", "interrupted", "gone", "sweep")
+    attempt, = closed["attempts"]
+    assert attempt["usage"] == (recover.usage_dict(fresh=expected) if expected is not None else {})
+    assert _codex_seen(closed) == {"sid": dict(input=end, cached=0, output=0)}
+    rid2 = ledger.new_run_id(p)
+    later = dict(agent="codex", seconds=1, session_id="sid", usage={"input_tokens": end + 7})
+    ledger.write_record(p.runs / rid2, dict(run_id=rid2, ts=6, to="codex", attempts=[later]))
+    assert ledger.repair(p, apply=True)["runs_fixed"] == 1
+    assert ledger.load_run(p, rid2)["attempts"][0]["usage"] == recover.usage_dict(fresh=7)
+    assert ledger.repair(p, apply=True)["runs_fixed"] == 0
