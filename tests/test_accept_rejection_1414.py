@@ -1,12 +1,17 @@
 """An ordinary q accept must respect a later no, including while Git or a check runs (#1414)."""
+import subprocess
+import sys
+from contextlib import contextmanager
+from pathlib import Path
 from unittest import mock
 
 from ccx import accept, ledger, queue as wq, verdicts
 from ccx.config import Paths, load_config
-from test_queue_accept import AcceptEnv, git
+from test_queue_accept import git
+from test_queue_rejected_1224 import RejectEnv
 
 
-class TestConcurrentDecision(AcceptEnv):
+class TestConcurrentDecision(RejectEnv):
     def setUp(self):
         super().setUp()
         self.repo()
@@ -15,9 +20,14 @@ class TestConcurrentDecision(AcceptEnv):
     def item(self, i):
         return wq.load(self.work)["items"][i]
 
-    def reject(self, i, *, queue=False):
-        rid = self.item(i)["run"]
-        args = ("q", "done", i) if queue else ("verify", rid)
+    def ccx(self, *args, env=None, stdin=None):
+        # A competing process must finish even if a lock regression makes it wait forever.
+        return subprocess.run([sys.executable, str(self.ccx_entrypoint), *args], cwd=self.work,
+                              env={**self.env, **(env or {})}, input=stdin, capture_output=True,
+                              encoding="utf-8", timeout=30)
+
+    def reject(self, i, *, queue=False, run=None):
+        args = ("q", "done", i) if queue else ("verify", run or self.item(i)["run"])
         r = self.ccx(*args, "--ok", "0")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
@@ -69,6 +79,38 @@ class TestConcurrentDecision(AcceptEnv):
         self.assertEqual([row["id"] for row in out["refused"]], [i])
         self.still_rejected(i)
 
+    def test_unverified_redo_rejected_during_its_check_rolls_back_only_this_piece(self):
+        i = self.piece("pending", {"a": "a"}, status="unverified", check=None)
+        other = self.piece("independent", {"b": "b"})
+        first = self.item(i)["run"]
+        redo = self.redo(first, "20990101-000000-redo")
+        ledger.append(self.p, self.rec(redo))
+        out, _ = self.during([i, other], 1, lambda: self.reject(i, run=redo))
+        self.assertEqual([r["id"] for r in out["rolled_back"]], [i])
+        self.assertEqual([r["id"] for r in out["accepted"]], [other])
+        self.assertFalse((self.work / "a").exists())
+        self.assertTrue((self.work / "b").exists())
+        self.assertEqual(self.item(i)["status"], "unverified")
+        self.assertNotIn("verdict", self.rec(first))
+        self.assertIs(self.rec(redo)["verdict"]["ok"], False)
+
+    def test_named_project_piece_uses_the_repair_but_not_a_different_task_in_its_session(self):
+        i = self.piece("pending", {}, status="unverified", check=None)
+        wq.update(self.work, i, worktree=None, branch=None)
+        first = self.item(i)["run"]
+        rejected = self.redo(first, "20990101-000000-redo")
+        self.reject(i, run=rejected)
+        self.assertIn(rejected, self.accept(i, "--dry-run", code=2)["refused"][0]["why"])
+        fixed = self.redo(rejected, "20990101-000001-fixed")
+        lane = self.redo(fixed, "20990101-000002-lane", continued=True, label="q:q9")
+        self.reject(i, run=lane)
+        with verdicts.verdict_lock(self.p, lane):
+            self.assertEqual([r["id"] for r in self.accept(i)["accepted"]], [i])
+        self.assertNotIn("verdict", self.rec(first))
+        self.assertIs(self.rec(rejected)["verdict"]["ok"], False)
+        self.assertIs(self.rec(fixed)["verdict"]["ok"], True)
+        self.assertIs(self.rec(lane)["verdict"]["ok"], False)
+
     def test_dependency_rejected_after_landing_holds_the_next_piece(self):
         a = self.piece("first", {"a": "a"})
         b = self.piece("second", {"b": "b"})
@@ -89,6 +131,26 @@ class TestConcurrentDecision(AcceptEnv):
         self.assertEqual(git(self.work, "rev-parse", "HEAD"), calls[0])
         self.assertIs(ledger.load_run(self.p, self.item(a)["run"])["verdict"]["ok"], False)
         self.assertFalse(self.item(b).get("merged"))
+
+    def test_dependency_redo_rejection_survives_a_failed_ledger_append(self):
+        a = self.piece("base", {"a": "a"})
+        b = self.piece("dependent", {"b": "b"}, deps=[a])
+        first = self.item(a)["run"]
+        redo = self.redo(first, "20990101-000000-redo")
+        ledger.append(self.p, self.rec(redo))
+
+        def reject_redo():
+            # verify saves the run record before appending the verdict to the ledger.
+            with mock.patch.object(ledger, "append_event", side_effect=OSError("ledger full")):
+                with self.assertRaisesRegex(OSError, "ledger full"):
+                    verdicts.verify(self.p, redo, False)
+
+        out, calls = self.during([a, b], 2, reject_redo)
+        self.assertEqual([r["id"] for r in out["rolled_back"]], [b])
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), calls[0])
+        self.assertIs(self.rec(first)["verdict"]["ok"], True)
+        self.assertIs(self.rec(redo)["verdict"]["ok"], False)
+        self.assertIsNone(self.item(b)["verdict"])
 
     def test_a_verdict_while_finishing_the_worktree_stops_before_merge(self):
         i = self.piece("one", {"a": "a"})
@@ -137,6 +199,35 @@ class TestConcurrentDecision(AcceptEnv):
     def test_final_write_also_locks_transitive_dependencies(self):
         self.at_commit(True)
 
+    def test_dependency_redo_cannot_be_rejected_during_the_final_write(self):
+        a = self.piece("base", {"a": "a"})
+        b = self.piece("dependent", {"b": "b"}, deps=[a])
+        redo = self.redo(self.item(a)["run"], "20990101-000000-redo")
+        ledger.append(self.p, self.rec(redo))
+        rid = self.item(b)["run"]
+        original, attempts = verdicts.verify_locked, []
+
+        def pause(p, run_id, *args, **kwargs):
+            if run_id == rid:
+                # Exercise the verdict writer alone. The CLI's subsequent queue update would wait on our queue lock.
+                script = ("import sys; from ccx.config import paths; from ccx.verdicts import verify; "
+                          "verify(paths(), sys.argv[1], False)")
+                env = {**self.env, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+                attempts.append(subprocess.run([sys.executable, "-c", script, redo], cwd=self.work, env=env,
+                                               capture_output=True, encoding="utf-8", timeout=30))
+            return original(p, run_id, *args, **kwargs)
+
+        with mock.patch.object(verdicts, "verify_locked", pause):
+            out, code = accept.accept(self.p, load_config(self.p), self.work, [a, b])
+        self.assertEqual(code, 0, out)
+        attempt, = attempts
+        self.assertNotEqual(attempt.returncode, 0, self.rec(redo))
+        self.assertIn("retry", attempt.stderr.lower())
+        self.assertNotIn("verdict", self.rec(redo))
+        self.assertIs(self.item(b)["verdict"], True)
+        self.reject(a, run=redo)
+        self.assertIs(self.rec(redo)["verdict"]["ok"], False)
+
     def test_unavailable_verdict_lock_never_allows_an_unlocked_write(self):
         from ccx import oslock
         i = self.piece("one", {"a": "a"})
@@ -165,6 +256,27 @@ class TestConcurrentDecision(AcceptEnv):
         out, code = accept.accept(self.p, load_config(self.p), self.work, [i])
         self.assertEqual(code, 0, out)
         self.assertEqual([row["id"] for row in out["accepted"]], [i])
+
+    def test_rejection_on_unlock_does_not_hide_a_failed_write(self):
+        i = self.piece("one", {"a": "a"})
+        tip = git(self.work, "rev-parse", "HEAD")
+        lock = verdicts.verdict_lock
+
+        @contextmanager
+        def reject_after_unlock(*args, **kwargs):
+            try:
+                with lock(*args, **kwargs):
+                    yield
+            finally:
+                self.reject(i)
+
+        with mock.patch.object(verdicts, "verdict_lock", reject_after_unlock), \
+                mock.patch.object(verdicts, "_write_record", side_effect=OSError("disk full")):
+            out, code = accept.accept(self.p, load_config(self.p), self.work, [i])
+        self.assertEqual(code, 2, out)
+        self.assertEqual([r["id"] for r in out["rolled_back"]], [i])
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), tip)
+        self.still_rejected(i)
 
     def test_error_after_verdict_keeps_the_merge_for_recovery(self):
         i = self.piece("one", {"a": "a"})
