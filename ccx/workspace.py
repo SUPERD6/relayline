@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import unicodedata
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
 from . import ledger, printed
@@ -1861,7 +1862,7 @@ def _kinds(repo: Path, rels: list[str]) -> dict[str, str]:
             kind[rel] = "gone"
             continue
         try:
-            mode = os.lstat(repo / rel).st_mode
+            mode = os.lstat(_undo_path(repo / rel)).st_mode
             kind[rel] = "file" if stat.S_ISREG(mode) else "dir" if stat.S_ISDIR(mode) else "other"
         except OSError:
             kind[rel] = "gone"
@@ -1895,10 +1896,11 @@ def _real_folder(st: os.stat_result) -> bool:
     return stat.S_ISDIR(st.st_mode) and not getattr(st, "st_reparse_tag", 0) & name_surrogate
 
 
-def _move_new_windows(repo: Path, src: Path, dst: Path) -> None:
-    """Hold the two directory chains through rename. Create missing recovery folders one level at a time."""
+@contextmanager
+def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup: bool = False):
+    """Hold the parent folders through the write and rename. An index-only copy has no source on disk."""
     import ctypes
-    from contextlib import ExitStack
+    import secrets
     from ctypes import wintypes as w
 
     api = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -1922,6 +1924,8 @@ def _move_new_windows(repo: Path, src: Path, dst: Path) -> None:
 
         hold(_undo_path(repo))
         for leaf, create in ((src, False), (dst, True)):
+            if leaf is None:
+                continue
             parent = repo
             for part in leaf.parent.relative_to(repo).parts:
                 parent = _undo_path(parent / part)
@@ -1931,8 +1935,31 @@ def _move_new_windows(repo: Path, src: Path, dst: Path) -> None:
                     except FileExistsError:
                         pass
                 hold(parent)
+        if not backup:
+            yield _undo_path(dst)
+            return
+
+        # A fresh folder gives copy2 a free name even for a symlink. A sibling named <file>.ccx-tmp
+        # may itself be a recovery copy. Release the scratch folder before removing it, its parents after.
+        scratch = _undo_path(dst.with_name(".ccx-" + secrets.token_hex(12)))
+        scratch.mkdir()
+
+        def remove_empty() -> None:
+            with suppress(OSError):
+                scratch.rmdir()
+
+        handles.callback(remove_empty)
+        hold(scratch)
+        tmp = _undo_path(scratch / "copy")
+        if os.path.lexists(tmp):
+            raise FileExistsError(str(tmp))
+        yield tmp
+
+
+def _move_new_windows(repo: Path, src: Path, dst: Path) -> None:
+    with _windows_undo_target(repo, src, dst) as target:
         # Windows rename fails if another copy has appeared at the destination.
-        os.rename(_undo_path(src), _undo_path(dst))
+        os.rename(_undo_path(src), target)
 
 
 def _blocked_parents(repo: Path, rels: list[str]) -> list[str]:
@@ -1990,13 +2017,13 @@ def _one_file(repo: Path, a: str, b: str) -> bool:
     """Whether two names that fold alike are one file on disk: both are there, and no folder on the way lists both
     spellings (two entries are two files). By what the folders list, not st_ino, which not every file system keeps;
     a folder that cannot be listed counts as one file, so that the doubt leads to moving less."""
-    if not (os.path.lexists(repo / a) and os.path.lexists(repo / b)):
+    if not (os.path.lexists(_undo_path(repo / a)) and os.path.lexists(_undo_path(repo / b))):
         return False
     above = repo
     for x, y in zip(a.split("/"), b.split("/")):
         if x != y:
             try:
-                listed = set(os.listdir(above))
+                listed = set(os.listdir(_undo_path(above)))
             except OSError:
                 return True
             if x in listed and y in listed:
@@ -2028,7 +2055,7 @@ def _copyable(repo: Path, rels: list[str]) -> tuple[list[str], list[str]]:
     """Of the tracked paths to put back: (what is copied first: regular files and links, the link itself; what is
     there but is neither, so it cannot be copied and is not checked out). Folders and gone paths are in neither."""
     kind = _kinds(repo, rels)
-    copy = [r for r in rels if kind[r] == "file" or (kind[r] == "other" and os.path.islink(repo / r))]
+    copy = [r for r in rels if kind[r] == "file" or (kind[r] == "other" and os.path.islink(_undo_path(repo / r)))]
     return copy, [r for r in rels if kind[r] == "other" and r not in copy]
 
 
@@ -2123,27 +2150,19 @@ def _late_staged_gone(p: Paths, runs: list[str], ends: list[dict] | None, gone: 
     return [x for x in gone if x not in held]
 
 
-def _save_index_entry(repo: Path, rel: str, dst: Path) -> None:
-    """Write what the git index holds for `rel` to `dst` (which does not exist), through a temporary name: for an
-    entry whose file is gone from the disk, that blob is the only copy of its content. OSError when it cannot."""
+def _save_index_entry(repo: Path, rel: str, dst: Path) -> bool:
+    """Save the only copy of a staged file gone from disk. False for a gitlink, OSError on failure."""
     rc, row = _git_z(repo, "ls-files", "-s", "--", f":(literal){rel}")
     if rc == 0 and row and row[0].startswith("160000 "):
-        return                                   # a nested repository: the entry is a commit id, no content to save
+        return False                             # a nested repository: the entry is a commit id, no content to save
     r = subprocess.run([exe_path("git"), "cat-file", "blob", f":0:{rel}"], cwd=repo, capture_output=True,
                        stdin=subprocess.DEVNULL, env=real_objects())
     if r.returncode != 0:
         raise OSError(f"git cannot read the index entry of {rel}")
-    tmp = dst.with_name(dst.name + ".ccx-tmp")
-    try:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_bytes(r.stdout)
-        os.replace(tmp, dst)
-    except OSError:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
+    with _backup_path(repo, dst) as tmp:
+        if tmp.write_bytes(r.stdout) != len(r.stdout):
+            raise OSError("incomplete index backup")
+    return True
 
 
 def _ignored_left(names: list[str]) -> str:
@@ -2202,20 +2221,31 @@ def _free_root(trash: Path, rels: list[str]) -> Path:
     return root
 
 
-def _copy_aside(src: Path, dst: Path) -> None:
-    """Copy src to dst (which does not exist): to a temporary name first, so a failure leaves neither a partial nor
-    an empty file under the final name. A link is copied as a link: what would be lost is the text it points with."""
-    tmp = dst.with_name(dst.name + ".ccx-tmp")
-    try:
+@contextmanager
+def _backup_path(repo: Path, dst: Path, src: Path | None = None):
+    """Publish only a complete copy. On Windows, hold both directory chains until the no-replace rename."""
+    if os.name == "nt":
+        target = _windows_undo_target(repo, src, dst, backup=True)
+    else:
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, tmp, follow_symlinks=False)
-        os.replace(tmp, dst)
-    except OSError:
+        target = nullcontext(dst.with_name(dst.name + ".ccx-tmp"))
+    with target as tmp:
         try:
-            tmp.unlink()
+            yield tmp
+            if os.name == "nt":
+                os.rename(tmp, _undo_path(dst))
+            else:
+                os.replace(tmp, dst)
         except OSError:
-            pass
-        raise
+            with suppress(OSError):
+                tmp.unlink()
+            raise
+
+
+def _copy_aside(src: Path, target: AbstractContextManager[Path]) -> None:
+    """Keep a link as a link. The text it points with is what would be lost."""
+    with target as tmp:
+        shutil.copy2(_undo_path(src), tmp, follow_symlinks=False)
 
 
 def _json_or_none(f: Path):
@@ -2378,7 +2408,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                                                            {*pairs.values(), *staged_pairs.values()})
         # #1210: an entry staged and deleted after the run ended is no different from a file that appeared after it
         late_new = sorted({*late_new, *_late_staged_gone(
-            p, ended_by, ends, [x for x in restore if x in added and not os.path.lexists(repo / x)], repo)})
+            p, ended_by, ends, [x for x in restore if x in added and not os.path.lexists(_undo_path(repo / x))], repo)})
     # late on either side: the whole file is left, under its tracked name (and a staged other name: its index entry)
     held = {r for n, r in pairs.items() if r in late_tracked or n in late_new}
     held |= {r for n, r in staged_pairs.items() if r in late_tracked or n in late_tracked}
@@ -2414,7 +2444,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     staged_pairs = {n: r for n, r in staged_pairs.items() if n in unstage and r in restore}
     pairs.update(staged_pairs)
     # #1210: and one the run also deleted from the disk: no file to move, only the index entry goes
-    gone = [x for x in unstage if x not in staged_pairs and not os.path.lexists(repo / x)]
+    gone = [x for x in unstage if x not in staged_pairs and not os.path.lexists(_undo_path(repo / x))]
     kept_as_is = _maybe_there_before(repo, [x for x in unstage if x not in staged_pairs and x not in gone],
                                      before_untracked, at_start)
     new_files = sorted({*new_files, *(x for x in unstage if x not in staged_pairs and x not in kept_as_is
@@ -2562,9 +2592,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                    f"then run {again}")
     if blocked or aside:                           # #895, #900: the same, the other way round
         why.append(f"{_in_the_way(blocked, aside)}. {_way_out(again)}")
-    # _free_root checks paths *inside* the recovery folder. Before Windows can move to an extended
-    # destination, check the path to that folder too, without resolving junctions.
-    check_recovery = os.name == "nt" and bool(new_files) and (apply or grant_preview)
+    # _free_root checks paths *inside* the recovery folder. Check the path to it for copies and moves alike.
+    needs_recovery = new_files or gone or (foreign and foreign["copyable"])
+    check_recovery = os.name == "nt" and bool(needs_recovery) and (apply or grant_preview)
     if check_recovery and (obstacles := _blocked_parents(repo, [f".ccx/undo/{run_id}/"])):
         why.append(f"the recovery path goes through a file or link: {_names(obstacles)}. {_way_out(again)}")
     if (apply or grant_preview) and why:
@@ -2580,14 +2610,14 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         trash = _free_root(repo / ".ccx" / "undo" / run_id, [*copyable, *new_files, *gone])
         for rel in copyable:
             try:
-                _copy_aside(repo / rel, trash / rel)
+                src = repo / rel
+                _copy_aside(src, _backup_path(repo, trash / rel, src))
                 backed_up.append(rel)
             except OSError:
                 not_restored.append(rel)
         for rel in gone:                         # #1210: the index holds the only copy: keep it before the entry goes
             try:
-                _save_index_entry(repo, rel, trash / rel)
-                if (trash / rel).exists():
+                if _save_index_entry(repo, rel, trash / rel):
                     backed_up.append(rel)
             except OSError:
                 not_restored.append(rel)
@@ -2666,6 +2696,8 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             out["not_restored"] = not_restored
             out["warning"] = (out.get("warning", "") + ". " if out.get("warning") else "") + (
                 f"NOT put back, because a copy of what is there now could not be made first: {_names(not_restored)}")
+            if os.name == "nt" and len(drop) < len(unstage):
+                out["warning"] += f". Kept in the git index: {_names([x for x in unstage if x not in drop])}"
         if piece is not None:            # one piece of a merged run: the run itself stands, no verdict
             ledger.append_event(p, {"type": "undo", "run_id": run_id, "piece": piece, "reason": "undone",
                                     "wrong": False, "ts": time.time()})
