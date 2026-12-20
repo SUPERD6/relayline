@@ -1929,7 +1929,7 @@ def _discard_windows_copy(api, tmp: Path, created: os.stat_result) -> None:
         api.CloseHandle(handle)
 
 
-def _check_backup_bytes(tmp: Path, src: Path | None, index_data: bytes | None) -> None:
+def _check_backup_bytes(fd: int, src: Path | None, index_data: bytes | None) -> None:
     """Compare a pinned ordinary file with the worktree bytes or the blob read from the index."""
     import io
     import stat
@@ -1938,10 +1938,10 @@ def _check_backup_bytes(tmp: Path, src: Path | None, index_data: bytes | None) -
         raise OSError("missing backup source")
     if src is not None and not stat.S_ISREG(os.lstat(_undo_path(src)).st_mode):
         raise OSError("backup source changed type")
-    with (io.BytesIO(index_data) if src is None else _undo_path(src).open("rb")) as original, tmp.open("rb") as copy:
+    with (io.BytesIO(index_data) if src is None else _undo_path(src).open("rb")) as original:
         while True:
             data = original.read(1024 * 1024)
-            if copy.read(len(data) or 1) != data:
+            if os.read(fd, len(data) or 1) != data:
                 raise OSError("incomplete recovery copy")
             if not data:
                 return
@@ -2035,12 +2035,20 @@ def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_left
                     handle = api.CreateFileW(str(tmp), 0x80000000, 1 | 4, None, open_existing, flags, None)
                     if handle == w.HANDLE(-1).value:
                         raise ctypes.WinError(ctypes.get_last_error())
-                    publication.callback(api.CloseHandle, handle)
-                    ready = os.lstat(tmp)
+                    import msvcrt
+                    try:
+                        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+                    except OSError:
+                        api.CloseHandle(handle)
+                        raise
+                    publication.callback(os.close, fd)  # the descriptor now owns the handle
+                    ready = os.fstat(fd)
                     if (created is None or not created.st_ino or not stat.S_ISREG(ready.st_mode)
                             or not os.path.samestat(ready, created)):
                         raise OSError("could not verify the temporary file")
-                    _check_backup_bytes(tmp, src, index_data)
+                    _check_backup_bytes(fd, src, index_data)
+                    if not os.path.samestat(os.lstat(tmp), ready):
+                        raise OSError("temporary copy changed before publication")
                 os.rename(tmp, target)
                 # Windows can report success for two names of the same old backup.
                 published = os.lstat(target)
@@ -2367,6 +2375,26 @@ def _backup_path(repo: Path, dst: Path, src: Path | None = None, *, leftovers: l
         raise
 
 
+def _still_saved(src: Path, dst: Path) -> bool:
+    """An edit made while saving the other files must not be lost to checkout."""
+    import stat
+
+    try:
+        a, b = _undo_path(src), _undo_path(dst)
+        left, right = os.lstat(a), os.lstat(b)
+        if stat.S_ISLNK(left.st_mode):
+            return stat.S_ISLNK(right.st_mode) and os.readlink(a) == os.readlink(b)
+        if not stat.S_ISREG(left.st_mode) or not stat.S_ISREG(right.st_mode):
+            return False
+        with b.open("rb") as saved:
+            if not os.path.samestat(os.fstat(saved.fileno()), right):
+                return False
+            _check_backup_bytes(saved.fileno(), src, None)
+        return True
+    except OSError:
+        return False
+
+
 def _copy_aside(src: Path, target: AbstractContextManager[Path]) -> None:
     """Keep a link as a link. The text it points with is what would be lost."""
     with target as tmp:
@@ -2673,7 +2701,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         if paired := sorted(set(staged_pairs).intersection(planned)):
             said.append("another spelling of a tracked file that is put back, only that index entry goes: "
                         f"{_names(paired)}")
-        out["warning"] += ". " + "; ".join(said)
+        staged_note = ". " + "; ".join(said)
+        staged_offset = len(out["warning"])
+        out["warning"] += staged_note
     if ignored_then:                              # #1222
         out["warning"] += (f". LEFT AS THEY ARE, ignored by git when the run started, or that could not be told: "
                            f"{_names(ignored_then)}. The run changed a .gitignore, so they look new now; they were "
@@ -2764,7 +2794,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         copyable = _copyable(repo, candidates, current)
         can_copy = set(copyable)
         not_restored = [*unknown, *folders]
-        not_restored.extend(r for r in candidates if r not in can_copy and current[r] != "gone")
+        # A file moved after preview may have its only surviving version in the index.
+        not_restored.extend(r for r in candidates if r not in can_copy
+                            and (current[r] != "gone" or kind[r] != "gone"))
         # #833: a tracked file put back loses what is in it now, and nothing tells which of that is the run's own
         # work (another session may have written there during the run): every such file is copied first, next to
         # the files moved aside. A file whose copy fails is not put back.
@@ -2816,6 +2848,13 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         # A case-only rename relied on the tracked spelling for its backup. Recheck after copying:
         # a missing working file can leave the index as the only remaining copy.
         saved = set(backed_up)
+        changed_copies = set()
+        if os.name == "nt":
+            # Check the contents, not just file names, sizes or modification times.
+            for rel in copyable:
+                if rel in saved and not _still_saved(repo / rel, trash / rel):
+                    changed_copies.add(rel)
+                    not_restored.append(rel)
         for new, old in staged_pairs.items():
             if new not in planned:
                 continue
@@ -2823,7 +2862,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             # A failed copy already blocks both spellings via drop below. Report it once if
             # they still name the same working file, and both paths if the pair disappeared.
             missing = old not in saved and old not in not_restored
-            if missing or not _one_file(repo, new, old, uncertain) or uncertain:
+            if missing or old in changed_copies or not _one_file(repo, new, old, uncertain) or uncertain:
                 not_restored.extend(x for x in (new, old) if x not in not_restored)
         # A failed index backup must stop the conflicting checkout itself, not just update-index below.
         todo = [x for x in candidates if x not in not_restored]
@@ -2846,6 +2885,10 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                 raise RuntimeError(f"git update-index failed: {_names(drop)} are still in the git index and no new "
                                    f"file was moved aside, but the tracked files were put back already: "
                                    f"{_names(todo)}{copies}: " + (msg or f"exit {rc}, git said nothing"))
+        if planned and len(drop) != len(planned):
+            # Replace precisely the preview paragraph, never a matching string in a file name.
+            actual = f". Taken out of the git index: {_names(drop)}" if drop else ""
+            out["warning"] = out["warning"][:staged_offset] + actual + out["warning"][staged_offset + len(staged_note):]
         moved: list[str] = []
         not_moved: list[str] = []
         move_errors: dict[str, str] = {}
@@ -2885,7 +2928,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             out["backed_up"] = backed_up
         if not_restored:
             out["not_restored"] = not_restored
-            if failed := [x for x in not_restored if x not in conflicts]:
+            if changed_copies:
+                out["warning"] += f". NOT put back, working file or backup changed: {_names(sorted(changed_copies))}"
+            if failed := [x for x in not_restored if x not in conflicts and x not in changed_copies]:
                 out["warning"] += f". NOT put back, because a safe copy could not be made first: {_names(failed)}"
             if conflicts:
                 out["warning"] += f". NOT put back, because checkout would remove a git index entry: {_names(conflicts)}"
