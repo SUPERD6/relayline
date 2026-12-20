@@ -48,6 +48,28 @@ def close(tmp_path, current, attempts=(), *, takeover=False, booked=False, sid="
     return saved, row, read, price
 
 
+@pytest.mark.parametrize("identity,expected", [
+    ({"vendor": "example-vendor"}, "unknown"),
+    ({"agent": "actual", "vendor": "example-vendor"}, "actual"),
+])
+def test_recovered_summary_does_not_attribute_the_attempt_to_the_requested_agent(tmp_path, identity, expected):
+    from ccx.delegate import compact
+
+    saved, _, _, _ = close(tmp_path, {"n": 0, **identity}, usage={})
+    result = compact({**saved, "tier": "T1"}, {})
+    assert result["agent"] == expected
+    assert saved["to"] == "requested" and saved["agent"] == identity.get("agent")
+    assert not result["ok"]
+
+
+def test_summary_before_the_first_attempt_still_uses_the_requested_agent(tmp_path):
+    from ccx.delegate import compact
+
+    pending = dict(run_id="pending", state="running", ok=False, tier="T1", to="requested",
+                   attempts=[], cwd=str(tmp_path))
+    assert compact(pending, {})["agent"] == "requested"
+
+
 @pytest.mark.parametrize("current", [{"n": 0, "vendor": "example-vendor"},
                                      {"n": 0, "t0": 100, "agent": "  ", "vendor": "codex"}])
 def test_vendor_alone_is_neither_an_agent_nor_a_usage_reader(tmp_path, current):
