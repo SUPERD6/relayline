@@ -183,6 +183,7 @@ def test_only_ccx_evidence_controls_state_and_spoken_result(tmp_path, hub, capsy
         "failed": ("stuck", {"kind": "check_failed", "ok": False}),
         "bad": ("unknown", {"result": None}),
         "unclear": ("unknown", {"check": {"passed": "yes"}}),
+        "ambiguous": ("unknown", {"review": {"verdict": "pass", "independent": "no"}}),
     }
     for rid, (_, fields) in cases.items():
         _run(hub, tmp_path / "a", rid, label="/dir/x #42", **fields)
@@ -214,6 +215,50 @@ def test_only_evidence_of_exit_or_inactivity_means_stuck(tmp_path, hub, monkeypa
         assert row["state"] == "stuck" and row["stuck_basis"] == basis
         assert row["stuck_since"] == since and row["stuck_reason"]
     assert items["invalid"]["state"] == "unknown"
+
+
+def test_new_period_of_inactivity_does_not_reuse_old_receipt(tmp_path, hub, monkeypatch, capsys):
+    now = 1_800_000_000
+    old = now - ui.STALE_MIN * 60 - 1
+    collect = workbench.collect
+    monkeypatch.setattr(workbench, "collect", lambda *a, **kw: collect(*a, **kw, now=now))
+    _run(hub, tmp_path / "a", "live", state="running", result=None, ts=old)
+    folder = hub.runs / "live"
+    os.utime(folder / "run.json", (old, old))
+    first = by_id(poll(capsys, "--seen"))["live"]
+    assert first["state"] == "stuck"
+    (folder / "beat").write_text("1", encoding="utf-8")
+    os.utime(folder / "beat", (now, now))
+    assert by_id(poll(capsys))["live"]["state"] == "running"
+    now += ui.STALE_MIN * 60 + 1
+    later = by_id(poll(capsys))["live"]
+    assert later["state"] == "stuck" and first["event_id"] != later["event_id"]
+    assert not poll(capsys, "--ack", first["event_id"], code=1)["marked"]
+
+
+def test_unreadable_record_never_hides_news_or_overwrites_a_busy_file(tmp_path, hub, capsys, monkeypatch):
+    _run(hub, tmp_path / "work", "current")
+    assert poll(capsys, "--seen")["marked"]
+    receipt, = (hub.state / "desk-readers").glob("*.json")
+    original = receipt.read_bytes()
+    read = type(receipt).read_text
+
+    def busy(path, *a, **kw):
+        if path == receipt:
+            raise PermissionError("still open")
+        return read(path, *a, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(type(receipt), "read_text", busy)
+        out = poll(capsys, "--seen", code=1)
+    assert out["baseline"] == "unreadable" and out["total"] == 1 and receipt.read_bytes() == original
+    damaged = json.loads(original)
+    next(iter(damaged["rows"].values()))["marks"] = {"files": 7}
+    receipt.write_text(json.dumps(damaged), encoding="utf-8")
+    before = _files(tmp_path)
+    out = poll(capsys)
+    assert out["baseline"] == "unreadable" and out["total"] == 1 and _files(tmp_path) == before
+    assert poll(capsys, "--seen")["marked"] and poll(capsys)["total"] == 0
 
 
 def test_queue_and_board_questions_are_data_only(tmp_path, hub, capsys):
