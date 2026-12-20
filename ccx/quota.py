@@ -79,6 +79,11 @@ def _finite(value) -> bool:
         return False
 
 
+def _unix_seconds(value) -> bool:
+    """Allow fractional seconds from 1970 through most of 2286, excluding modern millisecond timestamps."""
+    return _finite(value) and 0 <= value < 10_000_000_000
+
+
 def window_name(name):
     """Keep only displayable window identifiers. A path or free text is not a label."""
     return name if name is not None and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name) else None
@@ -91,13 +96,13 @@ def window_minutes(value):
 
 def _valid_reading(r) -> bool:
     return (isinstance(r, dict) and isinstance(r.get("window"), str)
-            and _finite(r.get("ts")) and _finite(r.get("used")) and r["used"] >= 0
-            and (r.get("resets_at") is None or _finite(r["resets_at"])))
+            and _unix_seconds(r.get("ts")) and _finite(r.get("used")) and r["used"] >= 0
+            and (r.get("resets_at") is None or _unix_seconds(r["resets_at"])))
 
 
 def _utilization(w) -> float | None:
     """A Claude window's utilization as a finite float, or None for a bad reading or reset (#1115, #1399)."""
-    if not isinstance(w, dict) or (w.get("resetsAt") is not None and not _finite(w["resetsAt"])):
+    if not isinstance(w, dict) or (w.get("resetsAt") is not None and not _unix_seconds(w["resetsAt"])):
         return None
     u = w.get("utilization")
     if u is None or isinstance(u, bool):
@@ -230,7 +235,7 @@ def _codex_sample(e, out: list, *, token_only=False) -> bool:
         t = _ts(e["timestamp"])
     except (OverflowError, OSError):
         return False
-    if t is None:
+    if not _unix_seconds(t):
         return False
     valid = True
     for win in ("primary", "secondary"):
@@ -239,7 +244,7 @@ def _codex_sample(e, out: list, *, token_only=False) -> bool:
             continue
         if (not isinstance(w, dict) or not _finite(w.get("used_percent"))
                 or w["used_percent"] < 0               # over 100 is real: the plan is overdrawn
-                or (w.get("resets_at") is not None and not _finite(w["resets_at"]))):
+                or (w.get("resets_at") is not None and not _unix_seconds(w["resets_at"]))):
             valid = False
             continue
         out.append({"ts": t, "agent": "codex", "window": win, "used": w["used_percent"] / 100,
@@ -423,6 +428,8 @@ def backfill(p) -> int:
                 evs.append(ev)
         if evs:
             ts = f.stat().st_mtime
+            if not _unix_seconds(ts):
+                continue
             for ev in evs:
                 info = ev.get("rate_limit_info") or {}
                 wins = info.get("unifiedWindows") if isinstance(info, dict) else None
@@ -728,4 +735,9 @@ def summary(p) -> str:
 
 
 def reset_text(ts) -> str:
-    return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(ts)) if ts else "Unknown reset time"
+    if _unix_seconds(ts) and ts:
+        try:
+            return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(ts))
+        except (OSError, OverflowError, ValueError):  # supported calendar ranges vary by platform
+            pass
+    return "Unknown reset time"
