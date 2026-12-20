@@ -317,7 +317,7 @@
         box.replaceChildren();
         const path = result?.cwd ?? result?.path;
         if (result?.id !== pr.id || result.path !== pr.path || typeof path !== "string" || !path ||
-            (msg && result.thread !== msg.key)) {
+            (msg && (result.thread !== msg.key || !msg.reply_version || result.reply_version !== msg.reply_version))) {
           add(box, "p", t("af_copy_unavailable"));
           return;
         }
@@ -428,7 +428,7 @@
     add(row, "p", msg.text);
     const input = add(add(row, "label", t("af_answer", {id: msg.id})), "textarea");
     if (replyCopyOnly) {
-      const key = JSON.stringify([conv.id, conv.path, msg.key, msg.id, msg.kind, msg.from, msg.ts, msg.text]);
+      const key = JSON.stringify([conv.id, conv.path, msg.key, msg.id, msg.kind, msg.from, msg.ts, msg.text, msg.reply_version]);
       input.value = replyDrafts.get(key)?.input.value || "";
       replyDrafts.set(key, {input, conv, msg});
       if (present && Number.isSafeInteger(msg.id) && msg.id > 0) {

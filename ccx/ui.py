@@ -128,6 +128,12 @@ class Reader:
         self._briefs: dict[Path, tuple] = {}        # the sidebar/overview shares the five-second refresh
         self._line_generation = 0
         self._waiting = None
+        self._reply_key = secrets.token_bytes(32)
+
+    def reply_version(self, entry: dict) -> str:
+        """Bind a draft to the full message without sending the hidden body to the page."""
+        data = json.dumps(entry, sort_keys=True, separators=(",", ":")).encode("ascii")
+        return hmac.digest(self._reply_key, data, "sha256").hex()
 
     def json_file(self, f: Path, *, stat=None):
         try:
@@ -448,6 +454,17 @@ def _quota_units(rec: dict, cfg: dict) -> float:
     if rec.get("quota_units") is not None:
         return rec["quota_units"]
     return round(sum(record_quota(rec, cfg).values()), 6)
+
+
+def _chat_folder(root: Path) -> tuple[int, int] | None:
+    """A preview names a resolved directory. Refuse a redirected or replaced folder on reuse."""
+    try:
+        if root.is_absolute() and root.is_dir() and root.resolve(strict=True) == root:
+            info = root.stat()
+            return info.st_dev, info.st_ino
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
 
 
 def _preview_argument(value: str) -> str:
@@ -2623,7 +2640,8 @@ def conv_summary(rd: Reader, root: Path, since: float, cfg: dict, entry: dict | 
         if ts is not None and ts < since:              # old: the to-do list is about now (the thread still shows)
             continue
         todos.append({"kind": w["kind"], "thread": _field(w["thread"]), "key": str(w["thread"]), "id": w["id"],
-                      "run": w["run"], "from": _field(e.get("from")), "ts": ts, "text": _short(str(e.get("text") or ""))})
+                      "run": w["run"], "from": _field(e.get("from")), "ts": ts, "text": _short(str(e.get("text") or "")),
+                      "reply_version": rd.reply_version(e)})
     todos.sort(key=lambda x: -x["id"])
     return {"id": _pid(root), "name": (entry or {}).get("name") or root.name or str(root), "path": str(root),
             "threads": len({str(e.get("thread")) for e in es}), "messages": len(es),
@@ -3119,7 +3137,7 @@ class UI:
         self.chats: dict[str, dict] = {}           # separate nonce namespace for chat
         self.preparing = {"act": 0, "chat": 0}    # slots reserved by previews still being built
         self.boards: dict[str, tuple[Path, str]] = {}   # U2: project id -> (folder, name) of the boards shown
-        self.copy_targets: dict[tuple[str, str | None], tuple[Path, str | None]] = {}
+        self.copy_targets: dict[tuple[str, str | None], tuple[Path, str | None, str | None]] = {}
         self.why_stopped = ""
         from .tokenflow import Flow
         self.flow = Flow(p)                       # B1: caches of the tokens page (children, parsed lead sessions)
@@ -3555,10 +3573,10 @@ class UI:
                 pass  # Invalid form values cannot yield a command. Still refuse the request.
         raise _PersonCheckRefused(kind, why, copy)
 
-    def _chat_copy(self, root: Path, argv: list[str]) -> str | None:
+    def _chat_copy(self, root: Path, argv: list[str], folder_id: tuple[int, int] | None) -> str | None:
         """Render a validated chat command. Terminal discussions and messages carry no UI approval."""
         op = argv[1]
-        if not argv[-1].strip() or not root.is_dir():
+        if not argv[-1].strip() or folder_id is None or _chat_folder(root) != folder_id:
             return None
         if op in ("run", "say") and argv[-1] == "-":
             return None  # A lone dash reads stdin instead of the previewed task or message.
@@ -3599,6 +3617,8 @@ class UI:
         if chat:
             if job.get("source_op") not in CHAT_COPY_COMMANDS:  # review expands to run with a generated file
                 return None
+            if not self._same_chat_folder(job):
+                return None
             self._check_chat_role(job)
         # A button prepared outside protected mode has no bound queue, run or worktree snapshot.
         if not chat and not job.get("gid"):
@@ -3615,7 +3635,7 @@ class UI:
             raise LookupError("preview unavailable: preview again") from exc
         if not current:
             raise LookupError("content changed: preview again")
-        copy = self._chat_copy(job["root"], argv) if chat else _manual_command(argv)
+        copy = self._chat_copy(job["root"], argv, job["folder_id"]) if chat else _manual_command(argv)
         # A recheck or verifier startup can outlast a saved preview.
         if "until" in job and job["until"] <= time.time():
             if chat:
@@ -3687,11 +3707,14 @@ class UI:
         if gate != "verify":
             raise LookupError("mode changed: preview again")
         try:
-            if job.get("role_preview"):
-                def role_current():
-                    return self.role_preview(job["root"], job["argv"]) == job["role_preview"]
+            if "folder_id" in job:
+                def chat_current():
+                    if not self._same_chat_folder(job):
+                        return False
+                    role = job.get("role_preview")
+                    return not role or self.role_preview(job["root"], job["argv"]) == role
 
-                self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"], still_current=role_current)
+                self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"], still_current=chat_current)
             else:
                 self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"])
         except grants.Refused as exc:
@@ -3792,16 +3815,18 @@ class UI:
         except _PersonCheckRefused as exc:
             try:
                 root = self.chat_root(str(want.get("project") or ""))
+                folder_id = _chat_folder(root)
                 argv = (role_chat_argv(want, root, self.reader) if "task" in want else
                         chat_argv(want.get("text"), root, self.reader, copy_only=True))
-                copy = self._chat_copy(root, argv)
+                copy = self._chat_copy(root, argv, folder_id)
                 if copy:
                     exc.body["copy"] = copy
             except (OSError, ValueError, LookupError, TypeError):
                 pass
             raise
         root = self.chat_root(str(want.get("project") or ""))
-        if not root.is_dir():
+        folder_id = _chat_folder(root)
+        if folder_id is None:
             raise ValueError("the selected project no longer exists")
         with self.lock:
             argv = (role_chat_argv(want, root, self.reader) if words is None else
@@ -3810,7 +3835,7 @@ class UI:
         verify = gate == "verify" and not self.demo
         if verify and (argv[1] != "run" or argv[-1] == "-" or not argv[-1].strip()):
             self._refuse_person("/api/chat/prepare", "spend", "copy_only")
-        job = {"argv": argv, "root": root, "source_op": source_op,
+        job = {"argv": argv, "root": root, "source_op": source_op, "folder_id": folder_id,
                **({"role_preview": role_preview} if role_preview else {})}
         details = self._save_preview("chat", job, verify)
         hint = role_preview["mode_hint"] if role_preview else None
@@ -3842,6 +3867,10 @@ class UI:
             hint = {"mode": selected, "source": "explicit", "why": "--mode given", "evidence": ""}
         return {"role": role, "brief": text, "mode_hint": hint, "configuration": roles.table(self.p, root, cfg)}
 
+    @staticmethod
+    def _same_chat_folder(job):
+        return job.get("folder_id") is not None and _chat_folder(job["root"]) == job["folder_id"]
+
     def _check_chat_role(self, job):
         if job.get("role_preview"):
             try:
@@ -3860,6 +3889,8 @@ class UI:
         argv, root = job["argv"], job["root"]
         if gate == "verify" and not job.get("gid"):
             self._refuse_person("/api/chat/run", "spend", "copy_only", job=job)
+        if not self._same_chat_folder(job):
+            raise LookupError("content changed: preview again")
         self._check_chat_role(job)
         op = argv[1]
         if self.demo and op in ("run", "discuss"):
@@ -3909,10 +3940,10 @@ class UI:
     def remember_boards(self, data: dict) -> None:
         self.boards = {c["id"]: (Path(c["path"]), c["name"]) for c in data.get("conversations") or []}
         # The task picker groups worktrees. Reply IDs belong to one particular board, never to the group.
-        targets = {(p["id"], None): (Path(p["path"]), None) for p in data.get("projects") or []}
+        targets = {(p["id"], None): (Path(p["path"]), None, None) for p in data.get("projects") or []}
         for c in data.get("conversations") or []:
             for msg in c["todos"]:
-                targets[c["id"], str(msg["id"])] = (self.boards[c["id"]][0], msg["key"])
+                targets[c["id"], str(msg["id"])] = (self.boards[c["id"]][0], msg["key"], msg.get("reply_version"))
         self.copy_targets = targets
 
     def copy_project(self, pid: str, reply: str | None) -> dict:
@@ -3920,7 +3951,7 @@ class UI:
         target = self.copy_targets.get((pid, reply))
         if target is None:
             return {}
-        root, thread = target
+        root, thread, version = target
         # --project pins the actual checkout for new tasks. Looking up a missing checkout's
         # nearest project root could otherwise silently substitute its parent repository.
         cwd = self.project if self.project and reply is None else root
@@ -3936,10 +3967,11 @@ class UI:
                 if not board_file.is_file() or board_file.resolve(strict=True) != board_file:
                     return {}
                 message_id = int(reply)
-                parent = next((m for m in board.entries(root) if m["id"] == message_id), None)
-                if not parent or str(parent.get("thread")) != thread:
+                matches = [m for m in board.entries(root) if m["id"] == message_id]
+                if (len(matches) != 1 or str(matches[0].get("thread")) != thread
+                        or self.reader.reply_version(matches[0]) != version):
                     return {}
-                out["thread"] = thread
+                out.update(thread=thread, reply_version=version)
             elif shown_project(cwd) != root:
                 return {}
             elif cwd != root:
