@@ -342,6 +342,22 @@ def test_cached_stat_cannot_hide_a_writers_edit(checkout, tmp_path, monkeypatch,
     assert all(a.get("contributed") is not False for a in rec["attempts"])
 
 
+def test_handoff_compares_file_contents_under_line_ending_warnings(checkout):
+    git(checkout, "config", "--local", "core.autocrlf", "true")
+    git(checkout, "config", "--local", "core.safecrlf", "warn")
+    path = checkout / "handoff.txt"
+    path.write_bytes(b"draft one\n")
+    tree = workspace.full_tree(checkout)
+    assert tree
+    index = checkout / ".git" / "index"
+    before = index.read_bytes()
+    assert workspace.handoff_content_matches(checkout, tree, 10)
+    path.write_bytes(b"draft two\n")
+    assert not workspace.handoff_content_matches(checkout, tree, 10)
+    assert index.read_bytes() == before
+    assert git(checkout, "config", "--local", "core.safecrlf") == "warn"
+
+
 def test_strict_comparison_reads_content_without_changing_the_index(checkout):
     _prime_stat_cache(checkout)
     snap = workspace.undo_snapshot(checkout)
