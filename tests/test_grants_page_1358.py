@@ -300,8 +300,40 @@ def test_off_stays_two_clicks_and_old_nonces_cannot_upgrade(page):
     assert confirm(srv, r)[1]["ok"]
     old = preview(srv)
     config.set_setting(srv.p, "ui.agent_friendly", "on")
-    assert confirm(srv, old)[0] == 403
+    code, reply = confirm(srv, old)
+    assert code == 409 and "preview again" in reply["error"] and "copy" not in reply
+    assert confirm(srv, old)[0] == 409
     assert not check.calls and not rows(srv)
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_queue_preview_made_before_protection_needs_a_new_snapshot(page, available):
+    srv, root, check = page
+    config.set_setting(srv.p, "ui.agent_friendly", "off")
+    queue.set_budget(root, 8)
+    queue.add(root, "alpha", "inspect alpha", to="codex", mode="read")
+    old = preview(srv, ["ccx", "q", "--cwd", str(root), "resume"])
+    queue.add(root, "beta", "inspect beta", to="codex", mode="write")
+    config.set_setting(srv.p, "ui.agent_friendly", "on")
+    check.available = available
+    with mock.patch.object(ui, "execute") as execute:
+        code, reply = confirm(srv, old)
+        assert code == 409 and "preview again" in reply["error"] and "copy" not in reply
+        assert confirm(srv, old)[0] == 409
+        execute.assert_not_called()
+    assert not check.calls and not srv.pending and not rows(srv)
+
+
+@pytest.mark.parametrize("route", ["act", "chat"])
+@pytest.mark.parametrize("err", [OSError, ValueError, LookupError])
+def test_unwritten_preview_never_offers_a_command_or_internal_error(page, route, err):
+    srv, _, check = page
+    with mock.patch.object(grants, "append_row", side_effect=err("private details")), \
+            mock.patch.object(srv, "find_button", return_value=ui._btn("b", VERIFY)):
+        code, out = post(srv, f"/api/{route}/prepare", {"text": "inspect alpha"})
+    assert code == 409 and "preview again" in out["error"], out
+    assert "copy" not in out and "private details" not in str(out)
+    assert not check.calls and not srv.pending and not srv.chats and not rows(srv)
 
 
 def copied_argv(command):
@@ -700,6 +732,7 @@ def test_browser_receipts_and_unavailable_reason(page, tmp_path, lang):
             table["af_pending"].replace("{where}", "run.log"))
         denied = receipt({"ok": False, "grant_state": "refused", "reason": "changed"})
         assert table["af_changed"] in denied and table["af_refused"] in denied
+        assert not browser.evaluate("preview.querySelector('pre') !== null")
         warning = receipt({"ok": True, "grant_state": "done", "command_exit": 9, "started": True})
         assert table["af_executed_exit"].replace("{exit}", "9") in warning
         why = "hello:unexpected"
