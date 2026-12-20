@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tomllib
 from pathlib import Path
 
@@ -185,14 +186,30 @@ def _add_children(usage: dict, session: str, since: float, kids: dict) -> dict:
     return out
 
 
+def _session_total(a: dict) -> dict | None:
+    """The CLI records a session total even for a provider alias or a lost agent name (#1482).
+    Only old ordinary Codex attempts stored it as usage. Recovered usage is per attempt."""
+    total = a.get("codex_total")
+    if not total:
+        usage = a.get("usage")
+        if a.get("recovered") or a.get("agent") != "codex" or not isinstance(usage, dict) or not usage:
+            return None
+        total = _codex_total(usage)
+    if not isinstance(total, dict) or "input" not in total:
+        return None
+    counts = {key: total.get(key, 0) for key in ("input", "cached", "output")}
+    if not all(type(v) in (int, float) and 0 <= v <= sys.float_info.max for v in counts.values()):
+        return None
+    return counts if counts["cached"] <= counts["input"] else None
+
+
 def _codex_seen(prev: dict | None) -> dict:
-    """Running totals of the Codex sessions an earlier run used (older records stored the total as usage)."""
+    """Running totals of the Codex sessions an earlier run used."""
     seen = {}
     for a in (prev or {}).get("attempts", []):
-        if a.get("agent") == "codex" and a.get("session_id") and a.get("usage"):
-            if a.get("recovered") and not a.get("codex_total"):
-                continue            # read back after a kill: its own usage, not a running total of the session
-            seen[a["session_id"]] = a.get("codex_total") or _codex_total(a["usage"])
+        if isinstance(a, dict) and isinstance(sid := a.get("session_id"), str) and sid:
+            if (total := _session_total(a)) is not None:
+                seen[sid] = total
     return seen
 
 

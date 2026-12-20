@@ -780,7 +780,7 @@ def repair(p: Paths, apply: bool = False) -> dict:
     codex_total). The ledger is backed up first."""
     import time
     from . import learn
-    from .agents.codex import _codex_growth, _codex_total
+    from .agents.codex import _codex_growth, _session_total
     recs, skipped = [], 0
     for f in sorted(p.runs.glob("*/run.json")) if p.runs.exists() else []:
         try:
@@ -806,13 +806,12 @@ def repair(p: Paths, apply: bool = False) -> dict:
         try:
             rec_try, seen_try = copy.deepcopy(rec), dict(seen)
             for a in rec_try.get("attempts", []):
-                sid, u = a.get("session_id"), a.get("usage")
-                if a.get("agent") != "codex" or not sid or not u:
+                sid = a.get("session_id")
+                if not sid or (total := _session_total(a)) is None:
                     continue
-                if a.get("codex_total"):                       # counted correctly already
-                    seen_try[sid] = a["codex_total"]
+                if a.get("codex_total"):  # keep the baseline without changing the attempt or its identity
+                    seen_try[sid] = total
                     continue
-                total = _codex_total(u)
                 if sid in seen_try and all(total[k] >= seen_try[sid].get(k, 0) for k in total):
                     a["usage"] = _codex_growth(total, seen_try[sid])
                     ae = learn.price_usd(p, "codex", a.get("model"), a["usage"])
