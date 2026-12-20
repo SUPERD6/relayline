@@ -6,6 +6,7 @@ at a time. No cursor, transcript summary, external decoder or hook error log.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import stat
@@ -189,7 +190,8 @@ def _short_ids(found):
     return labels
 
 
-def collect(cwd: Path, root: Path, now: float, excluded: set[str], *, exclude_session: tuple[str, str] | None = None):
+def collect(cwd: Path, root: Path, now: float, excluded: set[str], *, exclude_session: tuple[str, str] | None = None,
+            session_keys: dict[tuple[str, str], str] | None = None):
     folders = takeover.scope(cwd)
     if not folders:
         return [], []
@@ -221,6 +223,9 @@ def collect(cwd: Path, root: Path, now: float, excluded: set[str], *, exclude_se
     rows = []
     for (worker, sid), (at, edit) in found.items():
         short = labels[worker, sid]
+        if session_keys is not None:
+            # Keep hook bookkeeping outside the public rows, even when the hook requests the card.
+            session_keys[worker, short] = hashlib.sha256(f"{worker}:{sid}".encode()).hexdigest()
         rows.append({"source": "session", "group": "active", "worker": worker, "session_id": short,
                      "status": "not linked", "title": f"{worker} session", "at": at, "facts": {"edit_call": edit},
                      "run_id": None, "queue_id": None, "next": None})

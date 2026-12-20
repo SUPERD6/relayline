@@ -60,6 +60,10 @@ def _read(path):
             raise ValueError
         if not all(isinstance(v, list) and all(isinstance(s, str) for s in v) for v in state["items"].values()):
             raise ValueError
+        sessions = state.get("sessions", {})
+        if not isinstance(sessions, dict) or not all(
+                isinstance(v, list) and len(v) == 2 and all(isinstance(s, str) for s in v) for v in sessions.values()):
+            raise ValueError
         return state
     except FileNotFoundError:
         return {}
@@ -92,14 +96,21 @@ def _line(row):
             f" · blocked by {_short(blocked or 'unknown')} · next: {_short(row.get('next') or 'unknown')}")
 
 
-def _changes(items, previous):
+def _changes(items, old, session_keys):
     # Linked checkouts can each have a q1. Match unchanged records first, independent of their order.
+    previous, prior_sessions = old.get("items", {}), old.get("sessions", {})
     remaining = {ref: Counter(values) for ref, values in previous.items()}
-    current, changed = {}, []
+    current, sessions, changed = {}, {}, []
     for row in items:
         ref = _ref(row)
-        # A session file's mtime advances on every turn, even when nothing on the card changed.
-        digest = _digest({k: v for k, v in row.items() if k != "at"})
+        # Session mtimes advance every turn. Display prefixes grow or shrink as neighbours come and go.
+        digest = _digest({k: v for k, v in row.items() if k not in ("at", "session_id")})
+        if row["source"] == "session":
+            key = session_keys[row["worker"], row["session_id"]]
+            sessions[key] = [ref, digest]  # remember the last short name for a future removal
+            if key not in prior_sessions or prior_sessions[key][1] != digest:
+                changed.append(row)
+            continue
         current.setdefault(ref, []).append(digest)
         if ref in remaining and remaining[ref][digest]:
             remaining[ref][digest] -= 1
@@ -108,7 +119,8 @@ def _changes(items, previous):
     for values in current.values():
         values.sort()
     removed = [ref for ref, values in previous.items() for _ in range(len(values) - len(current.get(ref, [])))]
-    return current, changed, removed
+    removed.extend(label for key, (label, _) in prior_sessions.items() if key not in sessions)
+    return current, sessions, changed, removed
 
 
 def _render(card, rows, removed, start, slim):
@@ -133,7 +145,8 @@ def _render(card, rows, removed, start, slim):
         line = _line(rows[i]) if i < len(rows) else f"{_short(removed[i - len(rows)], 80)} no longer listed"
         left = total - i - 1
         tail = [f"{left} more · ccx now --all"] if left else []
-        if len("\n".join([*lines, line, *tail, NOTICE])) >= limit:  # include print's final newline
+        # stdout translates every newline on Windows, including the one added by print.
+        if len(os.linesep.join([*lines, line, *tail, NOTICE, ""])) > limit:
             lines.append(f"{left + 1} more · ccx now --all")
             break
         lines.append(line)
@@ -142,23 +155,38 @@ def _render(card, rows, removed, start, slim):
 
 def append(parts, p, agent, data, *, start=False, slim=False, peek=False):
     """Run last, under the hook's existing deadline. Save complete output before advancing a reader."""
+    lock = None
     try:
-        from . import now
+        from . import now, oslock
         from .relay_state import atomic_json
         cwd = Path(data.get("cwd") or Path.cwd())
         reader, path = _reader(p, agent, data, cwd)
         if not start and not path:
             return
+        if path and not peek:
+            # Serialize only this reader. Lock before the scan so a slow hook cannot roll back a newer
+            # snapshot. The OS releases the lock even on a hard hook timeout.
+            try:
+                lock = oslock.take(p.state / "now-reader-locks" / (path.stem + ".lock"), 0.1, TimeoutError)
+            except TimeoutError:
+                return  # leave any further changes for the next turn
+            hookbudget.check()
         old = _read(path) if path and not start else {}
-        card = now.collect(p, cwd, offline=True, exclude_session=reader)
+        session_keys = {}
+        card = now.collect(p, cwd, offline=True, exclude_session=reader, session_keys=session_keys)
         hookbudget.check()
         items = [r for r in card["items"] if r["group"] != "merged"]
-        current, changed, removed = _changes(items, old.get("items", {}))
-        state = {"items": current, "incomplete": card["incomplete"], "github": card["github"]}
-        if start or changed or removed or (old and state != old):
+        current, sessions, changed, removed = _changes(items, old, session_keys)
+        status = {"incomplete": card["incomplete"], "github": card["github"]}
+        state = {"items": current, "sessions": sessions, **status}
+        if start or changed or removed or (old and any(old.get(k) != v for k, v in status.items())):
             parts.append(_safe_text(_render(card, changed, removed, start, slim)))
             hookbudget.hints(parts, agent)
-        if path and not peek and state != old:
+        # Refresh an active but unchanged reader once a day, well before the seven-day expiry.
+        if path and not peek and (state != old or time.time() - path.stat().st_mtime >= 86400):
             atomic_json(path, state, until=time.monotonic())
     except Exception as e:
         hooktimeout.note(e, "now card")
+    finally:
+        if lock is not None:
+            oslock.let_go(lock)

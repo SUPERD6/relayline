@@ -221,10 +221,13 @@ Tested offline with synthetic projects and a fake `gh`; the two `gh pr list` que
 `ccx config set lead.now_inject true` enables experimental hook summaries (off by default, untested in a real desktop app).
 `ccx mem delta` adds up to 1,200 characters at session start, or just group counts with `lead.slim_context`.
 `ccx turn` adds up to 300 characters of changes since that session's last card. It adds nothing when the session ID
-is missing or nothing changed. Both hooks omit the reader's own session when the hook knows its id, and use only cached GitHub data.
+is missing or nothing changed. Both limits include the printed line endings. A change to a short session ID
+alone triggers no alert. Both hooks omit the reader's own session when the hook knows its id, and use only cached GitHub data.
 The card runs after startup maintenance within the hook's time limit (2 seconds by default). Use `ccx now --all`
-for omitted items. Periodic startup maintenance removes reader files in the hub's `ccx/now-readers/` older than
-7 days and temporary writes older than one hour.
+for omitted items. If another hook for the same reader is still busy after 100 ms, the new hook skips the card
+and leaves pending changes for the next turn. Active readers refresh their saved state after a day even without
+changes. Periodic startup maintenance removes reader files in the hub's `ccx/now-readers/` older than 7 days
+and temporary writes older than one hour.
 For tools without a start hook, `ccx sync --only memory --apply` updates the managed block to suggest running `ccx now` at startup.
 After `ccx config set lead.now_inject false`, the next applied memory sync removes that line.
 
