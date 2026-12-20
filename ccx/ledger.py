@@ -118,16 +118,29 @@ def attempts_of(record) -> list[dict]:
     return [a for a in atts if isinstance(a, dict)] if isinstance(atts, list) else []
 
 
+def recorded_name(value: object) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def recovered_agent(attempt: dict) -> str:
+    """#1482: never charge or credit the requested agent for an unidentified recovered attempt."""
+    return recorded_name(attempt.get("agent")) or "unknown"
+
+
 def record_quota(record: dict, cfg: dict) -> dict[str, float]:
     """Each attempt uses its own provider/model, including cross-provider fallback."""
     billing_config(cfg)
     out: dict[str, float] = {}
     for a in attempts_of(record):
-        agent = a.get("agent") or record.get("to") or ""
-        model = a.get("model") or model_of(a.get("rung") or "")
+        if a.get("recovered"):
+            agent = recovered_agent(a)
+            model = recorded_name(a.get("model"))
+        else:
+            agent = a.get("agent") or record.get("to") or ""
+            model = a.get("model")
         value = a.get("quota_units")
         if value is None or _bad_num(value):       # a stored figure that is not a real number: worked out again (#1158)
-            value = quota_units(cfg, agent, model, a.get("usage") or {})
+            value = quota_units(cfg, agent, model or model_of(a.get("rung") or ""), a.get("usage") or {})
         out[agent] = round(out.get(agent, 0) + value, 6)
     return out
 
@@ -302,7 +315,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     by: dict[str, float] = {}
     for a in atts:
         if a.get("ae_usd") is not None and not _bad_num(a["ae_usd"]):
-            by[a["agent"]] = round(by.get(a["agent"], 0.0) + a["ae_usd"], 6)
+            agent = recovered_agent(a) if a.get("recovered") else a["agent"]
+            by[agent] = round(by.get(agent, 0.0) + a["ae_usd"], 6)
     slim["ae_by_agent"] = by
     slim["quota_by_agent"] = record_quota(record, cfg or {})
     slim["quota_units"] = round(sum(slim["quota_by_agent"].values()), 6)

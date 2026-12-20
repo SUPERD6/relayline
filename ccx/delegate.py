@@ -2743,13 +2743,20 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     atts = ledger.attempts_of(record)        # #1140: an `attempts` of another shape is no attempts
     tok = ledger.sum_usage(atts)
     last = (atts or [{}])[-1]
-    # A recovered attempt may identify only its vendor. The requested agent need not have run it.
-    agent = last.get("agent") or ("unknown" if last.get("recovered") else record.get("agent") or record["to"])
+    if last.get("recovered"):
+        # Older records may still name the previous executor at the run level.
+        agent = ledger.recovered_agent(last)
+        model = ledger.recorded_name(last.get("model"))
+        effort = ledger.recorded_name(last.get("effort"))
+    else:
+        agent = last.get("agent") or record.get("agent") or record["to"]
+        model = last.get("model", record.get("model"))
+        effort = last.get("effort", record.get("effort"))
     out = {
         "run_id": record["run_id"], "agent": agent,
         "tier": record["tier"],
-        "model": f"{last.get('model', record.get('model'))}/{last.get('effort', record.get('effort'))}",
-        "effort": last.get("effort", record.get("effort")),
+        "model": f"{model}/{effort}",
+        "effort": effort,
         # a sub-agent that answered blocked/failed did not do the task: never ok, whatever its CLI exited with
         # (2026-10-29 walkthrough: status=blocked with ok:true)
         "ok": exit_ok(record) and r.get("status") not in ("blocked", "failed") and record.get("kind") != "env",

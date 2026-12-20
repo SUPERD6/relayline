@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import ledger
 from .config import Paths, codex_home, loads_deep_safe
+from .ledger import recorded_name
 from .runners import ccx_alive, pid_alive, same_process, usage_dict
 
 STALE_SEC = 600            # no heartbeat for this long, and liveness can't be checked: the run is gone
@@ -151,19 +152,6 @@ def partial_usage(cli: str, sid: str | None, stdout: str = "", cwd: Path | None 
     return _partial(cli, sid, stdout, cwd, since, before, home)[:2]
 
 
-def _recorded_name(value: object) -> str | None:
-    return value if isinstance(value, str) and value.strip() else None
-
-
-def _for_ledger(rec: dict) -> dict:
-    """ledger.record_quota falls back to the requested agent. Use an unknown quota bucket for a recovered
-    attempt with no agent, including on a later sweep. Keep the actual agent null in run.json."""
-    atts = ledger.attempts_of(rec)
-    if atts and atts[-1].get("recovered") and atts[-1].get("agent") is None:
-        return {**rec, "attempts": [*atts[:-1], {**atts[-1], "agent": "unknown"}]}
-    return rec
-
-
 def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
                attempt_kind: str | None = None, *, claim_guard=None) -> dict | None:
     """Close a run whose own ccx process is gone: the attempt it was in the middle of becomes one attempt with the
@@ -198,10 +186,10 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     if isinstance(cur, dict) and cur and (len(raw) if isinstance(raw, list) else 0) <= int(cur.get("n", 0)):
         # #1482: a provider can use another agent's CLI, and the run's target or last agent may have changed.
         # Keep the vendor separately. Explicit nulls below also clear stale executor fields on the run.
-        agent, model = _recorded_name(cur.get("agent")), _recorded_name(cur.get("model"))
-        vendor = _recorded_name(cur.get("vendor"))
-        cli = _recorded_name(cur.get("cli")) or agent
-        sid = _recorded_name(rec.get("session_id"))
+        agent, model = recorded_name(cur.get("agent")), recorded_name(cur.get("model"))
+        vendor = recorded_name(cur.get("vendor"))
+        cli = recorded_name(cur.get("cli")) or agent
+        sid = recorded_name(rec.get("session_id"))
         since = cur.get("t0")
         if not ledger._is_finite_num(since) or since <= 0:
             since = None
@@ -223,23 +211,27 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
         rec["attempts"].append({
             "agent": agent, "tier": cur.get("tier"), "rung": cur.get("rung"), "model": model,
             **({"vendor": vendor} if vendor else {}),
-            "effort": _recorded_name(cur.get("effort")), "ok": False, "kind": attempt_kind or kind,
+            "effort": recorded_name(cur.get("effort")), "ok": False, "kind": attempt_kind or kind,
             "seconds": round(max(0.0, time.time() - since), 1) if since is not None else 0.0, "usage": u,
             "cost_usd": None, "ae_usd": round(ae, 6) if ae is not None else None, "error": why,
             "auth_problem": False, "retry_after": None, "session_id": sid, "recovered": True,
             **{k: cur[k] for k in ("credential_guard", "env_rule", "env_withheld", "env_scrub", "env_note") if k in cur},
             **({"codex_total": total} if total else {})})
     last = (ledger.attempts_of(rec) or [{}])[-1]
-    rec.update({key: last[key] for key in ("agent", "model", "effort") if key in last})
+    # Older recovered attempts may omit the keys entirely. Clear stale run fields without rewriting history.
+    for key in ("agent", "model", "effort"):
+        if last.get("recovered"):
+            rec[key] = recorded_name(last.get(key))
+        elif key in last:
+            rec[key] = last[key]
     rec.update(state=state, kind=kind, ok=False, error=why)
     ledger.write_record(run_dir, rec)
-    row_source = _for_ledger(rec)
     if taken_over or (run_dir / "final.lock.1").exists():
         # A holder taken for gone must not make it two rows (nor one whose final.lock was deleted by hand
         # while its takeovers stayed).
-        ledger.append_once(p, row_source)
+        ledger.append_once(p, rec)
     else:
-        ledger.append(p, row_source)
+        ledger.append(p, rec)
     return rec
 
 
@@ -498,7 +490,7 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
             if rec.get("state") != "running":
                 # #1132: closed, but its closer died before the ledger row: write that row, once
                 if not ledger_busy and _row_owed(d, now):
-                    wrote = _guarded(ledger.append_once, p, _for_ledger(rec))
+                    wrote = _guarded(ledger.append_once, p, rec)
                     ledger_busy = wrote is None        # waited for it once: the other owed rows wait for the next sweep
                     if wrote:
                         out.append(d.name)
