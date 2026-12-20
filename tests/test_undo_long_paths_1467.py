@@ -19,18 +19,28 @@ def _extended(path):
     return Path("\\\\?\\UNC\\" + name[2:] if name.startswith("\\\\") else "\\\\?\\" + name)
 
 
-def _preview(repo, p, length=239, nested=False):
+def _units(path):
+    return len(str(path).encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _preview(repo, p, length=239, nested=False, *, tracked=False):
     repo = workspace.canonical(repo)
     suffix = "/file.bin" if nested else ".bin"
-    padding = length - len(str(repo)) - 1 - len(suffix)
+    padding = length - _units(repo) - 1 - _units(suffix)
     if padding < 1:
         pytest.skip("temporary repository too deep for the short source path")
     rel = "x" * padding + suffix
     src = repo / rel
     trash = repo / ".ccx" / "undo" / RID
-    assert len(str(src)) == length and len(str(trash / rel)) == length + 31
+    assert _units(src) == length and _units(trash / rel) == length + 31
     src.parent.mkdir(exist_ok=True)
-    snap = run(repo, p, RID, lambda: src.write_bytes(DATA))
+
+    def work():
+        if tracked:
+            (repo / "mine.py").write_bytes(b"changed\n")
+        src.write_bytes(DATA)
+
+    snap = run(repo, p, RID, work)
     assert snap["after"]["untracked"] == [rel]
     preview = workspace.undo(p, RID)
     assert preview["move_aside"] == [rel] and not preview["applied"]
@@ -93,3 +103,40 @@ def test_long_recovery_path_never_overwrites_or_follows_a_link(env, monkeypatch,
         assert dst.read_bytes() == b"earlier"
     else:
         assert not list(outside.iterdir())
+
+
+def test_recheck_recovery_parent_after_restoring_a_tracked_file(env, monkeypatch):
+    repo, p = env
+    src, rel, trash = _preview(repo, p, nested=True, tracked=True)
+    existing = _extended((trash / rel).parent)
+    git = workspace._git_said
+
+    def restore(*args):
+        rc, msg = git(*args)
+        if "checkout" in args and rc == 0:
+            existing.write_bytes(b"keep this file")
+        return rc, msg
+
+    monkeypatch.setattr(workspace, "_git_said", restore)
+    out = workspace.undo(p, RID, apply=True)
+    assert out["applied"] and out["not_moved"] == [rel] and not out["move_aside"]
+    assert rel in out["warning"] and "parent" in out["warning"]
+    assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
+    assert existing.read_bytes() == b"keep this file" and src.read_bytes() == DATA
+
+
+def test_late_copy_at_move_preserves_both_files(env, monkeypatch):
+    repo, p = env
+    src, rel, trash = _preview(repo, p)
+    dst = _extended(trash / rel)
+    rename = os.rename
+
+    def keep_copy(old, new, *args, **kwargs):
+        if Path(new) == dst:
+            dst.write_bytes(b"copy")
+        return rename(old, new, *args, **kwargs)
+
+    monkeypatch.setattr(workspace.os, "rename", keep_copy)
+    out = workspace.undo(p, RID, apply=True)
+    assert out["not_moved"] == [rel] and not out["move_aside"]
+    assert dst.read_bytes() == b"copy" and src.read_bytes() == DATA
