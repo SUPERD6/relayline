@@ -10,6 +10,7 @@
   checks for all counters, retaining measured requests without estimating usage from a stale total.
   Recovery uses dated readings in time order. Damaged history does not imply a fresh session.
   Earlier session readings establish the starting count, even if the launch record is incomplete.
+  A consistent undated count can advance the resume baseline without replacing a dated measurement.
   An invalid starting count cannot charge an interrupted attempt for the whole session. A later invalid
   reading cannot erase a confirmed increase. A request alone does not establish session growth.
   Repair ignores missing durations in unrelated, unchanged rows.
@@ -22,5 +23,6 @@
   修复和续跑都区分已记录的会话累计值和中断尝试自己的用量。恢复时也核对全部累计值。
   带时间的读数按时间顺序核对，旧记录损坏时不会据此认定会话刚开始。
   启动记录不完整时，可以从会话中找回开始前的累计读数。
+  没有时间的可信累计值可用于下次续跑计算，已经确定的本次带时间读数仍保留。
   起始读数损坏时不会把整段会话算给本次尝试。后来的异常读数不会抹去已确认的增长。
   只有单次用量时保留实测值，不据此推算会话累计值。无关记录不会仅因缺少用时而计为跳过。

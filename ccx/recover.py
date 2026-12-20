@@ -76,16 +76,16 @@ def _session_window(readings, before, since):
             start = _checked_total(counts, start) or start
         else:
             total = _checked_total(counts, total or start) or total
-    # Old rollouts can lack timestamps. An undated copy cannot displace dated evidence.
-    if total is None:
-        for stamp, counts in readings:
-            if stamp is None:
-                total = _checked_total(counts, total or start) or total
-        if since:
-            has_history = True  # no dated observation establishes that this is the first turn
+    # A consistent undated total can move the next resume boundary forward. It cannot
+    # turn unknown history into a first turn or override a dated charge for this turn.
+    dated_end = total
+    for stamp, counts in readings:
+        if stamp is None:
+            total = _checked_total(counts, total or start) or total
+    end = dated_end or (total if start or not since else None)
     growth = None
-    if total and total != start and (start or not has_history):
-        growth = {k: v - (start or {}).get(k, 0) for k, v in total.items()}
+    if end and end != start and (start or not has_history):
+        growth = {k: v - (start or {}).get(k, 0) for k, v in end.items()}
     return growth, total or start
 
 
@@ -121,13 +121,14 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None, *,
                     t = None
                 if e.get("type") == "token_usage_record":
                     u = _reading(pl.get("usage"))
-                    if t is not None and t >= since and u is not None:
+                    if t is not None and t < since:
+                        readings.append((t, None))  # there was a prior request, even without a session total
+                    elif t is not None and u is not None:
                         spent = spent or dict.fromkeys(u, 0)
                         for key, value in u.items():
                             spent[key] += value
                 elif pl.get("type") == "token_count" and isinstance(pl.get("info"), dict):
-                    if "total_token_usage" in pl["info"]:
-                        readings.append((t, _reading(pl["info"]["total_token_usage"])))
+                    readings.append((t, _reading(pl["info"].get("total_token_usage"))))
     growth, total = _session_window(readings, before, since)
     # Interrupted requests can be absent from token_count. Do not add both sources together.
     return spent if spent is not None else growth, total
@@ -242,6 +243,8 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
             before = cur.get("before")
             if prior is not None:
                 before = _checked_total(before, prior) or prior
+            elif before is None and any(a.get("session_id") == sid for a in atts):
+                before = {}  # a prior attempt exists but its baseline is unreadable
             u, total, lines = _partial(cli, sid, "", cwd, since, before)
         req_usages = None
         if cli == "claude" and u:
