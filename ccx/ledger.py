@@ -742,7 +742,7 @@ _USAGE_CORE = ("input_tokens", "cache_write_tokens", "cached_input_tokens", "out
 
 
 def _usage_readable(rec: dict) -> bool:
-    """Check attribution for ordinary charges (#1111) and finite numbers for historical repair (#1119): the
+    """Whether every number `repair` and the ledger row take from this run is an ordinary finite one (#1119): the
     attempts' `usage` values (all keys: the row sums every one) and `codex_total`. `inf`/`NaN` would set the session's
     running total out of reach of every later run, a string or list raises a ValueError (not a run's shape error:
     a wrong config is one too). A bool is not a number; None is only taken where the sums skip it. The run's `ts`
@@ -755,12 +755,8 @@ def _usage_readable(rec: dict) -> bool:
         ae = a.get("ae_usd")                        # an integer too large for a float raised in the sums (#1151)
         if _bad_num(ae):
             return False
-        # Recovery may book an existing amount under unknown. A historical repair must leave
-        # an unattributable ordinary charge and its original row alone (#1111).
-        if ae is not None and not a.get("recovered") and not recorded_name(a.get("agent")):
-            return False
         sec = a.get("seconds")                      # the row's "seconds" would be written as Infinity / NaN (#1151)
-        if not _is_finite_num(sec):
+        if _bad_num(sec):
             return False
         for key in ("usage", "codex_total"):
             v = a.get(key)
@@ -828,6 +824,13 @@ def repair(p: Paths, apply: bool = False) -> dict:
             skipped += 1
             continue
         seen = seen_try
+        # #1111, #1482: a missing duration or an unattributed charge can block a rewrite,
+        # but cannot erase readable usage. The next run still needs this session total.
+        if any(not _is_finite_num(a.get("seconds")) or
+               (a.get("ae_usd") is not None and not a.get("recovered") and not recorded_name(a.get("agent")))
+               for a in rec.get("attempts", [])):
+            skipped += 1
+            continue
         if not (touched and isinstance(rec_try.get("run_id"), str)):    # no run_id: it cannot be matched to a row, so it is not rewritten
             continue
         if cfg is None:               # the ledger row is made here, before the lock
