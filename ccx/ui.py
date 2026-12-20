@@ -3624,7 +3624,7 @@ class UI:
             return ui_grants.draft(self.p, argv, ttl, undo_hash=job.get("undo_hash"))
         except BatchNotReady as exc:
             # An ineligible queue has explicit guidance, before a draft is made.
-            raise _PersonCheckRefused(person_kind(argv), str(exc), _manual_command(argv)) from exc
+            self._refuse_person("/api/act/prepare", person_kind(argv), str(exc), argv=argv)
         except grants.Refused as exc:
             if exc.code == "changed":
                 raise LookupError("content changed: preview again") from exc
@@ -3791,7 +3791,7 @@ class UI:
             role_preview = self.role_preview(root, argv)
         verify = gate == "verify" and not self.demo
         if verify and (argv[1] != "run" or argv[-1] == "-" or not argv[-1].strip()):
-            raise _PersonCheckRefused("spend", "copy_only", None)
+            self._refuse_person("/api/chat/prepare", "spend", "copy_only")
         job = {"argv": argv, "root": root, "source_op": source_op,
                **({"role_preview": role_preview} if role_preview else {})}
         details = self._save_preview("chat", job, verify)
