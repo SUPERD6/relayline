@@ -1997,6 +1997,7 @@ def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_left
         # copy2 creates a link itself. For ordinary data, reserve the name exclusively and pin that file
         # through the write. Release it for rename, which never replaces a Windows destination.
         link = src is not None and stat.S_ISLNK(os.lstat(_undo_path(src)).st_mode)
+        link_text = os.readlink(_undo_path(src)) if link else None
         target = _undo_path(dst)
         created = None
         try:
@@ -2004,14 +2005,18 @@ def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_left
                 if owned is not None:
                     created = os.fstat(owned.fileno())
                 yield tmp
+            if link:                              # copy2 created the link, so only now do we have its identity
+                created = os.lstat(tmp)
             os.rename(tmp, target)
         except OSError:
-            if created is not None:
+            if not link and created is not None:
                 with suppress(OSError):           # remove_empty reports any remaining scratch folder
                     _discard_windows_copy(api, tmp, created)
             raise
         # Windows can report success for two names of the same old backup. Verify before allowing checkout.
-        if created is not None and (not created.st_ino or not os.path.samestat(created, os.lstat(target))):
+        published = os.lstat(target)
+        if (created is None or not created.st_ino or not os.path.samestat(created, published)
+                or (link and (not stat.S_ISLNK(published.st_mode) or os.readlink(target) != link_text))):
             raise OSError("could not verify the published backup")
 
 
@@ -2490,22 +2495,31 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         return _ignored_at_start(repo, base, before_untracked, paths) if rules_changed and paths else set()
     ignored_then = sorted(at_start(new_files))
     new_files = [x for x in new_files if x not in ignored_then]
+    # Checkout under the old spelling writes the same file as the staged spelling. If either inspection
+    # failed, leave both alone. A known directory on the tracked side still refuses the whole undo (#870).
+    for new, old in staged_pairs.items():
+        if kind[old] != "dir" and {kind[new], kind[old]} & {"unknown", "blocked"}:
+            kind[new] = kind[old] = "unknown"
+    unknown = [x for x in restore if kind[x] == "unknown"]
     # #896: in the index now, not in the run's base (`git add` of a new file, the new name of a `git mv`): nothing to
     # check out. Each is taken out of the index; then a file from before the run (untracked then) stays as it is, a
     # second spelling of a tracked file put back is that file (#880's rule), and any other is the run's new file and
     # is moved aside with the others
-    unknown = [x for x in restore if kind[x] == "unknown"]
     unstage = [x for x in restore if x in added]
     restore = [x for x in restore if x not in added]
     staged_pairs = {n: r for n, r in staged_pairs.items() if n in unstage and r in restore}
     pairs.update(staged_pairs)
     # #1210: and one the run also deleted from the disk: no file to move, only the index entry goes
     gone = [x for x in unstage if x not in staged_pairs and kind[x] == "gone"]
-    present = [x for x in unstage if x not in staged_pairs and x not in gone and x not in unknown]
-    kept_as_is = _maybe_there_before(repo, present, before_untracked, at_start)
-    new_files = sorted({*new_files, *(x for x in present if x not in kept_as_is)})
+    unpaired = [x for x in unstage if x not in staged_pairs and x not in gone and x not in unknown]
+    keep = _maybe_there_before(repo, unpaired, before_untracked, at_start)
+    new_files = sorted({*new_files, *(x for x in unpaired if x not in keep)})
+    # A blocked move refuses the whole undo (#900). A file we would leave in place has no such check:
+    # if its parent is blocked, we cannot assume the staged content is also on disk.
+    unknown.extend(x for x in keep if kind[x] == "blocked")
+    kept_as_is = [x for x in keep if kind[x] != "blocked"]
     aliases = {n: r for n, r in pairs.items() if n != r}
-    back = sorted(set(pairs.values()) & set(restore))          # out of the index now: the checkout re-adds them
+    back = sorted((set(pairs.values()) & set(restore)) - set(unknown))  # the checkout re-adds these
     # what --apply still takes although nobody can say it is the run's own
     scope = {"all": "files that appeared and tracked files that changed since the run ended are left as they are; "
                     "what was written during the run, by anyone, cannot be told apart and is undone (a new file from "
@@ -2578,9 +2592,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                         "told, by the .gitignore the run started with when it changed one; git could not say which are "
                         "ignored; or in ccx's own .ccx/ folder): left on disk as they are (undo has no copy of them from "
                         f"before the run, so a change the run made in them stays): {_names(kept_as_is)}")
-        if staged_pairs:
+        if paired := sorted(set(staged_pairs).intersection(planned)):
             said.append("another spelling of a tracked file that is put back, only that index entry goes: "
-                        f"{_names(sorted(staged_pairs))}")
+                        f"{_names(paired)}")
         out["warning"] += ". " + "; ".join(said)
     if ignored_then:                              # #1222
         out["warning"] += (f". LEFT AS THEY ARE, ignored by git when the run started, or that could not be told: "
