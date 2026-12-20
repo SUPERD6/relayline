@@ -252,7 +252,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     from . import learn
     from .delegate import Request, run
     from .ledger import attempts_of
-    from .review import UNKNOWN_WRITERS_NOTE, fix_rounds, implementation_writers, writer_vendor
+    from .review import UNKNOWN_WRITERS_NOTE, fix_rounds, implementation_writers, reviewer_receipt, writer_vendor
     run_agent = run_agent or run
     record["review_test_mode"] = "tests"
     from .review_task import inputs
@@ -279,7 +279,8 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
         reasons.append("same vendor: review does not count as independent")
     if record.get("writer_history_incomplete"):
         reasons.append(UNKNOWN_WRITERS_NOTE)
-    out.update(by=f"{agent}:{model}:{effort}", independent=not reasons)
+    requested = f"{agent}:{model}:{effort}"
+    out.update(by=requested, independent=not reasons)
     if reasons:
         out["unknown_reasons"] = reasons
         return
@@ -315,11 +316,13 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                                      if native is not None and out["native_usd"] is not None else None)
                 result = rev.get("result") or {}
                 status = result.get("status")
+                identity = reviewer_receipt(requested, rev)
                 out["reviewer_calls"].append({"model": model, "effort": effort, "mode": permission,
-                                              "status": status,
+                                              **identity, "status": status,
                                               "run_id": rev.get("run_id"), "ok": bool(rev.get("ok")),
                                               "error": rev.get("error"), "native_usd": native})
-                out["run_id"] = rev.get("run_id")
+                out.pop("requested_by", None)
+                out.update(identity, run_id=rev.get("run_id"))
                 same = writer_vendor(agent, writers, cfg, rev, wrote_tests=permission == "write")
                 if same is not False:
                     why_not = "same vendor: review does not count as independent" if same else UNKNOWN_WRITERS_NOTE

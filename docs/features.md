@@ -1132,8 +1132,12 @@ If a resumed run or an automatic fix cannot identify all those vendors, a read-o
 If an older run record is missing or incomplete, saved writer summaries still exclude known vendors from the
 independent candidates. If an interrupted attempt has conflicting vendor records, ccx retains both. If the agent
 name is missing, ccx still excludes the recorded vendor. In both cases the history is incomplete.
-When a review falls back to a writer's vendor and the history is incomplete, the receipt gives both reasons.
+If a writer's vendor reviews a change with incomplete history, the receipt and merge preview give both reasons.
 A read-only verdict counts as independent only if ccx can identify who gave the accepted answer.
+When another agent answers, the review's `by` field names the returning agent and `requested_by` keeps the
+original `agent:model:effort` request in `run.json` and the full result. Missing details for a different agent
+are `unknown`. A confirmation that replaces the verdict also replaces `by`. Test reviews keep each call's
+identity in `reviewer_calls`.
 Before running generated tests, ccx checks every vendor that contributed to them, including earlier attempts.
 If ccx cannot establish that the test authors are independent of the implementation, the review stops with `unknown`.
 
@@ -1144,8 +1148,11 @@ Git can hide edits to files marked `assume-unchanged` or `skip-worktree`. While 
 reviewed tree, the handover cannot establish that a writer left no changes. The same applies when staged content
 differs from both HEAD and the file on disk. For example, a staged new file deleted from disk (`AD`) can still
 be restored by the next writer. A matching file snapshot alone cannot clear a writer if HEAD moved or the starting
-commit is missing from the snapshot. On resume, an older handover without a complete baseline cannot rule out
-a writer that started before the handover, even if the record says `contributed: false`.
+commit is missing from the snapshot. On resume, even a complete snapshot cannot show whether an older handover
+checked file contents. For an attempt that started, ccx honors `contributed: false` only with a recorded
+`contribution_check`. A comparison of the full tree before and after the attempt covers that attempt alone.
+Clearing earlier runs also requires a complete base and a matching `writer_base_reset_check` on the reset.
+A failed launch still counts as no work.
 
 Git can report a same-size edit as clean when the modification time is restored. Before clearing a writer at a
 cross-vendor handover, ccx checks the files on disk against the proposed baseline or handover snapshot using

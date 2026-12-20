@@ -614,6 +614,17 @@ def _prior_writer_rows(record: dict, names, saved):
             yield {"agent": name}
 
 
+# Old records can have a complete snapshot and both no-op flags even when Git trusted cached file stats.
+# Record which content comparison actually succeeded, separately for each attempt and the chain boundary.
+BASE_CONTENT_CHECK = "base-content-v1"
+HANDOFF_CONTENT_CHECK = "handoff-content-v1"
+
+
+def _checked_reset(source: dict, incomplete_base: bool) -> bool:
+    return (not incomplete_base and source.get("writer_base_reset") is True
+            and source.get("writer_base_reset_check") == BASE_CONTENT_CHECK)
+
+
 def _contributing_attempts(source: dict, record: dict, *, incomplete_base: bool = False) -> list[dict]:
     """Latest first. An interrupted attempt can duplicate a saved one only if their identities agree."""
     from .ledger import attempts_of
@@ -633,13 +644,16 @@ def _contributing_attempts(source: dict, record: dict, *, incomplete_base: bool 
             record["writer_history_incomplete"] = True
             rows.append(cur)
             disputed = saved  # conflicting identities also cast doubt on whose no-op this was
+    reset = _checked_reset(source, incomplete_base)
     for a in reversed(attempts):
-        # Older handovers could clear started writers using mtimes or without checking the starting HEAD.
-        # Never-started attempts and a final one matched against a full tree do not rely on that base.
-        handed_on = a is not attempts[-1] or (source.get("current") and source.get("to") != a.get("agent"))
-        uncertain = incomplete_base and a.get("started_at") and handed_on
-        if a.get("contributed") is not False or a is disputed or uncertain:
-            rows.append(a)
+        if a.get("contributed") is False and a is not disputed:
+            # #392: a failed launch omits started_at. A recovered attempt can lack it too.
+            not_started = "started_at" not in a and not (a.get("recovered") or a.get("first_event_at") or a.get("ok"))
+            check = a.get("contribution_check")
+            # Comparing the full tree before and after this attempt does not need the original base.
+            if not_started or check == HANDOFF_CONTENT_CHECK or (reset and check == BASE_CONTENT_CHECK):
+                continue
+        rows.append(a)
     return rows
 
 
@@ -690,7 +704,7 @@ def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> No
             remember({"agent": prev.get("to")}, prev.get("provider"))
         for row in _contributing_attempts(prev, record, incomplete_base=incomplete_base):
             remember(row, prev.get("provider"))
-        if rid == root or (prev.get("writer_base_reset") is True and not incomplete_base):
+        if rid == root or _checked_reset(prev, incomplete_base):
             reached_base = True
             break  # keep newer summaries, never the summary from before this boundary
         summaries.append((prev.get("prior_writers", []), prev.get("prior_writer_vendors", {})))
@@ -727,6 +741,36 @@ def implementation_writers(req: Request, record: dict, cfg: dict) -> tuple[Write
     return _recorded_writers(record, rows) or (Writer(default, agents.vendor(default, cfg)),)
 
 
+def _returning_reviewer(result: dict) -> dict | None:
+    """Use the same final attempt for the receipt and the independence check."""
+    attempts = result.get("attempts", [])
+    if not isinstance(attempts, list):
+        return None
+    last = attempts[-1] if attempts else {}
+    if not isinstance(last, dict):
+        return None
+    actual = result.get("agent") or last.get("agent")
+    if not isinstance(actual, str) or not actual.strip() or last.get("agent", actual) != actual:
+        return None
+    return {**last, "agent": actual}
+
+
+def reviewer_receipt(requested: str, result: dict) -> dict[str, str]:
+    """Keep the agent:model:effort format without assigning another agent the requested model."""
+    from .rungs import split_rung
+    last = _returning_reviewer(result)
+    if last is None:
+        by = "unknown:unknown:unknown" if result.get("ok") else requested
+    else:
+        agent, model, effort = split_rung(requested)
+        if agent != last["agent"]:
+            model = effort = "unknown"
+        model = last.get("model") or result.get("model") or model
+        effort = last.get("effort") or result.get("effort") or effort
+        by = f"{last['agent']}:{model}:{effort}"
+    return {"by": by, "requested_by": requested} if by != requested else {"by": by}
+
+
 def writer_vendor(agent: str, writers: tuple[Writer, ...], cfg: dict, result: dict | None = None, *,
                   wrote_tests: bool = False) -> bool | None:
     """True for any overlap. None when the returned review cannot establish independence."""
@@ -737,20 +781,17 @@ def writer_vendor(agent: str, writers: tuple[Writer, ...], cfg: dict, result: di
     # The requested reviewer is never evidence of who actually ran.
     evidence = dict(result)
     rows = _contributing_attempts(result, evidence)
-    if evidence.get("writer_history_incomplete"):
-        return None
-    last = (result.get("attempts") or [{}])[-1]
-    actual = result.get("agent") or last.get("agent")
-    if not isinstance(actual, str) or not actual.strip() or last.get("agent", actual) != actual:
+    last = _returning_reviewer(result)
+    if last is None or evidence.get("writer_history_incomplete"):
         return None
     if wrote_tests:
         # The files can survive a failed attempt. A legacy receipt may have only the returning agent.
         if "attempts" not in result:
-            rows = [{"agent": actual}]
+            rows = [last]
         reviewers = _recorded_writers(evidence, rows)
     else:
         # A read-only verdict belongs to the attempt whose answer was adopted.
-        reviewer = _writer({**last, "agent": actual}, evidence, result.get("provider"))
+        reviewer = _writer(last, evidence, result.get("provider"))
         reviewers = (reviewer,) if reviewer else ()
     if not reviewers or evidence.get("writer_history_incomplete"):
         return None
@@ -1308,7 +1349,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         if v["verdict"] != "not-run":
             break
     repro_note, adopted = None, None
-    first_by = tried[-1]                  # whose verdict this is unless a confirming review is adopted
+    first = reviewer_receipt(tried[-1], rev)
     reviewer, reviewed = agent, rev
     if repro_mode != "off" and v["verdict"] == "issues" and rv.without_repro(v):
         repro_note = {"mode": repro_mode, "without_repro": len(rv.without_repro(v))}
@@ -1332,15 +1373,16 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                 tried.append(f"{agent}:{model}:{effort}")
                 cv = rv.verdict(crev.get("result")) if crev.get("ok") else {
                     "verdict": "not-run", "error": (crev.get("error") or "all reviewers failed")[:300]}
-                repro_note.update(confirm_by=f"{agent}:{model}:{effort}", confirm_run=crev["run_id"],
-                                  confirm_verdict=cv["verdict"])
+                confirmation = reviewer_receipt(tried[-1], crev)
+                repro_note.update(confirm_run=crev["run_id"], confirm_verdict=cv["verdict"],
+                                  **{f"confirm_{k}": value for k, value in confirmation.items()})
                 if cv["verdict"] in ("issues", "pass"):
                     v = cv
                     reviewer, reviewed = agent, crev
-                    adopted = (f"{agent}:{model}:{effort}", crev["run_id"])
+                    adopted = confirmation
         v = rv.downgrade(v)               # whatever still has no repro does not start a fix round
         repro_note["downgraded"] = v.get("downgraded", 0)
-    record["review"] = {**v, "reason": why, "by": first_by, "run_id": rev["run_id"], "usd": round(usd, 4),
+    record["review"] = {**v, "reason": why, **(adopted or first), "run_id": reviewed["run_id"], "usd": round(usd, 4),
                         **({"usd_unknown": unknown} if unknown and req.max_usd is not None else {})}
     same = writer_vendor(reviewer, writers, cfg, reviewed)
     if same:
@@ -1359,8 +1401,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     if repro_note:
         record["review"]["repro"] = repro_note
     if adopted:                           # the verdict is the confirming reviewer's
-        record["review"].update(first_by=first_by, first_run_id=record["review"]["run_id"],
-                                by=adopted[0], run_id=adopted[1])
+        record["review"].update(first_run_id=rev["run_id"], **{f"first_{k}": value for k, value in first.items()})
     if len(tried) > 1:
         record["review"]["tried"] = tried
     if focus:

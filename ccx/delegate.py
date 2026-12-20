@@ -50,7 +50,8 @@ from .prompts import (READ_GIT_NOTE, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, 
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
 from .assessment import assess, positive_self_report, review_status
 from .merge import REVIEW_LINE
-from .review import implementation_writers, inherit_writers, review_run as _review  # noqa: F401
+from .review import (BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers,
+                     review_run as _review)
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
 from .workspace import (HANDOFF_TIMEOUT, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
@@ -1807,8 +1808,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record.pop("prior_writer_vendors", None)
                 record.pop("writer_history_incomplete", None)
                 record["writer_base_reset"] = True  # a later fix still uses the original diff and undo base
+                record["writer_base_reset_check"] = BASE_CONTENT_CHECK
                 for attempt in record["attempts"]:
-                    attempt["contributed"] = False
+                    if attempt.get("contributed") is not False:  # keep any earlier full-tree check
+                        attempt.update(contributed=False, contribution_check=BASE_CONTENT_CHECK)
             else:
                 before_handoff = _handoff_state(cwd)
         t0 = time.time()
@@ -1950,10 +1953,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **({"usage_partial": True} if partial else {}),
             **({"permission_denials": oc.permission_denials} if oc.permission_denials is not None else {}),
             **({"codex_total": codex_total} if codex_total else {})})
-        if req.mode == "write" and (not oc.started_at or (
-                before_handoff and handoff_visible(cwd, HANDOFF_TIMEOUT)
-                and _handoff_state(cwd) == before_handoff)):
-            record["attempts"][-1]["contributed"] = False
+        if req.mode == "write":
+            if not oc.started_at:
+                record["attempts"][-1]["contributed"] = False
+            elif (before_handoff and handoff_visible(cwd, HANDOFF_TIMEOUT)
+                  and _handoff_state(cwd) == before_handoff):
+                record["attempts"][-1].update(contributed=False, contribution_check=HANDOFF_CONTENT_CHECK)
         if capacity_signal:
             record["attempts"][-1]["capacity_stop"] = capacity_signal
         if req.pinned:
@@ -2924,8 +2929,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                 out["retry_after"] = ra
     if record.get("review"):
         rv = record["review"]
-        out["review"] = {k: rv[k] for k in ("verdict", "reason", "by", "issues", "notes", "usd", "error",
-                                            "edited_tests", "downgraded", "skipped") if rv.get(k)}
+        out["review"] = {k: rv[k] for k in ("verdict", "reason", "by", "requested_by", "issues", "notes", "usd",
+                                            "error", "edited_tests", "downgraded", "skipped") if rv.get(k)}
         if rv.get("independent") is False and rv.get("note"):     # #1315: not a cross-vendor review, and why
             out["review"].update(independent=False, note=rv.get("note"))
         if rv.get("verdict") == "not-run" and (rv.get("same_vendor") or rv.get("independent") is False
