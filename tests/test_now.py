@@ -1200,9 +1200,11 @@ def test_now_hook_maintenance_before_slow_card(hook, tmp_path, slim):
 
 
 @pytest.mark.parametrize("use_env", [False, True])
-def test_now_hook_excludes_reader_before_shortening(project, hook, use_env):
+def test_now_hook_excludes_reader_before_shortening(project, hook, use_env, monkeypatch, tmp_path_factory):
     set_setting(paths(), "lead.now_inject", "true")
-    sid = "019c0000-aaa1"  # Claude's project slug repeats the temp path, keep below Windows MAX_PATH
+    # Claude repeats the project path in its slug. Keep its isolated home short even under fail-first.
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path_factory.mktemp("c")))
+    sid = "019c0000-aaa1"
     args = {"sid": None, "CLAUDE_CODE_SESSION_ID": sid} if use_env else {"sid": sid}
     _claude(project, sid)
     _claude(project, sid[:-1] + "2")
