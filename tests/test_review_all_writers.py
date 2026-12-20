@@ -686,6 +686,39 @@ def test_conflicting_successful_reviewer_is_unknown(write, last):
         "by": "unknown:unknown:unknown", "requested_by": "gemini:other:low"}
 
 
+@pytest.mark.parametrize("kind", ["quota", "auth", "timeout", "error", "cancelled", "unexpected"])
+def test_a_failed_attempt_cannot_supply_a_successful_review(kind):
+    result = {"agent": "gemini", "ok": True, "attempts": [{"agent": "gemini", "kind": kind}]}
+    assert review.writer_vendor("gemini", (review.Writer("codex", "openai"),), {}, result) is None
+    assert review.reviewer_receipt("gemini:other:low", result)["by"] == "unknown:unknown:unknown"
+
+
+@pytest.mark.parametrize("trace", [
+    {"permission_denials": [{"tool_name": "Edit"}]}, {"check_seconds": 0.4}, {"check_started_at": "before"},
+    {"timeout_context": {"stage": "worker"}}, {"startup_seconds": 0}, {"output": "work completed"},
+])
+def test_tool_or_checker_traces_keep_the_possible_writer(trace):
+    a = {"agent": "codex", "kind": "error", "contributed": False, **trace}
+    record = {"attempts": [a, {"agent": "gemini"}]}
+    writers = review.implementation_writers(Request(to="gemini", brief="test"), record, {})
+    assert {w.agent for w in writers} == {"codex", "gemini"}
+
+
+def test_test_author_overlap_and_unknown_alias_are_both_reported(tmp_path):
+    def answer(req, p):
+        _write_passing_test(req.cwd)
+        return {"run_id": "tests", "agent": "gemini", "ok": True, "result": {"status": "done"},
+                "attempts": [{"agent": "codex"}, {"agent": "retired_alias"}, {"agent": "gemini"}]}
+
+    rec = {"run_id": "change", "attempts": [{"agent": "codex"}]}
+    review_tests.run_review(Request(to="codex", brief="set x to 2"), paths(), {}, rec, tmp_path, tmp_path,
+                            [("gemini", "other", "low")], "asked", run_agent=answer)
+    rv = rec["review"]
+    assert rv["verdict"] == "unknown" and not rv["independent"] and rv["tests_run"] == 0
+    assert review.UNKNOWN_WRITERS_NOTE in rv["unknown_reasons"]
+    assert any("same vendor" in reason for reason in rv["unknown_reasons"])
+
+
 def test_a_verified_nonwriter_still_counts_as_the_returning_test_reviewer():
     result = {"ok": True, "agent": "codex", "attempts": [{"agent": "gemini"}, {
         "agent": "codex", "ok": True, "contributed": False, "contribution_check": "handoff-content-v1"}]}
