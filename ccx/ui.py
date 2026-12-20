@@ -3681,7 +3681,7 @@ class UI:
 
                 self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"], still_current=role_current)
             else:
-                self.prompts.approve(self.p, gid)
+                self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"])
         except grants.Refused as exc:
             if exc.code == "person_check_unavailable":
                 kind = "spend" if route == "/api/chat/run" else person_kind(job["argv"])

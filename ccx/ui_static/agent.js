@@ -128,8 +128,8 @@
       }
     } catch (_) { throw Object.assign(Error(t("af_error")), {unknown: verifiedRun}); }
     if (res.status === 409 && typeof data.error === "string" &&
-        (verifiedRun || data.error.endsWith(": preview again"))) {
-      // Any conflict invalidates a protected confirmation. Other actions keep their ordinary error handling.
+        (path.endsWith("/run") || data.error.endsWith(": preview again"))) {
+      // A conflict invalidates the confirmation, including previews made before a mode change.
       throw Object.assign(Error(reasonText(data.error)), {refusal: true});
     }
     if (res.status === 403 && ["person_check_unavailable", "off_from_terminal"].includes(data.error)) {
