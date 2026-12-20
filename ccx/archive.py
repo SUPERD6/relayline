@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -95,14 +96,10 @@ class _ArchiveState:
                 for agent, sid, original in sessions:
                     self.sessions[agent, sid] = (rid, original)
                     self.unsure.discard((agent, sid))
-                # A failed re-archive says nothing about a failed unarchive. Keep the old association
-                # for restore, without treating the new failure as a successful archive.
-                failed = e.get("archive_failed")
-                if isinstance(failed, list):
-                    sessions = sessions + [
-                        [agent, sid, original] for agent, sid, original in previous.get("sessions", [])
-                        if (agent, sid) in self.unsure and sid in failed
-                    ]
+                # A retry can omit previously archived sessions (even all of them in old logs).
+                # Only a restore releases them. Keep the association without clearing archive_failed.
+                recorded = {(agent, sid) for agent, sid, _ in sessions}
+                sessions = sessions + [s for s in self.active(previous) if (s[0], s[1]) not in recorded]
             self.runs[rid] = {**e, "sessions": sessions}
 
     def active(self, entry: dict) -> list:
@@ -121,9 +118,10 @@ def archived_ids(p: Paths, after_run: bool = True) -> set[str]:
     """Runs whose sessions are archived now. after_run=False leaves out those archived by `after_run` (they come
     back by themselves when continued, so they still count as continuable)."""
     state = _ArchiveState(p)
+    available = {key for key, (_, original) in state.sessions.items() if not _missing_copy(key[0], original)}
     return {rid for rid, e in state.runs.items()
             if not e.get("archive_failed") and (after_run or e.get("why") != "after_run")
-            and len(state.active(e)) == len(e["sessions"])}
+            and all((agent, sid) in available for agent, sid, _ in e["sessions"])}
 
 
 def finished_runs(p: Paths, older_than_h: float = 0) -> list[str]:
@@ -150,6 +148,27 @@ def _sessions(p: Paths, run_id: str) -> list[tuple[str, str]]:
 def _claude_transcript(sid: str) -> Path | None:
     from .transcript import claude_session_file
     return claude_session_file(sid, claude_home())
+
+
+def _archive_path(original: Path) -> Path:
+    return claude_home() / "ccx-archive" / original.parent.name / original.name
+
+
+def _missing_copy(agent: str, original: str | None) -> str:
+    """Check a file-backed archive before counting or sharing it. Keep its path for restore."""
+    if agent == "claude":
+        if not original:
+            return "no recorded transcript path"
+        saved = _archive_path(Path(original))
+        try:
+            if stat.S_ISREG(saved.lstat().st_mode):
+                return ""
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as e:
+            return f"cannot check {saved}: {e}"
+        return f"no regular transcript at {saved}. Put the archive back and retry --apply"
+    return ""
 
 
 def _run(argv: list[str]) -> tuple[int, str]:
@@ -290,8 +309,8 @@ def _dsh_write(add: set[str], remove: set[str]) -> tuple[bool, str]:
         return False, f"could not read {f}: {e}"
     settings = data.get("global") if isinstance(data, dict) else None
     ids = settings.get("archivedSessionIds") if isinstance(settings, dict) else None
-    if not isinstance(ids, list):
-        return False, "workspace file without global.archivedSessionIds (another dsh version?)"
+    if not isinstance(ids, list) or not all(isinstance(sid, str) for sid in ids):
+        return False, "expected a list of session ids in global.archivedSessionIds (another dsh version?)"
     new = [x for x in ids if x not in remove] + sorted(x for x in add if x not in ids and x not in remove)
     if new == ids:
         return True, "already so"
@@ -320,7 +339,7 @@ def _transcript_stamp(path: Path) -> tuple[int, int, int, int]:
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
-def _publish_new(private: Path, dst: str | Path) -> None:
+def _publish_new(private: Path, dst: Path) -> None:
     """Publish a private sibling without replacing a file created in the meantime."""
     if os.name == "nt":
         os.rename(private, dst)  # unlike POSIX rename, this fails if dst exists
@@ -330,15 +349,12 @@ def _publish_new(private: Path, dst: str | Path) -> None:
             private.unlink()
 
 
-def _copy_transcript(src: str, dst: str, *, restore: bool = False) -> tuple[int, int, int, int] | None:
-    """Publish a complete copy on the destination volume. Only an archive may replace an older file."""
-    with tempfile.NamedTemporaryFile(dir=Path(dst).parent, delete=False) as f:
+def _copy_transcript(src: Path, dst: Path) -> tuple[int, int, int, int]:
+    """Publish a complete copy on the destination volume without replacing another file."""
+    with tempfile.NamedTemporaryFile(dir=dst.parent, delete=False) as f:
         tmp = Path(f.name)
     try:
         shutil.copy2(src, tmp)
-        if not restore:
-            os.replace(tmp, dst)
-            return None
         published = _transcript_stamp(tmp)
         _publish_new(tmp, dst)
         return published
@@ -346,17 +362,6 @@ def _copy_transcript(src: str, dst: str, *, restore: bool = False) -> tuple[int,
         with suppress(OSError):  # a locked fragment has a private name, never a session's .jsonl
             tmp.unlink()
         raise
-
-
-def _move(src: Path, dst: Path) -> tuple[bool, str]:
-    try:
-        if not src.is_file():
-            return False, f"no transcript at {src}"
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(dst), copy_function=_copy_transcript)
-    except OSError as e:
-        return False, str(e)
-    return True, "ok"
 
 
 def _same_transcript(src: Path, dst: Path) -> bool:
@@ -381,16 +386,20 @@ def _retain_transcript(src: Path) -> Path:
     return backup
 
 
-def _restore_transcript(src: Path, dst: Path) -> tuple[bool, str]:
+def _move_transcript(src: Path, dst: Path, *, restore: bool) -> tuple[bool, str]:
+    """Archive and restore both refuse conflicting files, even if one appears during the move."""
+    retry = "--restore" if restore else "--apply"
+    moved = f"moved back to {dst}" if restore else f"move {src} -> {dst}"
+    conflict = f"failed: conflict at {dst}, not overwritten. Move it aside and retry {retry}"
     try:
         if not src.is_file() or src.is_symlink():
             return False, f"failed: no regular transcript at {src}"
-        saved = _transcript_stamp(src)
+        source = _transcript_stamp(src)
         existing = dst.is_file()
         if existing:
-            live = _transcript_stamp(dst)
+            target = _transcript_stamp(dst)
             if dst.is_symlink() or src.samefile(dst) or not _same_transcript(src, dst):
-                return False, f"failed: conflict at {dst}, not overwritten. Move it aside and retry --restore"
+                return False, conflict
         else:
             dst.parent.mkdir(parents=True, exist_ok=True)
             if os.name == "nt":
@@ -401,17 +410,16 @@ def _restore_transcript(src: Path, dst: Path) -> tuple[bool, str]:
                 except OSError:
                     pass  # a different volume requires a local copy
                 else:
-                    return True, f"moved back to {dst}"
-            live = _copy_transcript(str(src), str(dst), restore=True)
-        if saved != _transcript_stamp(src) or live != _transcript_stamp(dst):
-            return False, f"failed: transcript changed during restore. Check {src} and {dst}, then retry --restore"
-        # Keep the archived bytes under a private name until we know the live file
-        # wasn't replaced during the rename, even after an exact match.
+                    return True, moved
+            target = _copy_transcript(src, dst)
+        if source != _transcript_stamp(src) or target != _transcript_stamp(dst):
+            return False, f"failed: transcript changed during move. Check {src} and {dst}, then retry {retry}"
+        # Move the source aside until we know neither file changed during the rename.
         backup = _retain_transcript(src)
         try:
-            if saved != _transcript_stamp(backup) or live != _transcript_stamp(dst):
-                raise OSError("transcript changed during restore")
-            if existing:
+            if source != _transcript_stamp(backup) or target != _transcript_stamp(dst):
+                raise OSError("transcript changed during move")
+            if restore and existing:  # an already live transcript can keep changing
                 return True, f"already at {dst}, not overwritten. Kept the archive at {backup}"
             backup.unlink()  # an ordinary copy needs no lasting backup
         except OSError as e:
@@ -419,13 +427,13 @@ def _restore_transcript(src: Path, dst: Path) -> tuple[bool, str]:
                 _publish_new(backup, src)
             except OSError as rollback:
                 return False, (f"failed: {e}. Could not put {backup} back at {src}: {rollback}. "
-                               "Check both files and put the backup back before retrying --restore")
-            return False, f"failed: {e}. Archive kept at {src}. Check {dst} and retry --restore"
+                               f"Check both files and put the backup back before retrying {retry}")
+            return False, f"failed: {e}. Source kept at {src}. Check {dst} and retry {retry}"
     except FileExistsError:
-        return False, f"failed: {dst} already exists, not overwritten"
+        return False, conflict
     except OSError as e:
         return False, f"failed: {e}"
-    return True, f"moved back to {dst}"
+    return True, moved
 
 
 @guarded
@@ -451,7 +459,10 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
             if (agent, sid) in handled:       # auto-continued runs share a session: archive it once
                 first, ok, original = handled[(agent, sid)]
                 action = "already archived" if first == run_id else f"same session as {first}: handled there"
-                if apply and not ok:
+                if ok and (problem := _missing_copy(agent, original)):
+                    ok = False
+                    action = ("failed: " if apply else "") + problem
+                elif apply and not ok:
                     action += " (failed)"
             elif agent == "codex":
                 action = f"codex archive {sid}"
@@ -475,13 +486,11 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
                 if not src:
                     action = ("failed: " if apply else "") + "no transcript (not saved)"
                 else:
-                    dst = claude_home() / "ccx-archive" / src.parent.name / src.name
+                    dst = _archive_path(src)
                     action = f"move {src} -> {dst}"
                     original = str(src)
                     if apply:
-                        ok, msg = _move(src, dst)
-                        if not ok:
-                            action = f"failed: {msg}"
+                        ok, action = _move_transcript(src, dst, restore=False)
             else:
                 rows.append({"run_id": run_id, "agent": agent, "session": sid,
                              "action": f"{agent}: no archive command, left alone"})
@@ -537,8 +546,8 @@ def _restore(p: Paths, state: _ArchiveState, run_id: str, only: tuple[str, str] 
                       else f"dsh desktop: {msg}")
         elif agent == "claude" and original:
             dst = Path(original)
-            src = claude_home() / "ccx-archive" / dst.parent.name / dst.name
-            ok, action = _restore_transcript(src, dst)
+            src = _archive_path(dst)
+            ok, action = _move_transcript(src, dst, restore=True)
         else:
             ok, action = False, f"{agent}: cannot restore this session"
         (out if ok else failed).append({"session": sid, "action": action})

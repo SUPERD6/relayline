@@ -299,12 +299,14 @@ ccx ask "question"                    # quick read-only second opinion from the 
 ccx archive                           # preview finished sub-sessions. By default they are archived once results are final.
                                       # sessions.archive = after_run | hours | off
 ccx archive --apply                   # archive them or retry failed archives
+                                      # If a Claude archive is missing, put it back at the reported path before retrying.
+                                      # If a different file is there, check both, move the conflict aside and retry --apply.
 ccx archive --restore <run>           # restore the run's remaining archived sessions. Resume brings back only its session.
                                       # If Claude files conflict, check both, move the live one aside and retry --restore.
                                       # If the live file already matches, ccx reports a separate .bak path in ccx-archive.
                                       # Later archives leave that backup intact. Ordinary restores leave no backup.
-                                      # If rollback fails, check the reported paths and put the .bak file back at the
-                                      # archive path before retrying. Move any conflicting file aside first.
+                                      # If rollback fails in either direction, check the reported paths, move any conflict
+                                      # aside and put the .bak file back at the source path before retrying.
                                       # If DSH's workspace.json disappears after a failure, retry --apply for archives
                                       # or --restore <run> for restores when the file is back.
 ccx batch plan.json                   # independent tasks in parallel; parallel writers get separate worktrees

@@ -584,8 +584,8 @@ count = 2
 file = "ccx/archive.py"
 code = '''agent == 'claude''''
 kind = "own"
-why = "each tool archives its own sessions its own way (Claude Code: the file moved under ccx-archive; Codex: `codex archive`; dsh: the desktop app's archived list). Not moved into the adapter's `sessions` reader: that reader only reads, while archiving changes the tool's own files or app state and is undone by `ccx archive --restore`, which keeps one record format for all three; a fourth tool would add a branch here, after its archive behaviour is checked on the real tool"
-count = 2
+why = "each tool archives its own sessions its own way (Claude Code: the file moved under ccx-archive; Codex: `codex archive`; dsh: the desktop app's archived list). Only Claude archives have a transcript file to check before reuse (#1397). Not moved into the adapter's `sessions` reader: that reader only reads, while archiving changes the tool's own files or app state and is undone by `ccx archive --restore`, which keeps one record format for all three; a fourth tool would add a branch here, after its archive behaviour is checked on the real tool"
+count = 3
 
 [[allow]]
 file = "ccx/archive.py"
