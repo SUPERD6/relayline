@@ -109,6 +109,21 @@ def test_startup_deferral_does_not_complete_a_partial_archive(tmp_path):
     assert H.c_archive(H.load_unit(tmp_path, key, "test")).status == H.PASS
 
 
+def test_observing_an_older_transcript_does_not_complete_a_partial_archive(tmp_path):
+    key = "1-t-ccx2"
+    hub = tmp_path / f"h-{key}"
+    make_run(hub, "run", cwd=tmp_path / key)
+    log = hub / "ccx" / "archived.jsonl"
+    kept = [["claude", "a", "a.jsonl"]]
+    failed = {"run_id": "run", "sessions": kept, "archive_failed": ["b"]}
+    observed = {"run_id": "run", "sessions": kept, "why": "", "observed_file_ids": [["claude", "a", 1, 2]]}
+    _w(log, [failed, observed, failed])
+    assert H.c_archive(H.load_unit(tmp_path, key, "test")).status == H.FAIL
+    success = {"run_id": "run", "sessions": kept + [["codex", "b", None]]}
+    _w(log, [failed, observed, failed, success, observed])
+    assert H.c_archive(H.load_unit(tmp_path, key, "test")).status == H.PASS
+
+
 def test_restore_events_do_not_complete_a_partial_archive(tmp_path):
     key = "1-t-ccx2"
     hub = tmp_path / f"h-{key}"

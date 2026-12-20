@@ -590,6 +590,18 @@ class TestArchiveFailure(ArchiveEnv):
         assert archive.restore(self.p, "run")["restored"]
         assert live.read_bytes() == b"original" and other.read_bytes() == b"other"
 
+    def test_bad_legacy_path_does_not_repeat_a_successful_restore(self):
+        bad = ["claude", "bad", str(self.home_claude / "project" / "bad.jsonl") + chr(0)]
+        archive._record(self.p, {"run_id": "old", "sessions": [["codex", "first", None], bad]})
+        with mock.patch.object(archive, "_codex", return_value=(True, "")) as tool:
+            first = archive.restore(self.p, "old")
+            assert [r["session"] for r in first["restored"]] == ["first"]
+            assert [r["session"] for r in first["failed"]] == ["bad"]
+            assert self.archived()[-1]["sessions"] == [bad]
+            retry = archive.restore(self.p, "old")
+            assert [r["session"] for r in retry["failed"]] == ["bad"] and not retry["restored"]
+            tool.assert_called_once_with("unarchive", "first")
+
     def test_observation_preserves_the_last_run_for_older_readers(self):
         self.legacy_transcript()
         row = self.archived()[-1]
@@ -1309,6 +1321,12 @@ class TestArchiveFailure(ArchiveEnv):
         assert original.read_bytes() == b"saved"
 
     def test_equal_live_copy_retains_a_distinct_backup_across_later_archives(self):
+        self.check_later_archives(force_link=False)
+
+    def test_equal_live_copy_keeps_prior_backups_during_link_only_restores(self):
+        self.check_later_archives(force_link=True)
+
+    def check_later_archives(self, force_link):
         original, saved = self.archived_transcript(b"first")
         backups = {}
         for data in (b"first", b"second"):
@@ -1320,10 +1338,19 @@ class TestArchiveFailure(ArchiveEnv):
             backups[backup] = data
             original.write_bytes(b"second")
             assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
-        # Ordinary restores and re-archives must neither rotate those backups away nor create more.
+        # Existing independent backups must survive. Each link-only restore also keeps its own link.
+        exclusive = not force_link and self.exclusive_moves_here()
         for _ in range(2):
-            assert archive.restore(self.p, "run")["restored"]
-            assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
+            with (mock.patch.object(archive, "os", PosixFiles()) if force_link else nullcontext(),
+                  mock.patch.object(archive, "_posix_rename_new", side_effect=OSError(errno.ENOSYS, "unavailable"))
+                  if force_link else nullcontext()):
+                result = archive.restore(self.p, "run")
+                assert result["restored"]
+                if not exclusive:
+                    [extra] = set(saved.parent.iterdir()) - backups.keys()
+                    assert extra.samefile(original) and str(extra) in result["restored"][0]["action"]
+                    backups[extra] = b"second"
+                assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
         assert saved.read_bytes() == b"second"
         assert {p: p.read_bytes() for p in saved.parent.iterdir() if p != saved} == backups
 
