@@ -506,3 +506,94 @@ def test_a_partial_undo_only_reports_the_entries_actually_unstaged(env, monkeypa
     assert out["not_restored"] == [NAME] and "Kept in the git index" in out["warning"]
     assert "takes them out of the index" not in out["warning"]
     assert "then takes the entry out of the index" not in out["warning"]
+
+
+def test_a_tracked_deletion_reappearing_during_another_copy_is_not_overwritten(env, monkeypatch):
+    repo, p = env
+    missing = repo / "helpers.py"
+
+    def work():
+        missing.rename(repo.parent / "original")
+        (repo / "mine.py").write_bytes(WORK)
+
+    run(repo, p, RID, work)
+    copy = workspace._copy_aside
+
+    def during_backup(src, target):
+        copy(src, target)
+        missing.write_bytes(b"returned")
+
+    monkeypatch.setattr(workspace, "_copy_aside", during_backup)
+    out = workspace.undo(p, RID, apply=True)
+    assert missing.read_bytes() == b"returned"
+    assert out["not_restored"] == ["helpers.py"] and out["backed_up"] == ["mine.py"]
+    assert (repo / "mine.py").read_text() == "orig\n"
+
+
+def test_reviewing_another_copy_cannot_lose_a_new_edit_to_the_first(env, monkeypatch):
+    repo, p = env
+    paths = [repo / "mine.py", repo / "helpers.py"]
+    run(repo, p, RID, lambda: [s.write_bytes(WORK) for s in paths])
+    checked = []
+    edit = []
+    verify = workspace._still_saved
+
+    def during_check(src, dst):
+        if checked:
+            first = checked[0]
+            try:
+                first.write_bytes(b"replacement")
+                edit.append("written")
+            except PermissionError:
+                edit.append("busy")
+        checked.append(src)
+        return verify(src, dst)
+
+    monkeypatch.setattr(workspace, "_still_saved", during_check)
+    out = workspace.undo(p, RID, apply=True)
+    assert len(checked) == 2 and len(edit) == 1
+    first, second = checked
+    if edit[0] == "written":
+        assert first.read_bytes() == b"replacement" and first.name in out["not_restored"]
+    else:
+        assert first.read_text() == "orig\n"
+    assert second.read_text() == "orig\n"
+    assert (repo / ".ccx" / "undo" / RID / first.name).read_bytes() == WORK
+    first.rename(repo.parent / "after-apply")  # no handle remains held
+
+
+@pytest.mark.parametrize("when", ["after-copy", "after-checkout"])
+def test_a_newer_index_entry_survives_the_old_backup(env, monkeypatch, when):
+    repo, p = env
+    trash = _prepare(repo, p, True, other=True)
+    staged = []
+
+    def change_index():
+        path = repo / NAME
+        path.write_bytes(b"updated")
+        git(repo, "add", "--", NAME)
+        path.rename(repo.parent / "aside")
+        staged.append(True)
+
+    save = workspace._save_index_entry
+    act = workspace._git_said
+
+    def after_copy(*args):
+        ok = save(*args)
+        if when == "after-copy":
+            change_index()
+        return ok
+
+    def after_checkout(*args):
+        result = act(*args)
+        if when == "after-checkout" and "checkout" in args:
+            change_index()
+        return result
+
+    monkeypatch.setattr(workspace, "_save_index_entry", after_copy)
+    monkeypatch.setattr(workspace, "_git_said", after_checkout)
+    out = workspace.undo(p, RID, apply=True)
+    assert staged == [True] and (trash / NAME).read_bytes() == STAGED
+    assert NAME in index(repo) and git(repo, "show", f":0:{NAME}") == "updated"
+    assert out["not_restored"] == [NAME] and "Kept in the git index" in out["warning"]
+    assert (repo / "mine.py").read_text() == "orig\n"
