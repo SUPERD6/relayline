@@ -753,7 +753,8 @@ def test_an_entry_already_unstaged_is_not_reported_as_kept(env, monkeypatch):
     assert "working file or backup changed" not in out["warning"]
 
 
-def test_index_read_error_with_intact_backup_reports_only_the_index(env, monkeypatch):
+@pytest.mark.parametrize("change", ["unreadable", "replaced"])
+def test_index_issue_with_intact_backup_reports_only_the_index(env, monkeypatch, change):
     repo, p = env
     trash = _prepare(repo, p, True)
     save = workspace._save_index_entry
@@ -763,12 +764,19 @@ def test_index_read_error_with_intact_backup_reports_only_the_index(env, monkeyp
 
     def after_save(*args):
         ok = save(*args)
-        monkeypatch.setattr(workspace, "_index_bytes", unreadable)
+        if change == "unreadable":
+            monkeypatch.setattr(workspace, "_index_bytes", unreadable)
+        else:
+            path = repo / NAME
+            path.write_bytes(b"later")
+            git(repo, "add", "--", NAME)
+            path.unlink()
         return ok
 
     monkeypatch.setattr(workspace, "_save_index_entry", after_save)
     out = workspace.undo(p, RID, apply=True)
-    assert git(repo, "show", f":0:{NAME}").encode() == (trash / NAME).read_bytes() == STAGED
+    assert (trash / NAME).read_bytes() == STAGED
+    assert git(repo, "show", f":0:{NAME}").encode() == (STAGED if change == "unreadable" else b"later")
     assert out["not_restored"] == [NAME]
     assert "staged version changed or could not be read" in out["warning"]
     assert "working file or backup changed" not in out["warning"]

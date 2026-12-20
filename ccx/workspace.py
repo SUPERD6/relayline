@@ -2313,10 +2313,14 @@ def _index_bytes(repo: Path, rel: str) -> bytes:
     return r.stdout
 
 
-def _checked_index_backup(handles: ExitStack, repo: Path, rel: str, dst: Path) -> bool:
-    """The index may contain the only other copy. Hold its backup until the entry is removed."""
+def _checked_index_backup(handles: ExitStack, repo: Path, rel: str, dst: Path) -> bool | None:
+    """Hold the backup until the entry is removed. None means the index itself could not be read."""
     import stat
 
+    try:
+        data = _index_bytes(repo, rel)
+    except OSError:
+        return None
     try:
         _pin_undo_file(handles, repo, dst)
         path = _undo_path(dst)
@@ -2326,7 +2330,7 @@ def _checked_index_backup(handles: ExitStack, repo: Path, rel: str, dst: Path) -
         with path.open("rb") as saved:
             if not os.path.samestat(os.fstat(saved.fileno()), info):
                 return False
-            _check_backup_bytes(saved.fileno(), None, _index_bytes(repo, rel))
+            _check_backup_bytes(saved.fileno(), None, data)
     except OSError:
         return False
     return True
@@ -2994,8 +2998,14 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         with ExitStack() as copies_held:
             if os.name == "nt":
                 for rel in gone:
-                    if rel in saved and not _checked_index_backup(copies_held, repo, rel, trash / rel):
-                        changed_copies.add(rel)
+                    if rel not in saved:
+                        continue
+                    matches = _checked_index_backup(copies_held, repo, rel, trash / rel)
+                    if matches is not True:
+                        if matches is None:
+                            changed_index.add(rel)
+                        else:
+                            changed_copies.add(rel)
                         not_restored.append(rel)
             with ExitStack() as checks:
                 if os.name == "nt":
@@ -3005,7 +3015,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                         if rel in saved and not _checked_working_backup(checks, copies_held, repo, repo / rel, trash / rel):
                             changed_copies.add(rel)
                             not_restored.append(rel)
-                    changed_index = _changed_index(repo, index_at_plan, [*candidates, *planned])
+                    changed_index.update(_changed_index(repo, index_at_plan, [*candidates, *planned]))
+                    # A different staged blob also differs from its backup. Report the index change.
+                    changed_copies.difference_update(changed_index.intersection(gone))
                     not_restored.extend(x for x in sorted(changed_index) if x not in not_restored)
                     # Only a path which is still missing can be restored without a backup.
                     bare = [x for x in candidates if x not in saved and x not in not_restored]
@@ -3023,9 +3035,13 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                     if (missing or old in changed_copies or {new, old} & changed_index
                             or not _one_file(repo, new, old, uncertain) or uncertain):
                         not_restored.extend(x for x in (new, old) if x not in not_restored)
-                # A failed index backup must stop the conflicting checkout itself, not just update-index below.
+                # The index may already have gained entries between listing additions and taking
+                # the first snapshot. Only a planned, successful removal may give way to checkout.
                 todo = [x for x in candidates if x not in not_restored]
-                conflicts.extend(_index_conflicts(todo, set(planned).intersection(not_restored)))
+                retained_entries = set(planned).intersection(not_restored)
+                if index_at_plan:
+                    retained_entries.update(index_at_plan.keys() - set(planned))
+                conflicts.extend(_index_conflicts(todo, retained_entries))
                 not_restored.extend(conflicts)
                 todo = [x for x in todo if x not in conflicts]
                 copies = f"; the copies made before it are in {trash}" if backed_up else ""
