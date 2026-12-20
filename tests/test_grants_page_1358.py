@@ -718,3 +718,116 @@ def test_browser_person_check(page, tmp_path, lang):
     finally:
         release.set()
         browser.close()
+
+
+@pytest.fixture
+def undo_page(page, monkeypatch):
+    """Synthetic plans, an unchanged tree and run record, no files to restore."""
+    from ccx import workspace
+    srv, root, check = page
+    (srv.p.runs / "one" / "undo.json").write_text(json.dumps({"repo": str(root)}), encoding="utf-8")
+    plan = {"restore": [f"file-{i}" for i in range(31)], "move_aside": ["new"], "unstage": ["new"]}
+    changed = [{"path": name} for name in [*plan["restore"], "new", "other"]]
+    monkeypatch.setattr(ui, "judge", lambda *_: {"changed": changed})
+    monkeypatch.setattr(workspace, "undo", lambda *a, **k: dict(plan))
+    monkeypatch.setattr(workspace, "_undo", lambda *a, **k: dict(plan))
+    monkeypatch.setattr(grant_actions, "_undo_contents", lambda _: {"tree": "tree", "index": "index"})
+    monkeypatch.setattr(srv, "find_button", lambda _: ui._btn("b_undo", ["ccx", "undo", "one", "--apply"]))
+    return srv, check, plan
+
+
+def test_undo_draft_cannot_replace_the_checked_plan(undo_page):
+    from ccx import workspace
+    srv, check, plan = undo_page
+    changed = {**plan, "restore": [*plan["restore"][:-1], "other"]}
+    with mock.patch.object(workspace, "_undo", return_value=changed):
+        code, out = post(srv, "/api/act/prepare", {})
+    assert code == 409 and "nonce" not in out
+    assert not check.calls and not rows(srv)
+
+
+def test_protected_undo_shows_even_the_last_file(undo_page):
+    srv, _, plan = undo_page
+    code, out = post(srv, "/api/act/prepare", {})
+    assert code == 200, out
+    draft, = rows(srv).values()
+    assert draft["target"]["preview"] == plan
+    assert out["undo"]["restore"] == plan["restore"]
+    assert out["undo"]["move_aside"] == plan["move_aside"]
+
+
+@pytest.mark.parametrize("change", [{"move_aside": ["new", "other"]}, {"unstage": []}])
+def test_undo_plan_changed_before_prompt_stops_without_approval(undo_page, change):
+    srv, check, plan = undo_page
+    code, r = post(srv, "/api/act/prepare", {})
+    assert code == 200, r
+    plan.update(change)
+    with mock.patch.object(ui, "execute", return_value={"ok": True, "exit": 0}) as execute:
+        code, out = confirm(srv, r)
+    assert code == 409 and not check.calls, out
+    execute.assert_not_called()
+    assert confirm(srv, r)[0] == 409
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_chat_lost_verifier_offers_only_the_prepared_command(page, available):
+    srv, _, check = page
+    code, r = post(srv, "/api/chat/prepare", {"text": "inspect alpha"})
+    assert code == 200, r
+    check.available = available
+    with mock.patch.object(personcheck, "verifier", return_value=None), mock.patch.object(ui, "execute_chat") as execute:
+        code, out = confirm(srv, r, "chat")
+        assert code == 403 and out["error"] == "person_check_unavailable"
+        assert out.get("copy", "").startswith("ccx run") and "inspect alpha" in out["copy"]
+        assert "--grant" not in out["copy"] and "nonce" not in out
+        check.available = True
+        assert confirm(srv, r, "chat")[0] == 409
+        execute.assert_not_called()
+    event, = [row for row in ledger.rows(srv.p) if row["type"] == "person_check_refused"]
+    assert (event["route"], event["kind"]) == ("/api/chat/run", "spend")
+    assert event["why"] == out["why"] and event["why"] and not check.calls
+
+
+@pytest.mark.parametrize("chat", [True, False])
+def test_last_preview_slot_is_reserved_before_drafting(page, monkeypatch, chat):
+    srv, _, check = page
+    jobs = srv.chats if chat else srv.pending
+    jobs.update({str(i): {"until": float("inf")} for i in range(19)})
+    monkeypatch.setattr(srv, "find_button", lambda _: ui._btn("b", VERIFY))
+
+    def prepare():
+        return (srv.prepare_chat({"text": "inspect alpha"}, preview=True) if chat
+                else srv.prepare({}, preview=True))
+
+    with mock.patch.object(ui_grants, "draft", side_effect=ValueError("bad draft")):
+        with pytest.raises(ui._PersonCheckRefused):
+            prepare()  # A failed draft must release the slot.
+
+    draft = ui_grants.draft
+
+    def competing(*args, **kwargs):
+        assert not srv.lock.locked()
+        with mock.patch.object(ui_grants, "draft", draft):
+            with pytest.raises(LookupError, match="too many unconfirmed"):
+                prepare()
+        return draft(*args, **kwargs)
+
+    with mock.patch.object(ui_grants, "draft", competing):
+        r = prepare()
+    with pytest.raises(LookupError, match="too many unconfirmed"):
+        prepare()
+    only, = rows(srv).values()
+    assert only["hash"][:8] == r["fingerprint"] and not check.calls
+
+
+def test_protected_chat_reports_its_grant_lifetime(page, monkeypatch):
+    srv, _, _ = page
+    now = 1_000_000
+    clock = grants.Clock(wall=lambda: now)
+    monkeypatch.setattr(grants, "Clock", lambda: clock)
+    code, r = post(srv, "/api/chat/prepare", {"text": "inspect alpha"})
+    assert code == 200, r
+    assert r["ttl_s"] == r["expires"] - now == ui.ACT_TTL_S
+    assert srv.chats[r["nonce"]]["until"] == r["expires"]
+    config.set_setting(srv.p, "ui.agent_friendly", "off")
+    assert post(srv, "/api/chat/prepare", {"text": "inspect alpha"})[1]["ttl_s"] == ui.CHAT_TTL_S
