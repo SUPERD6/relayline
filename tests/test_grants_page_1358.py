@@ -712,9 +712,12 @@ def test_browser_inherited_check_and_title_keep_distinct_text(page, tmp_path):
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
-def test_browser_undo_shows_a_newline_in_one_name_as_one_entry(undo_page, tmp_path):
+def test_browser_undo_shows_a_newline_in_one_name_as_one_entry(undo_page, tmp_path, monkeypatch):
     srv, check, plan = undo_page
     plan.update(restore=["a\nb", "a", "b", r"a\nb"])
+    changed = [{"path": name} for name in [*plan["restore"], "new"]]
+    monkeypatch.setattr(ui, "judge", lambda *_: {"changed": changed})
+    assert ui.undo_preview(srv.p, "one", full=True)["restore"] == plan["restore"]
     config.set_setting(srv.p, "ui.lang", "en")
     table = agent_words()["en"]
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "one-name")
