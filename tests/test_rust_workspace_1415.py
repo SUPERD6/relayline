@@ -171,7 +171,24 @@ def test_ci_ok_needs_rust_when_it_was_asked_for(tmp_path, event, asked, result, 
     needs = re.search(r"needs: \[([^\]]*)\]", ok).group(1).split(", ")
     assert "rust" in needs and "if: always()" in ok
     values = {f"needs.{j}.result": "success" for j in needs}
-    values |= {"needs.rust.result": result, "needs.plan.outputs.rust": asked, "github.event_name": event}
+    values |= {"needs.rust.result": result, "needs.plan.outputs.rust": asked, "github.event_name": event,
+               "needs.plan.outputs.readguard": "true"}
+    assert (_run(_step("ci-ok", values), tmp_path) == 0) is passes
+
+
+@pytest.mark.parametrize("event, asked, result, passes", [
+    ("pull_request", "true", "success", True), ("pull_request", "true", "skipped", False),
+    ("pull_request", "false", "skipped", True), ("pull_request", "false", "success", True),
+    ("pull_request", "false", "failure", False), ("pull_request", "false", "cancelled", False),
+    ("pull_request", "", "skipped", False), ("pull_request", "unknown", "skipped", False),
+    ("push", "false", "skipped", True), ("workflow_dispatch", "false", "skipped", True),
+])
+def test_ci_ok_requires_an_explicit_plan_to_skip_readguard(tmp_path, event, asked, result, passes):
+    needs = re.search(r"needs: \[([^\]]*)\]", _job("ci-ok")).group(1).split(", ")
+    assert "readguard-exec" in needs
+    values = {f"needs.{j}.result": "success" for j in needs}
+    values |= {"needs.readguard-exec.result": result, "needs.plan.outputs.readguard": asked,
+               "needs.plan.outputs.rust": "true", "github.event_name": event}
     assert (_run(_step("ci-ok", values), tmp_path) == 0) is passes
 
 
@@ -180,7 +197,7 @@ def test_ci_ok_still_needs_every_other_job(tmp_path):
     for bad in set(needs) - {"rust"}:
         values = {f"needs.{j}.result": "success" for j in needs}
         values |= {f"needs.{bad}.result": "failure", "needs.plan.outputs.rust": "true",
-                   "github.event_name": "pull_request"}
+                   "needs.plan.outputs.readguard": "true", "github.event_name": "pull_request"}
         assert _run(_step("ci-ok", values), tmp_path) != 0, bad
 
 
