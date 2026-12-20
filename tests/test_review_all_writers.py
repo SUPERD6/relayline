@@ -813,7 +813,8 @@ def test_unknown_handoff_tree_keeps_both_writers(tmp_path, monkeypatch):
     assert limits and all(t is not None and 0 < t <= 30 for t in limits)
 
 
-def test_dirty_submodule_keeps_the_writer(tmp_path, monkeypatch):
+@pytest.mark.parametrize("state", ["modified", "staged", "committed"])
+def test_dirty_submodule_keeps_the_writer(tmp_path, monkeypatch, state):
     for key, value in GIT_ENV.items():
         monkeypatch.setenv(key, value)
     repo = work_repo(tmp_path)
@@ -822,7 +823,26 @@ def test_dirty_submodule_keeps_the_writer(tmp_path, monkeypatch):
     git(repo, "commit", "-qm", "track nested project")
     assert workspace.handoff_visible(repo, 10)
     (nested / "a.py").write_text("x = 3\n", encoding="utf-8")
+    if state != "modified":
+        git(nested, "add", "a.py")
+    if state == "committed":
+        git(nested, "commit", "-qm", "change x")
     assert not workspace.handoff_visible(repo, 10)
+
+
+@pytest.mark.parametrize("file", ["a.py", "ignored.py"])
+def test_redirected_submodule_cannot_hide_the_original_worktree(checkout, file):
+    sub = work_repo(checkout)
+    (sub / ".git" / "info" / "exclude").write_bytes(b"ignored.py\n")
+    git(checkout, "add", "proj")
+    git(checkout, "commit", "-qm", "track nested project")
+    # A second, clean copy inside the disposable repository. Only the real submodule path was edited.
+    other = checkout / ".git" / "elsewhere"
+    other.mkdir()
+    (other / "a.py").write_bytes((sub / "a.py").read_bytes())
+    git(sub, "config", "core.worktree", other.as_posix())
+    (sub / file).write_bytes(b"x = 3\n")
+    assert not workspace.handoff_visible(checkout, 10)
 
 
 def test_ignored_submodule_file_can_become_part_of_the_patch(checkout, tmp_path, monkeypatch):
