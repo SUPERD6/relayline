@@ -25,9 +25,9 @@ def draft(p, argv, ttl, *, undo_hash=None):
     target = row["target"]
     if "changed_during_preview" in target:
         raise ValueError("content changed, preview again")
-    return grant["id"], {**preview, "summary": row["summary"], "fingerprint": row["hash"][:8],
-                         "expires": row["until_wall"], "project": op["project"], "target": target,
-                         "effective_defaults": op["payload"].get("effective_defaults")}
+    return grant, {**preview, "summary": row["summary"], "fingerprint": row["hash"][:8],
+                   "expires": row["until_wall"], "project": op["project"], "target": target,
+                   "effective_defaults": op["payload"].get("effective_defaults")}
 
 
 class Prompts:
@@ -36,7 +36,7 @@ class Prompts:
         self.lock = threading.Lock()
         self.retry_at = 0.0
 
-    def approve(self, p, gid):
+    def approve(self, p, gid, **checks):
         from . import grant_actions
         if not self.lock.acquire(blocking=False):
             raise grants.Refused("verification_busy")
@@ -45,7 +45,7 @@ class Prompts:
                 raise grants.Refused("verification_cooldown")
             try:
                 verifier = personcheck.verifier()
-            except OSError as exc:
+            except (OSError, ImportError) as exc:
                 # Setup failed before a prompt. Keep ledger and prompt failures on their own paths.
                 raise grants.Refused("person_check_unavailable") from exc
             if verifier is None:
@@ -62,7 +62,7 @@ class Prompts:
                         self.retry_at = time.monotonic() + 10
 
             prompt.name = verifier.name
-            grant_actions.guard(p).approve(gid, prompt)
+            grant_actions.guard(p).approve(gid, prompt, **checks)
         finally:
             self.lock.release()
 

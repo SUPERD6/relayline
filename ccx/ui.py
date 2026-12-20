@@ -3319,6 +3319,8 @@ class UI:
                     else:
                         out = ui.run_prepared(str(body.get("nonce") or ""))
                 except grants.Refused as e:
+                    if chat and step == "run" and e.code == "changed":
+                        return self._send(200, b'{"ok":false,"reason":"changed","grant_state":"refused"}')
                     if e.code == "outcome_unknown":
                         return self._send(200, b'{"ok":false,"reason":"outcome_unknown"}')
                     return self._send(403, json.dumps({"error": e.code}).encode())
@@ -3494,7 +3496,10 @@ class UI:
             return enabled
         if probe:
             return "copy"
-        status = personcheck.status()
+        try:
+            status = personcheck.status()
+        except (OSError, ImportError):
+            status = {"available": False}
         if allow_grant and status.get("available") is True:
             return "verify"
         why = "copy_only" if status.get("available") is True else status.get("why") or "unavailable"
@@ -3546,8 +3551,10 @@ class UI:
             self.preparing[kind] += 1
         nonce = None
         try:
-            gid, details = self._draft(job["argv"], ttl, job.get("undo_hash")) if verify else (None, {})
-            job.update(gid=gid, until=details.get("expires", time.time() + ttl))
+            grant, details = self._draft(job["argv"], ttl, job.get("undo_hash")) if verify else ({}, {})
+            job.update(gid=grant["id"] if verify else None, until=details.get("expires", time.time() + ttl))
+            if verify and job.get("role_preview"):
+                job["grant_hash"] = grant["hash"]
             nonce = secrets.token_urlsafe(18)
         finally:
             with self.lock:
@@ -3566,7 +3573,16 @@ class UI:
         if gate != "verify":
             raise LookupError("mode changed: preview again")
         try:
-            self.prompts.approve(self.p, gid)
+            if job.get("role_preview"):
+                def role_current():
+                    try:
+                        return self.role_preview(job["root"], job["argv"]) == job["role_preview"]
+                    except (OSError, ValueError, LookupError):
+                        return False  # The role may have disappeared during the prompt.
+
+                self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"], still_current=role_current)
+            else:
+                self.prompts.approve(self.p, gid)
         except grants.Refused as exc:
             if exc.code == "person_check_unavailable":
                 kind = "spend" if route == "/api/chat/run" else person_kind(job["argv"])
@@ -3746,8 +3762,6 @@ class UI:
                                          "board_id": e["id"], "cwd": str(root)})
             return {"ok": True, "posted": e["id"], "href": f"/#/conv/{_pid(root)}"}
         with self._confirmed(job, gate, "/api/chat/run") as command:
-            if job.get("role_preview") and job.get("gid") and self.role_preview(root, argv) != job["role_preview"]:
-                return {"ok": False, "reason": "changed"}
             out = execute_chat(self.p, command, root)
             if job.get("gid"):
                 out = ui_grants.result(self.p, job["gid"], out)

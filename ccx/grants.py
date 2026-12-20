@@ -218,14 +218,17 @@ class Guard:
             append_row(self.ledger_path, row)
         return {"id": gid, "summary": summary, "hash": row["hash"], "ttl_s": ttl_s}
 
-    def approve(self, gid: str, verifier) -> dict:
-        """Only a trusted verifier's exact, timely answer can approve a verified grant."""
+    def approve(self, gid: str, verifier, *, expected_hash: str | None = None,
+                still_current: Callable[[], bool] | None = None) -> dict:
+        """Require a timely verified answer and any caller-supplied preview check before approval."""
         with self._locked() as rows:
             row = self._get(rows, gid)
             if row["state"] != "drafted":
                 raise Refused("wrong_state", state=row["state"])
             if row["strength"] != VERIFIED:
                 raise Refused("wrong_strength")
+            if expected_hash is not None and row["hash"] != expected_hash:
+                raise Refused("mismatch")
             self._expiry(row)
             append_row(self.ledger_path, {"id": gid, "state": "verifying", "at": self.clock.wall()})
         try:
@@ -235,13 +238,18 @@ class Guard:
             answer = verifier(row["summary"])
         except Exception as exc:
             answer = f"error:{type(exc).__name__}"
+        # Re-read mutable inputs outside the ledger lock while the grant is still unusable.
+        verified = isinstance(answer, str) and answer == VERIFIED
+        changed = verified and still_current is not None and still_current() is not True
         with self._locked() as rows:
             row = self._get(rows, gid)
             if row["state"] != "verifying":
                 raise Refused("wrong_state", state=row["state"])
-            if not isinstance(answer, str) or answer != VERIFIED:
+            if not verified:
                 self._refuse(gid, "not_verified", answer=answer if isinstance(answer, str) else type(answer).__name__)
             self._expiry(row)
+            if changed:
+                self._refuse(gid, "changed")
             append_row(self.ledger_path, {"id": gid, "state": "approved", "source": source,
                                           "verified_at": self.clock.wall()})
         return {"id": gid, "state": "approved"}

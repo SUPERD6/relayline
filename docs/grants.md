@@ -126,6 +126,8 @@ Each `ccx ui` server allows one prompt at a time, so two servers can show two pr
 
 Protected previews, including chat, allow 120 seconds for review and verification. Buttons and chat each
 have 20 preview slots, including previews in progress. A full list blocks new drafts until a slot opens.
+After verification the server checks the chat role and template against the preview. If they no longer
+match, the server refuses the grant. Preview the command again even if you restore the original settings.
 The undo preview lists every file that the command will restore, move aside or remove from the Git index.
 One file can appear on two lists. Index-only changes still require a terminal. If the plan changes during
 preview or before the prompt, preview again. The child still checks the plan before writing.
@@ -142,7 +144,8 @@ when it can identify the equivalent command. Review it in a terminal before runn
 - Replying on the board or workbench and accepting a suggested memory. Declining a suggestion still works.
 
 The server checks each request, including direct API calls and confirmations from an earlier preview.
-If the verifier cannot start or becomes unavailable at confirmation, the page offers the prepared command to copy.
+If the verifier is unavailable or fails to load at confirmation, or the server cannot check its availability,
+the page offers the prepared command to copy. The one-time confirmation code expires immediately.
 An unavailable person check returns HTTP 403 and records `person_check_refused` in `ledger.jsonl` with the route, action kind,
 reason and time. A failed log write still leaves the action blocked.
 
