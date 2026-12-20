@@ -801,6 +801,49 @@ def test_browser_requires_a_complete_success_receipt(page, tmp_path, lang, reply
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("lang", ["en", "zh"])
+def test_expired_action_drops_the_copy_across_a_mode_change(page, tmp_path, lang):
+    srv, _, check = page
+    config.set_setting(srv.p, "ui.lang", lang)
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "expired-action")
+    try:
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#decisions button') && !refresh.disabled")
+        config.set_setting(srv.p, "ui.agent_friendly", "off")
+        browser.evaluate("document.querySelector('#decisions button').click()")
+        browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
+        assert browser.evaluate("!!preview.querySelector('pre')")
+        with srv.lock:
+            job, = srv.pending.values()
+            assert job["gid"] is None
+            job["until"] = 0
+        config.set_setting(srv.p, "ui.agent_friendly", "on")
+        with mock.patch.object(ui, "execute") as execute:
+            browser.evaluate("preview.querySelector('button').click()")
+            browser.wait_for("!refresh.disabled")
+            assert agent_words()[lang]["af_err_expired"] in browser.evaluate("receipt.textContent")
+            assert not browser.evaluate("!!preview.querySelector('pre, button')")
+            execute.assert_not_called()
+        assert not check.calls
+    finally:
+        browser.close()
+
+
+def test_button_passes_the_full_preview_hash_to_the_prompt(page):
+    srv, _, check = page
+    draft = preview(srv)
+    gid, = rows(srv)
+    expected = rows(srv)[gid]["hash"]
+    assert draft["fingerprint"] == expected[:8]
+    with mock.patch.object(srv.prompts, "approve", side_effect=grants.Refused("changed")) as approve:
+        with mock.patch.object(ui, "execute") as execute:
+            assert confirm(srv, draft)[0] == 403
+            execute.assert_not_called()
+    assert not check.calls
+    approve.assert_called_once_with(srv.p, gid, expected_hash=expected)
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_expired_ordinary_chat_preview_is_removed_too(page, tmp_path):
     srv, _, check = page
     config.set_setting(srv.p, "ui.lang", "en")
