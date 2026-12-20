@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from . import autonomy, ledger, plan_check, queue as wq, unfinished
@@ -1032,16 +1033,29 @@ def _take_out(root: Path, target: str, tip: str, mixed: set[str]) -> str:
     return "; then ".join(say) + f"; then `{g} commit -m \"Take the piece out again\"` (把混进去的文件放回原样，再提交一次)"
 
 
-def _decision_change(p, root, it) -> tuple[str | None, bool]:
+def _decision_view(p, root, i):
+    """Only this piece and its prerequisites can affect this decision."""
+    q = wq.load(root)
+    items = q["items"]
+    deps = wq.prerequisites(q, i)
+    relevant = {k: items[k] for k in deps | {i} if k in items}
+    wq.judged(p, {"items": relevant})
+    return q, deps, relevant
+
+
+def _decision_runs(relevant):
+    # Both the original verdict and a later repair can determine the effective run.
+    return {it[k] for it in relevant.values() for k in ("run", "latest_run") if it.get(k)}
+
+
+def _decision_change(p, root, it, *, locked=None) -> tuple[str | None, bool]:
     """Return the reason to stop and whether it is a dependency, not this piece (#1414)."""
     i = it["id"]
     try:
-        q = wq.load(root)
+        q, deps, relevant = _decision_view(p, root, i)
         items = q["items"]
-        deps = wq.prerequisites(q, i)
-        # Read run records only for the affected pieces. A prior landing may legitimately have changed a dependency.
-        relevant = {k: items[k] for k in deps | {i} if k in items}
-        wq.judged(p, {"items": relevant})
+        if locked is not None and _decision_runs(relevant) != locked:
+            return "the set of runs changed during acceptance, retry", False
         if relevant.get(i) != it:
             return f"the queue item or verdict for {i} changed during acceptance", False
         rid = it.get("latest_run") or it["run"]
@@ -1064,19 +1078,54 @@ def _record_accept(p, root, it, pin, note, **fields):
     """Serialize the last recheck with the verdict write, never with the joint check."""
     from . import oslock, verdicts
     rid = it.get("latest_run") or it["run"]
-    try:
-        with verdicts.verdict_lock(p, rid, required=True):
-            if pin is not None:
-                from .grant_actions import merge_change
+    if pin is not None:
+        from .grant_actions import merge_change
+        try:
+            with verdicts.verdict_lock(p, rid, required=True):
                 why = merge_change(p, root, it, pin)
-            else:
-                why, _ = _decision_change(p, root, it)
+                if why:
+                    return why
+                verdicts.verify_locked(p, rid, True, note, "")
+                wq.update(root, it["id"], status="done", verdict=True, **fields)
+        except oslock.Unlockable as exc:
+            return f"cannot recheck the run under its verdict lock: {exc}"
+        return None
+
+    def check():
+        if not held():
+            raise RuntimeError("queue lock lost")
+
+    # Read once to discover the locks. Acquire them in a fixed order before the queue lock,
+    # then re-read under all locks. Never take an extra verdict lock out of order.
+    before, saved = None, False
+    try:
+        with ExitStack() as stack:
+            _, _, relevant = _decision_view(p, root, it["id"])
+            runs = _decision_runs(relevant)
+            if rid not in runs:
+                return "the run changed during acceptance, retry"
+            for run in sorted(runs):
+                if not autonomy._is_run_id(run):
+                    return "cannot recheck an invalid run identifier"
+                stack.enter_context(verdicts.verdict_lock(p, run, required=True))
+            held = stack.enter_context(wq._lock(root))
+            why, _ = _decision_change(p, root, it, locked=runs)
             if why:
                 return why
+            before = _rec(p, rid)
+            if not before:
+                return f"cannot recheck run {rid}"
+            check()
             verdicts.verify_locked(p, rid, True, note, "")
-            wq.update(root, it["id"], status="done", verdict=True, **fields)
-    except oslock.Unlockable as exc:
-        return f"cannot recheck the run under its verdict lock: {exc}"
+            saved = True
+            event = {"ev": "update", "id": it["id"], "status": "done", "verdict": True, **fields}
+            wq._append_many(root, [event], check)
+    except (oslock.Unlockable, OSError, ValueError, RuntimeError) as exc:
+        if before is None or (not saved and _rec(p, rid) == before):
+            return f"could not record acceptance for {rid}: {exc}"
+        # A partial write is not proof of failure. Keep the merge and its recovery note.
+        raise RuntimeError(f"acceptance for {rid} may be partly recorded: {exc}. "
+                           "Check the branch, verdict and queue before retrying.") from exc
     return None
 
 

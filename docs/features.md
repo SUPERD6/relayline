@@ -1577,6 +1577,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   An ordinary `q accept` rechecks the queue and verdicts before merging and before recording acceptance.
   Reject a piece while a check runs and that rejection stands. A dependent piece waits. If its own merge
   just landed, ccx tries to take back only that merge. It leaves earlier accepted commits in place.
+  The final write locks the piece and its prerequisites before rechecking the queue. If another command
+  cannot acquire a verdict lock, it reports that no verdict was written for that run. Retry it after
+  checking the current state. A background sweep skips a busy run. If saving acceptance fails before
+  the verdict changes, ccx tries to undo the current merge. After a possible partial write it keeps
+  the merge for recovery. Inspect the branch, verdict and queue before retrying.
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
   accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch
