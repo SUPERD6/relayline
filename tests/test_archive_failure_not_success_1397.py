@@ -469,6 +469,36 @@ class TestArchiveFailure(ArchiveEnv):
         self.go("archive", "--apply", code=0)
         assert saved.read_bytes() == b"continued" and backup.read_bytes() == b"same"
 
+    def test_first_archive_checks_access_before_confirming_shared_runs(self):
+        for run in ("a", "b"):
+            self.candidate(run, "sid", agent="claude")
+        live = self.home_claude / "projects" / "project" / "sid.jsonl"
+        saved = self.home_claude / "ccx-archive" / "project" / live.name
+        live.parent.mkdir(parents=True)
+        live.write_bytes(b"original")
+        op = Path.open
+        denied = saved
+
+        def open_except_target(path, *args, **kwargs):
+            if path == denied:
+                raise PermissionError("cannot open published file")
+            return op(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", open_except_target):
+            result = archive.archive(self.p, ["a", "b"], apply=True)
+            assert result["archived"] == 0 and not archive.archived_ids(self.p)
+            assert [row["run_id"] for row in result["failed"]] == ["a", "b"]
+        assert live.read_bytes() == b"original"
+        assert all(e["archive_failed"] == ["sid"] and not e["sessions"] for e in self.archived())
+        assert archive.archive(self.p, ["a", "b"], apply=True)["archived"] == 2
+        denied = live
+        with mock.patch.object(Path, "open", open_except_target):
+            result = archive.restore(self.p, "a")
+            assert result["failed"] and not result["restored"]
+        assert self.archived()[-1]["restore_failed"] and saved.read_bytes() == b"original"
+        assert archive.restore(self.p, "a")["restored"] and live.read_bytes() == b"original"
+        assert not archive.archived_ids(self.p)
+
     def test_unreadable_archive_or_live_path_is_not_reusable(self):
         live, saved = self.archived_transcript(b"saved")
         self.candidate("other", "sid", agent="claude")
