@@ -1872,6 +1872,20 @@ def _inside(n: str, dirs: list[str]) -> bool:
     return any(n == d or n.startswith(d.rstrip("/") + "/") for d in dirs)
 
 
+def _undo_path(path: Path) -> Path:
+    """#1467: use extended Windows names only for filesystem calls, never in Git or the undo result.
+    Prefix the absolute spelling as-is: resolving it first would follow the very links we need to check."""
+    if os.name != "nt" or not path.is_absolute():
+        return path
+    name = str(path)
+    # Directory creation can hit the limit before a file does. Windows counts UTF-16 code units.
+    if name.startswith(("\\\\?\\", "\\\\.\\")) or len(name.encode("utf-16-le", "surrogatepass")) < 2 * 248:
+        return path
+    if name.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + name[2:])
+    return Path("\\\\?\\" + name)
+
+
 def _blocked_parents(repo: Path, rels: list[str]) -> list[str]:
     """#895: what is in the way above these paths: folders that exist but are not real folders now (a file, a
     symlink, a Windows junction or other link-like reparse point). `git checkout` would delete such a file without a
@@ -1888,7 +1902,7 @@ def _blocked_parents(repo: Path, rels: list[str]) -> list[str]:
         for i in range(1, len(parts)):
             above = "/".join(parts[:i])
             try:
-                st = os.lstat(repo / above)
+                st = os.lstat(_undo_path(repo / above))
             except OSError:
                 break
             if not stat.S_ISDIR(st.st_mode) or getattr(st, "st_reparse_tag", 0) & name_surrogate:
@@ -2137,8 +2151,8 @@ def _free_root(trash: Path, rels: list[str]) -> Path:
     is already there is ever overwritten. Taken also when something above a path there is not a real folder (#902: a
     link an earlier apply moved in, which the file would go through)."""
     root, n = trash, 1
-    while (_blocked_parents(root, rels) or any(os.path.lexists(root / r) for r in rels)
-           or (root != trash and os.path.lexists(root))):
+    while ((root != trash and os.path.lexists(_undo_path(root))) or _blocked_parents(root, rels)
+           or any(os.path.lexists(_undo_path(root / r)) for r in rels)):
         n += 1
         root = trash / f"apply-{n}"
     return root
@@ -2504,6 +2518,11 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                    f"then run {again}")
     if blocked or aside:                           # #895, #900: the same, the other way round
         why.append(f"{_in_the_way(blocked, aside)}. {_way_out(again)}")
+    # _free_root checks paths *inside* the recovery folder. Before Windows can move to an extended
+    # destination, check the path to that folder too, without resolving junctions.
+    check_recovery = os.name == "nt" and bool(new_files) and (apply or grant_preview)
+    if check_recovery and (obstacles := _blocked_parents(repo, [f".ccx/undo/{run_id}/"])):
+        why.append(f"the recovery path goes through a file or link: {_names(obstacles)}. {_way_out(again)}")
     if (apply or grant_preview) and why:
         out["refused"] = "not applied, nothing was changed: " + ". Also: ".join(why)
         return out
@@ -2533,10 +2552,13 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         # Only copies exist so far. #902: and the folder the files are moved into
         late = _blocked_parents(repo, restore)
         late_aside = _aside_blocked(repo, new_files, late)
-        late_trash = _blocked_parents(trash, [n.rstrip("/") for n in [*copyable, *new_files, *gone]])
+        late_root = _blocked_parents(repo, [trash.relative_to(repo).as_posix() + "/"]) if check_recovery else []
+        late_trash = late_root or _blocked_parents(trash, [n.rstrip("/") for n in [*copyable, *new_files, *gone]])
         if late or late_aside or late_trash:
             said = [f"{_in_the_way(late, late_aside)}. {_way_out(again)}"] if late or late_aside else []
-            if late_trash:
+            if late_root:
+                said.append(f"the recovery path now goes through a file or link: {_names(late_root)}. {_way_out(again)}")
+            elif late_trash:
                 said.append(f"paths under {trash} that are not real folders now: {_names(late_trash)}. The files would "
                             f"be moved through them (#902). Run {again}: it picks another folder")
             out["refused"] = (f"not applied, no file was put back or moved: {'. Also: '.join(said)}"
@@ -2563,12 +2585,16 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         not_moved: list[str] = []
         for rel in new_files:
             src = repo / rel
-            dst = trash / rel
+            dst = _undo_path(trash / rel)
             if os.path.lexists(dst):         # #880: a last guard: never over a copy made above or an earlier move
                 not_moved.append(rel)
                 continue
             dst.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(src, dst)
+            try:
+                os.rename(src, dst)          # on Windows, refuse a collision even after the last check
+            except FileExistsError:
+                not_moved.append(rel)
+                continue
             moved.append(rel)
         out.update(applied=True, moved_to=str(trash) if moved or backed_up else None)
         if not_moved:
