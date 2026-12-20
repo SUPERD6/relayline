@@ -614,7 +614,7 @@ def _prior_writer_rows(record: dict, names, saved):
             yield {"agent": name}
 
 
-def _contributing_attempts(source: dict, record: dict, *, legacy_mtime: bool = False) -> list[dict]:
+def _contributing_attempts(source: dict, record: dict, *, incomplete_base: bool = False) -> list[dict]:
     """Latest first. An interrupted attempt can duplicate a saved one only if their identities agree."""
     from .ledger import attempts_of
     attempts = attempts_of(source)
@@ -634,10 +634,10 @@ def _contributing_attempts(source: dict, record: dict, *, legacy_mtime: bool = F
             rows.append(cur)
             disputed = saved  # conflicting identities also cast doubt on whose no-op this was
     for a in reversed(attempts):
-        # Older handovers could clear earlier attempts on mtimes alone. Never-started attempts
-        # and a final one matched against a full tree are still known no-ops.
+        # Older handovers could clear started writers using mtimes or without checking the starting HEAD.
+        # Never-started attempts and a final one matched against a full tree do not rely on that base.
         handed_on = a is not attempts[-1] or (source.get("current") and source.get("to") != a.get("agent"))
-        uncertain = legacy_mtime and "vendor" not in a and a.get("started_at") and handed_on
+        uncertain = incomplete_base and a.get("started_at") and handed_on
         if a.get("contributed") is not False or a is disputed or uncertain:
             rows.append(a)
     return rows
@@ -653,7 +653,7 @@ def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> No
     base = snap if snap is not None else run_snapshot(p, record)
     if base is None:
         return                          # no base at all (no git): there is no diff to review either
-    legacy_mtime = not has_content_baseline(base)
+    incomplete_base = not has_content_baseline(base)
     root = (snap or {}).get("chain_from")
     seen = set()
     history: dict[str, list[str]] = {}
@@ -688,9 +688,9 @@ def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> No
         if cur is not None and (not isinstance(cur, dict) or prev.get("to") != cur.get("agent")):
             # Older records wrote the next target before replacing current.
             remember({"agent": prev.get("to")}, prev.get("provider"))
-        for row in _contributing_attempts(prev, record, legacy_mtime=legacy_mtime):
+        for row in _contributing_attempts(prev, record, incomplete_base=incomplete_base):
             remember(row, prev.get("provider"))
-        if prev.get("writer_base_reset") is True or rid == root:
+        if rid == root or (prev.get("writer_base_reset") is True and not incomplete_base):
             reached_base = True
             break  # keep newer summaries, never the summary from before this boundary
         summaries.append((prev.get("prior_writers", []), prev.get("prior_writer_vendors", {})))
@@ -1352,7 +1352,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             "security.allowed_models" if unlisted else ""))
     # A known writer may be the fallback even with a broken history. Keep same_vendor and surface the gap.
     if same is None or record.get("writer_history_incomplete"):
-        record["review"].update(independent=False, note=UNKNOWN_WRITERS_NOTE)
+        prefix = record["review"]["note"] + ". " if same else ""
+        record["review"].update(independent=False, note=prefix + UNKNOWN_WRITERS_NOTE)
     if selfc:
         record["review"]["self_checked"] = True       # told to hold the code against the task text (P0-8)
     if repro_note:

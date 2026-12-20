@@ -264,6 +264,8 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     if not candidates:
         if len(writers) > 1:
             out["unknown_reasons"] = ["no test reviewer available from a vendor independent of all writers"]
+        if record.get("writer_history_incomplete"):
+            out["unknown_reasons"].append(UNKNOWN_WRITERS_NOTE)
         return
     rc = cfg.get("review") or {}
     from .review_contract import before_change, reviewer
@@ -272,12 +274,14 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     except ValueError as exc:
         out["unknown_reasons"] = [str(exc)]
         return
-    out.update(by=f"{agent}:{model}:{effort}", independent=writer_vendor(agent, writers, cfg) is False)
-    if not out["independent"]:
-        out["unknown_reasons"] = ["same vendor: review does not count as independent"]
-        return
+    reasons = []
+    if writer_vendor(agent, writers, cfg) is not False:
+        reasons.append("same vendor: review does not count as independent")
     if record.get("writer_history_incomplete"):
-        out.update(independent=False, unknown_reasons=[UNKNOWN_WRITERS_NOTE])
+        reasons.append(UNKNOWN_WRITERS_NOTE)
+    out.update(by=f"{agent}:{model}:{effort}", independent=not reasons)
+    if reasons:
+        out["unknown_reasons"] = reasons
         return
     if cancel is not None and cancel.is_set():
         out["unknown_reasons"] = ["review cancelled"]

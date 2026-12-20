@@ -1605,6 +1605,49 @@ def _local_submodule(repo: Path, name: str) -> bool:
     return not os.path.lexists(marker / "commondir")
 
 
+HANDOFF_TIMEOUT = 10.0  # seconds per bounded check when a different vendor takes over
+_HANDOFF_SCOPE = ("--", ":(top)**", ":(exclude,top).ccx")
+
+
+def _handoff_git(module: bool) -> tuple[list[str], dict[str, str]]:
+    git = [exe_path("git"), "--no-optional-locks"]
+    env = real_objects()
+    if module:
+        # Inspect only the validated checkout, even with a redirected core.worktree or parent index.
+        git.extend(("--git-dir=.git", "--work-tree=."))
+        for key in _REPO_VARS:
+            env.pop(key, None)
+    return git, env
+
+
+def handoff_content_matches(cwd: Path, tree: str, timeout: float, *, module: bool = False) -> bool:
+    """Verify a candidate tree against disk without trusting the index's size and timestamp cache.
+
+    Even full_tree copies that cache. Load only the candidate's paths and blobs into a new index so Git
+    must check their contents. The caller checks other files, hidden index entries and gitlinks separately.
+    """
+    import tempfile
+    deadline = time.monotonic() + timeout
+    try:
+        git, env = _handoff_git(module)
+        with tempfile.TemporaryDirectory(prefix="ccx-handoff-") as d:
+            env["GIT_INDEX_FILE"] = str(Path(d) / "index")
+            git.extend(("-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.ignoreStat=false",
+                        "-c", "submodule.recurse=false", "-c", f"core.hooksPath={d}"))
+            scope = () if module else _HANDOFF_SCOPE
+            for args in (("read-tree", "--no-sparse-checkout", tree),
+                         ("diff", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", *scope)):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                result = _run_tree([*git, *args], cwd=cwd, timeout=left, stdin=subprocess.DEVNULL, env=env)
+                if result.returncode or result.stderr:
+                    return False
+            return True
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
 def handoff_visible(cwd: Path, timeout: float) -> bool:
     """Whether the trees being compared cover the hand-off. They record no ignored file, no `.ccx/` below the top
     one, and nothing uncommitted inside a submodule or another repository. Without a baseline for those, their
@@ -1631,16 +1674,8 @@ def handoff_visible(cwd: Path, timeout: float) -> bool:
             raise subprocess.TimeoutExpired("git", timeout)
         return remaining
 
-    scope = ("--", ":(top)**", ":(exclude,top).ccx")
-
     def listing(*args: str, module: Path | None = None) -> bytes | None:
-        git = [exe_path("git"), "--no-optional-locks"]
-        env = real_objects()
-        if module is not None:
-            # Inspect only the validated checkout, even with a redirected core.worktree or parent index.
-            git.extend(("--git-dir=.git", "--work-tree=."))
-            for key in _REPO_VARS:
-                env.pop(key, None)
+        git, env = _handoff_git(module is not None)
         r = _run_tree([*git, *args], cwd=module or cwd, timeout=left(), stdin=subprocess.DEVNULL, env=env)
         return r.stdout if not r.returncode and not r.stderr else None
 
@@ -1648,7 +1683,7 @@ def handoff_visible(cwd: Path, timeout: float) -> bool:
         """Gitlinks, or None for any invisible entry. -v --stage gives 'H mode oid stage<TAB>path'."""
         # Only ordinary cached entries (H). Both status and diff can miss edits behind
         # assume-unchanged (lowercase) or skip-worktree (S), even if the next writer clears the flag.
-        args = ("--others", "--directory") if module is not None else scope
+        args = ("--others", "--directory") if module is not None else _HANDOFF_SCOPE
         tracked = listing("ls-files", "-v", "--stage", "-z", "--full-name", "--no-recurse-submodules",
                           *args, module=module)
         if tracked is None:
@@ -1681,15 +1716,22 @@ def handoff_visible(cwd: Path, timeout: float) -> bool:
                     return False
                 if listing(*status, "--untracked-files=no", module=repo / name) != b"":
                     return False
-        out = listing(*status, "--ignored=matching", "--untracked-files=all", *scope)
+                if not handoff_content_matches(repo / name, "HEAD", left(), module=True):
+                    return False
+        out = listing(*status, "--ignored=matching", "--untracked-files=all", *_HANDOFF_SCOPE)
         return out is not None and all(seen(x) for x in out.split(b"\0") if x)
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
 
 def has_content_baseline(snap: dict | None) -> bool:
-    """Undo records only the names of untracked files. The top-level .ccx/ is outside the review."""
-    names = (snap or {}).get("untracked")
+    """The tracked snapshot may differ from the starting commit. Undo only names untracked files."""
+    if not isinstance(snap, dict):
+        return False
+    for oid in (snap.get("head"), snap.get("base")):
+        if not isinstance(oid, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid):
+            return False
+    names = snap.get("untracked")
     return isinstance(names, list) and all(isinstance(n, str) and n.startswith(".ccx/") for n in names)
 
 
@@ -1703,9 +1745,11 @@ def unchanged(snap: dict | None, since: float | None = None, *, timeout: float |
     unchanged; the hint says so). None when there is no snapshot or git can't answer: then nothing is claimed."""
     if not snap or not snap.get("base"):
         return None
-    # The base can be a snapshot of uncommitted edits, so it cannot stand in for the starting commit.
-    if require_content and (not snap.get("head") or not has_content_baseline(snap)):
-        return None
+    if require_content:
+        if not has_content_baseline(snap):
+            return None
+        if timeout is None:
+            timeout = HANDOFF_TIMEOUT
     try:
         repo = Path(snap["repo"])
         rc, head = _git(repo, "rev-parse", "HEAD", timeout=timeout)
@@ -1714,11 +1758,12 @@ def unchanged(snap: dict | None, since: float | None = None, *, timeout: float |
         if snap.get("head") and head != snap["head"]:
             return False
         run = subprocess.run if timeout is None else _run_tree
-        r = run([exe_path("git"), "diff", "--quiet", snap["base"], "--", ".", ":(exclude).ccx"], cwd=repo,
+        git = [exe_path("git"), "--no-optional-locks"] if require_content else [exe_path("git")]
+        r = run([*git, "diff", "--quiet", snap["base"], "--", ".", ":(exclude).ccx"], cwd=repo,
                 capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
         if r.returncode == 1:
             return False
-        if r.returncode != 0:
+        if r.returncode != 0 or (require_content and r.stderr):
             return None
         rc, others = _untracked_record(repo, timeout=timeout)
         if rc != 0:
@@ -1733,6 +1778,8 @@ def unchanged(snap: dict | None, since: float | None = None, *, timeout: float |
         for n in now:
             if since is not None and (repo / n).stat().st_mtime > since:
                 return False
+        if require_content and not handoff_content_matches(repo, snap["base"], timeout):
+            return None
     except (OSError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired):
         return None
     return True

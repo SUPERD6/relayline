@@ -53,7 +53,8 @@ from .merge import REVIEW_LINE
 from .review import implementation_writers, inherit_writers, review_run as _review  # noqa: F401
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
-from .workspace import (_git, bash_form, chain_snapshot, commit_state, diffstat, handoff_visible, make_worktree, mark_run_end,  # noqa: F401
+from .workspace import (HANDOFF_TIMEOUT, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
+                        handoff_content_matches, handoff_visible, make_worktree, mark_run_end,
                         full_tree, run_check, run_snapshot, undo, undo_snapshot, worktree_repo, write_end_tree)
 
 AGENTS = DELEGATE_AGENTS
@@ -434,9 +435,6 @@ def _namecheck(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path) -> di
     return namecheck.as_check(nc, req.check) if nc and nc["mode"] == "fail" and nc["hits"] else None
 
 
-HANDOFF_TIMEOUT = 10.0  # seconds per Git check when a different vendor takes over
-
-
 def _seen_tree(cwd: Path, timeout: float | None = None) -> str | None:
     """#1054: full_tree, or None where it can't be read (git gone, the worktree deleted): never fails a run."""
     try:
@@ -448,7 +446,7 @@ def _seen_tree(cwd: Path, timeout: float | None = None) -> str | None:
 def _handoff_state(cwd: Path) -> tuple[str, str] | None:
     """A commit followed by restoring the old files leaves a new version in HEAD and the index."""
     tree = _seen_tree(cwd, timeout=HANDOFF_TIMEOUT)
-    if not tree:
+    if not tree or not handoff_content_matches(cwd, tree, HANDOFF_TIMEOUT):
         return None
     try:
         rc, head = _git(cwd, "rev-parse", "--verify", "HEAD", timeout=HANDOFF_TIMEOUT)
@@ -1953,8 +1951,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **({"permission_denials": oc.permission_denials} if oc.permission_denials is not None else {}),
             **({"codex_total": codex_total} if codex_total else {})})
         if req.mode == "write" and (not oc.started_at or (
-                before_handoff and _handoff_state(cwd) == before_handoff
-                and handoff_visible(cwd, HANDOFF_TIMEOUT))):
+                before_handoff and handoff_visible(cwd, HANDOFF_TIMEOUT)
+                and _handoff_state(cwd) == before_handoff)):
             record["attempts"][-1]["contributed"] = False
         if capacity_signal:
             record["attempts"][-1]["capacity_stop"] = capacity_signal
