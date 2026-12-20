@@ -704,6 +704,49 @@ def test_tool_or_checker_traces_keep_the_possible_writer(trace):
     assert {w.agent for w in writers} == {"codex", "gemini"}
 
 
+@pytest.mark.parametrize("trace", [
+    {"error": "timed out", "timeout_context": {"stage": "work"}},
+    {"error": "interrupted"}, {"timeout_context": {}}, {"auth_problem": True}, {"stalled": True},
+    {"retry_after": "later"}, {"ok": True, "kind": "ok", "error": "incomplete"},
+])
+def test_failure_evidence_is_not_a_returned_answer(trace):
+    response = {"ok": True, "agent": "gemini", "attempts": [{"agent": "gemini", **trace}]}
+    assert review.reviewer_receipt("gemini:other:low", response)["by"] == "unknown:unknown:unknown"
+    for wrote in (True, False):
+        assert review.writer_vendor("gemini", (review.Writer("codex", "openai"),), {},
+                                    response, wrote_tests=wrote) is None
+
+
+def test_empty_diagnostics_on_an_older_answer_do_not_disqualify_it():
+    last = {"agent": "gemini", "auth_problem": False, "error": "", "retry_after": None}
+    result = {"ok": True, "agent": "gemini", "attempts": [last]}
+    assert review.writer_vendor("gemini", (review.Writer("codex", "openai"),), {}, result) is False
+
+
+@pytest.mark.parametrize("field", ["check_seconds", "check_started_at"])
+def test_zero_check_time_is_evidence_of_an_attempt(field):
+    trace = {"agent": "codex", "kind": "error", "contributed": False, field: 0.0}
+    result = {"attempts": [trace, {"agent": "gemini"}]}
+    writers = review.implementation_writers(Request(to="gemini", brief="test"), result, {})
+    assert {w.agent for w in writers} == {"codex", "gemini"}
+
+
+@pytest.mark.parametrize("last", [{"agent": "retired_alias"}, {"agent": "gemini", "error": "interrupted"}])
+def test_known_test_writer_survives_an_unknown_returning_reviewer(tmp_path, last):
+    def answer(req, p):
+        _write_passing_test(req.cwd)
+        return {"run_id": "tests", "agent": last["agent"], "ok": True, "result": {"status": "done"},
+                "attempts": [{"agent": "codex"}, last]}
+
+    rec = {"run_id": "change", "attempts": [{"agent": "codex"}]}
+    review_tests.run_review(Request(to="codex", brief="set x to 2"), paths(), {}, rec, tmp_path, tmp_path,
+                            [("gemini", "other", "low")], "asked", run_agent=answer)
+    rv = rec["review"]
+    assert rv["verdict"] == "unknown" and not rv["independent"] and rv["tests_run"] == 0
+    assert review.UNKNOWN_WRITERS_NOTE in rv["unknown_reasons"]
+    assert any("same vendor" in reason for reason in rv["unknown_reasons"])
+
+
 def test_test_author_overlap_and_unknown_alias_are_both_reported(tmp_path):
     def answer(req, p):
         _write_passing_test(req.cwd)
