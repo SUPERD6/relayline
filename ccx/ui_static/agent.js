@@ -232,7 +232,11 @@
       try {
         out = await api("/api/" + kind + "/run", {nonce: r.nonce}, !!r.fingerprint);
       } finally {
-        if (r.fingerprint) submit.remove();
+        if (r.fingerprint) {
+          // Only a successful receipt can keep this preview. A fallback supplies its own rechecked copy.
+          if (out) submit.remove();
+          else box.replaceChildren();
+        }
       }
       if (out.executed === false) throw Error(t("act_demo"));
       if (!out.ok) throw Error(t("af_error"));

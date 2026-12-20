@@ -3572,8 +3572,14 @@ class UI:
         return _manual_command(argv)
 
     def _undo_current(self, job):
-        current = undo_preview(self.p, job["argv"][2], full="undo_hash" in job)
-        return "undo_hash" not in job or grants.content_hash({}, current) == job["undo_hash"]
+        if "undo_hash" not in job:
+            undo_preview(self.p, job["argv"][2])  # keep the ordinary button's validation and errors
+            return True
+        try:
+            current = undo_preview(self.p, job["argv"][2], full=True)
+            return grants.content_hash({}, current) == job["undo_hash"]
+        except Exception as exc:
+            raise LookupError("preview unavailable: preview again") from exc
 
     def _prepared_copy(self, job, *, chat):
         """Validate the original preview at the point of fallback, including after verifier setup."""

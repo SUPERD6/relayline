@@ -159,6 +159,7 @@ protection is enabled. An earlier verdict still returns HTTP 403 without a comma
 If saving the draft fails, content changes or the server cannot confirm a match,
 the page clears the command and requests a new preview (HTTP 409). Otherwise an unavailable person check
 returns HTTP 403. The page omits commands whose arguments cannot be quoted faithfully.
+If verification expires or the outcome is unknown, the receipt stays visible and the previous command is removed.
 The server records `person_check_refused` in `ledger.jsonl` with the route, action kind, reason and time.
 A failed log write still leaves the action blocked.
 
