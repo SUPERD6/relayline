@@ -1947,6 +1947,18 @@ def _check_backup_bytes(fd: int, src: Path | None, index_data: bytes | None) -> 
                 return
 
 
+def _undo_api():
+    import ctypes
+    from ctypes import wintypes as w
+
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.CreateFileW.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE)
+    api.CreateFileW.restype = w.HANDLE
+    api.CloseHandle.argtypes = (w.HANDLE,)
+    api.CloseHandle.restype = w.BOOL
+    return api
+
+
 @contextmanager
 def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_leftovers: list[str] | None = None,
                          index_data: bytes | None = None):
@@ -1956,11 +1968,7 @@ def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_left
     import stat
     from ctypes import wintypes as w
 
-    api = ctypes.WinDLL("kernel32", use_last_error=True)
-    api.CreateFileW.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE)
-    api.CreateFileW.restype = w.HANDLE
-    api.CloseHandle.argtypes = (w.HANDLE,)
-    api.CloseHandle.restype = w.BOOL
+    api = _undo_api()
     # FILE_LIST_DIRECTORY requests actual read access. Attribute-only handles do not block renames.
     # Share reads and writes (needed to move a child), but not delete access to the folder itself.
     list_directory, share_read_write, open_existing = 1, 3, 3
@@ -2375,6 +2383,60 @@ def _backup_path(repo: Path, dst: Path, src: Path | None = None, *, leftovers: l
         raise
 
 
+def _pin_undo_files(handles: ExitStack, repo: Path, paths: list[Path]) -> None:
+    """Keep verified files readable and their parent folders in place through the last comparison."""
+    import ctypes
+    from ctypes import wintypes as w
+
+    api = _undo_api()
+
+    def pin(path: Path, directory: bool) -> None:
+        # Share edits to children, but no rename of the directory, and no writes to either file.
+        access, share = (1, 3) if directory else (0x80000000, 1)
+        handle = api.CreateFileW(str(_undo_path(path)), access, share, None, 3, 0x02200000, None)
+        if handle == w.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        handles.callback(api.CloseHandle, handle)
+        if directory and not _real_folder(os.lstat(_undo_path(path))):
+            raise NotADirectoryError(str(path))
+
+    pin(repo, True)
+    for path in paths:
+        parent = repo
+        for part in path.parent.relative_to(repo).parts:
+            parent /= part
+            pin(parent, True)
+        pin(path, False)
+
+
+def _undo_index(repo: Path, names: list[str]) -> dict[str, list[str]] | None:
+    """Compare the exact staged versions, including file modes and any unresolved stages."""
+    if not names:
+        return {}
+    try:
+        rc, rows = _git_z(repo, "ls-files", "-s", "--", *(":(literal)" + name for name in names))
+    except OSError:
+        return None
+    if rc:
+        return None
+    versions: dict[str, list[str]] = {}
+    for row in rows:
+        entry, tab, path = row.partition("\t")
+        if not tab or not path:
+            return None
+        versions.setdefault(path, []).append(entry)
+    return versions
+
+
+def _changed_index(repo: Path, before: dict[str, list[str]] | None, names: list[str],
+                   *, after_checkout: bool = False) -> set[str]:
+    now = _undo_index(repo, names)
+    if before is None or now is None:
+        return set(names)
+    # Checkout may already have removed an entry above or below a restored path (#896).
+    return {x for x in names if (not after_checkout or x in now) and now.get(x) != before.get(x)}
+
+
 def _still_saved(src: Path, dst: Path) -> bool:
     """An edit made while saving the other files must not be lost to checkout."""
     import stat
@@ -2724,6 +2786,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     if blocked or aside:
         out["warning"] += (f". {_in_the_way(blocked, aside)}; --apply refuses to run until you move it out of the "
                            "repository (for a link or junction, remove only the link, not what it points to)")
+    index_at_plan = _undo_index(repo, [*restore, *planned]) if apply and os.name == "nt" else None
     if check_plan is not None:
         # The lists are final, but even the no-files --wrong path hasn't recorded a verdict yet.
         check_plan(out)
@@ -2849,27 +2912,46 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         # a missing working file can leave the index as the only remaining copy.
         saved = set(backed_up)
         changed_copies = set()
-        if os.name == "nt":
-            # Check the contents, not just file names, sizes or modification times.
-            for rel in copyable:
-                if rel in saved and not _still_saved(repo / rel, trash / rel):
+        changed_index = set()
+        with ExitStack() as checks:
+            if os.name == "nt":
+                # Compare each saved file under a read handle. Keep earlier files stable until all of
+                # the potentially slow comparisons finish. Git needs write access at checkout.
+                for rel in copyable:
+                    if rel not in saved:
+                        continue
+                    try:
+                        _pin_undo_files(checks, repo, [repo / rel, trash / rel])
+                        if _still_saved(repo / rel, trash / rel):
+                            continue
+                    except OSError:
+                        pass
                     changed_copies.add(rel)
                     not_restored.append(rel)
-        for new, old in staged_pairs.items():
-            if new not in planned:
-                continue
-            uncertain = set()
-            # A failed copy already blocks both spellings via drop below. Report it once if
-            # they still name the same working file, and both paths if the pair disappeared.
-            missing = old not in saved and old not in not_restored
-            if missing or old in changed_copies or not _one_file(repo, new, old, uncertain) or uncertain:
-                not_restored.extend(x for x in (new, old) if x not in not_restored)
-        # A failed index backup must stop the conflicting checkout itself, not just update-index below.
-        todo = [x for x in candidates if x not in not_restored]
-        conflicts.extend(_index_conflicts(todo, set(planned).intersection(not_restored)))
-        not_restored.extend(conflicts)
-        todo = [x for x in todo if x not in conflicts]
-        copies = f"; the copies made before it are in {trash}" if backed_up else ""
+                changed_index = _changed_index(repo, index_at_plan, [*candidates, *planned])
+                not_restored.extend(x for x in sorted(changed_index) if x not in not_restored)
+                # Only a path which is still missing can be restored without a backup.
+                bare = [x for x in candidates if x not in saved and x not in not_restored]
+                for rel, state in _kinds(repo, bare).items():
+                    if state != "gone":
+                        changed_copies.add(rel)
+                        not_restored.append(rel)
+            for new, old in staged_pairs.items():
+                if new not in planned:
+                    continue
+                uncertain = set()
+                # A failed copy already blocks both spellings via drop below. Report it once if
+                # they still name the same working file, and both paths if the pair disappeared.
+                missing = old not in saved and old not in not_restored
+                if (missing or old in changed_copies or {new, old} & changed_index
+                        or not _one_file(repo, new, old, uncertain) or uncertain):
+                    not_restored.extend(x for x in (new, old) if x not in not_restored)
+            # A failed index backup must stop the conflicting checkout itself, not just update-index below.
+            todo = [x for x in candidates if x not in not_restored]
+            conflicts.extend(_index_conflicts(todo, set(planned).intersection(not_restored)))
+            not_restored.extend(conflicts)
+            todo = [x for x in todo if x not in conflicts]
+            copies = f"; the copies made before it are in {trash}" if backed_up else ""
         if todo:
             # a name git does not know (#896) or a locked index stops it before it writes anything
             rc, msg = _git_said(repo, "--literal-pathspecs", "checkout", base, "--", *todo)
@@ -2879,6 +2961,16 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         # #896: after the checkout, which may still find the other spelling's entry. Not the other spelling of a file
         # that was not put back: that file stays as it is, in the index too
         drop = [x for x in planned if x not in not_restored and staged_pairs.get(x) not in not_restored]
+        if drop and todo and os.name == "nt":
+            # Checking out unrelated files may have taken time, too.
+            later_index = _changed_index(repo, index_at_plan, drop, after_checkout=True)
+            changed_index.update(later_index)
+            not_restored.extend(x for x in drop if x in later_index)
+            drop = [x for x in drop if x not in later_index]
+        if changed_index:
+            new_files = [x for x in new_files if x not in changed_index]
+            kept_as_is = [x for x in kept_as_is if x not in changed_index]
+            out["move_aside"] = new_files
         if drop:
             rc, msg = _git_said(repo, "update-index", "--force-remove", "--", *drop)
             if rc != 0:
@@ -2930,7 +3022,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             out["not_restored"] = not_restored
             if changed_copies:
                 out["warning"] += f". NOT put back, working file or backup changed: {_names(sorted(changed_copies))}"
-            if failed := [x for x in not_restored if x not in conflicts and x not in changed_copies]:
+            if changed_index:
+                out["warning"] += f". NOT put back, staged version changed or could not be read: {_names(sorted(changed_index))}"
+            if failed := [x for x in not_restored if x not in conflicts and x not in changed_copies | changed_index]:
                 out["warning"] += f". NOT put back, because a safe copy could not be made first: {_names(failed)}"
             if conflicts:
                 out["warning"] += f". NOT put back, because checkout would remove a git index entry: {_names(conflicts)}"
